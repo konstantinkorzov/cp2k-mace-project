@@ -26,6 +26,7 @@ import json
 import time
 import types
 import base64
+import gzip
 import hashlib
 import shutil
 import logging
@@ -2583,6 +2584,220 @@ def chain_utxo_index_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit6_tests():
+    print("\n--- 47. Аудит 6: бомба blob'а, слоты проверки, лимиты, noblock ---")
+    import chain_index
+
+    tmp = tempfile.mkdtemp(prefix="audit6_")
+    old_dir = main.CONFIG.get("output_dir")
+    saved_q = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
+               main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR)
+    saved_slots = main._VERIFY_SLOTS
+    main.CONFIG["output_dir"] = tmp
+    try:
+        edir = os.path.join(tmp, "Cu")
+        os.makedirs(chain.blobs_dir(edir), exist_ok=True)
+
+        # ---------- F1: gzip-бомба не распаковывается ----------
+        bomb = os.path.join(chain.blobs_dir(edir), "bomb.wfn")
+        with gzip.open(bomb, "wb", compresslevel=9) as f:
+            chunk = b"\x00" * (1 << 20)
+            for _ in range(200):           # 200 МиБ нулей -> ~200 КБ на диске
+                f.write(chunk)
+        compressed = os.path.getsize(bomb)
+        hint = chain.gzip_isize(bomb)
+        check("F1: ISIZE из трейлера виден",
+              hint is not None and hint >= 200 * 1024 * 1024, hint)
+        check("F1: бомба сжата сильно", compressed < 5 * 1024 * 1024, compressed)
+        try:
+            chain.blob_sha256(edir, "blobs/bomb.wfn", max_bytes=1024 * 1024)
+            ok = False
+        except chain.BlobTooBig:
+            ok = True
+        check("F1: blob_sha256 отбивает бомбу до распаковки", ok)
+
+        dst = os.path.join(tmp, "out.wfn")
+        try:
+            chain.materialize_blob(edir, "blobs/bomb.wfn", dst, max_bytes=1024 * 1024)
+            ok = False
+        except chain.BlobTooBig:
+            ok = True
+        check("F1: materialize_blob отбивает бомбу и не оставляет файл",
+              ok and not os.path.exists(dst))
+
+        # ---------- F2: слот проверки ----------
+        check("F2: слотов проверки не больше настроенного",
+              main.VERIFY_MAX_CONCURRENT >= 1)
+        got_busy = False
+        with main._verify_slot():
+            try:
+                with main._verify_slot():
+                    pass
+            except main._VerifyBusy:
+                got_busy = True
+        check("F2: второй слот занят — _VerifyBusy", got_busy)
+        with main._verify_slot():
+            pass
+        check("F2: слот освобождается", True)
+
+        # ---------- F2: квота обычного пути ----------
+        main._reset_ready_quota()
+        main.VERIFY_QUOTA_PER_HOUR = 2
+        main.READY_QUOTA_TOTAL_PER_HOUR = 100
+        main.READY_QUOTA_PER_IP_PER_HOUR = 100
+        w = main._register_worker("quota6", None, None)["worker_id"]
+        check("F2: обычная приёмка считается в квоте",
+              main._verify_quota_ok(w, "normal")
+              and main._verify_quota_ok(w, "normal")
+              and not main._verify_quota_ok(w, "normal"))
+        check("F2: ready-путь имеет свою (более строгую) квоту",
+              main._verify_quota_ok(w, "ready"))
+        main.READY_QUOTA_TOTAL_PER_HOUR = 1
+        main._reset_ready_quota()
+        w2 = main._register_worker("quota6b", None, None)["worker_id"]
+        check("F2: общий бюджет узла делится между путями",
+              main._verify_quota_ok(w, "normal")
+              and not main._verify_quota_ok(w2, "ready"))
+
+        # ---------- F3: лимиты тела ----------
+        check("F3: /submit-result ограничен 12 МиБ",
+              main._body_limit_bytes("/submit-result") == main.SUBMIT_RESULT_MAX_BYTES
+              and main.SUBMIT_RESULT_MAX_BYTES <= 12 * 1024 * 1024)
+        check("F3: обычный JSON по-прежнему 8 МиБ",
+              main._body_limit_bytes("/tx/submit") == main.JSON_BODY_MAX_BYTES)
+        big = base64.b64encode(b"x" * (9 * 1024 * 1024)).decode("ascii")
+        check("F3: большой base64-стейт не декодируется",
+              main._decode_wfn_b64({"wfn_b64": big}) is None)
+        small = base64.b64encode(b"wfn" * 10).decode("ascii")
+        check("F3: маленький base64-стейт проходит",
+              main._decode_wfn_b64({"wfn_b64": small}) == b"wfn" * 10)
+
+        # ---------- F4: выход без адреса ----------
+        os.makedirs(edir, exist_ok=True)
+        st = os.path.join(tmp, "s.wfn")
+        with open(st, "wb") as f:
+            f.write(b"F4" + b"\x00" * 1000)
+        sha, rel = chain.store_blob(edir, st)
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 31, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0),
+               "atom_diameter": 2.56, "system": "Cu",
+               "composition": {"Cu": 1}}
+        cb = chain.make_coinbase(1, "a" * 64)
+        cb["outputs"].append({"value": 5})          # выход без адреса
+        cb["txid"] = chain.txid_of(cb)
+        p = chain.write_block(edir, "Cu", 2, sha, rel, [cb],
+                              cp2k_version="x", cp2k_build="y",
+                              cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                              dft={"energy_ev": -1.0,
+                                   "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                                   "geometry": chain.expected_geometry(hdr).tolist(),
+                                   "species": ["Cu", "Cu"]},
+                              nonce=31, atom_diameter=2.56,
+                              composition={"Cu": 1})
+        try:
+            probs = chain.verify_chain(edir, "Cu")["problems"]
+            raised = False
+        except Exception as e:  # noqa: BLE001
+            probs, raised = [str(e)], True
+        check("F4: verify_chain не падает на выходе без адреса",
+              not raised, probs[:2])
+        check("F4: проблема попала в список",
+              any("без адреса" in p for p in probs), probs[:3])
+        try:
+            chain.utxo_set_files(edir)
+            ok = True
+        except Exception:  # noqa: BLE001
+            ok = False
+        check("F4: utxo_set_files не падает на выходе без адреса", ok)
+        os.remove(p)
+
+        # ---------- F6: словарь лимитов не растёт ----------
+        main._reset_ip_rate()
+        for i in range(main.IP_RATE_MAX_KEYS + 300):
+            main._ip_rate_ok("t", f"10.{(i // 65536) % 256}.{(i // 256) % 256}.{i % 256}", 60)
+        check("F6: словарь лимитов держится в потолке",
+              len(main._IP_RATE) <= main.IP_RATE_MAX_KEYS,
+              len(main._IP_RATE))
+        main._reset_ip_rate()
+
+        # ---------- F7: «принято», но блока нет ----------
+        main.pending_tasks.clear()
+        main.active_tasks.clear()
+        main.completed_tasks.clear()
+        main.registered_workers.clear()
+        main._reset_ready_quota()
+        main.VERIFY_QUOTA_PER_HOUR = saved_q[3]
+        reg = main._register_worker("f7", None, None)
+        wid, sess = reg["worker_id"], reg["session"]
+        main.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
+                                   "attempts": 0})
+        issued = main.get_task(wid, session=sess)["task"]
+        old_verify, old_write = main.verify_state_payload, main._write_chain_block
+        main.verify_state_payload = lambda *a, **k: {
+            "valid": True, "reason": "", "energy_ev": -1.0, "gap": None,
+            "mag": None, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2, "props": {},
+            "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
+        main._write_chain_block = lambda *a, **k: None      # блок НЕ собран
+        try:
+            r = main.submit_result(main.TaskResult(
+                worker_id=wid, session=sess, struct_id=issued["struct_id"],
+                success=True, data={"geometry": issued["geometry"],
+                                    "species": issued["species"]}))
+        finally:
+            main.verify_state_payload, main._write_chain_block = old_verify, old_write
+        check("F7: без блока статус noblock, а не accepted",
+              r.get("status") == "noblock", r)
+
+        # ---------- F8: диаметр на пустой цепочке ----------
+        edir2 = os.path.join(tmp, "Ag")
+        os.makedirs(edir2, exist_ok=True)
+        st2 = os.path.join(tmp, "s2.wfn")
+        with open(st2, "wb") as f:
+            f.write(b"F8" + b"\x00" * 1000)
+        sha2, rel2 = chain.store_blob(edir2, st2)
+        hdr29 = {"prev_id": chain.ZERO_HASH, "nonce": 41, "n_atoms": 2,
+                 "dim": chain.consensus.dim_for_height(0),
+                 "atom_diameter": 2.9, "system": "Ag",
+                 "composition": {"Ag": 1}}
+        p29 = chain.write_block(edir2, "Ag", 2, sha2, rel2,
+                                [chain.make_coinbase(1, "b" * 64)],
+                                cp2k_version="x", cp2k_build="y",
+                                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                                dft={"energy_ev": -1.0,
+                                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                                     "geometry": chain.expected_geometry(hdr29).tolist(),
+                                     "species": ["Ag", "Ag"]},
+                                nonce=41, atom_diameter=2.9,
+                                composition={"Ag": 1})
+        data29 = open(p29, "rb").read()
+        os.remove(p29)
+        saved_cfg = {k: main.CONFIG.get(k) for k in
+                     ("output_dir", "element", "composition", "formula_size",
+                      "atom_diameter")}
+        main.CONFIG.update({"output_dir": edir2, "element": "Ag",
+                            "composition": {"Ag": 1}, "formula_size": 1,
+                            "atom_diameter": 2.56})
+        main._BAD_PEERS.clear()
+        try:
+            ok, why = main._accept_peer_block("http://diam6:8000", 1,
+                                              chain.ZERO_HASH, data29)
+        finally:
+            main.CONFIG.update(saved_cfg)
+            main._BAD_PEERS.clear()
+        check("F8: на пустой цепочке диаметр сверяется с конфигом",
+              (not ok) and any("atom_diameter" in w for w in why), why[:2])
+    finally:
+        main.CONFIG["output_dir"] = old_dir
+        (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
+         main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR) = saved_q
+        main._reset_ready_quota()
+        main._reset_ip_rate()
+        main.registered_workers.clear()
+        main.pending_tasks.clear()
+        main.active_tasks.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def elements_catalog_tests():
     print("\n--- 36. Справочник элементов (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
@@ -3071,7 +3286,19 @@ def run():
     # блоки не пишем, чтобы не трогать боевые results/. Настоящую реализацию
     # сохраняем: её проверяет тест формата награды.
     main._REAL_WRITE_CHAIN_BLOCK = main._write_chain_block
-    main._write_chain_block = lambda *a, **k: None
+
+    def _stub_write_chain_block(task_data, payload, verdict, info=None, sync=None):
+        """Заглушка записи блока: считаем, что блок собран.
+
+        Иначе приёмка честно вернёт статус noblock (аудит-6, F7), а тестам
+        приёмки нужен именно успешный путь.
+        """
+        if info is not None:
+            info["block"] = os.path.join("results", "stub", "000001_Cu_2.zip")
+            info["reward_paid"] = True
+        return info["block"] if info is not None else None
+
+    main._write_chain_block = _stub_write_chain_block
     # Rate limit (5 с на выдачу/сдачу) — политика HTTP-слоя; в юнит-тестах
     # он мешает, поэтому выключаем и проверяем отдельно.
     main.RATE_LIMIT_SEC = 0
@@ -3125,6 +3352,7 @@ def _run_tests():
     ready_quota_v2_tests()
     chain_index_tests()
     chain_utxo_index_tests()
+    audit6_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()

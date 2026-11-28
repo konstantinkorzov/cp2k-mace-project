@@ -28,6 +28,7 @@ import os
 import sys
 import json
 import math
+import contextlib
 import time
 import base64
 import signal
@@ -117,9 +118,32 @@ REG_WINDOW_SEC = 60.0
 # Квота ready-приёмок. Пер-воркерной мало: worker_id бесплатен (регистрация
 # по своему ключу), поэтому 200 воркеров × 12 давали ~2400 полных прогонов
 # CP2K в час за счёт мастера. Глобальный бюджет — это и есть цена узла.
-READY_QUOTA_PER_HOUR = 12          # на одного воркера
+READY_QUOTA_PER_HOUR = 12          # на одного воркера (ready-путь)
 READY_QUOTA_TOTAL_PER_HOUR = 60    # на узел целиком (все воркеры, все IP)
 READY_QUOTA_PER_IP_PER_HOUR = 24   # на один адрес (окно /24 считается как есть)
+# Обычный путь приёмки: каждый результат — прогон CP2K (n=2: ~75 с, ~6.5 ГБ).
+VERIFY_QUOTA_PER_HOUR = 40         # на воркера (общий бюджет узла — READY_QUOTA_TOTAL)
+# Сколько проверок CP2K идёт одновременно. На узле с 2-4 ГБ RAM и одном
+# бесплатном ключе десять одновременных проверок — это OOM, а не только CPU
+# (аудит-6, F2). Настраивается через MASTER_VERIFY_CONCURRENCY.
+VERIFY_MAX_CONCURRENT = max(1, int(os.environ.get("MASTER_VERIFY_CONCURRENCY") or 1))
+_VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
+
+
+class _VerifyBusy(RuntimeError):
+    """Все слоты проверки заняты — результат не принимаем прямо сейчас."""
+
+
+@contextlib.contextmanager
+def _verify_slot():
+    """Занять слот проверки; если все заняты — сразу _VerifyBusy (без ожидания)."""
+    if not _VERIFY_SLOTS.acquire(blocking=False):
+        raise _VerifyBusy(f"мастер занят проверкой (одновременно не больше "
+                          f"{VERIFY_MAX_CONCURRENT})")
+    try:
+        yield
+    finally:
+        _VERIFY_SLOTS.release()
 
 
 JSON_BODY_MAX_BYTES = 8 * 1024 * 1024   # обычные JSON-запросы (конфиг, tx)
@@ -619,14 +643,28 @@ _NAO_TOTAL: dict[tuple[str, int], int] = {}
 
 
 def _decode_wfn_b64(payload: dict):
-    """Раскодирует присланный файл состояния из payload (base64, старый путь)."""
+    """Раскодирует присланный файл состояния из payload (base64, старый путь).
+
+    Ограничение INLINE_STATE_MAX_BYTES: крупный wfn обязан идти потоком через
+    /submit-state, иначе одно тело в JSON занимает память мастера кратно
+    размеру состояния (сама строка + декодированные байты).
+    """
     raw = payload.get("wfn_b64")
-    if not raw:
+    if not raw or not isinstance(raw, str):
+        return None
+    if len(raw) > (INLINE_STATE_MAX_BYTES * 4) // 3 + 1024:
+        print(f"[Master] ! wfn_b64 {len(raw)} символов > лимита "
+              f"{INLINE_STATE_MAX_BYTES} байт — нужен /submit-state")
         return None
     try:
-        return base64.b64decode(raw, validate=False)
+        data = base64.b64decode(raw, validate=False)
     except Exception:
         return None
+    if len(data) > INLINE_STATE_MAX_BYTES:
+        print(f"[Master] ! wfn_b64 {len(data)} байт > лимита "
+              f"{INLINE_STATE_MAX_BYTES} — нужен /submit-state")
+        return None
+    return data
 
 
 def _incoming_dir() -> str:
@@ -1474,6 +1512,7 @@ PEERS_PER_MIN = 30
 
 _IP_RATE_LOCK = threading.Lock()
 _IP_RATE: dict[tuple[str, str], tuple[float, float]] = {}
+IP_RATE_MAX_KEYS = 4096
 
 
 def _client_ip(request) -> str:
@@ -1494,10 +1533,15 @@ def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None) -> b
             _IP_RATE[(kind, ip)] = (tokens, now)
             return False
         _IP_RATE[(kind, ip)] = (tokens - 1.0, now)
-        if len(_IP_RATE) > 4096:       # не даём словарю расти бесконечно
+        if len(_IP_RATE) > IP_RATE_MAX_KEYS:
+            # Сначала чистим старое; если всё свежее (флуд с новых адресов,
+            # особенно IPv6) — вытесняем самые давние записи, чтобы словарь
+            # не рос без потолка (аудит-6, F6).
             for k, (_t, when) in list(_IP_RATE.items()):
                 if now - when > 600:
                     _IP_RATE.pop(k, None)
+            while len(_IP_RATE) > IP_RATE_MAX_KEYS:
+                _IP_RATE.pop(next(iter(_IP_RATE)), None)
         return True
 
 
@@ -1506,22 +1550,19 @@ def _reset_ip_rate() -> None:
         _IP_RATE.clear()
 
 
-def _body_limit_bytes(path: str | None = None) -> int:
-    """Лимит тела = base64 от максимально допустимого wfn + запас.
+# Тело /submit-result: только JSON (state_sha256 + телеметрия) и, для совместимости,
+# base64 небольшого wfn. Раньше лимит считался как base64 от всего бюджета
+# состояния — до 91 МиБ, и это тело буферизовалось ДО аутентификации: любой хост
+# с ключом мастера из /secure/hello мог прислать конверт и занять память
+# (аудит-6, F3). Крупные состояния идут потоком через /submit-state.
+INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn внутри JSON
+SUBMIT_RESULT_MAX_BYTES = 12 * 1024 * 1024                  # base64 8 МиБ + запас
 
-    Легитимный wfn ограничен restart_max_mb, base64 даёт 1.33×. Один knob:
-    подняли restart_max_mb для 55+ атомов — поднялся и лимит.
-    """
-    # JSON-эндпоинты не бывают больше нескольких мегабайт. Большой лимит
-    # нужен только /submit-result — и то лишь для старого base64-пути;
-    # сам .wfn давно идёт потоком через /submit-state (его тело не
-    # буферизуется вовсе).
+
+def _body_limit_bytes(path: str | None = None) -> int:
     tail = str(path or "").rstrip("/")
     if tail.endswith("/submit-result"):
-        n = consensus.stage_for_height(
-            chain_mod.next_seq(CONFIG["output_dir"]) - 1)["n_atoms"]
-        mb = max(1, int(consensus.max_state_bytes(n) / (1024 * 1024)))
-        return int(mb * 1024 * 1024 * 1.4) + 2 * 1024 * 1024
+        return SUBMIT_RESULT_MAX_BYTES
     return JSON_BODY_MAX_BYTES
 
 
@@ -1907,6 +1948,8 @@ def _reg_rate_ok(ip: str) -> bool:
             for k, v in list(_REG_IP_HITS.items()):
                 if not v or now - v[-1] > REG_WINDOW_SEC:
                     _REG_IP_HITS.pop(k, None)
+            while len(_REG_IP_HITS) > _REG_IP_MAX_KEYS:
+                _REG_IP_HITS.pop(next(iter(_REG_IP_HITS)), None)
         hits = [t for t in _REG_IP_HITS.get(key, []) if now - t < REG_WINDOW_SEC]
         if len(hits) >= REG_LIMIT_PER_IP:
             _REG_IP_HITS[key] = hits
@@ -2381,33 +2424,36 @@ def _quota_window(hits: list[float], now: float) -> list[float]:
     return [t for t in hits if now - t < QUOTA_WINDOW_SEC]
 
 
-def _ready_quota_ok(worker_id: str) -> bool:
-    """Три окна по часу: воркер, IP и узел целиком.
+def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
+    """Квота приёмок: воркер (по типу пути), IP и узел целиком.
 
-    Проверяются все три, и хит записывается только если прошли все: иначе
-    один воркер с одного IP съедал бы бюджет узла, а пересоздание ключей
-    (новый worker_id) обходило бы пер-воркерную квоту.
+    Каждая приёмка — прогон CP2K, поэтому бюджет узла и IP общий для обоих
+    путей (ready и обычного): иначе обычный путь обходил бы любые лимиты.
+    Пер-воркерное окно своё: ready (чужие кадры) и normal (свои задания)
+    имеют разную цену для мастера.
     """
+    per_hour = READY_QUOTA_PER_HOUR if kind == "ready" else VERIFY_QUOTA_PER_HOUR
+    key = f"{kind}:{worker_id}"
     now = time.time()
     wid = str(worker_id)
     ip = str((registered_workers.get(wid) or {}).get("ip") or "")
     with _READY_LOCK:
-        hits = _quota_window(_READY_HITS.get(wid, []), now)
+        hits = _quota_window(_READY_HITS.get(key, []), now)
         total = _quota_window(_READY_HITS_ALL, now)
         ip_hits = _quota_window(_READY_HITS_IP.get(ip, []), now) if ip else []
-        over = (len(hits) >= READY_QUOTA_PER_HOUR
+        over = (len(hits) >= per_hour
                 or len(total) >= READY_QUOTA_TOTAL_PER_HOUR
                 or (bool(ip) and len(ip_hits) >= READY_QUOTA_PER_IP_PER_HOUR))
         if over:
             # чистим окна, но НЕ записываем попытку
-            _READY_HITS[wid] = hits
+            _READY_HITS[key] = hits
             _READY_HITS_ALL[:] = total
             if ip:
                 _READY_HITS_IP[ip] = ip_hits
             return False
         hits.append(now)
         total.append(now)
-        _READY_HITS[wid] = hits
+        _READY_HITS[key] = hits
         _READY_HITS_ALL[:] = total
         if ip:
             ip_hits.append(now)
@@ -2415,11 +2461,16 @@ def _ready_quota_ok(worker_id: str) -> bool:
     return True
 
 
+def _ready_quota_ok(worker_id: str) -> bool:
+    """Совместимость: ready-путь."""
+    return _verify_quota_ok(worker_id, "ready")
+
+
 def _ready_quota_reason() -> str:
-    return (f"квота готовых приёмок исчерпана "
-            f"({READY_QUOTA_PER_HOUR}/час на воркера, "
+    return (f"квота приёмок исчерпана: {VERIFY_QUOTA_PER_HOUR}/час на воркера "
+            f"(свои задания), {READY_QUOTA_PER_HOUR}/час (чужие кадры), "
             f"{READY_QUOTA_TOTAL_PER_HOUR}/час на узел, "
-            f"{READY_QUOTA_PER_IP_PER_HOUR}/час на IP)")
+            f"{READY_QUOTA_PER_IP_PER_HOUR}/час на IP")
 
 
 def _ready_key(prev_id: str, nonce: int) -> str:
@@ -2672,7 +2723,14 @@ def submit_result(result: TaskResult):
         block_info: dict = {}
         verifying_tasks.add(sid)
         try:
-            verdict = verify_state_payload(CONFIG, task_data, payload, issued=issued)
+            try:
+                with _verify_slot():
+                    verdict = verify_state_payload(CONFIG, task_data, payload,
+                                                   issued=issued)
+            except _VerifyBusy as busy:
+                verifying_tasks.discard(sid)
+                _ready_unmark(key)     # попытка не состоялась — квоту не жжём
+                return {"status": "busy", "reason": str(busy)}
             verifying_tasks.discard(sid)
             if not verdict["valid"]:
                 _ready_unmark(key)
@@ -2770,7 +2828,20 @@ def submit_result(result: TaskResult):
         # Эталон — та геометрия, которую мастер выдал (info), а не присланная.
         # Сверка дешёвая; только после неё запускаются последние шаги DFT.
         task_data["_nonce"] = info.get("nonce", 0)
-        verdict = verify_state_payload(CONFIG, task_data, payload, issued=info)
+        if not _verify_quota_ok(w_id, "normal"):
+            with task_queue_lock:
+                verifying_tasks.discard(sid)
+                _requeue_or_fail(task_data, "квота приёмок исчерпана")
+            return {"status": "rejected", "reason": _ready_quota_reason()}
+        try:
+            with _verify_slot():
+                verdict = verify_state_payload(CONFIG, task_data, payload,
+                                               issued=info)
+        except _VerifyBusy as busy:
+            with task_queue_lock:
+                verifying_tasks.discard(sid)
+                _requeue_or_fail(task_data, "мастер занят проверкой")
+            return {"status": "busy", "reason": str(busy)}
         persist = _persist_verified_state
 
         # Сеть — до блокировки: зависший пир не должен держать очередь.
@@ -2786,7 +2857,18 @@ def submit_result(result: TaskResult):
                 if info.get("prev_id") and info["prev_id"] != tip:
                     _requeue_or_fail(task_data, "голова изменилась во время проверки")
                     return {"status": "rejected", "reason": "stale head"}
-                kept = persist(task_data, payload, verdict, sync=cu)
+                block_info: dict = {}
+                kept = persist(task_data, payload, verdict,
+                               block_info=block_info, sync=cu)
+                if not block_info.get("block"):
+                    # Кадр в датасете есть, но блока нет — награда не выплачена.
+                    # Не выдаём это за «принято»: воркер должен увидеть, что
+                    # работа не зачтена (аудит-6, F7).
+                    completed_tasks.discard(sid)
+                    _requeue_or_fail(task_data,
+                                     f"блок не собран: {block_info.get('reason')}")
+                    return {"status": "noblock", "kept": kept,
+                            "reason": block_info.get("reason") or "блок не собран"}
                 completed_tasks.add(sid)
                 print(f"[Master] ✓ Воркер [{w_id}] сдал результат {sid}: проверка пройдена "
                       f"({kept})")
@@ -3008,10 +3090,16 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         # проверялся ТОЛЬКО там: пир присылал блок с другим диаметром (своя,
         # легальная по seed геометрия), блок принимался, а потом проверка
         # истории валила всю цепочку без возможности починить.
+        # На пустой цепочке диаметр ещё не «пришпилен» первым блоком: сверяем
+        # с конфигом мастера, иначе первый блок пира задаст диаметр, и свой
+        # мастер потом откажется собирать блоки (аудит-6, F8).
         pinned_diameter = chain_mod.chain_diameter(element_dir)
-        if pinned_diameter is not None and header.get("atom_diameter") != pinned_diameter:
+        if pinned_diameter is None:
+            pinned_diameter = consensus.canonical_diameter_text(
+                CONFIG.get("atom_diameter") or 2.0)
+        if header.get("atom_diameter") != pinned_diameter:
             return False, [f"atom_diameter {header.get('atom_diameter')} != "
-                           f"{pinned_diameter} (как в цепочке)"]
+                           f"{pinned_diameter} (как в цепочке/конфиге)"]
 
         # Нечисловые/не-конечные величины — до скачивания blob и до DFT:
         # abs(nan - x) > tol даёт False, то есть NaN «совпадал» с любым
@@ -3044,9 +3132,14 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             # сеть из двух мастеров не сходится вообще. materialize_blob
             # отдаёт путь к несжатому файлу (или тот же, если он не сжат).
             with tempfile.TemporaryDirectory(prefix="peer_wfn_") as wd:
-                raw_wfn = chain_mod.materialize_blob(
-                    element_dir, header["state_path"],
-                    os.path.join(wd, "state.wfn"))
+                try:
+                    raw_wfn = chain_mod.materialize_blob(
+                        element_dir, header["state_path"],
+                        os.path.join(wd, "state.wfn"),
+                        max_bytes=consensus.max_state_bytes(expected_n))
+                except chain_mod.BlobTooBig as e:
+                    _bad_peer(peer, f"blob состояния: {e}")
+                    return False, [f"blob состояния: {e}"]
                 res = cp2k_runner.verify_state_from_wfn(
                     coords, raw_wfn, CONFIG, project=f"peer_{seq}")
             if not res.get("ok"):

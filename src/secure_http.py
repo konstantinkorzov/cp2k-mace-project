@@ -35,7 +35,10 @@ LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 # Конверт — это JSON небольшого размера. /submit-result может нести
 # устаревший base64-состояния, для него лимит выше.
 CONVERT_MAX_BYTES = 8 * 1024 * 1024
-CONVERT_MAX_BYTES_BIG = 96 * 1024 * 1024
+# /submit-result теперь несёт только JSON и (для совместимости) небольшой
+# base64-стейт: крупный wfn идёт потоком через /submit-state. 96 МБ конверта,
+# буферизованного до аутентификации, — это memory-DoS (аудит-6, F3).
+CONVERT_MAX_BYTES_BIG = 12 * 1024 * 1024
 
 
 class SecureASGIMiddleware:

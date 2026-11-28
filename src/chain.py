@@ -145,27 +145,84 @@ def blob_path(element_dir: str, rel: str) -> str:
     return os.path.join(element_dir, str(rel))
 
 
-def blob_sha256(element_dir: str, rel: str) -> str:
-    """sha256 НЕсжатого содержимого blob (потоково, без загрузки в память)."""
+class BlobTooBig(ValueError):
+    """Blob распаковывается больше лимита состояния (gzip-бомба)."""
+
+
+def gzip_isize(path: str) -> int | None:
+    """Размер распакованного по ISIZE из gzip-трейлера (мод 2^32).
+
+    Позволяет отбить бомбу ДО распаковки: 64 МиБ сжатого могут дать десятки
+    ГиБ, и тогда `blob_sha256`/`materialize_blob` съедят CPU и диск.
+    """
+    try:
+        if os.path.getsize(path) < 18:
+            return None
+        with open(path, "rb") as f:
+            f.seek(-4, os.SEEK_END)
+            return int.from_bytes(f.read(4), "little")
+    except OSError:
+        return None
+
+
+def _blob_size_guard(path: str, rel: str, max_bytes: int | None) -> None:
+    if max_bytes is None or not _is_gzip(path):
+        return
+    hint = gzip_isize(path)
+    if hint is not None and int(max_bytes) > 0 and hint > int(max_bytes):
+        raise BlobTooBig(f"blob {rel} распаковывается в {hint} байт, "
+                         f"а лимит состояния {int(max_bytes)}")
+
+
+def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str:
+    """sha256 НЕсжатого содержимого blob (потоково, без загрузки в память).
+
+    max_bytes — потолок распаковки (обычно `consensus.max_state_bytes(n)`):
+    без него blob от пира может быть gzip-бомбой.
+    """
     path = blob_path(element_dir, rel)
+    _blob_size_guard(path, rel, max_bytes)
     h = hashlib.sha256()
     opener = gzip.open if _is_gzip(path) else open
+    total = 0
     with opener(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
+            total += len(chunk)
+            if max_bytes is not None and total > int(max_bytes):
+                raise BlobTooBig(f"blob {rel} больше лимита состояния "
+                                 f"{int(max_bytes)} байт при подсчёте sha256")
             h.update(chunk)
     return h.hexdigest()
 
 
-def materialize_blob(element_dir: str, rel: str, dst_path: str) -> str:
+def materialize_blob(element_dir: str, rel: str, dst_path: str,
+                     max_bytes: int | None = None) -> str:
     """
     Распаковывает blob в обычный файл `dst_path` (для CP2K, которому нужен
     путь к несжатому -RESTART.wfn). Возвращает dst_path.
+
+    max_bytes — потолок распаковки: недописанный файл удаляется, исключение
+    BlobTooBig сообщает, что blob не наш.
     """
     src = blob_path(element_dir, rel)
     if not _is_gzip(src):
         return src
-    with gzip.open(src, "rb") as fi, open(dst_path, "wb") as fo:
-        shutil.copyfileobj(fi, fo, 1 << 20)
+    _blob_size_guard(src, rel, max_bytes)
+    total = 0
+    try:
+        with gzip.open(src, "rb") as fi, open(dst_path, "wb") as fo:
+            for chunk in iter(lambda: fi.read(1 << 20), b""):
+                total += len(chunk)
+                if max_bytes is not None and total > int(max_bytes):
+                    raise BlobTooBig(f"blob {rel} больше лимита состояния "
+                                     f"{int(max_bytes)} байт при распаковке")
+                fo.write(chunk)
+    except Exception:
+        try:
+            os.remove(dst_path)
+        except OSError:
+            pass
+        raise
     return dst_path
 
 
@@ -503,10 +560,12 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
             if tx.get("type") != "coinbase":
                 for i in tx.get("inputs", []):
                     utxo.pop((i.get("txid"), int(i.get("vout", -1))), None)
-            for vout, out in enumerate(tx.get("outputs", [])):
+            for vout, out in enumerate(tx.get("outputs") or []):
+                if not isinstance(out, dict):
+                    continue
                 utxo[(txid, vout)] = {
-                    "value": out["value"] if type(out.get("value")) is int else 0,
-                    "address": out["address"],
+                    "value": out.get("value") if type(out.get("value")) is int else 0,
+                    "address": out.get("address") if isinstance(out.get("address"), str) else "",
                     "height": b["seq"],
                     "coinbase": tx.get("type") == "coinbase",
                 }
@@ -1165,9 +1224,12 @@ def _verify_block(element_dir: str, block_path: str,
         if not os.path.exists(blob):
             problems.append(f"нет файла состояния {rel} (нужен blob с пира)")
         else:
+            limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
             try:
-                if blob_sha256(element_dir, str(rel)) != sha:
+                if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
                     problems.append("sha256 файла состояния не совпадает")
+            except BlobTooBig as e:
+                problems.append(f"файл состояния {e}")
             except Exception as e:  # noqa: BLE001
                 problems.append(f"файл состояния не читается: {e}")
 
@@ -1343,9 +1405,12 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             if not os.path.exists(blob):
                 problems.append(f"{b['name']}: нет файла состояния {rel}")
             else:
+                limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
                 try:
-                    if blob_sha256(element_dir, str(rel)) != sha:
+                    if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
                         problems.append(f"{b['name']}: sha256 файла состояния не совпадает")
+                except BlobTooBig as e:
+                    problems.append(f"{b['name']}: файл состояния {e}")
                 except Exception as e:  # noqa: BLE001
                     problems.append(f"{b['name']}: файл состояния не читается ({e})")
 
@@ -1414,9 +1479,14 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
 
         for tx in txs:
             tid = tx.get("txid") or txid_of(tx)
-            for vout, out in enumerate(tx.get("outputs", [])):
+            for vout, out in enumerate(tx.get("outputs") or []):
+                # Выход без адреса — не повод падать трейсбеком: это дефект
+                # блока, и он должен попасть в список проблем (аудит-6, F4).
+                if not isinstance(out, dict) or not isinstance(out.get("address"), str):
+                    problems.append(f"{b['name']}: выход {str(tid)[:8]}…:{vout} без адреса")
+                    continue
                 utxo[(tid, vout)] = {
-                    "value": out["value"] if type(out.get("value")) is int else 0,
+                    "value": out.get("value") if type(out.get("value")) is int else 0,
                     "address": out["address"], "height": b["seq"],
                     "coinbase": tx.get("type") == "coinbase"}
 
