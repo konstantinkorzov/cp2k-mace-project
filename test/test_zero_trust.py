@@ -3657,8 +3657,8 @@ def audit8_tests():
 
         # ---------- I1: golden-вектор геометрии ----------
         golden = {
-            42: "7f33d96e5fb641a28874daafe32d7e7a888950eb72729e8fd5e7bb9310852607",
-            123456789: "4a4f8abda02e5849043bf10989184ade0ae95c0f13accfccbbf4b91811cba6d7",
+            42: "05ba0be3d8d88eb8f4d10dd7a661bfc225144506a5b6a8c3a0b0eda3d024c437",
+            123456789: "0421ffd00456a4d4d03498b946d227d92a93e9cf7c8f27d6d216b9350fe19d75",
         }
         for seed_val, expect in golden.items():
             coords = structure_generator.generate_for_seed(
@@ -3668,6 +3668,24 @@ def audit8_tests():
                 np.asarray(coords, dtype=np.float64).tobytes()).hexdigest()
             check(f"I1: golden-геометрия seed={seed_val} не изменилась",
                   got == expect, got)
+
+        # ---------- I2: координаты канонизируются до 1e-3 (усечение) ----------
+        c5 = structure_generator.generate_for_seed(
+            42, 5, 3, {"atom_diameter": 2.56, "composition": {"Cu": 1}})
+        scaled = np.asarray(c5) * 1000.0
+        check("I2: все координаты кратны 0.001",
+              bool(np.all(np.abs(scaled - np.round(scaled)) < 1e-9)),
+              scaled[:3])
+        c5b = structure_generator.generate_for_seed(
+            42, 5, 3, {"atom_diameter": 2.56, "composition": {"Cu": 1}})
+        check("I2: повторная генерация бит-в-бит",
+              np.asarray(c5).tobytes() == np.asarray(c5b).tobytes())
+        check("I2: усечение, а не округление",
+              structure_generator.canonical_coordinate(2.5689) == 2.568
+              and structure_generator.canonical_coordinate(-2.5689) == -2.568
+              and structure_generator.canonical_coordinate(2.5) == 2.5,
+              (structure_generator.canonical_coordinate(2.5689),
+               structure_generator.canonical_coordinate(-2.5689)))
     finally:
         main.CONFIG["output_dir"] = saved_dir
         main.RESULTS_ROOT = saved_results

@@ -153,6 +153,38 @@ def generate_extra_structures(config: dict, n_atoms: int, count: int, start_inde
     print(f"[extra] Сгенерировано {total_written} структур для n={n_atoms} → {output_xyz}")
     return output_xyz
     
+# ---------- канонизация координат (консенсус) ----------
+# Генератор считает координаты через float (sqrt/pow/сумм), и на разных
+# архитектурах (amd64/arm64, разные libm) последние биты могут отличаться.
+# dft_sha256 включает geometry, поэтому ULP-разница давала ДРУГОЙ block_id у
+# «той же» геометрии — то есть два узла с одним seed'ом считали разные
+# цепочки. Лечится так же, как atom_diameter: 3 знака после точки, усечение
+# (не округление). Хвостовые нули для чисел не нужны: 2.5 и 2.500 — один
+# double и одна запись в canonical JSON.
+COORD_DECIMALS = 3
+COORD_UNITS = 10 ** COORD_DECIMALS
+
+
+def canonical_coordinate(value) -> float:
+    """Координата в тысячных долях Å: усечение к нулю, без округления."""
+    from decimal import Decimal
+
+    if isinstance(value, bool):
+        raise ValueError(f"координата {value!r} — не число")
+    d = value if isinstance(value, Decimal) else Decimal(str(float(value)))
+    if not d.is_finite():
+        raise ValueError(f"координата {value!r} — не конечное число")
+    units = int(d * COORD_UNITS)      # int() усекает к нулю: 2.5689 -> 2568
+    return units / COORD_UNITS
+
+
+def canonical_points(points) -> np.ndarray:
+    """Матрица координат, усечённая до COORD_DECIMALS знаков."""
+    arr = np.asarray(points, dtype=np.float64)
+    return np.array([[canonical_coordinate(v) for v in row] for row in arr],
+                    dtype=np.float64)
+
+
 def generate_random_cluster(n_atoms: int, dim: int, cfg: dict, seed: int | None = None,
                             max_attempts: int = 1) -> np.ndarray:
     """
@@ -212,6 +244,9 @@ def _generate_structure_sequential(n_atoms: int, dim: int, cfg: dict, rng=random
 
     points = np.array(points)
     points = points - points.mean(axis=0) + box_size / 2.0
+    # Канонизация ПОСЛЕ центрирования: именно эти числа уходят в задание,
+    # в .inp и в dft.json → в dft_sha256 → в block_id.
+    points = canonical_points(points)
     return points, box_size
 
 
@@ -285,7 +320,9 @@ def generate_structures(config: dict) -> str:
 
 # Версия генератора геометрии: входит в заголовок блока (geom_version).
 # Пиры обязаны воспроизвести геометрию тем же алгоритмом.
-GEOM_VERSION = 1
+# v2: координаты канонизируются до 1e-3 Å (усечение) — стабильный block_id
+#     на разных архитектурах; блоки v1 этим правилом не пересчитываются.
+GEOM_VERSION = 2
 
 
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:

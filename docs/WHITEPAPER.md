@@ -142,7 +142,13 @@ prev_id   = block_id предыдущего блока
 
 ```
 seed(N)     = H(prev_id(N-1) ‖ nonce)
-geometry(N) = Generate(seed, n, dim, atom_diameter, composition, geom_version)
+geometry(N) = Canonical3(Generate(seed, n, dim, atom_diameter, composition, geom_version))
+
+Canonical3 — усечение каждой координаты до 3 знаков после точки (Å), без
+округления. Генератор считает float-арифметикой (sqrt/pow/суммы), и на разных
+архитектурах последние биты могут отличаться; `dft_sha256` включает
+`geometry`, поэтому ULP-разница дала бы другой `block_id` у той же геометрии.
+Усечение это снимает (как `atom_diameter`: `"2.560"`, усечение, не округление).
 ```
 
 Пир, проверяющий блок N, регенерирует геометрию из `prev_id` и `nonce` и требует
@@ -339,7 +345,7 @@ flowchart LR
 | Константа | Значение |
 |---|---|
 | `BLOCK_VERSION` | 9 |
-| `GEOM_VERSION` | 1 |
+| `GEOM_VERSION` | 2 (координаты канонизируются до 1e-3 Å) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (политика кошелька, не консенсус) | 100 000 |
 | `COINBASE_MATURITY` | 1 блок |
