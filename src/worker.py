@@ -546,34 +546,110 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
     return None, None
 
 
-def start_heartbeat(base_url: str, holder: dict, logger,
+def start_heartbeat(sessions: dict, lock: threading.Lock, logger,
                     interval: int = HEARTBEAT_SEC) -> threading.Thread:
-    """Фоновый heartbeat: мастер должен знать, что воркер жив, пока считает CP2K.
+    """Фоновый heartbeat КАЖДОМУ мастеру, с которым есть сессия.
 
-    Без этого мастер не отличает «воркер упал» от «воркер считает 40 минут»,
-    и задача висит за мёртвым воркером до task_timeout_sec (часы/сутки).
+    Пока идёт CP2K (минуты-часы), мастер должен видеть, что задача не
+    брошена: без heartbeat он отдаёт её другому только по таймауту
+    task_timeout_sec (часы/сутки).
+
+    Воркер работает с несколькими мастерами, поэтому сессия у каждого своя
+    (worker_id/session другого мастера ничего не доказывают) — и heartbeat
+    идёт на каждого.
     """
     def loop():
-        while not holder.get("stop"):
-            wid = holder.get("worker_id")
-            if wid:
+        while True:
+            with lock:
+                items = list(sessions.items())
+            for url, rec in items:
                 try:
-                    r = _http().get(base_url + "/heartbeat",
-                                    params={"worker_id": wid,
-                                            "session": holder.get("session")},
+                    r = _http().get(url + "/heartbeat",
+                                    params={"worker_id": rec["worker_id"],
+                                            "session": rec["session"]},
                                     timeout=5)
-                    if r.status_code == 200 and r.json().get("status") == "unknown":
-                        # Перерегистрацию делает основной цикл (400 от /get-task) —
-                        # heartbeat не должен гонки ради сам создавать воркера
-                        logger.warning("Мастер не знает этот worker_id (перезапуск мастера?)")
+                    if r.status_code in (400, 403):
+                        # мастер перезапустился и забыл сессию: сбрасываем,
+                        # цикл задач перерегистрируется при следующем опросе
+                        with lock:
+                            if sessions.get(url) is rec:
+                                sessions.pop(url, None)
+                        logger.warning(f"{url}: сессия недействительна — "
+                                       f"перерегистрируюсь при следующем запросе")
                 except Exception:  # noqa: BLE001
-                    pass          # сеть пропала — молчим, задача не должна умереть из-за этого
-            holder["stop_event"].wait(interval)
+                    pass          # сеть пропала — молчим, задача не должна умереть
+            time.sleep(interval)
 
-    holder.setdefault("stop_event", threading.Event())
     th = threading.Thread(target=loop, daemon=True, name="heartbeat")
     th.start()
     return th
+
+
+def _session_for(url: str, name: str, pubkey_hash: str, public_key: str,
+                 wallet, sessions: dict, lock: threading.Lock, logger):
+    """Сессия у мастера: своя регистрация, одна на адрес.
+
+    Без регистрации у конкретного мастера его `/get-task` и `/submit-result`
+    отвечают 400/403 — worker_id одного мастера другому ничего не доказывает.
+    """
+    with lock:
+        rec = sessions.get(url)
+    if rec:
+        return rec
+    try:
+        reg = _register_once(url.rstrip("/") + "/register-worker", name,
+                             pubkey_hash, public_key, wallet)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"{url}: регистрация не удалась ({e})")
+        return None
+    if not reg:
+        logger.warning(f"{url}: регистрация с подписью не удалась")
+        return None
+    rec = {"worker_id": reg["worker_id"], "session": reg["session"]}
+    with lock:
+        sessions[url] = rec
+    logger.info(f"Зарегистрировался у {url}: {rec['worker_id']}")
+    return rec
+
+
+def _fetch_task(masters: list[str], name: str, pubkey_hash: str,
+                public_key: str, wallet, sessions: dict,
+                lock: threading.Lock, logger, start_index: int = 0):
+    """Опрашивает мастеров по кругу, пока кто-нибудь не даст задачу.
+
+    Воркер независим: он берёт работу у любого мастера из списка, а не
+    только у первого. Возвращает (url, rec, task, статусы) либо
+    (None, None, None, статусы) — статусы нужны для лога.
+    """
+    statuses = []
+    n = max(1, len(masters))
+    for k in range(n):
+        url = masters[(start_index + k) % n]
+        rec = _session_for(url, name, pubkey_hash, public_key, wallet,
+                           sessions, lock, logger)
+        if rec is None:
+            statuses.append(f"{url}: нет сессии")
+            continue
+        try:
+            r = _http().get(url + "/get-task",
+                            params={"worker_id": rec["worker_id"],
+                                    "session": rec["session"]},
+                            timeout=10)
+            if r.status_code in (400, 403):
+                with lock:
+                    sessions.pop(url, None)
+                statuses.append(f"{url}: сессия недействительна")
+                continue
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:  # noqa: BLE001
+            statuses.append(f"{url}: {type(e).__name__}")
+            continue
+        status = data.get("status")
+        if status == "ok" and data.get("task"):
+            return url, rec, data["task"], statuses
+        statuses.append(f"{url}: {status}")
+    return None, None, None, statuses
 
 
 def main():
@@ -620,7 +696,6 @@ def main():
 
     base_url = f"http://{args.server}:{args.port}"
     masters = _masters_list(base_url, args.master)
-    base_url = masters[0]
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.dirname(script_dir)
@@ -655,11 +730,16 @@ def main():
         print(f"⚠ шифрование транспорта недоступно ({e}); мастер ответит 426 из сети")
         CLIENT = None
 
-    # Регистрация воркера (POST с name + адресом кошелька)
-    reg_url = f"{base_url}/register-worker"
-    reg = register_with_retry(reg_url, worker_name, pubkey_hash,
-                              public_key, wallet=wallet,
+    # Регистрация у основного мастера — блокирующая: воркер не должен
+    # стартовать «в пустоту». С остальными знакомится лениво — когда ищет
+    # работу или несёт готовый результат.
+    primary = masters[0]
+    reg = register_with_retry(f"{primary}/register-worker", worker_name,
+                              pubkey_hash, public_key, wallet=wallet,
                               retry_delay=args.retry_delay)
+    sessions: dict[str, dict] = {
+        primary: {"worker_id": reg["worker_id"], "session": reg["session"]}}
+    sessions_lock = threading.Lock()
     worker_id, session = reg["worker_id"], reg["session"]
 
     logger = setup_logger(worker_id, log_dir)
@@ -667,52 +747,38 @@ def main():
                 f"адрес={pubkey_hash[:16]}...). Логи: {log_dir}/{worker_id}.log")
     logger.info(f"Кошелёк «{wallet.name}»: адресов {len(wallet.keys())}, "
                 f"награды идут на {key['address'][:16]}…")
+    if len(masters) > 1:
+        logger.info(f"Мастеров в списке: {len(masters)} — работу беру у любого: "
+                    + ", ".join(masters))
 
-    task_url = f"{base_url}/get-task"
-    submit_url = f"{base_url}/submit-result"
+    # heartbeat — на каждого мастера, с которым есть сессия
+    start_heartbeat(sessions, sessions_lock, logger)
+    logger.info(f"Heartbeat каждые {HEARTBEAT_SEC} с каждому мастеру — он увидит "
+                f"пропажу воркера за минуты, а не за task_timeout_sec")
 
-    # heartbeat стартует ДО цикла задач: пока идёт CP2K (минуты-часы),
-    # мастер видит, что воркер жив, и не отбирает у него задачу
-    holder = {"worker_id": worker_id, "session": session, "stop": False,
-              "stop_event": threading.Event()}
-    start_heartbeat(base_url, holder, logger)
-    logger.info(f"Heartbeat каждые {HEARTBEAT_SEC} с — мастер увидит пропажу воркера "
-                f"за несколько минут, а не за task_timeout_sec")
-
-    logger.info("Начинаем опрос очереди задач...")
+    logger.info("Начинаем опрос очереди задач (любой мастер из списка)...")
     last_peer_refresh = 0.0
+    rr = 0
 
     try:
         while True:
-            submit_payload = None      # что пересдать, если мастер перезапустился
             try:
                 if time.time() - last_peer_refresh > PEER_REFRESH_SEC:
                     last_peer_refresh = time.time()
                     discover_peers(masters, logger)
 
-                response = _http().get(
-                    task_url,
-                    params={"worker_id": worker_id, "session": session},
-                    timeout=10,
-                )
-                response.raise_for_status()
-                res_data = response.json()
-
-                status = res_data.get("status")
-                if status == "empty":
+                url, rec, task, statuses = _fetch_task(
+                    masters, worker_name, pubkey_hash, public_key, wallet,
+                    sessions, sessions_lock, logger, rr)
+                if task is None:
+                    rr = (rr + 1) % max(1, len(masters))
+                    if any("empty" not in st for st in statuses):
+                        logger.info("Работы нет: " + "; ".join(statuses))
                     time.sleep(3)
                     continue
-                if status == "paused":
-                    logger.info("Мастер на паузе — жду 5 с")
-                    time.sleep(5)
-                    continue
-                if status == "busy":
-                    logger.info(f"Задача {res_data.get('struct_id')} ещё числится за мной "
-                                f"({res_data.get('age_sec')} с); жду до таймаута")
-                    time.sleep(10)
-                    continue
+                if url in masters:
+                    rr = masters.index(url)
 
-                task = res_data.get("task")
                 struct_id = task["struct_id"]
                 n_atoms = int(task["n_atoms"])
                 dim = int(task.get("dim", 3))
@@ -722,98 +788,87 @@ def main():
                                  verbose=args.verbose)
                 os.makedirs(cfg["output_dir"], exist_ok=True)
 
-                logger.info(f"Получено задание {struct_id}: элемент {cfg['element']} "
-                            f"({cfg['potential']}), n={n_atoms}, dim={dim}")
+                logger.info(f"Получено задание {struct_id} от {url}: элемент "
+                            f"{cfg['element']} ({cfg['potential']}), n={n_atoms}, dim={dim}")
 
                 success, data = run_task(task, cfg, logger, verbose=args.verbose)
 
                 if success:
-                    logger.info(f"Результат {struct_id} готов: отправляю -RESTART.wfn и геометрию мастеру")
+                    logger.info(f"Результат {struct_id} готов: отправляю "
+                                f"-RESTART.wfn и геометрию на {url}")
                 else:
-                    logger.error(f"Задание {struct_id} не выполнено: {data.get('message')}")
+                    logger.error(f"Задание {struct_id} не выполнено: "
+                                 f"{data.get('message')}")
 
                 send_data = {k: v for k, v in data.items() if k != "wfn_path"}
                 if success:
-                    sha = _upload_state(base_url, session, worker_id,
+                    sha = _upload_state(url, rec["session"], rec["worker_id"],
                                         struct_id, data.get("wfn_path"), logger)
                     if sha:
                         send_data["state_sha256"] = sha
                     else:
-                        logger.warning("состояние не залито — мастер отклонит сдачу")
+                        logger.warning("состояние не залито — сдачу примет "
+                                       "другой мастер")
 
-                payload = {
-                    "worker_id": worker_id,
-                    "session": session,
-                    "struct_id": struct_id,
-                    "success": success,
-                    "data": send_data,
-                }
-
-                submit_payload = payload
-                sub_resp = _http().post(submit_url, json=payload, timeout=60)
-                sub_resp.raise_for_status()
-                sub_data = sub_resp.json()
-                status = sub_data.get("status")
-                if status in ("busy", "not_found"):
-                    logger.warning(f"Мастер {base_url} занят/снял задачу ({status}: "
-                                   f"{sub_data.get('reason', '')}) — ищу другой мастер")
-                    if success:
-                        target, res = deliver_result(
-                            masters, base_url, cfg["element"], worker_name,
-                            pubkey_hash, struct_id, data, logger,
-                            wallet=wallet, public_key=public_key, task=task,
-                            state_path=data.get("wfn_path"))
-                        if target:
-                            logger.info(f"Готовый результат {struct_id} принят мастером "
-                                        f"{target} ({res.get('kept')})")
-                        else:
-                            logger.error("Ни один мастер не принял результат")
-                    else:
-                        logger.warning("Расчёт не удался — результат никому не отправляю")
+                accepted = False
+                sub_data = {}
+                try:
+                    sub_resp = _http().post(url + "/submit-result", json={
+                        "worker_id": rec["worker_id"],
+                        "session": rec["session"],
+                        "struct_id": struct_id,
+                        "success": success,
+                        "data": send_data,
+                    }, timeout=180)
+                    sub_resp.raise_for_status()
+                    sub_data = sub_resp.json() or {}
+                    status = sub_data.get("status")
+                except Exception as e:  # noqa: BLE001
+                    status = f"{type(e).__name__}: {e}"
+                    logger.warning(f"Мастер {url} не принял сдачу ({status})")
                 else:
-                    logger.info(f"Результат по {struct_id} отправлен. Ответ сервера: {status}"
-                                + (f" (причина: {sub_data.get('reason')})"
-                                   if sub_data.get("reason") else ""))
+                    accepted = status in ("accepted", "kept_old")
+                    if accepted:
+                        logger.info(f"Результат {struct_id} принят мастером "
+                                    f"{url} ({status})")
+                    else:
+                        logger.warning(f"Мастер {url} не принял ({status})"
+                                       + (f": {sub_data.get('reason')}"
+                                          if sub_data.get("reason") else ""))
+
+                if accepted:
+                    continue
+                if not success:
+                    logger.warning("Расчёт не удался — результат никому не отправляю")
+                    continue
+                # Работа есть, но этот мастер её не взял (занят, недоступен,
+                # задача снята, блок не собрался): несём другому мастеру из
+                # списка. Он проверит её по (prev_id, nonce) и, если голова та
+                # же, положит в свой блок.
+                logger.info(f"Ищу другого мастера для {struct_id} "
+                            f"(в списке {len(masters)})")
+                target, res = deliver_result(
+                    masters, url, cfg["element"], worker_name,
+                    pubkey_hash, struct_id, data, logger,
+                    wallet=wallet, public_key=public_key, task=task,
+                    state_path=data.get("wfn_path"))
+                if target:
+                    logger.info(f"Работа {struct_id} принята мастером {target} "
+                                f"({res.get('kept')})")
+                else:
+                    logger.error(f"Работу {struct_id} не принял ни один мастер "
+                                 f"(в списке {len(masters)})")
 
             except requests.exceptions.HTTPError as http_err:
-                # 400/403 от /get-task — мастер перезапустился (нет нашего worker_id)
-                # или не признал сессию: проходим регистрацию заново
-                code = (http_err.response.status_code
-                        if http_err.response is not None else None)
-                if code in (400, 403):
-                    logger.warning("Мастер не знает воркера/сессию — прохожу регистрацию заново")
-                    reg = register_with_retry(reg_url, worker_name, pubkey_hash,
-                                              public_key, wallet=wallet,
-                                              retry_delay=args.retry_delay)
-                    worker_id, session = reg["worker_id"], reg["session"]
-                    holder["worker_id"] = worker_id
-                    holder["session"] = session
-                    logger.info(f"Новый worker_id: {worker_id}")
-                    # Посчитанный результат не выбрасываем: он мог быть
-                    # отклонён только потому, что мастер перезапустился и
-                    # забыл сессию. Пересдаём один раз с новой.
-                    if submit_payload is not None:
-                        try:
-                            again = dict(submit_payload, worker_id=worker_id,
-                                         session=session)
-                            retry = _http().post(submit_url, json=again, timeout=60)
-                            if retry.status_code == 200:
-                                logger.info("Результат пересдан после перерегистрации: "
-                                            f"{(retry.json() or {}).get('status')}")
-                            else:
-                                logger.warning(f"Пересдача не удалась: HTTP "
-                                               f"{retry.status_code}")
-                        except Exception as e2:  # noqa: BLE001
-                            logger.warning(f"Пересдача не удалась: {e2}")
-                else:
-                    logger.warning(f"HTTP-ошибка связи с сервером: {http_err}. "
-                                   f"Повтор через {args.retry_delay} сек...")
-                    time.sleep(args.retry_delay)
-            except requests.exceptions.RequestException as re_err:
-                logger.warning(f"Сетевая ошибка связи с сервером: {re_err}. Повтор через {args.retry_delay} сек...")
+                logger.warning(f"HTTP-ошибка: {http_err}. "
+                               f"Повтор через {args.retry_delay} с")
                 time.sleep(args.retry_delay)
-            except Exception as ex:
-                logger.exception(f"Непредвиденная критическая ошибка в цикле воркера: {ex}")
+            except requests.exceptions.RequestException as re_err:
+                logger.warning(f"Сетевая ошибка: {re_err}. "
+                               f"Повтор через {args.retry_delay} с")
+                time.sleep(args.retry_delay)
+            except Exception as ex:  # noqa: BLE001
+                logger.exception(f"Непредвиденная ошибка в цикле воркера: {ex}")
                 time.sleep(3)
 
     except KeyboardInterrupt:

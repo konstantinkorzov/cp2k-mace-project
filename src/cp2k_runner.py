@@ -77,6 +77,15 @@ DEFAULT_BASIS = ELEMENTS.get("basis") or "DZVP-MOLOPT-SR-GTH"
 # Справочник главнее таблицы: одна правка — и CP2K, и панель видят одно и то же
 PSEUDOPOTENTIALS.update({sym: data["pseudopotential"]
                          for sym, data in ELEMENT_DEFAULTS.items()})
+# Базис — тоже свойство элемента: DZVP-MOLOPT-SR-GTH есть не для всех
+# элементов, и «один базис на всё» ломал бы такие системы на входе CP2K.
+BASIS_BY_ELEMENT = {sym: (data.get("basis") or DEFAULT_BASIS)
+                    for sym, data in ELEMENT_DEFAULTS.items()}
+
+
+def get_basis(element: str) -> str:
+    """Базис элемента: из справочника, иначе общий DEFAULT_BASIS."""
+    return BASIS_BY_ELEMENT.get(str(element)) or DEFAULT_BASIS
 
 
 # ---------- Шаблон CP2K (общий для воркера и мастера) ----------
@@ -363,7 +372,7 @@ def build_kinds_block(species: list[str]) -> str:
         seen.append(sym)
         blocks.append(
             f"    &KIND {sym}\n"
-            f"      BASIS_SET {DEFAULT_BASIS}\n"
+            f"      BASIS_SET {get_basis(sym)}\n"
             f"      POTENTIAL {get_potential(sym)}\n"
             f"    &END KIND"
         )

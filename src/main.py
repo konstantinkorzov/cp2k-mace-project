@@ -3668,32 +3668,63 @@ def sync_from_peer(peer: str) -> dict:
     return {"ok": not errors, "accepted": accepted, "errors": errors}
 
 
+def _peer_is_master(url: str) -> bool:
+    """По адресу действительно наш мастер? (подписанный /secure/hello)
+
+    Gossip-адрес приходит от чужого узла. Чтобы не превращать мастера в
+    SSRF-клиент к произвольному внутреннему сервису, требуем самоподпись
+    ключа узла: чужой сервис её не отдаст. Адрес — только http(s) и не
+    link-local/метаданные (см. netpolicy).
+    """
+    if secure is None:
+        return False                 # без транспорта проверить нельзя
+    try:
+        r = _peer_get(f"{url}/secure/hello", timeout=5)
+        if r.status_code != 200:
+            return False
+        return secure.verify_hello(r.json() or {}) is None
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _candidates_file() -> str:
     return os.path.join(RESULTS_ROOT, "peers_candidates.json")
 
 
 def _persist_candidates(urls: list[str]) -> None:
+    """Кандидаты (адреса, не подтвердившиеся как мастера) — накопительно."""
+    if not urls:
+        return
+    existing: list[str] = []
+    try:
+        with open(_candidates_file(), "r", encoding="utf-8") as f:
+            existing = [str(u) for u in (json.load(f) or [])]
+    except (OSError, ValueError):
+        existing = []
+    merged = sorted(set(existing) | set(urls))
     try:
         with open(_candidates_file(), "w", encoding="utf-8") as f:
-            json.dump(sorted(set(urls)), f, ensure_ascii=False, indent=2)
+            json.dump(merged, f, ensure_ascii=False, indent=2)
     except OSError as e:
         print(f"[Peer] ! не сохранил кандидатов: {e}")
 
 
 def _gossip_peers() -> list[str]:
-    """Обмен адресами с пирами — только в КАНДИДАТЫ, без автопина.
+    """Обмен адресами с пирами: проверенный адрес добавляется в активные.
 
-    Адрес от чужого узла превращал мастера в SSRF-клиент во внутреннюю сеть:
-    он сразу пиннился в peers.json и опрашивался (аудит-8, M4). Теперь
-    кандидаты проходят политику netpolicy и НЕ опрашиваются, пока админ не
-    добавит их вручную (`master-cli peers add` или панель).
+    Адрес приходит от чужого узла, поэтому две проверки:
+      1) netpolicy — только http(s), без link-local/облачных метаданных;
+      2) подписанный /secure/hello — это действительно наш мастер, а не
+         произвольный внутренний сервис (защита от слепого SSRF).
+    Не подтвердившиеся адреса складываются в candidates и не опрашиваются.
     """
     import netpolicy
 
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])]
+    added: list[str] = []
     candidates: list[str] = []
     for peer in list(known):
-        if len(known) + len(candidates) >= MAX_PEERS:
+        if len(known) + len(added) >= MAX_PEERS:
             break
         try:
             # /admin/* снаружи закрыт (401), поэтому спрашиваем публичный
@@ -3707,17 +3738,24 @@ def _gossip_peers() -> list[str]:
         for url in remote:
             normalized = _normalize_peer(url)
             if (not normalized or normalized in known
-                    or normalized in candidates):
+                    or normalized in added or normalized in candidates):
                 continue
             if not netpolicy.url_allowed(normalized):
                 print(f"[Peer] отвергнут адрес из gossip: {normalized!r}")
                 continue
-            candidates.append(normalized)
+            if not _peer_is_master(normalized):
+                candidates.append(normalized)
+                continue
+            added.append(normalized)
+    if added:
+        CONFIG["peers"] = known + added
+        _persist_peers(CONFIG["peers"])
+        print(f"[Peer] узнал новые адреса мастеров: {', '.join(added)}")
     if candidates:
         _persist_candidates(candidates)
-        print(f"[Peer] новые адреса в кандидатах (не опрашиваются, добавьте "
-              f"вручную): {', '.join(candidates)}")
-    return candidates
+        print(f"[Peer] не подтвердились как мастера (в кандидатах): "
+              f"{', '.join(candidates)}")
+    return added
 
 
 def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):

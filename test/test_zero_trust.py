@@ -3435,7 +3435,7 @@ def audit8_tests():
 
         main.RESULTS_ROOT = tmp
         main.CONFIG["peers"] = ["http://127.0.0.1:8000"]
-        old_get = main._peer_get
+        old_get, old_master = main._peer_get, main._peer_is_master
 
         class _R:
             status_code = 200
@@ -3446,17 +3446,34 @@ def audit8_tests():
                                   "http://169.254.169.254:80"]}
 
         main._peer_get = lambda *a, **k: _R()
+        main._peer_is_master = lambda u: False
         try:
-            cands = main._gossip_peers()
+            added = main._gossip_peers()
         finally:
-            main._peer_get = old_get
-        check("M4: gossip не добавляет адреса в активные пиры",
-              main.CONFIG["peers"] == ["http://127.0.0.1:8000"],
-              main.CONFIG["peers"])
-        check("M4: валидный адрес попал в кандидаты",
-              cands == ["http://10.1.2.3:8000"], cands)
-        check("M4: метаданные в кандидаты не попали",
-              "http://169.254.169.254:80" not in cands, cands)
+            main._peer_get, main._peer_is_master = old_get, old_master
+        with open(main._candidates_file(), encoding="utf-8") as f:
+            file_cands = json.load(f)
+        check("M4: неподтверждённый адрес не попадает в активные пиры",
+              main.CONFIG["peers"] == ["http://127.0.0.1:8000"] and added == [],
+              (main.CONFIG["peers"], added))
+        check("M4: он остаётся кандидатом",
+              "http://10.1.2.3:8000" in file_cands, file_cands)
+        check("M4: link-local/метаданные отбиты netpolicy",
+              "http://169.254.169.254:80" not in file_cands, file_cands)
+
+        # подтверждённый мастер (валидный /secure/hello) — добавляется сам
+        main._peer_get = lambda *a, **k: _R()
+        main._peer_is_master = lambda u: True
+        main.CONFIG["peers_file"] = os.path.join(tmp, "peers.json")
+        try:
+            added2 = main._gossip_peers()
+        finally:
+            main._peer_get, main._peer_is_master = old_get, old_master
+        check("M4: подтверждённый мастер добавлен в активные",
+              added2 == ["http://10.1.2.3:8000"]
+              and main.CONFIG["peers"] == ["http://127.0.0.1:8000",
+                                           "http://10.1.2.3:8000"],
+              (added2, main.CONFIG["peers"]))
 
         # ---------- L3: диаметр "0.000" не подменяется ----------
         try:
@@ -3487,6 +3504,81 @@ def audit8_tests():
         main.RESULTS_ROOT = saved_results
         main.CONFIG["peers"] = []
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def worker_multi_master_tests():
+    print("\n--- 53. Воркер: любой мастер, базис из справочника ---")
+    import threading
+
+    # ---------- базис по элементу ----------
+    check("базис: у каждого элемента справочника есть basis",
+          all(d.get("basis") for d in cp2k_runner.ELEMENT_DEFAULTS.values()),
+          [(s, d.get("basis")) for s, d in cp2k_runner.ELEMENT_DEFAULTS.items()])
+    saved = dict(cp2k_runner.BASIS_BY_ELEMENT)
+    try:
+        cp2k_runner.BASIS_BY_ELEMENT["Cu"] = "SZV-MOLOPT-SR-GTH"
+        block = cp2k_runner.build_kinds_block(["Cu", "O"])
+        check("базис: &KIND берёт базис элемента", "SZV-MOLOPT-SR-GTH" in block)
+        check("базис: элемент вне справочника — общий DEFAULT_BASIS",
+              "DZVP-MOLOPT-SR-GTH" in block and block.count("BASIS_SET") == 2,
+              block[:120].replace("\n", " "))
+    finally:
+        cp2k_runner.BASIS_BY_ELEMENT.clear()
+        cp2k_runner.BASIS_BY_ELEMENT.update(saved)
+
+    # ---------- ротация мастеров при выдаче задачи ----------
+    class _Resp:
+        def __init__(self, status, payload=None):
+            self.status_code = status
+            self._p = payload or {}
+
+        def json(self):
+            return self._p
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+    task = {"struct_id": "n2_d3_0001", "n_atoms": 2, "dim": 3, "cfg": {}}
+
+    def fake_get(url, params=None, timeout=None):
+        if url.startswith("http://m2"):
+            return _Resp(200, {"status": "ok", "task": task})
+        return _Resp(200, {"status": "empty"})
+
+    old_http, old_reg = worker._http, worker._register_once
+    worker._http = lambda: types.SimpleNamespace(get=fake_get, post=lambda *a, **k: None)
+    worker._register_once = lambda url, n, p, pub, w: {
+        "worker_id": "w" + url.rsplit("//", 1)[-1][:2], "session": "s"}
+    try:
+        sessions, lock = {}, threading.Lock()
+        url, rec, got, statuses = worker._fetch_task(
+            ["http://m1:8000", "http://m2:8000"], "name", "a" * 64, "b" * 64,
+            None, sessions, lock, logging.getLogger("mm"))
+    finally:
+        worker._http, worker._register_once = old_http, old_reg
+    check("воркер: задачу берёт у второго мастера, если первый пуст",
+          url == "http://m2:8000" and got is task, (url, statuses))
+    check("воркер: сессии заведены у обоих мастеров",
+          set(sessions) == {"http://m1:8000", "http://m2:8000"}, sessions)
+    check("воркер: пустой первый мастер зафиксирован в статусах",
+          any("http://m1:8000" in s for s in statuses), statuses)
+
+    # все пусты → задачи нет, но мастера опрошены
+    worker._http = lambda: types.SimpleNamespace(
+        get=lambda url, params=None, timeout=None: _Resp(200, {"status": "empty"}),
+        post=lambda *a, **k: None)
+    worker._register_once = lambda url, n, p, pub, w: {
+        "worker_id": "w", "session": "s"}
+    try:
+        sessions = {}
+        url2, rec2, task2, statuses2 = worker._fetch_task(
+            ["http://m1:8000", "http://m2:8000"], "name", "a" * 64, "b" * 64,
+            None, sessions, threading.Lock(), logging.getLogger("mm"))
+    finally:
+        worker._http, worker._register_once = old_http, old_reg
+    check("воркер: если задач нет у всех — возвращает None и статусы",
+          url2 is None and task2 is None and len(statuses2) == 2, statuses2)
 
 
 def elements_catalog_tests():
@@ -4049,6 +4141,7 @@ def _run_tests():
     config_help_tests()
     audit7_tests()
     audit8_tests()
+    worker_multi_master_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()
