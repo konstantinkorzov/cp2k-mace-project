@@ -1515,7 +1515,11 @@ def chain_header(element_dir: str) -> dict:
 
 
 def chain_build(element_dir: str):
-    """cp2k_build первого блока (None — цепочка пуста)."""
+    """cp2k_build первого блока (None — цепочка пуста).
+
+    Информационно: чем посчитана цепочка. Консенсусом не является (см.
+    verify_chain) — в одной цепочке допустимы блоки разных сборок.
+    """
     return chain_header(element_dir).get("cp2k_build")
 
 
@@ -1538,7 +1542,6 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
     expected_seq = 1
     chain_composition = None
     chain_diameter = None
-    chain_build = None
     chain_chemistry = None
 
     for b in blocks:
@@ -1561,15 +1564,12 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             problems.extend(f"{b['name']}: {p}" for p in validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 expected_n_atoms=b["n_atoms"]))
-            # Сборка CP2K и химия — свойства ЦЕПОЧКИ (v9): в одной цепочке
-            # все блоки посчитаны одной сборкой и по одному справочнику.
-            # Смена базиса/потенциала посреди цепочки — это другая цепочка.
-            if chain_build is None:
-                chain_build = header.get("cp2k_build")
-            elif header.get("cp2k_build") != chain_build:
-                problems.append(f"{b['name']}: cp2k_build "
-                                f"{header.get('cp2k_build')!r} != {chain_build!r} "
-                                f"(как в первом блоке)")
+            # Химия — свойство ЦЕПОЧКИ (v9): один справочник элементов на всю
+            # цепочку. Сборка CP2K в block_id есть (по ней блок воспроизводим
+            # побайтово), но цепочку она НЕ пинит: блок проверяется
+            # собственным прогоном от его .wfn, и решают числа в допусках,
+            # а не версия бинарника. Поэтому блоки разных сборок в одной
+            # цепочке допустимы.
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:

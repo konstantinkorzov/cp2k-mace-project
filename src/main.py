@@ -451,28 +451,30 @@ def _dry_run_cp2k_input() -> None:
 
 
 def _check_cp2k_build() -> None:
-    """Сборка CP2K — свойство ЦЕПОЧКИ, а не глобальный whitelist.
+    """Сборка CP2K: метка воспроизводимости, а не условие участия.
 
-    Раньше узел с «своей» сборкой (локальный CP2K, кластерный образ) вообще
-    не стартовал, а блоки такой сборки считались невалидными при чтении.
-    Теперь: совпала с цепочкой — работаем; цепочка пуста — начинаем её этой
-    сборкой и предупреждаем, что примут её только узлы с той же сборкой;
-    не совпала с непустой цепочкой — стоп (это другие числа и другой .wfn).
+    Раньше узел с «своей» сборкой (локальный CP2K, кластерный образ) либо не
+    стартовал, либо не мог читать собственные блоки. Теперь сборка входит в
+    block_id (по ней блок воспроизводим побайтово), но цепочку не пинит:
+    чужой блок проверяется собственным прогоном от его .wfn, и решают числа
+    в допусках. Функция только сообщает, чем посчитана цепочка.
     """
     build = CONFIG["cp2k_build"]
     pinned = chain_mod.chain_build(CONFIG["output_dir"])
-    # Пустая строка — «сборка не записана» (блоки утилит/старых тестов):
-    # это не повод отказывать в старте, цепочку продолжаем своей сборкой.
+    # Сборка — метка воспроизводимости, а не допуск: cp2k_build входит в
+    # block_id, но блок проверяется пересчётом от его .wfn, поэтому цепочку
+    # можно продолжать другой сборкой — числа всё равно сверяются. Здесь
+    # только говорим, чем посчитана цепочка.
     if pinned:
         if pinned != build:
-            print(f"[Master] ✗ цепочка {CONFIG['element']} посчитана сборкой:")
+            print(f"[Master] ⚠ цепочка {CONFIG['element']} начата сборкой:")
             print(f"          {pinned}")
-            print(f"          а этот узел — {build}")
-            print("[Master]   Сборка входит в block_id и определяет числа блока;")
-            print("[Master]   продолжить чужую цепочку своим CP2K нельзя.")
-            print("[Master]   Нужна эта сборка: соберите образ как в цепочке.")
-            sys.exit(4)
-        print(f"[Master] CP2K build совпадает с цепочкой: {pinned}")
+            print(f"          этот узел считает сборкой {build!r}")
+            print("[Master]   Сборка в block_id — для побайтовой воспроизводимости;")
+            print("[Master]   блоки проверяются пересчётом, расхождение в допусках")
+            print("[Master]   (E 0.02 эВ) — норма. Свой CP2K не требуется.")
+        else:
+            print(f"[Master] CP2K build совпадает с цепочкой: {pinned}")
         return
     if cp2k_runner.cp2k_build_allowed(build):
         print(f"[Master] CP2K build: {build}")
@@ -482,9 +484,9 @@ def _check_cp2k_build() -> None:
               "образа): в блоке будет «build не указан»")
         return
     print(f"[Master] ⚠ CP2K build {build} не в списке сетевых сборок.")
-    print("[Master]   Цепочка начнётся с этой сборки — её блоки примут только")
-    print("          узлы с той же сборкой (у каждой сборки своя цепочка).")
-    print("          Внести сборку в список сети: CP2K_ALLOW_BUILD=<digest>")
+    print("[Master]   Считать это не мешает: сборка пишется в block_id для")
+    print("          воспроизводимости, а блоки проверяются пересчётом.")
+    print("          Внести сборку в список сети можно так: CP2K_ALLOW_BUILD=<digest>")
     for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
         print(f"  • {allowed}")
 
@@ -3441,17 +3443,19 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if header.get("atom_diameter") != pinned_diameter:
             return False, [f"atom_diameter {header.get('atom_diameter')} != "
                            f"{pinned_diameter} (как в цепочке/конфиге)"]
-        # Химия и сборка — тоже свойства цепочки (v9): блок с другим базисом,
-        # потенциалом или другой сборкой CP2K не «продолжение», а другая
-        # цепочка. На пустой цепочке сверяем с конфигом узла (как диаметр).
+        # Химия — свойство цепочки (v9): блок с другим базисом/потенциалом
+        # это другая цепочка. На пустой цепочке сверяем с конфигом узла.
         pinned_chem = chain_mod.chain_chemistry(element_dir) or CONFIG.get("chemistry")
         if pinned_chem and header.get("chemistry") != pinned_chem:
             return False, ["химия блока (базис/потенциал/валентность) не "
                            "совпадает с цепочкой — это другая цепочка"]
-        pinned_build = chain_mod.chain_build(element_dir) or CONFIG.get("cp2k_build")
-        if pinned_build is not None and header.get("cp2k_build") != pinned_build:
-            return False, [f"сборка блока {header.get('cp2k_build')!r} != "
-                           f"{pinned_build!r} (как в цепочке/у узла)"]
+        # Сборка — НЕ гейт: cp2k_build входит в block_id (побайтовая
+        # воспроизводимость), но блок проверяется пересчётом от его .wfn.
+        # Разные сборки в одной цепочке допустимы, если сходятся числа.
+        block_build = header.get("cp2k_build")
+        if block_build != CONFIG.get("cp2k_build"):
+            print(f"[Master] блок {seq} посчитан сборкой {block_build!r}; "
+                  f"проверяю своей {CONFIG.get('cp2k_build')!r}")
 
         # Нечисловые/не-конечные величины — до скачивания blob и до DFT:
         # abs(nan - x) > tol даёт False, то есть NaN «совпадал» с любым

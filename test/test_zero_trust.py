@@ -1800,6 +1800,26 @@ def audit4_tests():
             if b["seq"] == 1:
                 os.remove(b["path"])
 
+        # ---------- v9: сборка не гейт, числа — да ----------
+        # Тот же кадр, но блок собран «другой сборкой»: принимаем по числам,
+        # потому что проверка идёт пересчётом от .wfn, а не по версии CP2K.
+        p1b = chain.write_block(edir, "Cu", 2, sha, rel,
+                                [chain.make_coinbase(1, master)],
+                                cp2k_version="x",
+                                cp2k_build="cluster@sha256:dead",
+                                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                                dft=dft1, nonce=3, atom_diameter=2.56,
+                                composition={"Cu": 1})
+        data1b = open(p1b, "rb").read()
+        os.remove(p1b)
+        cp2k_runner.verify_state_from_wfn = forces(0.0)
+        ok, why = main._accept_peer_block("http://peer9:8000", 1,
+                                          chain.ZERO_HASH, data1b)
+        check("v9: блок другой сборки принимается по числам", ok, why[:2])
+        for b in chain.list_blocks(edir):
+            if b["seq"] == 1:
+                os.remove(b["path"])
+
         # ---------- M3: карантин на отказ DFT ----------
         main._BAD_PEERS.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
@@ -3198,17 +3218,21 @@ def audit7_tests():
                   dict(chain.consensus.CP2K_PROFILE)))
 
         # ---------- L3: сборка CP2K ----------
-        # Сборка — свойство ЦЕПОЧКИ, а не глобальный whitelist: блок с другой
-        # сборкой пишется и читается, но цепочка перестаёт быть однородной.
+        # Сборка — метка воспроизводимости, а не допуск: блок с другой
+        # сборкой пишется, читается и не ломает цепочку. Числа проверяются
+        # пересчётом при приёме блока от пира (см. audit4_tests).
         p5 = block(3, 75, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
                    build="gcc -O0")
-        check("L3: чтение блока не зависит от списка сборок",
-              chain.verify_block(edir, p5)["ok"], chain.verify_block(edir, p5)["problems"][:2])
+        check("L3: чтение блока не зависит от сборки",
+              chain.verify_block(edir, p5)["ok"],
+              chain.verify_block(edir, p5)["problems"][:2])
+        h5, _d5, _t5, _n5 = chain.read_block(p5)
+        check("L3: сборка входит в block_id (побайтовая воспроизводимость)",
+              chain.block_id_of(dict(h5, cp2k_build="other")) != h5["block_id"])
         vc5 = chain.verify_chain(edir, "Cu")
-        check("L3: чужая сборка ломает однородность цепочки",
-              not vc5["ok"] and any("cp2k_build" in p for p in vc5["problems"]),
-              vc5["problems"][:2])
+        check("L3: сборка не пинится на цепочку",
+              vc5["ok"], vc5["problems"][:2])
         os.remove(p5)
         p6 = block(3, 76, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
