@@ -25,6 +25,10 @@ MAX_TXS_PER_BLOCK = 2_000
 DEFAULT_CONFIRMATIONS = 1
 # Зрелость coinbase — консенсус: выход блока N тратится не раньше N + 1.
 COINBASE_MATURITY = 1
+# Верхняя граница ОДНОЙ суммы выхода. Заведомо больше любой мыслимой эмиссии,
+# но достаточно мала, чтобы SQLite (INT64) и арифметика не переполнялись:
+# блок с 10^30 отклоняется консенсусом, а не исключением индекса (аудит-7, I2).
+MAX_OUTPUT_VALUE = 10 ** 15
 
 # atom_diameter попадает в заголовок и в block_id. В заголовке он хранится
 # СТРОКОЙ с ровно тремя знаками после точки: "2.560". Число 2.56 в JSON
@@ -152,6 +156,12 @@ def profile_mismatch(params) -> list[str]:
     if not isinstance(params, dict):
         return ["cp2k_params — не объект"]
     bad = []
+    extra = sorted(set(params) - set(PROFILE_KEYS))
+    if extra:
+        # Заголовок обязан быть каноничным: иначе в block_id можно утащить
+        # произвольные ключи и получить «один расчёт — два block_id»
+        # (аудит-7, L2).
+        bad.append(f"лишние ключи профиля: {', '.join(extra)}")
     for key in PROFILE_KEYS:
         want = CP2K_PROFILE[key]
         if key not in params:

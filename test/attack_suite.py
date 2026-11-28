@@ -67,7 +67,7 @@ def make_dft(element_dir, n_atoms=2, nonce=0, energy=-42.0):
 
 CP2K = {"cp2k_version": "2024.3",
         "cp2k_build": cp2k_runner.CP2K_BUILD_CPU,
-        "cp2k_params": dict(cp2k_runner.CP2K_PARAMS)}
+        "cp2k_params": dict(chain.consensus.CP2K_PROFILE)}
 
 
 def write_block(element_dir, txs, dft=None, sha=None, rel=None, n_atoms=2, nonce=0):

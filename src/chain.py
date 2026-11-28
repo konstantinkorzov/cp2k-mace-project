@@ -316,6 +316,21 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 ADDRESS_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
+def _input_key(item) -> tuple[str, int] | None:
+    """Ключ входа (txid, vout) либо None, если поля битые.
+
+    `vout: null` в блоке раньше давал TypeError вместо вердикта (аудит-7, M1).
+    """
+    if not isinstance(item, dict):
+        return None
+    tid, vout = item.get("txid"), item.get("vout")
+    if not isinstance(tid, str) or not SHA_RE.match(tid):
+        return None
+    if type(vout) is not int or vout < 0:
+        return None
+    return (tid, vout)
+
+
 def invalid_outputs(tx: dict) -> list[str]:
     """Выходы: конечное положительное число и непустой адрес (как в Bitcoin).
 
@@ -333,6 +348,9 @@ def invalid_outputs(tx: dict) -> list[str]:
             problems.append(f"выход {vout}: сумма {value!r} — не целое число")
         elif value <= 0:
             problems.append(f"выход {vout}: сумма {value} должна быть > 0")
+        elif value > consensus.MAX_OUTPUT_VALUE:
+            problems.append(f"выход {vout}: сумма {value} больше предела "
+                            f"{consensus.MAX_OUTPUT_VALUE}")
         addr = out.get("address")
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
             problems.append(f"выход {vout}: адрес должен быть 64 hex (sha256 ключа)")
@@ -571,7 +589,9 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
             txid = tx.get("txid") or txid_of(tx)
             if tx.get("type") != "coinbase":
                 for i in tx.get("inputs", []):
-                    utxo.pop((i.get("txid"), int(i.get("vout", -1))), None)
+                    key = _input_key(i)
+                    if key is not None:
+                        utxo.pop(key, None)
             for vout, out in enumerate(tx.get("outputs") or []):
                 if not isinstance(out, dict):
                     continue
@@ -892,6 +912,21 @@ def _is_number(value) -> bool:
            not (isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))))
 
 
+_BUILD_UNKNOWN_MARK = "build не указан"
+
+
+def _build_allowed(build: str) -> bool:
+    """Сборка из сетевого списка; пустая и «не указана» — документированный режим.
+
+    Значение self-reported, но мусор («gcc -O0») в блок пускать незачем:
+    числа такого блока всё равно никто не воспроизведёт.
+    """
+    if not build or _BUILD_UNKNOWN_MARK in build:
+        return True
+    import cp2k_runner
+    return cp2k_runner.cp2k_build_allowed(build)
+
+
 def validate_header(header: dict, *, expected_seq: int | None = None,
                     expected_system: str | None = None,
                     expected_n_atoms: int | None = None) -> list[str]:
@@ -1000,6 +1035,9 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     build = header.get("cp2k_build")
     if not isinstance(build, str):
         problems.append("cp2k_build — не строка")
+    elif not _build_allowed(build):
+        problems.append(f"cp2k_build {build!r} — сборка не из списка сети "
+                        f"(аудит-7, L3)")
     params = header.get("cp2k_params")
     if not isinstance(params, dict) or not params:
         problems.append("cp2k_params — не непустой объект")
@@ -1119,18 +1157,36 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         work = dict(utxo)
 
     block_fee = 0
+    seen_tids: set[str] = set()
     for tx in txs:
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(f"{label}: txid транзакции не совпадает с содержимым")
+        if tid in seen_tids:
+            # Один и тот же txid дважды — это либо дубль работы, либо попытка
+            # раздуть блок (аудит-7, L1).
+            problems.append(f"{label}: txid {str(tid)[:12]}… повторяется в блоке")
+        seen_tids.add(tid)
         problems.extend(f"{label}: {p}" for p in invalid_outputs(tx))
+        outputs = tx.get("outputs")
+        if not isinstance(outputs, list) or not outputs:
+            problems.append(f"{label}: у транзакции нет выходов")
         if tx.get("type") == "coinbase":
             _utxo_apply(work, tx, tid, height)
             continue
 
+        inputs = tx.get("inputs")
+        if not isinstance(inputs, list) or not inputs:
+            # Пустой transfer (0 входов, 0 выходов) проходил раньше и давал
+            # блок из мусорных tx с одинаковым txid (аудит-7, L1).
+            problems.append(f"{label}: у перевода нет входов")
         total_in = 0
-        for i in tx.get("inputs", []):
-            key = (i.get("txid"), int(i.get("vout", -1)))
+        for i in inputs or []:
+            key = _input_key(i)
+            if key is None:
+                problems.append(f"{label}: вход {str(i)[:40]}… некорректен "
+                                f"(нужен txid 64 hex и целый vout >= 0)")
+                continue
             if key not in work:
                 problems.append(f"{label}: вход {key} ссылается на неизвестный/потраченный выход")
                 continue
@@ -1426,81 +1482,13 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
                 except Exception as e:  # noqa: BLE001
                     problems.append(f"{b['name']}: файл состояния не читается ({e})")
 
-        coinbases = [t for t in txs if t.get("type") == "coinbase"]
-        if len(coinbases) != 1:
-            problems.append(f"{b['name']}: coinbase-транзакций {len(coinbases)}, ожидается 1")
-        transfers = [t for t in txs if t.get("type") != "coinbase"]
-        if len(transfers) > MAX_TXS_PER_BLOCK:
-            problems.append(f"{b['name']}: {len(transfers)} переводов > {MAX_TXS_PER_BLOCK}")
-
-        block_fee = 0
-        for tx in txs:
-            tid = tx.get("txid") or txid_of(tx)
-            if tid != txid_of(tx):
-                problems.append(f"{b['name']}: txid транзакции не совпадает с содержимым")
-            problems.extend(f"{b['name']}: {p}" for p in invalid_outputs(tx))
-            if tx.get("type") == "coinbase":
-                continue
-
-            total_in = 0
-            for i in tx.get("inputs", []):
-                key = (i.get("txid"), int(i.get("vout", -1)))
-                if key not in utxo:
-                    problems.append(f"{b['name']}: вход {key} ссылается на "
-                                    f"неизвестный/потраченный выход")
-                    continue
-                info = utxo.pop(key)
-                total_in += int(info["value"])
-                if (info.get("coinbase")
-                        and b["seq"] - int(info.get("height") or 0) < COINBASE_MATURITY):
-                    problems.append(f"{b['name']}: вход {key} — незрелый coinbase")
-
-                pub_hex, sig_hex = i.get("public_key"), i.get("signature")
-                if not pub_hex or not sig_hex:
-                    problems.append(f"{b['name']}: вход {key} без подписи")
-                    continue
-                try:
-                    pub = bytes.fromhex(pub_hex)
-                    sig = bytes.fromhex(sig_hex)
-                except ValueError:
-                    problems.append(f"{b['name']}: вход {key}: публичный ключ/подпись не hex")
-                    continue
-                if crypto.address_from_public(pub) != info["address"]:
-                    problems.append(f"{b['name']}: вход {key}: ключ не соответствует адресу")
-                elif not crypto.verify(pub, bytes.fromhex(tid), sig):
-                    problems.append(f"{b['name']}: вход {key}: неверная подпись")
-
-            total_out = sum_outputs(tx)
-            if total_in < total_out:
-                problems.append(f"{b['name']}: сумма входов {total_in} < суммы выходов {total_out}")
-            block_fee += max(0, total_in - total_out)
-
-        if coinbases:
-            # coinbase.height обязан совпадать с высотой блока: иначе txid
-            # coinbase (height в него не входит) повторяется у двух блоков и
-            # UTXO-ключ переиспользуется — история монет становится двусмысленной.
-            cb_height = coinbases[0].get("height")
-            if type(cb_height) is not int or cb_height != b["seq"]:
-                problems.append(
-                    f"{b['name']}: coinbase.height {cb_height!r} != высоты блока "
-                    f"{b['seq']}")
-            cb_value = sum_outputs(coinbases[0])
-            if cb_value > coinbase_cap(b["n_atoms"], block_fee):
-                problems.append(f"{b['name']}: coinbase {cb_value} > "
-                                f"{coinbase_cap(b['n_atoms'], block_fee)}")
-
-        for tx in txs:
-            tid = tx.get("txid") or txid_of(tx)
-            for vout, out in enumerate(tx.get("outputs") or []):
-                # Выход без адреса — не повод падать трейсбеком: это дефект
-                # блока, и он должен попасть в список проблем (аудит-6, F4).
-                if not isinstance(out, dict) or not isinstance(out.get("address"), str):
-                    problems.append(f"{b['name']}: выход {str(tid)[:8]}…:{vout} без адреса")
-                    continue
-                utxo[(tid, vout)] = {
-                    "value": out.get("value") if type(out.get("value")) is int else 0,
-                    "address": out["address"], "height": b["seq"],
-                    "coinbase": tx.get("type") == "coinbase"}
+        # Правила блока — ОДНА функция на приём и на проверку истории.
+        # Раньше здесь был свой цикл (выходы добавлялись после всех tx), и
+        # блок с тратой выхода того же блока проходил verify_block, но валил
+        # verify_chain — узел потом не стартовал (аудит-7, H1).
+        _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
+                                    height=b["seq"], n_atoms=b["n_atoms"])
+        problems.extend(tx_problems)
 
         expected_prev = header.get("block_id") or ""
         expected_seq += 1

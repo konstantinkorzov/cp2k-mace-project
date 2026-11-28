@@ -1047,6 +1047,17 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
         if not ok:
             drop.append(tid)          # мусор: его и так нельзя включить
             continue
+        # Вход, созданный в ЭТОМ же блоке, не включаем: цепочка «родитель →
+        # ребёнок» внутри блока валит verify_chain (аудит-7, H1). Остаётся в
+        # мемпуле до следующего блока.
+        fresh = False
+        for i in tx.get("inputs") or []:
+            info = utxo.get((i["txid"], int(i["vout"])))
+            if info is not None and int(info.get("height") or 0) >= height:
+                fresh = True
+                break
+        if fresh:
+            continue
         total_in = 0
         for i in tx["inputs"]:
             total_in += int(utxo.pop((i["txid"], int(i["vout"])))["value"])
@@ -2538,6 +2549,7 @@ _READY_HITS_ALL: list[float] = []
 _READY_SEEN: dict[str, float] = {}
 _READY_SEEN_MAX = 20000
 QUOTA_WINDOW_SEC = 3600
+QUOTA_MAX_KEYS = 4096
 
 
 def _reset_ready_quota():
@@ -2575,19 +2587,43 @@ def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
                 or (bool(ip) and len(ip_hits) >= READY_QUOTA_PER_IP_PER_HOUR))
         if over:
             # чистим окна, но НЕ записываем попытку
-            _READY_HITS[key] = hits
-            _READY_HITS_ALL[:] = total
-            if ip:
-                _READY_HITS_IP[ip] = ip_hits
+            _remember_quota(key, hits, ip, ip_hits, total)
             return False
         hits.append(now)
         total.append(now)
-        _READY_HITS[key] = hits
-        _READY_HITS_ALL[:] = total
         if ip:
             ip_hits.append(now)
-            _READY_HITS_IP[ip] = ip_hits
+        _remember_quota(key, hits, ip, ip_hits, total)
     return True
+
+
+def _remember_quota(key: str, hits: list[float], ip: str,
+                    ip_hits: list[float], total: list[float]) -> None:
+    """Сохраняет окна квот, не давая словарям расти по числу воркеров/IP.
+
+    Раньше запись создавалась на каждого воркера навсегда (аудит-7, L4):
+    пустые окна теперь удаляются, а при переполнении вытесняются давние.
+    """
+    if hits:
+        _READY_HITS[key] = hits
+    else:
+        _READY_HITS.pop(key, None)
+    _READY_HITS_ALL[:] = total
+    if ip:
+        if ip_hits:
+            _READY_HITS_IP[ip] = ip_hits
+        else:
+            _READY_HITS_IP.pop(ip, None)
+    # Просроченные окна убираем всегда: словарь не должен хранить запись на
+    # каждого воркера/IP вечно (аудит-7, L4). Стоимость — обход нескольких
+    # сотен ключей на одну приёмку (а приёмка стоит прогона CP2K).
+    now = time.time()
+    for k, v in list(_READY_HITS.items()):
+        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
+            _READY_HITS.pop(k, None)
+    for k, v in list(_READY_HITS_IP.items()):
+        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
+            _READY_HITS_IP.pop(k, None)
 
 
 def _ready_quota_ok(worker_id: str) -> bool:
@@ -4055,7 +4091,9 @@ def admin_chain(verify: bool = False, token: str | None = None):
     blocks = chain_mod.list_blocks(CONFIG["output_dir"])
     result = {
         "element": element,
-        "blocks": [{k: b[k] for k in ("seq", "element", "n_atoms", "name")}
+        # list_blocks отдаёт "system" (слаг цепочки), а не "element":
+        # ключ "element" давал KeyError на первой же высоте (аудит-7, L5).
+        "blocks": [{k: b[k] for k in ("seq", "system", "n_atoms", "name")}
                    for b in blocks],
     }
     if verify:
@@ -4274,6 +4312,19 @@ def _main_impl():
             print(f"  - {p}")
         sys.exit(3)
     print(f"[Master] Цепочка блоков: {chk['blocks']} блок(ов), целая")
+    # Индекс — производное: сверяем COUNT/SUM UTXO с файлами (O(n), только на
+    # старте). Расхождение — перестройка, а не молча неверные балансы.
+    try:
+        import chain_index as chain_index_mod
+        parity = chain_index_mod.assert_parity(CONFIG["output_dir"])
+        if parity["ok"]:
+            print(f"[Master] Индекс UTXO: {parity['index'][0]} выходов, "
+                  f"сумма {parity['index'][1]} — совпадает с файлами")
+        else:
+            print(f"[Master] ⚠ индекс UTXO расходился с файлами "
+                  f"({parity['reason']}) — пересобран из блоков")
+    except Exception as e:  # noqa: BLE001
+        print(f"[Master] ! сверка индекса не удалась: {e}")
 
     CONFIG["cp2k_version"] = cp2k_runner.cp2k_version(CONFIG)
     CONFIG["cp2k_build"] = cp2k_runner.cp2k_build(CONFIG)

@@ -208,11 +208,16 @@ def _set_applied(conn, seq: int, block_id: str) -> None:
                      (key, value))
 
 
+_SQLITE_INT_MAX = 2 ** 63 - 1
+
+
 def _row_of(out: dict) -> tuple[int, str, int, int] | None:
     if not isinstance(out, dict):
         return None
     value = out.get("value")
-    value = value if type(value) is int else 0
+    # Значение вне INT64 не должно ронять индекс исключением до консенсусной
+    # проверки (аудит-7, I2): кладём 0, блок всё равно отклонится по пределу.
+    value = value if (type(value) is int and 0 <= value <= _SQLITE_INT_MAX) else 0
     addr = out.get("address") if isinstance(out.get("address"), str) else ""
     return value, addr, 0, 0
 
@@ -466,6 +471,50 @@ def utxo_view(element_dir: str, before_seq: int | None = None) -> UtxoView:
         base = chain.utxo_set_files(element_dir, before_seq=int(before_seq))
         return UtxoView(element_dir, None, before_seq=before_seq, base=base)
     return UtxoView(element_dir, conn, before_seq=before_seq)
+
+
+def rebuild_utxo(element_dir: str) -> int:
+    """Полная перестройка таблицы UTXO из файлов блоков."""
+    blocks = list_blocks(element_dir)
+    with _LOCK:
+        conn = _connect(element_dir)
+        try:
+            _rebuild_to(conn, blocks, len(blocks))
+        finally:
+            conn.close()
+    return len(blocks)
+
+
+def assert_parity(element_dir: str, repair: bool = True) -> dict:
+    """Сверка индекса UTXO с пересчётом из файлов (COUNT и SUM).
+
+    Индекс — производное, но правка/порча index.db раньше давала неверные
+    балансы молча (аудит-7, I1). Пересчёт O(n), поэтому вызывается на старте,
+    а не на каждом запросе.
+    """
+    import chain
+
+    files = chain.utxo_set_files(element_dir)
+    want_sum = sum(int(v["value"]) for v in files.values())
+    blocks = list_blocks(element_dir)
+    with _LOCK:
+        conn = _connect(element_dir)
+        try:
+            _ensure_synced(conn, blocks)
+            row = conn.execute(
+                "SELECT COUNT(*) AS c, COALESCE(SUM(value), 0) AS s FROM utxo"
+            ).fetchone()
+            got = (int(row["c"]), int(row["s"]))
+        finally:
+            conn.close()
+    want = (len(files), want_sum)
+    info = {"ok": got == want, "index": got, "files": want}
+    if not info["ok"]:
+        info["reason"] = f"индекс {got} != файлов {want}"
+        if repair:
+            rebuild_utxo(element_dir)
+            info["rebuilt"] = True
+    return info
 
 
 def balances_by_address(element_dir: str) -> dict[str, int]:

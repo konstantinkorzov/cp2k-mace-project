@@ -655,7 +655,7 @@ def chain_tests():
         worker = "b" * 64
         cp2k = {"cp2k_version": "2024.3",
                 "cp2k_build": cp2k_runner.CP2K_BUILD_CPU,
-                "cp2k_params": dict(cp2k_runner.CP2K_PARAMS)}
+                "cp2k_params": dict(chain.consensus.CP2K_PROFILE)}
 
         p1 = chain.write_block(tmp, "Cu", 2, sha1, rel1,
                                [chain.make_coinbase(1, master)],
@@ -716,8 +716,8 @@ def chain_tests():
               "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
         p_rank = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
-        check("v8: mpi_ranks в блоке не считается расхождением профиля",
-              not any("не совпадают" in p for p in p_rank), p_rank[:2])
+        check("v8: лишний ключ профиля (mpi_ranks) отвергается",
+              any("лишние ключи" in p for p in p_rank), p_rank[:2])
         check("расписание: высота 10 → n=3, высота 0 → n=2",
               main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
               and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
@@ -1581,8 +1581,8 @@ def audit3_tests():
         bpath = chain.write_block(
             edir, "Cu", 2, sha, rel,
             [chain.make_coinbase(1, "a" * 64)],
-            cp2k_version="2024.3", cp2k_build="test",
-            cp2k_params=dict(cp2k_runner.CP2K_PARAMS), dft=dft, nonce=11,
+            cp2k_version="2024.3", cp2k_build="",
+            cp2k_params=dict(chain.consensus.CP2K_PROFILE), dft=dft, nonce=11,
             atom_diameter=2.56, composition={"Cu": 1})
 
         def fake_verify(coords, wfn_path, cfg, project=None):
@@ -1766,8 +1766,8 @@ def audit4_tests():
                 "geometry": issued["coords"], "species": issued["species"]}
         p1 = chain.write_block(edir, "Cu", 2, sha, rel,
                                [chain.make_coinbase(1, master)],
-                               cp2k_version="x", cp2k_build="y",
-                               cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                               cp2k_version="x", cp2k_build="",
+                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft1, nonce=3, atom_diameter=2.56,
                                composition={"Cu": 1})
         data1 = open(p1, "rb").read()
@@ -1811,8 +1811,8 @@ def audit4_tests():
         cp2k_runner.verify_state_from_wfn = forces(0.0)
         p1 = chain.write_block(edir, "Cu", 2, sha, rel,
                                [chain.make_coinbase(1, master)],
-                               cp2k_version="x", cp2k_build="y",
-                               cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                               cp2k_version="x", cp2k_build="",
+                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft1, nonce=3, atom_diameter=2.56,
                                composition={"Cu": 1})
         reward = chain.build_wallet_transfer(wallet, edir, "c" * 64, 1_000_000,
@@ -1825,8 +1825,8 @@ def audit4_tests():
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.1]],
                 "geometry": issued2["coords"], "species": issued2["species"]}
         p2 = chain.write_block(edir, "Cu", 2, sha, rel, [cb2, reward],
-                               cp2k_version="x", cp2k_build="y",
-                               cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                               cp2k_version="x", cp2k_build="",
+                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft2, nonce=4, atom_diameter=2.56,
                                composition={"Cu": 1})
         v = chain.verify_block(edir, p2)          # без utxo= — как в API/CLI
@@ -1846,8 +1846,8 @@ def audit4_tests():
             seed=chain.geometry_seed(hdr3["prev_id"], 5))
         p3 = chain.write_block(edir, "Cu", 2, sha, rel,
                                [chain.make_coinbase(3, master)],
-                               cp2k_version="x", cp2k_build="y",
-                               cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                               cp2k_version="x", cp2k_build="",
+                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft={"energy_ev": -1.0,
                                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                                     "geometry": geom3,
@@ -1994,8 +1994,8 @@ def audit5_tests():
                 "geometry": issued["coords"], "species": issued["species"]}
         p1 = chain.write_block(edir, "Cu", 2, sha, rel,
                                [chain.make_coinbase(1, master)],
-                               cp2k_version="x", cp2k_build="y",
-                               cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                               cp2k_version="x", cp2k_build="",
+                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft1, nonce=3, atom_diameter=2.56,
                                composition={"Cu": 1})
         head1 = chain.read_block(p1)[0]["block_id"]
@@ -2017,8 +2017,8 @@ def audit5_tests():
             body.update(override)
             path = chain.write_block(edir, "Cu", 2, sha, rel,
                                      [chain.make_coinbase(2, master)],
-                                     cp2k_version="x", cp2k_build="y",
-                                     cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                                     cp2k_version="x", cp2k_build="",
+                                     cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                      dft=body, nonce=nonce,
                                      atom_diameter=diameter,
                                      composition={"Cu": 1})
@@ -2078,8 +2078,8 @@ def audit5_tests():
                  "species": ["Cu", "Cu"]}
         p_cb = chain.write_block(edir, "Cu", 2, sha, rel,
                                  [chain.make_coinbase(99, master)],
-                                 cp2k_version="x", cp2k_build="y",
-                                 cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                                 cp2k_version="x", cp2k_build="",
+                                 cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                  dft=dft15, nonce=15, atom_diameter=2.56,
                                  composition={"Cu": 1})
         v = chain.verify_block(edir, p_cb)
@@ -2092,8 +2092,8 @@ def audit5_tests():
             dict(hdr15, nonce=16)).tolist())
         p_reuse = chain.write_block(edir, "Cu", 2, sha, rel,
                                     [chain.make_coinbase(1, master)],
-                                    cp2k_version="x", cp2k_build="y",
-                                    cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                                    cp2k_version="x", cp2k_build="",
+                                    cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                     dft=dft16, nonce=16, atom_diameter=2.56,
                                     composition={"Cu": 1})
         probs = chain.verify_chain(edir, "Cu")["problems"]
@@ -2303,8 +2303,8 @@ def audit5_d_tests():
                                "species": ["Cu", "Cu"]},
                           nonce=7, atom_diameter=2.56,
                           composition={"Cu": 1},
-                          cp2k_version="x", cp2k_build="y",
-                          cp2k_params=dict(cp2k_runner.CP2K_PARAMS))
+                          cp2k_version="x", cp2k_build="",
+                          cp2k_params=dict(chain.consensus.CP2K_PROFILE))
 
         def signed(inputs, outputs):
             tx = chain.make_transfer(inputs, outputs)
@@ -2459,8 +2459,8 @@ def chain_index_tests():
             return chain.write_block(
                 tmp, "Cu", n_atoms, sha, "blobs/" + sha + ".wfn",
                 [chain.make_coinbase(seq, "a" * 64)],
-                cp2k_version="x", cp2k_build="y",
-                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                cp2k_version="x", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
                      "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
                      "geometry": chain.expected_geometry(hdr).tolist(),
@@ -2547,8 +2547,8 @@ def chain_utxo_index_tests():
             sha = wfn(seq)
             return chain.write_block(
                 tmp, "Cu", n_atoms, sha, "blobs/" + sha + ".wfn", txs,
-                cp2k_version="x", cp2k_build="y",
-                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                cp2k_version="x", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
                      "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
                      "geometry": chain.expected_geometry(hdr).tolist(),
@@ -2718,8 +2718,8 @@ def audit6_tests():
         cb["outputs"].append({"value": 5})          # выход без адреса
         cb["txid"] = chain.txid_of(cb)
         p = chain.write_block(edir, "Cu", 2, sha, rel, [cb],
-                              cp2k_version="x", cp2k_build="y",
-                              cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                              cp2k_version="x", cp2k_build="",
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                               dft={"energy_ev": -1.0,
                                    "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                                    "geometry": chain.expected_geometry(hdr).tolist(),
@@ -2734,7 +2734,8 @@ def audit6_tests():
         check("F4: verify_chain не падает на выходе без адреса",
               not raised, probs[:2])
         check("F4: проблема попала в список",
-              any("без адреса" in p for p in probs), probs[:3])
+              any("адрес должен быть 64 hex" in p or "без адреса" in p
+                  for p in probs), probs[:3])
         try:
             chain.utxo_set_files(edir)
             ok = True
@@ -2793,8 +2794,8 @@ def audit6_tests():
                  "composition": {"Ag": 1}}
         p29 = chain.write_block(edir2, "Ag", 2, sha2, rel2,
                                 [chain.make_coinbase(1, "b" * 64)],
-                                cp2k_version="x", cp2k_build="y",
-                                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                                cp2k_version="x", cp2k_build="",
+                                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                 dft={"energy_ev": -1.0,
                                      "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                                      "geometry": chain.expected_geometry(hdr29).tolist(),
@@ -2855,8 +2856,8 @@ def audit6_batch3_tests():
             sha = wfn(seq)
             return chain.write_block(
                 tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn", txs,
-                cp2k_version="x", cp2k_build="y",
-                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                cp2k_version="x", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
                      "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                      "geometry": chain.expected_geometry(hdr).tolist(),
@@ -3039,6 +3040,200 @@ def config_help_tests():
     check("help(cluster) непустой", bool(cfg.help("cluster").strip()))
     check("вложенный help не мешает чтению execution",
           (cfg.get("cluster") or {}).get("execution", {}).get("mpi_ranks") is not None)
+
+
+def audit7_tests():
+    print("\n--- 51. Аудит 7: единые правила tx, канонизация, индекс ---")
+    import sqlite3
+
+    import chain_index
+
+    tmp = tempfile.mkdtemp(prefix="audit7_")
+    edir = os.path.join(tmp, "Cu")
+    os.makedirs(edir, exist_ok=True)
+    saved_dir = main.CONFIG.get("output_dir")
+    main.CONFIG["output_dir"] = edir
+    try:
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = crypto.address_from_public(pub)
+
+        def wfn(seq):
+            p = os.path.join(edir, f"w{seq}.wfn")
+            with open(p, "wb") as f:
+                f.write(b"R" + bytes([seq]) * 1500)
+            return chain.store_blob(edir, p)[0]
+
+        def block(seq, nonce, prev, txs, build=""):
+            hdr = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}}
+            sha = wfn(seq)
+            return chain.write_block(
+                edir, "Cu", 2, sha, "blobs/" + sha + ".wfn", txs,
+                cp2k_version="2024.3", cp2k_build=build,
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
+
+        def signed(inputs, outputs):
+            tx = chain.make_transfer(inputs, outputs)
+            tid = chain.txid_of(tx)
+            for i in tx["inputs"]:
+                i["public_key"] = pub.hex()
+                i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+            tx["txid"] = chain.txid_of(tx)
+            return tx
+
+        # ---------- H1: приём и история считают одинаково ----------
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        p1 = block(1, 71, chain.ZERO_HASH, [cb1])
+        h1 = chain.read_block(p1)[0]["block_id"]
+        parent = signed([{"txid": chain.txid_of(cb1), "vout": 0}],
+                        [{"value": 1_000, "address": addr}])
+        child = signed([{"txid": parent["txid"], "vout": 0}],
+                       [{"value": 900, "address": addr}])
+
+        # мемпул на UTXO ДО записи блока 2: ребёнок не должен попасть в тот же блок
+        main.MEMPOOL.clear()
+        main.MEMPOOL[parent["txid"]] = dict(parent)
+        main.MEMPOOL[child["txid"]] = dict(child)
+        included, _fee = main._drain_mempool(
+            chain.utxo_view(edir), 2, 0)
+        check("H1: мемпул не включает ребёнка в тот же блок",
+              len(included) == 1 and included[0]["txid"] == parent["txid"],
+              [t["txid"][:8] for t in included])
+        check("H1: ребёнок остался в мемпуле",
+              child["txid"] in main.MEMPOOL, sorted(main.MEMPOOL))
+        main.MEMPOOL.clear()
+
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
+        p2 = block(2, 72, h1, [cb2, parent, child])
+        vb = chain.verify_block(edir, p2)
+        vc = chain.verify_chain(edir, "Cu")
+        check("H1: блок «родитель → ребёнок» проходит verify_block", vb["ok"],
+              vb["problems"][:2])
+        check("H1: и verify_chain согласен с ним", vc["ok"], vc["problems"][:2])
+
+        # ---------- L1: пустой transfer и дубли txid ----------
+        empty = {"type": "transfer", "inputs": [], "outputs": []}
+        empty["txid"] = chain.txid_of(empty)
+        p3 = block(3, 73, chain.read_block(p2)[0]["block_id"],
+                   [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), empty])
+        v3 = chain.verify_block(edir, p3)
+        check("L1: пустой transfer отвергается",
+              (not v3["ok"]) and any("нет входов" in p for p in v3["problems"]),
+              v3["problems"][:2])
+        os.remove(p3)
+
+        dupe = dict(empty, type="transfer")
+        p4 = block(3, 74, chain.read_block(p2)[0]["block_id"],
+                   [chain.make_coinbase(3, addr, chain.COINBASE_VALUE),
+                    dict(dupe), dict(dupe)])
+        v4 = chain.verify_block(edir, p4)
+        check("L1: дубль txid в блоке отвергается",
+              any("повторяется" in p for p in v4["problems"]), v4["problems"][:2])
+        os.remove(p4)
+
+        # ---------- L2: лишние ключи профиля ----------
+        check("L2: лишний ключ в профиле — расхождение",
+              bool(chain.consensus.profile_mismatch(
+                  dict(chain.consensus.CP2K_PROFILE, mpi_ranks=8))))
+        check("L2: ровно профиль — совпадает",
+              not chain.consensus.profile_mismatch(
+                  dict(chain.consensus.CP2K_PROFILE)))
+
+        # ---------- L3: сборка CP2K ----------
+        p5 = block(3, 75, chain.read_block(p2)[0]["block_id"],
+                   [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
+                   build="gcc -O0")
+        v5 = chain.verify_block(edir, p5)
+        check("L3: чужая сборка (gcc -O0) отвергается",
+              any("сборка не из списка" in p for p in v5["problems"]),
+              v5["problems"][:2])
+        os.remove(p5)
+        p6 = block(3, 76, chain.read_block(p2)[0]["block_id"],
+                   [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
+                   build="2024.3 (build не указан)")
+        check("L3: «build не указан» допускается",
+              chain.verify_block(edir, p6)["ok"])
+        os.remove(p6)
+
+        # ---------- M1: vout=null ----------
+        bad_tx = {"type": "transfer",
+                  "inputs": [{"txid": "ab" * 32, "vout": None}],
+                  "outputs": [{"value": 1, "address": addr}]}
+        bad_tx["txid"] = chain.txid_of(bad_tx)
+        p7 = block(3, 77, chain.read_block(p2)[0]["block_id"],
+                   [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), bad_tx])
+        try:
+            vc1 = chain.verify_chain(edir, "Cu")
+            raised = False
+        except Exception as e:  # noqa: BLE001
+            vc1, raised = {"problems": [str(e)]}, True
+        check("M1: verify_chain не падает на vout=null",
+              not raised, vc1["problems"][:2])
+        check("M1: проблема попала в список",
+              any("некорректен" in p or "неизвестный" in p
+                  for p in vc1["problems"]), vc1["problems"][:3])
+        os.remove(p7)
+
+        # ---------- I2: гигантская сумма ----------
+        huge = chain.make_coinbase(3, addr, 10 ** 30)
+        p8 = block(3, 78, chain.read_block(p2)[0]["block_id"], [huge])
+        try:
+            v8 = chain.verify_block(edir, p8)
+            raised = False
+        except Exception as e:  # noqa: BLE001
+            v8, raised = {"problems": [str(e)]}, True
+        check("I2: сумма 10^30 отклоняется без исключения",
+              (not raised) and (not v8["ok"])
+              and any("предела" in p for p in v8["problems"]), v8["problems"][:2])
+        os.remove(p8)
+
+        # ---------- L5: админка на непустой цепочке ----------
+        try:
+            r = main.admin_chain(False)
+            keys = set((r.get("blocks") or [{}])[0])
+            ok = "system" in keys
+        except Exception as e:  # noqa: BLE001
+            ok, keys = False, [f"{type(e).__name__}: {e}"]
+        check("L5: /admin/chain работает на непустой цепочке", ok, keys)
+
+        # ---------- L4: словари квот не растут ----------
+        main._reset_ready_quota()
+        now = time.time()
+        with main._READY_LOCK:
+            main._READY_HITS["normal:old"] = [now - 7200]
+            main._READY_HITS_IP["10.9.9.9"] = [now - 7200]
+        main._verify_quota_ok("fresh", "normal")
+        with main._READY_LOCK:
+            stale_worker = "normal:old" in main._READY_HITS
+            stale_ip = "10.9.9.9" in main._READY_HITS_IP
+        check("L4: просроченные окна квот удаляются",
+              not stale_worker and not stale_ip, (stale_worker, stale_ip))
+        main._reset_ready_quota()
+
+        # ---------- I1: паритет индекса ----------
+        chain_index.rebuild_utxo(edir)
+        conn = sqlite3.connect(chain_index.db_path(edir))
+        with conn:
+            conn.execute("UPDATE utxo SET value=999999999")
+        conn.close()
+        par = chain_index.assert_parity(edir)
+        check("I1: правка index.db замечена", not par["ok"], par)
+        check("I1: индекс пересобран из файлов", par.get("rebuilt") is True)
+        check("I1: после пересборки балансы совпадают с файлами",
+              chain.utxo_set(edir) == chain.utxo_set_files(edir))
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        main.MEMPOOL.clear()
+        main._reset_ready_quota()
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def elements_catalog_tests():
@@ -3267,7 +3462,7 @@ def mempool_policy_tests():
                               dft=block_dft(tmp),
                               cp2k_version="2024.3",
                               cp2k_build=cp2k_runner.CP2K_BUILD_CPU,
-                              cp2k_params=dict(cp2k_runner.CP2K_PARAMS))
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE))
             coinbases.append(cb)
 
         def make_tx(cb, fee):
@@ -3599,6 +3794,7 @@ def _run_tests():
     audit6_batch3_tests()
     cluster_settings_tests()
     config_help_tests()
+    audit7_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()
