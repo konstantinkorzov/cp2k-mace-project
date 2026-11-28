@@ -99,7 +99,7 @@ def prepare_env():
               "config_loader.py", "archive_maker.py", "identity.py", "chain.py",
               "consensus.py", "crypto.py", "wallet_store.py", "wallet.py",
               "webwallet.py", "money.py", "secure.py", "secure_http.py",
-              "secure_client.py", "chain_index.py"):
+              "secure_client.py", "chain_index.py", "netpolicy.py"):
         shutil.copy(os.path.join(SRC, f), os.path.join(ENV, f))
 
     # реальный config.json проекта (формат {"value":..., "help":...})
@@ -1654,7 +1654,8 @@ def audit3_tests():
             p = os.path.join(d, f"old{i}.wfn")
             with open(p, "wb") as f:
                 f.write(b"x" * 1000)
-            os.utime(p, (time.time() - 100 + i, time.time() - 100 + i))
+            old = time.time() - main.INCOMING_MIN_AGE_SEC - 100 + i
+            os.utime(p, (old, old))
         removed = main._incoming_trim(max_bytes=1500)
         check("F4: каталог обрезается по размеру", removed >= 1 and
               sum(os.path.getsize(os.path.join(d, n)) for n in os.listdir(d)) <= 1500,
@@ -3236,6 +3237,258 @@ def audit7_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit8_tests():
+    print("\n--- 52. Аудит 8: лимиты блока, verify_chain, паритет, квоты ---")
+    import hashlib
+    import sqlite3
+
+    import chain_index
+    import netpolicy
+
+    tmp = tempfile.mkdtemp(prefix="audit8_")
+    saved_dir = main.CONFIG.get("output_dir")
+    saved_results = main.RESULTS_ROOT
+    main.CONFIG["output_dir"] = tmp
+    try:
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = crypto.address_from_public(pub)
+
+        def edir_of(name):
+            d = os.path.join(tmp, name)
+            os.makedirs(d, exist_ok=True)
+            return d
+
+        def wfn(d, seq):
+            p = os.path.join(d, f"w{seq}.wfn")
+            with open(p, "wb") as f:
+                f.write(b"A8" + bytes([seq]) * 1200)
+            return chain.store_blob(d, p)[0]
+
+        def block(d, seq, nonce, prev, txs):
+            hdr = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}}
+            sha = wfn(d, seq)
+            return chain.write_block(
+                d, "Cu", 2, sha, "blobs/" + sha + ".wfn", txs,
+                cp2k_version="2024.3", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
+
+        def signed(inputs, outputs):
+            tx = chain.make_transfer(inputs, outputs)
+            tid = chain.txid_of(tx)
+            for i in tx["inputs"]:
+                i["public_key"] = pub.hex()
+                i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+            tx["txid"] = chain.txid_of(tx)
+            return tx
+
+        # ---------- H1: лимиты блока согласованы ----------
+        check("H1: MAX_BLOCK_ENTRIES выведен из MAX_TXS_PER_BLOCK",
+              chain.MAX_BLOCK_ENTRIES == chain.MAX_TXS_PER_BLOCK + 3,
+              (chain.MAX_BLOCK_ENTRIES, chain.MAX_TXS_PER_BLOCK))
+
+        d1 = edir_of("Cu")
+        cb1 = chain.make_coinbase_outputs(
+            1, [{"value": chain.COINBASE_VALUE // 100, "address": addr}
+                for _ in range(64)])
+        p1 = block(d1, 1, 101, chain.ZERO_HASH, [cb1])
+        h1 = chain.read_block(p1)[0]["block_id"]
+        txs = []
+        for vout in range(64):
+            txs.append(signed([{"txid": chain.txid_of(cb1), "vout": vout}],
+                              [{"value": 1_000, "address": addr}]))
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 64 * 1000)
+        p2 = block(d1, 2, 102, h1, [cb2] + txs)
+        v2 = chain.verify_block(d1, p2)
+        check("H1: блок с 64 переводами читается и валиден", v2["ok"],
+              v2["problems"][:2])
+        check("H1: и verify_chain согласен",
+              chain.verify_chain(d1, "Cu")["ok"])
+
+        # ---------- L1: комиссия грязной tx не раздувает coinbase ----------
+        d2 = edir_of("Ag")
+        cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        pb = block(d2, 1, 111, chain.ZERO_HASH, [cb])
+        hb = chain.read_block(pb)[0]["block_id"]
+        dirty = signed([{"txid": chain.txid_of(cb), "vout": 0}],
+                       [{"value": 1_000, "address": addr}])
+        dirty["inputs"][0]["signature"] = "00" * 64      # битая подпись
+        dirty["txid"] = chain.txid_of(dirty)             # txid без подписей
+        cb_big = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 1_001)
+        p_big = block(d2, 2, 112, hb, [cb_big, dirty])
+        v_big = chain.verify_block(d2, p_big)
+        check("L1: комиссия tx с битой подписью не идёт в потолок coinbase",
+              any("coinbase" in p for p in v_big["problems"]),
+              v_big["problems"][:3])
+        os.remove(p_big)
+
+        # ---------- L2: quarantine чистится ----------
+        q = os.path.join(tmp, "quarantine", "20200101")
+        os.makedirs(q, exist_ok=True)
+        old = time.time() - (main.QUARANTINE_TTL_DAYS + 1) * 86400
+        os.utime(q, (old, old))
+        check("L2: старый quarantine удаляется",
+              main._quarantine_sweep() >= 1 and not os.path.exists(q))
+
+        # ---------- M1: не-hex txid не роняет verify_chain ----------
+        d3 = edir_of("Fe")
+        cb3 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        block(d3, 1, 121, chain.ZERO_HASH, [cb3])
+        bad = {"type": "transfer", "inputs": [],
+               "outputs": [{"value": 1, "address": addr}], "txid": "zz"}
+        p_bad = block(
+            d3, 2, 122,
+            chain.read_block(chain.list_blocks(d3)[0]["path"])[0]["block_id"],
+            [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), bad])
+        # write_block пересчитывает txid, поэтому «порчу» вносим в сам zip
+        import json as _json
+        import zipfile
+        with zipfile.ZipFile(p_bad) as z:
+            items = {n: z.read(n) for n in z.namelist()}
+        for name in items:
+            if name.startswith("tx-") and b"coinbase" not in items[name]:
+                items[name] = _json.dumps({"type": "transfer", "txid": "zz",
+                                           "inputs": [],
+                                           "outputs": [{"value": 1,
+                                                        "address": addr}]}
+                                          ).encode("utf-8")
+        with zipfile.ZipFile(p_bad, "w") as z:
+            for name, data in items.items():
+                z.writestr(name, data)
+        try:
+            vc = chain.verify_chain(d3, "Fe")
+            raised = False
+        except Exception as e:  # noqa: BLE001
+            vc, raised = {"problems": [str(e)]}, True
+        check("M1: verify_chain не падает на не-hex txid", not raised,
+              vc["problems"][:2])
+        check("M1: проблема попала в список",
+              any("tx_root" in p or "txid" in p for p in vc["problems"]),
+              vc["problems"][:3])
+
+        # ---------- M2: паритет по множеству ----------
+        chain_index.rebuild_utxo(d1)
+        conn = sqlite3.connect(chain_index.db_path(d1))
+        with conn:
+            conn.execute("UPDATE utxo SET address=?", ("0" * 64,))
+        conn.close()
+        par = chain_index.assert_parity(d1)
+        check("M2: подмена адреса замечена", not par["ok"], par)
+        check("M2: индекс пересобран", par.get("rebuilt") is True)
+        check("M2: после пересборки множества совпадают",
+              chain.utxo_set(d1) == chain.utxo_set_files(d1))
+
+        # ---------- M3: бюджеты /submit-state ----------
+        saved_q = (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
+                   main.STATE_QUOTA_TOTAL_HOUR)
+        try:
+            main._STATE_HITS.clear()
+            main._STATE_HITS_IP.clear()
+            main._STATE_HITS_ALL[:] = []
+            main.STATE_QUOTA_BYTES_HOUR = 10 ** 9
+            main.STATE_QUOTA_PER_IP_HOUR = 100
+            main.STATE_QUOTA_TOTAL_HOUR = 10 ** 9
+            check("M3: квота на IP работает",
+                  main._state_quota_ok("w1", 60, ip="10.0.0.1")
+                  and not main._state_quota_ok("w2", 60, ip="10.0.0.1"))
+            check("M3: другой IP не задет",
+                  main._state_quota_ok("w3", 60, ip="10.0.0.2"))
+            main._STATE_HITS.clear()
+            main._STATE_HITS_IP.clear()
+            main._STATE_HITS_ALL[:] = []
+            main.STATE_QUOTA_PER_IP_HOUR = 10 ** 9
+            main.STATE_QUOTA_TOTAL_HOUR = 100
+            check("M3: бюджет узла работает",
+                  main._state_quota_ok("w4", 60)
+                  and not main._state_quota_ok("w5", 60))
+        finally:
+            (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
+             main.STATE_QUOTA_TOTAL_HOUR) = saved_q
+            main._STATE_HITS.clear()
+            main._STATE_HITS_IP.clear()
+            main._STATE_HITS_ALL[:] = []
+
+        d = main._incoming_dir()
+        fresh = os.path.join(d, "fresh.wfn")
+        with open(fresh, "wb") as f:
+            f.write(b"x" * 1000)
+        main._incoming_trim(max_bytes=1)
+        check("M3: свежая загрузка не вытесняется", os.path.exists(fresh))
+        os.remove(fresh)
+
+        # ---------- M4: политика адресов ----------
+        check("M4: http с портом разрешён", netpolicy.url_allowed("http://10.0.0.5:8000"))
+        check("M4: LAN разрешён", netpolicy.url_allowed("http://192.168.1.10:8443"))
+        check("M4: метаданные облака запрещены",
+              not netpolicy.url_allowed("http://169.254.169.254/latest"))
+        check("M4: file:// запрещён", not netpolicy.url_allowed("file:///etc/passwd"))
+        check("M4: ftp:// запрещён", not netpolicy.url_allowed("ftp://host/x"))
+        check("M4: userinfo запрещён", not netpolicy.url_allowed("http://u:p@host:80"))
+
+        main.RESULTS_ROOT = tmp
+        main.CONFIG["peers"] = ["http://127.0.0.1:8000"]
+        old_get = main._peer_get
+
+        class _R:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"peers": ["http://10.1.2.3:8000",
+                                  "http://169.254.169.254:80"]}
+
+        main._peer_get = lambda *a, **k: _R()
+        try:
+            cands = main._gossip_peers()
+        finally:
+            main._peer_get = old_get
+        check("M4: gossip не добавляет адреса в активные пиры",
+              main.CONFIG["peers"] == ["http://127.0.0.1:8000"],
+              main.CONFIG["peers"])
+        check("M4: валидный адрес попал в кандидаты",
+              cands == ["http://10.1.2.3:8000"], cands)
+        check("M4: метаданные в кандидаты не попали",
+              "http://169.254.169.254:80" not in cands, cands)
+
+        # ---------- L3: диаметр "0.000" не подменяется ----------
+        try:
+            chain.expected_geometry({"prev_id": chain.ZERO_HASH, "nonce": 1,
+                                     "n_atoms": 2, "dim": 3,
+                                     "atom_diameter": "0.000",
+                                     "composition": {"Cu": 1}})
+            raised = False
+        except ValueError:
+            raised = True
+        check("L3: диаметр \"0.000\" не подменяется 2.0", raised)
+
+        # ---------- I1: golden-вектор геометрии ----------
+        golden = {
+            42: "7f33d96e5fb641a28874daafe32d7e7a888950eb72729e8fd5e7bb9310852607",
+            123456789: "4a4f8abda02e5849043bf10989184ade0ae95c0f13accfccbbf4b91811cba6d7",
+        }
+        for seed_val, expect in golden.items():
+            coords = structure_generator.generate_for_seed(
+                seed_val, 2, 3, {"atom_diameter": 2.56,
+                                 "composition": {"Cu": 1}})
+            got = hashlib.sha256(
+                np.asarray(coords, dtype=np.float64).tobytes()).hexdigest()
+            check(f"I1: golden-геометрия seed={seed_val} не изменилась",
+                  got == expect, got)
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        main.RESULTS_ROOT = saved_results
+        main.CONFIG["peers"] = []
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def elements_catalog_tests():
     print("\n--- 36. Справочник элементов (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
@@ -3795,6 +4048,7 @@ def _run_tests():
     cluster_settings_tests()
     config_help_tests()
     audit7_tests()
+    audit8_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()

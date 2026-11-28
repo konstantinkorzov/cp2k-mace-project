@@ -33,6 +33,7 @@ import requests
 
 import cp2k_runner
 import identity
+import netpolicy
 import wallet_store
 
 
@@ -439,9 +440,15 @@ def discover_peers(masters: list[str], logger) -> list[str]:
                 continue
             for peer in (r.json().get("peers") or []):
                 u = str(peer).strip().rstrip("/")
-                if u and u not in masters and len(masters) < MAX_MASTERS:
-                    masters.append(u)
-                    added.append(u)
+                if not u or u in masters or len(masters) >= MAX_MASTERS:
+                    continue
+                # Адрес пришёл от чужого узла, а запрос делаем мы: не-http(s)
+                # схемы и link-local/метаданные отбиваем (аудит-8, M4).
+                if not netpolicy.url_allowed(u):
+                    logger.warning(f"Отвергнут адрес мастера из gossip: {u!r}")
+                    continue
+                masters.append(u)
+                added.append(u)
         except Exception:  # noqa: BLE001
             continue
     if added:

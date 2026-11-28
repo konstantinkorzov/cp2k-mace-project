@@ -486,31 +486,38 @@ def rebuild_utxo(element_dir: str) -> int:
 
 
 def assert_parity(element_dir: str, repair: bool = True) -> dict:
-    """Сверка индекса UTXO с пересчётом из файлов (COUNT и SUM).
+    """Сверка индекса UTXO с пересчётом из файлов — ПО МНОЖЕСТВУ, не по сумме.
 
-    Индекс — производное, но правка/порча index.db раньше давала неверные
-    балансы молча (аудит-7, I1). Пересчёт O(n), поэтому вызывается на старте,
-    а не на каждом запросе.
+    Сравнение COUNT/SUM не видит подмену адреса или перестановку значений:
+    агрегаты совпадают, а монеты числятся за чужим адресом (аудит-8, M2).
+    Сравниваем полный набор (txid, vout, value, address, height, coinbase).
+    Пересчёт O(n), поэтому вызывается на старте, а не на каждом запросе.
     """
     import chain
 
     files = chain.utxo_set_files(element_dir)
-    want_sum = sum(int(v["value"]) for v in files.values())
     blocks = list_blocks(element_dir)
     with _LOCK:
         conn = _connect(element_dir)
         try:
             _ensure_synced(conn, blocks)
-            row = conn.execute(
-                "SELECT COUNT(*) AS c, COALESCE(SUM(value), 0) AS s FROM utxo"
-            ).fetchone()
-            got = (int(row["c"]), int(row["s"]))
+            got = {}
+            for r in conn.execute("SELECT txid, vout, value, address, height, "
+                                  "coinbase FROM utxo"):
+                got[(r["txid"], int(r["vout"]))] = {
+                    "value": int(r["value"]), "address": r["address"],
+                    "height": int(r["height"]), "coinbase": bool(r["coinbase"])}
         finally:
             conn.close()
-    want = (len(files), want_sum)
-    info = {"ok": got == want, "index": got, "files": want}
+    want = {k: {"value": int(v["value"]), "address": v["address"],
+                "height": int(v["height"]), "coinbase": bool(v["coinbase"])}
+            for k, v in files.items()}
+    info = {"ok": got == want, "index_count": len(got), "files_count": len(want)}
     if not info["ok"]:
-        info["reason"] = f"индекс {got} != файлов {want}"
+        diff = set(got) ^ set(want)
+        info["reason"] = (f"индекс {len(got)} записей != файлов {len(want)}"
+                          + (f", расходятся ключи: {len(diff)}" if diff else
+                             ", значения расходятся"))
         if repair:
             rebuild_utxo(element_dir)
             info["rebuilt"] = True

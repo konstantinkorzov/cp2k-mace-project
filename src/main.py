@@ -684,51 +684,99 @@ def _incoming_state_path(sha) -> str | None:
 
 # Квоты на загрузку состояний: без них один воркер льёт гигабайты в минуты.
 STATE_RATE_SEC = 10.0                    # не чаще одного состояния в 10 с
-STATE_QUOTA_BYTES_HOUR = 2 * 1024 ** 3   # 2 ГБ в час на воркера
-INCOMING_MAX_BYTES = 4 * 1024 ** 3       # 4 ГБ на каталог incoming
+STATE_QUOTA_BYTES_HOUR = 2 * 1024 ** 3        # 2 ГБ в час на воркера
+# Ключ регистрации бесплатен, поэтому квота «на воркера» — не квота: нужен
+# бюджет на IP и на узел, иначе 200 воркеров с одной машины льют диск
+# (аудит-8, M3).
+STATE_QUOTA_PER_IP_HOUR = 4 * 1024 ** 3       # 4 ГБ в час на IP
+STATE_QUOTA_TOTAL_HOUR = 16 * 1024 ** 3       # 16 ГБ в час на узел
+INCOMING_MAX_BYTES = 4 * 1024 ** 3            # 4 ГБ на каталог incoming
+# Свежие загрузки не вытесняем: между /submit-state и /submit-result проходит
+# до нескольких минут, и удалённый файл ломает честную приёмку.
+INCOMING_MIN_AGE_SEC = 1800
 _STATE_HITS: dict[str, list[tuple[float, int]]] = {}
+_STATE_HITS_IP: dict[str, list[tuple[float, int]]] = {}
+_STATE_HITS_ALL: list[tuple[float, int]] = []
 _STATE_LOCK = threading.Lock()
+_STATE_WINDOW_SEC = 3600
 
 
-def _state_quota_ok(worker_id: str, size: int) -> bool:
+def _state_quota_ok(worker_id: str, size: int, ip: str | None = None) -> bool:
+    """Три окна по часу: воркер, IP и узел целиком."""
     now = time.time()
+    size = int(size)
+    wid = str(worker_id)
+    ip = str(ip or "")
     with _STATE_LOCK:
-        hits = [(t, n) for t, n in _STATE_HITS.get(str(worker_id), [])
-                if now - t < 3600]
-        total = sum(n for _t, n in hits) + int(size)
-        if total > STATE_QUOTA_BYTES_HOUR:
-            _STATE_HITS[str(worker_id)] = hits
+        hits = [(t, n) for t, n in _STATE_HITS.get(wid, [])
+                if now - t < _STATE_WINDOW_SEC]
+        ip_hits = [(t, n) for t, n in _STATE_HITS_IP.get(ip, [])
+                   if now - t < _STATE_WINDOW_SEC] if ip else []
+        all_hits = [(t, n) for t, n in _STATE_HITS_ALL
+                    if now - t < _STATE_WINDOW_SEC]
+        over = (sum(n for _t, n in hits) + size > STATE_QUOTA_BYTES_HOUR
+                or (bool(ip) and sum(n for _t, n in ip_hits) + size
+                    > STATE_QUOTA_PER_IP_HOUR)
+                or sum(n for _t, n in all_hits) + size > STATE_QUOTA_TOTAL_HOUR)
+        if over:
+            _STATE_HITS[wid] = hits
+            if ip:
+                _STATE_HITS_IP[ip] = ip_hits
+            _STATE_HITS_ALL[:] = all_hits
             return False
-        hits.append((now, int(size)))
-        _STATE_HITS[str(worker_id)] = hits
-        if len(_STATE_HITS) > 4096:
-            for k, v in list(_STATE_HITS.items()):
-                if not v or now - v[-1][0] > 3600:
-                    _STATE_HITS.pop(k, None)
+        hits.append((now, size))
+        all_hits.append((now, size))
+        if ip:
+            ip_hits.append((now, size))
+        _STATE_HITS[wid] = hits
+        if ip:
+            _STATE_HITS_IP[ip] = ip_hits
+        _STATE_HITS_ALL[:] = all_hits
+        # Просроченные окна не копим (как у квот приёмок).
+        for k, v in list(_STATE_HITS.items()):
+            if not v:
+                _STATE_HITS.pop(k, None)
+        for k, v in list(_STATE_HITS_IP.items()):
+            if not v:
+                _STATE_HITS_IP.pop(k, None)
     return True
 
 
-def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES) -> int:
-    """Удаляет самые старые загрузки, пока каталог не влезет в лимит."""
+def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
+                   min_age: float = INCOMING_MIN_AGE_SEC) -> int:
+    """Удаляет СТАРЫЕ загрузки, пока каталог не влезет в лимит.
+
+    Файлы моложе min_age не трогаем: между загрузкой состояния и
+    submit-result проходит до нескольких минут, и вытеснение «свежего» файла
+    ломает честную приёмку (аудит-8, M3).
+    """
     d = _incoming_dir()
+    now = time.time()
     files = []
     for name in os.listdir(d):
         p = os.path.join(d, name)
         try:
-            files.append((os.path.getmtime(p), os.path.getsize(p), p))
+            mtime = os.path.getmtime(p)
+            files.append((mtime, os.path.getsize(p), p))
         except OSError:
             pass
     total = sum(size for _m, size, _p in files)
     removed = 0
-    for _mtime, size, p in sorted(files):
+    for mtime, size, p in sorted(files):
         if total <= max_bytes:
             break
+        if now - mtime < min_age:
+            continue
         try:
             os.remove(p)
             total -= size
             removed += 1
         except OSError:
             pass
+    if total > max_bytes:
+        print(f"[Master] ⚠ incoming: {total // (1024*1024)} МБ > лимита "
+              f"{max_bytes // (1024*1024)} МБ, но все файлы свежие — "
+              f"не вытесняю")
     return removed
 
 
@@ -1013,6 +1061,31 @@ def verify_state_payload(cfg, task: dict, payload: dict, issued: dict | None = N
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+QUARANTINE_TTL_DAYS = 7
+
+
+def _quarantine_sweep() -> int:
+    """Удаляет quarantine/<дата>/ старше QUARANTINE_TTL_DAYS суток.
+
+    Кривые блоки нужны только для разбора «что пошло не так»; вечно держать
+    их на диске незачем (аудит-8, L2).
+    """
+    root = os.path.join(CONFIG.get("output_dir") or "", "quarantine")
+    if not root or not os.path.isdir(root):
+        return 0
+    cutoff = time.time() - QUARANTINE_TTL_DAYS * 86400
+    removed = 0
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        try:
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
 def _mempool_commit(txs: list[dict]) -> None:
     """Убирает из мемпула транзакции, попавшие в ЗАПИСАННЫЙ блок."""
     ids = [t.get("txid") for t in txs if isinstance(t, dict) and t.get("txid")]
@@ -1039,8 +1112,13 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
         fee = chain_mod.tx_fee_safe(item[1], utxo)
         return -1 if fee is None else fee
 
+    # Верхний предел — минимум из консенсусного и «сколько влезает в zip»
+    # (header + dft + coinbase). Иначе собранный блок не читается своим же
+    # guard'ом и узел встаёт (аудит-8, H1).
+    block_tx_limit = min(chain_mod.MAX_TXS_PER_BLOCK,
+                         chain_mod.MAX_BLOCK_ENTRIES - 3)
     for tid, tx in sorted(items, key=fee_of, reverse=True):
-        if len(included) >= chain_mod.MAX_TXS_PER_BLOCK:
+        if len(included) >= block_tx_limit:
             break                     # остаток ждёт следующего блока
         ok, _problems = chain_mod.validate_tx(
             tx, CONFIG["output_dir"], height, confirmations, utxo=utxo)
@@ -1255,9 +1333,13 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
                                utxo=utxo_before)
     if not v["ok"]:
-        bad = path + ".bad"
+        # Не оставляем .bad рядом с блоками (растёт вечно): уносим в
+        # quarantine/<дата>/ для форензики, оттуда чистит _quarantine_sweep.
         try:
-            os.replace(path, bad)
+            qdir = os.path.join(CONFIG["output_dir"], "quarantine",
+                                time.strftime("%Y%m%d", time.gmtime()))
+            os.makedirs(qdir, exist_ok=True)
+            os.replace(path, os.path.join(qdir, os.path.basename(path) + ".bad"))
         except OSError:
             pass
         print("[Master] ✗ собранный блок не прошёл проверку и не опубликован: "
@@ -2774,8 +2856,9 @@ async def submit_state(request: Request, worker_id: str | None = None,
     if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status_code=413,
                             detail=f"файл состояния больше {limit} байт (n={n})")
+    client_ip = _client_ip(request)
     if declared and declared.isdigit() and not _state_quota_ok(
-            str(worker_id), int(declared)):
+            str(worker_id), int(declared), ip=client_ip):
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
 
@@ -2810,7 +2893,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=500, detail=str(e))
 
     _incoming_sweep()
-    if not _state_quota_ok(str(worker_id), int(total)):
+    if not _state_quota_ok(str(worker_id), int(total), ip=client_ip):
         try:
             os.remove(os.path.join(_incoming_dir(), f"{sha}.wfn"))
         except OSError:
@@ -3585,15 +3668,32 @@ def sync_from_peer(peer: str) -> dict:
     return {"ok": not errors, "accepted": accepted, "errors": errors}
 
 
+def _candidates_file() -> str:
+    return os.path.join(RESULTS_ROOT, "peers_candidates.json")
+
+
+def _persist_candidates(urls: list[str]) -> None:
+    try:
+        with open(_candidates_file(), "w", encoding="utf-8") as f:
+            json.dump(sorted(set(urls)), f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        print(f"[Peer] ! не сохранил кандидатов: {e}")
+
+
 def _gossip_peers() -> list[str]:
+    """Обмен адресами с пирами — только в КАНДИДАТЫ, без автопина.
+
+    Адрес от чужого узла превращал мастера в SSRF-клиент во внутреннюю сеть:
+    он сразу пиннился в peers.json и опрашивался (аудит-8, M4). Теперь
+    кандидаты проходят политику netpolicy и НЕ опрашиваются, пока админ не
+    добавит их вручную (`master-cli peers add` или панель).
     """
-    Обмен адресами с пирами (как в p2p): спрашиваем у каждого известного мастера
-    его список пиров и добавляем неизвестные адреса к себе.
-    """
+    import netpolicy
+
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])]
-    added = []
+    candidates: list[str] = []
     for peer in list(known):
-        if len(known) >= MAX_PEERS:
+        if len(known) + len(candidates) >= MAX_PEERS:
             break
         try:
             # /admin/* снаружи закрыт (401), поэтому спрашиваем публичный
@@ -3606,15 +3706,18 @@ def _gossip_peers() -> list[str]:
             continue
         for url in remote:
             normalized = _normalize_peer(url)
-            if not normalized or normalized in known or len(known) >= MAX_PEERS:
+            if (not normalized or normalized in known
+                    or normalized in candidates):
                 continue
-            known.append(normalized)
-            added.append(normalized)
-    if added:
-        CONFIG["peers"] = known
-        _persist_peers(known)
-        print(f"[Peer] узнал новые адреса мастеров: {', '.join(added)}")
-    return added
+            if not netpolicy.url_allowed(normalized):
+                print(f"[Peer] отвергнут адрес из gossip: {normalized!r}")
+                continue
+            candidates.append(normalized)
+    if candidates:
+        _persist_candidates(candidates)
+        print(f"[Peer] новые адреса в кандидатах (не опрашиваются, добавьте "
+              f"вручную): {', '.join(candidates)}")
+    return candidates
 
 
 def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
@@ -4312,14 +4415,16 @@ def _main_impl():
             print(f"  - {p}")
         sys.exit(3)
     print(f"[Master] Цепочка блоков: {chk['blocks']} блок(ов), целая")
+    if _quarantine_sweep():
+        print("[Master] quarantine: старые карантинные блоки удалены")
     # Индекс — производное: сверяем COUNT/SUM UTXO с файлами (O(n), только на
     # старте). Расхождение — перестройка, а не молча неверные балансы.
     try:
         import chain_index as chain_index_mod
         parity = chain_index_mod.assert_parity(CONFIG["output_dir"])
         if parity["ok"]:
-            print(f"[Master] Индекс UTXO: {parity['index'][0]} выходов, "
-                  f"сумма {parity['index'][1]} — совпадает с файлами")
+            print(f"[Master] Индекс UTXO: {parity['index_count']} выходов — "
+                  f"совпадает с файлами (по множеству)")
         else:
             print(f"[Master] ⚠ индекс UTXO расходился с файлами "
                   f"({parity['reason']}) — пересобран из блоков")

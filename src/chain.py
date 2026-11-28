@@ -437,7 +437,19 @@ def merkle_root(leaves: list[bytes]) -> str:
 
 
 def tx_root_of(txs: list[dict]) -> str:
-    return merkle_root([bytes.fromhex(tx.get("txid") or txid_of(tx)) for tx in txs])
+    """Merkle-корень txid. Битый txid не роняет проверку, а даёт несовпадение.
+
+    Раньше bytes.fromhex("zz") бросал ValueError прямо из verify_chain —
+    исключение вместо вердикта (аудит-8, M1).
+    """
+    leaves = []
+    for tx in txs:
+        tid = tx.get("txid") or txid_of(tx)
+        try:
+            leaves.append(bytes.fromhex(tid))
+        except (TypeError, ValueError):
+            leaves.append(b"\x00" * 32)     # заведомо не совпадёт с tx_root
+    return merkle_root(leaves)
 
 
 def dft_sha256(dft: dict) -> str:
@@ -470,7 +482,11 @@ def expected_geometry(header: dict) -> np.ndarray:
     if not isinstance(comp, dict) or not comp:
         comp = {str(header.get("system") or "X"): 1}
     comp = {str(k): int(v) for k, v in comp.items()}
-    cfg = {"atom_diameter": float(header.get("atom_diameter") or 2.0),
+    # Не `or 2.0`: пустая строка/None — это отсутствие поля, а явный ноль —
+    # ошибка заголовка, и подменять его дефолтом нельзя (аудит-8, L3).
+    raw_diameter = header.get("atom_diameter")
+    cfg = {"atom_diameter": 2.0 if raw_diameter in (None, "")
+           else float(raw_diameter),
            "composition": comp}
     return structure_generator.generate_for_seed(
         geometry_seed(str(header["prev_id"]), int(header["nonce"])),
@@ -903,7 +919,12 @@ BLOCK_NAME_RE = re.compile(r"^(\d{6})_(.+)_(\d+)\.zip$")
 MAX_NONCE = 2 ** 64 - 1
 
 # Ограничения на содержимое блока: легитимный блок — единицы-десятки КБ.
-MAX_BLOCK_ENTRIES = 64                  # header + dft + транзакции
+# Записей в zip = header + dft + coinbase + переводы. Число переводов задаёт
+# консенсус (MAX_TXS_PER_BLOCK), поэтому лимит записей выводится ИЗ НЕГО:
+# раньше стояло 64 при 2000 разрешённых — блок с 62+ переводами писался, но
+# не читался собственным guard'ом, уходил в .bad и навсегда останавливал
+# цепочку (аудит-8, H1).
+MAX_BLOCK_ENTRIES = MAX_TXS_PER_BLOCK + 3
 MAX_BLOCK_UNPACKED = 128 * 1024 * 1024   # суммарный распакованный размер
 
 
@@ -1159,6 +1180,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     block_fee = 0
     seen_tids: set[str] = set()
     for tx in txs:
+        problems_before = len(problems)
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(f"{label}: txid транзакции не совпадает с содержимым")
@@ -1215,7 +1237,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         total_out = sum_outputs(tx)
         if total_in < total_out:
             problems.append(f"{label}: сумма входов {total_in} < суммы выходов {total_out}")
-        block_fee += max(0, total_in - total_out)
+        # Комиссия «мусорной» транзакции (битая подпись и т.п.) не должна
+        # раздувать потолок coinbase: потолок — от чистых входов (аудит-8, L1).
+        if len(problems) == problems_before:
+            block_fee += max(0, total_in - total_out)
         _utxo_apply(work, tx, tid, height)
 
     if coinbases and height is not None:
@@ -1421,75 +1446,82 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             expected_seq += 1
             continue
 
-        problems.extend(f"{b['name']}: {p}" for p in validate_header(
-            header, expected_seq=b["seq"], expected_system=b["system"],
-            expected_n_atoms=b["n_atoms"]))
-        # atom_diameter задаёт распределение геометрий: в одной цепочке он
-        # должен быть один, иначе в датасете смешаны разные генераторы.
-        if chain_diameter is None:
-            chain_diameter = header.get("atom_diameter")
-        elif header.get("atom_diameter") != chain_diameter:
-            problems.append(f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
-                            f"!= {chain_diameter} (как в первом блоке)")
-        if chain_composition is None:
-            chain_composition = header.get("composition")
-        elif header.get("composition") != chain_composition:
-            problems.append(f"{b['name']}: состав {header.get('composition')} "
-                            f"!= состава цепочки {chain_composition}")
-        if header.get("prev_id") != expected_prev:
-            problems.append(f"{b['name']}: prev_id не совпадает с предыдущим блоком")
+        # Любой мусор в блоке — запись в problems, а не исключение:
+        # verify_chain — единственный инструмент ремонта после порчи диска
+        # (аудит-8, M1).
+        try:
+            problems.extend(f"{b['name']}: {p}" for p in validate_header(
+                header, expected_seq=b["seq"], expected_system=b["system"],
+                expected_n_atoms=b["n_atoms"]))
+            # atom_diameter задаёт распределение геометрий: в одной цепочке он
+            # должен быть один, иначе в датасете смешаны разные генераторы.
+            if chain_diameter is None:
+                chain_diameter = header.get("atom_diameter")
+            elif header.get("atom_diameter") != chain_diameter:
+                problems.append(f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
+                                f"!= {chain_diameter} (как в первом блоке)")
+            if chain_composition is None:
+                chain_composition = header.get("composition")
+            elif header.get("composition") != chain_composition:
+                problems.append(f"{b['name']}: состав {header.get('composition')} "
+                                f"!= состава цепочки {chain_composition}")
+            if header.get("prev_id") != expected_prev:
+                problems.append(f"{b['name']}: prev_id не совпадает с предыдущим блоком")
 
-        if tx_root_of(txs) != header.get("tx_root"):
-            problems.append(f"{b['name']}: tx_root не совпадает с транзакциями")
+            if tx_root_of(txs) != header.get("tx_root"):
+                problems.append(f"{b['name']}: tx_root не совпадает с транзакциями")
 
-        if not dft or dft.get("energy_ev") is None:
-            problems.append(f"{b['name']}: нет dft.json/energy_ev")
-        else:
-            problems.extend(f"{b['name']}: {p}" for p in dft_number_problems(dft))
-            if dft_sha256(dft) != header.get("dft_sha256"):
-                problems.append(f"{b['name']}: dft_sha256 не совпадает с dft.json")
-            geom = dft.get("geometry")
-            if not isinstance(geom, list) or len(geom) != b["n_atoms"]:
-                problems.append(f"{b['name']}: geometry в dft.json не соответствует n_atoms")
+            if not dft or dft.get("energy_ev") is None:
+                problems.append(f"{b['name']}: нет dft.json/energy_ev")
             else:
-                try:
-                    expect = expected_geometry(header)
-                    got = np.asarray(geom, dtype=float)
-                    if got.shape != expect.shape or \
-                            not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-                        problems.append(f"{b['name']}: геометрия не следует "
-                                        f"из seed(prev_id, nonce)")
-                except Exception as e:  # noqa: BLE001
-                    problems.append(f"{b['name']}: геометрию нельзя воспроизвести ({e})")
+                problems.extend(f"{b['name']}: {p}" for p in dft_number_problems(dft))
+                if dft_sha256(dft) != header.get("dft_sha256"):
+                    problems.append(f"{b['name']}: dft_sha256 не совпадает с dft.json")
+                geom = dft.get("geometry")
+                if not isinstance(geom, list) or len(geom) != b["n_atoms"]:
+                    problems.append(f"{b['name']}: geometry в dft.json не соответствует n_atoms")
+                else:
+                    try:
+                        expect = expected_geometry(header)
+                        got = np.asarray(geom, dtype=float)
+                        if got.shape != expect.shape or \
+                                not np.allclose(got, expect, atol=1e-6, rtol=0.0):
+                            problems.append(f"{b['name']}: геометрия не следует "
+                                            f"из seed(prev_id, nonce)")
+                    except Exception as e:  # noqa: BLE001
+                        problems.append(f"{b['name']}: геометрию нельзя воспроизвести ({e})")
 
-        sha = header.get("state_sha256")
-        rel = header.get("state_path")
-        if not sha or not rel:
-            problems.append(f"{b['name']}: нет state_sha256/state_path")
-        elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-            problems.append(f"{b['name']}: state_sha256/state_path недопустимого формата")
-        else:
-            blob = blob_path(element_dir, str(rel))
-            if not os.path.exists(blob):
-                problems.append(f"{b['name']}: нет файла состояния {rel}")
+            sha = header.get("state_sha256")
+            rel = header.get("state_path")
+            if not sha or not rel:
+                problems.append(f"{b['name']}: нет state_sha256/state_path")
+            elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
+                problems.append(f"{b['name']}: state_sha256/state_path недопустимого формата")
             else:
-                limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
-                try:
-                    if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
-                        problems.append(f"{b['name']}: sha256 файла состояния не совпадает")
-                except BlobTooBig as e:
-                    problems.append(f"{b['name']}: файл состояния {e}")
-                except Exception as e:  # noqa: BLE001
-                    problems.append(f"{b['name']}: файл состояния не читается ({e})")
+                blob = blob_path(element_dir, str(rel))
+                if not os.path.exists(blob):
+                    problems.append(f"{b['name']}: нет файла состояния {rel}")
+                else:
+                    limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
+                    try:
+                        if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
+                            problems.append(f"{b['name']}: sha256 файла состояния не совпадает")
+                    except BlobTooBig as e:
+                        problems.append(f"{b['name']}: файл состояния {e}")
+                    except Exception as e:  # noqa: BLE001
+                        problems.append(f"{b['name']}: файл состояния не читается ({e})")
 
-        # Правила блока — ОДНА функция на приём и на проверку истории.
-        # Раньше здесь был свой цикл (выходы добавлялись после всех tx), и
-        # блок с тратой выхода того же блока проходил verify_block, но валил
-        # verify_chain — узел потом не стартовал (аудит-7, H1).
-        _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
-                                    height=b["seq"], n_atoms=b["n_atoms"])
-        problems.extend(tx_problems)
+            # Правила блока — ОДНА функция на приём и на проверку истории.
+            # Раньше здесь был свой цикл (выходы добавлялись после всех tx), и
+            # блок с тратой выхода того же блока проходил verify_block, но валил
+            # verify_chain — узел потом не стартовал (аудит-7, H1).
+            _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
+                                        height=b["seq"], n_atoms=b["n_atoms"])
+            problems.extend(tx_problems)
 
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"{b['name']}: проверка блока упала: "
+                            f"{type(e).__name__}: {e}")
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
 
