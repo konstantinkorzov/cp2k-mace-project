@@ -1647,13 +1647,14 @@ def _admin_allowed(host: str, token: str | None = None) -> bool:
 async def _admin_guard(request, call_next):
     if request.url.path.startswith("/admin"):
         host = (request.client.host if request.client else "") or ""
-        token = (request.headers.get("x-admin-token")
-                 or request.query_params.get("token"))
+        # Только заголовок: ?token= попадает в логи прокси, историю и Referer
+        # (аудит-6, F9). master-cli уже шлёт X-Admin-Token.
+        token = request.headers.get("x-admin-token")
         if not _admin_allowed(host, token):
             from fastapi.responses import JSONResponse
             return JSONResponse(
-                {"detail": "admin API: нужен MASTER_ADMIN_TOKEN (заголовок "
-                           "X-Admin-Token или ?token=)"},
+                {"detail": "admin API: нужен MASTER_ADMIN_TOKEN "
+                           "(заголовок X-Admin-Token)"},
                 status_code=401)
     return await call_next(request)
 

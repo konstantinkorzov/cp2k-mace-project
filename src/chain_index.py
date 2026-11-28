@@ -333,13 +333,18 @@ class UtxoView:
     материализация (items/len/iter) осталась для кошелька и балансов.
     """
 
-    def __init__(self, element_dir: str, conn, before_seq=None, parent=None):
+    def __init__(self, element_dir: str, conn, before_seq=None, parent=None,
+                 base: dict | None = None):
         self.element_dir = element_dir
         self._conn = conn
         self._parent = parent
+        # base — готовый снимок (dict). Нужен для состояния «на прошлую
+        # высоту»: перестраивать общую таблицу индекса под открытым видом
+        # нельзя, иначе другой вид молча теряет выходы (аудит-6, F5).
+        self._base = base
         self._overlay: dict[tuple, dict | None] = {}
         self.before_seq = before_seq
-        self._owns = parent is None
+        self._owns = parent is None and conn is not None
 
     # --- чтение
     def _row(self, key):
@@ -348,6 +353,8 @@ class UtxoView:
             return self._overlay[key]
         if self._parent is not None:
             return self._parent._row(key)
+        if self._base is not None:
+            return self._base.get(key)
         cur = self._conn.execute(
             "SELECT value, address, height, coinbase FROM utxo "
             "WHERE txid=? AND vout=?", key)
@@ -385,8 +392,13 @@ class UtxoView:
 
     # --- полная материализация
     def _material(self) -> dict:
-        base = self._parent._material() if self._parent is not None else {}
-        if self._parent is None:
+        if self._parent is not None:
+            base = self._parent._material()
+        elif self._base is not None:
+            base = dict(self._base)
+        else:
+            base = {}
+        if self._parent is None and self._base is None:
             for r in self._conn.execute("SELECT txid, vout, value, address, "
                                         "height, coinbase FROM utxo"):
                 base[(r["txid"], int(r["vout"]))] = {
@@ -432,18 +444,27 @@ class UtxoView:
 
 
 def utxo_view(element_dir: str, before_seq: int | None = None) -> UtxoView:
-    """Вид на UTXO. before_seq — состояние ПЕРЕД блоком с этой высотой."""
+    """Вид на UTXO. before_seq — состояние ПЕРЕД блоком с этой высотой.
+
+    Состояние «на прошлую высоту» собирается из ФАЙЛОВ в отдельный снимок:
+    раньше здесь вызывался `_rebuild_to`, который удалял и пересобирал общую
+    таблицу, и любой уже открытый вид молча терял выходы (аудит-6, F5).
+    """
     blocks = list_blocks(element_dir)
     with _LOCK:
         conn = _connect(element_dir)
         try:
             _ensure_synced(conn, blocks)
             applied = int(_meta(conn).get("applied_seq") or 0)
-            if before_seq is not None and int(before_seq) - 1 < applied:
-                _rebuild_to(conn, blocks, max(0, int(before_seq) - 1))
+            need_past = before_seq is not None and int(before_seq) - 1 < applied
         except Exception:
             conn.close()
             raise
+    if need_past:
+        conn.close()
+        import chain
+        base = chain.utxo_set_files(element_dir, before_seq=int(before_seq))
+        return UtxoView(element_dir, None, before_seq=before_seq, base=base)
     return UtxoView(element_dir, conn, before_seq=before_seq)
 
 

@@ -1297,18 +1297,9 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                              "(возможен откат на ATOMIC-гад)")
             return res
 
-        # 2) энергия собственного прогона
-        try:
-            energy_h = parse_energy(out)
-        except Exception as e:
-            res["reason"] = f"CP2K не выдал энергию: {e}"
-            return res
-
-        res["energy_hartree"] = energy_h
-        res["energy_ev"] = energy_h * cfg["hartree_to_ev"]
-
-        # 3) сертификат сходимости: состояние должно доводиться до SCF-сходимости
-        #    за разрешённое число шагов
+        # 2) сертификат сходимости — ДО парсинга энергии: у несходящегося
+        #    прогона энергии может не быть вовсе, и тогда причина «CP2K не выдал
+        #    энергию» вводит в заблуждение (аудит-6, F11).
         if not res["scf"]["converged"]:
             conv = res["scf"].get("last_conv")
             eps = _num(cfg, "eps_scf")
@@ -1316,6 +1307,15 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                              f"(последняя невязка {conv}, eps_scf={eps}); "
                              "не стационарно для этой геометрии/метода")
             return res
+
+        # 3) энергия собственного прогона
+        try:
+            energy_h = parse_energy(out)
+        except Exception as e:
+            res["reason"] = f"CP2K не выдал энергию: {e}"
+            return res
+        res["energy_hartree"] = energy_h
+        res["energy_ev"] = energy_h * cfg["hartree_to_ev"]
 
         # 4) силы и метаданные — считается мастером из того же состояния
         try:

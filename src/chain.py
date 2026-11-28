@@ -339,6 +339,18 @@ def invalid_outputs(tx: dict) -> list[str]:
     return problems
 
 
+def coinbase_cap(n_atoms: int | None, block_fee: int) -> int:
+    """Потолок coinbase блока: субсидия + фактические комиссии блока.
+
+    Одна функция на все проверки: раньше `_check_txs` считал через
+    `subsidy_for(n_atoms)`, а `verify_chain` — через константу `COINBASE_VALUE`.
+    Сейчас числа совпадают, но при смене эмиссии правила разошлись бы и сеть
+    раскололась (аудит-6, F10).
+    """
+    subsidy = subsidy_for(n_atoms) if n_atoms else COINBASE_VALUE
+    return int(subsidy) + int(block_fee)
+
+
 def sum_outputs(tx: dict) -> int:
     """Сумма выходов, устойчивая к мусору: не-int считается 0 (блок всё равно
     будет отклонён invalid_outputs, но здесь нельзя падать на NaN)."""
@@ -1165,7 +1177,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # invalid_outputs, но исключения из проверки быть не должно.
         cb_value = sum_outputs(coinbases[0])
         # Эмиссия фиксирована за блок (50 000 000), от числа атомов не зависит.
-        cap = (subsidy_for(n_atoms) if n_atoms else COINBASE_VALUE) + block_fee
+        cap = coinbase_cap(n_atoms, block_fee)
         if cb_value > cap:
             problems.append(
                 f"{label}: coinbase {cb_value} > субсидии {cap} "
@@ -1473,9 +1485,9 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
                     f"{b['name']}: coinbase.height {cb_height!r} != высоты блока "
                     f"{b['seq']}")
             cb_value = sum_outputs(coinbases[0])
-            if cb_value > COINBASE_VALUE + block_fee:
+            if cb_value > coinbase_cap(b["n_atoms"], block_fee):
                 problems.append(f"{b['name']}: coinbase {cb_value} > "
-                                f"{COINBASE_VALUE} + комиссии {block_fee}")
+                                f"{coinbase_cap(b['n_atoms'], block_fee)}")
 
         for tx in txs:
             tid = tx.get("txid") or txid_of(tx)

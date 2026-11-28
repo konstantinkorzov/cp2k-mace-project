@@ -107,10 +107,39 @@ def prepare_env():
     # справочник элементов: cp2k_runner читает его при импорте
     shutil.copy(os.path.join(SRC, "elements.json"), os.path.join(ENV, "elements.json"))
 
-    # заглушки тяжёлых зависимостей
+    # заглушки тяжёлых зависимостей (fastapi — пакетом: обработчики отказа
+    # импортируют fastapi.responses.JSONResponse)
     for fname, content in STUB_FILES.items():
+        if fname == "fastapi.py":
+            continue
         with open(os.path.join(ENV, fname), "w", encoding="utf-8") as f:
             f.write(content)
+
+    os.makedirs(os.path.join(ENV, "fastapi"), exist_ok=True)
+    with open(os.path.join(ENV, "fastapi", "__init__.py"), "w", encoding="utf-8") as f:
+        f.write(STUB_FILES["fastapi.py"] + """
+
+class Request:
+    def __init__(self, *a, **k):
+        self.client = None
+        self.url = type("_U", (), {"path": "/"})()
+        self.headers = {}
+        self.query_params = {}
+""")
+    with open(os.path.join(ENV, "fastapi", "responses.py"), "w", encoding="utf-8") as f:
+        f.write("""class JSONResponse:
+    def __init__(self, content=None, status_code=200, headers=None):
+        self.content = content
+        self.status_code = status_code
+        self.headers = headers or {}
+
+
+class FileResponse:
+    def __init__(self, path=None, media_type=None, filename=None):
+        self.path = path
+        self.media_type = media_type
+        self.filename = filename
+""")
 
     os.makedirs(os.path.join(ENV, "mace"), exist_ok=True)
     with open(os.path.join(ENV, "mace", "__init__.py"), "w", encoding="utf-8") as f:
@@ -2798,6 +2827,96 @@ def audit6_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit6_batch3_tests():
+    print("\n--- 48. Аудит 6 (3/4): снимок вида, токен, потолок coinbase ---")
+    tmp = tempfile.mkdtemp(prefix="audit6b_")
+    old_dir = main.CONFIG.get("output_dir")
+    main.CONFIG["output_dir"] = tmp
+    saved_token = main.ADMIN_TOKEN
+    try:
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = crypto.address_from_public(pub)
+
+        def wfn(seq):
+            p = os.path.join(tmp, f"b{seq}.wfn")
+            with open(p, "wb") as f:
+                f.write(b"B" + bytes([seq]) * 1200)
+            return chain.store_blob(tmp, p)[0]
+
+        def block(seq, nonce, prev, txs):
+            hdr = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}}
+            sha = wfn(seq)
+            return chain.write_block(
+                tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn", txs,
+                cp2k_version="x", cp2k_build="y",
+                cp2k_params=dict(cp2k_runner.CP2K_PARAMS),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
+
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        p1 = block(1, 51, chain.ZERO_HASH, [cb1])
+        h1 = chain.read_block(p1)[0]["block_id"]
+        tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
+                                 [{"value": 1_000, "address": addr}])
+        tid = chain.txid_of(tx)
+        for i in tx["inputs"]:
+            i["public_key"] = pub.hex()
+            i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+        tx["txid"] = chain.txid_of(tx)
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
+        block(2, 52, h1, [cb2, tx])
+
+        key2 = (chain.txid_of(cb2), 0)
+        with chain.utxo_view(tmp) as full:
+            check("F5: вид видит выход блока 2", key2 in full)
+            with chain.utxo_view(tmp, before_seq=2) as past:
+                check("F5: снимок на прошлую высоту без выхода блока 2",
+                      key2 not in past)
+            check("F5: открытый вид не потерял выход после снимка",
+                  key2 in full)
+        check("F5: после снимка индекс цел",
+              key2 in chain.utxo_set(tmp))
+
+        # ---------- F9: ?token= больше не принимается ----------
+        main.ADMIN_TOKEN = "s3cret-token"
+        import asyncio
+
+        class _Req:
+            def __init__(self, headers, params, host="203.0.113.5"):
+                self.url = types.SimpleNamespace(path="/admin/status")
+                self.client = types.SimpleNamespace(host=host)
+                self.headers = headers
+                self.query_params = params
+
+        async def _next(_req):
+            return {"ok": True}
+
+        deny = asyncio.run(main._admin_guard(
+            _Req({}, {"token": "s3cret-token"}), _next))
+        allow = asyncio.run(main._admin_guard(
+            _Req({"x-admin-token": "s3cret-token"}, {}), _next))
+        check("F9: токен в query больше не даёт доступа",
+              getattr(deny, "status_code", 200) == 401)
+        check("F9: токен в заголовке работает", allow == {"ok": True})
+
+        # ---------- F10: один потолок coinbase ----------
+        check("F10: coinbase_cap = субсидия + комиссии",
+              chain.coinbase_cap(2, 500) == chain.COINBASE_VALUE + 500)
+        check("F10: без n — та же субсидия",
+              chain.coinbase_cap(None, 0) == chain.COINBASE_VALUE)
+    finally:
+        main.ADMIN_TOKEN = saved_token
+        main.CONFIG["output_dir"] = old_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def elements_catalog_tests():
     print("\n--- 36. Справочник элементов (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
@@ -3353,6 +3472,7 @@ def _run_tests():
     chain_index_tests()
     chain_utxo_index_tests()
     audit6_tests()
+    audit6_batch3_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()
