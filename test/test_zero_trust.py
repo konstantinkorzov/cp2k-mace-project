@@ -3002,6 +3002,45 @@ def cluster_settings_tests():
             setattr(main, key, value)
 
 
+def config_help_tests():
+    print("\n--- 50. config.json: комментарий у каждого параметра ---")
+    import json as _json
+
+    with open(os.path.join(PROJECT_ROOT, "src", "config.json"),
+              encoding="utf-8") as f:
+        raw = _json.load(f)
+
+    bad = [k for k, v in raw.items()
+           if not (isinstance(v, dict) and "value" in v
+                   and str(v.get("help") or "").strip())]
+    check("у каждого параметра верхнего уровня есть help", not bad, bad)
+
+    cluster = raw.get("cluster") or {}
+    value = cluster.get("value") or {}
+    helps = value.get("help") or {}
+    for section in ("limits", "execution"):
+        keys = set(value.get(section) or {})
+        marked = set(helps.get(section) or {})
+        missing = sorted(keys - marked)
+        empty = sorted(k for k in marked
+                       if not str((helps.get(section) or {}).get(k) or "").strip())
+        check(f"cluster.{section}: help у всех ключей", not missing, missing)
+        check(f"cluster.{section}: help непустой", not empty, empty)
+
+    check("нет дублей print_level/omp_threads на верхнем уровне",
+          "print_level" not in raw and "omp_threads" not in raw,
+          [k for k in ("print_level", "omp_threads") if k in raw])
+
+    cfg = main.Config.load(os.path.join(PROJECT_ROOT, "src", "config.json"))
+    check("Config.load отдаёт cluster словарём",
+          isinstance(cfg.get("cluster"), dict)
+          and set((cfg.get("cluster") or {}).get("limits") or {}),
+          type(cfg.get("cluster")).__name__)
+    check("help(cluster) непустой", bool(cfg.help("cluster").strip()))
+    check("вложенный help не мешает чтению execution",
+          (cfg.get("cluster") or {}).get("execution", {}).get("mpi_ranks") is not None)
+
+
 def elements_catalog_tests():
     print("\n--- 36. Справочник элементов (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
@@ -3559,6 +3598,7 @@ def _run_tests():
     audit6_tests()
     audit6_batch3_tests()
     cluster_settings_tests()
+    config_help_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()

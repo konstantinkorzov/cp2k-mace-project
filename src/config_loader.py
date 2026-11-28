@@ -38,8 +38,25 @@ class Config(dict):
         print("=" * 60)
         for key in sorted(self._helps):
             val = self.get(key, "<нет>")
-            print(f"  {key} = {val!r}")
+            if isinstance(val, dict) and isinstance(val.get("help"), dict):
+                # Вложенный блок (cluster): не печатаем весь словарь,
+                # параметры и так идут ниже с пояснениями.
+                parts = ", ".join(f"{k}: {len(v)}" for k, v in val.items()
+                                  if k != "help" and isinstance(v, dict))
+                print(f"  {key} = <словарь: {parts}>")
+            else:
+                print(f"  {key} = {val!r}")
             print(f"      {self._helps[key]}")
+            # Вложенные пояснения (например cluster.value.help): один формат
+            # на весь файл — комментарий лежит рядом с параметром в JSON.
+            nested = val.get("help") if isinstance(val, dict) else None
+            if isinstance(nested, dict):
+                for section in sorted(nested):
+                    items = nested[section]
+                    if not isinstance(items, dict):
+                        continue
+                    for name in sorted(items):
+                        print(f"      {section}.{name}: {items[name]}")
         print()
 
     @classmethod

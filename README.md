@@ -343,6 +343,15 @@ Au, Ag, Cu, Fe, Al; составные системы (Al2O3, NaCl) задают
 Для кластера за одним NAT поставьте `ready_quota_per_ip_per_hour: 0` (квота по
 IP выключается) и поднимите `max_registered_workers`/`verify_quota_*`.
 
+**У каждого параметра есть пояснение в самом JSON** — у верхнеуровневых в
+поле `"help"`, у вложенных в `cluster.value.help.<секция>` (тот же JSON, никаких
+комментариев в синтаксисе). Посмотреть всё разом:
+
+```bash
+python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
+  config_loader.Config.load('src/config.json').print_help()"
+```
+
 env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
 `MASTER_VERIFY_CONCURRENCY`, `MASTER_VERIFY_QUOTA_PER_HOUR`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,

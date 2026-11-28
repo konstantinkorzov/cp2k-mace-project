@@ -45,14 +45,6 @@
     "value": 1,
     "help": "Сколько блоков должно пройти, чтобы выход coinbase стал доступен для ОБЫЧНЫХ переводов (по умолчанию 1). Это настройка кошелька: python3 src/wallet.py --set-confirmations N. ВАЖНО: зрелость coinbase внутри блока — консенсус (COINBASE_MATURITY = 1 в src/consensus.py), этот ключ её НЕ меняет."
   },
-  "print_level": {
-    "value": "LOW",
-    "help": "Детальность вывода CP2K в логе воркера (LOW/DEBUG/...). Локальная настройка исполнения, в консенсус не входит: мастер не может её задать. Слишком высокий уровень замедляет расчёт и раздувает лог."
-  },
-  "omp_threads": {
-    "value": 0,
-    "help": "Число OMP-потоков на один процесс CP2K у воркера (0 — авто). Локальная настройка производительности, в консенсус не входит и на числа блока не влияет."
-  },
   "cluster": {
     "value": {
       "limits": {
@@ -71,8 +63,27 @@
         "mpi_ranks": 1,
         "omp_threads": 0,
         "print_level": "LOW"
+      },
+      "help": {
+        "limits": {
+          "max_registered_workers": "Сколько воркеров мастер держит в памяти. Для кластера поднять (например 1000+): каждый воркер — запись с ключом и сессиями.",
+          "reg_limit_per_ip": "Запросов регистрации (challenge+register) в минуту с одного IP. За NAT все узлы кластера делят один IP — на кластере поднять.",
+          "verify_max_concurrent": "Сколько проверок CP2K идёт одновременно. 0 — авто: min(ядра/8, RAM_ГБ/7). Одна проверка при n=2 занимает ~6.5 ГБ.",
+          "verify_quota_per_hour": "Квота обычных приёмок на воркера в час (свои задания). Каждая приёмка — прогон CP2K у мастера.",
+          "ready_quota_per_hour": "Квота ready-приёмок на воркера в час (кадры, посчитанные для другого мастера).",
+          "ready_quota_total_per_hour": "Общий бюджет приёмок узла в час (оба пути вместе) — главный ограничитель CPU. Поднимать вместе с железом.",
+          "ready_quota_per_ip_per_hour": "Квота приёмок на один IP в час. 0 — не ограничивать (доверенная сеть или кластер за одним NAT).",
+          "tx_submit_per_min": "Сколько транзакций в минуту принимается с одного IP.",
+          "chain_read_per_min": "Сколько запросов к /chain/block и /chain/blob в минуту с одного IP.",
+          "peers_per_min": "Сколько запросов к /peers в минуту с одного IP."
+        },
+        "execution": {
+          "mpi_ranks": "Сколько MPI-рангов даёт CP2K на ЭТОМ узле (>1 — запуск через mpirun/srun). В блок не пишется и консенсусом не проверяется (v8).",
+          "omp_threads": "OMP-потоков на ранг; 0 — авто (ядра / ранги). Локальная настройка производительности.",
+          "print_level": "Детальность лога CP2K (LOW/DEBUG). Влияет на разбор лога и его размер."
+        }
       }
     },
-    "help": "Настройки узла для кластера/суперкомпьютера (политика, НЕ консенсус). limits — сколько воркеров помнить и сколько запросов/проверок в час пускать (env MASTER_* важнее: MASTER_MAX_WORKERS, MASTER_VERIFY_CONCURRENCY, MASTER_VERIFY_QUOTA_PER_HOUR, MASTER_READY_QUOTA_TOTAL_PER_HOUR, MASTER_READY_QUOTA_PER_IP, MASTER_TX_PER_MIN, MASTER_CHAIN_PER_MIN, MASTER_PEERS_PER_MIN). verify_max_concurrent = 0 — авто по CPU/RAM (7 ГБ и 8 ядер на прогон). execution — ранги MPI, OMP-потоки и print_level ЭТОГО узла: в блок не попадают и консенсусом не проверяются (env MASTER_MPI_RANKS / WORKER_MPI_RANKS, MASTER_OMP_THREADS / WORKER_OMP_THREADS). ready_quota_per_ip_per_hour = 0 отключает квоту по IP (доверенная сеть)."
+    "help": "Настройки узла для кластера/суперкомпьютера (политика, НЕ консенсус). limits — сколько воркеров помнить и сколько запросов/проверок в час пускать (env MASTER_* важнее: MASTER_MAX_WORKERS, MASTER_VERIFY_CONCURRENCY, MASTER_VERIFY_QUOTA_PER_HOUR, MASTER_READY_QUOTA_TOTAL_PER_HOUR, MASTER_READY_QUOTA_PER_IP, MASTER_TX_PER_MIN, MASTER_CHAIN_PER_MIN, MASTER_PEERS_PER_MIN). verify_max_concurrent = 0 — авто по CPU/RAM (7 ГБ и 8 ядер на прогон). execution — ранги MPI, OMP-потоки и print_level ЭТОГО узла: в блок не попадают, консенсусом не проверяются (env MASTER_MPI_RANKS / WORKER_MPI_RANKS и т.п.). Пояснение к каждому ключу — в cluster.value.help."
   }
 }
