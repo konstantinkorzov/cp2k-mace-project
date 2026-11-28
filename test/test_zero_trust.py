@@ -285,7 +285,7 @@ def queue_tests():
           and not any(k in payload_cfg for k in (
               "verify_mode", "box_size_margin", "min_dist", "max_dist",
               "random_seed", "max_attempts_per_atom")),
-          {k: payload_cfg.get(k) for k in ("cutoff", "eps_scf", "mpi_ranks")})
+          {k: payload_cfg.get(k) for k in ("cutoff", "eps_scf", "max_scf")})
 
 
 # ---------- макет файла состояния (-RESTART.wfn) по РЕАЛЬНОМУ формату ----------
@@ -676,7 +676,7 @@ def chain_tests():
         check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
         check("отпечаток сборки CP2K попал в заголовок",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
-        check("version = 7", h1["version"] == 7)
+        check("version = 8", h1["version"] == 8)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version и params в блоке",
@@ -711,10 +711,13 @@ def chain_tests():
             dict(h1, cp2k_params=dict(h1["cp2k_params"], cutoff=200)))
         check("чужой профиль (cutoff=200) отвергается",
               any("не совпадают" in p for p in p_prof), p_prof[:2])
+        # v8: mpi_ranks — исполнение узла, консенсусом не проверяется
+        check("v8: mpi_ranks вне профиля консенсуса",
+              "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
         p_rank = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
-        check("чужое число рангов отвергается",
-              any("не совпадают" in p for p in p_rank), p_rank[:2])
+        check("v8: mpi_ranks в блоке не считается расхождением профиля",
+              not any("не совпадают" in p for p in p_rank), p_rank[:2])
         check("расписание: высота 10 → n=3, высота 0 → n=2",
               main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
               and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
@@ -2917,6 +2920,88 @@ def audit6_batch3_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def cluster_settings_tests():
+    print("\n--- 49. R2/R3: настройки кластера и авто-конкурентность ---")
+    import json as _json
+
+    with open(os.path.join(PROJECT_ROOT, "src", "config.json"),
+              encoding="utf-8") as f:
+        raw = _json.load(f)
+    block = raw.get("cluster") or {}
+    value = block.get("value") if isinstance(block, dict) else None
+    check("R2: в config.json есть блок cluster",
+          isinstance(value, dict) and "limits" in value and "execution" in value,
+          list(value or {}))
+    check("R2: в блоке есть все лимиты",
+          set(main.CLUSTER_LIMIT_DEFAULTS) <= set((value or {}).get("limits") or {}),
+          sorted((value or {}).get("limits") or {}))
+    check("R2: в блоке есть исполнение (mpi_ranks/omp/print)",
+          {"mpi_ranks", "omp_threads", "print_level"}
+          <= set((value or {}).get("execution") or {}))
+
+    saved = {k: getattr(main, k) for k in
+             ("MAX_REGISTERED_WORKERS", "REG_LIMIT_PER_IP",
+              "VERIFY_QUOTA_PER_HOUR", "READY_QUOTA_PER_HOUR",
+              "READY_QUOTA_TOTAL_PER_HOUR", "READY_QUOTA_PER_IP_PER_HOUR",
+              "TX_SUBMIT_PER_MIN", "CHAIN_READ_PER_MIN", "PEERS_PER_MIN",
+              "VERIFY_MAX_CONCURRENT", "_VERIFY_SLOTS")}
+    saved_cluster = main.CONFIG.get("cluster")
+    saved_mpi = main.CONFIG.get("mpi_ranks")
+    try:
+        main.CONFIG["cluster"] = {
+            "limits": {"max_registered_workers": 1000,
+                       "reg_limit_per_ip": 600,
+                       "verify_max_concurrent": 4,
+                       "verify_quota_per_hour": 400,
+                       "ready_quota_per_hour": 120,
+                       "ready_quota_total_per_hour": 600,
+                       "ready_quota_per_ip_per_hour": 0,
+                       "tx_submit_per_min": 600,
+                       "chain_read_per_min": 1200,
+                       "peers_per_min": 300},
+            "execution": {"mpi_ranks": 16, "omp_threads": 4,
+                          "print_level": "DEBUG"},
+        }
+        info = main._apply_cluster_settings()
+        check("R2: лимиты применились из config.json",
+              main.MAX_REGISTERED_WORKERS == 1000
+              and main.VERIFY_QUOTA_PER_HOUR == 400
+              and main.READY_QUOTA_TOTAL_PER_HOUR == 600
+              and main.READY_QUOTA_PER_IP_PER_HOUR == 0
+              and info["verify_max_concurrent"] == 4, info)
+        check("R2: семафор пересоздан под новое число",
+              main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
+        check("R2: исполнение мастера из cluster.execution",
+              main.CONFIG.get("mpi_ranks") == 16
+              and main.CONFIG.get("omp_threads") == 4
+              and main.CONFIG.get("print_level") == "DEBUG",
+              {k: main.CONFIG.get(k) for k in ("mpi_ranks", "omp_threads")})
+
+        os.environ["MASTER_MAX_WORKERS"] = "11"
+        try:
+            main._apply_cluster_settings()
+        finally:
+            os.environ.pop("MASTER_MAX_WORKERS", None)
+        check("R2: env важнее config.json", main.MAX_REGISTERED_WORKERS == 11,
+              main.MAX_REGISTERED_WORKERS)
+
+        auto = main._auto_concurrency()
+        check("R3: авто-конкурентность >= 1", auto >= 1, auto)
+        check("R3: авто-конкурентность не больше ядер/8",
+              auto <= max(1, (os.cpu_count() or 1) // 8), auto)
+        check("R3: verify_max_concurrent=0 -> авто",
+              main.CLUSTER_LIMIT_DEFAULTS["verify_max_concurrent"] == 0)
+    finally:
+        if saved_cluster is None:
+            main.CONFIG.pop("cluster", None)
+        else:
+            main.CONFIG["cluster"] = saved_cluster
+        if saved_mpi is not None:
+            main.CONFIG["mpi_ranks"] = saved_mpi
+        for key, value in saved.items():
+            setattr(main, key, value)
+
+
 def elements_catalog_tests():
     print("\n--- 36. Справочник элементов (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
@@ -3473,6 +3558,7 @@ def _run_tests():
     chain_utxo_index_tests()
     audit6_tests()
     audit6_batch3_tests()
+    cluster_settings_tests()
     elements_catalog_tests()
     state_storage_tests()
     reward_format_tests()

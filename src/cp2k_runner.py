@@ -157,6 +157,10 @@ CP2K_PARAMS = {
     **consensus.CP2K_PROFILE,
     "print_level": "LOW",
     "cp2k_timeout_sec": 86400,
+    # Исполнение (не консенсус, в заголовок не пишется): сколько рангов и
+    # потоков, детальность лога. Значения приходят из config.json -> cluster ->
+    # execution (или env), см. worker._local_cfg / main._apply_cluster_settings.
+    "mpi_ranks": int(consensus.EXECUTION_DEFAULTS["mpi_ranks"]),
     "ot_energy_gap": 0.0,      # 0 — не печатать (дефолт CP2K 0.08 Ha)
     "ot_linesearch": "",       # пусто — не печатать (например, 3POINT)
     "print_mo_cubes": True,    # нужны, чтобы CP2K напечатал HOMO-LUMO gap
@@ -582,7 +586,10 @@ def cp2k_argv(cfg: dict) -> list:
     ranks = int(_num(cfg, "mpi_ranks") or 0)
     if ranks <= 0:
         ranks = 1
-    if ranks > 1 and not os.path.basename(cmd[0]).startswith("mpirun"):
+    exe = os.path.basename(cmd[0])
+    # На кластере запуск идёт через SLURM/MPI-лаунчер: свой префикс не нужен.
+    launchers = ("mpirun", "mpiexec", "srun", "aprun", "jsrun")
+    if ranks > 1 and not exe.startswith(launchers):
         cmd = ["mpirun", "-np", str(ranks)] + cmd
     return cmd
 

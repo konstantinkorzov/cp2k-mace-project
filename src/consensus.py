@@ -11,7 +11,7 @@
 
 import re
 
-BLOCK_VERSION = 7
+BLOCK_VERSION = 8
 
 # ---------- деньги ----------
 # Единица = 1 монета, дробей нет вообще (float в деньгах — дыра, см. AUDIT §L3).
@@ -125,9 +125,20 @@ CP2K_PROFILE = {
     "max_cell_size": 100.0,
     "ot_minimizer": "DIIS",
     "ot_preconditioner": "FULL_SINGLE_INVERSE",
-    "mpi_ranks": 1,
 }
 PROFILE_KEYS = tuple(sorted(CP2K_PROFILE))
+
+# Исполнение, а НЕ физика: сколько MPI-рангов и OMP-потоков, какой print_level.
+# Эти числа не входят ни в профиль, ни в заголовок блока (протокол v8):
+# разное число рангов меняет декомпозицию сетки/FFT, но не модель, а
+# расхождение сходящихся величин (~1e-8 Ha) на порядки ниже допуска пира
+# (0.02 эВ) и порога eps_scf. Раньше mpi_ranks был в консенсусе — из-за
+# этого цепочку нельзя было считать на кластере (1 ранг = часы на шаг).
+EXECUTION_DEFAULTS = {
+    "mpi_ranks": 1,
+    "omp_threads": 0,          # 0 — авто (ядра / ранги)
+    "print_level": "LOW",
+}
 
 
 def profile_mismatch(params) -> list[str]:

@@ -321,6 +321,35 @@ Au, Ag, Cu, Fe, Al; составные системы (Al2O3, NaCl) задают
 `min_dist = diameter`, и диаметр меньше физического предела связи делает
 геометрию бессмысленной. Такие блоки отвергаются, а запись падает с ошибкой.
 
+**Кластер и суперкомпьютер: блок `cluster` в `config.json`.** Всё, что узел
+отдаёт сети, — политика, а не консенсус, поэтому живёт в одном месте:
+
+```json
+"cluster": {
+  "limits": {
+    "max_registered_workers": 200,      "reg_limit_per_ip": 60,
+    "verify_max_concurrent": 0,          // 0 — авто по CPU/RAM
+    "verify_quota_per_hour": 40,         "ready_quota_per_hour": 12,
+    "ready_quota_total_per_hour": 60,    "ready_quota_per_ip_per_hour": 24,
+    "tx_submit_per_min": 60,             "chain_read_per_min": 120,
+    "peers_per_min": 30
+  },
+  "execution": { "mpi_ranks": 1, "omp_threads": 0, "print_level": "LOW" }
+}
+```
+
+`verify_max_concurrent = 0` — авто: `min(ядра/8, RAM_ГБ/7)`, то есть узел сам
+решает, сколько проверок CP2K держать одновременно (каждая ~6.5 ГБ при n=2).
+Для кластера за одним NAT поставьте `ready_quota_per_ip_per_hour: 0` (квота по
+IP выключается) и поднимите `max_registered_workers`/`verify_quota_*`.
+
+env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
+`MASTER_VERIFY_CONCURRENCY`, `MASTER_VERIFY_QUOTA_PER_HOUR`,
+`MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
+`MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,
+`MASTER_MPI_RANKS` / `MASTER_OMP_THREADS` / `MASTER_PRINT_LEVEL` (мастер),
+`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (воркер).
+
 **Индекс цепочки (SQLite, `results/<system>/index.db`).** Блоки и UTXO
 хранятся в индексе: `chain.list_blocks()` — это `SELECT`, а не чтение всех
 zip-файлов и `sha256` каждого (раньше — O(размер цепочки × блок) на запрос).
@@ -361,7 +390,7 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 - Консенсус и API (`/tx/submit`, `dft.json`, блоки) по-прежнему в **целых
   базовых единицах** — меняется только отображение и ввод.
 
-**Эмиссия фиксирована за блок (v7).** `COINBASE_VALUE = 50 000 000` на блок,
+**Эмиссия фиксирована за блок (v8).** `COINBASE_VALUE = 50 000 000` на блок,
 как субсидия в Bitcoin: 25 000 000 — воркеру, который считал, 25 000 000 —
 мастеру, который проверил и собрал блок. Делится прямо в coinbase, поэтому
 награда больше не зависит от баланса мастера (раньше она шла ему отдельным
@@ -372,7 +401,7 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 блоке и при полной проверке цепочки. Смена единиц = новый генезис (старые блоки
 с float-суммами несовместимы).
 
-**Заголовок блока — строгая схема (v7).** `header.json` содержит ровно 19
+**Заголовок блока — строгая схема (v8).** `header.json` содержит ровно 19
 полей (`version, seq, system, composition, n_atoms, dim, atom_diameter, prev_id,
 created_at, state_sha256, state_path, cp2k_version, cp2k_build, cp2k_params,
 tx_root, nonce, dft_sha256, geom_version, block_id`) с
@@ -399,7 +428,7 @@ tx_root, nonce, dft_sha256, geom_version, block_id`) с
 | `dim` | задаётся высотой: 3D, 2D, 3D… (`DIM_CYCLE[(seq-1) % 2]`) |
 | `n_atoms` | `1..10 000` (предел парсера) и **ровно по расписанию** для своей высоты |
 | Геометрия | точно `Generate(seed(prev_id, nonce))`, допуск 1e-6 Å |
-| Профиль CP2K | `cp2k_params` блока обязаны совпадать с профилем сети: сетка (`cutoff`, `rel_cutoff`), допуски (`eps_scf`, `eps_default`), ячейка (`min/max_cell_size`, `box_padding`), решатель, `mpi_ranks` |
+| Профиль CP2K | `cp2k_params` блока обязаны совпадать с профилем сети: сетка (`cutoff`, `rel_cutoff`), допуски (`eps_scf`, `eps_default`), ячейка (`min/max_cell_size`, `box_padding`), решатель. **`mpi_ranks`, `omp_threads` и `print_level` — исполнение узла** (v8): в блок не пишутся и консенсусом не проверяются, поэтому одна цепочка может считаться и на 1 ранге, и на 32 |
 | Деньги | `int`, coinbase ≤ 50 000 000 + комиссии (25 000 000 мастеру + 25 000 000 воркеру), ≤ 2000 переводов, зрелость coinbase 1 |
 | Блок | ≤ 64 записей, ≤ 128 МБ распакованного |
 | Числа блока у пира | пересчёт DFT: E `max(0.02, 0.1 мэВ×n)` эВ, силы ±0.02 эВ/Å поэлементно, gap ±0.01, mag ±0.05 |
@@ -409,7 +438,7 @@ tx_root, nonce, dft_sha256, geom_version, block_id`) с
 Теперь `validate_header` требует `n_atoms == stage_for_height(seq-1)` и
 `dim ∈ DIM_CYCLE`; прежние блоки (n=2 на высотах 1–2) остаются валидными.
 
-**Работа привязана к цепочке (v7).** Геометрия блока N считается из
+**Работа привязана к цепочке (v8).** Геометрия блока N считается из
 `seed = H(prev_id(N-1) ‖ nonce)`, а `block_id` включает `tx_root`
 (меркл-корень транзакций), `state_sha256` (wfn) и `dft_sha256`. Поэтому:
 
@@ -424,7 +453,7 @@ tx_root, nonce, dft_sha256, geom_version, block_id`) с
 (кадры датасета), а не хэши. Самый свежий блок не защищён работой потомка
 (0 подтверждений) — как и в Bitcoin; защита растёт с каждой высотой.
 
-**Транспорт шифруется без HTTPS (v7).** Своих сертификатов и CA нет:
+**Транспорт шифруется без HTTPS (v7+).** Своих сертификатов и CA нет:
 мастер и воркер договариваются о ключе сами. X25519-ключ каждого узла
 выводится из seed его кошелька, общий ключ — `X25519(свой, ключ пира)` →
 HKDF-SHA256, шифр — AES-256-GCM с nonce на сообщение. Метод, путь, query и

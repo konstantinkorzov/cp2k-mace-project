@@ -1231,7 +1231,9 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         CONFIG["output_dir"], CONFIG["element"], n_atoms, state_sha, state_rel, txs,
         cp2k_version=CONFIG.get("cp2k_version", "unknown"),
         cp2k_build=CONFIG.get("cp2k_build", ""),
-        cp2k_params=cp2k_runner.CP2K_PARAMS,
+        # В заголовок — ТОЛЬКО профиль (физика). mpi_ranks/omp_threads/
+        # print_level — исполнение узла, в блок не попадают (протокол v8).
+        cp2k_params=dict(consensus.CP2K_PROFILE),
         dft=dft,
         nonce=int(task_data.get("_nonce", 0)),
         dim=int(task_data.get("dim", 3)),
@@ -1500,6 +1502,132 @@ def state_ticket(worker_id: str, session: str | None = None,
     """Тикет на одну загрузку .wfn (сессия проверяется, дальше её не светим)."""
     _auth_worker(worker_id, session)
     return {"ticket": _issue_state_ticket(worker_id), "ttl": STATE_TICKET_TTL}
+
+
+# ---------- настройки кластера (config.json -> "cluster") ----------
+# Всё, что узел отдаёт сети: сколько воркеров помнить, сколько проверок CP2K
+# пускать одновременно и сколько в час, сколько запросов в минуту с IP.
+# Это ПОЛИТИКА узла, а не консенсус: на кластере значения поднимаются, на
+# ноутбуке остаются по умолчанию. env важнее config.json (удобно для docker -e).
+CLUSTER_LIMIT_DEFAULTS = {
+    "max_registered_workers": 200,
+    "reg_limit_per_ip": 60,
+    "verify_max_concurrent": 0,       # 0 — авто по CPU/RAM
+    "verify_quota_per_hour": 40,
+    "ready_quota_per_hour": 12,
+    "ready_quota_total_per_hour": 60,
+    "ready_quota_per_ip_per_hour": 24,
+    "tx_submit_per_min": 60,
+    "chain_read_per_min": 120,
+    "peers_per_min": 30,
+}
+CLUSTER_ENV = {
+    "max_registered_workers": "MASTER_MAX_WORKERS",
+    "reg_limit_per_ip": "MASTER_REG_LIMIT_PER_IP",
+    "verify_max_concurrent": "MASTER_VERIFY_CONCURRENCY",
+    "verify_quota_per_hour": "MASTER_VERIFY_QUOTA_PER_HOUR",
+    "ready_quota_per_hour": "MASTER_READY_QUOTA_PER_HOUR",
+    "ready_quota_total_per_hour": "MASTER_READY_QUOTA_TOTAL_PER_HOUR",
+    "ready_quota_per_ip_per_hour": "MASTER_READY_QUOTA_PER_IP",
+    "tx_submit_per_min": "MASTER_TX_PER_MIN",
+    "chain_read_per_min": "MASTER_CHAIN_PER_MIN",
+    "peers_per_min": "MASTER_PEERS_PER_MIN",
+}
+CLUSTER_EXECUTION_ENV = {
+    "mpi_ranks": "MASTER_MPI_RANKS",
+    "omp_threads": "MASTER_OMP_THREADS",
+    "print_level": "MASTER_PRINT_LEVEL",
+}
+
+
+def _cluster_section(name: str) -> dict:
+    raw = CONFIG.get("cluster")
+    if not isinstance(raw, dict):
+        return {}
+    part = raw.get(name)
+    return part if isinstance(part, dict) else {}
+
+
+def _cluster_int(name: str) -> int:
+    """Значение лимита: env -> config.json -> умолчание."""
+    env = CLUSTER_ENV.get(name)
+    if env:
+        raw = os.environ.get(env)
+        if raw not in (None, ""):
+            try:
+                return int(raw)
+            except ValueError:
+                print(f"[Master] ! {env}={raw!r} — не число, беру из config.json")
+    value = _cluster_section("limits").get(name)
+    try:
+        return int(value) if value is not None else int(CLUSTER_LIMIT_DEFAULTS[name])
+    except (TypeError, ValueError):
+        return int(CLUSTER_LIMIT_DEFAULTS[name])
+
+
+def _auto_concurrency() -> int:
+    """Сколько проверок CP2K запускать одновременно, если не задано.
+
+    Одна проверка при n=2 занимает ~6.5 ГБ RSS и заметную часть ядер, поэтому
+    «сколько влезет по памяти» — плохая эвристика: берём минимум из запаса по
+    RAM (7 ГБ на прогон) и по CPU (8 ядер на прогон).
+    """
+    cores = os.cpu_count() or 1
+    ram_gb = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    ram_gb = int(line.split()[1]) // (1024 * 1024)
+                    break
+    except (OSError, ValueError):
+        ram_gb = 0
+    by_cpu = max(1, cores // 8)
+    by_ram = max(1, ram_gb // 7) if ram_gb else by_cpu
+    return max(1, min(by_cpu, by_ram))
+
+
+def _apply_cluster_settings() -> dict:
+    """Раскладывает config.json -> cluster по глобальным лимитам узла."""
+    global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
+    global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
+    global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
+    global TX_SUBMIT_PER_MIN, CHAIN_READ_PER_MIN, PEERS_PER_MIN
+    global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
+
+    MAX_REGISTERED_WORKERS = _cluster_int("max_registered_workers")
+    REG_LIMIT_PER_IP = _cluster_int("reg_limit_per_ip")
+    VERIFY_QUOTA_PER_HOUR = _cluster_int("verify_quota_per_hour")
+    READY_QUOTA_PER_HOUR = _cluster_int("ready_quota_per_hour")
+    READY_QUOTA_TOTAL_PER_HOUR = _cluster_int("ready_quota_total_per_hour")
+    READY_QUOTA_PER_IP_PER_HOUR = _cluster_int("ready_quota_per_ip_per_hour")
+    TX_SUBMIT_PER_MIN = _cluster_int("tx_submit_per_min")
+    CHAIN_READ_PER_MIN = _cluster_int("chain_read_per_min")
+    PEERS_PER_MIN = _cluster_int("peers_per_min")
+
+    conc = _cluster_int("verify_max_concurrent")
+    auto = conc <= 0
+    if auto:
+        conc = _auto_concurrency()
+    VERIFY_MAX_CONCURRENT = max(1, int(conc))
+    _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
+
+    # Исполнение мастера (его собственный прогон проверки): локально.
+    exec_cfg = _cluster_section("execution")
+    for key, env_name in CLUSTER_EXECUTION_ENV.items():
+        raw = os.environ.get(env_name)
+        value = raw if raw not in (None, "") else exec_cfg.get(key)
+        if value is None:
+            continue
+        try:
+            CONFIG[key] = (str(value) if key == "print_level" else int(value))
+        except (TypeError, ValueError):
+            print(f"[Master] ! cluster.execution.{key}={value!r} — пропускаю")
+
+    return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT, "auto": auto,
+            "max_registered_workers": MAX_REGISTERED_WORKERS,
+            "verify_quota_per_hour": VERIFY_QUOTA_PER_HOUR,
+            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR}
 
 
 # ---------- лимиты публичных маршрутов (по IP) ----------
@@ -4093,6 +4221,16 @@ def _main_impl():
         STATUS_FILE = CONFIG["status_file"]
         ARCHIVE_FILE = CONFIG["archive_file"]
     CONFIG["peers"] = _collect_peers(args)
+
+    # Лимиты узла: config.json -> "cluster" (env важнее). Авто-конкурентность
+    # проверок, если явно не задана (R2/R3).
+    cluster_info = _apply_cluster_settings()
+    print(f"[Master] Кластер: одновременных проверок "
+          f"{cluster_info['verify_max_concurrent']}"
+          f"{' (авто)' if cluster_info['auto'] else ''}, "
+          f"воркеров до {cluster_info['max_registered_workers']}, "
+          f"проверок/час на воркера {cluster_info['verify_quota_per_hour']}, "
+          f"на узел {cluster_info['ready_quota_total_per_hour']}")
 
     if port is None:
         port = int(CONFIG.get("port") or 8000)

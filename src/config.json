@@ -52,5 +52,27 @@
   "omp_threads": {
     "value": 0,
     "help": "Число OMP-потоков на один процесс CP2K у воркера (0 — авто). Локальная настройка производительности, в консенсус не входит и на числа блока не влияет."
+  },
+  "cluster": {
+    "value": {
+      "limits": {
+        "max_registered_workers": 200,
+        "reg_limit_per_ip": 60,
+        "verify_max_concurrent": 0,
+        "verify_quota_per_hour": 40,
+        "ready_quota_per_hour": 12,
+        "ready_quota_total_per_hour": 60,
+        "ready_quota_per_ip_per_hour": 24,
+        "tx_submit_per_min": 60,
+        "chain_read_per_min": 120,
+        "peers_per_min": 30
+      },
+      "execution": {
+        "mpi_ranks": 1,
+        "omp_threads": 0,
+        "print_level": "LOW"
+      }
+    },
+    "help": "Настройки узла для кластера/суперкомпьютера (политика, НЕ консенсус). limits — сколько воркеров помнить и сколько запросов/проверок в час пускать (env MASTER_* важнее: MASTER_MAX_WORKERS, MASTER_VERIFY_CONCURRENCY, MASTER_VERIFY_QUOTA_PER_HOUR, MASTER_READY_QUOTA_TOTAL_PER_HOUR, MASTER_READY_QUOTA_PER_IP, MASTER_TX_PER_MIN, MASTER_CHAIN_PER_MIN, MASTER_PEERS_PER_MIN). verify_max_concurrent = 0 — авто по CPU/RAM (7 ГБ и 8 ядер на прогон). execution — ранги MPI, OMP-потоки и print_level ЭТОГО узла: в блок не попадают и консенсусом не проверяются (env MASTER_MPI_RANKS / WORKER_MPI_RANKS, MASTER_OMP_THREADS / WORKER_OMP_THREADS). ready_quota_per_ip_per_hour = 0 отключает квоту по IP (доверенная сеть)."
   }
 }

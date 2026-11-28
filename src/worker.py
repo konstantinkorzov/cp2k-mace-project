@@ -146,14 +146,24 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     cfg["cp2k_cmd"] = LOCAL_CP2K_CMD
     cfg["cp2k_timeout_sec"] = LOCAL_CP2K_TIMEOUT
 
-    # Исполнение, а не физика: print_level задаёт детальность лога, который
-    # разбирает сам воркер, omp_threads — сколько ядер ему брать. В консенсус
-    # (consensus.CP2K_PROFILE) они не входят, поэтому берутся из config.json
-    # ВЛАДЕЛЬЦА воркера, даже если мастер прислал что-то другое.
+    # Исполнение, а не физика: mpi_ranks/omp_threads/print_level задают, как
+    # считать на ЭТОМ узле. В консенсус они не входят (протокол v8), поэтому
+    # берутся из config.json -> cluster -> execution владельца воркера, даже
+    # если мастер прислал профиль: env важнее файла.
     local = _config_defaults()
-    for key in ("print_level", "omp_threads"):
-        if key in local:
-            cfg[key] = local[key]
+    cluster = local.get("cluster") if isinstance(local.get("cluster"), dict) else {}
+    execution = cluster.get("execution") if isinstance(cluster.get("execution"), dict) else {}
+    for key, env_name in (("mpi_ranks", "WORKER_MPI_RANKS"),
+                          ("omp_threads", "WORKER_OMP_THREADS"),
+                          ("print_level", "WORKER_PRINT_LEVEL")):
+        raw = os.environ.get(env_name)
+        value = raw if raw not in (None, "") else execution.get(key)
+        if value is None:
+            continue
+        try:
+            cfg[key] = str(value) if key == "print_level" else int(value)
+        except (TypeError, ValueError):
+            print(f"[Worker] ! cluster.execution.{key}={value!r} — пропускаю")
     cfg["output_dir"] = out_dir
     cfg["failed_ids_file"] = os.path.join(out_dir, f"{element}_failed_ids.txt")
     if verbose is not None:
