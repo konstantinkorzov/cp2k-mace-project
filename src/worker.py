@@ -252,23 +252,33 @@ def _register_once(reg_url: str, name: str, pubkey_hash: str, public_key: str,
     return None
 
 
-def register_with_retry(reg_url: str, name: str, pubkey_hash: str, public_key: str,
-                        wallet=None, retry_delay: int = RETRY_DELAY) -> dict:
-    """Регистрируется, пока мастер не выдаст worker_id и session."""
-    while True:
-        print(f"Регистрируюсь на сервере {reg_url} "
-              f"(name={name}, pubkey={pubkey_hash[:12]}...)")
-        try:
-            reg = _register_once(reg_url, name, pubkey_hash, public_key, wallet)
-            if reg:
-                return reg
-            print(f"⚠ Сервер не выдал worker_id/session. Повтор через {retry_delay} с...")
-        except KeyboardInterrupt:
-            print("\nВоркер остановлен пользователем до регистрации.")
-            sys.exit(0)
-        except Exception as e:  # noqa: BLE001
-            print(f"✗ Регистрация не удалась: {e}. Повтор через {retry_delay} с...")
+def register_with_retry(reg_urls, name: str, pubkey_hash: str, public_key: str,
+                        wallet=None, retry_delay: int = RETRY_DELAY):
+    """Регистрируется, пока КАКОЙ-НИБУДЬ мастер из списка не выдаст сессию.
 
+    Порядок списка — подсказка, а не требование: раньше воркер блокировался на
+    мастере №1, и если тот лежал, остальные адреса были бесполезны. Теперь он
+    перебирает список по кругу. Возвращает (reg, url) — где зарегистрировался.
+    """
+    urls = ([reg_urls] if isinstance(reg_urls, str) else list(reg_urls or []))
+    while True:
+        for base in urls:
+            reg_url = str(base).rstrip("/") + "/register-worker"
+            print(f"Регистрируюсь на сервере {reg_url} "
+                  f"(name={name}, pubkey={pubkey_hash[:12]}...)")
+            try:
+                reg = _register_once(reg_url, name, pubkey_hash, public_key, wallet)
+                if reg:
+                    return reg, str(base).rstrip("/")
+                print("⚠ Сервер не выдал worker_id/session — пробую следующий")
+            except KeyboardInterrupt:
+                print("\nВоркер остановлен пользователем до регистрации.")
+                sys.exit(0)
+            except Exception as e:  # noqa: BLE001
+                print(f"✗ Регистрация на {reg_url} не удалась: {e}")
+
+        print(f"Ни один мастер из списка не принял регистрацию. "
+              f"Повтор через {retry_delay} с...")
         try:
             time.sleep(retry_delay)
         except KeyboardInterrupt:
@@ -682,15 +692,18 @@ def main():
 
     # Отпечаток сборки CP2K: считать чужим билдом бессмысленно — мастер всё
     # равно отбросит состояние (другая арифметика/формат), а часы уже потрачены.
+    # Воркер только готовит стартовое состояние: мастер сам прогоняет SCF от
+    # присланного .wfn и берёт E/силы ТОЛЬКО из своего прогона. Поэтому чужая
+    # сборка у воркера — предупреждение, а не отказ стартовать: иначе
+    # кластерный воркер не подключился бы к сети вообще.
     build = cp2k_runner.cp2k_build(cfg_defaults)
     if cp2k_runner.cp2k_build_allowed(build):
         print(f"CP2K build: {build}")
     elif cp2k_runner.cp2k_build_identified(build):
-        print(f"✗ CP2K {build} не входит в сборки сети:")
-        for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
-            print(f"  • {allowed}")
-        print("  Пересоберите образ из актуального Dockerfile (pin по digest).")
-        sys.exit(4)
+        print(f"⚠ CP2K {build} не в списке сетевых сборок.")
+        print("  Считать можно: мастер всё равно повторит SCF своей сборкой.")
+        print(f"  Штатные сборки: {', '.join(cp2k_runner.CP2K_BUILD_EXPECTED)}")
+        print("  Своя сборка сети: CP2K_ALLOW_BUILD=<digest>")
     else:
         print("⚠ CP2K_BUILD не задан — сборка не проверена (старый образ или запуск мимо образа)")
 
@@ -730,13 +743,13 @@ def main():
         print(f"⚠ шифрование транспорта недоступно ({e}); мастер ответит 426 из сети")
         CLIENT = None
 
-    # Регистрация у основного мастера — блокирующая: воркер не должен
-    # стартовать «в пустоту». С остальными знакомится лениво — когда ищет
-    # работу или несёт готовый результат.
-    primary = masters[0]
-    reg = register_with_retry(f"{primary}/register-worker", worker_name,
-                              pubkey_hash, public_key, wallet=wallet,
-                              retry_delay=args.retry_delay)
+    # Регистрация блокирующая (воркер не стартует «в пустоту»), но не
+    # привязана к первому адресу: живой мастер ищется по всему списку.
+    # С остальными воркер знакомится лениво — когда ищет работу или несёт
+    # готовый результат.
+    reg, primary = register_with_retry(masters, worker_name, pubkey_hash,
+                                       public_key, wallet=wallet,
+                                       retry_delay=args.retry_delay)
     sessions: dict[str, dict] = {
         primary: {"worker_id": reg["worker_id"], "session": reg["session"]}}
     sessions_lock = threading.Lock()

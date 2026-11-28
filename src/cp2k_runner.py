@@ -88,6 +88,36 @@ def get_basis(element: str) -> str:
     return BASIS_BY_ELEMENT.get(str(element)) or DEFAULT_BASIS
 
 
+def get_valence(element: str) -> int:
+    """Число валентных электронов: valence из справочника, иначе q-число имени."""
+    data = ELEMENT_DEFAULTS.get(str(element)) or {}
+    value = data.get("valence")
+    if type(value) is int and value > 0:
+        return value
+    m = re.search(r"-q(\d+)", get_potential(element))
+    return int(m.group(1)) if m else 0
+
+
+def chemistry_for(composition) -> dict:
+    """Профиль химии системы: {элемент: базис, потенциал, валентность}.
+
+    Идёт в заголовок блока (протокол v9) и входит в block_id. Поэтому два
+    узла с разными elements.json не могут «случайно» посчитать разную химию
+    под одним block_id: у них разойдётся сам block_id.
+
+    Неизвестный элемент — ошибка ЗДЕСЬ, на входе (на старте мастера или на
+    формировании задания), а не через час внутри CP2K.
+    """
+    out = {}
+    for sym in sorted(composition):
+        out[str(sym)] = {
+            "basis": get_basis(sym),
+            "potential": get_potential(sym),
+            "valence": get_valence(sym),
+        }
+    return out
+
+
 # ---------- Шаблон CP2K (общий для воркера и мастера) ----------
 TEMPLATE = """&GLOBAL
   PROJECT {project}
@@ -476,6 +506,80 @@ def write_cp2k_input(inp_path: str, project: str, coords, cfg: dict):
         f.write(render_cp2k_input(project, coords, cfg))
 
 
+def data_dir() -> str:
+    """Каталог данных CP2K (BASIS_MOLOPT, GTH_POTENTIALS) или пустая строка."""
+    for cand in (os.environ.get("CP2K_DATA_DIR"),
+                 os.environ.get("CP2K_DATA"),
+                 "/opt/cp2k/data", "/usr/share/cp2k/data"):
+        if cand and os.path.isdir(cand):
+            return cand
+    return ""
+
+
+def check_data_files(chemistry: dict) -> list[str]:
+    """Сверяет имена базисов/потенциалов с файлами данных CP2K.
+
+    Справочник элементов может опережать образ: базис, которого нет в
+    BASIS_MOLOPT, роняет CP2K уже на первом задании. Если файлы данных не
+    видны (запуск не в контейнере) — проверка просто пропускается.
+    """
+    root = data_dir()
+    if not root:
+        return []
+    problems = []
+    basis_path = os.path.join(root, "BASIS_MOLOPT")
+    pot_path = os.path.join(root, "GTH_POTENTIALS")
+    basis_text = ""
+    pot_text = ""
+    try:
+        with open(basis_path, "r", encoding="utf-8", errors="replace") as f:
+            basis_text = f.read()
+        with open(pot_path, "r", encoding="utf-8", errors="replace") as f:
+            pot_text = f.read()
+    except OSError:
+        return []
+    for sym, rec in (chemistry or {}).items():
+        basis = str(rec.get("basis") or "")
+        if basis and not re.search(rf"^\s*{re.escape(sym)}\s+{re.escape(basis)}\s",
+                                   basis_text, re.M):
+            problems.append(f"{sym}: базиса {basis} нет в BASIS_MOLOPT")
+        pot = str(rec.get("potential") or "")
+        if pot and not re.search(rf"^\s*{re.escape(sym)}\s+{re.escape(pot)}\s",
+                                 pot_text, re.M):
+            problems.append(f"{sym}: потенциала {pot} нет в GTH_POTENTIALS")
+    return problems
+
+
+def dry_run_input(cfg: dict, composition: dict, out_path: str) -> str:
+    """Собирает .inp для текущей системы БЕЗ запуска CP2K.
+
+    Ловит на старте то, что иначе всплывает через час работы: отсутствующий
+    базис/потенциал, неизвестный элемент, кривой шаблон. Геометрия —
+    формульная единица, поставленная в ряд с шагом atom_diameter: для
+    проверки входа этого достаточно, энергия и силы не считаются.
+    """
+    syms = []
+    for sym, cnt in composition.items():
+        syms += [str(sym)] * int(cnt)
+    if not syms:
+        raise ValueError("dry_run_input: пустой состав системы")
+    step = float(cfg.get("atom_diameter") or 2.0)
+    coords = [[i * step, 0.0, 0.0] for i in range(len(syms))]
+    piece = dict(cfg)
+    piece["species"] = syms
+    # element у мастера — слаг системы (al2o3), а get_potential ждёт символ;
+    # явный potential первого вида снимает эту неоднозначность.
+    piece["potential"] = get_potential(syms[0])
+    text = render_cp2k_input(f"{cfg.get('element') or 'system'}_dry",
+                             coords, piece)
+    parent = os.path.dirname(os.path.abspath(out_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(text)
+    return out_path
+
+
 # ============================================================
 # Парсинг
 # ============================================================
@@ -661,9 +765,38 @@ def cp2k_build_identified(build: str) -> bool:
     return "@sha256:" in str(build or "")
 
 
+# Сборки, которым узел разрешает считать «своей» сетью. Штатный список —
+# два образа проекта (CPU/GPU), но приватный кластер обычно собран из своего
+# Dockerfile: его digest никому не известен, пока его не впишут сюда.
+# CP2K_ALLOW_BUILD=a@sha256:...,b@sha256:...   (через запятую/точку с запятой)
+# CP2K_ALLOW_BUILD=*                          (любая опознанная сборка)
+BUILD_ALLOW_ENV = ("CP2K_ALLOW_BUILD", "MASTER_ALLOW_BUILD", "WORKER_ALLOW_BUILD")
+
+
+def allowed_builds_extra() -> tuple:
+    """Дополнительные сборки из окружения (CP2K_ALLOW_BUILD и синонимы)."""
+    extra = []
+    for name in BUILD_ALLOW_ENV:
+        raw = os.environ.get(name, "")
+        extra += [x.strip() for x in re.split(r"[,;\s]+", raw) if x.strip()]
+    return tuple(extra)
+
+
 def cp2k_build_allowed(build: str) -> bool:
-    """Сборка входит в список сетевых (CPU или GPU образ того же релиза)."""
-    return str(build or "") in CP2K_BUILD_EXPECTED
+    """Узел считает сборку своей: штатная, из CP2K_ALLOW_BUILD или «любая».
+
+    Это решение УЗЛА, а не консенсус: блоки одной цепочки всё равно обязаны
+    быть посчитаны одной сборкой (chain.verify_chain), а сравнивать разные
+    цепочки между собой незачем — у каждой свой датасет.
+    """
+    text = str(build or "")
+    if text in CP2K_BUILD_EXPECTED:
+        return True
+    extra = allowed_builds_extra()
+    if "*" in extra or "any" in extra:
+        return bool(text) and (cp2k_build_identified(text)
+                               or "build не указан" in text)
+    return text in extra
 
 
 def parse_homo_lumo(outfile: str, hartree_to_ev: float):

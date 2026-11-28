@@ -338,6 +338,13 @@ def load_config(path: str, results_root: str | None = None) -> Config:
     cfg["element"] = name                 # slug системы: каталог results/<slug> и header
     cfg["composition"] = comp
     cfg["formula_size"] = sum(comp.values())
+    # Профиль химии системы: {элемент: базис, потенциал, валентность}. Уходит
+    # в заголовок блока (протокол v9) и в block_id — два узла с разными
+    # справочниками больше не могут посчитать разную химию под одним block_id.
+    try:
+        cfg["chemistry"] = cp2k_runner.chemistry_for(comp)
+    except (KeyError, ValueError) as e:
+        raise SystemExit(f"химия системы {comp}: {e}")
     cfg.setdefault("charge", 0)
     cfg.setdefault("multiplicity", 0)
     cfg["potential"] = (cp2k_runner.get_potential(next(iter(comp)))
@@ -395,6 +402,91 @@ def load_config(path: str, results_root: str | None = None) -> Config:
 
 
 CONFIG = load_config(CONFIG_PATH)
+
+
+def _chemistry_brief(chem: dict) -> str:
+    return ", ".join(f"{sym}: {rec.get('basis')}/{rec.get('potential')}"
+                     for sym, rec in sorted((chem or {}).items()))
+
+
+def _check_chain_chemistry() -> None:
+    """Химия — свойство цепочки: сменили базис/потенциал — это другая цепочка.
+
+    Иначе мастер дописывал бы блоки с другим базисом в цепочку, посчитанную
+    другим, и пиры (да и он сам через verify_chain) такой блок отвергали.
+    """
+    local = CONFIG.get("chemistry") or {}
+    pinned = chain_mod.chain_chemistry(CONFIG["output_dir"])
+    if pinned is None:
+        print(f"[Master] Химия: {_chemistry_brief(local)}")
+        return
+    if pinned != local:
+        print("[Master] ✗ справочник элементов не совпадает с цепочкой:")
+        for sym in sorted(set(pinned) | set(local)):
+            if pinned.get(sym) != local.get(sym):
+                print(f"  - {sym}: в цепочке {pinned.get(sym)}, "
+                      f"у узла {local.get(sym)}")
+        print("[Master]   Базис/потенциал входят в block_id: это другая цепочка.")
+        print("[Master]   Верните справочник или ведите цепочку под другим system.name.")
+        sys.exit(3)
+    print(f"[Master] Химия совпадает с цепочкой: {_chemistry_brief(local)}")
+
+
+def _dry_run_cp2k_input() -> None:
+    """Пробный .inp текущей системы без запуска CP2K + сверка с данными образа."""
+    problems = cp2k_runner.check_data_files(CONFIG.get("chemistry") or {})
+    if problems:
+        print("[Master] ✗ справочник элементов расходится с данными CP2K:")
+        for p in problems:
+            print(f"  - {p}")
+        sys.exit(2)
+    path = os.path.join(CONFIG["output_dir"], "dry_run",
+                        f"{CONFIG['element']}_formula.inp")
+    try:
+        cp2k_runner.dry_run_input(CONFIG, CONFIG["composition"], path)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Master] ✗ пробный .inp не собрался: {e}")
+        sys.exit(2)
+    print(f"[Master] Пробный вход CP2K собран без запуска: {path}")
+
+
+def _check_cp2k_build() -> None:
+    """Сборка CP2K — свойство ЦЕПОЧКИ, а не глобальный whitelist.
+
+    Раньше узел с «своей» сборкой (локальный CP2K, кластерный образ) вообще
+    не стартовал, а блоки такой сборки считались невалидными при чтении.
+    Теперь: совпала с цепочкой — работаем; цепочка пуста — начинаем её этой
+    сборкой и предупреждаем, что примут её только узлы с той же сборкой;
+    не совпала с непустой цепочкой — стоп (это другие числа и другой .wfn).
+    """
+    build = CONFIG["cp2k_build"]
+    pinned = chain_mod.chain_build(CONFIG["output_dir"])
+    # Пустая строка — «сборка не записана» (блоки утилит/старых тестов):
+    # это не повод отказывать в старте, цепочку продолжаем своей сборкой.
+    if pinned:
+        if pinned != build:
+            print(f"[Master] ✗ цепочка {CONFIG['element']} посчитана сборкой:")
+            print(f"          {pinned}")
+            print(f"          а этот узел — {build}")
+            print("[Master]   Сборка входит в block_id и определяет числа блока;")
+            print("[Master]   продолжить чужую цепочку своим CP2K нельзя.")
+            print("[Master]   Нужна эта сборка: соберите образ как в цепочке.")
+            sys.exit(4)
+        print(f"[Master] CP2K build совпадает с цепочкой: {pinned}")
+        return
+    if cp2k_runner.cp2k_build_allowed(build):
+        print(f"[Master] CP2K build: {build}")
+        return
+    if not cp2k_runner.cp2k_build_identified(build):
+        print("[Master] ⚠ CP2K_BUILD не задан (старый образ или запуск мимо "
+              "образа): в блоке будет «build не указан»")
+        return
+    print(f"[Master] ⚠ CP2K build {build} не в списке сетевых сборок.")
+    print("[Master]   Цепочка начнётся с этой сборки — её блоки примут только")
+    print("          узлы с той же сборкой (у каждой сборки своя цепочка).")
+    print("          Внести сборку в список сети: CP2K_ALLOW_BUILD=<digest>")
+    for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
+        print(f"  • {allowed}")
 
 
 
@@ -1328,6 +1420,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         dim=int(task_data.get("dim", 3)),
         atom_diameter=float(CONFIG.get("atom_diameter") or 2.0),
         composition=CONFIG.get("composition"),
+        chemistry=CONFIG.get("chemistry"),
     )
 
     v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
@@ -3348,6 +3441,17 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if header.get("atom_diameter") != pinned_diameter:
             return False, [f"atom_diameter {header.get('atom_diameter')} != "
                            f"{pinned_diameter} (как в цепочке/конфиге)"]
+        # Химия и сборка — тоже свойства цепочки (v9): блок с другим базисом,
+        # потенциалом или другой сборкой CP2K не «продолжение», а другая
+        # цепочка. На пустой цепочке сверяем с конфигом узла (как диаметр).
+        pinned_chem = chain_mod.chain_chemistry(element_dir) or CONFIG.get("chemistry")
+        if pinned_chem and header.get("chemistry") != pinned_chem:
+            return False, ["химия блока (базис/потенциал/валентность) не "
+                           "совпадает с цепочкой — это другая цепочка"]
+        pinned_build = chain_mod.chain_build(element_dir) or CONFIG.get("cp2k_build")
+        if pinned_build is not None and header.get("cp2k_build") != pinned_build:
+            return False, [f"сборка блока {header.get('cp2k_build')!r} != "
+                           f"{pinned_build!r} (как в цепочке/у узла)"]
 
         # Нечисловые/не-конечные величины — до скачивания blob и до DFT:
         # abs(nan - x) > tol даёт False, то есть NaN «совпадал» с любым
@@ -4472,20 +4576,9 @@ def _main_impl():
     CONFIG["cp2k_version"] = cp2k_runner.cp2k_version(CONFIG)
     CONFIG["cp2k_build"] = cp2k_runner.cp2k_build(CONFIG)
     print(f"[Master] CP2K {CONFIG['cp2k_version']}")
-    if cp2k_runner.cp2k_build_allowed(CONFIG["cp2k_build"]):
-        print(f"[Master] CP2K build: {CONFIG['cp2k_build']}")
-    elif cp2k_runner.cp2k_build_identified(CONFIG["cp2k_build"]):
-        # Сборка опознана, но не та, которой считает сеть: другой MPI/флаги —
-        # другая арифметика и другой формат лога, блоки такого мастера пиры
-        # не примут. Лучше не стартовать, чем считать мусор.
-        print(f"[Master] ✗ CP2K {CONFIG['cp2k_build']} не входит в сборки сети:")
-        for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
-            print(f"  • {allowed}")
-        print("[Master]   пересоберите образ из актуального Dockerfile (pin по digest)")
-        sys.exit(4)
-    else:
-        print("[Master] ⚠ CP2K_BUILD не задан (старый образ или запуск мимо образа): "
-              "в блоке будет «build не указан»")
+    _check_cp2k_build()
+    _check_chain_chemistry()
+    _dry_run_cp2k_input()
     if CONFIG["peers"]:
         print(f"[Master] Пиры: {', '.join(CONFIG['peers'])}")
         threading.Thread(target=catch_up_chain, daemon=True).start()

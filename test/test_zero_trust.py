@@ -669,14 +669,15 @@ def chain_tests():
             tx1 = json.loads(z.read("tx-0000-coinbase.json"))
 
         expected = {"version", "seq", "system", "composition", "n_atoms", "dim",
-                    "atom_diameter", "prev_id", "created_at", "state_sha256",
+                    "chemistry", "atom_diameter", "prev_id", "created_at",
+                    "state_sha256",
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
                     "tx_root", "nonce", "dft_sha256", "geom_version",
                     "block_id"}
         check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
         check("отпечаток сборки CP2K попал в заголовок",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
-        check("version = 8", h1["version"] == 8)
+        check("version = 9", h1["version"] == 9)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version и params в блоке",
@@ -1859,6 +1860,54 @@ def audit4_tests():
         check("L1: другой atom_diameter в цепочке отвергается",
               any("atom_diameter" in p for p in problems), problems[:2])
         os.remove(p3)
+
+        # ---------- v9: химия (базис/потенциал) — часть консенсуса ----------
+        hdr0, _dd0, _tt0, _nn0 = chain.read_block(p1)
+        check("v9: химия (базис/потенциал/валентность) в заголовке",
+              hdr0.get("chemistry") == {
+                  "Cu": {"basis": "DZVP-MOLOPT-SR-GTH",
+                         "potential": "GTH-PBE-q11", "valence": 11}},
+              hdr0.get("chemistry"))
+        no_chem = {k: v for k, v in hdr0.items() if k != "chemistry"}
+        check("v9: заголовок без chemistry невалиден",
+              any("chemistry" in x for x in chain.validate_header(no_chem)))
+        other_chem = {"Cu": {"basis": "SZV-MOLOPT-SR-GTH",
+                             "potential": "GTH-PBE-q11", "valence": 11}}
+        check("v9: другой базис — другой block_id",
+              chain.block_id_of(dict(hdr0, chemistry=other_chem))
+              != chain.block_id_of(hdr0))
+        check("v9: chemistry не про те элементы — ошибка",
+              any("состав" in x for x in chain.validate_header(
+                  dict(hdr0, chemistry={"Fe": other_chem["Cu"]}))))
+        check("v9: valence расходится с q-числом потенциала — ошибка",
+              any("расходится" in x or "-q" in x or "q9" in x
+                  for x in chain.validate_header(
+                      dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
+                                                       valence=9)}))))
+        # База для «другого базиса» в цепочке: та же геометрия, другая химия.
+        hdr4 = {"prev_id": chain.previous_hash(edir, 3), "nonce": 6,
+                "n_atoms": 2, "dim": chain.consensus.dim_for_height(2),
+                "atom_diameter": 2.56, "system": "Cu",
+                "composition": {"Cu": 1}}
+        geom4 = chain.expected_geometry(hdr4).tolist()
+        spec4 = structure_generator.assign_species(
+            2, {"composition": {"Cu": 1}},
+            seed=chain.geometry_seed(hdr4["prev_id"], 6))
+        p4b = chain.write_block(edir, "Cu", 2, sha, rel,
+                                [chain.make_coinbase(3, master)],
+                                cp2k_version="x", cp2k_build="",
+                                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                                dft={"energy_ev": -1.0,
+                                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                                     "geometry": geom4,
+                                     "species": [str(x) for x in spec4]},
+                                nonce=6, atom_diameter=2.56,
+                                composition={"Cu": 1},
+                                chemistry=other_chem)
+        problems = chain.verify_chain(edir, "Cu")["problems"]
+        check("v9: другой базис в цепочке отвергается",
+              any("chemistry" in p for p in problems), problems[:2])
+        os.remove(p4b)
 
         # ---------- L2: sqlite WAL + busy_timeout ----------
         conn2 = wallet_store.open_db(os.path.join(tmp, "w2.db"))
@@ -3149,18 +3198,22 @@ def audit7_tests():
                   dict(chain.consensus.CP2K_PROFILE)))
 
         # ---------- L3: сборка CP2K ----------
+        # Сборка — свойство ЦЕПОЧКИ, а не глобальный whitelist: блок с другой
+        # сборкой пишется и читается, но цепочка перестаёт быть однородной.
         p5 = block(3, 75, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
                    build="gcc -O0")
-        v5 = chain.verify_block(edir, p5)
-        check("L3: чужая сборка (gcc -O0) отвергается",
-              any("сборка не из списка" in p for p in v5["problems"]),
-              v5["problems"][:2])
+        check("L3: чтение блока не зависит от списка сборок",
+              chain.verify_block(edir, p5)["ok"], chain.verify_block(edir, p5)["problems"][:2])
+        vc5 = chain.verify_chain(edir, "Cu")
+        check("L3: чужая сборка ломает однородность цепочки",
+              not vc5["ok"] and any("cp2k_build" in p for p in vc5["problems"]),
+              vc5["problems"][:2])
         os.remove(p5)
         p6 = block(3, 76, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
-                   build="2024.3 (build не указан)")
-        check("L3: «build не указан» допускается",
+                   build="")
+        check("L3: пустая сборка («build не указан») допускается",
               chain.verify_block(edir, p6)["ok"])
         os.remove(p6)
 
@@ -3596,12 +3649,42 @@ def elements_catalog_tests():
               (cp2k_runner.valence_electrons(d.get("pseudopotential", "")),
                d.get("valence")))
         dt = float(d.get("atom_diameter") or 0)
-        check(f"{sym}: диаметр в физическом диапазоне 1..4 Å", 1.0 <= dt <= 4.0, dt)
+        # Металлы — металлическая длина связи (2.4–4.6 Å для K), неметаллы —
+        # удвоенный ковалентный радиус (H2: 0.62 Å): снизу держит физический
+        # минимум консенсуса, сверху — разумная граница кластера.
+        check(f"{sym}: диаметр не меньше физического минимума",
+              dt >= chain.consensus.MIN_DIAMETER_ANG, dt)
+        check(f"{sym}: диаметр не больше 5 Å", dt <= 5.0, dt)
     check("базис справочника уходит в CP2K",
           cp2k_runner.DEFAULT_BASIS == (cp2k_runner.ELEMENTS.get("basis") or ""),
           cp2k_runner.DEFAULT_BASIS)
     check("составные элементы не потеряны (O для Al2O3)",
           "O" in cp2k_runner.PSEUDOPOTENTIALS)
+    check("в справочнике — все элементы таблицы потенциалов",
+          set(el) == set(cp2k_runner.PSEUDOPOTENTIALS),
+          sorted(set(cp2k_runner.PSEUDOPOTENTIALS) - set(el)))
+    check("у каждого элемента свой базис",
+          all((d.get("basis") or "") for d in el.values()),
+          [s for s, d in el.items() if not d.get("basis")])
+
+    # Сухая генерация .inp для составной системы: оба элемента получают KIND,
+    # промах в справочнике виден на старте, а не через час работы CP2K.
+    dtmp = tempfile.mkdtemp(prefix="dryinp_")
+    try:
+        inp = cp2k_runner.dry_run_input(
+            {"element": "al2o3", "atom_diameter": 2.86},
+            {"Al": 2, "O": 3}, os.path.join(dtmp, "al2o3.inp"))
+        with open(inp, encoding="utf-8") as f:
+            text = f.read()
+        check("сухой .inp: KIND на каждый элемент системы",
+              "&KIND Al" in text and "&KIND O" in text, text[:80])
+        check("сухой .inp: базис и потенциал из справочника",
+              "BASIS_SET DZVP-MOLOPT-SR-GTH" in text
+              and "POTENTIAL GTH-PBE-q6" in text)
+        check("сухой .inp: координаты формульной единицы",
+              text.count("\n      Al  ") + text.count("\n      O  ") == 5)
+    finally:
+        shutil.rmtree(dtmp, ignore_errors=True)
 
 
 def state_storage_tests():

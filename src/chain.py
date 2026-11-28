@@ -815,7 +815,8 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 dim: int | None = None,
                 atom_diameter: float = 2.0,
                 geom_version: int | None = None,
-                composition: dict | None = None) -> str:
+                composition: dict | None = None,
+                chemistry: dict | None = None) -> str:
     """Создаёт следующий блок цепочки элемента (протокол v2).
 
     block_id — канонический хэш заголовка (включая tx_root, wfn_sha, dft_sha,
@@ -831,6 +832,13 @@ def write_block(element_dir: str, system: str, n_atoms: int,
             raise ValueError("для системы без символьного имени нужен composition")
         composition = {str(system): 1}
     composition = {str(k): int(v) for k, v in composition.items()}
+    if chemistry is None:
+        # Химия по умолчанию — из справочника элементов (базис, потенциал,
+        # валентность). Мастер передаёт её явно (CONFIG["chemistry"]), тесты и
+        # утилиты получают согласованный набор без лишних аргументов.
+        import cp2k_runner
+        chemistry = cp2k_runner.chemistry_for(composition)
+    chemistry = {str(sym): dict(rec) for sym, rec in chemistry.items()}
 
     # Канонизируем txid ДО расчёта tx_root: иначе корень считался бы по
     # присланному полю, а в архив попадал пересчитанный — блок терял валидность.
@@ -854,6 +862,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "seq": seq,
         "system": system,
         "composition": composition,
+        "chemistry": chemistry,
         "n_atoms": int(n_atoms),
         "dim": int(dim),
         "atom_diameter": consensus.canonical_diameter_text(atom_diameter),
@@ -902,7 +911,8 @@ def _parse_iso(value: str) -> bool:
 
 # ---------- Схема заголовка блока v2 (консенсус) ----------
 HEADER_FIELDS = frozenset({
-    "version", "seq", "system", "composition", "n_atoms", "dim", "atom_diameter",
+    "version", "seq", "system", "composition", "chemistry", "n_atoms", "dim",
+    "atom_diameter",
     "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
     "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
     "block_id",
@@ -934,18 +944,70 @@ def _is_number(value) -> bool:
 
 
 _BUILD_UNKNOWN_MARK = "build не указан"
+_CHEM_STR_RE = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}$")
+CHEMISTRY_KEYS = frozenset({"basis", "potential", "valence"})
 
 
-def _build_allowed(build: str) -> bool:
-    """Сборка из сетевого списка; пустая и «не указана» — документированный режим.
+def _build_text_ok(build) -> bool:
+    """cp2k_build — печатный отпечаток сборки разумной длины.
 
-    Значение self-reported, но мусор («gcc -O0») в блок пускать незачем:
-    числа такого блока всё равно никто не воспроизведёт.
+    Раньше здесь стоял глобальный whitelist из двух digest'ов, и блок с
+    «своей» сборкой (локальный CP2K, кластерный образ) не проходил даже
+    собственную проверку: после рестарта цепочка объявлялась битой, а мастер
+    с незнакомым digest'ом вообще не стартовал. Теперь сборка — свойство
+    ЦЕПОЧКИ: verify_chain требует, чтобы все блоки одной цепочки были
+    посчитаны одной сборкой. Пускать ли сборку в сеть, решает узел
+    (cp2k_runner.cp2k_build_allowed + CP2K_ALLOW_BUILD), а не чтение блока.
     """
-    if not build or _BUILD_UNKNOWN_MARK in build:
+    if not isinstance(build, str) or len(build) > 200:
+        return False
+    if not build:
+        # Пустая строка — «сборка не записана» (старые блоки, тесты, утилиты).
+        # Мастер всегда пишет хотя бы «<версия> (build не указан)».
         return True
-    import cp2k_runner
-    return cp2k_runner.cp2k_build_allowed(build)
+    return all(32 <= ord(ch) < 127 for ch in build)
+
+
+def chemistry_problems(chem, composition=None) -> list[str]:
+    """Строгая проверка поля chemistry: {элемент: базис, потенциал, валентность}.
+
+    Химия — часть консенсуса (v9). Базис и псевдопотенциал раньше брались
+    только из справочника элементов каждой машины: два мастера с разными
+    справочниками считали разную химию при одинаковом block_id.
+    """
+    problems: list[str] = []
+    if not isinstance(chem, dict) or not chem:
+        return ["chemistry — не непустой объект {элемент: {basis, potential, valence}}"]
+    if len(chem) > 20:
+        problems.append("chemistry: больше 20 элементов")
+    if isinstance(composition, dict) and composition and set(chem) != set(composition):
+        problems.append(f"chemistry описывает {sorted(chem)}, а состав — "
+                        f"{sorted(composition)}")
+    for sym, rec in chem.items():
+        if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
+            problems.append(f"chemistry: {sym!r} — не химический символ")
+            continue
+        if not isinstance(rec, dict):
+            problems.append(f"chemistry.{sym} — не объект")
+            continue
+        extra = sorted(set(rec) - CHEMISTRY_KEYS)
+        miss = sorted(CHEMISTRY_KEYS - set(rec))
+        if extra or miss:
+            problems.append(f"chemistry.{sym}: нет {miss}, лишние {extra}")
+            continue
+        for key in ("basis", "potential"):
+            if not isinstance(rec[key], str) or not _CHEM_STR_RE.match(rec[key]):
+                problems.append(f"chemistry.{sym}.{key} {rec[key]!r} — "
+                                f"недопустимое имя (^[A-Za-z0-9_.+/-]{{1,64}}$)")
+        val = rec["valence"]
+        if type(val) is not int or not 1 <= val <= 120:
+            problems.append(f"chemistry.{sym}.valence {val!r} — не целое 1..120")
+        elif isinstance(rec.get("potential"), str):
+            m = re.search(r"-q(\d+)", rec["potential"])
+            if m and int(m.group(1)) != val:
+                problems.append(f"chemistry.{sym}: q{val} не совпадает с "
+                                f"потенциалом {rec['potential']}")
+    return problems
 
 
 def validate_header(header: dict, *, expected_seq: int | None = None,
@@ -1012,6 +1074,10 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                     problems.append(
                         f"n_atoms {n_atoms} != расписания {want} для высоты {seq}")
 
+    # Химия системы — в заголовке (v9) и, значит, в block_id: тот же элемент
+    # с другим базисом или потенциалом — другая цепочка, а не «тот же блок».
+    problems.extend(chemistry_problems(header.get("chemistry"), comp))
+
     dim = header.get("dim")
     if type(dim) is not int or dim not in consensus.DIM_CYCLE:
         problems.append(f"dim {dim!r} — не из расписания {consensus.DIM_CYCLE}")
@@ -1054,11 +1120,12 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if not isinstance(version, str) or not version.strip():
         problems.append("cp2k_version — пустая строка")
     build = header.get("cp2k_build")
-    if not isinstance(build, str):
-        problems.append("cp2k_build — не строка")
-    elif not _build_allowed(build):
-        problems.append(f"cp2k_build {build!r} — сборка не из списка сети "
-                        f"(аудит-7, L3)")
+    # Сборка проверяется на уровне ЦЕПОЧКИ (verify_chain: все блоки одной
+    # сборкой), а не глобальным списком на чтении: иначе блок, собранный
+    # кластерным образом, не читается даже тем узлом, который его записал.
+    if not _build_text_ok(build):
+        problems.append(f"cp2k_build {build!r} — не отпечаток сборки "
+                        f"(печатная строка до 200 символов)")
     params = header.get("cp2k_params")
     if not isinstance(params, dict) or not params:
         problems.append("cp2k_params — не непустой объект")
@@ -1418,6 +1485,45 @@ def chain_diameter(element_dir: str):
     return value
 
 
+_HEADER_CACHE: dict[tuple, dict] = {}
+
+
+def chain_header(element_dir: str) -> dict:
+    """Заголовок ПЕРВОГО блока цепочки (пустая цепочка — {}).
+
+    Первый блок задаёт свойства всей цепочки: диаметр, химию (базис,
+    потенциал) и сборку CP2K. Смена любого из них на середине — уже другая
+    цепочка, а не продолжение этой.
+    """
+    blocks = list_blocks(element_dir)
+    if not blocks:
+        return {}
+    b = blocks[0]
+    try:
+        st = os.stat(b["path"])
+    except OSError:
+        return {}
+    key = (b["path"], st.st_mtime_ns, st.st_size)
+    if key in _HEADER_CACHE:
+        return _HEADER_CACHE[key]
+    try:
+        header, _dft, _txs, _names = read_block(b["path"])
+    except Exception:  # noqa: BLE001
+        header = {}
+    _HEADER_CACHE[key] = header
+    return header
+
+
+def chain_build(element_dir: str):
+    """cp2k_build первого блока (None — цепочка пуста)."""
+    return chain_header(element_dir).get("cp2k_build")
+
+
+def chain_chemistry(element_dir: str):
+    """chemistry первого блока (None — цепочка пуста)."""
+    return chain_header(element_dir).get("chemistry")
+
+
 def verify_chain(element_dir: str, system: str | None = None) -> dict:
     """
     Полная проверка цепочки v2:
@@ -1432,6 +1538,8 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
     expected_seq = 1
     chain_composition = None
     chain_diameter = None
+    chain_build = None
+    chain_chemistry = None
 
     for b in blocks:
         if b["seq"] != expected_seq:
@@ -1453,6 +1561,22 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             problems.extend(f"{b['name']}: {p}" for p in validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 expected_n_atoms=b["n_atoms"]))
+            # Сборка CP2K и химия — свойства ЦЕПОЧКИ (v9): в одной цепочке
+            # все блоки посчитаны одной сборкой и по одному справочнику.
+            # Смена базиса/потенциала посреди цепочки — это другая цепочка.
+            if chain_build is None:
+                chain_build = header.get("cp2k_build")
+            elif header.get("cp2k_build") != chain_build:
+                problems.append(f"{b['name']}: cp2k_build "
+                                f"{header.get('cp2k_build')!r} != {chain_build!r} "
+                                f"(как в первом блоке)")
+            if chain_chemistry is None:
+                chain_chemistry = header.get("chemistry")
+            elif header.get("chemistry") != chain_chemistry:
+                problems.append(f"{b['name']}: chemistry не совпадает с первым "
+                                f"блоком цепочки (другой базис/потенциал = "
+                                f"другая цепочка)")
+
             # atom_diameter задаёт распределение геометрий: в одной цепочке он
             # должен быть один, иначе в датасете смешаны разные генераторы.
             if chain_diameter is None:
