@@ -382,6 +382,15 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
+// Числовые поля с чужих адресов (пиры, «мастера вне панели») нельзя вставлять
+// в innerHTML как есть: чужой мастер отвечает {"height":"<img src=x onerror=…>"},
+// и CSP с 'unsafe-inline' это исполнит в origin панели — кража пароля кошелька
+// (аудит-9, H1). Всё, что не конечное число, показываем заглушкой.
+function numText(v, dash) {
+  const n = Number(v);
+  return Number.isFinite(n) ? String(n) : (dash === undefined ? '—' : dash);
+}
+
 async function api(url, body) {
   const opts = body === undefined ? {} : {
     method: 'POST',
@@ -471,9 +480,9 @@ function renderMasters(all, alive, external) {
       </div>
       <div class="kv">
         <span>элемент <code>${esc(e.element)}</code></span>
-        <span>высота <code>${e.height == null ? '—' : e.height}</code></span>
-        <span>очередь <code>${e.pending == null ? '—' : e.pending}</code></span>
-        <span>в работе <code>${e.active == null ? '—' : e.active}</code></span>
+        <span>высота <code>${numText(e.height)}</code></span>
+        <span>очередь <code>${numText(e.pending)}</code></span>
+        <span>в работе <code>${numText(e.active)}</code></span>
       </div>
       ${(e.peers || []).length ? `<div class="chips" style="margin-top:6px">
         ${e.peers.map((u) => `<span class="chip">${esc(u)}</span>`).join('')}</div>` : ''}
@@ -499,10 +508,10 @@ function renderMasters(all, alive, external) {
         <div class="kv">
           <span>порт <code>${p.port || '—'}</code></span>
           <span>папка <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
-          ${info ? `<span>высота <code>${info.height == null ? '—' : info.height}</code></span>
-          <span>очередь <code>${info.pending == null ? '—' : info.pending}</code></span>
-          <span>в работе <code>${info.active == null ? '—' : info.active}</code></span>
-          <span>воркеров <code>${info.workers == null ? '—' : info.workers}</code></span>` : ''}
+          ${info ? `<span>высота <code>${numText(info.height)}</code></span>
+          <span>очередь <code>${numText(info.pending)}</code></span>
+          <span>в работе <code>${numText(info.active)}</code></span>
+          <span>воркеров <code>${numText(info.workers)}</code></span>` : ''}
         </div>
         <h3>Пиры (их увидит воркер)</h3>
         <div class="chips">${peerChips}</div>
@@ -702,7 +711,7 @@ function renderNetwork() {
       <label>
         <input type="checkbox" value="${esc(n.url)}" ${chosen.has(n.url) ? 'checked' : ''} />
         <span class="mono">${esc(n.url)}</span>
-        <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? 'высота ' + (n.height == null ? '?' : n.height) : 'недоступен'}</span>
+        <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? 'высота ' + numText(n.height, '?') : 'недоступен'}</span>
         <span class="muted">${esc(n.source || '')}</span>
       </label>
       ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="изменить адрес">✎</button>
@@ -1001,7 +1010,7 @@ async function createWallet() {
 }
 
 function walletStatus(data) {
-  return `<span class="ok">${esc(data.wallet.name)} · ${esc(data.element)} · высота ${data.height}</span>`
+  return `<span class="ok">${esc(data.wallet.name)} · ${esc(data.element)} · высота ${numText(data.height)}</span>`
     + ` <span class="muted">мастеров: ${(data.masters || []).length},`
     + ` в мемпуле: ${data.mempool_count || 0},`
     + ` адресов: ${data.wallet ? data.wallet.addresses.length : 0}</span>`;
@@ -1245,11 +1254,11 @@ function applyChains(chains, current) {
     const c = byName.get(el.symbol);
     const label = `${el.name_ru} (${el.symbol})`;
     rows.push(`<option value="${esc(el.symbol)}">${esc(label)}`
-      + (c ? ` — ${c.height} ${blocksWord(c.height)}` : ' — цепочки ещё нет') + '</option>');
+      + (c ? ` — ${numText(c.height)} ${blocksWord(c.height)}` : ' — цепочки ещё нет') + '</option>');
     byName.delete(el.symbol);
   }
   for (const c of byName.values()) {
-    rows.push(`<option value="${esc(c.name)}">${esc(c.name)} — ${c.height} ${blocksWord(c.height)}</option>`);
+    rows.push(`<option value="${esc(c.name)}">${esc(c.name)} — ${numText(c.height)} ${blocksWord(c.height)}</option>`);
   }
   sel.innerHTML = rows.join('') || '<option value="">нет цепочек</option>';
   if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;

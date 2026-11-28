@@ -3496,8 +3496,18 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 except chain_mod.BlobTooBig as e:
                     _bad_peer(peer, f"blob состояния: {e}")
                     return False, [f"blob состояния: {e}"]
+                # Виды атомов — из блока (verify_block уже сверил их с
+                # seed(prev_id, nonce)). Без этого CP2K получал
+                # CONFIG["element"] — слаг системы вроде "al2o3" — как имя
+                # элемента для ВСЕХ атомов, падал на многокомпонентных
+                # системах, и сеть не могла синхронизировать такую цепочку,
+                # а честный пир уходил в карантин (аудит-9, H2).
+                run_cfg = dict(CONFIG)
+                block_species = dft.get("species")
+                if isinstance(block_species, list) and len(block_species) == expected_n:
+                    run_cfg["species"] = [str(s) for s in block_species]
                 res = cp2k_runner.verify_state_from_wfn(
-                    coords, raw_wfn, CONFIG, project=f"peer_{seq}")
+                    coords, raw_wfn, run_cfg, project=f"peer_{seq}")
             if not res.get("ok"):
                 _bad_peer(peer, f"DFT-проверка: {res.get('reason')}")
                 return False, [f"DFT-проверка: {res.get('reason')}"]

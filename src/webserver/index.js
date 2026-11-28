@@ -76,6 +76,10 @@ if (g_constants.SSL_options) {
 }
 
 const HTTP_PORT = parseInt(process.env.WEBUI_PORT || '8080', 10);
-http.createServer(app).listen(HTTP_PORT, () => {
-    console.log(`Панель (HTTP):  http://127.0.0.1:${HTTP_PORT}`);
+// HTTP — только loopback: это вход без TLS, и пароль панели не должен идти
+// открытым текстом по LAN. Нужен доступ по сети — сознательно задайте
+// WEBUI_HTTP_BIND=0.0.0.0 (и помните: пароль пойдёт открытым текстом).
+const HTTP_BIND = process.env.WEBUI_HTTP_BIND || '127.0.0.1';
+http.createServer(app).listen(HTTP_PORT, HTTP_BIND, () => {
+    console.log(`Панель (HTTP):  http://${HTTP_BIND}:${HTTP_PORT}`);
 });

@@ -1408,9 +1408,12 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         t0 = time.time()
         try:
             with open(out, "w", encoding="utf-8") as fout:
-                subprocess.run(cmd + ["-i", os.path.basename(inp)],
-                               cwd=workdir, stdout=fout, stderr=subprocess.STDOUT,
-                               text=True, timeout=timeout, env=cp2k_env(cfg))
+                proc = subprocess.run(cmd + ["-i", os.path.basename(inp)],
+                                      cwd=workdir, stdout=fout,
+                                      stderr=subprocess.STDOUT,
+                                      text=True, timeout=timeout,
+                                      env=cp2k_env(cfg))
+                rc = int(proc.returncode)
         except subprocess.TimeoutExpired:
             return {"ok": False, "reason": f"таймаут {timeout} с при проверке состояния",
                     "submitted": submitted, "elapsed": time.time() - t0}
@@ -1424,6 +1427,10 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
 
         res = {
             "ok": False, "reason": "",
+            # Код возврата нужен, чтобы отличить «SCF не сошёлся» от
+            # «CP2K упал» — иначе при ABORT в вердикте была причина про
+            # несходимость, хотя SCF даже не начинался (аудит-9, I3).
+            "returncode": rc,
             "submitted": submitted,
             "sysinfo": parse_cp2k_system_info(out),
             "scf": parse_scf_status(out),
@@ -1452,9 +1459,14 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         if not res["scf"]["converged"]:
             conv = res["scf"].get("last_conv")
             eps = _num(cfg, "eps_scf")
-            res["reason"] = (f"состояние не доводится до сходимости за {max_scf} шагов "
-                             f"(последняя невязка {conv}, eps_scf={eps}); "
-                             "не стационарно для этой геометрии/метода")
+            if res.get("returncode"):
+                res["reason"] = (f"CP2K завершился с кодом {res['returncode']} до "
+                                 f"сходимости SCF — состояние не проверено "
+                                 f"(см. лог {os.path.basename(out)})")
+            else:
+                res["reason"] = (f"состояние не доводится до сходимости за {max_scf} шагов "
+                                 f"(последняя невязка {conv}, eps_scf={eps}); "
+                                 "не стационарно для этой геометрии/метода")
             return res
 
         # 3) энергия собственного прогона

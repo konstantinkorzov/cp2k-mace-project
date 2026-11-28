@@ -17,6 +17,7 @@ SELECT, а файл читается один раз: когда блок поя
 платформу и не дала бы ничего при нашем объёме.
 """
 
+import hashlib
 import os
 import sqlite3
 import threading
@@ -146,6 +147,10 @@ def _sync(conn: sqlite3.Connection, element_dir: str,
                 " VALUES(?,?,?,?,?,?,?,?)",
                 (name, int(m.group(1)), system, n_atoms, block_id, sha,
                  seen[name][0], seen[name][1]))
+        if add or gone or changed:
+            # Файлы менялись — только теперь имеет смысл сверять применённую
+            # часть UTXO: подмена блока в середине не меняет верхушку.
+            _verify_applied_digest(conn)
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -201,11 +206,60 @@ def _meta(conn) -> dict:
 
 
 def _set_applied(conn, seq: int, block_id: str) -> None:
-    for key, value in (("applied_seq", str(int(seq))),
-                       ("applied_id", str(block_id))):
+    """Запоминает, до какой высоты применён UTXO, и цепной дайджест блоков.
+
+    applied_digest = H(...H(H(0‖block_id_1)‖block_id_2)...) по применённым
+    блокам. Без него проверялась только верхушка: подмена среднего блока с
+    пересчётом его block_id давала неверные балансы до рестарта (аудит-9, L2).
+    """
+    seq = int(seq)
+    if seq <= 0:
+        digest = ZERO_HASH
+    else:
+        prev = str(_meta(conn).get("applied_digest") or ZERO_HASH)
+        digest = hashlib.sha256(bytes.fromhex(prev)
+                                + bytes.fromhex(str(block_id))).hexdigest()
+    for key, value in (("applied_seq", str(seq)),
+                       ("applied_id", str(block_id)),
+                       ("applied_digest", digest)):
         conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) "
                      "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (key, value))
+
+
+def _reset_utxo(conn) -> None:
+    """Сбрасывает UTXO-таблицу: следующий _ensure_synced перестроит её."""
+    conn.execute("DELETE FROM utxo")
+    _set_applied(conn, 0, ZERO_HASH)
+
+
+def _verify_applied_digest(conn) -> None:
+    """Ловит подмену ЛЮБОГО применённого блока, а не только верхушки.
+
+    applied_id сверяет лишь последний блок: заменив блок в середине (и
+    пересчитав его block_id), можно получить неверные балансы до перезапуска
+    (аудит-9, L2). Цена — O(n) хэширования строк, и только когда файлы на
+    диске изменились (вызывается из _sync).
+    """
+    applied = int(_meta(conn).get("applied_seq") or 0)
+    if applied <= 0:
+        return
+    want = str(_meta(conn).get("applied_digest") or "")
+    if not want:
+        _reset_utxo(conn)          # индекс старого формата: перестроим один раз
+        return
+    rows = conn.execute("SELECT seq, block_id FROM blocks WHERE seq <= ? "
+                        "ORDER BY seq", (applied,)).fetchall()
+    if len(rows) != applied or [int(r["seq"]) for r in rows] != list(range(1, applied + 1)):
+        _reset_utxo(conn)
+        return
+    digest = ZERO_HASH
+    for r in rows:
+        digest = hashlib.sha256(bytes.fromhex(digest)
+                                + bytes.fromhex(str(r["block_id"]))).hexdigest()
+    if digest != want:
+        print("[Index] UTXO: применённые блоки изменились — перестраиваю")
+        _reset_utxo(conn)
 
 
 _SQLITE_INT_MAX = 2 ** 63 - 1

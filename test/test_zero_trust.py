@@ -1820,6 +1820,57 @@ def audit4_tests():
             if b["seq"] == 1:
                 os.remove(b["path"])
 
+        # ---------- H2: виды атомов блока доходят до пересчёта ----------
+        seen_cfg = {}
+
+        def capture(coords_, wfn_path, cfg_, project=None):
+            seen_cfg.update(cfg_)
+            return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
+                    "props": {},
+                    "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]]}
+
+        cp2k_runner.verify_state_from_wfn = capture
+        ok, why = main._accept_peer_block("http://peer7:8000", 1,
+                                          chain.ZERO_HASH, data1)
+        check("H2: species блока переданы в CP2K при приёме",
+              ok and seen_cfg.get("species") == ["Cu", "Cu"],
+              (ok, seen_cfg.get("species"), why[:1]))
+        for b in chain.list_blocks(edir):
+            if b["seq"] == 1:
+                os.remove(b["path"])
+
+        # ---------- M1: verify_chain не слабее verify_block ----------
+        bad_dft = {"energy_ev": -1.5, "geometry": dft1["geometry"],
+                   "species": ["Ag", "Ag"]}
+        p_bad = chain.write_block(edir, "Cu", 2, sha, rel,
+                                  [chain.make_coinbase(1, master)],
+                                  cp2k_version="x", cp2k_build="",
+                                  cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                                  dft=bad_dft, nonce=3, atom_diameter=2.56,
+                                  composition={"Cu": 1})
+        vbad = chain.verify_chain(edir, "Cu")
+        check("M1: verify_chain ловит блок без сил",
+              (not vbad["ok"]) and any("forces" in p for p in vbad["problems"]),
+              vbad["problems"][:2])
+        check("M1: verify_chain ловит чужие виды атомов",
+              any("виды атомов" in p for p in vbad["problems"]),
+              vbad["problems"][:3])
+        os.remove(p_bad)
+
+        # ---------- L1: мемпул и блок считают вход одинаково ----------
+        cb_x = chain.make_coinbase(1, master, chain.COINBASE_VALUE)
+        tx_str = {"type": "transfer",
+                  "inputs": [{"txid": chain.txid_of(cb_x), "vout": "0"}],
+                  "outputs": [{"value": 1_000, "address": master}]}
+        tx_str["txid"] = chain.txid_of(tx_str)
+        u_str = {(chain.txid_of(cb_x), 0): {"value": chain.COINBASE_VALUE,
+                                            "address": master, "height": 1,
+                                            "coinbase": True}}
+        ok_tx, pr_tx = chain.validate_tx(tx_str, edir, height=2,
+                                         confirmations=0, utxo=dict(u_str))
+        check("L1: vout строкой отвергается мемпулом",
+              (not ok_tx) and pr_tx, pr_tx[:2])
+
         # ---------- M3: карантин на отказ DFT ----------
         main._BAD_PEERS.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
@@ -2681,6 +2732,47 @@ def chain_utxo_index_tests():
         chain_index.rebuild(tmp)
         check("D4b: после перестройки индекса UTXO тот же",
               chain.utxo_set(tmp) == chain.utxo_set_files(tmp))
+
+        # ---------- L2: подмена блока в середине цепочки ----------
+        import sqlite3
+        d2 = tempfile.mkdtemp(prefix="idx_forge_")
+        try:
+            dummy_sha = "f" * 64
+            rel2 = "blobs/" + dummy_sha + ".wfn"
+
+            def mk2(seq, nonce, addr_, prev):
+                h = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
+                     "dim": chain.consensus.dim_for_height(seq - 1),
+                     "atom_diameter": 2.56, "system": "Cu",
+                     "composition": {"Cu": 1}}
+                return chain.write_block(
+                    d2, "Cu", 2, dummy_sha, rel2,
+                    [chain.make_coinbase(seq, addr_, chain.COINBASE_VALUE)],
+                    cp2k_version="x", cp2k_build="",
+                    cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                    dft={"energy_ev": -1.0,
+                         "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                         "geometry": chain.expected_geometry(h).tolist(),
+                         "species": ["Cu", "Cu"]},
+                    nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
+
+            q1 = mk2(1, 31, "d" * 64, chain.ZERO_HASH)
+            q1id = chain.read_block(q1)[0]["block_id"]
+            q2 = mk2(2, 32, "d" * 64, q1id)
+            chain.utxo_set(d2)              # прогрев: UTXO применён до seq 2
+            shutil.copyfile(q2, q1)         # подменяем блок 1 (верхушка та же)
+            check("L2: подмена блока в середине ловится индексом",
+                  chain.utxo_set(d2) == chain.utxo_set_files(d2))
+            # ---------- L3: список блоков — из файлов, не из индекса ----------
+            con = sqlite3.connect(chain_index.db_path(d2))
+            con.execute("DELETE FROM blocks")
+            con.commit()
+            con.close()
+            check("L3: utxo_set_files не зависит от таблицы blocks",
+                  len(chain.utxo_set_files(d2)) == 1,
+                  len(chain.utxo_set_files(d2)))
+        finally:
+            shutil.rmtree(d2, ignore_errors=True)
     finally:
         main.CONFIG["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)

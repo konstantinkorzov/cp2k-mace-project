@@ -584,14 +584,45 @@ def utxo_set(element_dir: str, before_seq: int | None = None) -> dict:
         view.close()
 
 
+def blocks_on_disk(element_dir: str) -> list[dict]:
+    """Блоки по САМИМ ФАЙЛАМ каталога blocks/, без SQLite-индекса.
+
+    Нужен независимой проверке: раньше ``utxo_set_files`` брал список блоков
+    из индекса, и при его порче «независимый» пересчёт шёл по тому же
+    неверному списку (аудит-9, L3).
+    """
+    out: list[dict] = []
+    try:
+        entries = os.scandir(blocks_dir(element_dir))
+    except OSError:
+        return out
+    with entries:
+        for entry in entries:
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
+                continue
+            m = BLOCK_NAME_RE.match(entry.name)
+            if not m:
+                continue
+            out.append({"seq": int(m.group(1)), "system": m.group(2),
+                        "n_atoms": int(m.group(3)),
+                        "path": os.path.join(blocks_dir(element_dir), entry.name),
+                        "name": entry.name})
+    out.sort(key=lambda b: (b["seq"], b["name"]))
+    return out
+
+
 def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
     """Тот же UTXO, но пересчитанный ТОЛЬКО из файлов блоков.
 
     Нужен независимой проверке и паритет-режиму: индекс производный, и
-    ошибку в нём должен ловить кто-то, кто индексом не пользуется.
+    ошибку в нём должен ловить кто-то, кто индексом не пользуется. Поэтому
+    список блоков здесь — из каталога (blocks_on_disk), а не из индекса.
     """
     utxo = {}
-    for b in list_blocks(element_dir):
+    for b in blocks_on_disk(element_dir):
         if before_seq is not None and b["seq"] >= int(before_seq):
             break
         try:
@@ -699,7 +730,16 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     total_in = 0
     seen = set()
     for i in inputs:
-        key = (i.get("txid"), int(i.get("vout", -1)))
+        # Тот же ключ, что у блока (_input_key). Раньше здесь стоял
+        # int(i.get("vout", -1)), и tx с "vout": "0" проходила мемпул, но
+        # делала блок невалидным: мастер собирал блок, тот уезжал в карантин,
+        # а tx оставалась в мемпуле — производство блоков залипало навсегда
+        # (аудит-9, L1).
+        key = _input_key(i)
+        if key is None:
+            problems.append(f"вход {i!r} некорректен (нужен txid 64 hex и "
+                            f"целый vout >= 0)")
+            continue
         if key in seen:
             problems.append(f"повторный вход {key}")
         seen.add(key)
@@ -1334,6 +1374,56 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     return block_fee, problems
 
 
+def _dft_problems(header: dict, dft: dict) -> list[str]:
+    """Проверки dft.json — ОДНА функция на приём блока и на проверку истории.
+
+    Раньше их делал только verify_block: подменённые виды атомов или
+    отсутствующие силы в локально изменённом блоке проходили verify_chain,
+    то есть инструмент ремонта был слабее приёмки (аудит-9, M1).
+    """
+    problems: list[str] = []
+    try:
+        n_atoms = int(header.get("n_atoms", -1))
+    except (TypeError, ValueError):
+        n_atoms = -1
+    geom = dft.get("geometry")
+    forces = dft.get("forces_ev_ang")
+    if not isinstance(geom, list) or len(geom) != n_atoms:
+        problems.append("dft.json: geometry не соответствует n_atoms")
+    if not isinstance(forces, list) or len(forces) != n_atoms:
+        problems.append("dft.json: forces не соответствуют n_atoms")
+    if dft.get("energy_ev") is None:
+        problems.append("dft.json: нет energy_ev")
+    problems.extend(dft_number_problems(dft))
+    if dft_sha256(dft) != header.get("dft_sha256"):
+        problems.append("dft_sha256 не совпадает с dft.json")
+    try:
+        expect = expected_geometry(header)
+        got = np.asarray(geom, dtype=float)
+        if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
+            problems.append("геометрия не следует из seed(prev_id, nonce)")
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"геометрию нельзя воспроизвести: {e}")
+
+    # Виды атомов тоже выводятся из seed и состава: иначе можно объявить
+    # любую раскладку элементов и «считать» не ту систему.
+    species = dft.get("species")
+    comp = header.get("composition")
+    if isinstance(comp, dict) and len(comp) > 1 and not species:
+        problems.append("dft.json: нет species для многокомпонентной системы")
+    elif species is not None:
+        try:
+            import structure_generator
+            want = structure_generator.assign_species(
+                n_atoms, {"composition": comp},
+                seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
+            if [str(s) for s in species] != want:
+                problems.append("виды атомов не следуют из seed(prev_id, nonce)")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"виды атомов нельзя воспроизвести: {e}")
+    return problems
+
+
 def verify_block(element_dir: str, block_path: str,
                  expected_seq: int | None = None,
                  expected_prev: str | None = None,
@@ -1399,41 +1489,7 @@ def _verify_block(element_dir: str, block_path: str,
     if not dft:
         problems.append("нет dft.json — блок нельзя пересчитать")
     else:
-        geom = dft.get("geometry")
-        forces = dft.get("forces_ev_ang")
-        if not isinstance(geom, list) or len(geom) != n_atoms:
-            problems.append("dft.json: geometry не соответствует n_atoms")
-        if not isinstance(forces, list) or len(forces) != n_atoms:
-            problems.append("dft.json: forces не соответствуют n_atoms")
-        if dft.get("energy_ev") is None:
-            problems.append("dft.json: нет energy_ev")
-        problems.extend(dft_number_problems(dft))
-        if dft_sha256(dft) != header.get("dft_sha256"):
-            problems.append("dft_sha256 не совпадает с dft.json")
-        try:
-            expect = expected_geometry(header)
-            got = np.asarray(geom, dtype=float)
-            if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-                problems.append("геометрия не следует из seed(prev_id, nonce)")
-        except Exception as e:  # noqa: BLE001
-            problems.append(f"геометрию нельзя воспроизвести: {e}")
-
-        # Виды атомов тоже выводятся из seed и состава: иначе можно объявить
-        # любую раскладку элементов и «считать» не ту систему.
-        species = dft.get("species")
-        comp = header.get("composition")
-        if isinstance(comp, dict) and len(comp) > 1 and not species:
-            problems.append("dft.json: нет species для многокомпонентной системы")
-        elif species is not None:
-            try:
-                import structure_generator
-                want = structure_generator.assign_species(
-                    n_atoms, {"composition": comp},
-                    seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
-                if [str(s) for s in species] != want:
-                    problems.append("виды атомов не следуют из seed(prev_id, nonce)")
-            except Exception as e:  # noqa: BLE001
-                problems.append(f"виды атомов нельзя воспроизвести: {e}")
+        problems.extend(_dft_problems(header, dft))
 
     if utxo is None:
         # UTXO на высоте seq-1: без проверяемого блока и всего, что выше
@@ -1595,25 +1651,12 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             if tx_root_of(txs) != header.get("tx_root"):
                 problems.append(f"{b['name']}: tx_root не совпадает с транзакциями")
 
-            if not dft or dft.get("energy_ev") is None:
-                problems.append(f"{b['name']}: нет dft.json/energy_ev")
+            if not dft:
+                problems.append(f"{b['name']}: нет dft.json — блок нельзя пересчитать")
             else:
-                problems.extend(f"{b['name']}: {p}" for p in dft_number_problems(dft))
-                if dft_sha256(dft) != header.get("dft_sha256"):
-                    problems.append(f"{b['name']}: dft_sha256 не совпадает с dft.json")
-                geom = dft.get("geometry")
-                if not isinstance(geom, list) or len(geom) != b["n_atoms"]:
-                    problems.append(f"{b['name']}: geometry в dft.json не соответствует n_atoms")
-                else:
-                    try:
-                        expect = expected_geometry(header)
-                        got = np.asarray(geom, dtype=float)
-                        if got.shape != expect.shape or \
-                                not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-                            problems.append(f"{b['name']}: геометрия не следует "
-                                            f"из seed(prev_id, nonce)")
-                    except Exception as e:  # noqa: BLE001
-                        problems.append(f"{b['name']}: геометрию нельзя воспроизвести ({e})")
+                # Те же проверки, что у приёмки: инструмент ремонта истории
+                # не должен быть слабее приёма (аудит-9, M1).
+                problems.extend(f"{b['name']}: {p}" for p in _dft_problems(header, dft))
 
             sha = header.get("state_sha256")
             rel = header.get("state_path")
