@@ -3273,6 +3273,43 @@ def _quota_window(hits: list[float], now: float) -> list[float]:
     return [t for t in hits if now - t < QUOTA_WINDOW_SEC]
 
 
+# Пересчёт блока пира — самая дорогая проверка узла: пир самоподписан (ключи
+# бесплатны), ему достаточно анонсировать высоту+1 и отдать блок, который
+# упадёт уже на пересчёте. Пока идёт пересчёт, BUSY не даёт воркерам ни брать
+# задачи, ни сдавать результаты (аудит-19, F-02). Поэтому: бюджет на узел
+# целиком (как READY_QUOTA_TOTAL_PER_HOUR) и свой потолок времени — проверка
+# состояния это RESTART_VERIFY_SCF шагов OT, а не полный SCF.
+PEER_VERIFY_PER_HOUR = 10
+PEER_VERIFY_TIMEOUT = 600          # сек на один пересчёт блока пира
+_PEER_VERIFY_LOCK = threading.Lock()
+_PEER_VERIFY_HITS: list[float] = []
+
+
+def _peer_verify_budget_ok() -> bool:
+    """Есть ли ещё бюджет на пересчёт блока пира в текущем часе.
+
+    Записывает попытку при выдаче True: стоимость платится даже если пересчёт
+    потом не сойдётся — иначе отказ дешевле успеха, и лимит обходится.
+    """
+    now = time.time()
+    with _PEER_VERIFY_LOCK:
+        hits = [t for t in _PEER_VERIFY_HITS if now - t < 3600]
+        if len(hits) >= PEER_VERIFY_PER_HOUR:
+            _PEER_VERIFY_HITS[:] = hits
+            return False
+        hits.append(now)
+        # Список общий с модулем: без этой записи расход не учитывался бы и
+        # бюджет выдавал бы бесконечно (поймано тестом).
+        _PEER_VERIFY_HITS[:] = hits
+        return True
+
+
+def _reset_peer_verify_budget() -> None:
+    """Сброс бюджета (тесты, диагностика)."""
+    with _PEER_VERIFY_LOCK:
+        _PEER_VERIFY_HITS.clear()
+
+
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
     """Квота приёмок: воркер (по типу пути), IP и узел целиком.
 
@@ -3475,8 +3512,11 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=400, detail="недопустимый struct_id")
 
     _rate_limit("state", str(worker_id), STATE_RATE_SEC)
-    n = int(consensus.stage_for_height(
-        chain_mod.next_seq(CONFIG["output_dir"]) - 1)["n_atoms"])
+    # n — ТА ЖЕ функция, что выдаёт задание: при составной системе
+    # (formula_size = 5 у Al2O3) consensus без formula_size даёт n в 5 раз
+    # меньше, и лимит загрузки (~n²) — в 25 раз меньше нужного (аудит-19, F-03).
+    n = int(stage_for_height(
+        chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)["n_atoms"])
     client_ip = _client_ip(request)
     # Остаток квоты ограничивает поток ДО записи: иначе chunked-загрузка без
     # Content-Length писала на диск до 15 ГиБ и отказывала уже после
@@ -4163,10 +4203,22 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 try:
                     # Тот же слот, что у приёмки воркера: иначе два CP2K по
                     # 6.5 ГБ работали одновременно и валили узел по памяти
-                    # (аудит-10, H5).
+                    # (аудиты 10/19). Внутри слота — проверка бюджета: пир не
+                    # должен занимать узел пересчётом без ограничения.
                     with _verify_slot():
+                        if not _peer_verify_budget_ok():
+                            print(f"[Master] ! бюджет пересчёта блоков пира "
+                                  f"исчерпан ({PEER_VERIFY_PER_HOUR}/час) — "
+                                  f"блок {seq} у {peer} не проверяю")
+                            return False, [
+                                f"бюджет пересчёта блоков пира исчерпан "
+                                f"({PEER_VERIFY_PER_HOUR}/час)"]
                         res = cp2k_runner.verify_state_from_wfn(
-                            coords, raw_wfn, run_cfg, project=f"peer_{seq}")
+                            coords, raw_wfn, run_cfg, project=f"peer_{seq}",
+                            timeout=min(
+                                int(run_cfg.get("cp2k_timeout_sec")
+                                    or cp2k_runner.CP2K_TIMEOUT),
+                                PEER_VERIFY_TIMEOUT))
                 except _VerifyBusy as busy:
                     return False, [f"занято: {busy}"]
             if not res.get("ok"):

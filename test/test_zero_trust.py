@@ -1600,7 +1600,7 @@ def audit3_tests():
             cp2k_params=dict(chain.consensus.CP2K_PROFILE), dft=dft, nonce=11,
             atom_diameter=2.56, composition={"Cu": 1})
 
-        def fake_verify(coords, wfn_path, cfg, project=None):
+        def fake_verify(coords, wfn_path, cfg, project=None, **kw):
             # что именно получил CP2K: gzip-байты или распакованный файл?
             with open(wfn_path, "rb") as f:
                 head = f.read(2)
@@ -2254,7 +2254,7 @@ def audit4_tests():
 
         # ---------- M1: подкрашенные силы ----------
         def forces(shift):
-            def fake(coords, wfn_path, cfg, project=None):
+            def fake(coords, wfn_path, cfg, project=None, **kw):
                 return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
                         "props": {},
                         "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5 + shift]]}
@@ -2300,7 +2300,7 @@ def audit4_tests():
         # ---------- H2: виды атомов блока доходят до пересчёта ----------
         seen_cfg = {}
 
-        def capture(coords_, wfn_path, cfg_, project=None):
+        def capture(coords_, wfn_path, cfg_, project=None, **kw):
             seen_cfg.update(cfg_)
             return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
                     "props": {},
@@ -2696,11 +2696,11 @@ def audit5_tests():
             os.remove(path)
             return data
 
-        def nan_energy(coords, wfn_path, cfg, project=None):
+        def nan_energy(coords, wfn_path, cfg, project=None, **kw):
             return {"ok": True, "energy_ev": nan, "gap": None, "mag": None,
                     "props": {}, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2}
 
-        def nan_forces(coords, wfn_path, cfg, project=None):
+        def nan_forces(coords, wfn_path, cfg, project=None, **kw):
             return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
                     "props": {}, "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}
 
@@ -4941,6 +4941,101 @@ def audit18_tests():
         main.CONFIG.update(saved)
 
 
+def wfn_limits_tests():
+    print("\n--- 48. wfn больше 64 МиБ: разбор не режется срезом ---")
+    import struct
+
+    tmp = tempfile.mkdtemp(prefix="wfn_big_")
+    try:
+        nao, nspin, n_occ = 5000, 2, 1100        # модель Cu при n=200
+        col_len = 8 * nao
+        path = os.path.join(tmp, "big-RESTART.wfn")
+
+        def rec(f, length, body=b""):
+            f.write(struct.pack("<i", length))
+            if body:
+                f.write(body)
+            else:
+                f.seek(length, 1)                # дыра в файле: sparse
+            f.write(struct.pack("<i", length))
+
+        with open(path, "wb") as f:
+            rec(f, 20, struct.pack("<5i", nspin, 2, nao, 1, 7))
+            rec(f, 8, b"\0" * 8)
+            rec(f, 16, b"\0" * 16)
+            for _ in range(nspin):
+                rec(f, 8 * 22, b"\0" * (8 * 22))  # собственные значения
+                for _ in range(n_occ):
+                    rec(f, col_len)
+
+        size = os.path.getsize(path)
+        check("wfn: тестовый файл больше 64 МиБ", size > 64 * 1024 * 1024,
+              f"размер {size}")
+        fit = (64 * 1024 * 1024 - 4096) // (col_len + 8)
+        check("wfn: в 64 МиБ помещается меньше столбцов", fit < nspin * n_occ,
+              f"помещается {fit}")
+
+        head = cp2k_runner.parse_wfn_header(path)
+        check("wfn: большой файл разобран целиком", head.get("ok") is True,
+              head.get("reason", ""))
+        check("wfn: nao из заголовка", head.get("nao") == nao)
+        check("wfn: столбцов ровно nspin*n_occ",
+              head.get("columns") == nspin * n_occ, str(head.get("columns")))
+
+        small = cp2k_runner.read_fortran_records(path, max_records=5)
+        check("wfn: потолок числа записей отбивает мусор", small == [])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def format_vector_tests():
+    print("\n--- 49. docs/FORMAT.md: эталонные векторы против wire.encode ---")
+    import re as _re
+    import wire
+
+    path = os.path.join(PROJECT_ROOT, "docs", "FORMAT.md")
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    block = text.split("## Примеры (эталонные векторы)", 1)[1].split("```", 2)[1]
+    total, bad = 0, []
+    for line in block.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        m = _re.match(r"^(?P<val>.+?)\s{2,}(?P<hex>[0-9a-f]{2,})(?:\s*#.*)?$", line)
+        if not m:
+            continue
+        try:
+            value = json.loads(m.group("val"))
+        except Exception:
+            continue
+        total += 1
+        got = wire.encode(value).hex()
+        if got != m.group("hex"):
+            bad.append(f"{m.group('val')}: код {got}, док {m.group('hex')}")
+    check("format: векторы дока совпадают с wire.encode",
+          total >= 13 and not bad,
+          f"векторов {total}" + (f"; {bad}" if bad else ""))
+
+
+def peer_budget_tests():
+    print("\n--- 50. Бюджет пересчёта блока пира (аудит 19) ---")
+    main._reset_peer_verify_budget()
+    allowed = sum(1 for _ in range(main.PEER_VERIFY_PER_HOUR)
+                  if main._peer_verify_budget_ok())
+    check("peer: бюджет выдаёт ровно N проверок",
+          allowed == main.PEER_VERIFY_PER_HOUR,
+          f"{allowed}/{main.PEER_VERIFY_PER_HOUR}")
+    check("peer: N+1-я проверка отклоняется",
+          main._peer_verify_budget_ok() is False)
+    main._reset_peer_verify_budget()
+    check("peer: сброс возвращает бюджет", main._peer_verify_budget_ok() is True)
+    check("peer: таймаут пересчёта ограничен 600 с",
+          main.PEER_VERIFY_TIMEOUT == 600
+          and main.PEER_VERIFY_TIMEOUT < 86400)
+    main._reset_peer_verify_budget()
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5049,6 +5144,9 @@ def _run_tests():
     rfc8032_tests()
     mempool_policy_tests()
     audit18_tests()
+    wfn_limits_tests()
+    format_vector_tests()
+    peer_budget_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

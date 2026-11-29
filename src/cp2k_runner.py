@@ -1174,32 +1174,54 @@ def collect_physical_props(outfile: str, forces_ev_ang=None,
 #   * блоки 8*nao байт — столбцы матрицы коэффициентов, всего nspin*n_occ штук;
 #   * запись 8*nspin*n_occ байт — собственные значения;
 #   * координат, имени элемента, базиса и функционала в файле НЕТ.
-WFN_RECORD_LIMIT = 64 * 1024 * 1024
+# Сколько записей готовы разобрать. Легитимный wfn: nspin*n_occ блоков
+# матрицы (для Cu при n=2000 это 22 000) плюс десяток служебных. Потолок нужен
+# против мусорного файла из 8-байтовых записей: 64 МиБ такого файла — 8 млн
+# записей, и разбор стал бы дороже самого CP2K.
+WFN_MAX_RECORDS = 200_000
 
 
 class WfnError(Exception):
     """Состояние (wfn) не принято: файл не той структуры или не от этой задачи."""
 
 
-def read_fortran_records(path: str, limit_bytes: int = WFN_RECORD_LIMIT) -> list:
+def read_fortran_records(path: str, max_records: int = WFN_MAX_RECORDS) -> list:
     """
-    Читает файл как цепочку Fortran unformatted записей (маркеры 4 байта).
-    Возвращает [(offset, length), ...]; [] — если файл не такой структуры.
+    Разбирает структуру Fortran unformatted записей, НЕ читая их тела.
+
+    Раньше файл читался целиком, но не более 64 МиБ, и число блоков матрицы
+    считалось по этому срезу: для Cu приёмка ломалась на n≈174, для Fe — ≈142,
+    причём уже после полного прогона CP2K (аудит-19, F-01). Тела записей здесь
+    не нужны вообще — только маркеры длины, поэтому файл проходится через seek:
+    память O(1), время O(число записей).
+
+    Возвращает [(offset, length), ...]; [] — файл не такой структуры или
+    записей больше max_records.
     """
-    with open(path, "rb") as f:
-        data = f.read(limit_bytes)
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return []
     records = []
-    off = 0
-    n = len(data)
-    while off + 8 <= n:
-        (length,) = struct.unpack_from("<i", data, off)
-        if length < 0 or off + 8 + length > n:
-            break
-        (tail,) = struct.unpack_from("<i", data, off + 4 + length)
-        if tail != length:
-            break
-        records.append((off, length))
-        off += 8 + length
+    with open(path, "rb") as f:
+        off = 0
+        while off + 8 <= size:
+            f.seek(off)
+            head = f.read(4)
+            if len(head) < 4:
+                break
+            (length,) = struct.unpack("<i", head)
+            end = off + 8 + length
+            if length < 0 or end > size:
+                break
+            f.seek(off + 4 + length)
+            tail = f.read(4)
+            if len(tail) < 4 or struct.unpack("<i", tail)[0] != length:
+                break
+            records.append((off, length))
+            if len(records) > max_records:
+                return []
+            off = end
     return records
 
 
@@ -1211,10 +1233,13 @@ def parse_wfn_header(path: str) -> dict:
     (= nspin * n_occ). Смена элемента, базиса, псевдопотенциала с другим q или
     числа атомов меняет nao, а значит и размер со структурой файла.
 
-    :return: {ok, reason, size, nspin, nao, columns, header_ints, records}
+    nao берётся из заголовка записи (сверяется с nao из лога CP2K мастера),
+    столбцы считаются по ВСЕМУ файлу — обрезки на 64 МиБ больше нет.
+
+    :return: {ok, reason, size, nspin, nao, nao_header, columns, header_ints, records}
     """
     info = {"ok": False, "reason": "", "size": 0, "nspin": None, "nao": None,
-            "columns": 0, "header_ints": None, "records": []}
+            "nao_header": None, "columns": 0, "header_ints": None, "records": []}
     if not path or not os.path.exists(path):
         info["reason"] = "файл состояния не найден"
         return info
@@ -1229,32 +1254,37 @@ def parse_wfn_header(path: str) -> dict:
     lengths = [ln for _off, ln in records]
     info["records"] = lengths
     if not records:
-        info["reason"] = "не Fortran unformatted (нет валидных записей)"
+        info["reason"] = ("не Fortran unformatted (нет валидных записей) "
+                          f"или записей больше {WFN_MAX_RECORDS}")
         return info
 
     if lengths[0] == 20:
         with open(path, "rb") as f:
             f.seek(records[0][0] + 4)
             head = f.read(20)
-        ints = list(struct.unpack("<5i", head))
-        info["header_ints"] = ints
-        if ints[0] in (1, 2):
-            info["nspin"] = ints[0]
-        if 0 < ints[2] <= 100000:
-            info["nao_header"] = ints[2]
+        if len(head) == 20:
+            ints = list(struct.unpack("<5i", head))
+            info["header_ints"] = ints
+            if ints[0] in (1, 2):
+                info["nspin"] = ints[0]
+            if 0 < ints[2] <= 100000:
+                info["nao_header"] = ints[2]
 
-    col_len = max(lengths)
-    if col_len % 8 != 0:
-        info["reason"] = f"длина блоков {col_len} не кратна 8"
-        return info
-    info["nao"] = col_len // 8
-    info["columns"] = lengths.count(col_len)
-    if info["nao"] <= 0 or info["columns"] <= 0:
+    # nao — из заголовка: его же сверяет мастер с nao своего прогона CP2K.
+    # Если заголовка нет — по самой длинной записи, как раньше.
+    if info["nao_header"]:
+        nao = int(info["nao_header"])
+        col_len = 8 * nao
+    else:
+        col_len = max(lengths)
+        if col_len % 8 != 0:
+            info["reason"] = f"длина блоков {col_len} не кратна 8"
+            return info
+        nao = col_len // 8
+    info["nao"] = nao
+    info["columns"] = lengths.count(col_len) if col_len > 8 else 0
+    if nao <= 0 or info["columns"] <= 0:
         info["reason"] = "не нашёл матрицу коэффициентов"
-        return info
-    if info.get("nao_header") and info["nao_header"] != info["nao"]:
-        info["reason"] = (f"nao из заголовка ({info['nao_header']}) != "
-                          f"nao из блоков ({info['nao']})")
         return info
 
     info["ok"] = True
