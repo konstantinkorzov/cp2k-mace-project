@@ -172,6 +172,10 @@ MIN_DIST_TOLERANCE = 0.9   # только для проверки шаблона
 
 # Поиск общего предка при форке: сколько блоков/байт/секунд мастер готов на
 # это потратить. Значения — политика узла, не консенсус (пиру они не видны).
+# Реорг: ветка скачивается в память целиком, поэтому длина и объём ограничены
+# отдельно от глубины поиска предка (аудит-10, H3).
+REORG_MAX_BLOCKS = 64
+REORG_MAX_BYTES = 256 * 1024 * 1024
 FORK_SEARCH_MAX_DEPTH = 64
 FORK_SEARCH_MAX_BYTES = 64 * 1024 * 1024
 FORK_SEARCH_MAX_SEC = 120.0
@@ -407,6 +411,20 @@ CONFIG = load_config(CONFIG_PATH)
 def _chemistry_brief(chem: dict) -> str:
     return ", ".join(f"{sym}: {rec.get('basis')}/{rec.get('potential')}"
                      for sym, rec in sorted((chem or {}).items()))
+
+
+def _check_chain_charge() -> None:
+    """Заряд — вход расчёта: сменить его посреди цепочки нельзя."""
+    local = int(CONFIG.get("charge") or 0)
+    pinned = chain_mod.chain_header(CONFIG["output_dir"]).get("charge")
+    if pinned is None:
+        print(f"[Master] Заряд системы: {local}")
+        return
+    if int(pinned) != local:
+        print(f"[Master] ✗ заряд цепочки {pinned} != конфигурации {local}:")
+        print("[Master]   заряд входит в block_id и меняет электроны системы.")
+        sys.exit(3)
+    print(f"[Master] Заряд совпадает с цепочкой: {local}")
 
 
 def _check_chain_chemistry() -> None:
@@ -868,9 +886,31 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
         except OSError:
             pass
     if total > max_bytes:
-        print(f"[Master] ⚠ incoming: {total // (1024*1024)} МБ > лимита "
-              f"{max_bytes // (1024*1024)} МБ, но все файлы свежие — "
-              f"не вытесняю")
+        # Аварийный режим: свежие не трогаем до 2× лимита (защита честной
+        # приёмки), но выше — диск важнее: вытесняем самые старые (аудит-10, M4).
+        # Аварийный порог — вдвое выше лимита, но не ближе гигабайта к нему:
+        # при тестовых/крошечных лимитах «вдвое» означало бы удалять свежее
+        # почти сразу (аудит-10, M4; тест аудита-8 это проверяет).
+        hard = max(2 * max_bytes, max_bytes + 1024 ** 3)
+        if total > hard:
+            for mtime, size, p in sorted(files):
+                if total <= max_bytes:
+                    break
+                if not os.path.exists(p):
+                    continue
+                try:
+                    os.remove(p)
+                    total -= size
+                    removed += 1
+                except OSError:
+                    pass
+            print(f"[Master] ⚠ incoming: превышен аварийный предел "
+                  f"{hard // (1024*1024)} МБ — вытеснены самые старые "
+                  f"загрузки (свежие тоже)")
+        if total > max_bytes:
+            print(f"[Master] ⚠ incoming: {total // (1024*1024)} МБ > лимита "
+                  f"{max_bytes // (1024*1024)} МБ, но все файлы свежие — "
+                  f"не вытесняю")
     return removed
 
 
@@ -1423,6 +1463,8 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         atom_diameter=float(CONFIG.get("atom_diameter") or 2.0),
         composition=CONFIG.get("composition"),
         chemistry=CONFIG.get("chemistry"),
+        charge=int(CONFIG.get("charge") or 0),
+        multiplicity=_effective_multiplicity(n_atoms, CONFIG),
     )
 
     v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
@@ -1500,6 +1542,13 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
         except Exception:
             old = None
 
+    # Блок — ДО кадра. Принятый кадр без блока — работа, за которую никто не
+    # заплатил и которой нет в истории; при неудаче кадр не пишем вообще
+    # (аудит-10, M2).
+    _write_chain_block(task_data, payload, verdict, info=block_info, sync=sync)
+    if block_info is not None and not block_info.get("block"):
+        return "noblock"
+
     props = verdict.get("props") or {}
     extra_comment = ""
     for field, fmt in (("ip_koopmans_ev", "%.4f"),
@@ -1574,7 +1623,6 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
 
     print(f"[Master] ✓ {struct_id}: кадр принят для MACE (E={energy_ev:.6f} eV, "
           f"кадров всего {n_frames})")
-    _write_chain_block(task_data, payload, verdict, info=block_info, sync=sync)
     return "accepted"
 
 
@@ -2036,7 +2084,7 @@ BUSY = threading.Event()
 # замена конфликта только более дорогой транзакцией.
 MEMPOOL: dict[str, dict] = {}
 MEMPOOL_LOCK = threading.Lock()
-MEMPOOL_MAX_TX = 10_000          # ~5 МБ тел; больше не держим
+MEMPOOL_MAX_TX = 2_000           # вместе с MAX_TX_BYTES — предел памяти мемпула
 MEMPOOL_SAVE_INTERVAL = 2.0      # дебаунс записи (раньше файл писался на каждый submit)
 _MEMPOOL_DIRTY = False
 _MEMPOOL_SAVED_AT = 0.0
@@ -2684,10 +2732,18 @@ def _issue_registration_nonce() -> str:
     nonce = os.urandom(32).hex()
     now = time.time()
     with _REG_LOCK:
-        if len(_REG_NONCES) >= REG_NONCE_MAX:
-            for key, ts in list(_REG_NONCES.items()):
-                if now - ts > REG_NONCE_TTL:
-                    _REG_NONCES.pop(key, None)
+        # Порядок вставки = порядок времени: сначала снимаем истёкшие, затем
+        # вытесняем старейшие. Раньше при заполненном словаре новая запись
+        # добавлялась всё равно — лимит не соблюдался, а обход был O(n) на
+        # каждый вызов (аудит-10, M5).
+        while _REG_NONCES:
+            key = next(iter(_REG_NONCES))
+            if now - _REG_NONCES[key] > REG_NONCE_TTL:
+                del _REG_NONCES[key]
+            else:
+                break
+        while len(_REG_NONCES) >= REG_NONCE_MAX:
+            del _REG_NONCES[next(iter(_REG_NONCES))]
         _REG_NONCES[nonce] = now
     return nonce
 
@@ -3096,8 +3152,19 @@ def submit_result(result: TaskResult):
                             "reason": "голова мастера изменилась во время проверки"}
                 kept = _persist_verified_state(task_data, payload, verdict,
                                                block_info=block_info, sync=cu)
-                active_tasks.pop(sid, None)
-                completed_tasks.add(sid)
+                has_block = bool(block_info.get("block"))
+                if has_block:
+                    active_tasks.pop(sid, None)
+                    completed_tasks.add(sid)
+
+            if not has_block:
+                # Блока нет — кадр не записан, задачу не помечаем принятой:
+                # воркер получит noblock и отнесёт работу другому мастеру
+                # (аудит-10, M2).
+                _ready_unmark(key)
+                print(f"[Master] ✗ ready-результат {sid}: блок не собран — noblock")
+                return {"status": "noblock", "kept": kept,
+                        "reason": block_info.get("reason") or "блок не собран"}
 
             print(f"[Master] ✓ ready-результат {sid} от {w_id} принят ({kept}), "
                   f"блок {block_info.get('block')}")
@@ -3445,6 +3512,18 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                            f"{pinned_diameter} (как в цепочке/конфиге)"]
         # Химия — свойство цепочки (v9): блок с другим базисом/потенциалом
         # это другая цепочка. На пустой цепочке сверяем с конфигом узла.
+        # charge — свойство цепочки, multiplicity — свойство блока (от n).
+        pinned_charge = chain_mod.chain_header(element_dir).get("charge")
+        local_charge = int(CONFIG.get("charge") or 0)
+        if pinned_charge is None:
+            pinned_charge = local_charge
+        if int(header.get("charge", -999)) != int(pinned_charge):
+            return False, [f"charge блока {header.get('charge')} != {pinned_charge} "
+                           f"(цепочка/конфиг)"]
+        want_mult = _effective_multiplicity(expected_n, CONFIG)
+        if int(header.get("multiplicity", -1)) != want_mult:
+            return False, [f"multiplicity {header.get('multiplicity')} != {want_mult} "
+                           f"для n={expected_n} (вход расчёта, не настройка узла)"]
         pinned_chem = chain_mod.chain_chemistry(element_dir) or CONFIG.get("chemistry")
         if pinned_chem and header.get("chemistry") != pinned_chem:
             return False, ["химия блока (базис/потенциал/валентность) не "
@@ -3477,7 +3556,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 created_blob = True
 
             v = chain_mod.verify_block(element_dir, path,
-                                       expected_seq=seq, expected_prev=head)
+                                       expected_seq=seq, expected_prev=head,
+                                       parsed=(header, dft, _txs, _names))
             if not v["ok"]:
                 return False, v["problems"][:4]
 
@@ -3506,8 +3586,15 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 block_species = dft.get("species")
                 if isinstance(block_species, list) and len(block_species) == expected_n:
                     run_cfg["species"] = [str(s) for s in block_species]
-                res = cp2k_runner.verify_state_from_wfn(
-                    coords, raw_wfn, run_cfg, project=f"peer_{seq}")
+                try:
+                    # Тот же слот, что у приёмки воркера: иначе два CP2K по
+                    # 6.5 ГБ работали одновременно и валили узел по памяти
+                    # (аудит-10, H5).
+                    with _verify_slot():
+                        res = cp2k_runner.verify_state_from_wfn(
+                            coords, raw_wfn, run_cfg, project=f"peer_{seq}")
+                except _VerifyBusy as busy:
+                    return False, [f"занято: {busy}"]
             if not res.get("ok"):
                 _bad_peer(peer, f"DFT-проверка: {res.get('reason')}")
                 return False, [f"DFT-проверка: {res.get('reason')}"]
@@ -3653,12 +3740,24 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     # пишется: CHAIN_LOCK сериализует реорг с записью блока в submit-result.
     # Ветку скачиваем ДО блокировки: сеть под CHAIN_LOCK замораживает и
     # запись своих блоков, и submit-result.
+    span = int(remote) - int(ancestor)
+    if span <= 0:
+        return {"accepted": 0, "errors": ["ветка не длиннее локальной"]}
+    if span > REORG_MAX_BLOCKS:
+        _bad_peer(peer, f"ветка {span} блоков > {REORG_MAX_BLOCKS}")
+        return {"accepted": 0,
+                "errors": [f"ветка {span} блоков > {REORG_MAX_BLOCKS}"]}
     branch = []
+    total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
         data = _fetch_block(peer, seq)
         if data is None:
             _bad_peer(peer, f"блок {seq} не скачан")
             return {"accepted": 0, "errors": [f"блок {seq} не скачан"]}
+        total_bytes += len(data)
+        if total_bytes > REORG_MAX_BYTES:
+            _bad_peer(peer, "ветка больше бюджета реорга")
+            return {"accepted": 0, "errors": ["ветка больше бюджета реорга"]}
         branch.append((seq, data))
 
     BUSY.set()
@@ -3984,7 +4083,7 @@ def _tx_shape_problem(tx: dict) -> str | None:
     inputs = tx.get("inputs")
     if not isinstance(inputs, list) or not inputs:
         return "нет входов"
-    if len(inputs) > chain_mod.MAX_TXS_PER_BLOCK * 4:
+    if len(inputs) > chain_mod.MAX_INPUTS_PER_TX:
         return f"входов больше разумного ({len(inputs)})"
     for i in inputs:
         if not isinstance(i, dict):
@@ -3994,10 +4093,18 @@ def _tx_shape_problem(tx: dict) -> str | None:
             return "txid входа — не 64 hex"
         if type(i.get("vout")) is not int or i["vout"] < 0:
             return "vout входа — не целое >= 0"
+    # Тело tx уходит в мемпул и в блок как есть: произвольное поле-«padding»
+    # до 8 МБ раздувало память и mempool.json (аудит-10, M3).
+    try:
+        size = len(json.dumps(tx, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return "tx не сериализуется"
+    if size > chain_mod.MAX_TX_BYTES:
+        return f"tx больше {chain_mod.MAX_TX_BYTES} байт ({size})"
     outputs = tx.get("outputs")
     if not isinstance(outputs, list) or not outputs:
         return "нет выходов"
-    if len(outputs) > 1000:
+    if len(outputs) > chain_mod.MAX_OUTPUTS_PER_TX:
         return f"выходов больше разумного ({len(outputs)})"
     for o in outputs:
         if not isinstance(o, dict):
@@ -4381,6 +4488,20 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
     url = _normalize_peer(req.url)
     if not url:
         raise HTTPException(status_code=400, detail="пустой url")
+    import netpolicy
+    # URL приходит из панели/CLI, но мастер потом сам ходит по нему: фильтр
+    # схемы и адресов (link-local/метаданные) — обязателен, плюс просим
+    # доказать ключ узла, если он сейчас доступен (аудит-10, M6).
+    if not netpolicy.url_allowed(url):
+        raise HTTPException(status_code=400,
+                            detail="адрес пира недопустим (только http(s), "
+                                   "без link-local/метаданных)")
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    if host not in ("127.0.0.1", "localhost", "::1") and not _peer_is_master(url):
+        raise HTTPException(status_code=400,
+                            detail="по адресу не отвечает мастер с подписью "
+                                   "ключа узла")
     peers = list(CONFIG.get("peers") or [])
     if url not in peers:
         peers.append(url)
@@ -4592,6 +4713,7 @@ def _main_impl():
     print(f"[Master] CP2K {CONFIG['cp2k_version']}")
     _check_cp2k_build()
     _check_chain_chemistry()
+    _check_chain_charge()
     _dry_run_cp2k_input()
     if CONFIG["peers"]:
         print(f"[Master] Пиры: {', '.join(CONFIG['peers'])}")

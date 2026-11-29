@@ -36,7 +36,18 @@ DEFAULT_TOKEN = os.environ.get("MASTER_ADMIN_TOKEN", "")
 
 
 def _request(args, method: str, path: str, **kwargs):
-    url = args.url.rstrip("/") + path
+    base = args.url.rstrip("/")
+    # Admin-token уходит заголовком: по открытому HTTP его снимет любой в пути.
+    # Вне loopback требуем https (или явного --allow-plaintext).
+    host = base.split("://", 1)[-1].split("/", 1)[0].split(":")[0].lower()
+    if (base.lower().startswith("http://")
+            and host not in ("127.0.0.1", "localhost", "::1", "[::1]")
+            and not getattr(args, "allow_plaintext", False)):
+        print(f"✗ {base}: admin-token по открытому HTTP вне localhost. "
+              f"Используйте https://… или --allow-plaintext (осознанно).",
+              file=sys.stderr)
+        sys.exit(2)
+    url = base + path
     params = dict(kwargs.pop("params", {}))
     if args.token:
         # заголовок, а не ?token=: query попадает в логи и историю прокси
@@ -248,6 +259,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--url", default=DEFAULT_URL, help=f"адрес мастера (по умолчанию {DEFAULT_URL})")
     ap.add_argument("--token", default=DEFAULT_TOKEN, help="admin-token (если задан MASTER_ADMIN_TOKEN)")
     ap.add_argument("--timeout", type=float, default=10, help="таймаут запроса, с")
+    ap.add_argument("--allow-plaintext", action="store_true",
+                    help="разрешить HTTP вне localhost (токен пойдёт открытым)")
 
     sub = ap.add_subparsers(dest="command", required=True)
 

@@ -422,10 +422,10 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 транзакции того же блока, валиден в обоих путях. Раньше в `verify_chain` был
 свой цикл — они разошлись, и узел не стартовал после такого блока (AUDIT §16).
 
-**Сборка CP2K в блоке.** `cp2k_build` допускается пустой или из
-`CP2K_BUILD_EXPECTED` (CPU/GPU образ того же релиза); «build не указан» —
-документированный режим запуска мимо образа. Строка вида `gcc -O0` — блок не
-наш: числа такого блока никто не воспроизведёт.
+**Сборка CP2K в блоке.** `cp2k_build` — печатная строка до 200 символов
+(«build не указан» — режим запуска мимо образа). Это метка воспроизводимости,
+а не допуск: чужой блок проверяется пересчётом от его `.wfn` (E/силы в
+допусках), поэтому блоки разных сборок в одной цепочке допустимы.
 
 **Деньги — только целые.** Единица = 1 монета, дробей нет вообще (float в
 консенсусе даёт расхождения при суммировании и обходит проверки). Константы
@@ -463,10 +463,11 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 блоке и при полной проверке цепочки. Смена единиц = новый генезис (старые блоки
 с float-суммами несовместимы).
 
-**Заголовок блока — строгая схема (v9).** `header.json` содержит ровно 20
-полей (`version, seq, system, composition, chemistry, n_atoms, dim,
-atom_diameter, prev_id, created_at, state_sha256, state_path, cp2k_version,
-cp2k_build, cp2k_params, tx_root, nonce, dft_sha256, geom_version, block_id`) с
+**Заголовок блока — строгая схема (v10).** `header.json` содержит ровно 22
+поля (`version, seq, system, composition, chemistry, charge, multiplicity,
+n_atoms, dim, atom_diameter, prev_id, created_at, state_sha256, state_path,
+cp2k_version, cp2k_build, cp2k_params, tx_root, nonce, dft_sha256,
+geom_version, block_id`) с
 фиксированными типами; лишнее или отсутствующее поле = блок не наш
 (в частности, поля `template*` в консенсусе нет — шаблоны удалены из протокола).
 

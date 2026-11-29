@@ -668,16 +668,16 @@ def chain_tests():
             h1 = json.loads(z.read("header.json"))
             tx1 = json.loads(z.read("tx-0000-coinbase.json"))
 
-        expected = {"version", "seq", "system", "composition", "n_atoms", "dim",
-                    "chemistry", "atom_diameter", "prev_id", "created_at",
-                    "state_sha256",
+        expected = {"version", "seq", "system", "composition", "charge",
+                    "multiplicity", "n_atoms", "dim", "chemistry",
+                    "atom_diameter", "prev_id", "created_at", "state_sha256",
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
                     "tx_root", "nonce", "dft_sha256", "geom_version",
                     "block_id"}
         check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
         check("отпечаток сборки CP2K попал в заголовок",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
-        check("version = 9", h1["version"] == 9)
+        check("version = 10", h1["version"] == 10)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version и params в блоке",
@@ -1162,8 +1162,13 @@ def busy_tests():
         ready = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready", success=True,
             data=ready_payload, ready=True))
-        check("ready-результат принимается без задачи",
-              ready.get("status") == "accepted", ready)
+        # Задача мастером не выдавалась, и блок в тестовом окружении не
+        # собирается: честный ответ — noblock (кадр не записан, награды нет),
+        # а не «accepted» (аудит-10, M2).
+        check("ready без собранного блока → noblock, не accepted",
+              ready.get("status") == "noblock", ready)
+        check("ready-noblock не помечает задачу принятой",
+              "b_ready" not in main.completed_tasks)
 
         main.BUSY.set()
         ready_busy = main.submit_result(main.TaskResult(
@@ -1871,6 +1876,62 @@ def audit4_tests():
         check("L1: vout строкой отвергается мемпулом",
               (not ok_tx) and pr_tx, pr_tx[:2])
 
+        # ---------- H1: JSON-бомба блока ----------
+        bomb_tx = {"type": "transfer", "inputs": [],
+                   "outputs": [{} for _ in range(chain.MAX_OUTPUTS_PER_TX + 10)]}
+        probs_b = chain.invalid_outputs(bomb_tx)
+        check("H1: число выходов ограничено одной проблемой",
+              len(probs_b) == 1 and ">" in probs_b[0], probs_b[:2])
+        import io as _io
+        import zipfile as _zip
+        buf = _io.BytesIO()
+        with _zip.ZipFile(buf, "w", _zip.ZIP_DEFLATED) as z:
+            z.writestr("header.json", "{}")
+            z.writestr("dft.json", "x" * (chain.MAX_DFT_BYTES + 1024))
+        try:
+            chain.read_block_bytes(buf.getvalue())
+            heavy = True
+        except ValueError:
+            heavy = False
+        check("H1: dft.json больше лимита отвергается", not heavy)
+
+        # ---------- H2: лимит входов до криптографии ----------
+        many_in = {"type": "transfer",
+                   "inputs": [{"txid": "ab" * 32, "vout": i}
+                              for i in range(chain.MAX_INPUTS_PER_TX + 1)],
+                   "outputs": [{"value": 1, "address": master}]}
+        many_in["txid"] = chain.txid_of(many_in)
+        ok_many, pr_many = chain.validate_tx(many_in, edir, height=2,
+                                             confirmations=0, utxo={})
+        check("H2: слишком много входов отвергается",
+              (not ok_many) and any("входов" in p for p in pr_many), pr_many[:2])
+
+        # ---------- M3: тело tx ограничено ----------
+        big_tx = {"type": "transfer",
+                  "inputs": [{"txid": "ab" * 32, "vout": 0}],
+                  "outputs": [{"value": 1, "address": master}],
+                  "padding": "x" * (chain.MAX_TX_BYTES + 1024)}
+        check("M3: тело tx больше лимита отвергается",
+              main._tx_shape_problem(big_tx) is not None)
+
+        # ---------- M5: REG_NONCES соблюдает лимит ----------
+        main._REG_NONCES.clear()
+        for _ in range(main.REG_NONCE_MAX + 500):
+            main._issue_registration_nonce()
+        check("M5: REG_NONCES не превышает лимит",
+              len(main._REG_NONCES) <= main.REG_NONCE_MAX,
+              len(main._REG_NONCES))
+
+        # ---------- H3: длина ветки реорга ограничена ----------
+        main._BAD_PEERS.clear()
+        res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
+                                         main.REORG_MAX_BLOCKS + 5)
+        check("H3: слишком длинная ветка реорга отвергается",
+              res_reorg.get("accepted") == 0
+              and any("ветка" in e for e in res_reorg.get("errors") or []),
+              res_reorg)
+        main._BAD_PEERS.clear()
+
         # ---------- M3: карантин на отказ DFT ----------
         main._BAD_PEERS.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
@@ -2034,6 +2095,20 @@ def audit4_tests():
         check("канонизация: запись 2.5689 даёт \"2.568\" (усечение)",
               chain.consensus.canonical_diameter_text(2.5689) == "2.568",
               chain.consensus.canonical_diameter_text(2.5689))
+        # ---------- v10: charge/multiplicity, L4: geom_version ----------
+        check("v10: charge и multiplicity в заголовке",
+              type(header1.get("charge")) is int
+              and type(header1.get("multiplicity")) is int,
+              (header1.get("charge"), header1.get("multiplicity")))
+        check("v10: charge входит в block_id",
+              chain.block_id_of(dict(header1, charge=1)) != header1["block_id"])
+        probs_c = chain.validate_header(dict(header1, charge=99))
+        check("v10: charge вне диапазона отвергается",
+              any("charge" in x for x in probs_c), probs_c[:2])
+        probs_g = chain.validate_header(dict(header1, geom_version=1))
+        check("L4: geom_version не от генератора отвергается",
+              any("geom_version" in x for x in probs_g), probs_g[:2])
+
         check("канонизация: запись 2.56 даёт \"2.560\" (три знака)",
               chain.consensus.canonical_diameter_text(2.56) == "2.560"
               and chain.consensus.canonical_diameter_text("2.56") == "2.560",

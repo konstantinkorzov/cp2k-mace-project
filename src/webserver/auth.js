@@ -21,6 +21,22 @@ const LOGIN_WINDOW_MS = 60 * 1000;      // за минуту
 
 const sessions = new Map();             // token -> {user, exp}
 const attempts = new Map();             // ip -> [timestamps]
+const ATTEMPTS_MAX = 10_000;            // потолок карты: IP приходят любые
+
+// Без потолка карта росла с каждым новым IP (брутфорс из ботнета), а старые
+// записи не удалялись: утечка памяти панели (аудит-10, L7).
+function pruneAttempts(now) {
+    if (attempts.size <= ATTEMPTS_MAX) return;
+    for (const [ip, arr] of attempts) {
+        if (!arr.length || now - arr[arr.length - 1] > LOGIN_WINDOW_MS) {
+            attempts.delete(ip);
+        }
+        if (attempts.size <= ATTEMPTS_MAX) return;
+    }
+    while (attempts.size > ATTEMPTS_MAX) {
+        attempts.delete(attempts.keys().next().value);
+    }
+}
 
 function runAdmin(args, env) {
     return new Promise((resolve) => {
@@ -105,6 +121,7 @@ function issue(req, res, user) {
 
 function tooManyAttempts(ip) {
     const now = Date.now();
+    pruneAttempts(now);
     const arr = (attempts.get(ip) || []).filter((t) => now - t < LOGIN_WINDOW_MS);
     attempts.set(ip, arr);
     return arr.length >= LOGIN_MAX;

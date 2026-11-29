@@ -129,7 +129,18 @@ def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[
                 except OSError:
                     pass
 
-    shutil.copyfile(wfn_path, dst)
+    # Копия через временный файл + os.replace: полузаписанный blob под именем
+    # sha256 нельзя показывать как готовый (аудит-10, L1).
+    tmp = dst + f".{os.getpid()}.tmp"
+    try:
+        shutil.copyfile(wfn_path, tmp)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
     return sha, rel
 
 
@@ -338,8 +349,13 @@ def invalid_outputs(tx: dict) -> list[str]:
     положительной в другом: сумма входов == сумма выходов, а денег становится
     больше. NaN/Infinity проходят любые сравнения и отравляют балансы.
     """
+    outputs = tx.get("outputs")
+    if not isinstance(outputs, list):
+        return ["выходы — не список"]
+    if len(outputs) > MAX_OUTPUTS_PER_TX:
+        return [f"выходов {len(outputs)} > {MAX_OUTPUTS_PER_TX}"]
     problems = []
-    for vout, out in enumerate(tx.get("outputs") or []):
+    for vout, out in enumerate(outputs):
         if not isinstance(out, dict):
             problems.append(f"выход {vout}: не объект")
             continue
@@ -726,6 +742,8 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     inputs = tx.get("inputs") or []
     if not inputs:
         problems.append("нет входов")
+    elif len(inputs) > MAX_INPUTS_PER_TX:
+        return False, [f"входов {len(inputs)} > {MAX_INPUTS_PER_TX}"]
 
     total_in = 0
     seen = set()
@@ -741,7 +759,11 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
                             f"целый vout >= 0)")
             continue
         if key in seen:
+            # Без continue повторный вход всё равно уходил в проверку подписи:
+            # 8000 дубликатов = десятки секунд CPU на один /tx/submit
+            # (аудит-10, H2).
             problems.append(f"повторный вход {key}")
+            continue
         seen.add(key)
         info = utxo.get(key)
         if info is None:
@@ -856,7 +878,9 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 atom_diameter: float = 2.0,
                 geom_version: int | None = None,
                 composition: dict | None = None,
-                chemistry: dict | None = None) -> str:
+                chemistry: dict | None = None,
+                charge: int = 0,
+                multiplicity: int = 1) -> str:
     """Создаёт следующий блок цепочки элемента (протокол v2).
 
     block_id — канонический хэш заголовка (включая tx_root, wfn_sha, dft_sha,
@@ -903,6 +927,8 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "system": system,
         "composition": composition,
         "chemistry": chemistry,
+        "charge": int(charge),
+        "multiplicity": int(multiplicity),
         "n_atoms": int(n_atoms),
         "dim": int(dim),
         "atom_diameter": consensus.canonical_diameter_text(atom_diameter),
@@ -951,8 +977,8 @@ def _parse_iso(value: str) -> bool:
 
 # ---------- Схема заголовка блока v2 (консенсус) ----------
 HEADER_FIELDS = frozenset({
-    "version", "seq", "system", "composition", "chemistry", "n_atoms", "dim",
-    "atom_diameter",
+    "version", "seq", "system", "composition", "chemistry", "charge",
+    "multiplicity", "n_atoms", "dim", "atom_diameter",
     "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
     "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
     "block_id",
@@ -975,7 +1001,21 @@ MAX_NONCE = 2 ** 64 - 1
 # не читался собственным guard'ом, уходил в .bad и навсегда останавливал
 # цепочку (аудит-8, H1).
 MAX_BLOCK_ENTRIES = MAX_TXS_PER_BLOCK + 3
-MAX_BLOCK_UNPACKED = 128 * 1024 * 1024   # суммарный распакованный размер
+# Байтовый лимит zip сам по себе не спасает от JSON-бомбы: 4 КБ zip с
+# миллионом {} в outputs раздувается в сотни МБ объектов Python (аудит-10, H1).
+# Поэтому ограничиваем и каждый файл, и число элементов в транзакции.
+MAX_BLOCK_UNPACKED = 32 * 1024 * 1024    # суммарный распакованный размер
+MAX_HEADER_BYTES = 64 * 1024             # header.json
+MAX_DFT_BYTES = 4 * 1024 * 1024          # dft.json (n=2000: геометрия+силы ~1 МБ)
+MAX_TX_BYTES = 512 * 1024                # одна tx-*.json
+# Консенсус: сколько входов/выходов может быть в одной транзакции. Без этого
+# tx с 10^6 входов заставляла перебирать их и (в мемпуле) проверять подписи
+# (аудит-10, H2).
+MAX_INPUTS_PER_TX = 512
+MAX_OUTPUTS_PER_TX = 512
+# Предел списка проблем: один мусорный блок не должен генерировать миллионы
+# строк (память и лог).
+MAX_TX_PROBLEMS = 200
 
 
 def _is_number(value) -> bool:
@@ -1118,6 +1158,18 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     # с другим базисом или потенциалом — другая цепочка, а не «тот же блок».
     problems.extend(chemistry_problems(header.get("chemistry"), comp))
 
+    # Заряд — свойство цепочки, мультиплетность — свойство блока (она зависит
+    # от n): оба входят в block_id, иначе два узла с разными настройками
+    # считали бы разные системы «одним» блоком (аудит-10, M1).
+    charge = header.get("charge")
+    if type(charge) is not int or not -20 <= charge <= 20:
+        problems.append(f"charge {charge!r} — не целое -20..20")
+    mult = header.get("multiplicity")
+    if type(mult) is not int or mult < 1:
+        problems.append(f"multiplicity {mult!r} — не целое >= 1")
+    elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
+        problems.append(f"multiplicity {mult} вне 1..{n_atoms + 1} для n={n_atoms}")
+
     dim = header.get("dim")
     if type(dim) is not int or dim not in consensus.DIM_CYCLE:
         problems.append(f"dim {dim!r} — не из расписания {consensus.DIM_CYCLE}")
@@ -1191,8 +1243,19 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if not isinstance(dsha, str) or not SHA_RE.match(dsha):
         problems.append("dft_sha256 — не 64 hex")
 
-    if type(header.get("geom_version")) is not int:
+    gv = header.get("geom_version")
+    if type(gv) is not int:
         problems.append("geom_version — не целое")
+    else:
+        # Генератор — единственный источник геометрии: блок, посчитанный
+        # другим его поколением, нельзя воспроизвести (аудит-10, L4).
+        try:
+            import structure_generator
+            if gv != structure_generator.GEOM_VERSION:
+                problems.append(f"geom_version {gv} != генератора "
+                                f"{structure_generator.GEOM_VERSION}")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 
@@ -1210,14 +1273,26 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
 
 def _zip_guard(z: zipfile.ZipFile) -> None:
-    """Отсекает архивы с подозрительно большим распакованным содержимым."""
+    """Отсекает архивы с подозрительно большим распакованным содержимым.
+
+    Ограничение на файл — по его роли: заголовок маленький, dft.json — до
+    нескольких МБ, транзакция — сотни КБ. Общий лимит страхует от множества
+    «почти законных» файлов.
+    """
     infos = z.infolist()
     if len(infos) > MAX_BLOCK_ENTRIES:
         raise ValueError(f"в блоке {len(infos)} записей > {MAX_BLOCK_ENTRIES}")
     total = 0
     for info in infos:
-        if info.file_size > MAX_BLOCK_UNPACKED:
-            raise ValueError(f"{info.filename}: распакованный размер слишком велик")
+        name = info.filename
+        if name == HEADER_NAME:
+            limit = MAX_HEADER_BYTES
+        elif name == DFT_NAME:
+            limit = MAX_DFT_BYTES
+        else:
+            limit = MAX_TX_BYTES
+        if info.file_size > limit:
+            raise ValueError(f"{name}: распакованный размер {info.file_size} > {limit}")
         total += info.file_size
         if total > MAX_BLOCK_UNPACKED:
             raise ValueError("суммарный распакованный размер блока слишком велик")
@@ -1309,6 +1384,9 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
             # Пустой transfer (0 входов, 0 выходов) проходил раньше и давал
             # блок из мусорных tx с одинаковым txid (аудит-7, L1).
             problems.append(f"{label}: у перевода нет входов")
+        elif len(inputs) > MAX_INPUTS_PER_TX:
+            problems.append(f"{label}: входов {len(inputs)} > {MAX_INPUTS_PER_TX}")
+            continue
         total_in = 0
         for i in inputs or []:
             key = _input_key(i)
@@ -1371,6 +1449,9 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 f"{label}: coinbase {cb_value} > субсидии {cap} "
                 f"(n={n_atoms}, комиссии {block_fee})")
 
+    if len(problems) > MAX_TX_PROBLEMS:
+        problems = problems[:MAX_TX_PROBLEMS] + [
+            f"{label}: проблем больше {MAX_TX_PROBLEMS} — список обрезан"]
     return block_fee, problems
 
 
@@ -1427,11 +1508,17 @@ def _dft_problems(header: dict, dft: dict) -> list[str]:
 def verify_block(element_dir: str, block_path: str,
                  expected_seq: int | None = None,
                  expected_prev: str | None = None,
-                 utxo: dict | None = None) -> dict:
-    """Обёртка: невалидный/битый блок возвращает ok=False, а не исключение."""
+                 utxo: dict | None = None,
+                 parsed: tuple | None = None) -> dict:
+    """Обёртка: невалидный/битый блок возвращает ok=False, а не исключение.
+
+    parsed=(header, dft, txs, names) — уже прочитанный блок: приём чужого
+    блока не должен распаковывать zip дважды (пик памяти ×2, аудит-10, H1).
+    """
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
-                             expected_prev=expected_prev, utxo=utxo)
+                             expected_prev=expected_prev, utxo=utxo,
+                             parsed=parsed)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"блок не проверяется: {type(e).__name__}: {e}"],
@@ -1441,18 +1528,22 @@ def verify_block(element_dir: str, block_path: str,
 def _verify_block(element_dir: str, block_path: str,
                   expected_seq: int | None = None,
                   expected_prev: str | None = None,
-                  utxo: dict | None = None) -> dict:
+                  utxo: dict | None = None,
+                  parsed: tuple | None = None) -> dict:
     """
     Проверяет ОДИН скачанный блок, ничего не записывая:
     схема/block_id, prev_id, tx_root, dft_sha, воспроизводимость геометрии,
     blob, транзакции.
     """
     problems = []
-    try:
-        header, dft, txs, names = read_block(block_path)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "problems": [f"блок не читается: {e}"],
-                "header": {}, "dft": {}, "txs": []}
+    if parsed is not None:
+        header, dft, txs, names = parsed
+    else:
+        try:
+            header, dft, txs, names = read_block(block_path)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "problems": [f"блок не читается: {e}"],
+                    "header": {}, "dft": {}, "txs": []}
 
     system = os.path.basename(os.path.normpath(element_dir))
     problems.extend(validate_header(header, expected_seq=expected_seq,
@@ -1591,7 +1682,10 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
       blob по state_sha256, транзакции (coinbase, UTXO, подписи, комиссии,
       зрелость, лимит переводов).
     """
-    blocks = list_blocks(element_dir)
+    # Список блоков — по файлам каталога, а не из SQLite-индекса: verify_chain
+    # заявлен независимым инструментом, и порча индекса не должна менять
+    # набор проверяемых блоков (аудит-10, L3).
+    blocks = blocks_on_disk(element_dir)
     problems = []
     utxo: dict = {}
     expected_prev = ZERO_HASH
@@ -1599,6 +1693,7 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
     chain_composition = None
     chain_diameter = None
     chain_chemistry = None
+    chain_charge = None
 
     for b in blocks:
         if b["seq"] != expected_seq:
@@ -1626,6 +1721,11 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             # собственным прогоном от его .wfn, и решают числа в допусках,
             # а не версия бинарника. Поэтому блоки разных сборок в одной
             # цепочке допустимы.
+            if chain_charge is None:
+                chain_charge = header.get("charge")
+            elif header.get("charge") != chain_charge:
+                problems.append(f"{b['name']}: charge {header.get('charge')} "
+                                f"!= {chain_charge} (как в первом блоке)")
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:

@@ -57,6 +57,20 @@ def main():
     except ValueError as e:
         check("повтор отклонён", "повтор" in str(e), str(e))
 
+    # H4: nonce — строго 12 байт base64, кэш ограничен по числу
+    import base64 as _b64
+    try:
+        secure.open_request(priv_b, pub_b, dict(env, n="x" * 1000),
+                            "/get-task", guard)
+        check("H4: длинный nonce отвергается", False)
+    except ValueError as e:
+        check("H4: длинный nonce отвергается", "nonce" in str(e), str(e))
+    g2 = secure.ReplayGuard(max_entries=100)
+    for i in range(200):
+        g2.check("a" * 64, _b64.b64encode(i.to_bytes(12, "big")).decode(), 0)
+    check("H4: кэш nonce ограничен по числу", len(g2._seen) <= 100,
+          len(g2._seen))
+
     # чужой ключ не расшифрует
     env2 = secure.seal_request(a, pub_b, "POST", "/submit-result", body=b'{"x":1}')
     try:

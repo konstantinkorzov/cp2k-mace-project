@@ -157,25 +157,46 @@ def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
     return {"v": SECURE_VERSION, "from": own_pub.hex(), "ts": ts, **sealed}
 
 
-class ReplayGuard:
-    """Кэш (от кого, nonce) на REPLAY_TTL_SEC: повторный конверт не пройдёт."""
+# nonce конверта — 12 случайных байт в base64: ровно 16 символов без '='.
+# Раньше в кэш попадало ЛЮБОЕ значение поля "n" (вплоть до мегабайтной строки),
+# и запись жила, пока словарь не перевалит за 100k (аудит-10, H4).
+NONCE_RE = re.compile(r"^[A-Za-z0-9+/]{16}$")
+REPLAY_GUARD_MAX = 50_000
 
-    def __init__(self, ttl: int = REPLAY_TTL_SEC):
+
+class ReplayGuard:
+    """Кэш (от кого, nonce) на REPLAY_TTL_SEC: повторный конверт не пройдёт.
+
+    Жёсткий предел числа записей: без него поток уникальных nonce (до 12 МБ
+    конверт) раздувал процесс до OOM, а O(n) уборка на каждом конверте
+    превращалась в CPU-амплификацию.
+    """
+
+    def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX):
         self.ttl = ttl
+        self.max_entries = max_entries
         self._seen: dict[tuple[str, str], float] = {}
         self._lock = None  # ленивый threading.Lock
 
     def check(self, from_hex: str, nonce_b64: str, ts: int) -> str | None:
         import threading
+        if not NONCE_RE.match(str(nonce_b64)):
+            return "конверт: некорректный nonce"
         if self._lock is None:
             self._lock = threading.Lock()
         now = time.time()
         key = (from_hex, nonce_b64)
         with self._lock:
-            if len(self._seen) > 100_000:
-                for k, t in list(self._seen.items()):
-                    if now - t > self.ttl:
-                        self._seen.pop(k, None)
+            # Порядок вставки = порядок времени: истёкшие всегда в начале.
+            while self._seen:
+                k = next(iter(self._seen))
+                if now - self._seen[k] > self.ttl:
+                    del self._seen[k]
+                else:
+                    break
+            while len(self._seen) >= self.max_entries:
+                # Полно и просроченных нет — вытесняем самого старого (O(1)).
+                del self._seen[next(iter(self._seen))]
             if key in self._seen:
                 return "конверт: повтор"
             self._seen[key] = now
