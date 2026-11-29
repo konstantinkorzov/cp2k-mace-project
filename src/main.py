@@ -813,6 +813,25 @@ _STATE_LOCK = threading.Lock()
 _STATE_WINDOW_SEC = 3600
 
 
+def _state_quota_left(worker_id: str, ip: str | None = None) -> int:
+    """Сколько байт ещё можно залить (минимум по трём окнам)."""
+    now = time.time()
+    wid = str(worker_id)
+    ip = str(ip or "")
+    with _STATE_LOCK:
+        hits = [(t, n) for t, n in _STATE_HITS.get(wid, [])
+                if now - t < _STATE_WINDOW_SEC]
+        ip_hits = [(t, n) for t, n in _STATE_HITS_IP.get(ip, [])
+                   if now - t < _STATE_WINDOW_SEC] if ip else []
+        all_hits = [(t, n) for t, n in _STATE_HITS_ALL
+                    if now - t < _STATE_WINDOW_SEC]
+        left_w = STATE_QUOTA_BYTES_HOUR - sum(n for _t, n in hits)
+        left_ip = (STATE_QUOTA_PER_IP_HOUR - sum(n for _t, n in ip_hits)
+                   if ip else left_w)
+        left_all = STATE_QUOTA_TOTAL_HOUR - sum(n for _t, n in all_hits)
+    return max(0, int(min(left_w, left_ip, left_all)))
+
+
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                     dry_run: bool = False) -> bool:
     """Три окна по часу: воркер, IP и узел целиком.
@@ -1246,6 +1265,13 @@ def _quarantine_sweep() -> int:
     return removed
 
 
+def _mark_completed(sid: str) -> None:
+    """Дедуп принятых задач; старые вытесняем, чтобы set не рос без предела."""
+    completed_tasks.add(sid)
+    if len(completed_tasks) > 20_000:
+        completed_tasks.pop()
+
+
 def _mempool_commit(txs: list[dict]) -> None:
     """Убирает из мемпула транзакции, попавшие в ЗАПИСАННЫЙ блок."""
     ids = [t.get("txid") for t in txs if isinstance(t, dict) and t.get("txid")]
@@ -1399,6 +1425,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
               f"{checked_sha[:12]}… — блок не создан")
         _fail("состояние блока не совпадает с проверенным")
         return None
+    _blob_mark_used(state_rel)
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
@@ -1543,9 +1570,11 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         print("[Master] ⚠ адрес воркера неизвестен — вся эмиссия ушла мастеру")
     if info is not None:
         info["block"] = path
+        info["seq"] = int(seq)
         info["reward_paid"] = bool(worker_address)
         info["emission"] = int(total)
         info["worker_share"] = int(worker_share) if worker_address else 0
+        info["coinbase_txid"] = (txs[0].get("txid") if txs else None)
     return path
 
 
@@ -2236,6 +2265,88 @@ def _mempool_drop_locked(tid: str) -> None:
 BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
                       - chain_mod.MAX_HEADER_BYTES - 1024 * 1024)
 TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # валидная tx <= MAX_TX_BYTES (512 КБ)
+# Blobs: используются блоками (GC их не трогает), мусор от непринятых блоков
+# живёт минуту и удаляется фоновой чисткой. Без этого один пир выжигает диск
+# (аудит-15, H-01).
+BLOBS_MAX_BYTES = 64 * 1024 ** 3
+BLOB_PENDING_SEC = 60
+BLOB_ORPHAN_SEC = 1800
+_BLOB_USED: set[str] = set()
+_BLOB_PENDING: dict[str, float] = {}
+_BLOB_LOCK = threading.Lock()
+
+
+def _blob_mark_used(rel: str | None) -> None:
+    if rel:
+        with _BLOB_LOCK:
+            _BLOB_USED.add(str(rel))
+            _BLOB_PENDING.pop(str(rel), None)
+
+
+def _blob_mark_unused(rel: str | None) -> None:
+    if rel:
+        with _BLOB_LOCK:
+            _BLOB_USED.discard(str(rel))
+
+
+def _blob_schedule_delete(rel: str | None) -> None:
+    """Не удалять сразу: блок мог быть записан параллельным синком (M-04),
+    поэтому даём BLOB_PENDING_SEC и проверяем _BLOB_USED в GC."""
+    if rel:
+        with _BLOB_LOCK:
+            _BLOB_PENDING[str(rel)] = time.time()
+
+
+def _blob_gc() -> int:
+    d = chain_mod.blobs_dir(CONFIG["output_dir"])
+    now = time.time()
+    with _BLOB_LOCK:
+        used = set(_BLOB_USED)
+        pending = dict(_BLOB_PENDING)
+    removed = 0
+    total = 0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return 0
+    for name in names:
+        p = os.path.join(d, name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        rel = f"blobs/{name}"
+        total += st.st_size
+        if rel in used:
+            continue
+        ts = pending.get(rel)
+        if ts is not None:
+            if now - ts < BLOB_PENDING_SEC:
+                continue
+        elif now - st.st_mtime < BLOB_ORPHAN_SEC:
+            continue
+        try:
+            os.remove(p)
+            removed += 1
+            with _BLOB_LOCK:
+                _BLOB_PENDING.pop(rel, None)
+        except OSError:
+            pass
+    if total > BLOBS_MAX_BYTES:
+        print(f"[Blobs] ⚠ {total // (1024**2)} МБ > {BLOBS_MAX_BYTES // (1024**2)} МБ "
+              f"(используемые не удаляю)")
+    if removed:
+        print(f"[Blobs] gc: удалено неиспользуемых состояний: {removed}")
+    return removed
+
+
+def _blob_gc_loop(interval: float = 600.0) -> None:
+    while True:
+        time.sleep(interval)
+        try:
+            _blob_gc()
+        except Exception as e:  # noqa: BLE001
+            print(f"[Blobs] gc: {e}")
 PEER_HEIGHTS_TIMEOUT = 2.0               # опрос высот пира: короткий и параллельный
 MEMPOOL_SAVE_INTERVAL = 2.0      # дебаунс записи (раньше файл писался на каждый submit)
 _MEMPOOL_DIRTY = False
@@ -3200,12 +3311,20 @@ async def submit_state(request: Request, worker_id: str | None = None,
     _rate_limit("state", str(worker_id), STATE_RATE_SEC)
     n = int(consensus.stage_for_height(
         chain_mod.next_seq(CONFIG["output_dir"]) - 1)["n_atoms"])
-    limit = consensus.max_state_bytes(n)
+    client_ip = _client_ip(request)
+    # Остаток квоты ограничивает поток ДО записи: иначе chunked-загрузка без
+    # Content-Length писала на диск до 15 ГиБ и отказывала уже после
+    # (аудит-15, M-02).
+    left = _state_quota_left(str(worker_id), client_ip)
+    if left <= 0:
+        raise HTTPException(status_code=429,
+                            detail="квота загрузок состояния исчерпана")
+    limit = min(consensus.max_state_bytes(n), left)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status_code=413,
-                            detail=f"файл состояния больше {limit} байт (n={n})")
-    client_ip = _client_ip(request)
+                            detail=f"файл состояния больше {limit} байт "
+                                   f"(лимит состояния или остаток квоты, n={n})")
     if declared and declared.isdigit() and not _state_quota_ok(
             str(worker_id), int(declared), ip=client_ip, dry_run=True):
         raise HTTPException(status_code=429,
@@ -3352,7 +3471,7 @@ def submit_result(result: TaskResult):
                 has_block = bool(block_info.get("block"))
                 if has_block:
                     active_tasks.pop(sid, None)
-                    completed_tasks.add(sid)
+                    _mark_completed(sid)
 
             if not has_block:
                 # Блока нет — кадр не записан, задачу не помечаем принятой:
@@ -3370,7 +3489,10 @@ def submit_result(result: TaskResult):
                     "scf": (verdict.get("state") or {}).get("scf"),
                     "block": (os.path.basename(block_info["block"])
                               if block_info.get("block") else None),
-                    "reward_paid": bool(block_info.get("reward_paid"))}
+                    "height": block_info.get("seq"),
+                    "coinbase_txid": block_info.get("coinbase_txid"),
+                    "reward_paid": bool(block_info.get("reward_paid")),
+                    "worker_share": block_info.get("worker_share")}
             if not resp["block"]:
                 resp["reason"] = block_info.get("reason") or "блок не собран"
             return resp
@@ -3472,7 +3594,7 @@ def submit_result(result: TaskResult):
                                      f"блок не собран: {block_info.get('reason')}")
                     return {"status": "noblock", "kept": kept,
                             "reason": block_info.get("reason") or "блок не собран"}
-                completed_tasks.add(sid)
+                _mark_completed(sid)
                 print(f"[Master] ✓ Воркер [{w_id}] сдал результат {sid}: проверка пройдена "
                       f"({kept})")
                 return {
@@ -3480,6 +3602,12 @@ def submit_result(result: TaskResult):
                     "kept": kept,
                     "energy_ev": verdict.get("energy_ev"),
                     "scf": (verdict.get("state") or {}).get("scf"),
+                    "block": (os.path.basename(block_info["block"])
+                              if block_info.get("block") else None),
+                    "height": block_info.get("seq"),
+                    "coinbase_txid": block_info.get("coinbase_txid"),
+                    "reward_paid": bool(block_info.get("reward_paid")),
+                    "worker_share": block_info.get("worker_share"),
                 }
 
             # Проверка не пройдена — результат НЕ пишем
@@ -3606,7 +3734,16 @@ def _peer_client():
         return _PEER_CLIENT
 
 
+def _peer_url_ok(url: str) -> bool:
+    """Пир не ходит в админ-API: иначе loopback-пир открывал бы его без токена."""
+    from urllib.parse import urlsplit
+    path = urlsplit(str(url)).path or "/"
+    return not path.rstrip("/").startswith("/admin")
+
+
 def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
+    if not _peer_url_ok(url):
+        raise ValueError("админ-путь запрещён для пира")
     client = _peer_client()
     if client is None:
         return requests.get(url, params=params, timeout=timeout)
@@ -3614,6 +3751,8 @@ def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
 
 
 def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
+    if not _peer_url_ok(url):
+        raise ValueError("админ-путь запрещён для пира")
     client = _peer_client()
     if client is None:
         return requests.post(url, json=json_body, timeout=timeout)
@@ -3933,17 +4072,17 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     blocks_dir, chain_mod.block_name(seq, CONFIG["element"], expected_n))
                 shutil.move(path, dst)
             accepted = True
+            _blob_mark_used(header.get("state_path"))
             print(f"[Peer] ✓ блок {seq} от {peer}: DFT-пересчёт сошёлся "
                   f"(E={res['energy_ev']:.6f} eV), блок записан")
             return True, []
         finally:
-            # НЕ удаляем blob: при двух параллельных синках проигравший
-            # удалял файл уже принятого блока, и цепочка становилась
-            # нечитаемой (аудит-12, M-04). Content-addressed мусор от
-            # непринятых блоков дешевле, чем потерянный state; пир, который
-            # шлёт мусор, уходит в карантин по _bad_peer.
+            # Не удаляем сразу: блок мог быть записан параллельным синком
+            # (аудит-12, M-04). Ставим на отложенное удаление: GC уберёт
+            # через BLOB_PENDING_SEC, если на файл не ссылается блок
+            # (аудит-15, H-01).
             if created_blob and not accepted:
-                print(f"[Master] blob {sha[:12]}… оставлен (блок не принят)")
+                _blob_schedule_delete(header.get("state_path"))
 
 
 def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
@@ -3998,6 +4137,7 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
     utxo = chain_mod.utxo_set(element_dir, before_seq=start)
     prev = chain_mod.previous_hash(element_dir, start)
     td = tempfile.mkdtemp(prefix="precheck_")
+    fetched: list[str] = []
     try:
         for seq, data in branch:
             path = os.path.join(td, f"{seq}.zip")
@@ -4010,6 +4150,7 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
             if not os.path.exists(blob_abs):
                 if _fetch_blob(peer, sha, n_atoms) is None:
                     raise RuntimeError(f"блок {seq}: пир не отдал blob {sha[:12]}…")
+                fetched.append(f"blobs/{sha}.wfn")
             v = chain_mod.verify_block(element_dir, path, expected_seq=seq,
                                        expected_prev=prev, utxo=utxo)
             if not v["ok"]:
@@ -4018,6 +4159,12 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
             chain_mod._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                                  height=seq, n_atoms=n_atoms)
             prev = str(header.get("block_id") or prev)
+    except Exception:
+        # Ветка не прошла — скачанные состояния нам не нужны (аудит-15, H-01).
+        for rel in fetched:
+            _blob_mark_unused(rel)
+            _blob_schedule_delete(rel)
+        raise
     finally:
         shutil.rmtree(td, ignore_errors=True)
 
@@ -4142,6 +4289,12 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
     removed, txs = chain_mod.truncate_chain(element_dir, ancestor)
     if removed:
         print(f"[Reorg] откатил {len(removed)} блок(ов) короткой ветки")
+        for b in removed:
+            try:
+                h, _d, _t, _n = chain_mod.read_block(b["orphan_path"])
+                _blob_mark_unused(h.get("state_path"))
+            except Exception:  # noqa: BLE001
+                pass
     if txs:
         with MEMPOOL_LOCK:
             for tx in txs:
@@ -4177,6 +4330,12 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 except OSError:
                     pass
         chain_mod.restore_blocks(removed)
+        for b in removed:
+            try:
+                h, _d, _t, _n = chain_mod.read_block(b["path"])
+                _blob_mark_used(h.get("state_path"))
+            except Exception:  # noqa: BLE001
+                pass
         print(f"[Reorg] ✗ ошибка ({e}); восстановил прежнюю ветку")
         return {"accepted": 0, "errors": [str(e)]}
 
@@ -5120,13 +5279,19 @@ def _main_impl():
           f"{CONFIG.get('coinbase_confirmations')}")
 
     # Проверка цепочки при старте — работаем только с целой цепочкой
-    chk = chain_mod.verify_chain(CONFIG["output_dir"], CONFIG["element"])
+    chk = chain_mod.verify_chain(
+        CONFIG["output_dir"], CONFIG["element"],
+        multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG))
     if not chk["ok"]:
         print("[Master] ✗ цепочка блоков повреждена:")
         for p in chk["problems"][:10]:
             print(f"  - {p}")
         sys.exit(3)
     print(f"[Master] Цепочка блоков: {chk['blocks']} блок(ов), целая")
+    with _BLOB_LOCK:
+        _BLOB_USED.update(chk.get("used_blobs") or ())
+    print(f"[Master] Blobs: используемых {len(_BLOB_USED)}, "
+          f"чистка мусора раз в 10 мин")
     if _quarantine_sweep():
         print("[Master] quarantine: старые карантинные блоки удалены")
     # Индекс — производное: сверяем COUNT/SUM UTXO с файлами (O(n), только на
@@ -5157,6 +5322,7 @@ def _main_impl():
     threading.Thread(target=_watchdog_loop, daemon=True).start()
     threading.Thread(target=_mempool_flush_loop, daemon=True).start()
     threading.Thread(target=_gossip_loop, daemon=True).start()
+    threading.Thread(target=_blob_gc_loop, daemon=True).start()
 
     # Энергия изолированного атома — один раз, для энергии связи в кадрах
     print("\n" + "=" * 60)

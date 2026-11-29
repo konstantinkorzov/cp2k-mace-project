@@ -545,6 +545,11 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                     continue
                 res = sub.json()
                 if res.get("status") == "accepted":
+                    if res.get("reward_paid") is False:
+                        logger.warning(
+                            f"Мастер {url} принял {struct_id}, но награда не "
+                            f"выплачена (блок {res.get('block')}). Проверь "
+                            f"высоту {res.get('height')} в цепочке.")
                     return url, res
                 logger.warning(f"{url}: {res.get('status')} {res.get('reason', '')}")
             except Exception as e:  # noqa: BLE001
@@ -840,10 +845,18 @@ def main():
                     status = f"{type(e).__name__}: {e}"
                     logger.warning(f"Мастер {url} не принял сдачу ({status})")
                 else:
-                    accepted = status in ("accepted", "kept_old")
+                    accepted = status == "accepted"
                     if accepted:
                         logger.info(f"Результат {struct_id} принят мастером "
-                                    f"{url} ({status})")
+                                    f"{url} ({status}), блок "
+                                    f"{sub_data.get('block')}, высота "
+                                    f"{sub_data.get('height')}")
+                        if sub_data.get("reward_paid") is False:
+                            logger.warning(
+                                f"Мастер {url} принял {struct_id}, но награда "
+                                f"не выплачена (в coinbase нет выхода на мой "
+                                f"адрес). Проверь блок "
+                                f"{sub_data.get('height')} в цепочке.")
                     else:
                         logger.warning(f"Мастер {url} не принял ({status})"
                                        + (f": {sub_data.get('reason')}"

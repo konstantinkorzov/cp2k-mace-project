@@ -496,7 +496,8 @@ def main() -> int:
                              "tx", "newkey", "chains"])
     ap.add_argument("--name", default=None,
                     help="имя кошелька (нужно для info/send/passwd/newkey)")
-    ap.add_argument("--password", default=None)
+    ap.add_argument("--password", default=None,
+                    help="виден в ps/истории оболочки; лучше --password-env")
     ap.add_argument("--password-env", default="WEBUI_WALLET_PASSWORD")
     ap.add_argument("--results-root", default=DEFAULT_ROOT)
     ap.add_argument("--element", "--system", dest="element", default=None,

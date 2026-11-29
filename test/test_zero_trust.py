@@ -1984,6 +1984,87 @@ def audit14_tests():
         main._BAD_PEERS.pop("http://dead-peer:8000", None)
 
 
+def audit15_tests():
+    print("\n--- 44. Аудит 15: blobs GC, multiplicity, admin-SSRF ---")
+    # H-01: GC удаляет непривязанные blobs и не трогает используемые
+    tmp = tempfile.mkdtemp(prefix="blob_gc_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        d = chain.blobs_dir(tmp)
+        os.makedirs(d, exist_ok=True)
+        used_sha, junk_sha = "a" * 64, "b" * 64
+        used = os.path.join(d, used_sha + ".wfn")
+        junk = os.path.join(d, junk_sha + ".wfn")
+        for p in (used, junk):
+            with open(p, "wb") as f:
+                f.write(b"x" * 1024)
+        old = time.time() - 7200
+        os.utime(junk, (old, old))
+        main.CONFIG["output_dir"] = tmp
+        main._BLOB_USED.clear()
+        main._BLOB_PENDING.clear()
+        main._blob_mark_used(f"blobs/{used_sha}.wfn")
+        main._blob_gc()
+        check("H-01: GC удалил непривязанный blob", not os.path.exists(junk))
+        check("H-01: GC не тронул используемый blob", os.path.exists(used))
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        main._BLOB_USED.clear()
+        main._BLOB_PENDING.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # L-02: multiplicity пинится в verify_chain
+    tmp = tempfile.mkdtemp(prefix="mult_")
+    try:
+        sha = "a" * 64
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        geom = chain.expected_geometry(hdr).tolist()
+        chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
+                          [chain.make_coinbase(1, "c" * 64)],
+                          cp2k_version="x", cp2k_build="x",
+                          cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                          dft={"energy_ev": -1.0, "geometry": geom,
+                               "forces_ev_ang": [[0.0] * 3] * 2,
+                               "species": ["Cu", "Cu"]},
+                          nonce=1, atom_diameter=2.56, composition={"Cu": 1},
+                          multiplicity=3)
+        vc_no = chain.verify_chain(tmp, "Cu")
+        check("L-02: без проверки multiplicity-проблемы нет",
+              not any("multiplicity" in p for p in vc_no["problems"]),
+              vc_no["problems"][:2])
+        vc = chain.verify_chain(tmp, "Cu", multiplicity_check=lambda n: 1)
+        check("L-02: multiplicity не по правилу узла ловится",
+              (not vc["ok"]) and any("multiplicity" in p for p in vc["problems"]),
+              vc["problems"][:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # L-06: пир не ходит в админ-API
+    try:
+        main._peer_get("http://127.0.0.1:8000/admin/peers", timeout=1)
+        blocked = False
+    except ValueError:
+        blocked = True
+    check("L-06: админ-путь для пира запрещён", blocked)
+
+    # L-03: completed_tasks не растёт без предела
+    main.completed_tasks.clear()
+    for i in range(20_100):
+        main._mark_completed(f"s{i}")
+    check("L-03: completed_tasks ограничен", len(main.completed_tasks) <= 20_000,
+          len(main.completed_tasks))
+    main.completed_tasks.clear()
+
+    # M-02: остаток квоты состояния считается
+    main._STATE_HITS.clear()
+    main._STATE_HITS_IP.clear()
+    main._STATE_HITS_ALL.clear()
+    left = main._state_quota_left("w-left", "10.0.0.9")
+    check("M-02: остаток квоты состояния > 0", left > 0, left)
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -4692,6 +4773,7 @@ def _run_tests():
     audit11_tests()
     audit12_tests()
     audit14_tests()
+    audit15_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

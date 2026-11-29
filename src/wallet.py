@@ -380,7 +380,9 @@ def main():
                     help="создать кошелёк с этим именем (пароль — --password или запрос)")
     ap.add_argument("--wallet", "--name", dest="wallet", default=None,
                     help="имя кошелька для операций с балансом")
-    ap.add_argument("--password", default=None, help="пароль кошелька (иначе запрос)")
+    ap.add_argument("--password", default=None,
+                    help="пароль кошелька (иначе запрос); виден в ps — "
+                         "лучше --password-env")
     ap.add_argument("--change-to", default=None,
                     help="новый пароль для этого кошелька")
     ap.add_argument("--element", "--system", dest="element", default=None,

@@ -1766,7 +1766,8 @@ def chain_chemistry(element_dir: str):
     return chain_header(element_dir).get("chemistry")
 
 
-def verify_chain(element_dir: str, system: str | None = None) -> dict:
+def verify_chain(element_dir: str, system: str | None = None,
+                 multiplicity_check=None) -> dict:
     """
     Полная проверка цепочки v2:
       схема/block_id, prev_id, tx_root, dft_sha256, воспроизводимость геометрии,
@@ -1785,6 +1786,7 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
     chain_diameter = None
     chain_chemistry = None
     chain_charge = None
+    used_blobs: set[str] = set()
 
     for b in blocks:
         if b["seq"] != expected_seq:
@@ -1806,6 +1808,17 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
             problems.extend(f"{b['name']}: {p}" for p in validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 expected_n_atoms=b["n_atoms"]))
+            if multiplicity_check is not None:
+                try:
+                    want_mult = int(multiplicity_check(int(header.get("n_atoms") or 0)))
+                except Exception:  # noqa: BLE001
+                    want_mult = None
+                if want_mult is not None and header.get("multiplicity") != want_mult:
+                    problems.append(
+                        f"{b['name']}: multiplicity {header.get('multiplicity')} "
+                        f"!= ожидаемой {want_mult} (инструмент ремонта не должен "
+                        f"быть слабее приёмки)")
+
             # Химия — свойство ЦЕПОЧКИ (v9): один справочник элементов на всю
             # цепочку. Сборка CP2K в block_id есть (по ней блок воспроизводим
             # побайтово), но цепочку она НЕ пинит: блок проверяется
@@ -1851,6 +1864,8 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
 
             sha = header.get("state_sha256")
             rel = header.get("state_path")
+            if isinstance(rel, str) and rel:
+                used_blobs.add(rel)
             if not sha or not rel:
                 problems.append(f"{b['name']}: нет state_sha256/state_path")
             elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
@@ -1883,7 +1898,10 @@ def verify_chain(element_dir: str, system: str | None = None) -> dict:
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
 
-    return {"ok": not problems, "blocks": len(blocks), "problems": problems}
+    return {"ok": not problems, "blocks": len(blocks), "problems": problems,
+            # state_path всех блоков: на них ссылаются blobs, которые нельзя
+            # удалять GC (аудит-15, H-01).
+            "used_blobs": used_blobs}
 
 
 def balances(element_dir: str, addresses: set[str] | None = None,
