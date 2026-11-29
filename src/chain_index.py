@@ -21,6 +21,7 @@ import hashlib
 import os
 import sqlite3
 import threading
+import time
 
 INDEX_NAME = "index.db"
 SCHEMA_VERSION = "1"
@@ -247,9 +248,60 @@ def _set_applied(conn, seq: int, block_id: str) -> None:
                      (key, value))
 
 
+def _set_totals(conn, count: int, total: int) -> None:
+    for key, value in (("utxo_count", str(int(count))),
+                       ("utxo_sum", str(int(total)))):
+        conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, value))
+
+
+def _totals_add(conn, dn: int, ds: int) -> None:
+    meta = _meta(conn)
+    _set_totals(conn, int(meta.get("utxo_count") or 0) + int(dn),
+                int(meta.get("utxo_sum") or 0) + int(ds))
+
+
+def _utxo_totals(conn) -> tuple[int, int]:
+    row = conn.execute("SELECT COUNT(*) AS n, COALESCE(SUM(value), 0) AS s "
+                       "FROM utxo").fetchone()
+    return int(row["n"]), int(row["s"])
+
+
+def _totals_bad(conn) -> bool:
+    """Логическая порча UTXO (строки удалены/подменены) — раз в 30 с.
+
+    Применённые блоки не менялись, поэтому applied_digest молчит, а балансы
+    уже неверны (аудит-14, M-02). Инвариант count/sum дешёв в SQLite и ловит
+    это без чтения zip.
+    """
+    now = time.time()
+    meta = _meta(conn)
+    last = float(meta.get("utxo_checked_at") or 0)
+    if now - last < 30:
+        return False
+    conn.execute("INSERT INTO meta(key, value) VALUES('utxo_checked_at', ?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (str(now),))
+    conn.commit()          # _ensure_synced дальше откроет BEGIN IMMEDIATE
+    if "utxo_count" not in meta:
+        n, s = _utxo_totals(conn)
+        _set_totals(conn, n, s)
+        conn.commit()
+        return False
+    got = _utxo_totals(conn)
+    want = (int(meta.get("utxo_count") or 0), int(meta.get("utxo_sum") or 0))
+    if got != want:
+        print(f"[Index] UTXO: инвариант не сходится (индекс {want}, "
+              f"таблица {got}) — перестраиваю")
+        return True
+    return False
+
+
 def _reset_utxo(conn) -> None:
     """Сбрасывает UTXO-таблицу: следующий _ensure_synced перестроит её."""
     conn.execute("DELETE FROM utxo")
+    _set_totals(conn, 0, 0)
     _set_applied(conn, 0, ZERO_HASH)
 
 
@@ -296,31 +348,43 @@ def _row_of(out: dict) -> tuple[int, str, int, int] | None:
     return value, addr, 0, 0
 
 
-def _apply_tx(conn, tx: dict, height: int) -> None:
-    """Применяет транзакцию блока к таблице utxo (как _utxo_apply в chain)."""
+def _apply_tx(conn, tx: dict, height: int) -> tuple[int, int]:
+    """Применяет транзакцию к utxo и возвращает (Δcount, Δsum)."""
     import chain
 
     if not isinstance(tx, dict):
-        return
+        return 0, 0
     tid = tx.get("txid") or chain.txid_of(tx)
+    dn = ds = 0
     if tx.get("type") != "coinbase":
         for i in tx.get("inputs") or []:
             try:
                 vout = int(i.get("vout", -1))
             except (TypeError, ValueError):
                 vout = -1
-            conn.execute("DELETE FROM utxo WHERE txid=? AND vout=?",
-                         (str(i.get("txid") or ""), vout))
+            key = (str(i.get("txid") or ""), vout)
+            row = conn.execute("SELECT value FROM utxo WHERE txid=? AND vout=?",
+                               key).fetchone()
+            if row is not None:
+                dn -= 1
+                ds -= int(row["value"])
+            conn.execute("DELETE FROM utxo WHERE txid=? AND vout=?", key)
     is_cb = 1 if tx.get("type") == "coinbase" else 0
     for vout, out in enumerate(tx.get("outputs") or []):
         row = _row_of(out)
         if row is None:
             continue
         value, addr, _h, _cb = row
+        exists = conn.execute("SELECT 1 FROM utxo WHERE txid=? AND vout=?",
+                              (tid, vout)).fetchone()
+        if exists is None:
+            dn += 1
+        ds += value
         conn.execute("INSERT OR REPLACE INTO utxo"
                      "(txid, vout, value, address, height, coinbase) "
                      "VALUES(?,?,?,?,?,?)",
                      (tid, vout, value, addr, int(height), is_cb))
+    return dn, ds
 
 
 def _apply_block(conn, path: str, seq: int, block_id: str) -> None:
@@ -335,8 +399,12 @@ def _apply_block(conn, path: str, seq: int, block_id: str) -> None:
         print(f"[Index] ✗ блок {os.path.basename(path)} не читается ({e}) — "
               f"новые блоки строить нельзя, нужен verify_chain/восстановление")
         txs = []
+    dn = ds = 0
     for tx in txs:
-        _apply_tx(conn, tx, seq)
+        a, b = _apply_tx(conn, tx, seq)
+        dn += a
+        ds += b
+    _totals_add(conn, dn, ds)
     _set_applied(conn, seq, block_id)
 
 
@@ -362,6 +430,7 @@ def _rebuild_to(conn, blocks: list[dict], upto_seq: int) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("DELETE FROM utxo")
+        _set_totals(conn, 0, 0)
         _set_applied(conn, 0, ZERO_HASH)
         for b in blocks:
             if b["seq"] > int(upto_seq):
@@ -391,6 +460,11 @@ def _ensure_synced(conn, blocks: list[dict]) -> None:
         if cur["block_id"] != applied_id:
             _rebuild_to(conn, blocks, len(blocks))
             return
+    # Логическая порча таблицы (строки удалены/подменены) не меняет ни
+    # applied_id, ни digest — ловим по инварианту count/sum (аудит-14, M-02).
+    if _totals_bad(conn):
+        _rebuild_to(conn, blocks, len(blocks))
+        return
     tail = blocks[applied_seq:]
     if not tail:
         return

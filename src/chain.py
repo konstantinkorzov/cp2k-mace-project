@@ -422,6 +422,12 @@ def dft_number_problems(dft: dict) -> list[str]:
             continue                     # необязательное поле
         if not _is_finite_number(value):
             problems.append(f"dft.json: {key} — не конечное число")
+    # Энергия в двух единицах обязана сходиться: иначе «энергия» в блоке
+    # — набор несогласованных чисел (аудит-14, H-03).
+    eh, ev = dft.get("energy_hartree"), dft.get("energy_ev")
+    if _is_finite_number(eh) and _is_finite_number(ev):
+        if abs(float(eh) * consensus.HARTREE_TO_EV - float(ev)) > 0.02:
+            problems.append("dft.json: energy_hartree не согласован с energy_ev")
     dipole = dft.get("dipole_debye")
     if dipole is not None:
         if not isinstance(dipole, list) or len(dipole) != 3 \
@@ -1440,6 +1446,21 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         if not isinstance(outputs, list) or not outputs:
             problems.append(f"{label}: у транзакции нет выходов")
         if tx.get("type") == "coinbase":
+            # Форма coinbase-входа: ровно один {"coinbase": "block-NNNNNN"}
+            # и именно этой высоты. 30k заглушек раздували блок без смысла
+            # (аудит-14, L-02).
+            cb_inputs = tx.get("inputs")
+            want = f"block-{int(height):06d}" if height is not None else None
+            if (not isinstance(cb_inputs, list) or len(cb_inputs) != 1
+                    or not isinstance(cb_inputs[0], dict)
+                    or set(cb_inputs[0]) != {"coinbase"}):
+                problems.append(f"{label}: coinbase: нужен ровно один вход "
+                                f"{{\"coinbase\": \"block-NNNNNN\"}}")
+            elif not isinstance(cb_inputs[0]["coinbase"], str):
+                problems.append(f"{label}: coinbase.inputs[0].coinbase — не строка")
+            elif want is not None and cb_inputs[0]["coinbase"] != want:
+                problems.append(f"{label}: coinbase.inputs[0].coinbase "
+                                f"{cb_inputs[0]['coinbase']!r} != {want!r}")
             _utxo_apply(work, tx, tid, height)
             continue
 

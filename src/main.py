@@ -1934,12 +1934,34 @@ CHAIN_READ_PER_MIN = 120
 PEERS_PER_MIN = 30
 
 _IP_RATE_LOCK = threading.Lock()
+_BODY_SLOTS = threading.BoundedSemaphore(8)
+_BYTES_RATE: dict[tuple[str, str], tuple[float, float]] = {}
+# Байтовый бюджет на IP: 120 запросов/мин × blob до 2.4 ГБ — амплификация
+# трафика. Крупный файл разрешаем, только когда бакет пуст (аудит-14, L-01).
+CHAIN_BYTES_PER_MIN = 4 * 1024 ** 3
 _IP_RATE: dict[tuple[str, str], tuple[float, float]] = {}
 IP_RATE_MAX_KEYS = 4096
 
 
 def _client_ip(request) -> str:
     return str(getattr(getattr(request, "client", None), "host", "") or "?")
+
+
+def _bytes_rate_ok(kind: str, ip: str, size: int,
+                   per_min_bytes: int = CHAIN_BYTES_PER_MIN) -> bool:
+    """Токен-бакет в байтах (для /chain/blob и /chain/block)."""
+    size = int(size)
+    if size <= 0 or per_min_bytes <= 0:
+        return True
+    now = time.time()
+    with _IP_RATE_LOCK:
+        used, ts = _BYTES_RATE.get((kind, ip), (0.0, now))
+        used = max(0.0, used - (now - ts) * (per_min_bytes / 60.0))
+        if used > 0 and used + size > per_min_bytes:
+            _BYTES_RATE[(kind, ip)] = (used, now)
+            return False
+        _BYTES_RATE[(kind, ip)] = (used + size, now)
+        return True
 
 
 def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
@@ -2026,7 +2048,32 @@ async def _body_guard(request, call_next):
         # Лимит частоты — ДО чтения и разбора тела: иначе 8 МБ JSON
         # разбирались в память раньше, чем срабатывал bucket в обработчике
         # (аудит-11, F-03).
-        if (request.url.path or "").rstrip("/").endswith("/tx/submit"):
+        tail = (request.url.path or "").rstrip("/")
+        if tail.endswith("/submit-result"):
+            # Тело до 12 МБ буферизуется ДО расшифровки и аутентификации:
+            # ограничим частоту с IP и число одновременных тел (аудит-14, M-03).
+            ip = _client_ip(request)
+            if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN, dry_run=True):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "слишком много результатов"},
+                                    status_code=429)
+            if not _BODY_SLOTS.acquire(blocking=False):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": "слишком много тел в обработке"},
+                                    status_code=503)
+            try:
+                body = bytearray()
+                async for chunk in request.stream():
+                    body.extend(chunk)
+                    if len(body) > _body_limit_bytes(request.url.path):
+                        return JSONResponse(
+                            {"detail": "тело запроса больше лимита"},
+                            status_code=413)
+                request._body = bytes(body)
+            finally:
+                _BODY_SLOTS.release()
+            return await call_next(request)
+        if tail.endswith("/tx/submit"):
             ip = _client_ip(request)
             if not _ip_rate_ok("tx", ip, TX_SUBMIT_PER_MIN, dry_run=True):
                 from fastapi.responses import JSONResponse
@@ -3469,6 +3516,55 @@ PEER_TOL_DIPOLE_DEBYE = 0.01
 # сверяем: пересчёт от того же wfn даёт силы с точностью ~1e-4 эВ/Å,
 # допуск 0.02 ловит подкраску и терпит разницу машин.
 PEER_TOL_FORCE_EV_ANG = 0.02
+# Допуски на наблюдаемые, которые мастер умеет пересчитывать в том же прогоне.
+# Раньше сверялись только E/силы/gap/маг/диполь, а остальное (ip/ea, заряды,
+# разложение энергии, max_force) писалось в историю без проверки — аудит-14, H-03.
+PEER_TOL_PROP = {
+    "homo_lumo_gap_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "magnetic_moment": (PEER_TOL_MAG_UB, "μB"),
+    "ip_koopmans_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "ea_koopmans_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "homo_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "lumo_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "s2": (PEER_TOL_MAG_UB, "S²"),
+    "max_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "эВ/Å"),
+    "rms_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "эВ/Å"),
+    "dipole_total_debye": (PEER_TOL_DIPOLE_DEBYE, "Д"),
+    "dipole_debye": (PEER_TOL_DIPOLE_DEBYE, "Д"),
+    "mulliken_total_charge": (0.05, "e"),
+    "mulliken_total_spin": (0.05, "μB"),
+    "charges_mulliken": (0.05, "e"),
+    "spins_mulliken": (0.05, "μB"),
+    "energy_components_hartree": (0.001, "Ha"),
+    "energy_components_residual_hartree": (0.001, "Ha"),
+}
+
+
+def _compare_numbers(claimed, mine, tol):
+    """Рекурсивное сравнение чисел/списков/словарей с допуском."""
+    if isinstance(claimed, bool) or isinstance(mine, bool):
+        return False, "bool вместо числа"
+    if isinstance(claimed, (int, float)) and isinstance(mine, (int, float)):
+        if not (math.isfinite(float(claimed)) and math.isfinite(float(mine))):
+            return False, "не конечное число"
+        return abs(float(claimed) - float(mine)) <= tol, f"{claimed} vs {mine}"
+    if isinstance(claimed, list) and isinstance(mine, list):
+        if len(claimed) != len(mine):
+            return False, f"длины {len(claimed)} != {len(mine)}"
+        for i, (a, b) in enumerate(zip(claimed, mine)):
+            ok, why = _compare_numbers(a, b, tol)
+            if not ok:
+                return False, f"[{i}]: {why}"
+        return True, ""
+    if isinstance(claimed, dict) and isinstance(mine, dict):
+        if set(claimed) != set(mine):
+            return False, f"ключи {sorted(set(claimed) ^ set(mine))}"
+        for key in claimed:
+            ok, why = _compare_numbers(claimed[key], mine[key], tol)
+            if not ok:
+                return False, f"{key}: {why}"
+        return True, ""
+    return False, f"тип {type(claimed).__name__} != {type(mine).__name__}"
 MAX_CATCHUP_ROUNDS = 10
 BAD_PEER_COOLDOWN = 300
 _BAD_PEERS: dict[str, float] = {}
@@ -3765,28 +3861,41 @@ def _accept_peer_block(peer: str, seq: int, head: str,
 
             # Наблюдаемые: блок обязан совпасть с пересчётом. Иначе блок
             # «подкрашен»: wfn настоящий, а числа в dft.json — нет.
+            # ВСЕ наблюдаемые, которые мастер умеет пересчитать, обязаны
+            # совпасть с пересчётом. Раньше сверялись только пять, и
+            # подкраска ip/ea/зарядов/разложения энергии/энергии в Ha
+            # проходила в историю (аудит-14, H-03).
             props = res.get("props") or {}
-            claimed_checks = (
-                ("homo_lumo_gap_ev", res.get("gap"), PEER_TOL_GAP_EV, "eV"),
-                ("magnetic_moment", res.get("mag"), PEER_TOL_MAG_UB, "μB"),
-                ("dipole_total_debye", props.get("dipole_total_debye"),
-                 PEER_TOL_DIPOLE_DEBYE, "Д"),
-            )
-            for key, mine, tol, unit in claimed_checks:
+            mine_props = dict(props)
+            mine_props.setdefault("homo_lumo_gap_ev", res.get("gap"))
+            mine_props.setdefault("magnetic_moment", res.get("mag"))
+            for key, (tol, unit) in PEER_TOL_PROP.items():
                 claimed = dft.get(key)
+                mine = mine_props.get(key)
                 if claimed is None or mine is None:
                     continue  # старые блоки без этих полей — не повод отбраковывать
-                try:
-                    claimed_v, mine_v = float(claimed), float(mine)
-                except (TypeError, ValueError):
-                    return False, [f"{key}: не число (блок {claimed!r})"]
-                if not (math.isfinite(claimed_v) and math.isfinite(mine_v)):
-                    return False, [f"{key}: не конечное число (блок {claimed!r})"]
-                if not (abs(claimed_v - mine_v) <= tol):
-                    _bad_peer(peer, f"{key}: блок {float(claimed):.4f} != "
-                                    f"пересчёт {float(mine):.4f}")
-                    return False, [f"{key}: в блоке {float(claimed):.6f}, "
-                                   f"пересчёт {float(mine):.6f} {unit}"]
+                ok_cmp, why = _compare_numbers(claimed, mine, tol)
+                if not ok_cmp:
+                    _bad_peer(peer, f"{key}: блок не совпал с пересчётом ({why})")
+                    return False, [f"{key}: в блоке {claimed!r}, "
+                                   f"пересчёт {mine!r} ({unit})"]
+
+            # Энергия изолированного атома и энергия связи — производные,
+            # но тоже наблюдаемые: подкраска E_binding портит датасет.
+            e_iso_cfg = CONFIG.get("e_isolated_atom")
+            claimed_iso = dft.get("e_isolated_atom_ev")
+            if claimed_iso is not None and e_iso_cfg is not None:
+                if abs(float(claimed_iso) - float(e_iso_cfg)) > PEER_TOL_ENERGY_EV:
+                    _bad_peer(peer, "e_isolated_atom_ev не совпал")
+                    return False, [f"e_isolated_atom_ev: в блоке {claimed_iso}, "
+                                   f"у мастера {float(e_iso_cfg):.6f} эВ"]
+                claimed_bind = dft.get("e_binding_per_atom_ev")
+                if claimed_bind is not None:
+                    mine_bind = (float(e_iso_cfg) * expected_n - mine_e) / expected_n
+                    if abs(float(claimed_bind) - mine_bind) > PEER_TOL_ENERGY_EV:
+                        _bad_peer(peer, "e_binding_per_atom_ev не совпал")
+                        return False, [f"e_binding_per_atom_ev: в блоке "
+                                       f"{claimed_bind}, пересчёт {mine_bind:.6f} эВ"]
 
             # Силы: датасет MACE строится из этого dft.json, поэтому подмена
             # сил при «честных» E/gap раньше проходила и портила обучение.
@@ -4191,7 +4300,9 @@ def _gossip_peers() -> list[str]:
     """
     import netpolicy
 
-    known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])]
+    now = time.time()
+    known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
+             if _BAD_PEERS.get(p, 0) <= now]
     added: list[str] = []
     candidates: list[str] = []
     # Ответ /peers — данные чужого узла: без лимита один пир добавлял 5000
@@ -4251,14 +4362,24 @@ def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
 
 
 def sync_all_peers() -> list[dict]:
+    """Синк со всеми пирами с negative-cache.
+
+    Мёртвый адрес в peers.json раньше опрашивался каждый цикл: 9 таймаутов
+    по 10 с и 9 строк лога — 17 МБ/сутки на пустом узле (аудит-14, M-01).
+    """
     out = []
+    now = time.time()
     for peer in list(CONFIG.get("peers") or []):
+        if _BAD_PEERS.get(peer, 0) > now:
+            continue
         res = sync_from_peer(peer)
         out.append({"peer": peer, **res})
         if res["accepted"]:
             print(f"[Peer] {peer}: принято блоков {res['accepted']}")
-        for e in res.get("errors", []):
-            print(f"[Peer] {peer}: {e}")
+            continue
+        # Неудача — в карантин, чтобы не долбить адрес каждый цикл и не
+        # забивать лог.
+        _bad_peer(peer, f"sync: {res.get('errors', ['нет блоков'])[0]}")
     return out
 
 
@@ -4557,6 +4678,14 @@ def chain_block(seq: int, request: Request = None):
     from fastapi.responses import FileResponse
     for b in chain_mod.list_blocks(CONFIG["output_dir"]):
         if b["seq"] == seq:
+            try:
+                size = os.path.getsize(b["path"])
+            except OSError:
+                size = 0
+            if request is not None and not _bytes_rate_ok(
+                    "block", _client_ip(request), size):
+                raise HTTPException(status_code=429,
+                                    detail="слишком много байт цепочки в минуту")
             return FileResponse(b["path"], media_type="application/zip", filename=b["name"])
     raise HTTPException(status_code=404, detail="block not found")
 
@@ -4574,6 +4703,14 @@ def chain_blob(sha: str, request: Request = None):
     path = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="blob not found")
+    if request is not None:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        if not _bytes_rate_ok("blob", _client_ip(request), size):
+            raise HTTPException(status_code=429,
+                                detail="слишком много байт состояния в минуту")
     return FileResponse(path, media_type="application/octet-stream")
 
 

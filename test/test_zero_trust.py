@@ -1909,6 +1909,81 @@ def audit12_tests():
     main._STATE_TICKETS.clear()
 
 
+def audit14_tests():
+    print("\n--- 43. Аудит 14: наблюдаемые, coinbase-вход, инвариант UTXO ---")
+    # H-03: энергия в двух единицах обязана сходиться
+    bad = {"energy_hartree": -1.0, "energy_ev": -1.0}
+    check("H-03: energy_hartree не согласован с energy_ev",
+          any("energy_hartree" in p for p in chain.dft_number_problems(bad)),
+          chain.dft_number_problems(bad))
+    ok_dft = {"energy_hartree": -48.0, "energy_ev": -48.0 * 27.211386}
+    check("H-03: согласованные единицы проходят",
+          not any("energy_hartree" in p
+                  for p in chain.dft_number_problems(ok_dft)))
+    check("H-03: сравнение props ловит подмену",
+          not main._compare_numbers(1.0, 1.5, 0.1)[0]
+          and main._compare_numbers([1, 2], [1, 2], 0.1)[0]
+          and not main._compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
+
+    # L-02: у coinbase ровно один вход-заглушка нужной высоты
+    cb1 = chain.make_coinbase(1, "c" * 64)
+    two = dict(cb1, inputs=[{"coinbase": "block-000001"},
+                            {"coinbase": "block-000001"}])
+    _fee, probs = chain._check_txs([two], {}, "blk", height=1, n_atoms=2)
+    check("L-02: два coinbase-входа отвергаются",
+          any("coinbase" in p for p in probs), probs[:2])
+    wrong = dict(cb1, inputs=[{"coinbase": "block-000009"}])
+    _fee, probs = chain._check_txs([wrong], {}, "blk", height=1, n_atoms=2)
+    check("L-02: coinbase-вход не той высоты отвергается",
+          any("block-000001" in p for p in probs), probs[:2])
+
+    # M-02: логическая порча UTXO-таблицы перестраивается по count/sum
+    import sqlite3
+    import chain_index
+    tmp = tempfile.mkdtemp(prefix="utxo_inv_")
+    try:
+        sha = "a" * 64
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        geom = chain.expected_geometry(hdr).tolist()
+        chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
+                          [chain.make_coinbase(1, "c" * 64)],
+                          cp2k_version="x", cp2k_build="x",
+                          cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                          dft={"energy_ev": -1.0, "geometry": geom,
+                               "forces_ev_ang": [[0.0] * 3] * 2,
+                               "species": ["Cu", "Cu"]},
+                          nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        before = chain.utxo_set(tmp)
+        con = sqlite3.connect(chain_index.db_path(tmp))
+        con.execute("DELETE FROM utxo")
+        con.execute("UPDATE meta SET value='0' WHERE key='utxo_checked_at'")
+        con.commit()
+        con.close()
+        after = chain.utxo_set(tmp)
+        check("M-02: инвариант count/sum перестраивает UTXO",
+              len(before) == len(after) == 1, (len(before), len(after)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # M-01: недоступный пир не опрашивается каждый цикл
+    old_sync = main.sync_from_peer
+    saved_peers = list(main.CONFIG.get("peers") or [])
+    try:
+        called = []
+        main.sync_from_peer = lambda p: called.append(p) or {"ok": True,
+                                                             "accepted": 0}
+        main._BAD_PEERS["http://dead-peer:8000"] = time.time() + 300
+        main.CONFIG["peers"] = ["http://dead-peer:8000"]
+        main.sync_all_peers()
+        check("M-01: пир в карантине не опрашивается", not called, called)
+    finally:
+        main.sync_from_peer = old_sync
+        main.CONFIG["peers"] = saved_peers
+        main._BAD_PEERS.pop("http://dead-peer:8000", None)
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -4616,6 +4691,7 @@ def _run_tests():
     wire_tests()
     audit11_tests()
     audit12_tests()
+    audit14_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

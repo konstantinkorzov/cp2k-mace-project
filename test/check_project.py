@@ -203,6 +203,18 @@ def step_project_modules():
         worker_mod = None
         step("импорт worker", "WARN", f"{e} (нужен пакет requests)")
 
+    # Транспорт: без cryptography мастер с MASTER_BIND=0.0.0.0 не поднимается,
+    # широковещательный пир не подтверждается, приёмка не работает. Раньше
+    # образ без cryptography проходил эту проверку (аудит-14, H-01).
+    try:
+        import cryptography  # noqa: F401
+        import secure  # noqa: F401
+        import secure_http  # noqa: F401
+        step("импорт secure/secure_http (cryptography)", "PASS")
+    except Exception as e:
+        step("импорт secure/secure_http (cryptography)", "FAIL",
+             f"{e} — в образе нет cryptography: сеть не поднимется")
+
     system = cfg.get("system") or {}
     comp = system.get("composition") or cfg.get("composition") or {}
     el = system.get("name") or cfg.get("element") or next(iter(comp), "Cu")
