@@ -161,6 +161,15 @@ def _task_timeout() -> int:
     except Exception:  # noqa: BLE001
         return TASK_TIMEOUT
 MAX_TASK_ATTEMPTS = 5      # сколько раз задача возвращается в очередь (ошибка/провал проверки)
+# Мягкие отказы воркера — сбой МАШИНЫ, а не геометрии: OOM/SIGKILL, нет CP2K,
+# упал процесс, слишком маленький таймаут. Бюджет попыток они не жгут (иначе
+# один слабый воркер бракует корректную задачу для всей сети), но потолок
+# обязателен: без него сломанный воркер держал бы задачу в очереди вечно,
+# объявляя любой отказ «system» (аудит-18, A18-H1).
+MAX_SOFT_ATTEMPTS = 20
+# Какие reason_kind освобождают задачу от штрафа. Всё остальное (в том числе
+# незнакомый тег) считается провалом: воркер не должен влиять на метрику.
+SOFT_REASON_KINDS = ("system",)
 
 # Допуски дешёвых проверок геометрии.
 # atom_diameter — параметр ГЕНЕРАЦИИ (как координаты) и в приёмку не входит:
@@ -2679,13 +2688,38 @@ def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
     return moved
 
 
-def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False):
+def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False,
+                     count_attempt: bool = True):
     """
     Возвращает задание в очередь либо окончательно бракует его.
     Вызывать только под task_queue_lock.
+
+    count_attempt=False — отказ пришёл не от геометрии, а от машины (OOM,
+    SIGKILL, нет CP2K). Такие отказы идут в soft_failures с потолком
+    MAX_SOFT_ATTEMPTS: бюджет задачи сжигают только настоящие провалы.
     """
     sid = task_data["struct_id"]
+
+    if not count_attempt and not requeue_always:
+        soft = int(task_data.get("soft_failures", 0)) + 1
+        task_data["soft_failures"] = soft
+        if soft < MAX_SOFT_ATTEMPTS:
+            # Следующая выдача начнётся с ДРУГОЙ геометрии: nonce — часть seed.
+            # Повторять расчёт, который уже не сошёлся, бессмысленно и дорого
+            # (один прогон больших систем — до часа) — C18.
+            task_data["nonce"] = secrets.randbits(64)
+            pending_tasks.append(task_data)
+            print(f"[Master] ↺ {sid} возвращена в очередь без штрафа "
+                  f"(сбой машины {soft}/{MAX_SOFT_ATTEMPTS}): {reason}")
+            return
+        print(f"[Master] ! {sid}: мягких отказов {soft} — потолок, "
+              f"считаю как обычную попытку: {reason}")
+
     task_data["attempts"] = int(task_data.get("attempts", 0)) + 1
+    # Явная (а не случайная) смена геометрии на повторе: задача ссылается на
+    # свой nonce, и никакая будущая правка выдачи не заставит сеть снова
+    # считать ту же расходящуюся структуру.
+    task_data["nonce"] = secrets.randbits(64)
 
     if not requeue_always and task_data["attempts"] >= MAX_TASK_ATTEMPTS:
         failed_tasks.add(sid)
@@ -2696,7 +2730,8 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
 
     pending_tasks.append(task_data)
     print(f"[Master] ↺ {sid} возвращена в очередь "
-          f"(попытка {task_data['attempts']}/{MAX_TASK_ATTEMPTS}): {reason}")
+          f"(попытка {task_data['attempts']}/{MAX_TASK_ATTEMPTS}, "
+          f"геометрия новая): {reason}")
 
 
 class WorkerRegistration(BaseModel):
@@ -3672,13 +3707,24 @@ def submit_result(result: TaskResult):
                 return {"status": "rejected", "reason": "stale head"}
 
         # --- Неуспех расчёта: возвращаем задачу в очередь (или бракуем) ---
+        # Воркер сообщает причину (reason_kind). «system» — сбой машины
+        # (OOM/SIGKILL, нет CP2K, таймаут): задача не виновата, бюджет попыток
+        # не жжётся. Иначе один слабый воркер бракует работу для всей сети.
         if not result.success:
-            reason = (result.data or {}).get("message") or (result.data or {}).get("error_reason") \
-                or "воркер сообщил об ошибке расчета"
+            data = result.data or {}
+            reason = (data.get("message") or data.get("error_reason")
+                      or "воркер сообщил об ошибке расчета")
+            if not isinstance(reason, str):
+                reason = "воркер сообщил об ошибке расчета"
+            reason = reason[:300]
+            kind = data.get("reason_kind")
+            kind = (kind if isinstance(kind, str) and kind in SOFT_REASON_KINDS
+                    else "task")
             with task_queue_lock:
                 verifying_tasks.discard(sid)
-                _requeue_or_fail(task_data, f"worker failure: {reason}")
-            return {"status": "rejected", "reason": reason}
+                _requeue_or_fail(task_data, f"worker failure ({kind}): {reason}",
+                                 count_attempt=kind not in SOFT_REASON_KINDS)
+            return {"status": "rejected", "reason": reason, "reason_kind": kind}
 
         # --- Приёмка: только по файлу состояния (-RESTART.wfn) ---
         payload = dict(result.data or {})

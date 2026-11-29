@@ -301,6 +301,27 @@ def _worker_password(arg: str | None) -> str | None:
     return None
 
 
+def _failure_kind(res: dict) -> str:
+    """
+    Чей это сбой: "system" — машины, "cp2k"/"scf" — самого расчёта.
+
+    Мастер не штрафует задачу за системные отказы: воркер с 2 ГБ RAM, падающий
+    по OOM, иначе сожжёт общий бюджет попыток, и корректная задача будет
+    забракована для всей сети (аудит-18, A18-H1).
+    """
+    if res.get("timeout"):
+        # Таймаут — свойство машины и настроек воркера, а не геометрии.
+        return "system"
+    rc = res.get("rc")
+    try:
+        rc = int(rc)
+    except (TypeError, ValueError):
+        return "cp2k"
+    if rc < 0 and not res.get("is_cp2k_error"):
+        return "system"
+    return "cp2k"
+
+
 def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     """
     Считает ВЫДАННУЮ мастером геометрию и собирает payload.
@@ -314,7 +335,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     struct_id = task.get("struct_id", "?")
     geometry = task.get("geometry")
     if not geometry:
-        return False, {"error": True,
+        return False, {"error": True, "reason_kind": "task",
                        "message": "мастер не передал геометрию в задании"}
 
     coords = np.asarray(geometry, dtype=np.float64)
@@ -328,7 +349,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
         # Молча считать «один элемент на всех» нельзя: это уже другая система,
         # и мастер всё равно отклонит результат. Пусть лучше сразу будет
         # понятная причина — задача вернётся в очередь.
-        return False, {"error": True,
+        return False, {"error": True, "reason_kind": "task",
                        "message": f"видов атомов {len(species)}, а атомов {n_atoms}"}
     if not species:
         # Совсем без species — старая совместимость: одноэлементная система.
@@ -361,24 +382,32 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
         )
     except Exception as ex:  # noqa: BLE001
         logger.exception(f"Ошибка при выполнении {struct_id}")
-        return False, {"error": True, "message": f"{type(ex).__name__}: {ex}"}
+        return False, {"error": True, "reason_kind": "system",
+                       "message": f"{type(ex).__name__}: {ex}"}
     elapsed = time.time() - t0
 
     if res.get("error"):
-        logger.error(f"Расчёт {struct_id} не удался: rc={res.get('rc')}")
-        return False, {"error": True,
+        kind = _failure_kind(res)
+        logger.error(f"Расчёт {struct_id} не удался: rc={res.get('rc')}, "
+                     f"причина {kind}")
+        return False, {"error": True, "reason_kind": kind,
+                       "rc": res.get("rc"),
+                       "timeout": bool(res.get("timeout")),
                        "message": f"CP2K error (rc={res.get('rc')})"}
 
     if not res.get("scf_converged", False):
         msg = (f"SCF не сошёлся ({res.get('scf_steps')} шагов)"
                if res.get("scf_steps") else "SCF не сошёлся")
         logger.warning(f"Расчёт {struct_id}: {msg} — мастер выдаст новую геометрию")
-        return False, {"error": True, "message": msg}
+        return False, {"error": True, "reason_kind": "scf",
+                       "scf_steps": res.get("scf_steps"), "message": msg}
 
     wfn_path = res.get("wfn_path")
     if not wfn_path or not os.path.exists(wfn_path):
         logger.error("CP2K не создал файл состояния (-RESTART.wfn)")
-        return False, {"error": True,
+        # Файла нет — это состояние машины/диска, а не доказанная вина
+        # геометрии: пусть считается мягким отказом с потолком.
+        return False, {"error": True, "reason_kind": "system",
                        "message": "CP2K не создал файл состояния (-RESTART.wfn)"}
     # Файл не читаем в память: размер и хэш считаем потоком, а сам файл
     # воркер зальёт на мастера отдельным запросом (/submit-state).

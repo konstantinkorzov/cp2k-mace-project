@@ -227,6 +227,10 @@ RESTART_VERIFY_SCF = 3                 # SCF от присланного сос�
 REQUIRE_RESTART_READ_CONFIRMATION = True
 TOL_GRAD = 1e-4                        # только для метаданных кадра, решение не принимает
 CP2K_TIMEOUT = 3600                    # таймаут одного прогона CP2K, секунды
+# Кэш детерминированного сбоя: сколько помним «эта геометрия не считается».
+# Нужен, чтобы убитый прогон не повторялся на той же машине (большие системы —
+# десятки минут). Таймаут и OOM сюда не пишутся: они зависят от машины.
+FAIL_CACHE_TTL = 3600
 
 
 # Значения профиля (cutoff, eps, ot_minimizer…) приходят из задания и
@@ -1518,13 +1522,18 @@ def _emit(cfg: dict, text: str):
         print(text, flush=True)
 
 
-def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict):
+def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
+                           kill_info: dict | None = None):
     """
     Возвращает (is_cp2k_error, returncode).
     - returncode > 0: внутренняя ошибка CP2K (структуру надо пометить как сбойную).
     - returncode < 0: системная ошибка (SIGKILL/OOM), структуру помечать НЕЛЬЗЯ.
     - Таймаут/расхождение SCF: возвращаем (True, -1).
     - Успех: (False, 0).
+
+    kill_info (необязательный dict) заполняется причиной kill: "timeout" или
+    "diverged". Таймаут — свойство машины и настроек воркера, расхождение —
+    свойство самого расчёта; воркер передаёт это мастеру (аудит-18, A18-H1).
     """
     interesting = re.compile(
         r"(SCF run converged|ENERGY\||ABORT|WARNING|error|Error|"
@@ -1594,6 +1603,8 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict):
                         recent = scf_convergence_history[-MAX_STALLED_STEPS:]
                         if min(recent) >= scf_convergence_history[-MAX_STALLED_STEPS - 1]:
                             _emit(cfg, f"    ! ОБНАРУЖЕНО РАСХОЖДЕНИЕ SCF на шаге {step}. Убиваю CP2K.")
+                            if kill_info is not None:
+                                kill_info["diverged"] = True
                             proc.kill()
                             return (True, -1)
 
@@ -1604,11 +1615,15 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict):
 
                 if timeout is not None and (time.time() - start_time) > timeout:
                     _emit(cfg, f"    ! ТАЙМАУТ ({timeout} с) — убиваю CP2K")
+                    if kill_info is not None:
+                        kill_info["timeout"] = True
                     proc.kill()
                     return (True, -1)
 
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
+            if kill_info is not None:
+                kill_info["timeout"] = True
             proc.kill()
             return (True, -1)
 
@@ -1721,6 +1736,40 @@ def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,
     return "\n".join(lines) + "\n"
 
 
+# ---------- Кэш детерминированного сбоя геометрии ----------
+def _write_fail_cache(path: str, rc) -> None:
+    """Помечает геометрию как «не считается» (только детерминированный сбой).
+
+    Ключ — имя проекта, в нём уже есть element/n_atoms/struct_id/ghash, так что
+    метка относится ровно к этой геометрии и этим параметрам расчёта.
+    """
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"rc": rc, "at": time.time()}, f)
+    except Exception:
+        pass
+
+
+def _fail_cache_read(path: str):
+    """Свежая метка сбоя или None (нет файла / битый / просроченный)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            rec = json.load(f)
+        age = time.time() - float(rec.get("at") or 0.0)
+    except Exception:
+        return None
+    if age < 0 or age > FAIL_CACHE_TTL:
+        return None
+    return rec if rec.get("rc") is not None else None
+
+
+def _drop_fail_cache(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                                  force_recompute=False, save_wfn=True):
     """
@@ -1741,6 +1790,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     inp_path = os.path.join(cfg["output_dir"], f"{project}.inp")
     out_path = os.path.join(cfg["output_dir"], f"{project}.out")
     result_json = os.path.join(cfg["output_dir"], f"{project}.json")
+    fail_json = os.path.join(cfg["output_dir"], f"{project}.failed.json")
 
     # --- 1) Проверка кэша ---
     if not force_recompute and os.path.exists(result_json):
@@ -1758,12 +1808,25 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         except Exception as e:
             print(f"  ⚠ Ошибка чтения кэша {result_json}: {e}. Пересчитываю...")
 
+    # --- 1b) Кэш неудачи ---
+    # Если эта же геометрия уже убила CP2K (расхождение/внутренняя ошибка),
+    # повторный запуск на этой машине потратит те же минуты и даст тот же
+    # результат. Таймаут и OOM сюда не попадают: они зависят от машины.
+    if not force_recompute:
+        fail = _fail_cache_read(fail_json)
+        if fail is not None:
+            print(f"  ⚠ {struct_id}: эта геометрия уже не считалась "
+                  f"(rc={fail.get('rc')}) — CP2K не запускаю")
+            return {"error": True, "rc": fail.get("rc"), "is_cp2k_error": True,
+                    "cached": True, "elapsed": 0.0}
+
     # --- 2) Запуск CP2K ---
     write_cp2k_input(inp_path, project, coords, cfg)
     t0 = time.time()
+    kill: dict = {}
     is_cp2k_error, rc = run_cp2k_with_live_log(
         inp_path, out_path, int(cfg.get("cp2k_timeout_sec") or CP2K_TIMEOUT),
-        cfg["output_dir"], cfg
+        cfg["output_dir"], cfg, kill_info=kill
     )
     elapsed = time.time() - t0
 
@@ -1771,10 +1834,16 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         cleanup_cube_files(cfg["output_dir"], project)
 
     if rc != 0:
+        timed_out = bool(kill.get("timeout"))
+        if is_cp2k_error and not timed_out:
+            # Расхождение/внутренняя ошибка детерминированы для этой геометрии.
+            _write_fail_cache(fail_json, rc)
         return {
             "error": True,
             "rc": rc,
             "is_cp2k_error": is_cp2k_error,
+            "timeout": timed_out,
+            "diverged": bool(kill.get("diverged")),
             "elapsed": elapsed,
         }
 
@@ -1786,10 +1855,12 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         mag = parse_magnetic_moment(out_path)
     except Exception as e:
         print(f"  ✗ Ошибка парсинга {struct_id}: {e}")
+        _write_fail_cache(fail_json, 0)
         return {"error": True, "rc": 0, "is_cp2k_error": True, "elapsed": elapsed}
 
     if len(forces) != n_atoms:
         print(f"  ✗ {struct_id}: ожидалось {n_atoms} атомов, получено {len(forces)}")
+        _write_fail_cache(fail_json, 0)
         return {"error": True, "rc": 0, "is_cp2k_error": True, "elapsed": elapsed}
 
     energy_ev = energy * cfg["hartree_to_ev"]
@@ -1824,6 +1895,9 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     if save_wfn:
         wfn_path = os.path.join(cfg["output_dir"], f"{project}-RESTART.wfn")
         result["wfn_path"] = wfn_path if os.path.exists(wfn_path) else None
+
+    # Прогон удался — старая метка сбоя больше не актуальна.
+    _drop_fail_cache(fail_json)
 
     # --- 4) Сохраняем кэш ---
     try:

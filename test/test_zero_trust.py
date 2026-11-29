@@ -4826,6 +4826,121 @@ def worker_registry_tests():
     main._reset_reg_rate()
 
 
+def audit18_tests():
+    print("\n--- 47. Аудит 18: отказ воркера — чей это сбой ---")
+    tmp = tempfile.mkdtemp(prefix="audit18_")
+    saved = {k: main.CONFIG.get(k)
+             for k in ("output_dir", "element", "failed_ids_file")}
+    try:
+        main.CONFIG.update({"output_dir": tmp, "element": "Cu",
+                            "failed_ids_file": os.path.join(tmp, "failed.txt")})
+        main.pending_tasks.clear()
+        main.active_tasks.clear()
+        main.failed_tasks.clear()
+        main.registered_workers.clear()
+        main.worker_by_pubkey.clear()
+
+        # 1) Мягкий отказ (OOM/SIGKILL) не жжёт бюджет попыток задачи
+        t = {"struct_id": "S1", "task_index": 0, "n_atoms": 2, "dim": 3,
+             "attempts": 0}
+        main._requeue_or_fail(t, "worker failure (system): rc=-9",
+                              count_attempt=False)
+        check("audit18: мягкий отказ не увеличивает attempts", t["attempts"] == 0)
+        check("audit18: мягкий отказ идёт в свой счётчик",
+              t.get("soft_failures") == 1)
+        check("audit18: мягкий отказ возвращает задачу в очередь",
+              any(x is t for x in main.pending_tasks))
+        check("audit18: повтор сразу получает новый nonce",
+              isinstance(t.get("nonce"), int))
+
+        # 2) Потолок мягких отказов: дальше это обычная попытка
+        for _ in range(main.MAX_SOFT_ATTEMPTS + 2):
+            if t["attempts"]:
+                break
+            main._requeue_or_fail(t, "system", count_attempt=False)
+        check("audit18: после потолка мягкий отказ штрафуется",
+              t["attempts"] == 1 and t["soft_failures"] == main.MAX_SOFT_ATTEMPTS)
+
+        # 3) Повтор задачи — другая геометрия (а не тот же расчёт)
+        t2 = {"struct_id": "G1", "task_index": 0, "n_atoms": 2, "dim": 3,
+              "attempts": 0}
+        g1 = main._issue_geometry(t2)
+        main._requeue_or_fail(t2, "тест повтора", count_attempt=True)
+        g2 = main._issue_geometry(t2)
+        check("audit18: повтор выдаёт другую геометрию",
+              g2["nonce"] == t2["nonce"] and g2["nonce"] != g1["nonce"]
+              and g1["seed"] != g2["seed"])
+
+        # 4) /submit-result: reason_kind решает, штрафовать ли задачу
+        reg = main._register_worker("a18", "hash_a18", None, verified=True)
+        wid, sess = reg["worker_id"], reg["session"]
+
+        counter = [0]
+
+        def _submit(kind):
+            counter[0] += 1
+            main.pending_tasks.clear()
+            task = {"struct_id": "F%d" % counter[0], "task_index": 0,
+                    "n_atoms": 2, "dim": 3, "attempts": 0}
+            main.pending_tasks.append(task)
+            main.get_task(wid, session=sess)
+            data = {"error": True, "message": "boom"}
+            if kind is not None:
+                data["reason_kind"] = kind
+            main.submit_result(main.TaskResult(
+                worker_id=wid, session=sess, struct_id=task["struct_id"],
+                success=False, data=data))
+            return task
+
+        sys_task = _submit("system")
+        check("audit18: system через /submit-result не штрафует",
+              sys_task["attempts"] == 0 and sys_task.get("soft_failures") == 1
+              and any(x is sys_task for x in main.pending_tasks))
+        cp2k_task = _submit("cp2k")
+        check("audit18: cp2k через /submit-result штрафует",
+              cp2k_task["attempts"] == 1)
+        old_task = _submit(None)
+        check("audit18: старый воркер без reason_kind штрафуется",
+              old_task["attempts"] == 1)
+        fake_task = _submit("сделайте меня белым")
+        check("audit18: незнакомый reason_kind не освобождает от попытки",
+              fake_task["attempts"] == 1)
+
+        # 5) Классификация на стороне воркера
+        check("audit18: OOM (rc<0, не CP2K) — сбой машины",
+              worker._failure_kind({"rc": -9, "is_cp2k_error": False}) == "system")
+        check("audit18: внутренняя ошибка CP2K — вина расчёта",
+              worker._failure_kind({"rc": 3, "is_cp2k_error": True}) == "cp2k")
+        check("audit18: расхождение SCF — вина расчёта",
+              worker._failure_kind({"rc": -1, "is_cp2k_error": True}) == "cp2k")
+        check("audit18: таймаут — сбой машины",
+              worker._failure_kind({"rc": -1, "is_cp2k_error": True,
+                                    "timeout": True}) == "system")
+        check("audit18: нечисловой rc не освобождает от попытки",
+              worker._failure_kind({"rc": None}) == "cp2k")
+
+        # 6) Кэш детерминированного сбоя: свежий / просроченный / удалённый
+        fpath = os.path.join(tmp, "g.failed.json")
+        cp2k_runner._write_fail_cache(fpath, -1)
+        rec = cp2k_runner._fail_cache_read(fpath)
+        check("audit18: свежий кэш сбоя читается",
+              bool(rec) and rec.get("rc") == -1)
+        with open(fpath, "w", encoding="utf-8") as f:
+            json.dump({"rc": 5,
+                       "at": time.time() - cp2k_runner.FAIL_CACHE_TTL - 10}, f)
+        check("audit18: просроченный кэш сбоя игнорируется",
+              cp2k_runner._fail_cache_read(fpath) is None)
+        cp2k_runner._drop_fail_cache(fpath)
+        check("audit18: кэш сбоя удаляется", not os.path.exists(fpath))
+    finally:
+        main.pending_tasks.clear()
+        main.active_tasks.clear()
+        main.failed_tasks.clear()
+        main.registered_workers.clear()
+        main.worker_by_pubkey.clear()
+        main.CONFIG.update(saved)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -4933,6 +5048,7 @@ def _run_tests():
     build_tests()
     rfc8032_tests()
     mempool_policy_tests()
+    audit18_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
