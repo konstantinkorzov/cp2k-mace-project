@@ -38,6 +38,7 @@ import numpy as np
 import chain_index
 import consensus
 import crypto
+import wire
 
 # Консенсусные константы живут в consensus.py (один источник правды для
 # мастера, воркера и проверки цепочки). Здесь — реэкспорт: остальной код
@@ -238,13 +239,13 @@ def materialize_blob(element_dir: str, rel: str, dst_path: str,
 
 
 # ---------- транзакции ----------
-def canonical_json(obj) -> bytes:
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False).encode("utf-8")
-
-
 def txid_of(tx: dict) -> str:
-    """txid = sha256(тело без txid и без подписей входов) — как в Bitcoin."""
+    """txid = sha256("cp2k-tx-v1\0" + wire(тело)) — как в Bitcoin.
+
+    Хэшируется не JSON-текст, а строгий бинарный канон (src/wire.py): порядок
+    ключей, пробелы, -0.0 и 400/400.0 больше не дают разных txid. Подписи и
+    public_key входов в тело не входят (иначе подпись зависит от себя).
+    """
     body = {k: v for k, v in tx.items() if k not in ("txid", "_file")}
     if "inputs" in body:
         body = dict(body)
@@ -252,7 +253,7 @@ def txid_of(tx: dict) -> str:
             {k: v for k, v in i.items() if k not in ("signature", "public_key")}
             for i in body["inputs"]
         ]
-    return hashlib.sha256(canonical_json(body)).hexdigest()
+    return hashlib.sha256(b"cp2k-tx-v1\x00" + wire.encode(body)).hexdigest()
 
 
 def sign_transaction(tx: dict, signer, utxo: dict) -> dict:
@@ -469,7 +470,9 @@ def tx_root_of(txs: list[dict]) -> str:
 
 
 def dft_sha256(dft: dict) -> str:
-    return hashlib.sha256(b"cp2k-dft-v1\x00" + canonical_json(dft or {})).hexdigest()
+    """Обязательство на dft.json: строгий бинарный канон, не JSON-текст."""
+    return hashlib.sha256(b"cp2k-dft-v2\x00"
+                          + wire.encode(dft or {})).hexdigest()
 
 
 def geometry_seed(prev_id: str, nonce: int) -> int:
@@ -486,8 +489,14 @@ def geometry_seed(prev_id: str, nonce: int) -> int:
 
 
 def block_id_of(header: dict) -> str:
+    """block_id = sha256("cp2k-block-v3\0" + wire(заголовок без block_id)).
+
+    Бинарный канон (src/wire.py, docs/FORMAT.md): float в нано-единицах
+    усечением, -0.0 = 0, ключи map отсортированы, NaN/Inf запрещены. Один и
+    тот же заголовок даёт один block_id в любой реализации и на любой машине.
+    """
     body = {k: v for k, v in header.items() if k != "block_id"}
-    return hashlib.sha256(b"cp2k-block-v2\x00" + canonical_json(body)).hexdigest()
+    return hashlib.sha256(b"cp2k-block-v3\x00" + wire.encode(body)).hexdigest()
 
 
 def expected_geometry(header: dict) -> np.ndarray:

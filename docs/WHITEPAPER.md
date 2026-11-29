@@ -1,6 +1,6 @@
 # CP2K–MACE: сеть проверяемых DFT-расчётов
 
-**Whitepaper · протокол v10 · ноябрь 2026**
+**Whitepaper · протокол v11 · ноябрь 2026**
 
 > [README](../README.md) · [Аудит](AUDIT.md) · [Измерения](MEASUREMENTS.md) · [Публикация](PUBLISHING.md)
 
@@ -124,13 +124,21 @@ flowchart LR
 
 ## 5. Цепочка и привязка истории
 
-### 5.1 Блок v10
+### 5.1 Блок v11
 
 ```
-tx_root   = Merkle(txids)                       # листья H(0x00‖txid), узлы H(0x01‖L‖R)
-block_id  = H(prev_id ‖ seq ‖ tx_root ‖ state_sha256 ‖ dft_sha256 ‖ header_commit)
-prev_id   = block_id предыдущего блока
+block_id   = sha256("cp2k-block-v3\0" ‖ Wire(header без block_id))
+txid       = sha256("cp2k-tx-v1\0"    ‖ Wire(tx без txid/подписей входов))
+dft_sha256 = sha256("cp2k-dft-v2\0"   ‖ Wire(dft.json))
+tx_root    = Merkle(txid)               # листья H(0x00‖txid), узлы H(0x01‖L‖R)
+prev_id    = block_id предыдущего блока
 ```
+
+`Wire` — строгий бинарный канон (см. [FORMAT](FORMAT.md)): JSON остаётся
+форматом хранения, но в хэш попадает типизированная запись — ключи map
+отсортированы, float в нано-единицах усечением, `-0.0` = `0`, NaN/Inf имеют
+отдельные теги. Поэтому одни и те же данные дают одинаковый `block_id` в любой
+реализации и на любой архитектуре.
 
 `header_commit` включает элемент, размер, размерность, `atom_diameter`,
 `chemistry` (базис, псевдопотенциал и валентность каждого элемента),
@@ -345,7 +353,7 @@ flowchart LR
 
 | Константа | Значение |
 |---|---|
-| `BLOCK_VERSION` | 10 |
+| `BLOCK_VERSION` | 11 |
 | `GEOM_VERSION` | 2 (координаты канонизируются до 1e-3 Å) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (политика кошелька, не консенсус) | 100 000 |

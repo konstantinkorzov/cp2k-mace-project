@@ -99,7 +99,7 @@ def prepare_env():
               "config_loader.py", "archive_maker.py", "identity.py", "chain.py",
               "consensus.py", "crypto.py", "wallet_store.py", "wallet.py",
               "webwallet.py", "money.py", "secure.py", "secure_http.py",
-              "secure_client.py", "chain_index.py", "netpolicy.py"):
+              "secure_client.py", "chain_index.py", "netpolicy.py", "wire.py"):
         shutil.copy(os.path.join(SRC, f), os.path.join(ENV, f))
 
     # реальный config.json проекта (формат {"value":..., "help":...})
@@ -677,7 +677,7 @@ def chain_tests():
         check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
         check("отпечаток сборки CP2K попал в заголовок",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
-        check("version = 10", h1["version"] == 10)
+        check("version = 11", h1["version"] == 11)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version и params в блоке",
@@ -1717,6 +1717,60 @@ def audit3_tests():
         main._STATE_HITS.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def wire_tests():
+    print("\n--- 40. Бинарный канон (protocol v11) ---")
+    import struct
+    import wire
+
+    check("wire: null", wire.encode(None) == b"\x00")
+    check("wire: bool", wire.encode(True) == b"\x02"
+          and wire.encode(False) == b"\x01")
+    check("wire: int zigzag", wire.encode(0) == b"\x03\x00"
+          and wire.encode(-1) == b"\x03\x01"
+          and wire.encode(1) == b"\x03\x02", wire.encode(1).hex())
+    check("wire: float в нано-единицах",
+          wire.encode(1.0) == b"\x04" + struct.pack("<q", 10 ** 9),
+          wire.encode(1.0).hex())
+    check("wire: -0.0 == 0.0", wire.encode(-0.0) == wire.encode(0.0))
+    check("wire: 0.1 -> ровно 1e8 (Decimal, не double)",
+          wire.encode(0.1) == b"\x04" + struct.pack("<q", 100_000_000),
+          wire.encode(0.1).hex())
+    check("wire: усечение, не округление",
+          wire.encode(2.5689) == b"\x04" + struct.pack("<q", 2_568_900_000))
+    check("wire: порядок ключей не важен",
+          wire.encode({"b": 1, "a": 2}) == wire.encode({"a": 2, "b": 1}))
+    check("wire: вложенные структуры детерминированы",
+          wire.encode({"x": [1, {"y": 2.5}]}) ==
+          wire.encode({"x": [1, {"y": 2.5}]}))
+    check("wire: строка — UTF-8 с длиной",
+          wire.encode("é") == b"\x05\x02\xc3\xa9", wire.encode("é").hex())
+    check("wire: NaN/Inf — отдельные теги (хэш определён)",
+          wire.encode(float("nan")) == b"\x09"
+          and wire.encode(float("inf")) == b"\x0a"
+          and wire.encode(float("-inf")) == b"\x0b")
+    try:
+        wire.encode({1: 2})
+        bad_key = False
+    except wire.WireError:
+        bad_key = True
+    check("wire: ключ map должен быть строкой", bad_key)
+
+    h1 = {"version": 11, "seq": 1, "x": [1.0, 2.5]}
+    h2 = dict(reversed(list(h1.items())))
+    check("block_id: порядок ключей не влияет",
+          chain.block_id_of(h1) == chain.block_id_of(h2))
+    tx1 = {"type": "transfer", "inputs": [{"txid": "ab" * 32, "vout": 0}],
+           "outputs": [{"value": 5, "address": "cd" * 32}]}
+    tx2 = dict(reversed(list(tx1.items())))
+    check("txid: порядок ключей не влияет",
+          chain.txid_of(tx1) == chain.txid_of(tx2))
+    check("dft_sha256: -0.0 и 0.0 совпадают",
+          chain.dft_sha256({"f": [[-0.0, 0.0]]})
+          == chain.dft_sha256({"f": [[0.0, 0.0]]}))
+    check("dft_sha256: 400 и 400.0 — разные типы",
+          chain.dft_sha256({"x": 400}) != chain.dft_sha256({"x": 400.0}))
 
 
 def dft_units_tests():
@@ -4409,6 +4463,7 @@ def _run_tests():
     master_state_tests()
     identity_tests()
     chain_tests()
+    wire_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

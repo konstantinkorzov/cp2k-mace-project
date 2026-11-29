@@ -463,7 +463,14 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 блоке и при полной проверке цепочки. Смена единиц = новый генезис (старые блоки
 с float-суммами несовместимы).
 
-**Заголовок блока — строгая схема (v10).** `header.json` содержит ровно 22
+**Хэши — по строгому бинарному канону (v11).** `block_id`, `txid` и
+`dft_sha256` считаются не по JSON-тексту, а по типизированной записи
+(`src/wire.py`, описание — [docs/FORMAT.md](docs/FORMAT.md)): ключи map
+сортированы, float переводится в нано-единицы усечением, `-0.0` совпадает с
+`0.0`, NaN/Inf — отдельные теги. Пробелы, порядок ключей и знак нуля на хэш не
+влияют; `400` и `400.0` остаются разными значениями разных типов.
+
+**Заголовок блока — строгая схема (v11).** `header.json` содержит ровно 22
 поля (`version, seq, system, composition, chemistry, charge, multiplicity,
 n_atoms, dim, atom_diameter, prev_id, created_at, state_sha256, state_path,
 cp2k_version, cp2k_build, cp2k_params, tx_root, nonce, dft_sha256,
