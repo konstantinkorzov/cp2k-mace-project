@@ -1078,7 +1078,8 @@ HEADER_FIELDS = frozenset({
     "block_id",
 })
 REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
-                        "max_scf", "min_cell_size", "max_cell_size", "box_padding")
+                        "max_scf", "min_cell_size", "cell_padding_frac",
+                        "cell_max_factor", "box_padding")
 # system — слаг цепочки (каталог результатов), а не химический символ:
 # cu, cu3, al2o3, cu10-tpl. Формула для показа выводится из composition.
 SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")

@@ -5159,6 +5159,20 @@ def audit19_tests():
               and not chain.consensus.dim2_fits_cell(300, 2.56)
               and chain.consensus.dim2_fits_cell(200, 2.56))
 
+        # H-04b: ячейка растёт с кластером, статического потолка 100 Å нет
+        prof = dict(chain.consensus.CP2K_PROFILE)
+        cell_far = cp2k_runner.resolve_cell_size(
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 200.0]], prof)
+        cell_near = cp2k_runner.resolve_cell_size(
+            [[0.0, 0.0, 0.0], [0.0, 0.0, 2.7]], prof)
+        check("cell: большая геометрия не обрезается до 100 Å",
+              cell_far == 280.0, cell_far)
+        check("cell: малая геометрия не изменилась (20 Å)",
+              cell_near == prof["min_cell_size"], cell_near)
+        check("cell: статического max_cell_size в профиле нет",
+              "max_cell_size" not in prof
+              and "cell_padding_frac" in prof and "cell_max_factor" in prof)
+
         # H-05: повтор готового кадра не генерирует геометрию заново
         empty = os.path.join(tmp, "Empty")
         os.makedirs(empty, exist_ok=True)

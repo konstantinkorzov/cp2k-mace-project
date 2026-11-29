@@ -190,8 +190,10 @@ TEMPLATE = """&GLOBAL
 #
 # box_padding: вакуум вокруг кластера, box = диаметр + 2*box_padding (Å).
 #   20 Å для Cu2 даёт dE = 0; 14 Å — уже +8.6 мэВ (периодические образы).
-# max_cell_size: 55–150 атомов требуют 30–60 Å; ниже нельзя — образы искажают
-#   геометрию (растёт энергия).
+# cell_padding_frac / cell_max_factor: ячейка = диаметр + 2·padding, где
+#   padding ≥ frac·диаметр (ячейка «много больше» кластера, чтобы волновая
+#   функция на краях затухала), а верхняя граница — фактор от требуемого
+#   размера (защита от мусора, не физический предел).
 CP2K_PARAMS = {
     **consensus.CP2K_PROFILE,
     "print_level": "LOW",
@@ -359,20 +361,29 @@ def _sci(value) -> str:
 
 def resolve_cell_size(coords, cfg: dict) -> float:
     """
-    Размер кубической ячейки: диаметр кластера + 2*box_padding (Å).
+    Размер кубической ячейки: диаметр кластера + вакуум вокруг (Å).
 
-    Раньше cfg["cell_size"]=20 стояло для всех кластеров: для Cu2 это давало
-    сетку ~340³ и 23 с на шаг SCF (больше 13 минут на 33 шага). Box зависит
-    ТОЛЬКО от геометрии и cfg — воркер и мастер вычисляют его одинаково.
+    Вакуум растёт вместе с кластером: `padding = max(box_padding,
+    cell_padding_frac · diameter)`. CP2K требует, чтобы ячейка была заметно
+    больше кластера — иначе волновая функция на краях не затухает. Статический
+    потолок 100 Å этого не давал: в 3D он обрезал кластеры от n≈1100, и атомы
+    оказывались за границей ячейки (аудит-19, H-04b). Верхняя граница теперь —
+    `cell_max_factor` от требуемого размера, то есть защита от мусора.
+
+    Размер зависит ТОЛЬКО от геометрии и профиля сети, поэтому воркер, мастер
+    и пир вычисляют его одинаково.
     """
     arr = np.asarray(coords, dtype=np.float64)
+    min_cell = float(_num(cfg, "min_cell_size"))
     if arr.size == 0:
-        return float(_num(cfg, "min_cell_size"))
+        return min_cell
     centered = arr - arr.mean(axis=0)
     diameter = 2.0 * float(np.linalg.norm(centered, axis=1).max())
-    size = diameter + 2.0 * float(_num(cfg, "box_padding"))
-    size = max(size, float(_num(cfg, "min_cell_size")))
-    size = min(size, float(_num(cfg, "max_cell_size")))
+    pad = max(float(_num(cfg, "box_padding")),
+              float(_num(cfg, "cell_padding_frac")) * diameter)
+    need = diameter + 2.0 * pad
+    size = max(need, min_cell)
+    size = min(size, float(_num(cfg, "cell_max_factor")) * need)
     return float(np.ceil(size * 2.0) / 2.0)   # шаг 0.5 Å
 
 
