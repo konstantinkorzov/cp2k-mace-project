@@ -7,9 +7,9 @@ webwallet.py — JSON-обёртка над кошельком для веб-п�
 рисовать таблицы сама.
 
 Примеры:
-    python3 src/webwallet.py info --password master --results-root results
-    python3 src/webwallet.py info --password-env WEBUI_WALLET_PASSWORD
-    python3 src/webwallet.py send --password master --to <addr> --amount 5 \
+    python3 src/wallet/webwallet.py info --password master --results-root results
+    python3 src/wallet/webwallet.py info --password-env WEBUI_WALLET_PASSWORD
+    python3 src/wallet/webwallet.py send --password master --to <addr> --amount 5 \
             --master http://127.0.0.1:8000
 """
 
@@ -21,12 +21,27 @@ import sys
 
 import requests
 
+# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
+# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
+# и при импорте из другого пакета.
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
+           os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import chain
 import money
 import wallet_store
 from wallet import _element, _transactions
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# src/wallet/webwallet.py -> src/wallet -> src -> корень репо
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# src/<роль>/<файл>.py или плоская копия в песочнице тестов
+_SRC_DIR = (_HERE if os.path.basename(_HERE) not in
+            ("master", "worker", "wallet") else os.path.dirname(_HERE))
+PROJECT_ROOT = os.path.dirname(_SRC_DIR)
 DEFAULT_ROOT = os.path.join(PROJECT_ROOT, "results")
 
 

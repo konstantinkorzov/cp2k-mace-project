@@ -3,7 +3,7 @@
 /**
  * Менеджер процессов для веб-панели.
  *
- * Запускает master (src/main.py), worker (src/worker.py) и MACE-пайплайн
+ * Запускает master (src/master/main.py), worker (src/worker/worker.py) и MACE-пайплайн
  * (mace_pipeline/run_mace.py) дочерними процессами, следит за портами и
  * каталогами результатов так, чтобы несколько мастеров могли жить в одном
  * контейнере одновременно.
@@ -180,7 +180,7 @@ async function startMaster(opts = {}) {
     rec.dir = dir;
     rec.password = password;
 
-    const args = ['src/main.py', '--port', String(port), '--results-dir', dir,
+    const args = ['src/master/main.py', '--port', String(port), '--results-dir', dir,
         '--wallet', wallet];
     const peers = (opts.peers || []).map((p) => String(p).trim()).filter(Boolean);
     for (const peer of peers) args.push('--peer', peer);
@@ -219,7 +219,7 @@ async function startWorker(opts = {}) {
     rec.masters = masters;
     rec.password = password;
 
-    const args = ['src/worker.py', '--name', name, '--wallet', wallet];
+    const args = ['src/worker/worker.py', '--name', name, '--wallet', wallet];
     for (const url of masters) args.push('--master', url);
     if (opts.verbose === true) args.push('--verbose');
     else if (opts.verbose === false) args.push('--no-verbose');

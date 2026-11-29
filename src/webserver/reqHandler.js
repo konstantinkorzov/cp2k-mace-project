@@ -352,7 +352,7 @@ async function onWalletInfo(req, res) {
         const body = req.body || {};
         if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
         const root = walletRoot(body);
-        const args = ['src/webwallet.py', 'info', '--results-root', root];
+        const args = ['src/wallet/webwallet.py', 'info', '--results-root', root];
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
         for (const url of (body.masters || [])) {
@@ -372,7 +372,7 @@ async function onWalletList(req, res) {
     try {
         const body = req.body || {};
         const out = await runPython(
-            ['src/webwallet.py', 'list', '--results-root', walletRoot(body)], {}, 20000);
+            ['src/wallet/webwallet.py', 'list', '--results-root', walletRoot(body)], {}, 20000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));
@@ -386,7 +386,7 @@ async function onWalletCreate(req, res) {
         const name = String(body.name || '').trim();
         if (!name) return bad(res, 400, 'нужно имя кошелька');
         if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
-        const args = ['src/webwallet.py', 'create', '--results-root', walletRoot(body),
+        const args = ['src/wallet/webwallet.py', 'create', '--results-root', walletRoot(body),
             '--name', name];
         const out = await runPython(
             args, { WEBUI_WALLET_PASSWORD: String(body.password) }, 30000);
@@ -402,7 +402,7 @@ async function onWalletChains(req, res) {
     try {
         const body = req.body || {};
         const out = await runPython(
-            ['src/webwallet.py', 'chains', '--results-root', walletRoot(body)], {}, 20000);
+            ['src/wallet/webwallet.py', 'chains', '--results-root', walletRoot(body)], {}, 20000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));
@@ -432,7 +432,7 @@ async function onWalletSend(req, res) {
         }
 
         const root = walletRoot(body);
-        const args = ['src/webwallet.py', 'send', '--results-root', root,
+        const args = ['src/wallet/webwallet.py', 'send', '--results-root', root,
             '--to', String(body.to), '--amount', amountText];
         if (feeText) args.push('--fee', feeText);
         if (body.name) args.push('--name', String(body.name));
@@ -451,7 +451,7 @@ async function onWalletNewKey(req, res) {
     try {
         const body = req.body || {};
         if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
-        const args = ['src/webwallet.py', 'newkey',
+        const args = ['src/wallet/webwallet.py', 'newkey',
             '--results-root', walletRoot(body)];
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
@@ -470,7 +470,7 @@ async function onWalletPasswd(req, res) {
             return bad(res, 400, 'нужны старый и новый пароли');
         }
         const root = walletRoot(body);
-        const args = ['src/webwallet.py', 'passwd', '--results-root', root,
+        const args = ['src/wallet/webwallet.py', 'passwd', '--results-root', root,
             '--change-to', String(body.newPassword)];
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
@@ -486,7 +486,7 @@ async function onWalletTx(req, res) {
         const body = req.body || {};
         if (!body.txid) return bad(res, 400, 'нужен txid');
         const root = walletRoot(body);
-        const args = ['src/webwallet.py', 'tx', '--results-root', root,
+        const args = ['src/wallet/webwallet.py', 'tx', '--results-root', root,
             '--txid', String(body.txid)];
         if (body.element) args.push('--element', String(body.element));
         for (const url of (body.masters || [])) {

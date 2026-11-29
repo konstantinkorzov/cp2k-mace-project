@@ -227,13 +227,13 @@ fi
 # Формируем команду старта внутри контейнера
 if [[ "$RUN_MODE" == "detached" ]]; then
     if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="npm install && exec python3 ./src/worker.py"
+        CONTAINER_CMD="npm install && exec python3 ./src/worker/worker.py"
     else
         CONTAINER_CMD="npm install && exec sleep infinity"
     fi
 else
     if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="npm install && python3 ./src/worker.py"
+        CONTAINER_CMD="npm install && python3 ./src/worker/worker.py"
     else
         CONTAINER_CMD="npm install && bash"
     fi

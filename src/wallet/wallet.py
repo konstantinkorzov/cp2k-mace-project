@@ -14,8 +14,8 @@ wallet.py — кошелёк по паролю.
 Пароль — это кошелёк, все его адреса дают один баланс и одну историю.
 
 Пример:
-    python3 src/wallet.py
-    python3 src/wallet.py --password root
+    python3 src/wallet/wallet.py
+    python3 src/wallet/wallet.py --password root
 """
 
 import argparse
@@ -26,12 +26,27 @@ import sys
 
 import requests
 
+# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
+# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
+# и при импорте из другого пакета.
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
+           os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import chain
 import money
 import crypto
 import wallet_store
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# src/wallet/wallet.py -> src/wallet -> src -> корень репо
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# src/<роль>/<файл>.py или плоская копия в песочнице тестов
+_SRC_DIR = (_HERE if os.path.basename(_HERE) not in
+            ("master", "worker", "wallet") else os.path.dirname(_HERE))
+PROJECT_ROOT = os.path.dirname(_SRC_DIR)
 DEFAULT_DB = os.path.join(PROJECT_ROOT, "results", "keys.db")
 
 
@@ -450,7 +465,7 @@ def main():
     if args.list:
         rows = wallet_store.list_wallets(conn)
         if not rows:
-            print("кошельков нет — создайте: python3 src/wallet.py --create NAME")
+            print("кошельков нет — создайте: python3 src/wallet/wallet.py --create NAME")
             return
         for w in rows:
             print(f"  {w['name']:<24} адресов {w['keys']:>3}   создан {w['created_at']}")

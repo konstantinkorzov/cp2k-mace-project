@@ -177,6 +177,9 @@ CP2K не найден. Варианты:
 def step_project_modules():
     hr("2. МОДУЛИ ПРОЕКТА")
     sys.path.insert(0, SRC)
+    # Модули разложены по ролям: master/, worker/, wallet/ внутри src.
+    for _pkg in ("master", "worker", "wallet"):
+        sys.path.insert(0, os.path.join(SRC, _pkg))
     try:
         import config_loader
         cfg = config_loader.Config.load(os.path.join(SRC, "config.json"))

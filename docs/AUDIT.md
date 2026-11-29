@@ -16,8 +16,8 @@
 |---|---|
 | `src/chain.py` | блоки, заголовок, UTXO, подписи, комиссии, coinbase, reorg |
 | `src/crypto.py`, `wallet_store.py` | Ed25519, scrypt, шифрование ключей |
-| `src/main.py` | HTTP-API мастера, приём wfn, peer-синхронизация, админ-API |
-| `src/worker.py` | регистрация, приём заданий, отправка результата |
+| `src/master/main.py` | HTTP-API мастера, приём wfn, peer-синхронизация, админ-API |
+| `src/worker/worker.py` | регистрация, приём заданий, отправка результата |
 | `src/webserver/*.js` | панель: запуск процессов, конфиг, кошелёк, файлы |
 | `Dockerfile`, `run.sh` | сборка, пароли по умолчанию, поверхность атаки |
 

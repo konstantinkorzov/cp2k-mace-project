@@ -286,7 +286,7 @@ def open_wallet(conn, name: str, password: str) -> Wallet:
     if row is None:
         names = [w["name"] for w in list_wallets(conn)]
         hint = ("кошельков пока нет — создайте: "
-                f"python3 src/wallet.py create --name {name}")
+                f"python3 src/wallet/wallet.py create --name {name}")
         if names:
             hint = "есть: " + ", ".join(names)
         raise WalletError(f"кошелёк «{name}» не найден ({hint})")

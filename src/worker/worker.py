@@ -12,7 +12,7 @@
      (E/gap/mag) — числа воркера мастер не использует в качестве истины.
 
 Мастер сверяет присланную геометрию с выданной (дёшево, без CP2K), затем сам
-считает E/силы/gap/mag от присланной плотности (см. src/main.py,
+считает E/силы/gap/mag от присланной плотности (см. src/master/main.py,
 verify_state_payload) и принимает результат, только если SCF сходится за
 RESTART_VERIFY_SCF шагов.
 """
@@ -30,6 +30,16 @@ import threading
 
 import numpy as np
 import requests
+
+# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
+# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
+# и при импорте из другого пакета.
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
+           os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import cp2k_runner
 import consensus
@@ -51,7 +61,12 @@ PEER_REFRESH_SEC = 60    # как часто спрашивать у масте�
 MAX_MASTERS = 32         # сколько адресов мастеров воркер готов держать
 HEARTBEAT_SEC = 30       # как часто сообщать мастеру «я жив» (в т.ч. во время расчёта)
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# src/worker/worker.py -> src/worker -> src -> корень репо
+_HERE = os.path.dirname(os.path.abspath(__file__))
+# src/<роль>/<файл>.py или плоская копия в песочнице тестов
+_SRC_DIR = (_HERE if os.path.basename(_HERE) not in
+            ("master", "worker", "wallet") else os.path.dirname(_HERE))
+PROJECT_ROOT = os.path.dirname(_SRC_DIR)
 
 
 def _config_defaults() -> dict:

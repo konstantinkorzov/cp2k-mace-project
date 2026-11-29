@@ -71,7 +71,17 @@ warnings.filterwarnings(
 # MACE/ASE/BFGS живут в отдельном каталоге mace_pipeline/ — мастер их не импортирует.
 
 # generate_structures больше не используется: структуры генерирует воркер
-# (см. src/worker.py + src/structure_generator.py)
+# (см. src/worker/worker.py + src/structure_generator.py)
+# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
+# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
+# и при импорте из другого пакета.
+_SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
+           os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
 import cp2k_runner
 import consensus
 
@@ -94,7 +104,7 @@ from config_loader import Config
 # ---------- КОНСТАНТЫ ----------
 TASK_TIMEOUT = 3600        # резервный предел удержания задачи, секунды
 
-# Живость воркера. Воркер шлёт heartbeat раз в 30 с (src/worker.py), в том числе
+# Живость воркера. Воркер шлёт heartbeat раз в 30 с (src/worker/worker.py), в том числе
 # пока считает CP2K. Если признаков жизни нет дольше WORKER_LEASE_SEC, его
 # задача возвращается в очередь сразу — ждать task_timeout_sec (часы/сутки) не надо.
 WORKER_LEASE_SEC = 180
@@ -202,8 +212,12 @@ MAX_TASK_ATOMS = consensus.MAX_TASK_ATOMS
 
 # ---------- Пути ----------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(SCRIPT_DIR)
-CONFIG_PATH = os.path.join(SCRIPT_DIR, "config.json")
+# Файл может лежать в src/master/ (обычный запуск) или плоско в песочнице
+# тестов — тогда src-каталог совпадает с его каталогом.
+_SRC_DIR = (SCRIPT_DIR if os.path.basename(SCRIPT_DIR) not in
+            ("master", "worker", "wallet") else os.path.dirname(SCRIPT_DIR))
+PROJECT_ROOT = os.path.dirname(_SRC_DIR)     # корень репозитория
+CONFIG_PATH = os.path.join(_SRC_DIR, "config.json")
 RESULTS_ROOT = os.path.join(PROJECT_ROOT, "results")
 
 LOG_FILE = os.path.join(RESULTS_ROOT, "main.log")
@@ -688,7 +702,7 @@ def task_cfg_payload(cfg) -> dict:
         "element": cfg["element"],
         "potential": cfg["potential"],
         # Команда запуска, таймауты и каталоги НЕ передаются: воркер берёт
-        # свои (src/worker.py::_local_cfg). Иначе мастер мог бы заставить
+        # свои (src/worker/worker.py::_local_cfg). Иначе мастер мог бы заставить
         # воркер выполнить произвольную команду и писать в чужой каталог.
         "verbose_cp2k": cfg["verbose_cp2k"],
         "hartree_to_ev": cfg["hartree_to_ev"],

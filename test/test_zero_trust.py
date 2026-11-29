@@ -94,13 +94,19 @@ def prepare_env():
         shutil.rmtree(ENV)
     os.makedirs(ENV)
 
-    # реальные модули проекта
-    for f in ("main.py", "cp2k_runner.py", "structure_generator.py", "worker.py",
-              "config_loader.py", "archive_maker.py", "identity.py", "chain.py",
-              "consensus.py", "crypto.py", "wallet_store.py", "wallet.py",
-              "webwallet.py", "money.py", "secure.py", "secure_http.py",
-              "secure_client.py", "chain_index.py", "netpolicy.py", "wire.py"):
-        shutil.copy(os.path.join(SRC, f), os.path.join(ENV, f))
+    # реальные модули проекта: в src они разложены по ролям (master/, worker/,
+    # wallet/), но в песочницу копируются плоско — тесты импортируют их по
+    # прежним bare-именам (import main, import worker, import wallet).
+    for rel in ("master/main.py", "worker/worker.py", "worker/worker_stub.py",
+                "wallet/wallet.py", "wallet/wallet_store.py",
+                "wallet/webwallet.py", "wallet/money.py",
+                "cp2k_runner.py", "structure_generator.py",
+                "config_loader.py", "archive_maker.py", "identity.py",
+                "chain.py", "consensus.py", "crypto.py",
+                "secure.py", "secure_http.py", "secure_client.py",
+                "chain_index.py", "netpolicy.py", "wire.py"):
+        shutil.copy(os.path.join(SRC, rel),
+                    os.path.join(ENV, os.path.basename(rel)))
 
     # реальный config.json проекта (формат {"value":..., "help":...})
     shutil.copy(os.path.join(SRC, "config.json"), os.path.join(ENV, "config.json"))

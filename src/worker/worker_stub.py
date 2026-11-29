@@ -10,6 +10,16 @@
 
 import os
 import sys
+
+# Раскладка: файл лежит в src/<роль>/, а общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень и соседние
+# пакеты, чтобы bare-импорты (import chain, import wallet_store…) работали и
+# при запуске `python3 src/<роль>/<файл>.py`, и при импорте из другого пакета.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_ROOT, os.path.join(_ROOT, "master"), os.path.join(_ROOT, "worker"),
+           os.path.join(_ROOT, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 import secrets
 import argparse
 

@@ -22,6 +22,9 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
+# Модули разложены по ролям: master/, worker/, wallet/ внутри src.
+for _pkg in ("master", "worker", "wallet"):
+    sys.path.insert(0, os.path.join(ROOT, "src", _pkg))
 
 import chain          # noqa: E402
 import crypto         # noqa: E402

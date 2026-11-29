@@ -75,10 +75,10 @@ python3 test/check_project.py      # ожидаем FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # мастер (в первом терминале)
-python3 src/main.py --port 8000 --password master
+python3 src/master/main.py --port 8000 --password master
 
 # воркер (во втором терминале)
-docker exec -it cp2k-mace-cpu python3 src/worker.py \
+docker exec -it cp2k-mace-cpu python3 src/worker/worker.py \
     --name worker1 --password worker --master http://127.0.0.1:8000
 ```
 </details>
@@ -99,7 +99,7 @@ docker exec -it cp2k-mace-cpu python3 src/worker.py \
 Панель слушает **HTTPS :8443** и **HTTP :8080** (`WEBUI_PORT`; HTTP — только
 `127.0.0.1`, `WEBUI_HTTP_BIND` меняет это осознанно), сертификат создаётся
 при первом запуске. Кошельков изначально нет: создайте нужный на вкладке «Кошелёк»
-(или `python3 src/wallet.py --create NAME`) и выберите его при запуске мастера/воркера.
+(или `python3 src/wallet/wallet.py --create NAME`) и выберите его при запуске мастера/воркера.
 Без кошелька мастер и воркер не стартуют — сообщение об этом видно в логе.
 
 **Вход в панель обязателен.** Пароль администратора хранится scrypt-хэшем в
@@ -147,7 +147,7 @@ flowchart LR
 |---|---|
 | `--cpu` / `--gpu` | какой образ запускать (по умолчанию CPU) |
 | `-d`, `--detach` | в фоне (иначе интерактивная оболочка) |
-| `-w`, `--worker` | сразу запустить `src/worker.py` внутри контейнера |
+| `-w`, `--worker` | сразу запустить `src/worker/worker.py` внутри контейнера |
 | `-n`, `--name NAME` | имя контейнера: `cp2k-mace-<cpu\|gpu>-NAME` (по умолчанию `cp2k-mace-cpu`) |
 | `--port 8443` | порт хоста для веб-панели |
 | `--port2 8000` | порт хоста для API мастера |
@@ -158,7 +158,7 @@ flowchart LR
 ### Мастер: main.py
 
 ```bash
-python3 src/main.py --port 8000 --wallet master --password root \
+python3 src/master/main.py --port 8000 --wallet master --password root \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -178,14 +178,14 @@ python3 src/main.py --port 8000 --wallet master --password root \
 Чтобы управлять мастером с другой машины, задайте длинный случайный токен:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" python3 src/main.py \
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" python3 src/master/main.py \
     --wallet master --password root
 ```
 
 и передайте его клиенту (заголовок `X-Admin-Token`):
 
 ```bash
-python3 src/master-cli.py --url http://203.0.113.10:8000 --token <тот же токен> status
+python3 src/master/master-cli.py --url http://203.0.113.10:8000 --token <тот же токен> status
 ```
 
 Токен в `master-cli.py` можно не писать в argv, а положить в `MASTER_ADMIN_TOKEN`.
@@ -199,7 +199,7 @@ gossip, секрета там нет.
 ### Воркер: worker.py
 
 ```bash
-python3 src/worker.py --name worker1 --wallet worker1 --password root \
+python3 src/worker/worker.py --name worker1 --wallet worker1 --password root \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -660,7 +660,7 @@ HTTP 8080 наружу не публикуется.
 
 > ⚠️ **Чего в config.json нет и не должно быть.** Расписание размеров
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) и чередование
-> размерностей — **константы протокола** в `src/main.py` (`ATOM_SCHEDULE`,
+> размерностей — **константы протокола** в `src/master/main.py` (`ATOM_SCHEDULE`,
 > `DIM_CYCLE`). Если два мастера задают их по-разному, они начнут минтить блоки
 > разных размеров на одной высоте — это неконтролируемый форк. Поменять правило
 > = выпустить новую версию протокола и поднять сеть с новым генезисом.
@@ -686,78 +686,78 @@ HTTP 8080 наружу не публикуется.
 Управление работающим мастером через его админ-API:
 
 ```bash
-python3 src/master-cli.py status          # состояние, очередь, воркеры
-python3 src/master-cli.py queue           # что в очереди
-python3 src/master-cli.py workers
-python3 src/master-cli.py config list
-python3 src/master-cli.py config set verbose_cp2k false
-python3 src/master-cli.py pause | resume
-python3 src/master-cli.py keys list | keys new
-python3 src/master-cli.py balances
-python3 src/master-cli.py chain --verify
-python3 src/master-cli.py peers list | add URL | remove URL
-python3 src/master-cli.py passwd
-python3 src/master-cli.py sync
+python3 src/master/master-cli.py status          # состояние, очередь, воркеры
+python3 src/master/master-cli.py queue           # что в очереди
+python3 src/master/master-cli.py workers
+python3 src/master/master-cli.py config list
+python3 src/master/master-cli.py config set verbose_cp2k false
+python3 src/master/master-cli.py pause | resume
+python3 src/master/master-cli.py keys list | keys new
+python3 src/master/master-cli.py balances
+python3 src/master/master-cli.py chain --verify
+python3 src/master/master-cli.py peers list | add URL | remove URL
+python3 src/master/master-cli.py passwd
+python3 src/master/master-cli.py sync
 ```
 
 Меняемые на лету: `verbose_cp2k`. `atom_diameter` — только
 до первого блока: он свойство цепочки, и мастер откажется собирать блок с
 другим диаметром. `print_level`/`omp_threads` читаются при старте воркера.
 `coinbase_confirmations` — настройка **кошелька**, не мастера:
-`python3 src/wallet.py --set-confirmations N` (применится к следующему запуску
+`python3 src/wallet/wallet.py --set-confirmations N` (применится к следующему запуску
 мастера). Остальное — при следующем запуске.
 
 ### wallet.py и webwallet.py
 
 ```bash
 # какие кошельки есть (только имена)
-python3 src/wallet.py --list
+python3 src/wallet/wallet.py --list
 
 # создать кошелёк: имя + пароль (только так; мастер и воркер ничего не создают)
-python3 src/wallet.py --create master --password root
+python3 src/wallet/wallet.py --create master --password root
 
 # кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
-python3 src/wallet.py --wallet master --password root
+python3 src/wallet/wallet.py --wallet master --password root
 
 # адреса и содержимое кошелька
-python3 src/wallet.py --wallet master --password root --new-address   # новый адрес
-python3 src/wallet.py --wallet master --password root --info          # сводка
-python3 src/wallet.py --wallet master --password root --balance       # available=/pending=/total=
-python3 src/wallet.py --wallet master --password root --unspent       # непотраченные выходы
-python3 src/wallet.py --wallet master --password root --tx <txid>     # детали транзакции
-python3 src/wallet.py --wallet master --password root --address <адрес>
+python3 src/wallet/wallet.py --wallet master --password root --new-address   # новый адрес
+python3 src/wallet/wallet.py --wallet master --password root --info          # сводка
+python3 src/wallet/wallet.py --wallet master --password root --balance       # available=/pending=/total=
+python3 src/wallet/wallet.py --wallet master --password root --unspent       # непотраченные выходы
+python3 src/wallet/wallet.py --wallet master --password root --tx <txid>     # детали транзакции
+python3 src/wallet/wallet.py --wallet master --password root --address <адрес>
 
 # копия базы (пароль не нужен) и переименование кошелька
-python3 src/wallet.py --backup ~/keys-backup.db
-python3 src/wallet.py --wallet master --password root --rename main
+python3 src/wallet/wallet.py --backup ~/keys-backup.db
+python3 src/wallet/wallet.py --wallet master --password root --rename main
 
 # подписать и проверить текст ключом кошелька (--address — какой адрес, по умолчанию последний)
-python3 src/wallet.py --wallet master --password root --sign-message "hello"
-python3 src/wallet.py --wallet master --password root --verify-message "hello" --signature <hex>
+python3 src/wallet/wallet.py --wallet master --password root --sign-message "hello"
+python3 src/wallet/wallet.py --wallet master --password root --verify-message "hello" --signature <hex>
 
 # то же по конкретной цепочке (элементу): results/<element>
-python3 src/wallet.py --wallet master --password root --element Fe
+python3 src/wallet/wallet.py --wallet master --password root --element Fe
 
 # настройка кошелька: сколько блоков ждать до доступности монет
-python3 src/wallet.py --set-confirmations 2
+python3 src/wallet/wallet.py --set-confirmations 2
 
 # новый адрес (ключ) в кошельке
-python3 src/webwallet.py newkey --name worker1 --password root
+python3 src/wallet/webwallet.py newkey --name worker1 --password root
 
 # JSON-версия (та же логика; её использует веб-панель)
-python3 src/webwallet.py list
-python3 src/webwallet.py create --name worker1 --password root
-python3 src/webwallet.py info --name master --password root \
+python3 src/wallet/webwallet.py list
+python3 src/wallet/webwallet.py create --name worker1 --password root
+python3 src/wallet/webwallet.py info --name master --password root \
     --master http://127.0.0.1:8000
-python3 src/webwallet.py info --name master --password root --element Fe
-python3 src/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
+python3 src/wallet/webwallet.py info --name master --password root --element Fe
+python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # перевод (уйдёт всем перечисленным мастерам)
-python3 src/wallet.py --wallet master --password root --send-to <адрес> --amount 5 \
+python3 src/wallet/wallet.py --wallet master --password root --send-to <адрес> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # смена пароля одного кошелька (другие не затрагиваются)
-python3 src/wallet.py --wallet master --password old --change-to new
+python3 src/wallet/wallet.py --wallet master --password old --change-to new
 ```
 
 ### HTTP API мастера
@@ -784,7 +784,7 @@ python3 src/wallet.py --wallet master --password old --change-to new
 
 | Что | Порт | Кто слушает |
 |---|---|---|
-| API мастера (очередь, блоки, транзакции) | 8000 | `src/main.py` |
+| API мастера (очередь, блоки, транзакции) | 8000 | `src/master/main.py` |
 | Веб-панель HTTPS / HTTP | 8443 / 8080 | `src/webserver/index.js` |
 | Воркер | — | не слушает, только исходящие |
 
@@ -844,7 +844,7 @@ sudo ufw allow 8000/tcp && sudo ufw allow 8443/tcp
 ./run.sh --cpu --name worker1 --port 8444 --port2 8001 \
         --master-host 203.0.113.10 --worker -d
 # или изнутри контейнера:
-python3 src/worker.py --server 203.0.113.10 --port 8000 --name worker1
+python3 src/worker/worker.py --server 203.0.113.10 --port 8000 --name worker1
 ```
 
 Если порт закрыт — пробросьте его по SSH: `ssh -L 8000:127.0.0.1:8000 user@server`,
@@ -855,7 +855,7 @@ python3 src/worker.py --server 203.0.113.10 --port 8000 --name worker1
 ```bash
 docker logs -f cp2k-mace-cpu            # лог контейнера
 docker exec -it cp2k-mace-cpu bash      # внутрь
-nohup python3 src/worker.py > /workspace/results/worker_nohup.log 2>&1 &
+nohup python3 src/worker/worker.py > /workspace/results/worker_nohup.log 2>&1 &
 ps aux | grep worker.py; kill <PID>     # найти и остановить
 ```
 

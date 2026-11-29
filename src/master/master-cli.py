@@ -15,10 +15,10 @@ master-cli.py — управление работающим мастером (ma
     chain [--verify]  блоки цепочки элемента (с проверкой целостности)
 
 Примеры:
-    python3 src/master-cli.py status
-    python3 src/master-cli.py config set verbose_cp2k false
-    python3 src/master-cli.py pause
-    python3 src/master-cli.py chain --verify
+    python3 src/master/master-cli.py status
+    python3 src/master/master-cli.py config set verbose_cp2k false
+    python3 src/master/master-cli.py pause
+    python3 src/master/master-cli.py chain --verify
 
 Адрес мастера: --url (или MASTER_URL), по умолчанию http://127.0.0.1:8000.
 Если мастер запущен с MASTER_ADMIN_TOKEN, передайте --token (или тот же env).
@@ -28,6 +28,16 @@ import argparse
 import json
 import os
 import sys
+
+# Раскладка: файл лежит в src/<роль>/, а общие модули (chain, consensus,
+# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень и соседние
+# пакеты, чтобы bare-импорты (import chain, import wallet_store…) работали и
+# при запуске `python3 src/<роль>/<файл>.py`, и при импорте из другого пакета.
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in (_ROOT, os.path.join(_ROOT, "master"), os.path.join(_ROOT, "worker"),
+           os.path.join(_ROOT, "wallet")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import requests
 
