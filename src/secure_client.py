@@ -54,11 +54,14 @@ class SecureClient:
         self._http = transport or requests
 
     # ---------------------------------------------------------------- hello
-    def peer_key(self, base: str) -> bytes:
+    def peer_key(self, base: str, timeout: float | None = None) -> bytes:
         base = base.rstrip("/")
         if base in self._peers:
             return bytes.fromhex(self._peers[base])
-        r = self._http.get(base + "/secure/hello", timeout=10)
+        # Таймаут вызывающего, а не жёсткие 10 с: иначе опрос недоступного
+        # пира растягивает догон/анонс (аудит-11, F-05).
+        r = self._http.get(base + "/secure/hello",
+                           timeout=timeout or getattr(self, "timeout", 10))
         r.raise_for_status()
         payload = r.json()
         why = secure.verify_hello(payload)
@@ -88,8 +91,8 @@ class SecureClient:
                     query.setdefault(k, v)
         if json_body is not None:
             body = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
-        env = secure.seal_request(self.seed, self.peer_key(base), method, path,
-                                  query=query, body=body)
+        env = secure.seal_request(self.seed, self.peer_key(base, timeout),
+                                  method, path, query=query, body=body)
         r = self._http.post(base + path, json=env, timeout=timeout or self.timeout,
                             headers={"X-Secure": "1"})
         if r.status_code != 200:

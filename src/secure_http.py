@@ -13,6 +13,10 @@ import threading
 
 import secure
 
+# Потолок ответа приложения внутри конверта: блок до 32 МБ укладывается,
+# «гигабайты от пира» — нет (аудит-11, F-05).
+RESPONSE_MAX_BYTES = 48 * 1024 * 1024
+
 # Пути, которые обязаны быть зашифрованы при обращении не с loopback.
 #
 # /submit-state здесь НЕТ намеренно: это многогигабайтный поток
@@ -123,11 +127,22 @@ class SecureASGIMiddleware:
                 sent["status"] = msg["status"]
                 sent["headers"] = msg.get("headers") or []
             elif msg["type"] == "http.response.body":
-                sent["body"] += msg.get("body", b"")
+                chunk = msg.get("body", b"")
+                # Ответ уходит в память целиком и шифруется: без потолка
+                # пир мог вытянуть гигабайты в `sent["body"]` (аудит-11, F-05).
+                if len(sent["body"]) + len(chunk) > RESPONSE_MAX_BYTES:
+                    sent["too_big"] = True
+                    sent["body"] = b""
+                elif not sent.get("too_big"):
+                    sent["body"] += chunk
                 if not msg.get("more_body"):
                     sent["done"] = True
 
         await self.app(inner, inner_receive, inner_send)
+        if sent.get("too_big"):
+            sent["status"] = 413
+            sent["body"] = json.dumps(
+                {"detail": "ответ больше лимита конверта"}).encode("utf-8")
 
         # ---- шифрование ответа
         peer_pub = bytes.fromhex(from_hex)

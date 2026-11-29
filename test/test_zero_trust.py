@@ -1773,6 +1773,68 @@ def wire_tests():
           chain.dft_sha256({"x": 400}) != chain.dft_sha256({"x": 400.0}))
 
 
+def audit11_tests():
+    print("\n--- 41. Аудит 11: бюджет блока, лимиты тела, квоты ---")
+    tx = {"type": "transfer", "inputs": [], "outputs": [], "pad": "x"}
+    check("F-01: неизвестное поле tx отвергается формой",
+          bool(chain.tx_shape_problems(tx))
+          and main._tx_shape_problem(tx) is not None)
+    check("F-02: бюджет блока оставляет место header/dft",
+          main.BLOCK_BYTES_BUDGET + chain.MAX_DFT_BYTES + chain.MAX_HEADER_BYTES
+          <= chain.MAX_BLOCK_UNPACKED,
+          main.BLOCK_BYTES_BUDGET)
+    check("F-03: тело /tx/submit ограничено 1 МБ",
+          main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES
+          and main.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
+          main.TX_SUBMIT_MAX_BYTES)
+
+    main._STATE_HITS.clear()
+    main._STATE_HITS_IP.clear()
+    main._STATE_HITS_ALL.clear()
+    w = "worker-quota"
+    ok1 = main._state_quota_ok(w, 100, dry_run=True)
+    ok2 = main._state_quota_ok(w, 100, dry_run=True)
+    check("F-06: dry_run не списывает квоту", ok1 and ok2)
+    ok3 = main._state_quota_ok(w, 100)
+    ok4 = main._state_quota_ok(w, 100)
+    check("F-06: реальная проверка списывает", ok3 and ok4,
+          (ok3, ok4))
+
+    main.MEMPOOL.clear()
+    main.MEMPOOL["a" * 64] = {"type": "transfer", "inputs": [],
+                              "outputs": [], "txid": "a" * 64}
+    out = main.tx_mempool(None)
+    check("F-07: /tx/mempool без full не отдаёт тела",
+          "txs" not in out and out.get("count") == 1, out)
+    main.MEMPOOL.clear()
+
+    # F-01: блок пишется тем же компактным JSON, что и проверялся
+    import zipfile as _zip
+    tmp = tempfile.mkdtemp(prefix="a11_")
+    try:
+        sha = "a" * 64
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        geom = chain.expected_geometry(hdr).tolist()
+        p = chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
+                              [chain.make_coinbase(1, "c" * 64)],
+                              cp2k_version="x", cp2k_build="x",
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                              dft={"energy_ev": -1.0, "geometry": geom,
+                                   "forces_ev_ang": [[0.0] * 3] * 2,
+                                   "species": ["Cu", "Cu"]},
+                              nonce=1, atom_diameter=2.56,
+                              composition={"Cu": 1})
+        with _zip.ZipFile(p) as z:
+            raw = z.read("header.json")
+        compact = json.dumps(json.loads(raw), separators=(",", ":")).encode()
+        check("F-01: header.json в блоке компактный", raw == compact,
+              len(raw))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -2185,7 +2247,9 @@ def audit4_tests():
 
         # ---------- L3: лимиты тела ----------
         check("L3: обычный JSON-запрос ограничен 8 МБ",
-              main._body_limit_bytes("/tx/submit") == main.JSON_BODY_MAX_BYTES)
+              main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
+        check("L3: /tx/submit ограничен 1 МБ",
+              main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES)
         check("L3: /submit-result — по бюджету состояния",
               main._body_limit_bytes("/submit-result") > main.JSON_BODY_MAX_BYTES)
     finally:
@@ -2987,7 +3051,7 @@ def audit6_tests():
               main._body_limit_bytes("/submit-result") == main.SUBMIT_RESULT_MAX_BYTES
               and main.SUBMIT_RESULT_MAX_BYTES <= 12 * 1024 * 1024)
         check("F3: обычный JSON по-прежнему 8 МиБ",
-              main._body_limit_bytes("/tx/submit") == main.JSON_BODY_MAX_BYTES)
+              main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
         big = base64.b64encode(b"x" * (9 * 1024 * 1024)).decode("ascii")
         check("F3: большой base64-стейт не декодируется",
               main._decode_wfn_b64({"wfn_b64": big}) is None)
@@ -4464,6 +4528,7 @@ def _run_tests():
     identity_tests()
     chain_tests()
     wire_tests()
+    audit11_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

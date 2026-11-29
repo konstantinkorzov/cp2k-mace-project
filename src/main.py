@@ -3,7 +3,7 @@
 Главный модуль (Master/Server). Управляет очередью, регистрирует воркеры,
 раздает задачи и отслеживает статус их выполнения.
 
-Архитектура нулевого доверия (протокол v7):
+Архитектура нулевого доверия (протокол v11):
   * геометрию строит МАСТЕР из seed(prev_id, nonce) и отдаёт воркеру готовые
     координаты и виды атомов — воркер структуру не выбирает (аудит-5: это
     записано и в шапке, а то она описывала старую модель v1);
@@ -813,8 +813,14 @@ _STATE_LOCK = threading.Lock()
 _STATE_WINDOW_SEC = 3600
 
 
-def _state_quota_ok(worker_id: str, size: int, ip: str | None = None) -> bool:
-    """Три окна по часу: воркер, IP и узел целиком."""
+def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
+                    dry_run: bool = False) -> bool:
+    """Три окна по часу: воркер, IP и узел целиком.
+
+    dry_run — проверить бюджет, не списывая: одиночная загрузка проверяется
+    и по Content-Length, и по факту; раньше она списывалась дважды и честный
+    воркер упирался в 429 на половине бюджета (аудит-11, F-06).
+    """
     now = time.time()
     size = int(size)
     wid = str(worker_id)
@@ -836,6 +842,8 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None) -> bool:
                 _STATE_HITS_IP[ip] = ip_hits
             _STATE_HITS_ALL[:] = all_hits
             return False
+        if dry_run:
+            return True
         hits.append((now, size))
         all_hits.append((now, size))
         if ip:
@@ -1251,9 +1259,16 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
     # guard'ом и узел встаёт (аудит-8, H1).
     block_tx_limit = min(chain_mod.MAX_TXS_PER_BLOCK,
                          chain_mod.MAX_BLOCK_ENTRIES - 3)
+    used_bytes = 0
     for tid, tx in sorted(items, key=fee_of, reverse=True):
         if len(included) >= block_tx_limit:
             break                     # остаток ждёт следующего блока
+        size = chain_mod.tx_wire_size(tx)
+        if size > chain_mod.MAX_TX_BYTES:
+            drop.append(tid)          # не влезет ни в один блок — мусор
+            continue
+        if used_bytes + size > BLOCK_BYTES_BUDGET:
+            continue                  # в этот блок не влезает, ждёт следующего
         ok, _problems = chain_mod.validate_tx(
             tx, CONFIG["output_dir"], height, confirmations, utxo=utxo)
         if not ok:
@@ -1277,6 +1292,7 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
             utxo[(tid, vout)] = {"value": int(o["value"]),
                                  "address": o["address"], "height": height,
                                  "coinbase": False}
+        used_bytes += size
         fee_total += total_in - sum(int(o["value"]) for o in tx["outputs"])
         # Включённые НЕ удаляем: блок может не собраться (нет wfn, провал
         # проверки, реорг), и тогда работа из мемпула просто исчезла бы.
@@ -1685,10 +1701,19 @@ def _check_secure_transport() -> None:
 
 
 @app.get("/secure/hello")
-def secure_hello():
-    """Публичный ключ узла + самоподпись: клиент запоминает его (TOFU)."""
+def secure_hello(request: Request = None):
+    """Публичный ключ узла + самоподпись: клиент запоминает его (TOFU).
+
+    Эндпоинт публичный (ключ нужен до знакомства), но подпись — ~10 мс CPU:
+    без лимита 100 rps занимают ядро (аудит-11, F-05).
+    """
     if secure is None:
         raise HTTPException(status_code=503, detail="cryptography не установлена")
+    if request is not None and not _ip_rate_ok(
+            "hello", _client_ip(request), HELLO_PER_MIN):
+        raise HTTPException(status_code=429,
+                            detail=f"слишком много запросов: не больше "
+                                   f"{HELLO_PER_MIN} в минуту с одного IP")
     try:
         return secure.hello_payload(_transport_seed())
     except Exception as e:  # noqa: BLE001
@@ -1871,6 +1896,7 @@ def _apply_cluster_settings() -> dict:
 # хост в сети мог дёргать их скриптом, а каждый вызов стоил O(высоты) по
 # диску (аудит 5, H3). Токен-бакет на IP: дешёво и не мешает честному пиру.
 TX_SUBMIT_PER_MIN = 60
+HELLO_PER_MIN = 120          # /secure/hello: подпись ~10 мс CPU
 CHAIN_READ_PER_MIN = 120
 PEERS_PER_MIN = 30
 
@@ -1883,8 +1909,13 @@ def _client_ip(request) -> str:
     return str(getattr(getattr(request, "client", None), "host", "") or "?")
 
 
-def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None) -> bool:
-    """Токен-бакет (kind, ip). per_min <= 0 — лимит выключен."""
+def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
+                dry_run: bool = False) -> bool:
+    """Токен-бакет (kind, ip). per_min <= 0 — лимит выключен.
+
+    dry_run=True — только проверить, не списывая токен (middleware перед
+    чтением тела; списание делает обработчик).
+    """
     if int(per_min) <= 0:
         return True
     burst = int(burst or per_min)
@@ -1896,6 +1927,8 @@ def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None) -> b
         if tokens < 1.0:
             _IP_RATE[(kind, ip)] = (tokens, now)
             return False
+        if dry_run:
+            return True
         _IP_RATE[(kind, ip)] = (tokens - 1.0, now)
         if len(_IP_RATE) > IP_RATE_MAX_KEYS:
             # Сначала чистим старое; если всё свежее (флуд с новых адресов,
@@ -1927,6 +1960,8 @@ def _body_limit_bytes(path: str | None = None) -> int:
     tail = str(path or "").rstrip("/")
     if tail.endswith("/submit-result"):
         return SUBMIT_RESULT_MAX_BYTES
+    if tail.endswith("/tx/submit"):
+        return TX_SUBMIT_MAX_BYTES
     return JSON_BODY_MAX_BYTES
 
 
@@ -1955,6 +1990,17 @@ async def _body_guard(request, call_next):
     except Exception:  # noqa: BLE001
         pass
     if request.method in ("POST", "PUT", "PATCH"):
+        # Лимит частоты — ДО чтения и разбора тела: иначе 8 МБ JSON
+        # разбирались в память раньше, чем срабатывал bucket в обработчике
+        # (аудит-11, F-03).
+        if (request.url.path or "").rstrip("/").endswith("/tx/submit"):
+            ip = _client_ip(request)
+            if not _ip_rate_ok("tx", ip, TX_SUBMIT_PER_MIN, dry_run=True):
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    {"detail": f"слишком много транзакций: не больше "
+                               f"{TX_SUBMIT_PER_MIN} в минуту с одного IP"},
+                    status_code=429)
         limit = _body_limit_bytes(request.url.path)
         declared = request.headers.get("content-length")
         from fastapi.responses import JSONResponse
@@ -2085,6 +2131,14 @@ BUSY = threading.Event()
 MEMPOOL: dict[str, dict] = {}
 MEMPOOL_LOCK = threading.Lock()
 MEMPOOL_MAX_TX = 2_000           # вместе с MAX_TX_BYTES — предел памяти мемпула
+# Бюджет байт на транзакции одного блока: из лимита распакованного блока
+# вычитаем header, dft.json и запас на coinbase. Без него 2000 tx по 46 КБ
+# давали zip больше лимита, блок не читался собственным guard'ом, и узел
+# переставал производить блоки (аудит-11, F-02).
+BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
+                      - chain_mod.MAX_HEADER_BYTES - 1024 * 1024)
+TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # валидная tx <= MAX_TX_BYTES (512 КБ)
+PEER_HEIGHTS_TIMEOUT = 2.0               # опрос высот пира: короткий и параллельный
 MEMPOOL_SAVE_INTERVAL = 2.0      # дебаунс записи (раньше файл писался на каждый submit)
 _MEMPOOL_DIRTY = False
 _MEMPOOL_SAVED_AT = 0.0
@@ -2708,6 +2762,14 @@ def _rate_limit(kind: str, key: str, min_interval: float | None = None):
                 detail=f"{kind}: не чаще раза в {min_interval:g} с",
                 headers={"Retry-After": str(int(wait) + 1)})
         _RATE[(kind, key)] = now
+        if len(_RATE) > 10_000:
+            # Воркеры забываются, а (kind, key) остаются: чистим старое,
+            # потом вытесняем самые давние (аудит-11, F-10).
+            for k, when in list(_RATE.items()):
+                if now - when > 600:
+                    _RATE.pop(k, None)
+            while len(_RATE) > 10_000:
+                _RATE.pop(next(iter(_RATE)))
 
 
 def reset_rate_limits():
@@ -3009,7 +3071,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
                             detail=f"файл состояния больше {limit} байт (n={n})")
     client_ip = _client_ip(request)
     if declared and declared.isdigit() and not _state_quota_ok(
-            str(worker_id), int(declared), ip=client_ip):
+            str(worker_id), int(declared), ip=client_ip, dry_run=True):
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
 
@@ -3309,6 +3371,7 @@ def submit_result(result: TaskResult):
 PEER_TIMEOUT = 10
 PEER_TOL_ENERGY_EV = 0.02
 MAX_PEERS = 64                 # сколько адресов мастер готов держать в списке пиров
+MAX_GOSSIP_ADD = 8             # сколько новых принимаем за один цикл gossip
 PEER_GOSSIP_INTERVAL = 120     # как часто обмениваться адресами с пирами
 # Наблюдаемые в dft.json должны воспроизводиться пиром: пересчёт идёт от ТОЙ ЖЕ
 # плотности тем же CP2K, поэтому допуски на порядок жёстче, чем для энергии.
@@ -3780,6 +3843,58 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
             print(f"[Reorg] ! этап: {e}")
 
 
+def _drop_orphan_frames(removed: list[dict]) -> int:
+    """Удаляет кадры MACE отброшенной ветки.
+
+    Иначе в датасете остаются геометрии, которых нет в цепочке, а keep-best
+    может сохранить «лучший» осиротевший кадр (аудит-11, F-08).
+    """
+    frames = CONFIG["frames_dir"]
+    ids: set[str] = set()
+    dropped = 0
+    for b in removed:
+        try:
+            _h, dft, _t, _n = chain_mod.read_block(b["orphan_path"])
+            coords = np.asarray(dft.get("geometry") or [], dtype=np.float64)
+            if coords.size == 0:
+                continue
+            key = _geometry_key(coords, CONFIG)
+        except Exception:  # noqa: BLE001
+            continue
+        meta_path = os.path.join(frames, f"{key}.json")
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    sid = (json.load(f) or {}).get("struct_id")
+                if sid:
+                    ids.add(str(sid))
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                os.remove(meta_path)
+            except OSError:
+                pass
+        xyz = os.path.join(frames, f"{key}.xyz")
+        if os.path.exists(xyz):
+            try:
+                os.remove(xyz)
+                dropped += 1
+            except OSError:
+                pass
+    if ids:
+        vfile = CONFIG["verified_ids_file"]
+        try:
+            with open(vfile, "r", encoding="utf-8") as f:
+                lines = [ln for ln in f.read().splitlines() if ln not in ids]
+            with open(vfile, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + ("\n" if lines else ""))
+        except OSError:
+            pass
+    if dropped:
+        _rebuild_aggregate_xyz()
+    return dropped
+
+
 def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                   branch: list | None = None) -> dict:
     removed, txs = chain_mod.truncate_chain(element_dir, ancestor)
@@ -3803,6 +3918,12 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             if not ok:
                 raise RuntimeError(f"блок {seq}: {'; '.join(why)}")
             accepted += 1
+        # Кадры отброшенной ветки — только после успешного переключения:
+        # при откате блоки восстанавливаются из orphan, а кадры уже были бы
+        # потеряны.
+        dropped = _drop_orphan_frames(removed)
+        if dropped:
+            print(f"[Reorg] удалено кадров отброшенной ветки: {dropped}")
         print(f"[Reorg] ✓ переключился на ветку {peer} (высота {remote})")
         return {"accepted": accepted, "errors": []}
     except Exception as e:  # noqa: BLE001
@@ -3940,6 +4061,9 @@ def _gossip_peers() -> list[str]:
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])]
     added: list[str] = []
     candidates: list[str] = []
+    # Ответ /peers — данные чужого узла: без лимита один пир добавлял 5000
+    # адресов, и мастер часами опрашивал их под BUSY (аудит-11, F-04).
+    max_add = MAX_GOSSIP_ADD
     for peer in list(known):
         if len(known) + len(added) >= MAX_PEERS:
             break
@@ -3952,7 +4076,11 @@ def _gossip_peers() -> list[str]:
             remote = r.json().get("peers") or []
         except Exception:  # noqa: BLE001
             continue
+        if len(added) >= max_add:
+            break
         for url in remote:
+            if len(added) >= max_add or len(known) + len(added) >= MAX_PEERS:
+                break
             normalized = _normalize_peer(url)
             if (not normalized or normalized in known
                     or normalized in added or normalized in candidates):
@@ -4000,22 +4128,35 @@ def sync_all_peers() -> list[dict]:
 
 
 def _peer_heights() -> list[tuple[str, int]]:
-    """Высоты здоровых пиров (недоступные/плохие временно исключены)."""
+    """Высоты здоровых пиров: параллельно и с коротким таймаутом.
+
+    Последовательный опрос 60 пиров с таймаутом 10 с держал BUSY десять
+    минут (аудит-11, F-04).
+    """
     now = time.time()
-    out = []
-    for peer in list(CONFIG.get("peers") or []):
-        if _BAD_PEERS.get(peer, 0) > now:
-            continue
+    peers = [p for p in (CONFIG.get("peers") or [])
+             if _BAD_PEERS.get(p, 0) <= now]
+    if not peers:
+        return []
+
+    def one(peer):
         try:
-            r = _peer_get(f"{peer}/chain/height")
+            r = _peer_get(f"{peer}/chain/height", timeout=PEER_HEIGHTS_TIMEOUT)
             r.raise_for_status()
             info = r.json()
         except Exception:  # noqa: BLE001
-            continue
+            return None
         if info.get("element") != CONFIG["element"]:
-            continue
-        out.append((peer, int(info.get("height", 0))))
-    return out
+            return None
+        try:
+            return peer, int(info.get("height", 0))
+        except (TypeError, ValueError):
+            return None
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
+        results = list(ex.map(one, peers))
+    return [r for r in results if r is not None]
 
 
 def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
@@ -4026,33 +4167,35 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
     """
     accepted = 0
     rounds = 0
-    BUSY.set()
-    try:
-        while rounds < max_rounds:
-            local, _ = _local_head()
-            heights = _peer_heights()
-            if not heights:
-                return {"ok": True, "height": local, "rounds": rounds,
-                        "accepted": accepted}
-            peer, remote = max(heights, key=lambda x: x[1])
-            if remote <= local:
-                return {"ok": True, "height": local, "rounds": rounds,
-                        "accepted": accepted}
-
-            print(f"[CatchUp] у {peer} высота {remote} > локальной {local} — догоняю")
-            res = sync_from_peer(peer)
-            rounds += 1
-            accepted += res.get("accepted", 0)
-            if not res.get("ok") or res.get("accepted", 0) == 0:
-                _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
-                print(f"[CatchUp] {peer} не догнан ({res.get('errors')}), "
-                      f"исключаю на {BAD_PEER_COOLDOWN} с")
-
+    while rounds < max_rounds:
+        # Опрос высот — ДО BUSY: недоступные пиры не должны останавливать
+        # выдачу задач (аудит-11, F-04).
         local, _ = _local_head()
-        return {"ok": False, "height": local, "rounds": rounds,
-                "accepted": accepted}
-    finally:
-        BUSY.clear()
+        heights = _peer_heights()
+        if not heights:
+            return {"ok": True, "height": local, "rounds": rounds,
+                    "accepted": accepted}
+        peer, remote = max(heights, key=lambda x: x[1])
+        if remote <= local:
+            return {"ok": True, "height": local, "rounds": rounds,
+                    "accepted": accepted}
+
+        print(f"[CatchUp] у {peer} высота {remote} > локальной {local} — догоняю")
+        BUSY.set()
+        try:
+            res = sync_from_peer(peer)
+        finally:
+            BUSY.clear()
+        rounds += 1
+        accepted += res.get("accepted", 0)
+        if not res.get("ok") or res.get("accepted", 0) == 0:
+            _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
+            print(f"[CatchUp] {peer} не догнан ({res.get('errors')}), "
+                  f"исключаю на {BAD_PEER_COOLDOWN} с")
+
+    local, _ = _local_head()
+    return {"ok": False, "height": local, "rounds": rounds,
+            "accepted": accepted}
 
 
 def _announce_to_peers(height: int):
@@ -4078,6 +4221,11 @@ def _tx_shape_problem(tx: dict) -> str | None:
     """
     if not isinstance(tx, dict):
         return "tx — не объект"
+    # Только известные поля: «pad» на 8 МБ меняет txid и раздувает блок
+    # (аудит-11, F-01).
+    shape = chain_mod.tx_shape_problems(tx)
+    if shape:
+        return "; ".join(shape[:2])
     if tx.get("type") != "transfer":
         return "транзакция не transfer"
     inputs = tx.get("inputs")
@@ -4197,17 +4345,25 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
 
 @app.get("/tx/mempool")
-def tx_mempool(request: Request = None):
+def tx_mempool(request: Request = None, full: int = 0):
+    """Мемпул: по умолчанию только txid (публично), тела — с loopback.
+
+    Полные тела всех tx — усилитель памяти: при мемпуле в сотни МБ любой
+    незалогиненный клиент получал копию (аудит-11, F-07).
+    """
     if request is not None and not _ip_rate_ok(
             "mempool", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
                             detail=f"слишком много запросов: не больше "
                                    f"{CHAIN_READ_PER_MIN} в минуту")
-    """Транзакции в мемпуле. `txs` — полные тела, чтобы кошелёк мог их показать."""
     with MEMPOOL_LOCK:
         txs = [dict(tx) for tx in MEMPOOL.values()]
     txs.sort(key=lambda t: t.get("txid") or "")
-    return {"count": len(txs), "txids": [t.get("txid") for t in txs], "txs": txs}
+    out = {"count": len(txs), "txids": [t.get("txid") for t in txs]}
+    ip = _client_ip(request) if request is not None else ""
+    if full and ip in ("127.0.0.1", "::1", "localhost", "testclient"):
+        out["txs"] = txs
+    return out
 
 
 @app.get("/work/height")
@@ -4332,7 +4488,6 @@ def chain_announce(a: Announce):
 ADMIN_TOKEN = os.environ.get("MASTER_ADMIN_TOKEN", "").strip()
 ADMIN_SETTINGS = {
     "verbose_cp2k": bool,
-    "restart_max_mb": int,
     "atom_diameter": float,
     # coinbase_confirmations — настройка кошелька (wallet.py --set-confirmations),
     # не мастера: из админ-API убрана.
@@ -4629,6 +4784,9 @@ def _main_impl():
     # Порт: --port важнее, иначе из config.json, иначе 8000
     port = args.port
     _master_password.override = args.password
+    if args.password:
+        print("[Master] ⚠ пароль передан в --password: он виден в ps и "
+              "/proc/<pid>/cmdline. Используйте MASTER_PASSWORD.")
 
     global CONFIG, pending_tasks, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")

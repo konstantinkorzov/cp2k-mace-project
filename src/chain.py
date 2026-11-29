@@ -964,12 +964,18 @@ def write_block(element_dir: str, system: str, n_atoms: int,
 
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr(HEADER_NAME, json.dumps(header, ensure_ascii=False, indent=2))
+        # Компактно: размер файла обязан совпадать с тем, что проверяли при
+        # приёме tx. С indent=2 та же tx была на 2.5% больше и не проходила
+        # MAX_TX_BYTES уже в собственном блоке (аудит-11, F-01).
+        z.writestr(HEADER_NAME, json.dumps(header, ensure_ascii=False,
+                                           separators=(",", ":")))
         if dft is not None:
-            z.writestr(DFT_NAME, json.dumps(dft, ensure_ascii=False, indent=2))
+            z.writestr(DFT_NAME, json.dumps(dft, ensure_ascii=False,
+                                            separators=(",", ":")))
         for idx, tx in enumerate(transactions):
             fname = f"tx-{idx:04d}-{tx.get('type', 'tx')}.json"
-            z.writestr(fname, json.dumps(tx, ensure_ascii=False, indent=2))
+            z.writestr(fname, json.dumps(tx, ensure_ascii=False,
+                                         separators=(",", ":")))
     os.replace(tmp, path)
     _BLOCK_ID_CACHE.clear()
     return path
@@ -1025,6 +1031,38 @@ MAX_OUTPUTS_PER_TX = 512
 # Предел списка проблем: один мусорный блок не должен генерировать миллионы
 # строк (память и лог).
 MAX_TX_PROBLEMS = 200
+# Разрешённые поля транзакции. Любое «своё» поле (например, padding на 8 МБ)
+# меняет txid и раздувает блок: такая tx должна отвергаться, а не занимать
+# место в мемпуле и в zip (аудит-11, F-01/M3).
+TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid", "height"})
+TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature", "coinbase"})
+TX_OUTPUT_KEYS = frozenset({"value", "address"})
+
+
+def tx_shape_problems(tx) -> list[str]:
+    """Форма транзакции: только известные поля верхнего уровня."""
+    if not isinstance(tx, dict):
+        return ["tx — не объект"]
+    problems = []
+    extra = set(tx) - TX_ALLOWED_KEYS - {"_file"}
+    if extra:
+        problems.append(f"неизвестные поля транзакции: {sorted(extra)}")
+    for i in tx.get("inputs") or []:
+        if isinstance(i, dict):
+            extra_i = set(i) - TX_INPUT_KEYS
+            if extra_i:
+                problems.append(f"неизвестные поля входа: {sorted(extra_i)}")
+    for o in tx.get("outputs") or []:
+        if isinstance(o, dict):
+            extra_o = set(o) - TX_OUTPUT_KEYS
+            if extra_o:
+                problems.append(f"неизвестные поля выхода: {sorted(extra_o)}")
+    return problems
+
+
+def tx_wire_size(tx: dict) -> int:
+    """Размер tx в той же сериализации, в которой она ляжет в блок."""
+    return len(json.dumps(tx, ensure_ascii=False, separators=(",", ":")))
 
 
 def _is_number(value) -> bool:
@@ -1372,6 +1410,9 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     seen_tids: set[str] = set()
     for tx in txs:
         problems_before = len(problems)
+        # Форма до любых дорогих проверок: неизвестное поле — это либо мусор,
+        # либо попытка раздуть блок (аудит-11, F-01).
+        problems.extend(f"{label}: {p}" for p in tx_shape_problems(tx))
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(f"{label}: txid транзакции не совпадает с содержимым")
