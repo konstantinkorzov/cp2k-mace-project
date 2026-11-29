@@ -756,7 +756,12 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
 
     total_in = 0
     seen = set()
+    bad_sigs = 0
     for i in inputs:
+        if bad_sigs >= MAX_BAD_SIGNATURES:
+            problems.append(f"неверных подписей больше {MAX_BAD_SIGNATURES} — "
+                            f"проверка прекращена")
+            break
         # Тот же ключ, что у блока (_input_key). Раньше здесь стоял
         # int(i.get("vout", -1)), и tx с "vout": "0" проходила мемпул, но
         # делала блок невалидным: мастер собирал блок, тот уезжал в карантин,
@@ -795,8 +800,10 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
             continue
         if crypto.address_from_public(pub) != info["address"]:
             problems.append(f"вход {key}: ключ не соответствует адресу")
+            bad_sigs += 1
         elif not crypto.verify(pub, bytes.fromhex(tid), sig):
             problems.append(f"вход {key}: неверная подпись")
+            bad_sigs += 1
 
     outputs = tx.get("outputs") or []
     if not outputs:
@@ -1031,6 +1038,10 @@ MAX_OUTPUTS_PER_TX = 512
 # Предел списка проблем: один мусорный блок не должен генерировать миллионы
 # строк (память и лог).
 MAX_TX_PROBLEMS = 200
+# Ранний выход: валидная tx не имеет ни одной неверной подписи, поэтому после
+# нескольких неудач проверять остальные входы бессмысленно. Без этого 512
+# входов = 512 полных Ed25519 (~2.4 с CPU) на один /tx/submit (аудит-12, H-02).
+MAX_BAD_SIGNATURES = 16
 # Разрешённые поля транзакции. Любое «своё» поле (например, padding на 8 МБ)
 # меняет txid и раздувает блок: такая tx должна отвергаться, а не занимать
 # место в мемпуле и в zip (аудит-11, F-01/M3).
@@ -1408,6 +1419,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
 
     block_fee = 0
     seen_tids: set[str] = set()
+    bad_sigs = 0
     for tx in txs:
         problems_before = len(problems)
         # Форма до любых дорогих проверок: неизвестное поле — это либо мусор,
@@ -1439,6 +1451,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
             continue
         total_in = 0
         for i in inputs or []:
+            if bad_sigs >= MAX_BAD_SIGNATURES:
+                problems.append(f"{label}: неверных подписей больше "
+                                f"{MAX_BAD_SIGNATURES} — проверка прекращена")
+                break
             key = _input_key(i)
             if key is None:
                 problems.append(f"{label}: вход {str(i)[:40]}… некорректен "
@@ -1466,8 +1482,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 continue
             if crypto.address_from_public(pub) != info["address"]:
                 problems.append(f"{label}: вход {key}: ключ не соответствует адресу")
+                bad_sigs += 1
             elif not crypto.verify(pub, bytes.fromhex(tid), sig):
                 problems.append(f"{label}: вход {key}: неверная подпись")
+                bad_sigs += 1
 
         total_out = sum_outputs(tx)
         if total_in < total_out:

@@ -88,7 +88,12 @@ class SecureASGIMiddleware:
         declared = headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             return await _reply(send, 413, {"detail": "конверт слишком большой"})
-        body = await _read_body(receive, cap)
+        try:
+            body = await _read_body(receive, cap)
+        except ValueError as e:
+            # Превышение лимита — это 413, а не 500/обрыв соединения
+            # (аудит-12, L-02).
+            return await _reply(send, 413, {"detail": str(e)})
         try:
             env = json.loads(body.decode("utf-8"))
         except Exception:

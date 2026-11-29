@@ -159,6 +159,11 @@ function register(app) {
         }
         attempts.delete(ip);
         issue(req, res, 'admin');
+        // Пароль из файла больше не нужен: после первого входа он только
+        // лежит открытым текстом (аудит-12, L-03).
+        try {
+            fs.unlinkSync(path.join(RESULTS_DIR, 'webui_admin_password.txt'));
+        } catch (e) { /* файла нет — уже удалён */ }
         res.redirect('/');
     });
 

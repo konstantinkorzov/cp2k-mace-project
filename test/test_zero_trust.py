@@ -1835,6 +1835,71 @@ def audit11_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit12_tests():
+    print("\n--- 42. Аудит 12: подписи, gossip, тикеты ---")
+    # H-02: ранний выход после 16 неверных подписей
+    tmp = tempfile.mkdtemp(prefix="sig_")
+    try:
+        u = {}
+        for i in range(32):
+            u[(f"{i:064x}", 0)] = {"value": 1000, "address": "cd" * 32,
+                                   "height": 1, "coinbase": False}
+        tx = {"type": "transfer",
+              "inputs": [{"txid": f"{i:064x}", "vout": 0,
+                          "public_key": "11" * 32, "signature": "22" * 64}
+                         for i in range(32)],
+              "outputs": [{"value": 1, "address": "cd" * 32}]}
+        tx["txid"] = chain.txid_of(tx)
+        ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u)
+        check("H-02: после 16 неверных подписей проверка прекращается",
+              (not ok) and any("проверка прекращена" in p for p in pr),
+              pr[:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # M-03: gossip ограничивает и принятые, и кандидатов
+    class _R:
+        status_code = 200
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"peers": [f"http://10.9.0.{i}:8000" for i in range(1000)]}
+
+    old_get, old_master = main._peer_get, main._peer_is_master
+    old_p1, old_p2 = main._persist_peers, main._persist_candidates
+    saved_peers = list(main.CONFIG.get("peers") or [])
+    try:
+        main._peer_get = lambda url, params=None, timeout=None: _R()
+        main._peer_is_master = lambda url: True
+        main._persist_peers = lambda *a, **k: None
+        main._persist_candidates = lambda *a, **k: None
+        main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
+        added = main._gossip_peers()
+        check("M-03: за цикл принимается не больше MAX_GOSSIP_ADD",
+              len(added) <= main.MAX_GOSSIP_ADD, len(added))
+        main._peer_is_master = lambda url: False
+        got = []
+        main._persist_candidates = lambda c: got.extend(c)
+        main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
+        main._gossip_peers()
+        check("M-03: кандидатов за цикл не больше лимита",
+              len(got) <= main.MAX_GOSSIP_CANDIDATES, len(got))
+    finally:
+        main._peer_get, main._peer_is_master = old_get, old_master
+        main._persist_peers, main._persist_candidates = old_p1, old_p2
+        main.CONFIG["peers"] = saved_peers
+
+    # L-01: словарь тикетов ограничен
+    main._STATE_TICKETS.clear()
+    for _ in range(10_100):
+        main._issue_state_ticket("w")
+    check("L-01: словарь тикетов ограничен",
+          len(main._STATE_TICKETS) <= 10_000, len(main._STATE_TICKETS))
+    main._STATE_TICKETS.clear()
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -4433,8 +4498,14 @@ def worker_registry_tests():
     main.worker_by_pubkey.clear()
     try:
         main.MAX_REGISTERED_WORKERS = 2
-        main._register_worker("c1", "cap_a", "p1", verified=True)
-        main._register_worker("c2", "cap_b", "p2", verified=True)
+        r1 = main._register_worker("c1", "cap_a", "p1", verified=True)
+        r2 = main._register_worker("c2", "cap_b", "p2", verified=True)
+        # Оба заняты задачами — вытеснять некого: третий получает 503.
+        main.active_tasks.clear()
+        main.active_tasks["s1"] = {"worker_id": r1["worker_id"], "task": {},
+                                   "time_sent": 0}
+        main.active_tasks["s2"] = {"worker_id": r2["worker_id"], "task": {},
+                                   "time_sent": 0}
         try:
             main._register_worker("c3", "cap_c", "p3", verified=True)
             check("потолок воркеров соблюдается", False)
@@ -4442,6 +4513,12 @@ def worker_registry_tests():
             check("потолок воркеров соблюдается",
                   getattr(e, "status_code", None) == 503, str(e))
         check("при отказе старые воркеры целы", len(main.registered_workers) == 2)
+        # Аудит-12, M-01: простаивающие keyed-воркеры вытесняются, 503 не вечен.
+        main.active_tasks.clear()
+        r3 = main._register_worker("c3", "cap_c", "p3", verified=True)
+        check("keyed-idle вытесняются при переполнении",
+              r3.get("status") == "ok" and len(main.registered_workers) == 2,
+              (r3.get("status"), len(main.registered_workers)))
     finally:
         main.MAX_REGISTERED_WORKERS = saved_cap
         main.registered_workers.clear()
@@ -4529,6 +4606,7 @@ def _run_tests():
     chain_tests()
     wire_tests()
     audit11_tests()
+    audit12_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

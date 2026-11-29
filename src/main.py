@@ -1106,6 +1106,10 @@ def verify_state_payload(cfg, task: dict, payload: dict, issued: dict | None = N
             if size > max_bytes:
                 return fail(f"файл состояния {size} байт > лимита {max_bytes}")
 
+        # Обязательство на ИМЕННО проверяемое состояние: блок обязан
+        # записать этот файл, а не то, что лежит в payload (аудит-12, H-01).
+        checked_sha256 = chain_mod.sha256_file(wfn_path)
+
         head = cp2k_runner.parse_wfn_header(wfn_path)
         if not head["ok"]:
             return fail(f"синтаксис состояния: {head['reason']}")
@@ -1198,6 +1202,9 @@ def verify_state_payload(cfg, task: dict, payload: dict, issued: dict | None = N
             },
             "s_master": None,
             "deep_checked": True,
+            # sha файла, от которого считались E/силы: запись блока берёт
+            # только его (аудит-12, H-01).
+            "state_sha256": checked_sha256,
         }
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
@@ -1344,14 +1351,25 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         if info is not None:
             info["reason"] = reason
 
-    raw = payload.get("wfn_b64")
+    # Источник состояния — ТОЛЬКО то, что проверил verify_state_payload.
+    # Раньше base64 отсюда декодировался безусловно, без лимита: 8.5 МиБ
+    # подменяли проверенный файл, блок публиковался с чужим sha, пиры его
+    # отвергали, и мастер оставался в изолированной ветке (аудит-12, H-01).
+    checked_sha = str((verdict or {}).get("state_sha256")
+                      or payload.get("state_sha256") or "").lower()
     wfn_bytes = None
-    if raw:
-        try:
-            wfn_bytes = base64.b64decode(raw)
-        except Exception as e:  # noqa: BLE001
-            print(f"[Master] ! wfn_b64 не декодируется: {e}")
-            _fail(f"wfn_b64 не декодируется: {e}")
+    wfn_path = None
+    if re.fullmatch(r"[0-9a-f]{64}", checked_sha):
+        wfn_path = _incoming_state_path(checked_sha)
+    if wfn_path is None:
+        wfn_bytes = _decode_wfn_b64(payload)      # тот же лимит, что в проверке
+        if wfn_bytes is None:
+            print("[Master] ! нет проверенного файла состояния — блок не создан")
+            _fail("нет проверенного файла состояния")
+            return None
+        if checked_sha and sha256_bytes(wfn_bytes) != checked_sha:
+            print("[Master] ! состояние в блоке не совпадает с проверенным")
+            _fail("состояние блока не совпадает с проверенным")
             return None
 
     struct_id = task_data["struct_id"]
@@ -1363,14 +1381,13 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
             wfn_path = os.path.join(td, f"{struct_id}.wfn")
             with open(wfn_path, "wb") as f:
                 f.write(wfn_bytes)
-        else:
-            wfn_path = _incoming_state_path(payload.get("state_sha256"))
-            if not wfn_path:
-                print("[Master] ! нет файла состояния — блок не создан")
-                _fail("нет файла состояния (state_sha256)")
-                return None
         # store_blob сам сжимает (если есть выигрыш) и хэширует НЕсжатые байты
         state_sha, state_rel = chain_mod.store_blob(CONFIG["output_dir"], wfn_path)
+    if checked_sha and state_sha != checked_sha:
+        print(f"[Master] ✗ состояние блока {state_sha[:12]}… != проверенного "
+              f"{checked_sha[:12]}… — блок не создан")
+        _fail("состояние блока не совпадает с проверенным")
+        return None
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
@@ -1743,6 +1760,8 @@ def _issue_state_ticket(worker_id: str) -> str:
         for t, (_w, ts) in list(_STATE_TICKETS.items()):
             if now - ts > STATE_TICKET_TTL:
                 _STATE_TICKETS.pop(t, None)
+        while len(_STATE_TICKETS) >= 10_000:
+            _STATE_TICKETS.pop(next(iter(_STATE_TICKETS)))
         _STATE_TICKETS[ticket] = (str(worker_id), now)
     return ticket
 
@@ -1762,6 +1781,9 @@ def state_ticket(worker_id: str, session: str | None = None,
                  struct_id: str | None = None):
     """Тикет на одну загрузку .wfn (сессия проверяется, дальше её не светим)."""
     _auth_worker(worker_id, session)
+    # Тикет — бесплатный ресурс: без лимита словарь рос как TTL × частота
+    # запросов (аудит-12, L-01).
+    _rate_limit("ticket", str(worker_id), 6.0)
     return {"ticket": _issue_state_ticket(worker_id), "ttl": STATE_TICKET_TTL}
 
 
@@ -2274,9 +2296,15 @@ def _prune_mempool(reason: str = "") -> int:
 
 
 @app.get("/queue-status")
-def queue_status():
+def queue_status(request: Request = None):
+    """Сводка очереди. `active_details` — только локально.
+
+    Снаружи это адресная карта задач и воркеров: struct_id + возраст
+    (аудит-12, I-01).
+    """
+    local = True if request is None else _is_loopback_client(request)
     with task_queue_lock:
-        return {
+        out = {
             "pending": len(pending_tasks),
             "active": len(active_tasks),
             "verifying": len(verifying_tasks),
@@ -2287,7 +2315,9 @@ def queue_status():
             "workers": sorted(registered_workers.keys()),
             # Задача возвращается в очередь, если воркер молчит дольше этого
             "worker_lease_sec": WORKER_LEASE_SEC,
-            "active_details": {
+        }
+        if local:
+            out["active_details"] = {
                 sid: {
                     "worker_id": info["worker_id"],
                     "age_sec": round(time.time() - info["time_sent"], 1),
@@ -2295,8 +2325,8 @@ def queue_status():
                     "attempts": info["task"].get("attempts", 0),
                 }
                 for sid, info in active_tasks.items()
-            },
-        }
+            }
+        return out
 
 
 def _worker_last_seen(info: dict) -> float:
@@ -2451,6 +2481,20 @@ def _evict_workers_locked(now: float) -> int:
             if not rec.get("pubkey_hash"):
                 _drop_worker_locked(wid, "нет ключа, мастер перегружен")
                 dropped += 1
+    if len(registered_workers) >= MAX_REGISTERED_WORKERS:
+        # 200 подписанных, но простаивающих воркеров забивали таблицу навсегда
+        # (heartbeat обновлял last_seen). Вытесняем самых давно не работавших
+        # без активных задач — они перерегистрируются при следующем heartbeat
+        # (аудит-12, M-01).
+        busy = {info.get("worker_id") for info in active_tasks.values()}
+        for wid, rec in sorted(registered_workers.items(),
+                               key=lambda kv: float(kv[1].get("last_seen") or 0.0)):
+            if len(registered_workers) < MAX_REGISTERED_WORKERS:
+                break
+            if wid in busy:
+                continue
+            _drop_worker_locked(wid, "простаивает, мастер перегружен")
+            dropped += 1
     return dropped
 
 
@@ -3372,6 +3416,9 @@ PEER_TIMEOUT = 10
 PEER_TOL_ENERGY_EV = 0.02
 MAX_PEERS = 64                 # сколько адресов мастер готов держать в списке пиров
 MAX_GOSSIP_ADD = 8             # сколько новых принимаем за один цикл gossip
+# Кандидатов тоже ограничиваем: иначе пир отдаёт 1000 URL, и на каждый идёт
+# исходящий HTTP-проверка (blind SSRF + минуты занятости) — аудит-12, M-03.
+MAX_GOSSIP_CANDIDATES = 8
 PEER_GOSSIP_INTERVAL = 120     # как часто обмениваться адресами с пирами
 # Наблюдаемые в dft.json должны воспроизводиться пиром: пересчёт идёт от ТОЙ ЖЕ
 # плотности тем же CP2K, поэтому допуски на порядок жёстче, чем для энергии.
@@ -3741,12 +3788,13 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                   f"(E={res['energy_ev']:.6f} eV), блок записан")
             return True, []
         finally:
-            # Мусор от непринятого блока не должен оставаться на диске.
+            # НЕ удаляем blob: при двух параллельных синках проигравший
+            # удалял файл уже принятого блока, и цепочка становилась
+            # нечитаемой (аудит-12, M-04). Content-addressed мусор от
+            # непринятых блоков дешевле, чем потерянный state; пир, который
+            # шлёт мусор, уходит в карантин по _bad_peer.
             if created_blob and not accepted:
-                try:
-                    os.remove(blob_path)
-                except OSError:
-                    pass
+                print(f"[Master] blob {sha[:12]}… оставлен (блок не принят)")
 
 
 def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
@@ -3789,6 +3837,42 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
+    """Фаза 1 реорга: скачать blob'ы и проверить блоки ветки БЕЗ отката.
+
+    Откат — дорогая и опасная операция (orphan/, перестройка индекса). Пир не
+    должен заставлять её делать одним анонсом, чтобы потом «не отдать blob»
+    (аудит-12, M-02).
+    """
+    element_dir = CONFIG["output_dir"]
+    start = int(ancestor) + 1
+    utxo = chain_mod.utxo_set(element_dir, before_seq=start)
+    prev = chain_mod.previous_hash(element_dir, start)
+    td = tempfile.mkdtemp(prefix="precheck_")
+    try:
+        for seq, data in branch:
+            path = os.path.join(td, f"{seq}.zip")
+            with open(path, "wb") as f:
+                f.write(data)
+            header, _dft, txs, _names = chain_mod.read_block_bytes(data)
+            sha = str(header.get("state_sha256") or "")
+            n_atoms = int(header.get("n_atoms") or 0)
+            blob_abs = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
+            if not os.path.exists(blob_abs):
+                if _fetch_blob(peer, sha, n_atoms) is None:
+                    raise RuntimeError(f"блок {seq}: пир не отдал blob {sha[:12]}…")
+            v = chain_mod.verify_block(element_dir, path, expected_seq=seq,
+                                       expected_prev=prev, utxo=utxo)
+            if not v["ok"]:
+                raise RuntimeError(f"блок {seq}: {'; '.join(v['problems'][:2])}")
+            # Выходы нужны следующему блоку ветки (UTXO строится по ходу).
+            chain_mod._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
+                                 height=seq, n_atoms=n_atoms)
+            prev = str(header.get("block_id") or prev)
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
+
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     """
     Переключает локальную цепочку на ветку пира: откат до ancestor,
@@ -3822,6 +3906,15 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
             _bad_peer(peer, "ветка больше бюджета реорга")
             return {"accepted": 0, "errors": ["ветка больше бюджета реорга"]}
         branch.append((seq, data))
+
+    # Фаза 1: проверка ветки до отката. Не прошла — свою цепочку не трогаем.
+    try:
+        _precheck_branch(peer, ancestor, branch)
+    except Exception as e:  # noqa: BLE001
+        _bad_peer(peer, f"ветка не прошла предпроверку: {e}")
+        print(f"[Reorg] ✗ {peer}: ветка не прошла предпроверку ({e}) — "
+              f"своя цепочка не тронута")
+        return {"accepted": 0, "errors": [f"ветка не прошла предпроверку: {e}"]}
 
     BUSY.set()
     try:
@@ -4073,7 +4166,7 @@ def _gossip_peers() -> list[str]:
             r = _peer_get(f"{peer}/peers")
             if r.status_code != 200:
                 continue
-            remote = r.json().get("peers") or []
+            remote = list(r.json().get("peers") or [])[:MAX_PEERS * 2]
         except Exception:  # noqa: BLE001
             continue
         if len(added) >= max_add:
@@ -4088,6 +4181,8 @@ def _gossip_peers() -> list[str]:
             if not netpolicy.url_allowed(normalized):
                 print(f"[Peer] отвергнут адрес из gossip: {normalized!r}")
                 continue
+            if len(candidates) >= MAX_GOSSIP_CANDIDATES:
+                break
             if not _peer_is_master(normalized):
                 candidates.append(normalized)
                 continue
