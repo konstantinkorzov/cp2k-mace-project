@@ -832,6 +832,21 @@ def _state_quota_left(worker_id: str, ip: str | None = None) -> int:
     return max(0, int(min(left_w, left_ip, left_all)))
 
 
+def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> None:
+    """Вернуть неиспользованный резерв квоты (отрицательная запись в окне)."""
+    size = int(size)
+    if size <= 0:
+        return
+    now = time.time()
+    wid = str(worker_id)
+    ip = str(ip or "")
+    with _STATE_LOCK:
+        _STATE_HITS.setdefault(wid, []).append((now, -size))
+        if ip:
+            _STATE_HITS_IP.setdefault(ip, []).append((now, -size))
+        _STATE_HITS_ALL.append((now, -size))
+
+
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                     dry_run: bool = False) -> bool:
     """Три окна по часу: воркер, IP и узел целиком.
@@ -1425,7 +1440,6 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
               f"{checked_sha[:12]}… — блок не создан")
         _fail("состояние блока не совпадает с проверенным")
         return None
-    _blob_mark_used(state_rel)
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
@@ -1555,6 +1569,9 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         _fail("блок не прошёл проверку: " + "; ".join(v["problems"][:2]))
         return None
 
+    # Blob считается используемым только после успешной проверки и записи
+    # блока: при отказе ниже (quarantine) он должен уйти в GC (аудит-16, L-03).
+    _blob_mark_used(state_rel)
     print(f"[Master] ⛓ блок {os.path.basename(path)}: blob {state_sha[:12]}…, "
           f"эмиссия {total:d} (мастер "
           f"{total - (worker_share if worker_address else 0):d}"
@@ -1574,7 +1591,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         info["reward_paid"] = bool(worker_address)
         info["emission"] = int(total)
         info["worker_share"] = int(worker_share) if worker_address else 0
-        info["coinbase_txid"] = (txs[0].get("txid") if txs else None)
+        info["coinbase_txid"] = (chain_mod.txid_of(txs[0]) if txs else None)
     return path
 
 
@@ -2340,7 +2357,22 @@ def _blob_gc() -> int:
     return removed
 
 
-def _blob_gc_loop(interval: float = 600.0) -> None:
+def _blobs_size() -> int:
+    d = chain_mod.blobs_dir(CONFIG["output_dir"])
+    total = 0
+    try:
+        with os.scandir(d) as it:
+            for e in it:
+                try:
+                    total += e.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        return 0
+    return total
+
+
+def _blob_gc_loop(interval: float = 120.0) -> None:
     while True:
         time.sleep(interval)
         try:
@@ -3325,10 +3357,12 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=413,
                             detail=f"файл состояния больше {limit} байт "
                                    f"(лимит состояния или остаток квоты, n={n})")
-    if declared and declared.isdigit() and not _state_quota_ok(
-            str(worker_id), int(declared), ip=client_ip, dry_run=True):
+    # Резервируем максимум под локом: иначе N параллельных chunked-загрузок
+    # получают один и тот же остаток и вместе пишут N × лимит (аудит-16, L-02).
+    if not _state_quota_ok(str(worker_id), limit, ip=client_ip):
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
+    reserved = limit
 
     tmp = os.path.join(_incoming_dir(), f"{os.urandom(8).hex()}.part")
     h = hashlib.sha256()
@@ -3348,12 +3382,14 @@ async def submit_state(request: Request, worker_id: str | None = None,
         sha = h.hexdigest()
         os.replace(tmp, os.path.join(_incoming_dir(), f"{sha}.wfn"))
     except HTTPException:
+        _state_quota_refund(str(worker_id), reserved, client_ip)
         try:
             os.remove(tmp)
         except OSError:
             pass
         raise
     except Exception as e:  # noqa: BLE001
+        _state_quota_refund(str(worker_id), reserved, client_ip)
         try:
             os.remove(tmp)
         except OSError:
@@ -3361,13 +3397,9 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=500, detail=str(e))
 
     _incoming_sweep()
-    if not _state_quota_ok(str(worker_id), int(total), ip=client_ip):
-        try:
-            os.remove(os.path.join(_incoming_dir(), f"{sha}.wfn"))
-        except OSError:
-            pass
-        raise HTTPException(status_code=429,
-                            detail="квота загрузок состояния исчерпана")
+    # Списано ровно total: возвращаем неиспользованный резерв.
+    if int(total) < reserved:
+        _state_quota_refund(str(worker_id), reserved - int(total), client_ip)
     removed = _incoming_trim()
     if removed:
         print(f"[Master] incoming: удалено {removed} старых загрузок (лимит каталога)")
@@ -3735,10 +3767,15 @@ def _peer_client():
 
 
 def _peer_url_ok(url: str) -> bool:
-    """Пир не ходит в админ-API: иначе loopback-пир открывал бы его без токена."""
-    from urllib.parse import urlsplit
-    path = urlsplit(str(url)).path or "/"
-    return not path.rstrip("/").startswith("/admin")
+    """Пир не ходит в админ-API.
+
+    Сравниваем ДЕКОДИРОВАННЫЕ сегменты: `/%61dmin/peers`, `//admin/peers`,
+    `/./admin/peers` обходили сырое сравнение (аудит-16, L-01).
+    """
+    from urllib.parse import unquote, urlsplit
+    raw = urlsplit(str(url)).path or "/"
+    segments = [s for s in unquote(raw).split("/") if s and s != "."]
+    return not (segments and segments[0].lower() == "admin")
 
 
 def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
@@ -3789,6 +3826,13 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
     if not _re.fullmatch(r"[0-9a-f]{64}", str(sha or "")):
         return None
     limit = consensus.max_state_bytes(n_atoms or 2)
+    # Жёсткая квота каталога: BLOBS_MAX_BYTES раньше только логировался
+    # (аудит-16, L-04). При исчерпании честный блок будет отвергнут — но
+    # диск не выжигается; GC освобождает непривязанные.
+    if _blobs_size() >= BLOBS_MAX_BYTES:
+        print(f"[Blobs] бюджет {BLOBS_MAX_BYTES // (1024**2)} МБ исчерпан — "
+              f"blob не качаю")
+        return None
     dst = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
@@ -4146,13 +4190,24 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
             header, _dft, txs, _names = chain_mod.read_block_bytes(data)
             sha = str(header.get("state_sha256") or "")
             n_atoms = int(header.get("n_atoms") or 0)
+            # n_atoms — из чужого заголовка: без гейта пир выбирает и лимит
+            # скачивания, и O(n²) геометрию (аудит-16, H-01). Сверяем с
+            # расписанием ДО blob и verify_block.
+            expected_n = _expected_n_atoms(seq)
+            if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
+                raise RuntimeError(f"блок {seq}: n_atoms {n_atoms} вне "
+                                   f"1..{consensus.MAX_N_ATOMS}")
+            if n_atoms != expected_n:
+                raise RuntimeError(f"блок {seq}: n_atoms {n_atoms} != расписания "
+                                   f"{expected_n}")
             blob_abs = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if _fetch_blob(peer, sha, n_atoms) is None:
                     raise RuntimeError(f"блок {seq}: пир не отдал blob {sha[:12]}…")
                 fetched.append(f"blobs/{sha}.wfn")
             v = chain_mod.verify_block(element_dir, path, expected_seq=seq,
-                                       expected_prev=prev, utxo=utxo)
+                                       expected_prev=prev, utxo=utxo,
+                                       expected_n_atoms=expected_n)
             if not v["ok"]:
                 raise RuntimeError(f"блок {seq}: {'; '.join(v['problems'][:2])}")
             # Выходы нужны следующему блоку ветки (UTXO строится по ходу).
@@ -5054,7 +5109,9 @@ def admin_chain(verify: bool = False, token: str | None = None):
                    for b in blocks],
     }
     if verify:
-        result["chain"] = chain_mod.verify_chain(CONFIG["output_dir"], element)
+        result["chain"] = chain_mod.verify_chain(
+            CONFIG["output_dir"], element,
+            multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG))
     return result
 
 

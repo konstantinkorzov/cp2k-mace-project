@@ -2065,6 +2065,55 @@ def audit15_tests():
     check("M-02: остаток квоты состояния > 0", left > 0, left)
 
 
+def audit16_tests():
+    print("\n--- 45. Аудит 16: n_atoms ветки, admin-фильтр, резерв квоты ---")
+    # H-01: verify_block умеет сверять n_atoms с расписанием
+    tmp = tempfile.mkdtemp(prefix="n_atoms_")
+    try:
+        sha = "a" * 64
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        geom = chain.expected_geometry(hdr).tolist()
+        p = chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
+                              [chain.make_coinbase(1, "c" * 64)],
+                              cp2k_version="x", cp2k_build="x",
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                              dft={"energy_ev": -1.0, "geometry": geom,
+                                   "forces_ev_ang": [[0.0] * 3] * 2,
+                                   "species": ["Cu", "Cu"]},
+                              nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        v = chain.verify_block(tmp, p, expected_n_atoms=3)
+        check("H-01: чужой n_atoms отвергается до geometry",
+              (not v["ok"]) and any("n_atoms" in p_ for p_ in v["problems"]),
+              v["problems"][:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # L-01: фильтр админ-пути по декодированным сегментам
+    for bad in ("http://127.0.0.1:8000/%61dmin/peers",
+                "http://h//admin/peers",
+                "http://h/./admin/peers"):
+        check(f"L-01: {bad} запрещён", not main._peer_url_ok(bad))
+    check("L-01: публичный путь разрешён",
+          main._peer_url_ok("http://h/chain/height"))
+
+    # L-02: резерв квоты и возврат остатка
+    main._STATE_HITS.clear()
+    main._STATE_HITS_IP.clear()
+    main._STATE_HITS_ALL.clear()
+    w, ip = "w-res", "10.9.9.9"
+    left0 = main._state_quota_left(w, ip)
+    check("L-02: резерв списывается сразу",
+          main._state_quota_ok(w, 1000, ip=ip)
+          and main._state_quota_left(w, ip) == left0 - 1000,
+          (left0, main._state_quota_left(w, ip)))
+    main._state_quota_refund(w, 1000, ip)
+    check("L-02: неиспользованный резерв возвращается",
+          main._state_quota_left(w, ip) == left0,
+          main._state_quota_left(w, ip))
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -4774,6 +4823,7 @@ def _run_tests():
     audit12_tests()
     audit14_tests()
     audit15_tests()
+    audit16_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

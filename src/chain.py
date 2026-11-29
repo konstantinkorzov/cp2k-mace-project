@@ -1600,7 +1600,8 @@ def verify_block(element_dir: str, block_path: str,
                  expected_seq: int | None = None,
                  expected_prev: str | None = None,
                  utxo: dict | None = None,
-                 parsed: tuple | None = None) -> dict:
+                 parsed: tuple | None = None,
+                 expected_n_atoms: int | None = None) -> dict:
     """Обёртка: невалидный/битый блок возвращает ok=False, а не исключение.
 
     parsed=(header, dft, txs, names) — уже прочитанный блок: приём чужого
@@ -1609,7 +1610,7 @@ def verify_block(element_dir: str, block_path: str,
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
                              expected_prev=expected_prev, utxo=utxo,
-                             parsed=parsed)
+                             parsed=parsed, expected_n_atoms=expected_n_atoms)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"блок не проверяется: {type(e).__name__}: {e}"],
@@ -1620,7 +1621,8 @@ def _verify_block(element_dir: str, block_path: str,
                   expected_seq: int | None = None,
                   expected_prev: str | None = None,
                   utxo: dict | None = None,
-                  parsed: tuple | None = None) -> dict:
+                  parsed: tuple | None = None,
+                  expected_n_atoms: int | None = None) -> dict:
     """
     Проверяет ОДИН скачанный блок, ничего не записывая:
     схема/block_id, prev_id, tx_root, dft_sha, воспроизводимость геометрии,
@@ -1638,7 +1640,8 @@ def _verify_block(element_dir: str, block_path: str,
 
     system = os.path.basename(os.path.normpath(element_dir))
     problems.extend(validate_header(header, expected_seq=expected_seq,
-                                    expected_system=system))
+                                    expected_system=system,
+                                    expected_n_atoms=expected_n_atoms))
     if expected_prev is not None and header.get("prev_id") != expected_prev:
         problems.append("prev_id не совпадает с головой локальной цепочки")
     seq = header.get("seq") if type(header.get("seq")) is int else -1

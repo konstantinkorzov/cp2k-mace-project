@@ -482,6 +482,41 @@ def _masters_list(base_url: str, extra: list[str] | None) -> list[str]:
     return out
 
 
+def _check_reward_in_chain(url: str, height, address: str, logger):
+    """Сколько монет блока height реально ушло на адрес воркера.
+
+    Ответ мастера (`reward_paid`) — подсказка, а не доказательство: нечестный
+    мастер скажет «да». Воркер сам читает блок по высоте (аудит-16, M-01).
+    Возвращает int (может быть 0) или None, если проверить не удалось.
+    """
+    if not height:
+        return None
+    try:
+        r = _http().get(f"{url}/chain/block/{int(height)}", timeout=30)
+        if r.status_code != 200:
+            return None
+        import io as _io
+        import zipfile
+        with zipfile.ZipFile(_io.BytesIO(r.content)) as z:
+            for name in z.namelist():
+                if not (name.startswith("tx-") and name.endswith(".json")):
+                    continue
+                tx = json.loads(z.read(name).decode("utf-8"))
+                if tx.get("type") != "coinbase":
+                    continue
+                total = 0
+                for out in tx.get("outputs") or []:
+                    if str(out.get("address")) == str(address):
+                        try:
+                            total += int(out.get("value") or 0)
+                        except (TypeError, ValueError):
+                            pass
+                return total
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"не смог проверить выплату в блоке {height}: {e}")
+    return None
+
+
 def deliver_result(masters: list[str], primary: str, element: str, name: str,
                    pubkey_hash: str, struct_id: str, data: dict, logger,
                    attempts: int = 30, delay: int = 10,
@@ -545,11 +580,18 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                     continue
                 res = sub.json()
                 if res.get("status") == "accepted":
-                    if res.get("reward_paid") is False:
+                    got = _check_reward_in_chain(url, res.get("height"),
+                                                 pubkey_hash, logger)
+                    if got is not None and got <= 0:
                         logger.warning(
-                            f"Мастер {url} принял {struct_id}, но награда не "
-                            f"выплачена (блок {res.get('block')}). Проверь "
-                            f"высоту {res.get('height')} в цепочке.")
+                            f"Мастер {url} принял {struct_id}, но в блоке "
+                            f"{res.get('height')} нет выхода на мой адрес — "
+                            f"награда не выплачена.")
+                    elif res.get("reward_paid") is not True and got is None:
+                        logger.warning(
+                            f"Мастер {url} принял {struct_id}, но подтверждения "
+                            f"выплаты нет (reward_paid={res.get('reward_paid')}, "
+                            f"блок {res.get('height')}).")
                     return url, res
                 logger.warning(f"{url}: {res.get('status')} {res.get('reason', '')}")
             except Exception as e:  # noqa: BLE001
@@ -851,12 +893,19 @@ def main():
                                     f"{url} ({status}), блок "
                                     f"{sub_data.get('block')}, высота "
                                     f"{sub_data.get('height')}")
-                        if sub_data.get("reward_paid") is False:
+                        got = _check_reward_in_chain(
+                            url, sub_data.get("height"), pubkey_hash, logger)
+                        if got is not None and got <= 0:
                             logger.warning(
-                                f"Мастер {url} принял {struct_id}, но награда "
-                                f"не выплачена (в coinbase нет выхода на мой "
-                                f"адрес). Проверь блок "
-                                f"{sub_data.get('height')} в цепочке.")
+                                f"Мастер {url} принял {struct_id}, но в блоке "
+                                f"{sub_data.get('height')} нет выхода на мой "
+                                f"адрес — награда не выплачена.")
+                        elif (sub_data.get("reward_paid") is not True
+                              and got is None):
+                            logger.warning(
+                                f"Мастер {url} принял {struct_id}, но "
+                                f"подтверждения выплаты нет "
+                                f"(reward_paid={sub_data.get('reward_paid')}).")
                     else:
                         logger.warning(f"Мастер {url} не принял ({status})"
                                        + (f": {sub_data.get('reason')}"
