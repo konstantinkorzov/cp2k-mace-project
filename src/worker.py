@@ -32,6 +32,7 @@ import numpy as np
 import requests
 
 import cp2k_runner
+import consensus
 import identity
 import netpolicy
 import wallet_store
@@ -841,6 +842,15 @@ def main():
 
                 struct_id = task["struct_id"]
                 n_atoms = int(task["n_atoms"])
+                if not 1 <= n_atoms <= consensus.MAX_TASK_ATOMS:
+                    logger.error(f"задание {struct_id}: n_atoms {n_atoms} вне "
+                                 f"1..{consensus.MAX_TASK_ATOMS} — пропускаю")
+                    continue
+                if not isinstance(task.get("geometry"), list) \
+                        or len(task["geometry"]) != n_atoms:
+                    logger.error(f"задание {struct_id}: geometry не "
+                                 f"соответствует n_atoms — пропускаю")
+                    continue
                 dim = int(task.get("dim", 3))
                 # Физика — из задания, исполнение — локальное (см. _local_cfg):
                 # мастер не должен выбирать бинарник и каталоги воркера.

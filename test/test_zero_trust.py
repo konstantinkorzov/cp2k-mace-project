@@ -2114,6 +2114,83 @@ def audit16_tests():
           main._state_quota_left(w, ip))
 
 
+def audit17_tests():
+    print("\n--- 46. Аудит 17: zip-потолок, слоты тела, дедуп tx, прокси ---")
+    # H-1: чтение записи с потолком (большой dft не распаковывается целиком)
+    import io as _io
+    import zipfile as _zip
+    buf = _io.BytesIO()
+    with _zip.ZipFile(buf, "w", _zip.ZIP_DEFLATED) as z:
+        z.writestr("header.json", "{}")
+        z.writestr("dft.json", "x" * (chain.MAX_DFT_BYTES + 1024))
+    try:
+        chain.read_block_bytes(buf.getvalue())
+        heavy = True
+    except ValueError:
+        heavy = False
+    check("H-1: запись больше лимита не читается", not heavy)
+
+    # H-2: таймаут чтения тела объявлен
+    check("H-2: таймаут чтения тела задан", main.BODY_READ_TIMEOUT > 0)
+
+    # M-2: за прокси loopback не считается локальным
+    class _Req:
+        client = type("C", (), {"host": "127.0.0.1"})()
+        headers = {"x-forwarded-for": "1.2.3.4"}
+
+    class _ReqLocal:
+        client = type("C", (), {"host": "127.0.0.1"})()
+        headers = {}
+
+    check("M-2: X-Forwarded-For снимает loopback",
+          not main._is_loopback_client(_Req())
+          and main._is_loopback_client(_ReqLocal()))
+
+    # M-1: реплей известной tx не идёт в проверку заново
+    tx = {"version": 1, "type": "transfer",
+          "inputs": [{"txid": "ab" * 32, "vout": 0,
+                      "public_key": "11" * 32, "signature": "22" * 64}],
+          "outputs": [{"value": 1, "address": "cd" * 32}]}
+    tx["txid"] = chain.txid_of(tx)
+    main.MEMPOOL.clear()
+    main.MEMPOOL[tx["txid"]] = tx
+    r = main.tx_submit(main.TxSubmit(tx=tx))
+    check("M-1: известная tx принимается без повторной проверки",
+          r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
+    main.MEMPOOL.clear()
+
+    # L-2: неизвестный type отвергается формой
+    check("L-2: type вне transfer/coinbase отвергается",
+          bool(chain.tx_shape_problems({"type": "foo", "inputs": [],
+                                        "outputs": []})))
+
+    # M-4: кадры экспортируются из блоков идемпотентно
+    tmp = tempfile.mkdtemp(prefix="frames_")
+    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "frames_dir")}
+    try:
+        sha = "a" * 64
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        geom = chain.expected_geometry(hdr).tolist()
+        chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
+                          [chain.make_coinbase(1, "c" * 64)],
+                          cp2k_version="x", cp2k_build="x",
+                          cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                          dft={"energy_ev": -1.0, "geometry": geom,
+                               "forces_ev_ang": [[0.0] * 3] * 2,
+                               "species": ["Cu", "Cu"]},
+                          nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        main.CONFIG["output_dir"] = tmp
+        main.CONFIG["frames_dir"] = os.path.join(tmp, "frames")
+        n1 = main._export_frames_from_chain()
+        n2 = main._export_frames_from_chain()
+        check("M-4: кадр из блока создан", n1 == 1 and n2 == 0, (n1, n2))
+    finally:
+        main.CONFIG.update(saved)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def dft_units_tests():
     print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
     check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
@@ -4824,6 +4901,7 @@ def _run_tests():
     audit14_tests()
     audit15_tests()
     audit16_tests()
+    audit17_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()

@@ -1595,6 +1595,75 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     return path
 
 
+def _export_frames_from_chain(seqs: list[int] | None = None) -> int:
+    """Создаёт кадры MACE из dft.json блоков.
+
+    Кадры писал только мастер, принявший работу: узел, догнавший сеть, и новая
+    ветка после реорга оставались без датасета (аудит-17, M-4). Экспорт
+    идемпотентен: существующий кадр не перезаписывается.
+    """
+    frames = CONFIG["frames_dir"]
+    os.makedirs(frames, exist_ok=True)
+    exported = 0
+    wanted = {int(x) for x in seqs} if seqs is not None else None
+    for b in chain_mod.list_blocks(CONFIG["output_dir"]):
+        if wanted is not None and int(b["seq"]) not in wanted:
+            continue
+        try:
+            header, dft, _txs, _names = chain_mod.read_block(b["path"])
+        except Exception:  # noqa: BLE001
+            continue
+        geom = dft.get("geometry")
+        energy = dft.get("energy_ev")
+        if not isinstance(geom, list) or not geom or energy is None:
+            continue
+        try:
+            coords = np.asarray(geom, dtype=np.float64)
+            n_atoms = int(header.get("n_atoms") or len(coords))
+            if coords.shape[0] != n_atoms:
+                continue
+            key = _geometry_key(coords, CONFIG)
+        except Exception:  # noqa: BLE001
+            continue
+        meta_path = os.path.join(frames, f"{key}.json")
+        if os.path.exists(meta_path):
+            continue
+        forces = dft.get("forces_ev_ang") or [[0.0] * 3] * n_atoms
+        record = cp2k_runner.build_xyz_record(
+            coords, float(energy), forces, n_atoms,
+            int(header.get("dim") or 3), f"block_{b['seq']}", CONFIG,
+            dft.get("homo_lumo_gap_ev"), dft.get("magnetic_moment"),
+            e_binding_per_atom=dft.get("e_binding_per_atom_ev"),
+            e_isolated_atom=dft.get("e_isolated_atom_ev"))
+        tmp = os.path.join(frames, f"{key}.xyz.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(record)
+        os.replace(tmp, os.path.join(frames, f"{key}.xyz"))
+        meta = {
+            "geometry_key": key,
+            "struct_id": f"block_{b['seq']}",
+            "n_atoms": n_atoms,
+            "dim": int(header.get("dim") or 3),
+            "element": CONFIG["element"],
+            "potential": CONFIG.get("potential"),
+            "geometry": coords.tolist(),
+            "energy_ev": float(energy),
+            "energy_hartree": dft.get("energy_hartree"),
+            "homo_lumo_gap_ev": dft.get("homo_lumo_gap_ev"),
+            "magnetic_moment": dft.get("magnetic_moment"),
+            "charge": int(header.get("charge") or 0),
+            "multiplicity": int(header.get("multiplicity") or 0),
+            "source": "exported_from_block",
+        }
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        exported += 1
+    if exported:
+        _rebuild_aggregate_xyz()
+        print(f"[Master] кадры MACE: добавлено из цепочки {exported}")
+    return exported
+
+
 def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
                             block_info: dict | None = None,
                             sync: dict | None = None) -> str:
@@ -1804,10 +1873,24 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
 
 def _is_loopback_client(request) -> bool:
-    """Запрос пришёл с этой же машины? (за прокси/портом docker — нет)."""
+    """Запрос пришёл с этой же машины? (за прокси/портом docker — нет).
+
+    За reverse-proxy на той же машине все внешние клиенты выглядят как
+    127.0.0.1. Прокси добавляет X-Forwarded-For/X-Real-IP/Forwarded —
+    такой запрос считаем внешним (аудит-17, M-2).
+    """
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) or ""
-    return str(host) in _LOOPBACK_HOSTS
+    if str(host) not in _LOOPBACK_HOSTS:
+        return False
+    headers = getattr(request, "headers", None) or {}
+    for name in ("x-forwarded-for", "x-real-ip", "forwarded"):
+        try:
+            if headers.get(name):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+    return True
 
 
 def _issue_state_ticket(worker_id: str) -> str:
@@ -1981,6 +2064,7 @@ PEERS_PER_MIN = 30
 
 _IP_RATE_LOCK = threading.Lock()
 _BODY_SLOTS = threading.BoundedSemaphore(8)
+BODY_READ_TIMEOUT = 60.0     # медленный клиент не держит слот вечно
 _BYTES_RATE: dict[tuple[str, str], tuple[float, float]] = {}
 # Байтовый бюджет на IP: 120 запросов/мин × blob до 2.4 ГБ — амплификация
 # трафика. Крупный файл разрешаем, только когда бакет пуст (аудит-14, L-01).
@@ -2109,9 +2193,22 @@ async def _body_guard(request, call_next):
                                     status_code=503)
             try:
                 body = bytearray()
-                async for chunk in request.stream():
+                limit = _body_limit_bytes(request.url.path)
+                agen = request.stream()
+                deadline = time.monotonic() + BODY_READ_TIMEOUT
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(
+                            agen.__anext__(),
+                            timeout=max(1.0, deadline - time.monotonic()))
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        return JSONResponse(
+                            {"detail": "таймаут чтения тела"},
+                            status_code=408)
                     body.extend(chunk)
-                    if len(body) > _body_limit_bytes(request.url.path):
+                    if len(body) > limit:
                         return JSONResponse(
                             {"detail": "тело запроса больше лимита"},
                             status_code=413)
@@ -2183,6 +2280,8 @@ def _admin_allowed(host: str, token: str | None = None) -> bool:
 async def _admin_guard(request, call_next):
     if request.url.path.startswith("/admin"):
         host = (request.client.host if request.client else "") or ""
+        if not _is_loopback_client(request):
+            host = "external"       # за прокси loopback не считается локальным
         # Только заголовок: ?token= попадает в логи прокси, историю и Referer
         # (аудит-6, F9). master-cli уже шлёт X-Admin-Token.
         token = request.headers.get("x-admin-token")
@@ -4117,6 +4216,10 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 shutil.move(path, dst)
             accepted = True
             _blob_mark_used(header.get("state_path"))
+            try:
+                _export_frames_from_chain([seq])
+            except Exception as e:  # noqa: BLE001
+                print(f"[Master] ! экспорт кадра блока {seq}: {e}")
             print(f"[Peer] ✓ блок {seq} от {peer}: DFT-пересчёт сошёлся "
                   f"(E={res['energy_ev']:.6f} eV), блок записан")
             return True, []
@@ -4377,9 +4480,16 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         print(f"[Reorg] ✓ переключился на ветку {peer} (высота {remote})")
         return {"accepted": accepted, "errors": []}
     except Exception as e:  # noqa: BLE001
-        # Откат: удалить новые блоки и вернуть старые из orphan
+        # Откат: удалить новые блоки и вернуть старые из orphan.
+        # Blob'ы отброшенных блоков — снять с «используемых», иначе GC
+        # их не тронет (аудит-17, M-3).
         for b in chain_mod.list_blocks(element_dir):
             if b["seq"] > ancestor:
+                try:
+                    h, _d, _t, _n = chain_mod.read_block(b["path"])
+                    _blob_mark_unused(h.get("state_path"))
+                except Exception:  # noqa: BLE001
+                    pass
                 try:
                     os.remove(b["path"])
                 except OSError:
@@ -4748,6 +4858,12 @@ def tx_submit(req: TxSubmit, request: Request = None):
     shape = _tx_shape_problem(tx)
     if shape:
         return {"status": "rejected", "reason": shape}
+    # Реплей уже известной tx не должен заново проверять 512 подписей
+    # (аудит-17, M-1).
+    known_tid = chain_mod.txid_of(tx)
+    with MEMPOOL_LOCK:
+        if known_tid in MEMPOOL and MEMPOOL[known_tid] == tx:
+            return {"status": "accepted", "txid": known_tid}
     conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
     # Вид, а не словарь: на /tx/submit нужны выходы только этой транзакции.
     utxo = chain_mod.utxo_view(CONFIG["output_dir"])
@@ -5380,6 +5496,10 @@ def _main_impl():
     threading.Thread(target=_mempool_flush_loop, daemon=True).start()
     threading.Thread(target=_gossip_loop, daemon=True).start()
     threading.Thread(target=_blob_gc_loop, daemon=True).start()
+    try:
+        _export_frames_from_chain()
+    except Exception as e:  # noqa: BLE001
+        print(f"[Master] ! экспорт кадров из цепочки: {e}")
 
     # Энергия изолированного атома — один раз, для энергии связи в кадрах
     print("\n" + "=" * 60)

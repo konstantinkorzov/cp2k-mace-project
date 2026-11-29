@@ -580,7 +580,7 @@ def read_block_txs(path: str) -> list[dict]:
         _zip_guard(z)
         for name in sorted(z.namelist()):
             if name.startswith("tx-") and name.endswith(".json"):
-                tx = json.loads(z.read(name).decode("utf-8"))
+                tx = json.loads(_read_member(z, name).decode("utf-8"))
                 tx["_file"] = name
                 txs.append(tx)
     return txs
@@ -1060,6 +1060,8 @@ def tx_shape_problems(tx) -> list[str]:
     """Форма транзакции: только известные поля верхнего уровня."""
     if not isinstance(tx, dict):
         return ["tx — не объект"]
+    if tx.get("type") not in ("transfer", "coinbase"):
+        return [f"неизвестный тип транзакции {tx.get('type')!r}"]
     problems = []
     allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
         (TX_ALLOWED_KEYS - {"height"})
@@ -1338,12 +1340,20 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     return problems
 
 
-def _zip_guard(z: zipfile.ZipFile) -> None:
-    """Отсекает архивы с подозрительно большим распакованным содержимым.
+def _member_limit(name: str) -> int:
+    if name == HEADER_NAME:
+        return MAX_HEADER_BYTES
+    if name == DFT_NAME:
+        return MAX_DFT_BYTES
+    return MAX_TX_BYTES
 
-    Ограничение на файл — по его роли: заголовок маленький, dft.json — до
-    нескольких МБ, транзакция — сотни КБ. Общий лимит страхует от множества
-    «почти законных» файлов.
+
+def _zip_guard(z: zipfile.ZipFile) -> None:
+    """Быстрая отсечка по ОБЪЯВЛЕННЫМ размерам.
+
+    Объявленный `file_size` — подсказка: заголовок zip можно подделать
+    (100 байт вместо ГиБ), и `z.read()` распакует всё. Реальная защита —
+    `_read_member()` ниже (чтение с потолком).
     """
     infos = z.infolist()
     if len(infos) > MAX_BLOCK_ENTRIES:
@@ -1351,12 +1361,7 @@ def _zip_guard(z: zipfile.ZipFile) -> None:
     total = 0
     for info in infos:
         name = info.filename
-        if name == HEADER_NAME:
-            limit = MAX_HEADER_BYTES
-        elif name == DFT_NAME:
-            limit = MAX_DFT_BYTES
-        else:
-            limit = MAX_TX_BYTES
+        limit = _member_limit(name)
         if info.file_size > limit:
             raise ValueError(f"{name}: распакованный размер {info.file_size} > {limit}")
         total += info.file_size
@@ -1364,17 +1369,33 @@ def _zip_guard(z: zipfile.ZipFile) -> None:
             raise ValueError("суммарный распакованный размер блока слишком велик")
 
 
+def _read_member(z: zipfile.ZipFile, name: str) -> bytes:
+    """Читает запись с потолком, не доверяя объявленному `file_size`.
+
+    Зип-бомба: 261 КБ архива с заниженным заголовком распаковывались в
+    510 МиБ одним `z.read()` (аудит-17, H-1).
+    """
+    limit = _member_limit(name)
+    with z.open(name) as f:
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"{name}: распакованный размер больше {limit} байт")
+    return data
+
+
 def read_block_bytes(data: bytes) -> tuple[dict, dict, list[dict], set]:
     """Разбирает zip-блок из памяти (для пиров и тестов)."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         _zip_guard(z)
         names = set(z.namelist())
-        header = json.loads(z.read(HEADER_NAME).decode("utf-8")) if HEADER_NAME in names else {}
-        dft = json.loads(z.read(DFT_NAME).decode("utf-8")) if DFT_NAME in names else {}
+        header = (json.loads(_read_member(z, HEADER_NAME).decode("utf-8"))
+                  if HEADER_NAME in names else {})
+        dft = (json.loads(_read_member(z, DFT_NAME).decode("utf-8"))
+               if DFT_NAME in names else {})
         txs = []
         for name in sorted(names):
             if name.startswith("tx-") and name.endswith(".json"):
-                tx = json.loads(z.read(name).decode("utf-8"))
+                tx = json.loads(_read_member(z, name).decode("utf-8"))
                 tx["_file"] = name
                 txs.append(tx)
     return header, dft, txs, names
