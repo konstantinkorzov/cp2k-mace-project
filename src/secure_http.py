@@ -8,6 +8,7 @@ ASGI-middleware: принимает зашифрованные конверты 
 на той же машине) работают как раньше: они не в сети.
 """
 
+import asyncio
 import json
 import threading
 
@@ -26,6 +27,36 @@ RESPONSE_MAX_BYTES = 48 * 1024 * 1024
 # зашифрованному запросу. Сам wfn не секретен: целостность проверяется
 # state_sha256, а подделать содержимое бесполезно — мастер всё равно
 # пересчитывает SCF от этой плотности.
+# Бюджет байт конвертов на IP в минуту: конверты расшифровываются до
+# маршрутизации, поэтому обычные лимиты обработчиков тут не работают.
+CONVERT_BYTES_PER_MIN = 64 * 1024 * 1024
+_CONVERT_BYTES: dict[str, tuple[float, float]] = {}
+_CONVERT_LOCK = None  # ленивый threading.Lock: импорт модуля не тянет потоков
+
+
+def _convert_bytes_ok(client: str, size: int) -> bool:
+    """Токен-бакет по байтам конвертов для одного клиента."""
+    import threading
+    global _CONVERT_LOCK
+    if _CONVERT_LOCK is None:
+        _CONVERT_LOCK = threading.Lock()
+    now = time.time()
+    rate = CONVERT_BYTES_PER_MIN / 60.0
+    with _CONVERT_LOCK:
+        tokens, ts = _CONVERT_BYTES.get(str(client),
+                                       (float(CONVERT_BYTES_PER_MIN), now))
+        tokens = min(float(CONVERT_BYTES_PER_MIN), tokens + (now - ts) * rate)
+        if tokens < max(1.0, float(size)):
+            _CONVERT_BYTES[str(client)] = (tokens, now)
+            return False
+        _CONVERT_BYTES[str(client)] = (tokens - float(size), now)
+        if len(_CONVERT_BYTES) > 4096:
+            for k, (_t, when) in list(_CONVERT_BYTES.items()):
+                if now - when > 300:
+                    _CONVERT_BYTES.pop(k, None)
+        return True
+
+
 SECURE_REQUIRED_PREFIXES = (
     "/register-challenge", "/register-worker", "/get-task", "/heartbeat",
     "/submit-result", "/state-ticket", "/work/height",
@@ -88,6 +119,12 @@ class SecureASGIMiddleware:
         declared = headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             return await _reply(send, 413, {"detail": "конверт слишком большой"})
+        # Байты на IP считаем ДО расшифровки: иначе дешёвый флуд 8-МБ
+        # конвертами жёг CPU на ChaCha/Poly1305 без всякого лимита.
+        size = int(declared) if declared and declared.isdigit() else cap
+        if not _convert_bytes_ok(client, size):
+            return await _reply(send, 429,
+                                {"detail": "слишком много байт конвертов в минуту"})
         try:
             body = await _read_body(receive, cap)
         except ValueError as e:
@@ -169,10 +206,20 @@ def _q(value: str) -> str:
     return quote(str(value), safe="")
 
 
-async def _read_body(receive, max_bytes: int = 8 * 1024 * 1024) -> bytes:
+async def _read_body(receive, max_bytes: int = 8 * 1024 * 1024,
+                     timeout: float = 60.0) -> bytes:
+    """Читает тело конверта с таймаутом на каждый чанк.
+
+    Без таймаута медленный клиент держал соединение и задачу сервера
+    бесконечно (slowloris); в main._body_guard таймаут был, здесь — нет
+    (аудит-19, H-03).
+    """
     body = b""
     while True:
-        msg = await receive()
+        try:
+            msg = await asyncio.wait_for(receive(), timeout=timeout)
+        except asyncio.TimeoutError:
+            raise ValueError("таймаут чтения тела")
         if msg["type"] != "http.request":
             break
         body += msg.get("body", b"")

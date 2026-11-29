@@ -183,6 +183,9 @@ MIN_DIST_TOLERANCE = 0.9   # только для проверки шаблона
 # это потратить. Значения — политика узла, не консенсус (пиру они не видны).
 # Реорг: ветка скачивается в память целиком, поэтому длина и объём ограничены
 # отдельно от глубины поиска предка (аудит-10, H3).
+# Дедлайн реорга: BUSY держится, пока идёт сеть + до 64 пересчётов. Без
+# потолка пир выключал приём работы на часы (аудит-19, M-07).
+REORG_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEADLINE_SEC") or 900)
 REORG_MAX_BLOCKS = 64
 REORG_MAX_BYTES = 256 * 1024 * 1024
 FORK_SEARCH_MAX_DEPTH = 64
@@ -2222,7 +2225,10 @@ async def _body_guard(request, call_next):
             # Тело до 12 МБ буферизуется ДО расшифровки и аутентификации:
             # ограничим частоту с IP и число одновременных тел (аудит-14, M-03).
             ip = _client_ip(request)
-            if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN, dry_run=True):
+            # dry_run=False: токен списывается здесь (аудит-19, H-03). Тело
+            # всё равно разбирается до аутентификации, поэтому цена запроса
+            # должна учитываться до чтения, а не после.
+            if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN):
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": "слишком много результатов"},
                                     status_code=429)
@@ -3311,28 +3317,44 @@ def _quota_window(hits: list[float], now: float) -> list[float]:
 # задачи, ни сдавать результаты (аудит-19, F-02). Поэтому: бюджет на узел
 # целиком (как READY_QUOTA_TOTAL_PER_HOUR) и свой потолок времени — проверка
 # состояния это RESTART_VERIFY_SCF шагов OT, а не полный SCF.
-PEER_VERIFY_PER_HOUR = 10
+# Бюджет пересчёта блока пира: на узел и отдельно на пир. Настраивается,
+# потому что 10/час на узел — это и защита, и запрет на догон: новый мастер
+# с такой квотой не войдёт в сеть (аудит-19, H-06).
+PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
+PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
 PEER_VERIFY_TIMEOUT = 600          # сек на один пересчёт блока пира
 _PEER_VERIFY_LOCK = threading.Lock()
 _PEER_VERIFY_HITS: list[float] = []
+_PEER_VERIFY_BY_PEER: dict[str, list[float]] = {}
 
 
-def _peer_verify_budget_ok() -> bool:
-    """Есть ли ещё бюджет на пересчёт блока пира в текущем часе.
+def _peer_verify_budget_ok(peer: str = "") -> bool:
+    """Есть ли ещё бюджет на пересчёт блока пира.
 
-    Записывает попытку при выдаче True: стоимость платится даже если пересчёт
-    потом не сойдётся — иначе отказ дешевле успеха, и лимит обходится.
+    Учитывается и общий бюджет узла, и бюджет конкретного пира: один пир не
+    должен выжигать узел, а узел — отказывать всем из-за одного адреса.
+    Попытка списывается при выдаче: стоимость платится даже если пересчёт не
+    сойдётся, иначе отказ дешевле успеха и лимит обходится.
     """
     now = time.time()
+    key = str(peer or "")
     with _PEER_VERIFY_LOCK:
         hits = [t for t in _PEER_VERIFY_HITS if now - t < 3600]
-        if len(hits) >= PEER_VERIFY_PER_HOUR:
+        per_peer = [t for t in _PEER_VERIFY_BY_PEER.get(key, []) if now - t < 3600]
+        over_node = len(hits) >= PEER_VERIFY_PER_HOUR
+        over_peer = bool(key) and len(per_peer) >= PEER_VERIFY_PER_PEER
+        if over_node or over_peer:
             _PEER_VERIFY_HITS[:] = hits
+            _PEER_VERIFY_BY_PEER[key] = per_peer
             return False
         hits.append(now)
-        # Список общий с модулем: без этой записи расход не учитывался бы и
-        # бюджет выдавал бы бесконечно (поймано тестом).
+        per_peer.append(now)
         _PEER_VERIFY_HITS[:] = hits
+        _PEER_VERIFY_BY_PEER[key] = per_peer
+        if len(_PEER_VERIFY_BY_PEER) > 1024:
+            for k, v in list(_PEER_VERIFY_BY_PEER.items()):
+                if not v or now - max(v) >= 3600:
+                    _PEER_VERIFY_BY_PEER.pop(k, None)
         return True
 
 
@@ -3340,6 +3362,7 @@ def _reset_peer_verify_budget() -> None:
     """Сброс бюджета (тесты, диагностика)."""
     with _PEER_VERIFY_LOCK:
         _PEER_VERIFY_HITS.clear()
+        _PEER_VERIFY_BY_PEER.clear()
 
 
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
@@ -4317,13 +4340,15 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     # (аудиты 10/19). Внутри слота — проверка бюджета: пир не
                     # должен занимать узел пересчётом без ограничения.
                     with _verify_slot():
-                        if not _peer_verify_budget_ok():
+                        if not _peer_verify_budget_ok(peer):
                             print(f"[Master] ! бюджет пересчёта блоков пира "
-                                  f"исчерпан ({PEER_VERIFY_PER_HOUR}/час) — "
+                                  f"исчерпан ({PEER_VERIFY_PER_HOUR}/час на "
+                                  f"узел, {PEER_VERIFY_PER_PEER}/час на пир) — "
                                   f"блок {seq} у {peer} не проверяю")
                             return False, [
                                 f"бюджет пересчёта блоков пира исчерпан "
-                                f"({PEER_VERIFY_PER_HOUR}/час)"]
+                                f"({PEER_VERIFY_PER_HOUR}/час на узел, "
+                                f"{PEER_VERIFY_PER_PEER}/час на пир)"]
                         res = cp2k_runner.verify_state_from_wfn(
                             coords, raw_wfn, run_cfg, project=f"peer_{seq}",
                             timeout=min(
@@ -4651,6 +4676,43 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
     return dropped
 
 
+def _requeue_orphan_txs(txs: list[dict]) -> int:
+    """Возвращает откатанные transfer-tx в мемпул — с теми же правилами, что
+    /tx/submit: валидность по текущему UTXO, лимиты числа и байт.
+
+    Раньше реорг клал их напрямую: 3 блока × 1000 tx давали 3000 tx при
+    лимите 2000, и следующий _prune_mempool проверял 3000 подписей
+    (аудит-19, M-01).
+    """
+    if not txs:
+        return 0
+    utxo = chain_mod.utxo_set(CONFIG["output_dir"])
+    added, skipped, dropped = 0, 0, 0
+    with MEMPOOL_LOCK:
+        for tx in txs:
+            tid = tx.get("txid") or chain_mod.txid_of(tx)
+            tx["txid"] = tid
+            if tid in MEMPOOL:
+                continue
+            if (len(MEMPOOL) >= MEMPOOL_MAX_TX
+                    or _mempool_bytes_locked() >= MEMPOOL_MAX_BYTES):
+                dropped += 1
+                continue
+            ok, _why = chain_mod.validate_tx(
+                tx, CONFIG["output_dir"], utxo=dict(utxo))
+            if not ok:
+                # Вход уже потрачен новой веткой или tx больше не валидна —
+                # такая транзакция не должна занимать мемпул.
+                skipped += 1
+                continue
+            _mempool_put_locked(tid, tx)
+            added += 1
+    if added or skipped or dropped:
+        print(f"[Reorg] мемпул: вернул {added}, отброшено невалидных {skipped}, "
+              f"не влезло в лимит {dropped}")
+    return added
+
+
 def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                   branch: list | None = None) -> dict:
     removed, txs = chain_mod.truncate_chain(element_dir, ancestor)
@@ -4663,16 +4725,15 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             except Exception:  # noqa: BLE001
                 pass
     if txs:
-        with MEMPOOL_LOCK:
-            for tx in txs:
-                tid = tx.get("txid") or chain_mod.txid_of(tx)
-                tx["txid"] = tid
-                _mempool_put_locked(tid, tx)
-        print(f"[Reorg] в мемпул возвращено транзакций: {len(txs)}")
+        _requeue_orphan_txs(txs)
 
     accepted = 0
+    deadline = time.time() + REORG_DEADLINE_SEC
     try:
         for seq, data in (branch or []):
+            if time.time() > deadline:
+                raise RuntimeError(
+                    f"дедлайн реорга {REORG_DEADLINE_SEC} с превышен")
             local, head = _local_head()
             if local >= seq:
                 continue
@@ -4977,6 +5038,13 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
             BUSY.clear()
         rounds += 1
         accepted += res.get("accepted", 0)
+        budget_hit = any("бюджет пересчёта" in str(e)
+                         for e in (res.get("errors") or []))
+        if budget_hit:
+            # Это наш лимит, а не вина пира: в карантин не отправляем.
+            print(f"[CatchUp] {peer}: бюджет пересчёта исчерпан — "
+                  f"догон отложен, пир не в карантине")
+            break
         if not res.get("ok") or res.get("accepted", 0) == 0:
             _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
             print(f"[CatchUp] {peer} не догнан ({res.get('errors')}), "

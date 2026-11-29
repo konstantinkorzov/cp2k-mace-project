@@ -5283,6 +5283,58 @@ def wave_a_tests():
     main.MEMPOOL.clear()
 
 
+def wave_b_tests():
+    print("\n--- 53. Волна B: тело, бюджет пира, мемпул реорга, дедлайн ---")
+    import asyncio
+
+    import secure_http
+
+    async def _slow_receive():
+        await asyncio.sleep(0.5)
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    try:
+        asyncio.run(secure_http._read_body(_slow_receive, 1024, timeout=0.01))
+        slow_ok = False
+    except ValueError:
+        slow_ok = True
+    check("H-03: медленное тело обрывается по таймауту", slow_ok)
+
+    main._reset_peer_verify_budget()
+    a_ok = sum(1 for _ in range(main.PEER_VERIFY_PER_PEER)
+               if main._peer_verify_budget_ok("http://a:1"))
+    check("H-06: пир получает ровно свой лимит", a_ok == main.PEER_VERIFY_PER_PEER,
+          a_ok)
+    check("H-06: сверх лимита пир отклоняется",
+          main._peer_verify_budget_ok("http://a:1") is False)
+    check("H-06: другой пир не задет",
+          main._peer_verify_budget_ok("http://b:1") is True)
+    check("H-06: бюджет настраивается (env/константы)",
+          main.PEER_VERIFY_PER_HOUR >= 1 and main.PEER_VERIFY_PER_PEER >= 1)
+    main._reset_peer_verify_budget()
+
+    # M-01: в мемпул не попадают невалидные tx
+    main.MEMPOOL.clear()
+    bad_tx = {"version": 1, "type": "transfer", "chain": "Cu",
+              "inputs": [{"txid": "ab" * 32, "vout": 0,
+                          "public_key": "11" * 32, "signature": "22" * 64}],
+              "outputs": [{"value": 1, "address": "cd" * 32}]}
+    bad_tx["txid"] = chain.txid_of(bad_tx)
+    tmp = tempfile.mkdtemp(prefix="waveb_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        main.CONFIG["output_dir"] = tmp
+        added = main._requeue_orphan_txs([bad_tx])
+        check("M-01: невалидная tx из реорга в мемпул не попадает",
+              added == 0 and not main.MEMPOOL, (added, list(main.MEMPOOL)))
+        check("M-07: дедлайн реорга задан и конечен",
+              0 < main.REORG_DEADLINE_SEC <= 3600, main.REORG_DEADLINE_SEC)
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        main.MEMPOOL.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5396,6 +5448,7 @@ def _run_tests():
     peer_budget_tests()
     audit19_tests()
     wave_a_tests()
+    wave_b_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
