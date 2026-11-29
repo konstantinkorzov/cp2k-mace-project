@@ -11,6 +11,7 @@
 Все константы берутся из cfg (dict), который передаёт главный модуль/мастер.
 """
 
+import math
 import os
 import random
 
@@ -21,6 +22,10 @@ import numpy as np
 # Параметры генерации структур — константы (в config.json их нет).
 # ============================================================
 BOX_MARGIN = 1.5               # куб генерации = max_dist * n^(1/3) * BOX_MARGIN
+# 2D: атомы занимают площадь, поэтому сторона квадрата растёт как sqrt(n), а не
+# n^(1/3). Множитель 1.6 даёт плотность ~1/(1.6·d)² ≈ 0.06 атом/Å² — ниже
+# предела случайной упаковки (≈0.09), поэтому атомы помещаются при любом n.
+DIM2_BOX_FACTOR = 1.6
 # Раньше было max_dist*sqrt(n)*4: для 55 атомов это ~118 Å — атомы разлетались
 # в облако, а ячейка CP2K упиралась в предел. Кластер растёт как n^(1/3).
 RANDOM_SEED = 42               # воспроизводимость
@@ -93,9 +98,25 @@ def max_dist(cfg: dict) -> float:
     return atom_diameter(cfg) * MAX_DIST_FACTOR
 
 
-def _compute_box_size(n_atoms: int, cfg: dict) -> float:
-    """Куб генерации: растёт как радиус шара (n^(1/3)), а не как sqrt(n)."""
-    return max_dist(cfg) * (n_atoms ** (1.0 / 3.0)) * BOX_MARGIN
+def box_side(n_atoms: int, dim: int, cfg: dict) -> float:
+    """Сторона куба генерации (Å).
+
+    3D — как радиус шара: max_dist · n^(1/3), чтобы кластер не разлетался.
+    2D — как sqrt(n): у плоского кластера «объём» — это площадь, и n^(1/3)
+    даёт её в степени 2/3. На этом и стояла цепочка: при n≈280 все seed'ы
+    падали «не удалось разместить атом» (аудит-19, H-04). 1D — как n.
+    """
+    n = max(1, int(n_atoms))
+    d = atom_diameter(cfg)
+    if int(dim) == 2:
+        return DIM2_BOX_FACTOR * d * math.sqrt(n)
+    if int(dim) == 1:
+        return DIM2_BOX_FACTOR * d * n
+    return max_dist(cfg) * (n ** (1.0 / 3.0)) * BOX_MARGIN
+
+
+def _compute_box_size(n_atoms: int, cfg: dict, dim: int = 3) -> float:
+    return box_side(n_atoms, dim, cfg)
 
 
 def _random_point(dim, box_size, rng=random):
@@ -136,7 +157,7 @@ def generate_extra_structures(config: dict, n_atoms: int, count: int, start_inde
 
     total_written = 0
     for dim in dims:
-        box_size = _compute_box_size(n_atoms, config)
+        box_size = _compute_box_size(n_atoms, config, dim)
         structures_with_id = []
         for i in range(count):
             idx = start_index + i
@@ -220,7 +241,7 @@ def _generate_structure_sequential(n_atoms: int, dim: int, cfg: dict, rng=random
     должно лежать в [min_dist, max_dist]. Расстояния до дальних атомов не
     ограничиваются и могут быть больше max_dist.
     """
-    box_size = _compute_box_size(n_atoms, cfg)
+    box_size = _compute_box_size(n_atoms, cfg, dim)
     d_min = min_dist(cfg)
     d_max = max_dist(cfg)
 
@@ -298,7 +319,7 @@ def generate_structures(config: dict) -> str:
 
     for n_atoms, n_structs in structures_per_n.items():
         dims = dimensions_per_n.get(n_atoms, [3])
-        box_size = _compute_box_size(n_atoms, config)
+        box_size = _compute_box_size(n_atoms, config, dims[0] if dims else 3)
         for dim in dims:
             print(f"Генерация {n_structs} структур для n={n_atoms}, dim={dim}...")
             structures_with_id = []
@@ -322,7 +343,7 @@ def generate_structures(config: dict) -> str:
 # Пиры обязаны воспроизвести геометрию тем же алгоритмом.
 # v2: координаты канонизируются до 1e-3 Å (усечение) — стабильный block_id
 #     на разных архитектурах; блоки v1 этим правилом не пересчитываются.
-GEOM_VERSION = 2
+GEOM_VERSION = 3
 
 
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:

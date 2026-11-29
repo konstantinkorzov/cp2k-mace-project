@@ -1510,7 +1510,8 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         outputs.append({"value": worker_share, "address": worker_address})
     outputs.append({"value": total - (worker_share if worker_address else 0),
                     "address": latest["address"]})
-    coinbase = chain_mod.make_coinbase_outputs(seq, outputs)
+    coinbase = chain_mod.make_coinbase_outputs(
+        seq, outputs, chain_mod.chain_name(CONFIG["output_dir"]))
     txs = [coinbase] + mem_txs
 
     dft = {
@@ -3089,7 +3090,9 @@ def get_task(worker_id: str, session: str | None = None):
         # Раньше она зависела от локального счётчика заданий, и два мастера
         # выдавали разные dim на одной высоте — проверить это было нельзя.
         task["dim"] = consensus.dim_for_height(
-            chain_mod.next_seq(CONFIG["output_dir"]) - 1)
+            chain_mod.next_seq(CONFIG["output_dir"]) - 1,
+            CONFIG.get("atom_diameter"),
+            int(CONFIG.get("formula_size") or 1))
         try:
             issued = _issue_geometry(task)
         except Exception as e:  # noqa: BLE001
@@ -3387,6 +3390,25 @@ def _ready_key(prev_id: str, nonce: int) -> str:
     return f"{prev_id}:{int(nonce)}"
 
 
+def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
+    """Ключ (prev_id, nonce) из ready-результата БЕЗ генерации геометрии.
+
+    Дедуп обязан стоять до _issue_geometry: иначе три одинаковых запроса
+    дают три полных генерации (n=250 — 8 с, n=2000 — до минуты) с бесплатного
+    ключа (аудит-19, H-05).
+    """
+    prev_id = str(payload.get("prev_id") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
+        return None, "нет prev_id (64 hex) в ready-результате"
+    try:
+        nonce = int(payload.get("nonce"))
+    except (TypeError, ValueError):
+        return None, "нет nonce в ready-результате"
+    if not 0 <= nonce < (1 << 64):
+        return None, "nonce вне диапазона uint64"
+    return _ready_key(prev_id, nonce), None
+
+
 def _ready_seen(key: str) -> bool:
     now = time.time()
     with _READY_LOCK:
@@ -3400,6 +3422,30 @@ def _ready_seen(key: str) -> bool:
 def _ready_mark(key: str) -> None:
     with _READY_LOCK:
         _READY_SEEN[key] = time.time()
+
+
+# Отклонённые кадры помним отдельно: дедуп «уже принято» не должен врать, а
+# повторная присылка того же (prev_id, nonce) не должна заново генерировать
+# геометрию (n=250 — 8 с, n=2000 — до минуты с бесплатного ключа; аудит-19,
+# H-05). Кэш ограничен и чистится по возрасту, как _READY_SEEN.
+_READY_REJECTED: dict[str, tuple[float, str]] = {}
+_READY_REJECTED_MAX = 2000
+
+
+def _ready_rejection(key: str) -> str | None:
+    now = time.time()
+    with _READY_LOCK:
+        if len(_READY_REJECTED) > _READY_REJECTED_MAX:
+            for k, (ts, _why) in list(_READY_REJECTED.items()):
+                if now - ts > 7200:
+                    _READY_REJECTED.pop(k, None)
+        item = _READY_REJECTED.get(key)
+        return item[1] if item else None
+
+
+def _ready_reject(key: str, reason: str) -> None:
+    with _READY_LOCK:
+        _READY_REJECTED[key] = (time.time(), str(reason)[:300])
 
 
 def _ready_unmark(key: str) -> None:
@@ -3437,7 +3483,10 @@ def _ready_binding(payload: dict, sid: str):
         return None, None, f"n_atoms {n_atoms} вне диапазона 1..{MAX_TASK_ATOMS}"
     # Размерность — из высоты (консенсус v6), а не из тела запроса: воркер
     # присылает геометрию, а какую именно ждёт сеть, решает высота.
-    dim = consensus.dim_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1)
+    dim = consensus.dim_for_height(
+        chain_mod.next_seq(CONFIG["output_dir"]) - 1,
+        CONFIG.get("atom_diameter"),
+        int(CONFIG.get("formula_size") or 1))
     geometry = payload.get("geometry")
     if not geometry:
         return None, None, "в ready-результате нет geometry"
@@ -3628,15 +3677,26 @@ def submit_result(result: TaskResult):
         # Кадр обязан быть работой для ГОЛОВЫ этого мастера: пара (prev_id, nonce)
         # задаёт геометрию, и без этой привязки ready — любой кадр за счёт мастера,
         # который ещё и нельзя положить в блок.
-        issued, task_data, why = _ready_binding(payload, sid)
-        if why:
-            print(f"[Master] ✗ ready-результат {sid} от {w_id}: {why}")
-            return {"status": "rejected", "reason": why}
-
-        key = _ready_key(issued["prev_id"], issued["nonce"])
+        # Дедуп и квота — ДО генерации геометрии (аудит-19, H-05).
+        key, key_why = _ready_key_from(payload)
+        if key_why:
+            return {"status": "rejected", "reason": key_why}
         if _ready_seen(key):
             return {"status": "accepted", "kept": "already", "energy_ev": None}
+        prev_reason = _ready_rejection(key)
+        if prev_reason:
+            return {"status": "rejected", "reason": prev_reason}
         _ready_mark(key)   # дедуп (prev_id, nonce), не квота
+        if not _verify_quota_ok(str(w_id), "ready"):
+            _ready_unmark(key)
+            return {"status": "rejected", "reason": _ready_quota_reason(),
+                    "reason_kind": "quota"}
+
+        issued, task_data, why = _ready_binding(payload, sid)
+        if why:
+            _ready_unmark(key)
+            print(f"[Master] ✗ ready-результат {sid} от {w_id}: {why}")
+            return {"status": "rejected", "reason": why}
 
         payload["seed"] = issued["seed"]
         payload.setdefault("species", issued["species"])
@@ -3645,15 +3705,19 @@ def submit_result(result: TaskResult):
         try:
             try:
                 with _verify_slot():
+                    # Квота уже списана выше — до генерации геометрии.
                     verdict = verify_state_payload(CONFIG, task_data, payload,
                                                    issued=issued,
-                                                   quota_kind="ready")
+                                                   quota_kind=None)
             except _VerifyBusy as busy:
                 verifying_tasks.discard(sid)
                 _ready_unmark(key)     # попытка не состоялась — квоту не жжём
                 return {"status": "busy", "reason": str(busy)}
             verifying_tasks.discard(sid)
             if not verdict["valid"]:
+                # Отказ доказан проверкой — повторять его нечего: запоминаем
+                # причину, чтобы повтор не запускал CP2K и генерацию заново.
+                _ready_reject(key, verdict["reason"])
                 _ready_unmark(key)
                 print(f"[Master] ✗ ready-результат {sid} от {w_id} отклонён: "
                       f"{verdict['reason']}")
@@ -4022,19 +4086,29 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
     try:
-        with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True) as r:
+        # allow_redirects=False: иначе пир уводит узел на любой внутренний
+        # адрес (метаданные облака, /admin), ответ ложится в blobs/ и
+        # отдаётся наружу через /chain/blob (аудит-19, H-01).
+        with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True,
+                          allow_redirects=False) as r:
             if r.status_code != 200:
                 return None
             declared = r.headers.get("Content-Length")
             if declared and declared.isdigit() and int(declared) > limit:
                 return None
             total = 0
+            digest = hashlib.sha256()
             with open(part, "wb") as f:
                 for chunk in r.iter_content(1 << 20):
                     total += len(chunk)
                     if total > limit:
                         raise ValueError("blob больше лимита")
+                    digest.update(chunk)
                     f.write(chunk)
+        # Публикуем ТОЛЬКО после сверки содержимого: до этого файла нет под
+        # именем, которое раздаёт /chain/blob.
+        if digest.hexdigest() != sha:
+            raise ValueError("sha256 скачанного состояния не совпал")
         os.replace(part, dst)
         return dst
     except Exception:  # noqa: BLE001
@@ -4054,7 +4128,7 @@ def _fetch_block(peer: str, seq: int) -> bytes | None:
     limit = BLOCK_MAX_MB * 1024 * 1024
     try:
         with requests.get(f"{peer}/chain/block/{seq}", timeout=120,
-                          stream=True) as r:
+                          stream=True, allow_redirects=False) as r:
             if r.status_code != 200:
                 return None
             declared = r.headers.get("Content-Length")
@@ -5128,6 +5202,12 @@ def chain_blob(sha: str, request: Request = None):
     from fastapi.responses import FileResponse
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise HTTPException(status_code=400, detail="bad sha256")
+    # Раздаём только то, на что ссылается принятый блок: иначе узел
+    # превращается в файлообменник для скачанного из редиректа (H-01).
+    with _BLOB_LOCK:
+        used = f"blobs/{sha}.wfn" in _BLOB_USED
+    if not used:
+        raise HTTPException(status_code=404, detail="blob not found")
     path = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
     if not os.path.exists(path):
         raise HTTPException(status_code=404, detail="blob not found")

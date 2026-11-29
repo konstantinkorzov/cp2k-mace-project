@@ -296,13 +296,16 @@ def tx_fee_safe(tx: dict, utxo: dict) -> int | None:
         return None
 
 
-def make_coinbase(height: int, address: str, value: int = COINBASE_VALUE) -> dict:
-    return make_coinbase_outputs(height, [{"value": value, "address": address}])
+def make_coinbase(height: int, address: str, value: int = COINBASE_VALUE,
+                  chain: str | None = None) -> dict:
+    return make_coinbase_outputs(height, [{"value": value, "address": address}],
+                                 chain=chain)
 
 
-def make_coinbase_outputs(height: int, outputs: list[dict]) -> dict:
+def make_coinbase_outputs(height: int, outputs: list[dict],
+                          chain: str | None = None) -> dict:
     """Coinbase с произвольным набором выходов (мастер + воркер)."""
-    return {
+    tx = {
         "version": 1,
         "type": "coinbase",
         "height": int(height),
@@ -310,15 +313,60 @@ def make_coinbase_outputs(height: int, outputs: list[dict]) -> dict:
         "outputs": [{"value": int(o["value"]), "address": o["address"]}
                     for o in outputs],
     }
+    if chain is not None:
+        tx["chain"] = str(chain)
+    return tx
 
 
-def make_transfer(inputs: list[dict], outputs: list[dict]) -> dict:
-    return {
+_CHAIN_NAMES: dict[str, str] = {}
+
+
+def chain_name(element_dir: str) -> str:
+    """Имя цепочки — система, закреплённая первым блоком.
+
+    Одна база ключей на узел, поэтому адрес один на всех цепочках. Без метки
+    цепочки в теле транзакции подписанный перевод, валидный на Cu, был валиден
+    и на Fe: coinbase одной высоты совпадает побайтово, UTXO с тем же txid
+    существует на обеих цепочках (аудит-19, C-01).
+
+    Имя берётся из имени блока (`NNNNNN_<system>_<n>.zip`), а не из каталога:
+    каталог — это хранилище, а система пишется в заголовок и в block_id.
+    Пока цепочка пуста — имя каталога (у мастера это results/<system>).
+    Результат кэшируется: система цепочки неизменна.
+    """
+    key = os.path.abspath(str(element_dir))
+    cached = _CHAIN_NAMES.get(key)
+    if cached:
+        return cached
+    value = None
+    try:
+        with os.scandir(blocks_dir(str(element_dir))) as it:
+            for entry in it:
+                m = BLOCK_NAME_RE.match(entry.name)
+                if m:
+                    value = m.group(2)
+                    break
+    except OSError:
+        pass
+    if not value:
+        # Пока цепочка пуста, имя временное: НЕ кэшируем, иначе первый блок с
+        # другим system оставит в кэше имя каталога навсегда.
+        return os.path.basename(os.path.normpath(str(element_dir)))
+    _CHAIN_NAMES[key] = value
+    return value
+
+
+def make_transfer(inputs: list[dict], outputs: list[dict],
+                  chain: str | None = None) -> dict:
+    tx = {
         "version": 1,
         "type": "transfer",
         "inputs": [{"txid": i["txid"], "vout": int(i["vout"])} for i in inputs],
         "outputs": [{"value": int(o["value"]), "address": o["address"]} for o in outputs],
     }
+    if chain is not None:
+        tx["chain"] = str(chain)
+    return tx
 
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
@@ -731,7 +779,7 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     change = int(total - value - fee)
     if change > 0:
         outputs.append({"value": change, "address": change_address})
-    return make_transfer(chosen, outputs)
+    return make_transfer(chosen, outputs, chain=chain_name(element_dir))
 
 
 # ---------- запись блока ----------
@@ -742,6 +790,12 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     problems = []
     if tx.get("type") != "transfer":
         return False, ["транзакция не transfer"]
+    expected_chain = chain_name(element_dir)
+    if tx.get("chain") != expected_chain:
+        # Подпись висит на txid, а txid — на теле; без метки цепочки тот же
+        # подписанный перевод проходит на любой цепочке, где есть такой UTXO.
+        return False, [f"транзакция из другой цепочки: chain={tx.get('chain')!r}, "
+                       f"ожидалось {expected_chain!r}"]
     height = height if height is not None else next_seq(element_dir)
     if utxo is None:
         # Вид живёт только на время проверки; закрывается при выходе.
@@ -851,6 +905,11 @@ def height_of_hash(element_dir: str, sha: str) -> int | None:
     return None
 
 
+def reset_chain_name(element_dir: str) -> None:
+    """Забыть закэшированное имя цепочки (после очистки каталога)."""
+    _CHAIN_NAMES.pop(os.path.abspath(str(element_dir)), None)
+
+
 def truncate_chain(element_dir: str, keep_height: int) -> tuple[list[dict], list[dict]]:
     """
     Откатывает цепочку до keep_height: блоки выше уносятся в orphan/<ts>/.
@@ -930,7 +989,13 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     # присланному полю, а в архив попадал пересчитанный — блок терял валидность.
     txs = []
     for tx in transactions:
-        tx = dict(tx)
+        # Метка ставится в ТОТ ЖЕ dict, что пришёл от вызывающего: иначе txid,
+        # посчитанный снаружи (тесты, кошелёк), расходится с записанным.
+        if tx.get("type") == "coinbase" and "chain" not in tx:
+            # Coinbase не подписан: его метка цепочки — свойство самого блока
+            # (transfer метку не получает — подпись висит на txid, и добавление
+            # поля задним числом её бы сломало).
+            tx["chain"] = str(system)
         tx["txid"] = txid_of(tx)
         txs.append(tx)
     transactions = txs
@@ -939,7 +1004,8 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     os.makedirs(d, exist_ok=True)
     seq = next_seq(element_dir)
     if dim is None:
-        dim = consensus.dim_for_height(seq - 1)
+        dim = consensus.dim_for_height(seq - 1, atom_diameter,
+                                       sum(composition.values()) or 1)
     prev_id = previous_hash(element_dir, seq)
     path = os.path.join(d, block_name(seq, system, n_atoms))
 
@@ -1051,7 +1117,8 @@ MAX_BAD_SIGNATURES = 16
 # Разрешённые поля транзакции. Любое «своё» поле (например, padding на 8 МБ)
 # меняет txid и раздувает блок: такая tx должна отвергаться, а не занимать
 # место в мемпуле и в zip (аудит-11, F-01/M3).
-TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid", "height"})
+TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
+                             "height", "chain"})
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature", "coinbase"})
 TX_OUTPUT_KEYS = frozenset({"value", "address"})
 
@@ -1078,6 +1145,9 @@ def tx_shape_problems(tx) -> list[str]:
             extra_o = set(o) - TX_OUTPUT_KEYS
             if extra_o:
                 problems.append(f"неизвестные поля выхода: {sorted(extra_o)}")
+    chain_id = tx.get("chain")
+    if not isinstance(chain_id, str) or not SYSTEM_RE.fullmatch(chain_id):
+        problems.append(f"chain {chain_id!r} — не имя системы")
     return problems
 
 
@@ -1156,6 +1226,15 @@ def chemistry_problems(chem, composition=None) -> list[str]:
                 problems.append(f"chemistry.{sym}: q{val} не совпадает с "
                                 f"потенциалом {rec['potential']}")
     return problems
+
+
+def _header_diameter_value(header: dict) -> float | None:
+    """atom_diameter из заголовка числом (для правила размерности), или None."""
+    try:
+        value = float(header.get("atom_diameter"))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
 
 
 def validate_header(header: dict, *, expected_seq: int | None = None,
@@ -1241,10 +1320,19 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     dim = header.get("dim")
     if type(dim) is not int or dim not in consensus.DIM_CYCLE:
         problems.append(f"dim {dim!r} — не из расписания {consensus.DIM_CYCLE}")
-    elif type(seq) is int and seq >= 1 and dim != consensus.dim_for_height(seq - 1):
-        # v6: размерность задаётся высотой, а не счётчиком заданий мастера
-        problems.append(f"dim {dim} != расписания "
-                        f"{consensus.dim_for_height(seq - 1)} для высоты {seq}")
+    elif type(seq) is int and seq >= 1:
+        # v6: размерность задаётся высотой, а не счётчиком заданий мастера.
+        # v12: 2D заменяется на 3D, если плоский кластер этого размера не
+        # помещается в ячейку — иначе генерация падала или атомы оказывались
+        # вне ячейки (аудит-19, H-04).
+        fsize = (sum(v for v in comp.values()
+                     if type(v) is int and v > 0)
+                 if isinstance(comp, dict) else 1) or 1
+        want_dim = consensus.dim_for_height(seq - 1,
+                                            _header_diameter_value(header),
+                                            fsize)
+        if dim != want_dim:
+            problems.append(f"dim {dim} != расписания {want_dim} для высоты {seq}")
     # Диаметр — СТРОКА с ровно DIAMETER_DECIMALS знаками: "2.560". Число в
     # JSON не позволяет записать хвостовой ноль, поэтому 2.56 / 2.560 / 2
     # давали бы разные block_id у одного и того же блока.
@@ -1422,7 +1510,8 @@ def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
 def _check_txs(txs: list[dict], utxo: dict, label: str,
                add_outputs: bool = False,
                height: int | None = None,
-               n_atoms: int | None = None) -> tuple[int, list[str]]:
+               n_atoms: int | None = None,
+               system: str | None = None) -> tuple[int, list[str]]:
     problems = []
     coinbases = [t for t in txs if t.get("type") == "coinbase"]
     if len(coinbases) != 1:
@@ -1454,6 +1543,11 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # Форма до любых дорогих проверок: неизвестное поле — это либо мусор,
         # либо попытка раздуть блок (аудит-11, F-01).
         problems.extend(f"{label}: {p}" for p in tx_shape_problems(tx))
+        if system is not None and tx.get("chain") != system:
+            # Транзакция для другой цепочки: проверку продолжаем (нужен полный
+            # список проблем), но блок всё равно будет отвергнут.
+            problems.append(f"{label}: транзакция из другой цепочки "
+                            f"({tx.get('chain')!r} != {system!r})")
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(f"{label}: txid транзакции не совпадает с содержимым")
@@ -1675,6 +1769,11 @@ def _verify_block(element_dir: str, block_path: str,
         problems.append("нет state_sha256/state_path")
     elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
         problems.append("state_sha256/state_path имеют недопустимый формат")
+    elif str(rel) != f"blobs/{sha}.wfn":
+        # Иначе блок ссылается на один файл, а скачивается/удаляется другой
+        # (аудит-19, H-01/L-02).
+        problems.append(f"state_path {rel!r} не соответствует state_sha256 "
+                        f"(нужно blobs/{sha}.wfn)")
     else:
         blob = blob_path(element_dir, str(rel))
         if not os.path.exists(blob):
@@ -1712,7 +1811,8 @@ def _verify_block(element_dir: str, block_path: str,
         owns_utxo = False
     try:
         _, tx_problems = _check_txs(txs, utxo, os.path.basename(block_path),
-                                    height=seq, n_atoms=n_atoms)
+                                    height=seq, n_atoms=n_atoms,
+                                    system=os.path.basename(os.path.normpath(element_dir)))
         problems.extend(tx_problems)
     finally:
         if owns_utxo:
@@ -1913,7 +2013,8 @@ def verify_chain(element_dir: str, system: str | None = None,
             # блок с тратой выхода того же блока проходил verify_block, но валил
             # verify_chain — узел потом не стартовал (аудит-7, H1).
             _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
-                                        height=b["seq"], n_atoms=b["n_atoms"])
+                                        height=b["seq"], n_atoms=b["n_atoms"],
+                                        system=b.get("system"))
             problems.extend(tx_problems)
 
         except Exception as e:  # noqa: BLE001

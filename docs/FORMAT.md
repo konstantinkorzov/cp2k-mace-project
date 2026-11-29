@@ -53,6 +53,9 @@ JSON лоялен: порядок ключей, пробелы, переводы
 ```
 block_id   = sha256( "cp2k-block-v3\0" + Wire(header без block_id) )
 txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx без txid и без подписей входов) )
+             # тело tx содержит "chain" = имя системы: перевод, подписанный
+             # для Cu, невалиден на Fe (иначе один подписанный перевод
+             # проходил на любой цепочке с тем же UTXO — аудит-19, C-01)
 dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # листья H(0x00‖txid), узлы H(0x01‖L‖R)
 ```

@@ -9,6 +9,7 @@
 меняют только вместе с версией протокола (сознательный форк).
 """
 
+import math
 import re
 
 # v9: в заголовок добавлен профиль химии (chemistry) — базис, потенциал и
@@ -19,7 +20,7 @@ import re
 # v11: block_id/txid/dft_sha256 считаются по строгому бинарному канону
 # (src/wire.py, docs/FORMAT.md), а не по JSON-тексту: -0.0/0.0, 400/400.0 и
 # порядок ключей больше не дают разных хэшей у одних данных.
-BLOCK_VERSION = 11
+BLOCK_VERSION = 12
 
 # 1 Ha в эВ. Нужна для структурной сверки energy_hartree ↔ energy_ev в
 # dft.json (аудит-14, H-03): подмена одного из них без второго — подделка.
@@ -214,9 +215,43 @@ def expected_n_atoms(height: int, formula_size: int = 1) -> int:
     return int(stage_for_height(height, formula_size)["n_atoms"])
 
 
-def dim_for_height(height: int) -> int:
-    """Размерность блока задаётся высотой: 3D, 2D, 3D, 2D…"""
-    return int(DIM_CYCLE[int(height) % len(DIM_CYCLE)])
+def dim2_box_side(n_atoms: int, atom_diameter: float) -> float:
+    """Сторона 2D-квадрата генерации (Å) — та же формула, что в генераторе."""
+    import structure_generator
+    return structure_generator.box_side(
+        int(n_atoms), 2, {"atom_diameter": float(atom_diameter)})
+
+
+def dim2_fits_cell(n_atoms: int, atom_diameter: float | None) -> bool:
+    """Влезает ли 2D-кластер в ячейку CP2K.
+
+    Ячейка — куб, и её размер считается по СФЕРЕ вокруг кластера: для квадрата
+    со стороной L это L·√2. При n≈280 (Cu, d=2.56) такой квадрат перестаёт
+    помещаться в max_cell_size, и атомы оказались бы вне ячейки — поэтому выше
+    этого порога расписание переключается на 3D.
+    """
+    if not atom_diameter or float(atom_diameter) <= 0:
+        return False
+    side = dim2_box_side(n_atoms, atom_diameter)
+    diameter = math.sqrt(2.0) * side
+    pad = float(CP2K_PROFILE["box_padding"])
+    return diameter + 2.0 * pad <= float(CP2K_PROFILE["max_cell_size"])
+
+
+def dim_for_height(height: int, atom_diameter: float | None = None,
+                   formula_size: int = 1) -> int:
+    """Размерность блока задаётся высотой: 3D, 2D, 3D, 2D…
+
+    Если 2D-кластер этого размера не помещается в ячейку — 3D. Правило
+    детерминировано (высота + диаметр + состав), поэтому два мастера одной
+    цепочки выбирают одно и то же.
+    """
+    dim = int(DIM_CYCLE[int(height) % len(DIM_CYCLE)])
+    if dim == 2 and atom_diameter is not None:
+        n = expected_n_atoms(int(height), int(formula_size or 1))
+        if not dim2_fits_cell(n, atom_diameter):
+            return 3
+    return dim
 
 
 # ---------- эмиссия ----------

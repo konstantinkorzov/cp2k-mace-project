@@ -677,7 +677,8 @@ def chain_tests():
         check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
         check("отпечаток сборки CP2K попал в заголовок",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
-        check("version = 11", h1["version"] == 11)
+        check("version = BLOCK_VERSION",
+              h1["version"] == chain.consensus.BLOCK_VERSION)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version и params в блоке",
@@ -914,6 +915,7 @@ def chain_tests():
 
         # --- аудит: txid — обязательство на тело транзакции ---
         tx_bad = {"version": 1, "type": "transfer",
+                  "chain": chain.chain_name(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": 100, "address": "b" * 64}],
                   "txid": "c" * 64}
@@ -938,11 +940,13 @@ def chain_tests():
                   vb["ok"] is False
                   and any("не целое" in x for x in vb["problems"]),
                   vb["problems"][:2])
-            # записанный txid канонический, а tx_root считается по нему же
+            # записанный txid канонический, а tx_root считается по нему же.
+            # write_block правит переданный dict на месте (метка цепочки),
+            # поэтому исходный «мусорный» txid запоминаем заранее.
             stored = chain.read_block_txs(pv)[0]
             check("write_block пересчитывает txid, tx_root согласован",
                   stored["txid"] == chain.txid_of(stored)
-                  and stored["txid"] != cb_bad["txid"]
+                  and stored["txid"] != "c" * 64
                   and chain.tx_root_of([stored]) == chain.read_block(pv)[0]["tx_root"])
         finally:
             shutil.rmtree(tmpv, ignore_errors=True)
@@ -1514,6 +1518,7 @@ def money_int_tests():
 
         def make(to_value):
             tx = {"version": 1, "type": "transfer",
+                  "chain": chain.chain_name(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": to_value, "address": "c" * 64}]}
             tx["txid"] = chain.txid_of(tx)
@@ -1853,7 +1858,7 @@ def audit12_tests():
         for i in range(32):
             u[(f"{i:064x}", 0)] = {"value": 1000, "address": "cd" * 32,
                                    "height": 1, "coinbase": False}
-        tx = {"type": "transfer",
+        tx = {"type": "transfer", "chain": chain.chain_name(tmp),
               "inputs": [{"txid": f"{i:064x}", "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}
                          for i in range(32)],
@@ -2148,6 +2153,7 @@ def audit17_tests():
 
     # M-1: реплей известной tx не идёт в проверку заново
     tx = {"version": 1, "type": "transfer",
+          "chain": chain.chain_name(main.CONFIG["output_dir"]),
           "inputs": [{"txid": "ab" * 32, "vout": 0,
                       "public_key": "11" * 32, "signature": "22" * 64}],
           "outputs": [{"value": 1, "address": "cd" * 32}]}
@@ -2368,7 +2374,7 @@ def audit4_tests():
         check("H1: dft.json больше лимита отвергается", not heavy)
 
         # ---------- H2: лимит входов до криптографии ----------
-        many_in = {"type": "transfer",
+        many_in = {"type": "transfer", "chain": chain.chain_name(edir),
                    "inputs": [{"txid": "ab" * 32, "vout": i}
                               for i in range(chain.MAX_INPUTS_PER_TX + 1)],
                    "outputs": [{"value": 1, "address": master}]}
@@ -2961,7 +2967,7 @@ def audit5_d_tests():
         with open(state, "wb") as f:
             f.write(b"d1-test" * 100)
         sha, rel = chain.store_blob(tmp, state)
-        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE, chain="Cu")
         hdr1 = {"prev_id": chain.ZERO_HASH, "nonce": 7, "n_atoms": 2,
                 "dim": chain.consensus.dim_for_height(0),
                 "atom_diameter": 2.56, "system": "Cu",
@@ -2977,7 +2983,8 @@ def audit5_d_tests():
                           cp2k_params=dict(chain.consensus.CP2K_PROFILE))
 
         def signed(inputs, outputs):
-            tx = chain.make_transfer(inputs, outputs)
+            tx = chain.make_transfer(inputs, outputs,
+                                     chain=chain.chain_name(tmp))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -2989,7 +2996,8 @@ def audit5_d_tests():
                         [{"value": 1_000, "address": addr}])
         child = signed([{"txid": parent["txid"], "vout": 0}],
                        [{"value": 900, "address": addr}])
-        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100,
+                                  chain="Cu")
         utxo_before = chain.utxo_set(tmp)
         fee, problems = chain._check_txs([cb2, parent, child], utxo_before,
                                          "t", height=2, n_atoms=2)
@@ -3038,7 +3046,7 @@ def audit5_d_tests():
               main._tx_shape_problem({"type": "transfer", "inputs": [
                   {"txid": "zz", "vout": 0}], "outputs": []}) is not None)
         check("D5: правильная по форме tx проходит",
-              main._tx_shape_problem({"type": "transfer",
+              main._tx_shape_problem({"type": "transfer", "chain": "Cu",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1, "address": "1" * 64}]})
               is None)
@@ -3225,17 +3233,20 @@ def chain_utxo_index_tests():
                      "species": ["Cu"] * n_atoms},
                 nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
 
-        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE,
+                                  chain="Cu")
         p1 = block(1, 21, chain.ZERO_HASH, [cb1])
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
-                                 [{"value": 1_000, "address": addr}])
+                                 [{"value": 1_000, "address": addr}],
+                                 chain=chain.chain_name(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
             i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
         tx["txid"] = chain.txid_of(tx)
-        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100,
+                                  chain="Cu")
         p2 = block(2, 22, h1, [cb2, tx])
 
         idx = chain.utxo_set(tmp)
@@ -3579,7 +3590,8 @@ def audit6_batch3_tests():
         p1 = block(1, 51, chain.ZERO_HASH, [cb1])
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
-                                 [{"value": 1_000, "address": addr}])
+                                 [{"value": 1_000, "address": addr}],
+                                 chain=chain.chain_name(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -3792,7 +3804,8 @@ def audit7_tests():
                 nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
 
         def signed(inputs, outputs):
-            tx = chain.make_transfer(inputs, outputs)
+            tx = chain.make_transfer(inputs, outputs,
+                                     chain=chain.chain_name(edir))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -3999,8 +4012,9 @@ def audit8_tests():
                      "species": ["Cu", "Cu"]},
                 nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
 
-        def signed(inputs, outputs):
-            tx = chain.make_transfer(inputs, outputs)
+        def signed(inputs, outputs, path):
+            tx = chain.make_transfer(inputs, outputs,
+                                     chain=chain.chain_name(path))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -4022,7 +4036,7 @@ def audit8_tests():
         txs = []
         for vout in range(64):
             txs.append(signed([{"txid": chain.txid_of(cb1), "vout": vout}],
-                              [{"value": 1_000, "address": addr}]))
+                              [{"value": 1_000, "address": addr}], d1))
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 64 * 1000)
         p2 = block(d1, 2, 102, h1, [cb2] + txs)
         v2 = chain.verify_block(d1, p2)
@@ -4037,7 +4051,7 @@ def audit8_tests():
         pb = block(d2, 1, 111, chain.ZERO_HASH, [cb])
         hb = chain.read_block(pb)[0]["block_id"]
         dirty = signed([{"txid": chain.txid_of(cb), "vout": 0}],
-                       [{"value": 1_000, "address": addr}])
+                       [{"value": 1_000, "address": addr}], d2)
         dirty["inputs"][0]["signature"] = "00" * 64      # битая подпись
         dirty["txid"] = chain.txid_of(dirty)             # txid без подписей
         cb_big = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 1_001)
@@ -4579,7 +4593,8 @@ def mempool_policy_tests():
         def make_tx(cb, fee):
             tx = chain.make_transfer(
                 [{"txid": chain.txid_of(cb), "vout": 0}],
-                [{"value": chain.COINBASE_VALUE - fee, "address": addr}])
+                [{"value": chain.COINBASE_VALUE - fee, "address": addr}],
+                chain="Cu")
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -5036,6 +5051,161 @@ def peer_budget_tests():
     main._reset_peer_verify_budget()
 
 
+def audit19_tests():
+    print("\n--- 51. Аудит 19: межцепочечный реплей, blob, 2D, дедуп ---")
+    tmp = tempfile.mkdtemp(prefix="audit19_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = crypto.address_from_public(pub)
+
+        def make_chain(name):
+            d = os.path.join(tmp, name)
+            os.makedirs(d, exist_ok=True)
+            wfn = os.path.join(d, "state.wfn")
+            with open(wfn, "wb") as f:
+                f.write(b"C01" * 500)
+            sha, rel = chain.store_blob(d, wfn)
+            cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE, chain=name)
+            chain.write_block(d, name, 2, sha, rel, [cb],
+                              dft=block_dft(d, system=name),
+                              cp2k_version="x", cp2k_build="",
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE))
+            return d, cb
+
+        cu, cb_cu = make_chain("Cu")
+        fe, cb_fe = make_chain("Fe")
+        check("C-01: coinbase разных цепочек — разные txid",
+              chain.txid_of(cb_cu) != chain.txid_of(cb_fe))
+
+        tx = chain.make_transfer([{"txid": chain.txid_of(cb_cu), "vout": 0}],
+                                 [{"value": 1_000, "address": addr}],
+                                 chain="Cu")
+        tid = chain.txid_of(tx)
+        for i in tx["inputs"]:
+            i["public_key"] = pub.hex()
+            i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+        tx["txid"] = chain.txid_of(tx)
+
+        ok_cu, pr_cu = chain.validate_tx(tx, cu, height=2, confirmations=0)
+        ok_fe, pr_fe = chain.validate_tx(tx, fe, height=2, confirmations=0)
+        check("C-01: перевод Cu проходит на Cu", ok_cu, pr_cu[:2])
+        check("C-01: тот же подписанный перевод на Fe отклонён",
+              not ok_fe and any("другой цепочки" in x for x in pr_fe), pr_fe[:2])
+
+        no_tag = {k: v for k, v in tx.items() if k != "chain"}
+        no_tag["txid"] = chain.txid_of(no_tag)
+        ok_none, pr_none = chain.validate_tx(no_tag, cu, height=2, confirmations=0)
+        check("C-01: перевод без метки цепочки отклонён", not ok_none, pr_none[:2])
+
+        main.CONFIG["output_dir"] = os.path.join(tmp, "Cu")
+
+        # H-01: /chain/blob не раздаёт blob, на который не ссылается блок
+        served = True
+        try:
+            main.chain_blob("ab" * 32)
+        except Exception as e:  # noqa: BLE001
+            served = getattr(e, "status_code", 500) != 404
+        check("H-01: непривязанный blob не раздаётся", not served)
+
+        # H-01: скачивание без редиректов и с проверкой sha до публикации
+        class _FakeResp:
+            def __init__(self, body):
+                self.status_code = 200
+                self.headers = {}
+                self._body = body
+
+            def iter_content(self, size):
+                yield self._body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        saved_get = main.requests.get
+        seen = {}
+
+        def fake_get(url, **kw):
+            seen.update(kw)
+            return _FakeResp(b"not-the-sha")
+
+        main.requests.get = fake_get
+        try:
+            got = main._fetch_blob("http://peer:8000", "ab" * 32, 2)
+        finally:
+            main.requests.get = saved_get
+        leaked = os.path.join(chain.blobs_dir(main.CONFIG["output_dir"]),
+                              "ab" * 32 + ".wfn")
+        check("H-01: blob качается без редиректов",
+              seen.get("allow_redirects") is False)
+        check("H-01: blob с чужим sha не публикуется",
+              got is None and not os.path.exists(leaked))
+
+        # H-04: 2D-генерация не падает на прежнем пороге
+        for n in (280, 300):
+            try:
+                pts = structure_generator.generate_random_cluster(
+                    n, 2, {"atom_diameter": 2.56}, seed=5, max_attempts=1)
+                ok = len(pts) == n
+            except Exception as e:  # noqa: BLE001
+                ok = False
+            check(f"H-04: 2D-кластер n={n} генерируется", ok)
+        check("H-04: правило dim учитывает ячейку",
+              chain.consensus.dim_for_height(1, 2.56, 1) == 2
+              and chain.consensus.dim_for_height(1, 30.0, 1) == 3
+              and not chain.consensus.dim2_fits_cell(300, 2.56)
+              and chain.consensus.dim2_fits_cell(200, 2.56))
+
+        # H-05: повтор готового кадра не генерирует геометрию заново
+        empty = os.path.join(tmp, "Empty")
+        os.makedirs(empty, exist_ok=True)
+        main.CONFIG["output_dir"] = empty
+        calls = {"n": 0}
+        saved_issue = main._issue_geometry
+        saved_vsp = main.verify_state_payload
+
+        def fake_issue(task):
+            calls["n"] += 1
+            n = int(task["n_atoms"])
+            coords = [[0.0, 0.0, float(i)] for i in range(n)]
+            return {"coords": coords, "species": ["Cu"] * n, "seed": 1,
+                    "nonce": int(task.get("nonce") or 7),
+                    "prev_id": chain.ZERO_HASH}
+
+        main._issue_geometry = fake_issue
+        main.verify_state_payload = lambda *a, **k: {"valid": False,
+                                                     "reason": "стаб"}
+        main._reset_ready_quota()
+        try:
+            reg = main._register_worker("a19", "hash_a19", None, verified=True)
+            payload = {"prev_id": chain.ZERO_HASH, "nonce": 7, "n_atoms": 2,
+                       "geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                       "species": ["Cu", "Cu"]}
+
+            def submit():
+                return main.submit_result(main.TaskResult(
+                    worker_id=reg["worker_id"], session=reg["session"],
+                    struct_id="T19", success=True,
+                    data=dict(payload), ready=True))
+
+            r1 = submit()
+            r2 = submit()
+            check("H-05: первый ready-запрос генерирует геометрию один раз",
+                  calls["n"] == 1, calls)
+            check("H-05: повтор возвращает сохранённую причину отказа",
+                  r2.get("status") == "rejected" and calls["n"] == 1, (r1, r2))
+        finally:
+            main._issue_geometry = saved_issue
+            main.verify_state_payload = saved_vsp
+            main._reset_ready_quota()
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5147,6 +5317,7 @@ def _run_tests():
     wfn_limits_tests()
     format_vector_tests()
     peer_budget_tests()
+    audit19_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
