@@ -30,6 +30,34 @@ SCHEMA_VERSION = "1"
 # записи, но нам нужно ещё и «прочитать-сравнить-записать» делать атомарно.
 _LOCK = threading.RLock()
 
+# Кэш списка блоков: list_blocks вызывается на КАЖДЫЙ next_seq/previous_hash/
+# _local_head, а раньше каждый раз делал scandir всего каталога, BEGIN IMMEDIATE
+# и SELECT * под глобальным замком (аудит-19, H-02). Файлы меняются только
+# через наш же процесс (write_block/приём блока/реорг), поэтому кэш
+# инвалидируется явно; TTL — страховка на случай правок снаружи.
+_CACHE: dict[str, tuple[float, int | None, list[dict], dict[int, dict]]] = {}
+_CACHE_TTL = 2.0
+# Кэшируем только большие цепочки: маленькая и так читается за миллисекунды,
+# а тесты и админ-операции правят файлы блока напрямую (перезапись zip) — для
+# них поведение должно оставаться «файл = истина» без задержки.
+_CACHE_MIN_BLOCKS = 200
+_CACHE_LOCK = threading.Lock()
+
+
+def _dir_sig(element_dir: str) -> int | None:
+    import chain
+    try:
+        return os.stat(chain.blocks_dir(str(element_dir))).st_mtime_ns
+    except OSError:
+        return None
+
+
+def invalidate(element_dir: str) -> None:
+    """Забыть кэш списка блоков (после записи/удаления/перемещения файла)."""
+    key = os.path.abspath(str(element_dir))
+    with _CACHE_LOCK:
+        _CACHE.pop(key, None)
+
 
 def db_path(element_dir: str) -> str:
     return os.path.join(element_dir, INDEX_NAME)
@@ -179,7 +207,58 @@ def _sync(conn: sqlite3.Connection, element_dir: str,
 
 
 def list_blocks(element_dir: str) -> list[dict]:
-    """Список блоков (по возрастанию seq) — как chain.list_blocks()."""
+    """Список блоков (по возрастанию seq) — как chain.list_blocks().
+
+    Отдаёт кэшированный список, если он свежий: на 100k блоков прежний путь
+    (scandir + SELECT *) стоил ~1.3 с на запрос и держал write-lock
+    (аудит-19, H-02). Список неизменяемый: копию делает вызывающий, если
+    собирается править.
+    """
+    key = os.path.abspath(str(element_dir))
+    now = time.time()
+    sig = _dir_sig(key)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] <= _CACHE_TTL and hit[1] == sig:
+            return hit[2]
+    blocks = _list_blocks_compute(element_dir)
+    if len(blocks) >= _CACHE_MIN_BLOCKS:
+        by_seq = {b["seq"]: b for b in blocks}
+        with _CACHE_LOCK:
+            _CACHE[key] = (time.time(), sig, blocks, by_seq)
+    return blocks
+
+
+def block_by_seq(element_dir: str, seq: int) -> dict | None:
+    """Блок по номеру за O(1) — без сканирования списка."""
+    key = os.path.abspath(str(element_dir))
+    now = time.time()
+    sig = _dir_sig(key)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] <= _CACHE_TTL and hit[1] == sig:
+            return hit[3].get(int(seq))
+    blocks = list_blocks(element_dir)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit:
+            return hit[3].get(int(seq))
+    # Маленькая цепочка не кэшируется — ищем по списку (он уже прочитан).
+    want = int(seq)
+    for b in blocks:
+        if b["seq"] == want:
+            return b
+    return None
+
+
+def head_block(element_dir: str) -> dict | None:
+    """Последний блок или None."""
+    blocks = list_blocks(element_dir)
+    return blocks[-1] if blocks else None
+
+
+def _list_blocks_compute(element_dir: str) -> list[dict]:
+    """Полный путь: сверка индекса с файлами (scandir + SQLite)."""
     import chain
 
     d = chain.blocks_dir(element_dir)
@@ -215,6 +294,7 @@ def rebuild(element_dir: str) -> dict:
         except OSError:
             pass
     rows = list_blocks(element_dir)
+    invalidate(element_dir)
     return {"blocks": len(rows)}
 
 

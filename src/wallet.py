@@ -81,77 +81,87 @@ def _element() -> str:
     return str(legacy or "Cu").strip() or "Cu"
 
 
-def _address_map(element_dir: str) -> dict:
-    """(txid, vout) -> адрес по всем блокам (чтобы понять, чьи входы)."""
-    out = {}
-    for b in chain.list_blocks(element_dir):
-        try:
-            for tx in chain.read_block_txs(b["path"]):
-                tid = tx.get("txid") or chain.txid_of(tx)
-                for vout, o in enumerate(tx.get("outputs", [])):
-                    out[(tid, vout)] = o["address"]
-        except Exception:  # noqa: BLE001
-            continue
-    return out
+_scan_cache: dict[str, tuple] = {}
 
 
-def _transactions(element_dir: str, addresses: set[str]) -> list[dict]:
-    addr_map = _address_map(element_dir)
-    tip = chain.next_seq(element_dir) - 1
-    rows = []
-    for b in chain.list_blocks(element_dir):
+def _scan(element_dir: str):
+    """Один проход по блокам: адреса выходов, суммы, транзакции.
+
+    Кошелёк читал ВСЕ блоки на каждое обновление страницы (аудит-19, M-06).
+    Кэш привязан к (каталог, высота, block_id головы): голова меняется раз в
+    блок, поэтому повторные запросы панели бесплатны, а реорг меняет block_id
+    и кэш пересобирается сам.
+    """
+    blocks = chain.list_blocks(element_dir)
+    tip = blocks[-1]["seq"] if blocks else 0
+    head = blocks[-1]["block_id"] if blocks else ""
+    key = os.path.abspath(str(element_dir))
+    cached = _scan_cache.get(key)
+    if cached and cached[0] == tip and cached[1] == head:
+        return cached
+
+    addr_map, values, entries = {}, {}, []
+    for b in blocks:
         try:
             txs = chain.read_block_txs(b["path"])
         except Exception:  # noqa: BLE001
             continue
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
-            received = sum(o["value"] for o in tx.get("outputs", [])
-                           if o["address"] in addresses)
-            sent = 0.0
-            for i in tx.get("inputs", []):
-                if i.get("coinbase"):
+            for vout, o in enumerate(tx.get("outputs", [])):
+                try:
+                    addr_map[(tid, vout)] = o["address"]
+                    values[(tid, vout)] = int(o["value"])
+                except (KeyError, TypeError, ValueError):
                     continue
-                if addr_map.get((i["txid"], int(i["vout"]))) in addresses:
-                    # сумму входа берём из соответствующего выхода
-                    sent += _output_value(element_dir, i["txid"], int(i["vout"]))
-            fee = 0.0
-            if tx.get("type") != "coinbase":
-                total_in = sum(_output_value(element_dir, i["txid"], int(i["vout"]))
-                               for i in tx.get("inputs", []) if not i.get("coinbase"))
-                total_out = sum(o["value"] for o in tx.get("outputs", []))
-                fee = int(total_in - total_out)
-            if received or sent:
-                rows.append({
-                    "block": b["seq"], "type": tx.get("type"), "txid": tid,
-                    "received": received, "sent": sent, "fee": fee,
-                    "confirmations": max(0, tip - b["seq"] + 1),
-                })
+            entries.append((b["seq"], tx, tid))
+    cached = (tip, head, addr_map, values, entries)
+    _scan_cache[key] = cached
+    if len(_scan_cache) > 16:
+        # Каталоги временных цепочек (тесты, реорг) не должны копиться.
+        for k in list(_scan_cache):
+            if len(_scan_cache) <= 8:
+                break
+            if k != key:
+                _scan_cache.pop(k, None)
+    return cached
+
+
+def _address_map(element_dir: str) -> dict:
+    """(txid, vout) -> адрес по всем блокам (чтобы понять, чьи входы)."""
+    return dict(_scan(element_dir)[2])
+
+
+def _transactions(element_dir: str, addresses: set[str]) -> list[dict]:
+    tip, _head, addr_map, values, entries = _scan(element_dir)
+    rows = []
+    for seq, tx, tid in entries:
+        received = sum(o["value"] for o in tx.get("outputs", [])
+                       if o.get("address") in addresses)
+        sent = 0
+        for i in tx.get("inputs", []):
+            if i.get("coinbase"):
+                continue
+            if addr_map.get((i["txid"], int(i["vout"]))) in addresses:
+                sent += values.get((i["txid"], int(i["vout"])), 0)
+        fee = 0
+        if tx.get("type") != "coinbase":
+            total_in = sum(values.get((i["txid"], int(i["vout"])), 0)
+                           for i in tx.get("inputs", []) if not i.get("coinbase"))
+            total_out = sum(o["value"] for o in tx.get("outputs", []))
+            fee = int(total_in - total_out)
+        if received or sent:
+            rows.append({
+                "block": seq, "type": tx.get("type"), "txid": tid,
+                "received": received, "sent": sent, "fee": fee,
+                "confirmations": max(0, tip - seq + 1),
+            })
     rows.sort(key=lambda r: (r["block"], r["type"]))
     return rows
 
 
-_value_cache: dict = {}   # (каталог цепочки, txid, vout) -> сумма
-_value_loaded: set = set()
-
-
 def _output_value(element_dir: str, txid: str, vout: int) -> int:
-    # Кэш привязан к каталогу цепочки: один и тот же txid бывает в разных
-    # цепочках (Cu/Fe), и суммы оттуда нельзя смешивать. Грузим каждый
-    # каталог один раз — иначе второй элемент увидел бы пустой кэш первого.
-    dir_key = os.path.abspath(element_dir)
-    key = (dir_key, txid, vout)
-    if dir_key not in _value_loaded:
-        for b in chain.list_blocks(element_dir):
-            try:
-                for tx in chain.read_block_txs(b["path"]):
-                    tid = tx.get("txid") or chain.txid_of(tx)
-                    for i, o in enumerate(tx.get("outputs", [])):
-                        _value_cache[(dir_key, tid, i)] = int(o["value"])
-            except Exception:  # noqa: BLE001
-                continue
-        _value_loaded.add(dir_key)
-    return int(_value_cache.get(key, 0))
+    return int(_scan(element_dir)[3].get((txid, int(vout)), 0))
 
 
 def _prompt(label: str) -> str:

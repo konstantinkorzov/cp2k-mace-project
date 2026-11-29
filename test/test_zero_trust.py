@@ -5335,6 +5335,70 @@ def wave_b_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def wave_c_tests():
+    print("\n--- 54. Волна C: кэш блоков, кошелёк, маркер проверки ---")
+    tmp = tempfile.mkdtemp(prefix="wavec_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = crypto.address_from_public(pub)
+
+        def block(seq, nonce, prev):
+            hdr = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}}
+            p = os.path.join(tmp, f"s{seq}.wfn")
+            with open(p, "wb") as f:
+                f.write(b"C" + bytes([seq]) * 1200)
+            sha, rel = chain.store_blob(tmp, p)
+            return chain.write_block(
+                tmp, "Cu", 2, sha, rel,
+                [chain.make_coinbase(seq, addr, chain.COINBASE_VALUE, chain="Cu")],
+                cp2k_version="x", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
+
+        p1 = block(1, 31, chain.ZERO_HASH)
+        b1 = chain.read_block(p1)[0]
+        block(2, 32, b1["block_id"])
+
+        # H-02: previous_hash за O(1) по кэшу индекса
+        check("H-02: previous_hash отдаёт block_id блока 1",
+              chain.previous_hash(tmp, 2) == b1["block_id"])
+
+        # M-06: скан кошелька кэшируется по голове
+        import wallet
+        tip1, head1, amap1, vals1, entries1 = wallet._scan(tmp)
+        tip2, head2, amap2, _v2, entries2 = wallet._scan(tmp)
+        check("M-06: повторный скан кошелька — из кэша",
+              tip1 == tip2 == 2 and head1 == head2
+              and amap2 is amap1 and entries2 is entries1)
+        check("M-06: скан знает выходы блоков",
+              len(amap1) >= 2 and len(vals1) >= 2, (len(amap1), len(vals1)))
+
+        # M-08: маркер проверенной цепочки
+        chk = chain.verify_chain(tmp, "Cu")
+        check("M-08: цепочка проверена и маркер записан",
+              chk["ok"] and chain.marker_matches(tmp, "Cu"), chk["problems"][:2])
+        fast = chain.verify_chain(tmp, "Cu", deep=False)
+        check("M-08: быстрая проверка по маркеру проходит", fast["ok"],
+              fast["problems"][:2])
+        with open(p1, "r+b") as f:   # порча файла: маркер обязан не совпасть
+            f.seek(40)
+            f.write(b"XX")
+        check("M-08: изменённый блок сбрасывает маркер",
+              not chain.marker_matches(tmp, "Cu"))
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5449,6 +5513,7 @@ def _run_tests():
     audit19_tests()
     wave_a_tests()
     wave_b_tests()
+    wave_c_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

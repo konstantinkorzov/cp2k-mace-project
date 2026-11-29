@@ -4448,6 +4448,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 dst = os.path.join(
                     blocks_dir, chain_mod.block_name(seq, CONFIG["element"], expected_n))
                 shutil.move(path, dst)
+                import chain_index
+                chain_index.invalidate(element_dir)
             accepted = True
             _blob_mark_used(header.get("state_path"))
             try:
@@ -5238,7 +5240,7 @@ def tx_mempool(request: Request = None, full: int = 0):
 
 
 @app.get("/work/height")
-def work_height(element: str):
+def work_height(element: str, request: Request = None):
     """
     Публичная справка: «поддерживаешь элемент, какая высота цепочки?».
 
@@ -5246,6 +5248,11 @@ def work_height(element: str):
     право на DFT-прогоны за счёт мастера. Доставка готового результата
     другому мастеру: POST /register-worker (с подписью) → /submit-result ready.
     """
+    if request is not None and not _ip_rate_ok(
+            "height", _client_ip(request), CHAIN_READ_PER_MIN):
+        raise HTTPException(status_code=429,
+                            detail=f"слишком много запросов: не больше "
+                                   f"{CHAIN_READ_PER_MIN} в минуту")
     if element != CONFIG["element"]:
         raise HTTPException(status_code=404,
                             detail=f"элемент {element} не поддерживается")
@@ -5273,7 +5280,13 @@ def peers_public(request: Request = None):
 
 
 @app.get("/chain/height")
-def chain_height():
+def chain_height(request: Request = None):
+    # Без лимита 300 запросов держали индекс (аудит-19, H-02).
+    if request is not None and not _ip_rate_ok(
+            "height", _client_ip(request), CHAIN_READ_PER_MIN):
+        raise HTTPException(status_code=429,
+                            detail=f"слишком много запросов: не больше "
+                                   f"{CHAIN_READ_PER_MIN} в минуту")
     h, sha = _local_head()
     return {"element": CONFIG["element"], "height": h, "head_sha256": sha}
 
@@ -5365,7 +5378,12 @@ def _start_sync(reason: str) -> bool:
 
 
 @app.post("/chain/announce")
-def chain_announce(a: Announce):
+def chain_announce(a: Announce, request: Request = None):
+    if request is not None and not _ip_rate_ok(
+            "announce", _client_ip(request), CHAIN_READ_PER_MIN):
+        raise HTTPException(status_code=429,
+                            detail=f"слишком много анонсов: не больше "
+                                   f"{CHAIN_READ_PER_MIN} в минуту")
     if a.element and a.element != CONFIG["element"]:
         return {"ok": False, "reason": "element mismatch"}
     local, _ = _local_head()
@@ -5742,10 +5760,19 @@ def _main_impl():
     print(f"[Master] Подтверждений до доступности баланса: "
           f"{CONFIG.get('coinbase_confirmations')}")
 
-    # Проверка цепочки при старте — работаем только с целой цепочкой
+    # Проверка цепочки при старте — работаем только с целой цепочкой.
+    # Полная (deep) проверка с генерацией геометрии каждого блока на 100k
+    # блоков занимает часы; если маркер подтверждает, что цепочка уже
+    # проверялась и файлы не менялись, дорогие части пропускаем (аудит-19,
+    # M-08). MASTER_VERIFY_FULL=1 форсирует полную проверку.
+    force_full = os.environ.get("MASTER_VERIFY_FULL", "").strip().lower() in (
+        "1", "true", "yes", "on")
+    deep = force_full or not chain_mod.marker_matches(
+        CONFIG["output_dir"], CONFIG["element"])
     chk = chain_mod.verify_chain(
         CONFIG["output_dir"], CONFIG["element"],
-        multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG))
+        multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG),
+        deep=deep)
     if not chk["ok"]:
         print("[Master] ✗ цепочка блоков повреждена:")
         for p in chk["problems"][:10]:

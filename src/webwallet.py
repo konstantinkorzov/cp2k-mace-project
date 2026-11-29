@@ -82,7 +82,9 @@ def _mempool(masters: list[str] | None, element: str | None = None) -> dict:
             if remote is not None and remote != element:
                 continue
         try:
-            r = requests.get(url + "/tx/mempool", timeout=5)
+            # full=1: клиент локальный (панель на том же узле), а мастер
+            # отдаёт тела только loopback-клиенту (аудит-19, M-06).
+            r = requests.get(url + "/tx/mempool?full=1", timeout=5)
             if r.status_code != 200:
                 continue
             for tx in (r.json().get("txs") or []):

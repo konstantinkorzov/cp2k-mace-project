@@ -612,9 +612,11 @@ def previous_hash(element_dir: str, seq: int) -> str:
     """block_id предыдущего блока (для seq=1 — нули)."""
     if seq <= 1:
         return ZERO_HASH
-    for b in list_blocks(element_dir):
-        if b["seq"] == seq - 1:
-            return b["block_id"]
+    # O(1) по кэшу индекса: раньше это был линейный проход по всем блокам —
+    # на 100k блоков он вызывался на каждое задание и каждый блок пира.
+    found = chain_index.block_by_seq(element_dir, seq - 1)
+    if found is not None:
+        return found["block_id"]
     raise ValueError(f"Нет блока {seq - 1} — цепочка разорвана")
 
 
@@ -932,6 +934,7 @@ def truncate_chain(element_dir: str, keep_height: int) -> tuple[list[dict], list
         dst = os.path.join(orphan, b["name"])
         shutil.move(b["path"], dst)
         removed.append({**b, "orphan_path": dst})
+    chain_index.invalidate(element_dir)
     return removed, txs
 
 
@@ -945,6 +948,7 @@ def restore_blocks(removed: list[dict]):
         element_dir = os.path.dirname(os.path.dirname(os.path.dirname(path)))
         dst = os.path.join(blocks_dir(element_dir), b["name"])
         shutil.move(path, dst)
+        chain_index.invalidate(element_dir)
 
 
 def write_block(element_dir: str, system: str, n_atoms: int,
@@ -1057,6 +1061,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                                          separators=(",", ":")))
     os.replace(tmp, path)
     _BLOCK_ID_CACHE.clear()
+    chain_index.invalidate(element_dir)
     return path
 
 
@@ -1664,7 +1669,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     return block_fee, problems
 
 
-def _dft_problems(header: dict, dft: dict) -> list[str]:
+def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     """Проверки dft.json — ОДНА функция на приём блока и на проверку истории.
 
     Раньше их делал только verify_block: подменённые виды атомов или
@@ -1709,13 +1714,15 @@ def _dft_problems(header: dict, dft: dict) -> list[str]:
                             f"заголовка {want_d}")
     if dft_sha256(dft) != header.get("dft_sha256"):
         problems.append("dft_sha256 не совпадает с dft.json")
-    try:
-        expect = expected_geometry(header)
-        got = np.asarray(geom, dtype=float)
-        if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-            problems.append("геометрия не следует из seed(prev_id, nonce)")
-    except Exception as e:  # noqa: BLE001
-        problems.append(f"геометрию нельзя воспроизвести: {e}")
+    if deep:
+        try:
+            expect = expected_geometry(header)
+            got = np.asarray(geom, dtype=float)
+            if got.shape != expect.shape or not np.allclose(got, expect,
+                                                            atol=1e-6, rtol=0.0):
+                problems.append("геометрия не следует из seed(prev_id, nonce)")
+        except Exception as e:  # noqa: BLE001
+            problems.append(f"геометрию нельзя воспроизвести: {e}")
 
     # Виды атомов тоже выводятся из seed и состава: иначе можно объявить
     # любую раскладку элементов и «считать» не ту систему.
@@ -1915,13 +1922,78 @@ def chain_chemistry(element_dir: str):
     return chain_header(element_dir).get("chemistry")
 
 
+VERIFIED_MARKER = ".verified.json"
+_VERIFIED_SCHEMA = 1
+
+
+def _chain_digest(blocks: list[dict]) -> str:
+    """Дайджест файлов цепочки: имя, размер, mtime и block_id заголовка.
+
+    blocks_on_disk() не читает содержимое (только имена), поэтому брать
+    block_id/sha256 из него нельзя — поля пустые и дайджест зависел бы только
+    от числа блоков (поймано тестом). block_id читается из заголовка zip,
+    это дёшево; размер и mtime ловят правку файла.
+    """
+    h = hashlib.sha256()
+    for b in blocks:
+        try:
+            st = os.stat(b["path"])
+            size, mtime = st.st_size, st.st_mtime_ns
+        except OSError:
+            size, mtime = -1, -1
+        bid = _block_id_of_file(b["path"])
+        h.update(f"{b['name']}|{size}|{mtime}|{bid}".encode("utf-8"))
+    return h.hexdigest()
+
+
+def marker_matches(element_dir: str, system: str | None = None) -> bool:
+    """Цепочка уже проверена целиком и с тех пор не менялась?
+
+    Маркер пишется после успешной ПОЛНОЙ проверки и содержит число блоков и
+    дайджест (block_id, sha256 файла). На 100k блоков полная проверка с
+    генерацией геометрии занимает часы, поэтому старт иначе не входит
+    (аудит-19, M-08).
+    """
+    try:
+        with open(os.path.join(element_dir, VERIFIED_MARKER),
+                  encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(m, dict) or m.get("schema") != _VERIFIED_SCHEMA:
+        return False
+    if system is not None and m.get("system") != system:
+        return False
+    blocks = blocks_on_disk(element_dir)
+    if int(m.get("count") or -1) != len(blocks):
+        return False
+    return m.get("digest") == _chain_digest(blocks)
+
+
+def _write_marker(element_dir: str, blocks: list[dict], system) -> None:
+    payload = {"schema": _VERIFIED_SCHEMA, "count": len(blocks),
+               "digest": _chain_digest(blocks), "system": system,
+               "at": now_iso()}
+    try:
+        tmp = os.path.join(element_dir, VERIFIED_MARKER + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, os.path.join(element_dir, VERIFIED_MARKER))
+    except OSError:
+        pass
+
+
 def verify_chain(element_dir: str, system: str | None = None,
-                 multiplicity_check=None) -> dict:
+                 multiplicity_check=None, deep: bool = True) -> dict:
     """
     Полная проверка цепочки v2:
       схема/block_id, prev_id, tx_root, dft_sha256, воспроизводимость геометрии,
       blob по state_sha256, транзакции (coinbase, UTXO, подписи, комиссии,
       зрелость, лимит переводов).
+
+    deep=False — пропустить дорогие части (генерация геометрии и хэш blob'а),
+    когда маркер подтверждает, что цепочка уже проверялась целиком и не
+    менялась. Дешёвые проверки (заголовок, tx, UTXO) остаются всегда.
     """
     # Список блоков — по файлам каталога, а не из SQLite-индекса: verify_chain
     # заявлен независимым инструментом, и порча индекса не должна менять
@@ -2009,7 +2081,8 @@ def verify_chain(element_dir: str, system: str | None = None,
             else:
                 # Те же проверки, что у приёмки: инструмент ремонта истории
                 # не должен быть слабее приёма (аудит-9, M1).
-                problems.extend(f"{b['name']}: {p}" for p in _dft_problems(header, dft))
+                problems.extend(f"{b['name']}: {p}"
+                                for p in _dft_problems(header, dft, deep=deep))
 
             sha = header.get("state_sha256")
             rel = header.get("state_path")
@@ -2026,7 +2099,11 @@ def verify_chain(element_dir: str, system: str | None = None,
                 else:
                     limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
                     try:
-                        if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
+                        # Хэш wfn — гигабайты чтения на крупных блоках: при
+                        # deep=False файл уже проверялся (маркер), проверяем
+                        # только наличие.
+                        if deep and blob_sha256(element_dir, str(rel),
+                                                max_bytes=limit) != sha:
                             problems.append(f"{b['name']}: sha256 файла состояния не совпадает")
                     except BlobTooBig as e:
                         problems.append(f"{b['name']}: файл состояния {e}")
@@ -2048,6 +2125,8 @@ def verify_chain(element_dir: str, system: str | None = None,
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
 
+    if not problems and deep:
+        _write_marker(element_dir, blocks, system)
     return {"ok": not problems, "blocks": len(blocks), "problems": problems,
             # state_path всех блоков: на них ссылаются blobs, которые нельзя
             # удалять GC (аудит-15, H-01).

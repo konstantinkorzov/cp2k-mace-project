@@ -412,6 +412,11 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 
 **Квоты приёмок.** Готовый результат другого мастера (ready-путь) — это
 полный прогон CP2K за счёт принимающего узла, поэтому квота тройная:
+Новые лимиты узла: `MASTER_PEER_VERIFY_PER_HOUR` (60) и
+`MASTER_PEER_VERIFY_PER_PEER` (6) — пересчёт блока пира;
+`MASTER_REORG_DEADLINE_SEC` (900) — потолок реорга;
+`MASTER_VERIFY_FULL=1` — форсировать полную проверку цепочки при старте.
+
 `READY_QUOTA_PER_HOUR = 12` на воркера, `READY_QUOTA_TOTAL_PER_HOUR = 60` на
 узел и `READY_QUOTA_PER_IP_PER_HOUR = 24` на IP. Пересоздание ключа
 (`worker_id`) не помогает: IP запоминается при регистрации.
