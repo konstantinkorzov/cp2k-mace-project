@@ -1055,7 +1055,9 @@ def tx_shape_problems(tx) -> list[str]:
     if not isinstance(tx, dict):
         return ["tx — не объект"]
     problems = []
-    extra = set(tx) - TX_ALLOWED_KEYS - {"_file"}
+    allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
+        (TX_ALLOWED_KEYS - {"height"})
+    extra = set(tx) - allowed - {"_file"}
     if extra:
         problems.append(f"неизвестные поля транзакции: {sorted(extra)}")
     for i in tx.get("inputs") or []:
@@ -1874,7 +1876,11 @@ def balances(element_dir: str, addresses: set[str] | None = None,
             continue
         rec = result.setdefault(addr, {"available": 0, "pending": 0, "total": 0})
         rec["total"] += int(info["value"])
-        if info["height"] + max(0, confirmations) <= height:
+        # coinbase зреет по COINBASE_MATURITY, а не только по confirmations:
+        # иначе при confirmations: 0 панель показывала монеты доступными, а
+        # build_transfer отказывался их тратить (аудит-13, L-3).
+        need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
+        if info["height"] + need <= height:
             rec["available"] += int(info["value"])
         else:
             rec["pending"] += int(info["value"])

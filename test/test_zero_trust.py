@@ -1145,7 +1145,8 @@ def busy_tests():
         check("по таймауту задача вернулась в очередь",
               any(t["struct_id"] == sid for t in main.pending_tasks))
 
-        main.verify_state_payload = lambda cfg, task, payload, issued=None: {
+        main.verify_state_payload = lambda cfg, task, payload, issued=None, \
+            quota_kind=None: {
             "valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
             "state": {"scf": {"steps": 1}}}
         main._persist_verified_state = lambda t, p, v, block_info=None, sync=None: "accepted"
@@ -1435,10 +1436,18 @@ def ready_binding_tests():
         check("ready с n_atoms не по расписанию отклонён",
               r.get("status") == "rejected", r)
 
-        # правильный кадр: прогон CP2K заглушён, запись блока — под запись
-        main.verify_state_payload = lambda cfg, task, payload, issued=None: {
-            "valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
-            "state": {"scf": {"steps": 1}}}
+        # правильный кадр: прогон CP2K заглушён, запись блока — под запись.
+        # Квота теперь списывается внутри verify_state_payload (аудит-13, H-1),
+        # поэтому мок её имитирует.
+        def fake_verify(cfg, task, payload, issued=None, quota_kind=None):
+            if quota_kind and not main._verify_quota_ok(
+                    str(payload.get("worker_id") or ""), quota_kind):
+                return {"valid": False, "quota": True,
+                        "reason": main._ready_quota_reason()}
+            return {"valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
+                    "state": {"scf": {"steps": 1}}}
+
+        main.verify_state_payload = fake_verify
 
         def fake_write(task_data, payload, verdict, info=None, sync=None):
             blocks.append((task_data.get("_nonce"), task_data.get("dim"),

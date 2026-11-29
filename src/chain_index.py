@@ -35,9 +35,7 @@ def db_path(element_dir: str) -> str:
 
 
 # ---------------------------------------------------------------- схема
-def _connect(element_dir: str) -> sqlite3.Connection:
-    path = db_path(element_dir)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+def _open_db(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -65,6 +63,28 @@ def _connect(element_dir: str) -> sqlite3.Connection:
         elif str(row[0]) != SCHEMA_VERSION:
             raise RuntimeError(f"index schema {row[0]} != {SCHEMA_VERSION}")
     return conn
+
+
+def _connect(element_dir: str) -> sqlite3.Connection:
+    """Подключение к индексу; битый файл пересоздаётся.
+
+    Раньше fallback был только в list_blocks: испорченный index.db давал
+    DatabaseError в utxo_view/utxo_set/balances, узел стартовал, но не мог
+    ни принять tx, ни собрать блок (аудит-13, M-1). Индекс производный —
+    удалить и создать заново безопасно.
+    """
+    path = db_path(element_dir)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    try:
+        return _open_db(path)
+    except sqlite3.DatabaseError as e:
+        print(f"[Index] индекс повреждён ({e}) — пересоздаю")
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(path + suffix)
+            except OSError:
+                pass
+        return _open_db(path)
 
 
 # ---------------------------------------------------------------- файлы

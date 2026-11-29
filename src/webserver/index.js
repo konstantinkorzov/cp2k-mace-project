@@ -42,8 +42,9 @@ app.locals.paths = {
     LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE,
 };
 
-// body parser: JSON для API, urlencoded для формы входа
-app.use(express.json({ limit: '8mb' }));
+// urlencoded — только форма входа (16 КБ). JSON-парсер подключается ПОСЛЕ
+// аутентификации: иначе неаутентифицированный POST на любой путь разбирался
+// в 8 МБ (аудит-13, L-1).
 app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
 app.set('view engine', 'ejs');
@@ -54,6 +55,9 @@ app.set('views', path.join(__dirname, 'views'));
 auth.init();
 auth.register(app);
 app.use(auth.middleware);
+
+// JSON API — уже после проверки сессии.
+app.use(express.json({ limit: '8mb' }));
 
 // статика — уже после проверки сессии
 app.use(express.static(path.join(__dirname, 'static_pages')));

@@ -1013,7 +1013,9 @@ def _same_geometry(coords: np.ndarray, species, issued: dict) -> tuple[bool, str
     return True, ""
 
 
-def verify_state_payload(cfg, task: dict, payload: dict, issued: dict | None = None) -> dict:
+def verify_state_payload(cfg, task: dict, payload: dict,
+                         issued: dict | None = None,
+                         quota_kind: str | None = None) -> dict:
     """
     Приёмка по файлу состояния (архитектура A). Мастер НЕ верит числом воркера:
 
@@ -1119,6 +1121,15 @@ def verify_state_payload(cfg, task: dict, payload: dict, issued: dict | None = N
         if expected_nao and head["nao"] != expected_nao:
             return fail(f"nao={head['nao']} не соответствует {cfg['element']}×{n_atoms}"
                         f" (ожидалось {expected_nao})")
+
+        # Квота приёмки списывается ЗДЕСЬ — после всех дешёвых проверок и
+        # перед прогоном CP2K. Раньше она сгорала на мусорной геометрии:
+        # 60 бесплатных отказов с трёх IP выжигали общий бюджет узла, и
+        # честные сдачи час получали «квота исчерпана» (аудит-13, H-1).
+        if quota_kind:
+            w_id = str(payload.get("worker_id") or "")
+            if not _verify_quota_ok(w_id, quota_kind):
+                return fail(_ready_quota_reason(), quota=True)
 
         res = cp2k_runner.verify_state_from_wfn(
             coords, wfn_path, run_cfg,
@@ -1242,7 +1253,7 @@ def _mempool_commit(txs: list[dict]) -> None:
         return
     with MEMPOOL_LOCK:
         for tid in ids:
-            MEMPOOL.pop(tid, None)
+            _mempool_drop_locked(tid)
     _save_mempool()
 
 
@@ -1308,7 +1319,7 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
     if drop:
         with MEMPOOL_LOCK:
             for tid in drop:
-                MEMPOOL.pop(tid, None)
+                _mempool_drop_locked(tid)
         _save_mempool()
     return included, int(fee_total)
 
@@ -2152,7 +2163,25 @@ BUSY = threading.Event()
 # замена конфликта только более дорогой транзакцией.
 MEMPOOL: dict[str, dict] = {}
 MEMPOOL_LOCK = threading.Lock()
-MEMPOOL_MAX_TX = 2_000           # вместе с MAX_TX_BYTES — предел памяти мемпула
+MEMPOOL_MAX_TX = 2_000
+# Числовой лимит сам по себе не предел памяти: 2000 × 512 КБ ≈ 1 ГБ. Байтовый
+# потолок ограничивает и RAM, и mempool.json (аудит-13, M-2).
+MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
+MEMPOOL_SIZES: dict[str, int] = {}
+
+
+def _mempool_bytes_locked() -> int:
+    return sum(MEMPOOL_SIZES.values())
+
+
+def _mempool_put_locked(tid: str, tx: dict) -> None:
+    MEMPOOL[tid] = tx
+    MEMPOOL_SIZES[tid] = chain_mod.tx_wire_size(tx)
+
+
+def _mempool_drop_locked(tid: str) -> None:
+    MEMPOOL.pop(tid, None)
+    MEMPOOL_SIZES.pop(tid, None)
 # Бюджет байт на транзакции одного блока: из лимита распакованного блока
 # вычитаем header, dft.json и запас на coinbase. Без него 2000 tx по 46 КБ
 # давали zip больше лимита, блок не читался собственным guard'ом, и узел
@@ -2184,7 +2213,7 @@ def _save_mempool(force: bool = False):
     try:
         tmp = _mempool_path() + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, _mempool_path())
     except Exception as e:  # noqa: BLE001
         print(f"[Master] ! не удалось сохранить мемпул: {e}")
@@ -2219,7 +2248,7 @@ def _drop_conflicts(tx: dict) -> list[str]:
     if clash:
         with MEMPOOL_LOCK:
             for tid in clash:
-                MEMPOOL.pop(tid, None)
+                _mempool_drop_locked(tid)
     return clash
 
 
@@ -2235,15 +2264,28 @@ def _load_mempool():
         print(f"[Master] ! мемпул не прочитан ({e}) — начинаю с пустого")
         return 0
     loaded = 0
+    skipped = 0
     for tx in data if isinstance(data, list) else []:
+        # Файл мог быть подменён/устареть: форма проверяется так же, как на
+        # входе, иначе такая tx попадёт в блок-кандидат и навсегда его
+        # заблокирует (аудит-13, L-2).
+        if chain_mod.tx_shape_problems(tx) or chain_mod.invalid_outputs(tx):
+            skipped += 1
+            continue
+        if chain_mod.tx_wire_size(tx) > chain_mod.MAX_TX_BYTES:
+            skipped += 1
+            continue
         tid = tx.get("txid") or chain_mod.txid_of(tx)
         tx["txid"] = tid
         _drop_conflicts(tx)
         with MEMPOOL_LOCK:
-            MEMPOOL[tid] = tx
+            _mempool_put_locked(tid, tx)
         loaded += 1
 
-    if len(MEMPOOL) > MEMPOOL_MAX_TX:
+    if skipped:
+        print(f"[Master] мемпул: пропущено {skipped} битых/чужих tx")
+
+    if len(MEMPOOL) > MEMPOOL_MAX_TX or _mempool_bytes_locked() > MEMPOOL_MAX_BYTES:
         utxo = chain_mod.utxo_set(CONFIG["output_dir"])
         ranked = []
         with MEMPOOL_LOCK:
@@ -2252,11 +2294,14 @@ def _load_mempool():
             fee = chain_mod.tx_fee_safe(tx, utxo)
             ranked.append(((-1 if fee is None else fee), tid))
         ranked.sort()
-        victims = [tid for _, tid in ranked[:len(ranked) - MEMPOOL_MAX_TX]]
         with MEMPOOL_LOCK:
-            for tid in victims:
-                MEMPOOL.pop(tid, None)
-        print(f"[Master] мемпул усечён до {MEMPOOL_MAX_TX} tx (вытеснено {len(victims)})")
+            for _fee, tid in ranked:
+                if (len(MEMPOOL) <= MEMPOOL_MAX_TX
+                        and _mempool_bytes_locked() <= MEMPOOL_MAX_BYTES):
+                    break
+                _mempool_drop_locked(tid)
+        print(f"[Master] мемпул усечён до {MEMPOOL_MAX_TX} tx / "
+              f"{MEMPOOL_MAX_BYTES // (1024*1024)} МБ")
 
     if loaded:
         print(f"[Master] Мемпул восстановлен: {loaded} tx")
@@ -2287,7 +2332,7 @@ def _prune_mempool(reason: str = "") -> int:
 
     with MEMPOOL_LOCK:
         for tid in drop:
-            MEMPOOL.pop(tid, None)
+            _mempool_drop_locked(tid)
     _save_mempool()
     suffix = f" ({reason})" if reason else ""
     print(f"[Master] мемпул обновлён{suffix}: убрано {len(drop)} tx "
@@ -3219,9 +3264,7 @@ def submit_result(result: TaskResult):
         key = _ready_key(issued["prev_id"], issued["nonce"])
         if _ready_seen(key):
             return {"status": "accepted", "kept": "already", "energy_ev": None}
-        if not _ready_quota_ok(w_id):
-            return {"status": "rejected", "reason": _ready_quota_reason()}
-        _ready_mark(key)   # до прогона CP2K: неудачная попытка тоже тратит квоту
+        _ready_mark(key)   # дедуп (prev_id, nonce), не квота
 
         payload["seed"] = issued["seed"]
         payload.setdefault("species", issued["species"])
@@ -3231,7 +3274,8 @@ def submit_result(result: TaskResult):
             try:
                 with _verify_slot():
                     verdict = verify_state_payload(CONFIG, task_data, payload,
-                                                   issued=issued)
+                                                   issued=issued,
+                                                   quota_kind="ready")
             except _VerifyBusy as busy:
                 verifying_tasks.discard(sid)
                 _ready_unmark(key)     # попытка не состоялась — квоту не жжём
@@ -3344,15 +3388,11 @@ def submit_result(result: TaskResult):
         # Эталон — та геометрия, которую мастер выдал (info), а не присланная.
         # Сверка дешёвая; только после неё запускаются последние шаги DFT.
         task_data["_nonce"] = info.get("nonce", 0)
-        if not _verify_quota_ok(w_id, "normal"):
-            with task_queue_lock:
-                verifying_tasks.discard(sid)
-                _requeue_or_fail(task_data, "квота приёмок исчерпана")
-            return {"status": "rejected", "reason": _ready_quota_reason()}
         try:
             with _verify_slot():
                 verdict = verify_state_payload(CONFIG, task_data, payload,
-                                               issued=info)
+                                               issued=info,
+                                               quota_kind="normal")
         except _VerifyBusy as busy:
             with task_queue_lock:
                 verifying_tasks.discard(sid)
@@ -3998,7 +4038,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             for tx in txs:
                 tid = tx.get("txid") or chain_mod.txid_of(tx)
                 tx["txid"] = tid
-                MEMPOOL[tid] = tx
+                _mempool_put_locked(tid, tx)
         print(f"[Reorg] в мемпул возвращено транзакций: {len(txs)}")
 
     accepted = 0
@@ -4407,8 +4447,13 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
         # 2) Лимит размера: вытесняем самую дешёвую, если новая дороже.
         #    Конфликты уйдут сами — их не считаем и не выбираем жертвой.
-        remaining = len(MEMPOOL) - len(clash)
-        if remaining >= MEMPOOL_MAX_TX and tid not in MEMPOOL:
+        # Лимиты: по числу И по байтам. Вытесняем самые дешёвые, пока новая
+        # не влезет; конфликтующие уйдут сами (аудит-13, M-2).
+        size = chain_mod.tx_wire_size(tx)
+        evicted = None
+        while tid not in MEMPOOL and (
+                len(MEMPOOL) - len(clash) >= MEMPOOL_MAX_TX
+                or _mempool_bytes_locked() + size > MEMPOOL_MAX_BYTES):
             cheapest_tid, cheapest_fee = None, None
             for t, other in MEMPOOL.items():
                 if t in clash:
@@ -4421,12 +4466,12 @@ def tx_submit(req: TxSubmit, request: Request = None):
                 return {"status": "rejected",
                         "reason": f"мемпул полон: минимальная комиссия "
                                   f"{cheapest_fee}, ваша {fee}"}
-            MEMPOOL.pop(cheapest_tid, None)
+            _mempool_drop_locked(cheapest_tid)
             evicted = cheapest_tid
 
         for t in clash:
-            MEMPOOL.pop(t, None)
-        MEMPOOL[tid] = tx
+            _mempool_drop_locked(t)
+        _mempool_put_locked(tid, tx)
 
     _save_mempool()
     if clash:
