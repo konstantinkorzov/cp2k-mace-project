@@ -40,7 +40,10 @@ from decimal import Decimal, InvalidOperation
 # 1 единица = 1e-9 (нано). int64: энергия 1e3 эВ -> 1e12, запас огромный.
 FLOAT_SCALE = 10 ** 9
 INT_MIN = -(1 << 63)
-INT_MAX = (1 << 64) - 1
+# float пакуется структурой "<q" (signed int64), поэтому верхняя граница —
+# именно int64, а не 2^64-1: иначе значение вроде 1e10 проходило проверку
+# диапазона и падало в struct.error вместо WireError (аудит-19, L-01).
+INT_MAX = (1 << 63) - 1
 
 
 class WireError(ValueError):

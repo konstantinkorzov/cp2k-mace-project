@@ -1086,7 +1086,9 @@ SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 # 000001_cu_2.zip / 000001_al2o3_10.zip: слаг может содержать . _ -, поэтому
 # берём его жадно, а n_atoms — последний _<число>.zip.
-BLOCK_NAME_RE = re.compile(r"^(\d{6})_(.+)_(\d+)\.zip$")
+# Шесть цифр — минимум, а не максимум: на 1 000 000-м блоке имя
+# становилось 7-значным и переставало находиться (аудит-19, M-02).
+BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
 MAX_NONCE = 2 ** 64 - 1
 
 # Ограничения на содержимое блока: легитимный блок — единицы-десятки КБ.
@@ -1683,6 +1685,28 @@ def _dft_problems(header: dict, dft: dict) -> list[str]:
     if dft.get("energy_ev") is None:
         problems.append("dft.json: нет energy_ev")
     problems.extend(dft_number_problems(dft))
+    # Параметры расчёта в dft.json обязаны совпадать с заголовком: иначе в
+    # блоке лежат два разных описания одного расчёта, и метаданные датасета
+    # (заряд, мультиплетность, диаметр) можно подменить, не тронув консенсусные
+    # числа (аудит-19, L-09).
+    for key in ("charge", "multiplicity"):
+        if key in dft and dft.get(key) is not None:
+            try:
+                same = int(dft[key]) == int(header.get(key))
+            except (TypeError, ValueError):
+                same = False
+            if not same:
+                problems.append(f"dft.json: {key} {dft.get(key)!r} != "
+                                f"заголовка {header.get(key)!r}")
+    if dft.get("atom_diameter") is not None:
+        try:
+            want_d = consensus.canonical_diameter_text(header.get("atom_diameter"))
+            got_d = consensus.canonical_diameter_text(dft.get("atom_diameter"))
+        except Exception:  # noqa: BLE001
+            want_d, got_d = None, None
+        if want_d is not None and got_d != want_d:
+            problems.append(f"dft.json: atom_diameter {got_d} != "
+                            f"заголовка {want_d}")
     if dft_sha256(dft) != header.get("dft_sha256"):
         problems.append("dft_sha256 не совпадает с dft.json")
     try:

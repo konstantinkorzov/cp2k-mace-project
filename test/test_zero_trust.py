@@ -5220,6 +5220,69 @@ def audit19_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def wave_a_tests():
+    print("\n--- 52. Волна A: wire int64, имена блоков, dft-сверка, пиры, мемпул ---")
+    import wire
+
+    ok_wire = True
+    try:
+        wire.encode(1e10)
+        ok_wire = False
+    except ValueError:
+        pass
+    except Exception:  # noqa: BLE001
+        ok_wire = False
+    check("L-01: float вне int64 даёт WireError, а не struct.error", ok_wire)
+    check("L-01: 1e9 по-прежнему кодируется",
+          len(wire.encode(1e9)) == 9)
+
+    name = chain.block_name(1_000_000, "Cu", 2)
+    m = chain.BLOCK_NAME_RE.match(name)
+    check("M-02: имя блока на 1 000 000 находится",
+          bool(m) and m.group(1) == "1000000", name)
+
+    hdr = {"charge": 0, "multiplicity": 1, "atom_diameter": "2.560",
+           "n_atoms": 2, "prev_id": chain.ZERO_HASH, "nonce": 0,
+           "composition": {"Cu": 1}, "system": "Cu", "seq": 1,
+           "block_id": chain.ZERO_HASH, "dft_sha256": "0" * 64}
+    dft_bad = {"energy_ev": -1.0, "geometry": [[0.0, 0.0, 0.0]] * 2,
+               "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+               "charge": 1, "multiplicity": 1, "atom_diameter": 2.560}
+    probs = chain._dft_problems(hdr, dft_bad)
+    check("L-09: dft.charge, расходящийся с заголовком, — проблема",
+          any("charge" in x for x in probs), probs[:3])
+
+    saved_peers = list(main.CONFIG.get("peers") or [])
+    saved_env = os.environ.pop("MASTER_PEERS", None)
+    try:
+        main.CONFIG["peers"] = []
+        args = type("A", (), {"peer": ["http://169.254.169.254/",
+                                       "http://10.0.0.5:8000"], "port": 8000})()
+        got = main._collect_peers(args)
+        check("L-05: пир из link-local отброшен netpolicy",
+              not any("169.254" in p for p in got), got)
+        check("L-05: обычный LAN-пир остаётся",
+              any("10.0.0.5" in p for p in got), got)
+    finally:
+        main.CONFIG["peers"] = saved_peers
+        if saved_env is not None:
+            os.environ["MASTER_PEERS"] = saved_env
+
+    main.MEMPOOL.clear()
+    main.MEMPOOL["ab" * 32] = {"txid": "ab" * 32, "type": "transfer"}
+    full_local = main.tx_mempool(request=None, full=1)
+    check("L-03: локальный запрос получает тела tx",
+          "txs" in full_local and full_local["count"] == 1)
+
+    class _ExtReq:
+        client = type("C", (), {"host": "8.8.8.8"})()
+        headers = {}
+
+    ext = main.tx_mempool(request=_ExtReq(), full=1)
+    check("L-03: внешний запрос тел не получает", "txs" not in ext, ext)
+    main.MEMPOOL.clear()
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5332,6 +5395,7 @@ def _run_tests():
     format_vector_tests()
     peer_budget_tests()
     audit19_tests()
+    wave_a_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

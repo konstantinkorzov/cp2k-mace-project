@@ -1998,6 +1998,31 @@ def _cluster_int(name: str) -> int:
         return int(CLUSTER_LIMIT_DEFAULTS[name])
 
 
+def _cgroup_memory_bytes() -> int | None:
+    """Лимит памяти контейнера (cgroup v2, затем v1), если он задан.
+
+    /proc/meminfo в контейнере показывает RAM ХОСТА, поэтому авто-конкурентность
+    на узле с лимитом 4 ГБ запускала N прогонов по 6.5 ГБ и падала по OOM
+    (аудит-19, L-07).
+    """
+    for path in ("/sys/fs/cgroup/memory.max",
+                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+        except OSError:
+            continue
+        if raw in ("", "max"):
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            continue
+        if 0 < value < (1 << 60):
+            return value
+    return None
+
+
 def _auto_concurrency() -> int:
     """Сколько проверок CP2K запускать одновременно, если не задано.
 
@@ -2015,6 +2040,10 @@ def _auto_concurrency() -> int:
                     break
     except (OSError, ValueError):
         ram_gb = 0
+    limit = _cgroup_memory_bytes()
+    if limit:
+        limit_gb = max(1, limit // (1024 ** 3))
+        ram_gb = min(ram_gb, limit_gb) if ram_gb else limit_gb
     by_cpu = max(1, cores // 8)
     by_ram = max(1, ram_gb // 7) if ram_gb else by_cpu
     return max(1, min(by_cpu, by_ram))
@@ -4046,6 +4075,8 @@ def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
 
 
 def _collect_peers(args) -> list[str]:
+    import netpolicy
+
     raw = list(CONFIG.get("peers") or [])
     raw += list(getattr(args, "peer", None) or [])
     raw += [p.strip() for p in os.environ.get("MASTER_PEERS", "").split(",") if p.strip()]
@@ -4055,8 +4086,14 @@ def _collect_peers(args) -> list[str]:
     out = []
     for p in raw:
         p = _normalize_peer(p)
-        if p and p not in out and p not in self_urls:
-            out.append(p)
+        if not p or p in out or p in self_urls:
+            continue
+        # netpolicy и к конфигурируемым пирам: иначе подменённый peers.json
+        # направлял узел на метаданные/служебные адреса (аудит-19, L-05).
+        if not netpolicy.url_allowed(p):
+            print(f"[Master] ! пир {p} запрещён netpolicy — пропускаю")
+            continue
+        out.append(p)
     return out
 
 
@@ -5123,8 +5160,11 @@ def tx_mempool(request: Request = None, full: int = 0):
         txs = [dict(tx) for tx in MEMPOOL.values()]
     txs.sort(key=lambda t: t.get("txid") or "")
     out = {"count": len(txs), "txids": [t.get("txid") for t in txs]}
-    ip = _client_ip(request) if request is not None else ""
-    if full and ip in ("127.0.0.1", "::1", "localhost", "testclient"):
+    # Локальность проверяется тем же _is_loopback_client, что и везде: иначе
+    # за same-host прокси полные тела мемпула уходили внешнему клиенту
+    # (аудит-19, L-03).
+    local = True if request is None else _is_loopback_client(request)
+    if full and local:
         out["txs"] = txs
     return out
 
@@ -5524,6 +5564,11 @@ def run_fastapi_server(port: int):
 # ---------- main ----------
 def main():
     install_tee_logger()
+    if ADMIN_TOKEN:
+        # Админ-токен идёт по открытому HTTP: в LAN его можно перехватить.
+        # Полноценное решение — TLS или конверт (см. AUDIT §31/L-04).
+        print("[main] ! MASTER_ADMIN_TOKEN задан: /admin принимает X-Admin-Token "
+              "по открытому HTTP. Держите узел в доверенной сети или ставьте TLS.")
     install_signal_handlers()
     write_pid()
     write_status("running")
