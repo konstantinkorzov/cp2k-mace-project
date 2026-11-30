@@ -23,6 +23,7 @@ PKG = os.path.join(SRC, "dftnet")
 LAYER = {
     "dftnet.core": 0,
     "dftnet.protocol": 1,
+    "dftnet.chain": 2,
 }
 LEGACY = {
     "chain", "chain_index", "consensus", "crypto", "wire", "reasons", "money",

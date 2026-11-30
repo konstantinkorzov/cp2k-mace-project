@@ -40,6 +40,17 @@ import consensus
 import crypto
 import wire
 
+from dftnet.chain.blobs import (  # content-addressed blobs
+    BlobTooBig, blob_sha256, gzip_isize, materialize_blob, store_blob,
+)
+from dftnet.chain.store import (  # zip blocks, guarded reads
+    DFT_NAME, HEADER_NAME, MAX_BLOCK_ENTRIES, MAX_BLOCK_UNPACKED, MAX_DFT_BYTES,
+    MAX_HEADER_BYTES, MAX_TX_BYTES, _member_limit, _read_member, _zip_guard,
+    read_block, read_block_bytes, read_block_txs,
+)
+from dftnet.chain.paths import (  # chain filesystem layout
+    blob_path, blobs_dir, blocks_dir, now_iso, sha256_file,
+)
 from dftnet.protocol.geometry import expected_geometry  # seed -> coordinates
 from dftnet.protocol.block import (  # pure block-header rules
     CHEMISTRY_KEYS, HEADER_FIELDS, MAX_NONCE, REQUIRED_CP2K_PARAMS,
@@ -65,8 +76,6 @@ from dftnet.protocol.hashing import (  # pure identifiers
     ZERO_HASH, block_id_of, dft_sha256, geometry_seed, merkle_root,
     tx_root_of, txid_of,
 )
-HEADER_NAME = "header.json"
-DFT_NAME = "dft.json"
 
 # Money is INTEGER ONLY. One unit = one coin, emission 50 000 000 per block.
 # A Bitcoin-like scheme (1 BTC = 1e8 satoshi) but with no fractions at all:
@@ -93,169 +102,17 @@ coinbase_split = consensus.coinbase_split
 
 
 # ---------- common ----------
-def sha256_file(path: str) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
-def now_iso() -> str:
-    """ISO 8601 UTC: '2026-11-25T10:45:00Z' - parsed by JS/Python/C++ out of the box."""
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def blocks_dir(element_dir: str) -> str:
-    return os.path.join(element_dir, "blocks")
 
 
-def blobs_dir(element_dir: str) -> str:
-    return os.path.join(element_dir, "blobs")
 
 
-def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[str, str]:
-    """
-    Stores the state file in blobs/<sha256>.wfn (deduplicated by content).
-
-    The name and `state_sha256` refer to the UNCOMPRESSED file: this way the hash
-    can be checked by anyone who downloaded the blob. On disk the file may be
-    gzip-compressed (magic 1f 8b) - compression is used only if it saves at least
-    5%: a wfn is dense floats, the gain is small, and 3% is not worth the complexity.
-
-    :return: (sha256 of the uncompressed file, path relative to the element directory)
-    """
-    sha = sha256_file(wfn_path)
-    rel = f"blobs/{sha}.wfn"
-    dst = os.path.join(blobs_dir(element_dir), f"{sha}.wfn")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.exists(dst):
-        return sha, rel
-
-    if compress:
-        tmp = dst + f".{os.getpid()}.tmp"
-        try:
-            with open(wfn_path, "rb") as src, gzip.open(tmp, "wb", compresslevel=6) as out:
-                shutil.copyfileobj(src, out, 1 << 20)
-            raw_size = os.path.getsize(wfn_path)
-            if os.path.getsize(tmp) < raw_size * 0.95:
-                os.replace(tmp, dst)
-                return sha, rel
-        except Exception:  # noqa: BLE001
-            pass
-        finally:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-
-    # Copy via a temporary file + os.replace: a half-written blob under the sha256
-    # name must not be shown as ready (audit 10, L1).
-    tmp = dst + f".{os.getpid()}.tmp"
-    try:
-        shutil.copyfile(wfn_path, tmp)
-        os.replace(tmp, dst)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-    return sha, rel
 
 
-def _is_gzip(path: str) -> bool:
-    try:
-        with open(path, "rb") as f:
-            return f.read(2) == b"\x1f\x8b"
-    except OSError:
-        return False
 
-
-def blob_path(element_dir: str, rel: str) -> str:
-    return os.path.join(element_dir, str(rel))
-
-
-class BlobTooBig(ValueError):
-    """The blob unpacks beyond the state limit (gzip bomb)."""
-
-
-def gzip_isize(path: str) -> int | None:
-    """Uncompressed size from the gzip ISIZE trailer (mod 2^32).
-
-    Lets a bomb be rejected BEFORE unpacking: 64 MiB compressed can give tens of
-    GiB, and then `blob_sha256`/`materialize_blob` would eat CPU and disk.
-    """
-    try:
-        if os.path.getsize(path) < 18:
-            return None
-        with open(path, "rb") as f:
-            f.seek(-4, os.SEEK_END)
-            return int.from_bytes(f.read(4), "little")
-    except OSError:
-        return None
-
-
-def _blob_size_guard(path: str, rel: str, max_bytes: int | None) -> None:
-    if max_bytes is None or not _is_gzip(path):
-        return
-    hint = gzip_isize(path)
-    if hint is not None and int(max_bytes) > 0 and hint > int(max_bytes):
-        raise BlobTooBig(f"blob {rel} unpacks to {hint} bytes, "
-                         f"while the state limit is {int(max_bytes)}")
-
-
-def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str:
-    """sha256 of the UNCOMPRESSED blob content (streamed, not loaded into memory).
-
-    max_bytes is the unpacking cap (usually `consensus.max_state_bytes(n)`):
-    without it a peer blob could be a gzip bomb.
-    """
-    path = blob_path(element_dir, rel)
-    _blob_size_guard(path, rel, max_bytes)
-    h = hashlib.sha256()
-    opener = gzip.open if _is_gzip(path) else open
-    total = 0
-    with opener(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            total += len(chunk)
-            if max_bytes is not None and total > int(max_bytes):
-                raise BlobTooBig(f"blob {rel} exceeds the state limit "
-                                 f"{int(max_bytes)} bytes while hashing")
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def materialize_blob(element_dir: str, rel: str, dst_path: str,
-                     max_bytes: int | None = None) -> str:
-    """
-    Unpacks the blob into a plain file `dst_path` (for CP2K, which needs the path
-    to an uncompressed -RESTART.wfn). Returns dst_path.
-
-    max_bytes is the unpacking cap: a partially written file is deleted, and the
-    BlobTooBig exception means the blob is not ours.
-    """
-    src = blob_path(element_dir, rel)
-    if not _is_gzip(src):
-        return src
-    _blob_size_guard(src, rel, max_bytes)
-    total = 0
-    try:
-        with gzip.open(src, "rb") as fi, open(dst_path, "wb") as fo:
-            for chunk in iter(lambda: fi.read(1 << 20), b""):
-                total += len(chunk)
-                if max_bytes is not None and total > int(max_bytes):
-                    raise BlobTooBig(f"blob {rel} exceeds the state limit "
-                                     f"{int(max_bytes)} bytes while unpacking")
-                fo.write(chunk)
-    except Exception:
-        try:
-            os.remove(dst_path)
-        except OSError:
-            pass
-        raise
-    return dst_path
 
 
 # ---------- transactions ----------
@@ -535,17 +392,6 @@ def previous_hash(element_dir: str, seq: int) -> str:
 def block_name(seq: int, element: str, n_atoms: int) -> str:
     return f"{seq:06d}_{element}_{int(n_atoms)}.zip"
 
-
-def read_block_txs(path: str) -> list[dict]:
-    txs = []
-    with zipfile.ZipFile(path) as z:
-        _zip_guard(z)
-        for name in sorted(z.namelist()):
-            if name.startswith("tx-") and name.endswith(".json"):
-                tx = json.loads(_read_member(z, name).decode("utf-8"))
-                tx["_file"] = name
-                txs.append(tx)
-    return txs
 
 
 # Blocks that cannot be read (broken zip, truncated write) must not silently
@@ -1021,14 +867,9 @@ BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
 # from it: it used to be 64 with 2000 allowed - a block with 62+ transfers was
 # written but not readable by its own guard, went to .bad and stopped the chain
 # forever (audit 8, H1).
-MAX_BLOCK_ENTRIES = MAX_TXS_PER_BLOCK + 3
 # The zip byte limit alone does not stop a JSON bomb: a 4 KB zip with a
 # million {} in outputs expands into hundreds of MB of Python objects (audit 10, H1).
 # So both each file and the element count per transaction are limited.
-MAX_BLOCK_UNPACKED = 32 * 1024 * 1024    # total unpacked size
-MAX_HEADER_BYTES = 64 * 1024             # header.json
-MAX_DFT_BYTES = 4 * 1024 * 1024          # dft.json (n=2000: geometry+forces ~1 MB)
-MAX_TX_BYTES = 512 * 1024                # one tx-*.json
 # Consensus: how many inputs/outputs one transaction may have. Without it a
 # tx with 10^6 inputs forced iterating them and (in the mempool) checking
 # signatures (audit 10, H2).
@@ -1056,71 +897,9 @@ _BUILD_UNKNOWN_MARK = "build not specified"
 
 
 
-def _member_limit(name: str) -> int:
-    if name == HEADER_NAME:
-        return MAX_HEADER_BYTES
-    if name == DFT_NAME:
-        return MAX_DFT_BYTES
-    return MAX_TX_BYTES
 
 
-def _zip_guard(z: zipfile.ZipFile) -> None:
-    """Quick cut by DECLARED sizes.
 
-    The declared `file_size` is a hint: a zip header can be forged (100 bytes
-    instead of GiB) and `z.read()` would unpack everything. The real protection
-    is `_read_member()` below (reading with a cap).
-    """
-    infos = z.infolist()
-    if len(infos) > MAX_BLOCK_ENTRIES:
-        raise ValueError(f"block has {len(infos)} entries > {MAX_BLOCK_ENTRIES}")
-    total = 0
-    for info in infos:
-        name = info.filename
-        limit = _member_limit(name)
-        if info.file_size > limit:
-            raise ValueError(f"{name}: unpacked size {info.file_size} > {limit}")
-        total += info.file_size
-        if total > MAX_BLOCK_UNPACKED:
-            raise ValueError("total unpacked block size is too large")
-
-
-def _read_member(z: zipfile.ZipFile, name: str) -> bytes:
-    """Reads an entry with a cap, not trusting the declared `file_size`.
-
-    A zip bomb: a 261 KB archive with a lowered header unpacked to 510 MiB
-    with one `z.read()` (audit 17, H-1).
-    """
-    limit = _member_limit(name)
-    with z.open(name) as f:
-        data = f.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"{name}: unpacked size exceeds {limit} bytes")
-    return data
-
-
-def read_block_bytes(data: bytes) -> tuple[dict, dict, list[dict], set]:
-    """Parses a zip block from memory (for peers and tests)."""
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        _zip_guard(z)
-        names = set(z.namelist())
-        header = (json.loads(_read_member(z, HEADER_NAME).decode("utf-8"))
-                  if HEADER_NAME in names else {})
-        dft = (json.loads(_read_member(z, DFT_NAME).decode("utf-8"))
-               if DFT_NAME in names else {})
-        txs = []
-        for name in sorted(names):
-            if name.startswith("tx-") and name.endswith(".json"):
-                tx = json.loads(_read_member(z, name).decode("utf-8"))
-                tx["_file"] = name
-                txs.append(tx)
-    return header, dft, txs, names
-
-
-def read_block(path: str) -> tuple[dict, dict, list[dict], set]:
-    """Returns (header, dft, txs, file names) from a zip block."""
-    with open(path, "rb") as f:
-        return read_block_bytes(f.read())
 
 
 def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
