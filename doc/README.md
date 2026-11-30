@@ -20,7 +20,7 @@ discrepancy is a bug.
 | Measurements | [en/MEASUREMENTS.md](en/MEASUREMENTS.md) | [ru/MEASUREMENTS.md](ru/MEASUREMENTS.md) | **done** |
 | Publishing | [en/PUBLISHING.md](en/PUBLISHING.md) | [ru/PUBLISHING.md](ru/PUBLISHING.md) | **done** |
 | Whitepaper | [en/WHITEPAPER.md](en/WHITEPAPER.md) | [ru/WHITEPAPER.md](ru/WHITEPAPER.md) | **done** (protocol v16, tx v3) |
-| Audit prompt | — | [docs/AUDIT_PROMPT.md](../docs/AUDIT_PROMPT.md) | pending (must require a Russian report) |
+| Audit prompt | [en/AUDIT_PROMPT.md](en/AUDIT_PROMPT.md) | [ru/AUDIT_PROMPT.md](ru/AUDIT_PROMPT.md) | **done** (report must be in Russian) |
 | Audit log (history) | — | [docs/AUDIT.md](../docs/AUDIT.md) | pending (en summary + ru history) |
 | Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
 | Web panel (`ejs`/`js`) | — | — | **done**: English default, `EN \| RU` switch, `lang` cookie |
