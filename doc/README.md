@@ -24,7 +24,7 @@ discrepancy is a bug.
 | Audit log (history) | [en/AUDIT.md](en/AUDIT.md) | [ru/AUDIT.md](ru/AUDIT.md) | **done** (en summary, ru full history) |
 | Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
 | Web panel (`ejs`/`js`) | — | — | **done**: English default, `EN \| RU` switch, `lang` cookie |
-| Tests (`test/**`) | — | — | pending: English labels + `reason_code` instead of text matching |
+| Tests (`test/**`) | — | — | **done**: English labels; `reason_code` instead of text matching |
 
 ## Order of work / Порядок работ
 
