@@ -343,5 +343,22 @@
   "saving...": "сохраняю…",
   "saved - it will apply on the next run": "сохранено — применится при следующем запуске",
   "not saved": "не сохранилось",
-  "(from settings)": "(из настроек)"
+  "(from settings)": "(из настроек)",
+  "Sign in - CP2K + MACE": "Вход - CP2K + MACE",
+  "CP2K + MACE panel": "Панель CP2K + MACE",
+  "Administrator password": "Пароль администратора",
+  "Sign in": "Войти",
+  "The password is set on the first start (file results/webui_admin_password.txt) and can be changed on the Change password page.": "Пароль задаётся при первом запуске (файл results/webui_admin_password.txt) и меняется на странице «Сменить пароль».",
+  "wrong password": "неверный пароль",
+  "too many attempts - wait a minute": "слишком много попыток — подождите минуту",
+  "Change the panel password": "Смена пароля панели",
+  "Current password": "Текущий пароль",
+  "New password (at least 8 characters)": "Новый пароль (не менее 8 символов)",
+  "New password again": "Новый пароль ещё раз",
+  "Change password": "Сменить пароль",
+  "back to the panel": "назад к панели",
+  "new password is shorter than 8 characters": "новый пароль короче 8 символов",
+  "passwords do not match": "пароли не совпадают",
+  "could not change the password": "не удалось сменить пароль",
+  "password changed": "пароль изменён"
 }

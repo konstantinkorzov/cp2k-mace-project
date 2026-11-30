@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Sign in - CP2K + MACE</title>
+<title><%= T("Sign in - CP2K + MACE") %></title>
 <style>
   :root { --bg:#f4f6f9; --card:#fff; --line:#dfe4ea; --ink:#1f2933; --muted:#6b7785;
           --accent:#2b6cb0; --red:#c53030; }
@@ -31,14 +31,13 @@
 </head>
 <body>
 <form method="post" action="/login">
-  <h1>CP2K + MACE panel</h1>
-  <% if (error) { %><div class="err"><%= error %></div><% } %>
-  <label for="password">Administrator password</label>
+  <h1><%= T("CP2K + MACE panel") %></h1>
+  <% if (error) { %><div class="err"><%= T(error) %></div><% } %>
+  <label for="password"><%= T("Administrator password") %></label>
   <input id="password" type="password" name="password" autofocus
          autocomplete="current-password" required />
-  <button type="submit">Sign in</button>
-  <p class="muted">The password is set on the first start (file
-    <code>results/webui_admin_password.txt</code>) and can be changed on the "Change password" page.</p>
+  <button type="submit"><%= T("Sign in") %></button>
+  <p class="muted"><%= T("The password is set on the first start (file results/webui_admin_password.txt) and can be changed on the Change password page.") %></p>
 </form>
 </body>
 </html>
