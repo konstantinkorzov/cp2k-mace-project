@@ -42,8 +42,8 @@
   `EN | RU` в шапке, выбор в cookie `lang` (HttpOnly, SameSite=Lax, год), на
   сервере — `res.locals.T`, в браузере — `t()` и встроенный каталог;
   строки динамики строятся через `t('...', {vars})`.
-- Осталось: строки `login.ejs`/`password.ejs` пока английские (html lang уже
-  следует cookie); добавить их в каталог при следующем проходе.
+- Осталось: перевести правила/подсказки `check_project.py` и `attack_suite.py`;
+  строки панели (`index.ejs`, `login.ejs`, `password.ejs`) уже в каталоге.
 - CLI: `--lang` и `CP2K_LANG`.
 - Обозначения (`Å`, `μB`, `eV`) не переводим.
 
