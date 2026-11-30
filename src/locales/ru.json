@@ -47,5 +47,15 @@
   "output value is not an integer": "сумма выхода — не целое",
   "too many transactions: at most {n} per minute from one IP": "слишком много транзакций: не больше {n} в минуту с одного IP",
   "txid does not match the body": "txid не совпадает с телом",
-  "peer block recompute budget exhausted ({node}/hour per node, {peer}/hour per peer)": "бюджет пересчёта блоков пира исчерпан ({node}/час на узел, {peer}/час на пир)"
+  "peer block recompute budget exhausted ({node}/hour per node, {peer}/hour per peer)": "бюджет пересчёта блоков пира исчерпан ({node}/час на узел, {peer}/час на пир)",
+  "replacement must be more expensive: conflicting fee {old}, yours {new}": "замена только дороже: конфликтующая комиссия {old}, ваша {new}",
+  "mempool is full: minimum fee {cheapest}, yours {fee}": "мемпул полон: минимальная комиссия {cheapest}, ваша {fee}",
+  "too many requests: at most {n} per minute": "слишком много запросов: не больше {n} в минуту",
+  "element {element} is not supported": "элемент {element} не поддерживается",
+  "too many chain bytes per minute": "слишком много байт цепочки в минуту",
+  "too many state bytes per minute": "слишком много байт состояния в минуту",
+  "too many announcements: at most {n} per minute": "слишком много анонсов: не больше {n} в минуту",
+  "changed via master-cli": "изменено через master-cli",
+  "cannot change {key!r}; available: {keys}": "Нельзя менять {key!r}; доступно: {keys}",
+  "invalid value: {err}": "Неверное значение: {err}"
 }

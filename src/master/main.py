@@ -5581,7 +5581,7 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
     evicted = None
     with MEMPOOL_LOCK:
-        # 1) Конфликт (тот же вход): заменить можно только более дорогой tx.
+        # 1) Conflict (same input): only a more expensive tx may replace it.
         clash = [t for t, other in MEMPOOL.items()
                  if other is not tx and (_tx_input_keys(other) & keys)]
         if clash:
@@ -5591,13 +5591,14 @@ def tx_submit(req: TxSubmit, request: Request = None):
                 old_fee += max(0, f or 0)
             if fee <= old_fee:
                 return {"status": "rejected",
-                        "reason": f"замена только дороже: конфликтующая "
-                                  f"комиссия {old_fee}, ваша {fee}"}
+                        "reason": trf("replacement must be more expensive: "
+                                      "conflicting fee {old}, yours {new}",
+                                      old=old_fee, new=fee)}
 
-        # 2) Лимит размера: вытесняем самую дешёвую, если новая дороже.
-        #    Конфликты уйдут сами — их не считаем и не выбираем жертвой.
-        # Лимиты: по числу И по байтам. Вытесняем самые дешёвые, пока новая
-        # не влезет; конфликтующие уйдут сами (аудит-13, M-2).
+        # 2) Size limit: evict the cheapest tx if the new one is more expensive.
+        #    Conflicts go away by themselves - they are not counted or chosen.
+        # Limits: by count AND by bytes. Evict the cheapest until the new one
+        # fits; conflicting ones go away by themselves (audit-13, M-2).
         size = chain_mod.tx_wire_size(tx)
         evicted = None
         while tid not in MEMPOOL and (
@@ -5613,8 +5614,9 @@ def tx_submit(req: TxSubmit, request: Request = None):
                     cheapest_tid, cheapest_fee = t, f
             if cheapest_tid is None or fee <= cheapest_fee:
                 return {"status": "rejected",
-                        "reason": f"мемпул полон: минимальная комиссия "
-                                  f"{cheapest_fee}, ваша {fee}"}
+                        "reason": trf("mempool is full: minimum fee {cheapest}, "
+                                      "yours {fee}",
+                                      cheapest=cheapest_fee, fee=fee)}
             _mempool_drop_locked(cheapest_tid)
             evicted = cheapest_tid
 
@@ -5624,34 +5626,34 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
     _save_mempool()
     if clash:
-        print(f"[Master] мемпул: {len(clash)} конфликтующих tx заменено "
-              f"более дорогой {tid[:12]}…")
+        print(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
+              f"more expensive {tid[:12]}...")
     if evicted:
-        print(f"[Master] мемпул: вытеснена дешёвая tx {evicted[:12]}… "
-              f"(комиссия новой {fee})")
-    print(f"[Master] 📥 tx {tid[:12]}… принята в мемпул (комиссия {fee})")
+        print(f"[Master] mempool: cheap tx evicted {evicted[:12]}... "
+              f"(new fee {fee})")
+    print(f"[Master] tx {tid[:12]}... accepted into mempool (fee {fee})")
     return {"status": "accepted", "txid": tid}
 
 
 @app.get("/tx/mempool")
 def tx_mempool(request: Request = None, full: int = 0):
-    """Мемпул: по умолчанию только txid (публично), тела — с loopback.
+    """Mempool: txids only by default (public), bodies - from loopback.
 
-    Полные тела всех tx — усилитель памяти: при мемпуле в сотни МБ любой
-    незалогиненный клиент получал копию (аудит-11, F-07).
+    Full bodies of all tx are a memory amplifier: with a mempool of hundreds of
+    MB any client without a login received a copy (audit-11, F-07).
     """
     if request is not None and not _ip_rate_ok(
             "mempool", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     with MEMPOOL_LOCK:
         txs = [dict(tx) for tx in MEMPOOL.values()]
     txs.sort(key=lambda t: t.get("txid") or "")
     out = {"count": len(txs), "txids": [t.get("txid") for t in txs]}
-    # Локальность проверяется тем же _is_loopback_client, что и везде: иначе
-    # за same-host прокси полные тела мемпула уходили внешнему клиенту
-    # (аудит-19, L-03).
+    # Locality is checked by the same _is_loopback_client as everywhere: otherwise
+    # behind a same-host proxy full mempool bodies went to an external client
+    # (audit-19, L-03).
     local = True if request is None else _is_loopback_client(request)
     if full and local:
         out["txs"] = txs
@@ -5661,20 +5663,21 @@ def tx_mempool(request: Request = None, full: int = 0):
 @app.get("/work/height")
 def work_height(element: str, request: Request = None):
     """
-    Публичная справка: «поддерживаешь элемент, какая высота цепочки?».
+    Public status: "do you support the element, what is the chain height?".
 
-    Воркера здесь НЕ регистрируем: worker_id без подписи — это бесплатное
-    право на DFT-прогоны за счёт мастера. Доставка готового результата
-    другому мастеру: POST /register-worker (с подписью) → /submit-result ready.
+    A worker is NOT registered here: a worker_id without a signature is a free
+    right to DFT runs at the master's expense. Delivery of a ready result to
+    another master: POST /register-worker (signed) -> /submit-result ready.
     """
     if request is not None and not _ip_rate_ok(
             "height", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     if element != CONFIG["element"]:
         raise HTTPException(status_code=404,
-                            detail=f"элемент {element} не поддерживается")
+                            detail=trf("element {element} is not supported",
+                                       element=element))
     if BUSY.is_set():
         return {"status": "busy", "reason": "master is syncing"}
     h, sha = _local_head()
@@ -5685,14 +5688,14 @@ def work_height(element: str, request: Request = None):
 @app.get("/peers")
 def peers_public(request: Request = None):
     """
-    Публичный список адресов мастеров — то, что нужно воркерам для gossip.
-    Секрета нет: ровно эти URL мастер и так сообщает воркерам.
+    Public list of master addresses - what workers need for gossip.
+    No secret: these are exactly the URLs the master reports to workers anyway.
     """
     if request is not None and not _ip_rate_ok(
             "peers", _client_ip(request), PEERS_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{PEERS_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=PEERS_PER_MIN))
     height, _sha = _local_head()
     peers = [str(p) for p in (CONFIG.get("peers") or []) if str(p).strip()]
     return {"element": CONFIG["element"], "height": height, "peers": peers}
@@ -5701,20 +5704,21 @@ def peers_public(request: Request = None):
 @app.get("/get_masters")
 def get_masters(request: Request = None, element: str | None = None,
                 limit: int = 8):
-    """Живые мастера для воркеров и пиров (gossip/Gnutella-подобный обмен).
+    """Live masters for workers and peers (gossip, Gnutella-like exchange).
 
-    Отдаём только тех, кто ответил на пинг не позже PEER_ALIVE_SEC, свежих —
-    первыми. Воркер — клиент без порта, поэтому узнавать мастеров ему больше
-    негде.
+    Only those that answered a ping no later than PEER_ALIVE_SEC are returned,
+    freshest first. A worker is a client without a port, so it has nowhere else
+    to learn about masters.
     """
     if request is not None and not _ip_rate_ok(
             "get_masters", _client_ip(request), PEERS_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{PEERS_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=PEERS_PER_MIN))
     if element and element != CONFIG["element"]:
         raise HTTPException(status_code=404,
-                            detail=f"элемент {element} не поддерживается")
+                            detail=trf("element {element} is not supported",
+                                       element=element))
     now = time.time()
     alive = [p for p in (CONFIG.get("peers") or [])
              if _peer_is_alive(p, now)]
@@ -5729,12 +5733,12 @@ def get_masters(request: Request = None, element: str | None = None,
 
 @app.get("/chain/height")
 def chain_height(request: Request = None):
-    # Без лимита 300 запросов держали индекс (аудит-19, H-02).
+    # Without a limit 300 requests held the index (audit-19, H-02).
     if request is not None and not _ip_rate_ok(
             "height", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     h, sha = _local_head()
     return {"element": CONFIG["element"], "height": h, "head_sha256": sha}
 
@@ -5744,8 +5748,8 @@ def chain_block(seq: int, request: Request = None):
     if request is not None and not _ip_rate_ok(
             "chain", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     from fastapi.responses import FileResponse
     for b in chain_mod.list_blocks(CONFIG["output_dir"]):
         if b["seq"] == seq:
@@ -5756,7 +5760,7 @@ def chain_block(seq: int, request: Request = None):
             if request is not None and not _bytes_rate_ok(
                     "block", _client_ip(request), size):
                 raise HTTPException(status_code=429,
-                                    detail="слишком много байт цепочки в минуту")
+                                    detail=tr("too many chain bytes per minute"))
             return FileResponse(b["path"], media_type="application/zip", filename=b["name"])
     raise HTTPException(status_code=404, detail="block not found")
 
@@ -5766,13 +5770,13 @@ def chain_blob(sha: str, request: Request = None):
     if request is not None and not _ip_rate_ok(
             "blob", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many requests: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     from fastapi.responses import FileResponse
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise HTTPException(status_code=400, detail="bad sha256")
-    # Раздаём только то, на что ссылается принятый блок: иначе узел
-    # превращается в файлообменник для скачанного из редиректа (H-01).
+    # Serve only what an accepted block references: otherwise the node turns
+    # into a file sharing service for whatever was fetched via a redirect (H-01).
     with _BLOB_LOCK:
         used = f"blobs/{sha}.wfn" in _BLOB_USED
     if not used:
@@ -5787,7 +5791,7 @@ def chain_blob(sha: str, request: Request = None):
             size = 0
         if not _bytes_rate_ok("blob", _client_ip(request), size):
             raise HTTPException(status_code=429,
-                                detail="слишком много байт состояния в минуту")
+                                detail=tr("too many state bytes per minute"))
     return FileResponse(path, media_type="application/octet-stream")
 
 
@@ -5796,9 +5800,9 @@ class Announce(BaseModel):
     element: str | None = None
 
 
-# ---------- синхронизация: один поток, не чаще раза в N секунд ----------
-# /chain/announce без auth: раньше каждый запрос поднимал свой поток синка,
-# и 300 запросов за секунду давали 301 поток с сокетами к «чёрной дыре».
+# ---------- sync: a single thread, no more than once per N seconds ----------
+# /chain/announce without auth: every request used to start its own sync thread,
+# and 300 requests per second gave 301 threads with sockets to a black hole.
 ANNOUNCE_MIN_INTERVAL = 3.0
 _ANNOUNCE_LOCK = threading.Lock()
 _ANNOUNCE_LAST = 0.0
@@ -5806,7 +5810,7 @@ _SYNC_ACTIVE = threading.Event()
 
 
 def _start_sync(reason: str) -> bool:
-    """Запускает sync_all_peers в одном потоке (single-flight + кулдаун)."""
+    """Starts sync_all_peers in a single thread (single-flight + cooldown)."""
     global _ANNOUNCE_LAST
     now = time.time()
     with _ANNOUNCE_LOCK:
@@ -5830,8 +5834,8 @@ def chain_announce(a: Announce, request: Request = None):
     if request is not None and not _ip_rate_ok(
             "announce", _client_ip(request), CHAIN_READ_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много анонсов: не больше "
-                                   f"{CHAIN_READ_PER_MIN} в минуту")
+                            detail=trf("too many announcements: at most {n} "
+                                       "per minute", n=CHAIN_READ_PER_MIN))
     if a.element and a.element != CONFIG["element"]:
         return {"ok": False, "reason": "element mismatch"}
     local, _ = _local_head()
@@ -5842,31 +5846,31 @@ def chain_announce(a: Announce, request: Request = None):
 
 
 # =====================================================================
-# АДМИН-API ДЛЯ master-cli.py (управление работающим мастером)
+# ADMIN API FOR master-cli.py (control of a running master)
 # =====================================================================
 ADMIN_TOKEN = os.environ.get("MASTER_ADMIN_TOKEN", "").strip()
 ADMIN_SETTINGS = {
     "verbose_cp2k": bool,
     "atom_diameter": float,
-    # coinbase_confirmations — настройка кошелька (wallet.py --set-confirmations),
-    # не мастера: из админ-API убрана.
+    # coinbase_confirmations is a wallet setting (wallet.py --set-confirmations),
+    # not a master one: removed from the admin API.
 }
 
 
 def _check_admin(token: str | None = None):
-    """Совместимость: доступ уже ограничен middleware (только localhost)."""
+    """Compatibility: access is already limited by the middleware (localhost only)."""
     return None
 
 
 def _persist_config_value(key: str, value):
-    """Сохраняет значение в src/config.json, не ломая формат {value, help}."""
+    """Saves a value into src/config.json without breaking the {value, help} format."""
     with open(CONFIG_PATH, "r", encoding="utf-8") as f:
         raw = json.load(f)
     entry = raw.get(key)
     if isinstance(entry, dict) and "value" in entry:
         entry["value"] = value
     else:
-        raw[key] = {"value": value, "help": "изменено через master-cli"}
+        raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
 
@@ -5920,7 +5924,8 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
     key = update.key
     if key not in ADMIN_SETTINGS:
         raise HTTPException(status_code=400,
-                            detail=f"Нельзя менять {key!r}; доступно: {sorted(ADMIN_SETTINGS)}")
+                            detail=trf("cannot change {key!r}; available: {keys}",
+                                       key=key, keys=sorted(ADMIN_SETTINGS)))
     try:
         if ADMIN_SETTINGS[key] is bool:
             if isinstance(update.value, str):
@@ -5930,11 +5935,12 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
         else:
             value = ADMIN_SETTINGS[key](update.value)
     except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=f"Неверное значение: {e}")
+        raise HTTPException(status_code=400,
+                            detail=trf("invalid value: {err}", err=e))
 
     if key == "atom_diameter":
-        # Та же канонизация, что при записи блока (3 знака, усечение),
-        # иначе следующий блок молча разошёлся бы с цепочкой.
+        # The same canonicalization as when writing a block (3 decimals, truncation),
+        # otherwise the next block would silently diverge from the chain.
         try:
             value = consensus.canonical_diameter(value)
         except (ValueError, ArithmeticError) as e:
@@ -5942,7 +5948,7 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
 
     CONFIG[key] = value
     _persist_config_value(key, value)
-    print(f"[Master] ⚙ настройка {key} = {value!r} (изменена через admin API)")
+    print(f"[Master] setting {key} = {value!r} (changed via admin API)")
     return {"status": "ok", "key": key, "value": value}
 
 
@@ -5951,7 +5957,7 @@ def admin_pause(token: str | None = None):
     global PAUSED
     _check_admin(token)
     PAUSED = True
-    print("[Master] ⏸ выдача задач приостановлена (master-cli pause)")
+    print("[Master] task issuance paused (master-cli pause)")
     return {"status": "ok", "paused": True}
 
 
@@ -5960,7 +5966,7 @@ def admin_resume(token: str | None = None):
     global PAUSED
     _check_admin(token)
     PAUSED = False
-    print("[Master] ▶ выдача задач возобновлена (master-cli resume)")
+    print("[Master] task issuance resumed (master-cli resume)")
     return {"status": "ok", "paused": False}
 
 
@@ -5971,8 +5977,8 @@ def admin_chain(verify: bool = False, token: str | None = None):
     blocks = chain_mod.list_blocks(CONFIG["output_dir"])
     result = {
         "element": element,
-        # list_blocks отдаёт "system" (слаг цепочки), а не "element":
-        # ключ "element" давал KeyError на первой же высоте (аудит-7, L5).
+        # list_blocks returns "system" (the chain slug), not "element":
+        # the "element" key raised KeyError on the very first height (audit-7, L5).
         "blocks": [{k: b[k] for k in ("seq", "system", "n_atoms", "name")}
                    for b in blocks],
     }
