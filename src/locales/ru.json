@@ -140,5 +140,14 @@
   "state upload quota exhausted": "квота загрузок состояния исчерпана",
   "state file is larger than {limit} bytes (state limit or quota remainder, n={n})": "файл состояния больше {limit} байт (лимит состояния или остаток квоты, n={n})",
   "state file is larger than {limit} bytes (n={n})": "файл состояния больше {limit} байт (n={n})",
-  "empty body": "пустое тело"
+  "empty body": "пустое тело",
+  "unknown worker - call /register-worker first": "неизвестный воркер — сначала /register-worker",
+  "the master head changed during verification": "голова мастера изменилась во время проверки",
+  "block not assembled": "блок не собран",
+  "result from a foreign worker {wid}": "результат от чужого воркера {wid}",
+  "the chain head changed": "голова цепочки изменилась",
+  "worker reported a calculation error": "воркер сообщил об ошибке расчета",
+  "master is busy verifying": "мастер занят проверкой",
+  "the head changed during verification": "голова изменилась во время проверки",
+  "block not assembled: {reason}": "блок не собран: {reason}"
 }

@@ -3958,7 +3958,7 @@ def submit_result(result: TaskResult):
     sid = result.struct_id
     w_id = result.worker_id
     if not isinstance(sid, str) or not STRUCT_ID_RE.match(sid):
-        return {"status": "rejected", "reason": "недопустимый struct_id"}
+        return {"status": "rejected", "reason": tr("invalid struct_id")}
     _auth_worker(w_id, result.session)
     _rate_limit("submit", str(w_id))
     _absorb_worker_masters(result.masters, str(w_id))
@@ -3967,21 +3967,22 @@ def submit_result(result: TaskResult):
     if result.ready:
         if w_id not in registered_workers:
             raise HTTPException(status_code=400,
-                                detail="неизвестный воркер — сначала /register-worker")
+                                detail=tr("unknown worker - call "
+                                          "/register-worker first"))
         if BUSY.is_set():
             return {"status": "busy", "reason": "master is syncing"}
 
         payload = dict(result.data or {})
-        # worker_id — только из проверенной сессии: иначе тело запроса
-        # переназначает награду и атрибуцию кадра на другого воркера.
+        # worker_id comes only from the verified session: otherwise the request
+        # body reassigns the reward and frame attribution to another worker.
         payload["worker_id"] = str(w_id)
         if sid in completed_tasks:
             return {"status": "accepted", "kept": "already", "energy_ev": None}
 
-        # Кадр обязан быть работой для ГОЛОВЫ этого мастера: пара (prev_id, nonce)
-        # задаёт геометрию, и без этой привязки ready — любой кадр за счёт мастера,
-        # который ещё и нельзя положить в блок.
-        # Дедуп и квота — ДО генерации геометрии (аудит-19, H-05).
+        # The frame must be work for the HEAD of this master: the pair (prev_id, nonce)
+        # defines the geometry, and without this binding ready is any frame at the
+        # master's expense that also cannot be put into a block.
+        # Dedup and quota run BEFORE geometry generation (audit-19, H-05).
         key, key_why = _ready_key_from(payload)
         if key_why:
             return {"status": "rejected", "reason": key_why}
@@ -3990,7 +3991,7 @@ def submit_result(result: TaskResult):
         prev_reason = _ready_rejection(key)
         if prev_reason:
             return {"status": "rejected", "reason": prev_reason}
-        _ready_mark(key)   # дедуп (prev_id, nonce), не квота
+        _ready_mark(key)   # dedup (prev_id, nonce), not quota
         if not _verify_quota_ok(str(w_id), "ready"):
             _ready_unmark(key)
             return {"status": "rejected", "reason": _ready_quota_reason(),
@@ -4039,7 +4040,8 @@ def submit_result(result: TaskResult):
                     print(f"[Master] FAIL ready result {sid}: the head moved, "
                           f"block not assembled")
                     return {"status": "stale",
-                            "reason": "голова мастера изменилась во время проверки"}
+                            "reason": tr("the master head changed during "
+                                         "verification")}
                 kept = _persist_verified_state(task_data, payload, verdict,
                                                block_info=block_info, sync=cu)
                 has_block = bool(block_info.get("block"))
@@ -4054,7 +4056,7 @@ def submit_result(result: TaskResult):
                 _ready_unmark(key)
                 print(f"[Master] FAIL ready result {sid}: block not assembled - noblock")
                 return {"status": "noblock", "kept": kept,
-                        "reason": block_info.get("reason") or "блок не собран"}
+                        "reason": block_info.get("reason") or tr("block not assembled")}
 
             print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
                   f"block {block_info.get('block')}")
@@ -4068,7 +4070,7 @@ def submit_result(result: TaskResult):
                     "reward_paid": bool(block_info.get("reward_paid")),
                     "worker_share": block_info.get("worker_share")}
             if not resp["block"]:
-                resp["reason"] = block_info.get("reason") or "блок не собран"
+                resp["reason"] = block_info.get("reason") or tr("block not assembled")
             return resp
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
@@ -4097,7 +4099,8 @@ def submit_result(result: TaskResult):
         if info["worker_id"] != w_id:
             # The task was issued to another worker - the result is not accepted
             verifying_tasks.discard(sid)
-            _requeue_or_fail(task_data, f"результат от чужого воркера {w_id}")
+            _requeue_or_fail(task_data, trf("result from a foreign worker "
+                                           "{wid}", wid=w_id))
             print(f"[Master] FAIL {w_id} sent a result for task {sid}, "
                   f"issued to worker {info['worker_id']} - rejected")
             return {"status": "rejected", "reason": "worker mismatch"}
@@ -4111,7 +4114,7 @@ def submit_result(result: TaskResult):
             if info["prev_id"] != tip:
                 with task_queue_lock:
                     verifying_tasks.discard(sid)
-                    _requeue_or_fail(task_data, "голова цепочки изменилась")
+                    _requeue_or_fail(task_data, tr("the chain head changed"))
                 return {"status": "rejected", "reason": "stale head"}
 
         # --- Calculation failure: return the task to the queue (or reject it) ---
@@ -4121,9 +4124,9 @@ def submit_result(result: TaskResult):
         if not result.success:
             data = result.data or {}
             reason = (data.get("message") or data.get("error_reason")
-                      or "воркер сообщил об ошибке расчета")
+                      or tr("worker reported a calculation error"))
             if not isinstance(reason, str):
-                reason = "воркер сообщил об ошибке расчета"
+                reason = tr("worker reported a calculation error")
             reason = reason[:300]
             kind = data.get("reason_kind")
             kind = (kind if isinstance(kind, str) and kind in SOFT_REASON_KINDS
@@ -4150,7 +4153,7 @@ def submit_result(result: TaskResult):
         except _VerifyBusy as busy:
             with task_queue_lock:
                 verifying_tasks.discard(sid)
-                _requeue_or_fail(task_data, "мастер занят проверкой")
+                _requeue_or_fail(task_data, tr("master is busy verifying"))
             return {"status": "busy", "reason": str(busy)}
         persist = _persist_verified_state
 
@@ -4165,7 +4168,8 @@ def submit_result(result: TaskResult):
                 tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                               chain_mod.next_seq(CONFIG["output_dir"]))
                 if info.get("prev_id") and info["prev_id"] != tip:
-                    _requeue_or_fail(task_data, "голова изменилась во время проверки")
+                    _requeue_or_fail(task_data,
+                                     tr("the head changed during verification"))
                     return {"status": "rejected", "reason": "stale head"}
                 block_info: dict = {}
                 kept = persist(task_data, payload, verdict,
@@ -4175,13 +4179,14 @@ def submit_result(result: TaskResult):
                     # Do not present it as accepted: the worker must see the work was not credited
                     # (audit 6, F7).
                     completed_tasks.discard(sid)
-                    _requeue_or_fail(task_data,
-                                     f"блок не собран: {block_info.get('reason')}")
+                    _requeue_or_fail(task_data, trf(
+                        "block not assembled: {reason}",
+                        reason=block_info.get("reason")))
                     return {"status": "noblock", "kept": kept,
-                            "reason": block_info.get("reason") or "блок не собран"}
+                            "reason": block_info.get("reason") or tr("block not assembled")}
                 _mark_completed(sid)
-                print(f"[Master] ✓ Воркер [{w_id}] сдал результат {sid}: проверка пройдена "
-                      f"({kept})")
+                print(f"[Master] OK worker [{w_id}] submitted result {sid}: "
+                      f"verification passed ({kept})")
                 return {
                     "status": "accepted",
                     "kept": kept,
@@ -4195,9 +4200,9 @@ def submit_result(result: TaskResult):
                     "worker_share": block_info.get("worker_share"),
                 }
 
-            # Проверка не пройдена — результат НЕ пишем
-            print(f"[Master] ✗ Воркер [{w_id}] прислал результат для {sid}, не прошедший проверку. "
-                  f"В файлы НЕ записано.")
+            # Verification failed - the result is NOT written
+            print(f"[Master] FAIL worker [{w_id}] sent a result for {sid} that did "
+                  f"not pass verification. NOT written to files.")
             _requeue_or_fail(task_data, verdict["reason"])
             return {"status": "rejected", "reason": verdict["reason"]}
 
