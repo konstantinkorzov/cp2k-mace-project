@@ -1801,15 +1801,15 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
             with open(meta_path, "r", encoding="utf-8") as f:
                 old = json.load(f)
             if old.get("energy_ev") is not None and energy_ev >= float(old["energy_ev"]) - 1e-6:
-                print(f"[Master] = {struct_id}: геометрия {key} уже есть с E={old['energy_ev']:.6f} eV, "
-                      f"новая не лучше — оставляем старый кадр")
+                print(f"[Master] = {struct_id}: geometry {key} already exists with E={old['energy_ev']:.6f} eV, "
+                      f"the new one is not better - keeping the old frame")
                 return "kept_old"
         except Exception:
             old = None
 
-    # Блок — ДО кадра. Принятый кадр без блока — работа, за которую никто не
-    # заплатил и которой нет в истории; при неудаче кадр не пишем вообще
-    # (аудит-10, M2).
+    # Block BEFORE the frame. An accepted frame without a block is work
+    # nobody paid for and which is not in history; on failure the frame is not written
+    # at all (audit 10, M2).
     _write_chain_block(task_data, payload, verdict, info=block_info, sync=sync)
     if block_info is not None and not block_info.get("block"):
         return "noblock"
@@ -1871,10 +1871,10 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
             "worker_elapsed_sec": payload.get("elapsed"),
             "worker_energy_claim_ev": payload.get("energy_ev"),
             "worker_wfn_size": payload.get("wfn_size"),
-            # seed геометрии: тот же seed + та же версия генератора = тот же кадр
+            # geometry seed: same seed + same generator version = same frame
             "seed": payload.get("seed"),
             "atom_diameter": CONFIG.get("atom_diameter"),
-            # true — присланная геометрия совпала с выданной (шаблонный режим)
+            # true - submitted geometry matched the issued one (template mode)
             "geometry_verified": bool(verdict.get("geometry_verified")),
             "geometry_policy": verdict.get("geometry_policy"),
             "verified_at": time.time(),
@@ -1887,22 +1887,22 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
     with open(CONFIG["verified_ids_file"], "a", encoding="utf-8") as f:
         f.write(f"{struct_id}\n")
 
-    # Блок записан — это и есть история ключа: с этого момента он получает
-    # полную квоту приёмок, а не Sybil-пул новых ключей (аудит-20, M-01).
+    # The block is written - that is the key history: from now on the key gets
+    # the full acceptance quota, not the Sybil pool of new keys (audit 20, M-01).
     _note_worker_accepted(str(payload.get("worker_id") or ""))
 
-    print(f"[Master] ✓ {struct_id}: кадр принят для MACE (E={energy_ev:.6f} eV, "
-          f"кадров всего {n_frames})")
+    print(f"[Master] OK {struct_id}: frame accepted for MACE (E={energy_ev:.6f} eV, "
+          f"{n_frames} frames total)")
     return "accepted"
 
 
 # =====================================================================
-# СЕРВЕР ОЧЕРЕДИ С УЧЕТОМ НОМЕРОВ ВОРКЕРОВ
+# TASK QUEUE SERVER WITH WORKER NUMBERS
 # =====================================================================
 app = FastAPI()
 
 
-# ---------- шифрованный транспорт мастер↔воркер/мастер ----------
+# ---------- encrypted transport master<->worker/master ----------
 def _transport_seed() -> bytes:
     """Ключ шифрования узла — из seed кошелька (X25519 выводится из него)."""
     wallet = CONFIG.get("wallet")
@@ -1914,52 +1914,52 @@ def _transport_seed() -> bytes:
     return wallet.private_seed(latest["address"])
 
 
-# Транспорт считается подключённым, только если cryptography есть И
-# middleware реально встал: иначе сеть работала бы открытым текстом, а
-# предупреждение в лог никто не читает (аудит, H1).
+# Transport counts as connected only if cryptography exists AND the
+# middleware actually installed: otherwise the network would run in clear text,
+# and nobody reads a warning in the log (audit, H1).
 _SECURE_TRANSPORT = False
-try:                       # в оффлайн-тестах заглушка fastapi не умеет add_middleware
+try:                       # in offline tests the fastapi stub has no add_middleware
     from secure_http import SecureASGIMiddleware
     app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed)
     _SECURE_TRANSPORT = secure is not None
     if not _SECURE_TRANSPORT:
-        print("[Master] ! middleware транспорта установлен, но secure пуст "
-              "(cryptography не импортируется)")
+        print("[Master] ! transport middleware installed, but secure is empty "
+              "(cryptography does not import)")
 except Exception as _e:    # noqa: BLE001
-    print(f"[Master] ! шифрованный транспорт не подключён: {_e}")
+    print(f"[Master] ! encrypted transport is not connected: {_e}")
 
-# На каком адресе слушает API мастера. 0.0.0.0 нужен, чтобы принимать воркеров
-# с других машин (трафик при этом зашифрован). MASTER_BIND=127.0.0.1 —
-# локальный режим, он же единственный допустимый без шифрования.
+# Which address the master API listens on. 0.0.0.0 accepts workers
+# from other machines (traffic is encrypted). MASTER_BIND=127.0.0.1 is
+# local mode, the only one allowed without encryption.
 MASTER_BIND = (os.environ.get("MASTER_BIND") or "0.0.0.0").strip() or "0.0.0.0"
 
 
 def _check_secure_transport() -> None:
-    """Fail-closed: без шифрования слушаем только loopback.
+    """Fail-closed: without encryption listen on loopback only.
 
-    Иначе (аудит, H1) при отсутствии cryptography мастер молча работал
-    открытым текстом, и сессии воркеров, админ-токен и содержимое заданий
-    уезжали по LAN в открытом виде.
+    Otherwise (audit, H1), without cryptography the master would silently run
+    in clear text, and worker sessions, the admin token and task contents
+    would travel over the LAN openly.
     """
     if _SECURE_TRANSPORT:
         return
     if MASTER_BIND not in _LOOPBACK_HOSTS:
-        print(f"[Master] ✗ шифрование транспорта не подключено (нет cryptography "
-              f"или middleware не встал), а мастер слушает {MASTER_BIND}.")
-        print("[Master] ✗ отказ старта: сессии и админ-токен шли бы открытым "
-              "текстом. Поставьте cryptography или запустите с "
-              "MASTER_BIND=127.0.0.1 (только локальные воркеры).")
+        print(f"[Master] FAIL transport encryption is not connected (no cryptography "
+              f"or the middleware did not install), while the master listens on {MASTER_BIND}.")
+        print("[Master] FAIL refusing to start: sessions and the admin token would go in clear "
+              "text. Install cryptography or run with "
+              "MASTER_BIND=127.0.0.1 (local workers only).")
         raise SystemExit(2)
-    print(f"[Master] ! шифрование транспорта недоступно: мастер слушает только "
-          f"{MASTER_BIND}, воркеры по сети подключиться не смогут")
+    print(f"[Master] ! transport encryption unavailable: the master listens only on "
+          f"{MASTER_BIND}, network workers cannot connect")
 
 
 @app.get("/secure/hello")
 def secure_hello(request: Request = None):
-    """Публичный ключ узла + самоподпись: клиент запоминает его (TOFU).
+    """Node public key + self-signature: the client remembers it (TOFU).
 
-    Эндпоинт публичный (ключ нужен до знакомства), но подпись — ~10 мс CPU:
-    без лимита 100 rps занимают ядро (аудит-11, F-05).
+    The endpoint is public (the key is needed before acquaintance), but a signature is ~10 ms CPU:
+    without a limit 100 rps occupy a core (audit 11, F-05).
     """
     if secure is None:
         raise HTTPException(status_code=503, detail="cryptography не установлена")
@@ -1974,7 +1974,7 @@ def secure_hello(request: Request = None):
         raise HTTPException(status_code=503, detail=str(e))
 
 
-# одноразовые тикеты на загрузку состояния (чтобы не светить session в URL)
+# one-time tickets for state upload (so the session never appears in a URL)
 STATE_TICKET_TTL = 120
 _STATE_TICKETS: dict[str, tuple[str, float]] = {}
 _TICKET_LOCK = threading.Lock()
@@ -1984,11 +1984,11 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
 
 def _is_loopback_client(request) -> bool:
-    """Запрос пришёл с этой же машины? (за прокси/портом docker — нет).
+    """Did the request come from this machine? (behind a proxy/port mapping - no).
 
-    За reverse-proxy на той же машине все внешние клиенты выглядят как
-    127.0.0.1. Прокси добавляет X-Forwarded-For/X-Real-IP/Forwarded —
-    такой запрос считаем внешним (аудит-17, M-2).
+    Behind a reverse proxy on the same machine all external clients look like
+    127.0.0.1. The proxy adds X-Forwarded-For/X-Real-IP/Forwarded -
+    such a request is considered external (audit 17, M-2).
     """
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) or ""
