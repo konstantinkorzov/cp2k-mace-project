@@ -469,30 +469,30 @@ def _check_chain_chemistry() -> None:
     """Chemistry is a chain property: change basis/potential and it is another chain.
 
     Otherwise the master would append blocks with another basis to a chain computed
-    другим, и пиры (да и он сам через verify_chain) такой блок отвергали.
+    others, and peers (and the master itself via verify_chain) rejected such a block.
     """
     local = CONFIG.get("chemistry") or {}
     pinned = chain_mod.chain_chemistry(CONFIG["output_dir"])
     if pinned is None:
-        print(f"[Master] Химия: {_chemistry_brief(local)}")
+        print(f"[Master] Chemistry: {_chemistry_brief(local)}")
         return
     if pinned != local:
-        print("[Master] ✗ справочник элементов не совпадает с цепочкой:")
+        print("[Master] FAIL element catalogue does not match the chain:")
         for sym in sorted(set(pinned) | set(local)):
             if pinned.get(sym) != local.get(sym):
-                print(f"  - {sym}: в цепочке {pinned.get(sym)}, "
-                      f"у узла {local.get(sym)}")
-        print("[Master]   Базис/потенциал входят в block_id: это другая цепочка.")
-        print("[Master]   Верните справочник или ведите цепочку под другим system.name.")
+                print(f"  - {sym}: chain {pinned.get(sym)}, "
+                      f"node {local.get(sym)}")
+        print("[Master]   Basis/potential are part of block_id: this is another chain.")
+        print("[Master]   Restore the catalogue or run the chain under another system.name.")
         sys.exit(3)
-    print(f"[Master] Химия совпадает с цепочкой: {_chemistry_brief(local)}")
+    print(f"[Master] Chemistry matches the chain: {_chemistry_brief(local)}")
 
 
 def _dry_run_cp2k_input() -> None:
-    """Пробный .inp текущей системы без запуска CP2K + сверка с данными образа."""
+    """Dry-run .inp of the current system without CP2K + check against image data."""
     problems = cp2k_runner.check_data_files(CONFIG.get("chemistry") or {})
     if problems:
-        print("[Master] ✗ справочник элементов расходится с данными CP2K:")
+        print("[Master] FAIL element catalogue diverges from CP2K data:")
         for p in problems:
             print(f"  - {p}")
         sys.exit(2)
@@ -501,73 +501,73 @@ def _dry_run_cp2k_input() -> None:
     try:
         cp2k_runner.dry_run_input(CONFIG, CONFIG["composition"], path)
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ✗ пробный .inp не собрался: {e}")
+        print(f"[Master] FAIL dry-run .inp was not built: {e}")
         sys.exit(2)
-    print(f"[Master] Пробный вход CP2K собран без запуска: {path}")
+    print(f"[Master] Dry-run CP2K input built without a run: {path}")
 
 
 def _check_cp2k_build() -> None:
-    """Сборка CP2K: метка воспроизводимости, а не условие участия.
+    """CP2K build: a reproducibility label, not a participation condition.
 
-    Раньше узел с «своей» сборкой (локальный CP2K, кластерный образ) либо не
-    стартовал, либо не мог читать собственные блоки. Теперь сборка входит в
-    block_id (по ней блок воспроизводим побайтово), но цепочку не пинит:
-    чужой блок проверяется собственным прогоном от его .wfn, и решают числа
-    в допусках. Функция только сообщает, чем посчитана цепочка.
+    A node with a local build (local CP2K, cluster image) used to either not
+    start or fail to read its own blocks. The build is now in block_id (it makes
+    the block byte-reproducible), but it does not pin the chain: a foreign block is
+    verified by its own run from its .wfn, and numbers within tolerances decide.
+    The function only reports which build computed the chain.
     """
     build = CONFIG["cp2k_build"]
     pinned = chain_mod.chain_build(CONFIG["output_dir"])
-    # Сборка — метка воспроизводимости, а не допуск: cp2k_build входит в
-    # block_id, но блок проверяется пересчётом от его .wfn, поэтому цепочку
-    # можно продолжать другой сборкой — числа всё равно сверяются. Здесь
-    # только говорим, чем посчитана цепочка.
+    # Build is a reproducibility label, not a tolerance: cp2k_build is in block_id,
+    # but a block is verified by recomputation from its .wfn, so the chain can be
+    # continued by another build - numbers are still compared. Here we only say
+    # which build computed the chain.
     if pinned:
         if pinned != build:
-            print(f"[Master] ⚠ цепочка {CONFIG['element']} начата сборкой:")
+            print(f"[Master] WARN chain {CONFIG['element']} was started by build:")
             print(f"          {pinned}")
-            print(f"          этот узел считает сборкой {build!r}")
-            print("[Master]   Сборка в block_id — для побайтовой воспроизводимости;")
-            print("[Master]   блоки проверяются пересчётом, расхождение в допусках")
-            print("[Master]   (E 0.02 эВ) — норма. Свой CP2K не требуется.")
+            print(f"          this node computes with build {build!r}")
+            print("[Master]   The build is in block_id for byte reproducibility;")
+            print("[Master]   blocks are verified by recomputation, differences within")
+            print("[Master]   tolerances (E 0.02 eV) are normal. Your own CP2K is not required.")
         else:
-            print(f"[Master] CP2K build совпадает с цепочкой: {pinned}")
+            print(f"[Master] CP2K build matches the chain: {pinned}")
         return
     if cp2k_runner.cp2k_build_allowed(build):
         print(f"[Master] CP2K build: {build}")
         return
     if not cp2k_runner.cp2k_build_identified(build):
-        print("[Master] ⚠ CP2K_BUILD не задан (старый образ или запуск мимо "
-              "образа): в блоке будет «build не указан»")
+        print("[Master] WARN CP2K_BUILD is not set (old image or run outside the "
+              "image): the block will say 'build not specified'")
         return
-    print(f"[Master] ⚠ CP2K build {build} не в списке сетевых сборок.")
-    print("[Master]   Считать это не мешает: сборка пишется в block_id для")
-    print("          воспроизводимости, а блоки проверяются пересчётом.")
-    print("          Внести сборку в список сети можно так: CP2K_ALLOW_BUILD=<digest>")
+    print(f"[Master] WARN CP2K build {build} is not in the network build list.")
+    print("[Master]   This does not prevent computing: the build is written to block_id for")
+    print("          reproducibility, and blocks are verified by recomputation.")
+    print("          Add the build to the network list with: CP2K_ALLOW_BUILD=<digest>")
     for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
         print(f"  • {allowed}")
 
 
 
-# ---------- CLI / Порт ----------
+# ---------- CLI / Port ----------
 def get_args():
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--port", type=int, default=None,
-                        help="порт FastAPI-сервера (иначе port из config.json или 8000)")
+                        help="FastAPI server port (otherwise port from config.json or 8000)")
     parser.add_argument("--password", type=str, default=None,
-                        help="пароль кошелька мастера (иначе MASTER_PASSWORD или запрос)")
+                        help="master wallet password (otherwise MASTER_PASSWORD or a prompt)")
     parser.add_argument("--wallet", type=str, default=None,
-                        help="имя кошелька мастера (иначе MASTER_WALLET); кошельки "
-                             "создаются явно: wallet.py create --name NAME")
+                        help="master wallet name (otherwise MASTER_WALLET); wallets "
+                             "are created explicitly: wallet.py create --name NAME")
     parser.add_argument("--peer", action="append", default=None,
-                        help="URL другого мастера для синхронизации (можно несколько)")
+                        help="URL of another master for sync (several allowed)")
     parser.add_argument("--results-dir", default=None,
-                        help="каталог результатов (для второго мастера на той же машине)")
+                        help="results directory (for a second master on the same machine)")
     args, _ = parser.parse_known_args()
     return args
 
 
 def _master_password() -> str | None:
-    """Пароль мастера: --password → MASTER_PASSWORD → интерактивный запрос."""
+    """Master password: --password -> MASTER_PASSWORD -> interactive prompt."""
     if getattr(_master_password, "override", None):
         return _master_password.override
     if os.environ.get("MASTER_PASSWORD"):
@@ -575,28 +575,28 @@ def _master_password() -> str | None:
     try:
         if sys.stdin.isatty():
             import getpass
-            return getpass.getpass("Пароль мастера: ")
+            return getpass.getpass("Master password: ")
     except Exception:  # noqa: BLE001
         pass
     return None
 
 
-# ---------- Очередь заданий: мастер раздаёт только число атомов ----------
-# ---------- Расписание размеров по высоте цепочки ----------
+# ---------- Task queue: the master issues only the atom count ----------
+# ---------- Size schedule by chain height ----------
 # =====================================================================
-# РАСПИСАНИЕ РАЗМЕРОВ — в consensus.py (один источник правды с chain.py)
+# THE SIZE SCHEDULE is in consensus.py (one source of truth with chain.py)
 # =====================================================================
-# Эти числа определяют, какой размер кластера считается на каждой высоте
-# цепочки. Если у двух мастеров они разные — цепочки разойдутся, поэтому
-# меняются только вместе с версией протокола. Пиры проверяют то же самое
-# при приёме блока (chain.validate_header), а не только мастер.
+# These numbers define which cluster size is computed at each chain height.
+# If two masters differ, the chains diverge, so they change only with the
+# protocol version. Peers check the same on block acceptance
+# (chain.validate_header), not only the master.
 ATOM_SCHEDULE = consensus.ATOM_SCHEDULE
 
-# Размерности чередуются: объёмная (3) и плоская (2) структуры через одну.
+# Dimensions alternate: bulk (3) and flat (2) structures one after another.
 DIM_CYCLE = consensus.DIM_CYCLE
 
-# Тег запуска мастера. Без него после перезапуска снова выдавался n2_t00000,
-# и в цепочке могли оказаться два блока с ОДИНАКОВЫМ struct_id (структуры
+# Master run tag. Without it a restart issued n2_t00000 again,
+# and the chain could contain two blocks with the SAME struct_id
 # при этом разные — воркер генерирует их сам, — но идентификатор задания
 # должен быть уникален, иначе датасет и логи нельзя однозначно разобрать).
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
