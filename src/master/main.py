@@ -1598,9 +1598,9 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     mem_txs, mem_fee = _drain_mempool(
         utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
 
-    subsidy = chain_mod.subsidy_for(n_atoms)      # 50 000 000 за блок
+    subsidy = chain_mod.subsidy_for(n_atoms)      # 50 000 000 per block
     _master_share, worker_share = chain_mod.coinbase_split(n_atoms)
-    total = subsidy + mem_fee                     # комиссии мемпула — мастеру
+    total = subsidy + mem_fee                     # mempool fees go to the master
     outputs = []
     if worker_address:
         outputs.append({"value": worker_share, "address": worker_address})
@@ -1615,38 +1615,38 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         "energy_hartree": verdict.get("energy_hartree"),
         "forces_ev_ang": verdict.get("forces_ev_ang"),
         "geometry": payload.get("geometry"),
-        # виды атомов: для многокомпонентных систем без них блок не проверить
+        # atom species: without them a multi-component block cannot be verified
         "species": payload.get("species"),
         "homo_lumo_gap_ev": verdict.get("gap"),
         "magnetic_moment": verdict.get("mag"),
         "e_isolated_atom_ev": verdict.get("e_isolated_atom"),
         "e_binding_per_atom_ev": verdict.get("e_binding_per_atom"),
-        # была ли геометрия сверена с выданной мастером (только шаблонный режим)
+        # whether the geometry was checked against the master issue (template mode only)
         "geometry_verified": bool(verdict.get("geometry_verified")),
         "geometry_policy": verdict.get("geometry_policy"),
         "geometry_seed": payload.get("seed"),
-        # параметр генерации (не консенсус): нужен для воспроизведения выборки
+        # generation parameter (not consensus): needed to reproduce the sample
         "atom_diameter": CONFIG.get("atom_diameter"),
-        # фактическое электронное состояние: у одного элемента мультиплетность
-        # зависит от n и геометрии, поэтому она обязана быть в датасете
+        # actual electronic state: for one element the multiplicity
+        # depends on n and geometry, so it must be in the dataset
         "charge": int(CONFIG.get("charge") or 0),
         "multiplicity": _effective_multiplicity(n_atoms, CONFIG),
         "scf": (verdict.get("state") or {}).get("scf"),
     }
-    # Физические наблюдаемые (мастер посчитал в том же прогоне, что и E):
-    # диполь, заряды/спины по атомам, разложение энергии, занятый спектр,
-    # IP/EA по Купмансу, <S²>, max/RMS силы. Сотни байт на блок.
+    # Physical observables (the master computed them in the same run as E):
+    # dipole, per-atom charges/spins, energy decomposition, occupied spectrum,
+    # Koopmans IP/EA, <S^2>, max/RMS force. Hundreds of bytes per block.
     props = verdict.get("props") or (verdict.get("state") or {}).get("props") or {}
     dft.update(props)
     dft["props_version"] = cp2k_runner.PROPS_VERSION
 
-    utxo_before = utxo            # состояние ДО блока (вид не мутировался)
+    utxo_before = utxo            # state BEFORE the block (the view was not mutated)
     path = chain_mod.write_block(
         CONFIG["output_dir"], CONFIG["element"], n_atoms, state_sha, state_rel, txs,
         cp2k_version=CONFIG.get("cp2k_version", "unknown"),
         cp2k_build=CONFIG.get("cp2k_build", ""),
-        # В заголовок — ТОЛЬКО профиль (физика). mpi_ranks/omp_threads/
-        # print_level — исполнение узла, в блок не попадают (протокол v8).
+        # Only the profile (physics) goes into the header. mpi_ranks/omp_threads/
+        # print_level are node execution and never enter a block (protocol v8).
         cp2k_params=dict(consensus.CP2K_PROFILE),
         dft=dft,
         nonce=int(task_data.get("_nonce", 0)),
@@ -1661,8 +1661,8 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
                                utxo=utxo_before)
     if not v["ok"]:
-        # Не оставляем .bad рядом с блоками (растёт вечно): уносим в
-        # quarantine/<дата>/ для форензики, оттуда чистит _quarantine_sweep.
+        # Do not leave .bad next to blocks (grows forever): move it to
+        # quarantine/<date>/ for forensics; _quarantine_sweep cleans it up.
         try:
             qdir = os.path.join(CONFIG["output_dir"], "quarantine",
                                 time.strftime("%Y%m%d", time.gmtime()))
@@ -1670,27 +1670,27 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
             os.replace(path, os.path.join(qdir, os.path.basename(path) + ".bad"))
         except OSError:
             pass
-        print("[Master] ✗ собранный блок не прошёл проверку и не опубликован: "
+        print("[Master] FAIL assembled block failed verification and is not published: "
               + "; ".join(v["problems"][:3]))
         _fail("блок не прошёл проверку: " + "; ".join(v["problems"][:2]))
         return None
 
-    # Blob считается используемым только после успешной проверки и записи
-    # блока: при отказе ниже (quarantine) он должен уйти в GC (аудит-16, L-03).
+    # A blob counts as used only after a successful block check and write:
+    # on a later refusal (quarantine) it must go to the GC (audit 16, L-03).
     _blob_mark_used(state_rel)
-    print(f"[Master] ⛓ блок {os.path.basename(path)}: blob {state_sha[:12]}…, "
-          f"эмиссия {total:d} (мастер "
+    print(f"[Master] block {os.path.basename(path)}: blob {state_sha[:12]}..., "
+          f"emission {total:d} (master "
           f"{total - (worker_share if worker_address else 0):d}"
-          + (f", воркер {worker_share:d} → {str(worker_address)[:12]}…"
+          + (f", worker {worker_share:d} -> {str(worker_address)[:12]}..."
              if worker_address else "")
           + ")")
     if mem_txs:
-        # Коммит мемпула — только здесь: блок уже проверен и лежит на диске.
+        # Mempool commit - only here: the block is already verified and on disk.
         _mempool_commit(mem_txs)
-        print(f"[Master] 📦 в блок включено транзакций из мемпула: {len(mem_txs)} "
-              f"(комиссия {mem_fee:g})")
+        print(f"[Master] mempool transactions included into the block: {len(mem_txs)} "
+              f"(fee {mem_fee:g})")
     if not worker_address:
-        print("[Master] ⚠ адрес воркера неизвестен — вся эмиссия ушла мастеру")
+        print("[Master] WARN worker address is unknown - the whole emission went to the master")
     if info is not None:
         info["block"] = path
         info["seq"] = int(seq)
@@ -1702,11 +1702,11 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
 
 
 def _export_frames_from_chain(seqs: list[int] | None = None) -> int:
-    """Создаёт кадры MACE из dft.json блоков.
+    """Creates MACE frames from block dft.json files.
 
-    Кадры писал только мастер, принявший работу: узел, догнавший сеть, и новая
-    ветка после реорга оставались без датасета (аудит-17, M-4). Экспорт
-    идемпотентен: существующий кадр не перезаписывается.
+    Frames used to be written only by the master that accepted the work: a node
+    that caught up with the network and a new branch after a reorg stayed without
+    a dataset (audit 17, M-4). The export is idempotent: an existing frame is not rewritten.
     """
     frames = CONFIG["frames_dir"]
     os.makedirs(frames, exist_ok=True)
@@ -1766,7 +1766,7 @@ def _export_frames_from_chain(seqs: list[int] | None = None) -> int:
         exported += 1
     if exported:
         _rebuild_aggregate_xyz()
-        print(f"[Master] кадры MACE: добавлено из цепочки {exported}")
+        print(f"[Master] MACE frames: added from the chain {exported}")
     return exported
 
 
@@ -1774,9 +1774,9 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
                             block_info: dict | None = None,
                             sync: dict | None = None) -> str:
     """
-    Записывает кадр в набор для MACE: E/F/gap/mag — из прогона мастера.
-    Дубликаты геометрии не плодятся: для одной геометрии хранится только
-    кадр с наименьшей энергией (keep-best).
+    Writes a frame into the MACE set: E/F/gap/mag from the master run.
+    Geometry duplicates do not multiply: one geometry keeps only
+    the frame with the lowest energy (keep-best).
 
     :return: "accepted" | "kept_old"
     """
