@@ -24,8 +24,8 @@
 | `src/master/main.py` | 0 | готово |
 | `test/test_zero_trust.py` | 1 124 | метки проверок и фикстуры — английский; сравнения текста заменить кодами причин |
 | `index.ejs` | 0 | готово: английские ключи, `T()`/`t()`, `src/webserver/i18n.js`, cookie `lang` |
-| `test/check_project.py` | 160 | сообщения и шаги — английский |
-| `test/attack_suite.py` | 60 | метки атак — английский (needle'ы уже английские) |
+| `test/check_project.py` | 0 | готово: английские сообщения; `PASS=16` |
+| `test/attack_suite.py` | 0 | готово: английские метки; `21/21` |
 | `doc/*` | 0 | готово: `README` (en) + `README_RU`, `WHITEPAPER`, `AUDIT_PROMPT`, `AUDIT` (en summary + ru история), `MEASUREMENTS`, `PUBLISHING`, `FORMAT`; `docs/` — указатели |
 
 ### 1.3. Коды причин вместо сравнения текста (главное ускорение)
