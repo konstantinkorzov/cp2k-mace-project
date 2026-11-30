@@ -4962,18 +4962,18 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             if not ok:
                 raise RuntimeError(f"блок {seq}: {'; '.join(why)}")
             accepted += 1
-        # Кадры отброшенной ветки — только после успешного переключения:
-        # при откате блоки восстанавливаются из orphan, а кадры уже были бы
-        # потеряны.
+        # Frames of the discarded branch - only after a successful switch:
+        # on rollback blocks are restored from orphan, and the frames would already be
+        # lost.
         dropped = _drop_orphan_frames(removed)
         if dropped:
-            print(f"[Reorg] удалено кадров отброшенной ветки: {dropped}")
-        print(f"[Reorg] ✓ переключился на ветку {peer} (высота {remote})")
+            print(f"[Reorg] removed frames of the discarded branch: {dropped}")
+        print(f"[Reorg] OK switched to branch {peer} (height {remote})")
         return {"accepted": accepted, "errors": []}
     except Exception as e:  # noqa: BLE001
-        # Откат: удалить новые блоки и вернуть старые из orphan.
-        # Blob'ы отброшенных блоков — снять с «используемых», иначе GC
-        # их не тронет (аудит-17, M-3).
+        # Rollback: delete new blocks and restore old ones from orphan.
+        # Blobs of discarded blocks - mark unused, otherwise the GC
+        # will not touch them (audit 17, M-3).
         for b in chain_mod.list_blocks(element_dir):
             if b["seq"] > ancestor:
                 try:
@@ -4992,19 +4992,19 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 _blob_mark_used(h.get("state_path"))
             except Exception:  # noqa: BLE001
                 pass
-        print(f"[Reorg] ✗ ошибка ({e}); восстановил прежнюю ветку")
+        print(f"[Reorg] FAIL error ({e}); restored the previous branch")
         return {"accepted": 0, "errors": [str(e)]}
 
 
 def _bad_peer(peer: str, why: str) -> None:
-    """Пир прислал блок, который не сошёлся с пересчётом — в карантин."""
+    """A peer sent a block that did not match recomputation - quarantine."""
     _BAD_PEERS[_normalize_peer(peer)] = time.time() + BAD_PEER_COOLDOWN
-    print(f"[Peer] {peer}: {why} — карантин {BAD_PEER_COOLDOWN} с")
+    print(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s")
 
 
 def _is_fork_conflict(text: str) -> bool:
-    """Ошибка = расхождение ветвей (v5: prev_id; старые: prev_sha256)."""
-    return "prev_id не совпадает" in text or "prev_sha256" in text
+    """An error means diverged branches (v5: prev_id; old: prev_sha256)."""
+    return ("prev_id does not match" in text or "prev_id не совпадает" in text or "prev_sha256" in text)
 
 
 def sync_from_peer(peer: str) -> dict:
@@ -5043,16 +5043,16 @@ def sync_from_peer(peer: str) -> dict:
             if _is_fork_conflict(text) and remote > local:
                 ancestor = _find_fork_ancestor(peer, local)
                 if ancestor is not None:
-                    print(f"[Fork] {peer} предлагает другую ветку, общий предок {ancestor}")
+                    print(f"[Fork] {peer} offers another branch, common ancestor {ancestor}")
                     res = reorg_from_peer(peer, ancestor, remote)
                     accepted += res.get("accepted", 0)
                     errors.extend(res.get("errors", []))
                     break
-                # Общего предка не нашли в пределах бюджета: это не «другая
-                # ветка», а пир, который кормит несовместимыми блоками.
+                # No common ancestor found within the budget: this is not another
+                # branch but a peer feeding incompatible blocks.
                 _bad_peer(peer, "не нашёл общего предка за бюджет поиска")
-                print(f"[Fork] {peer}: общего предка нет за "
-                      f"{FORK_SEARCH_MAX_DEPTH} блоков — пир в карантине")
+                print(f"[Fork] {peer}: no common ancestor within "
+                      f"{FORK_SEARCH_MAX_DEPTH} blocks - peer quarantined")
             errors.append(f"блок {seq}: {text}")
             break
         accepted += 1
@@ -5064,12 +5064,12 @@ def sync_from_peer(peer: str) -> dict:
 
 
 def _peer_is_master(url: str) -> bool:
-    """По адресу действительно наш мастер? (подписанный /secure/hello)
+    """Is there really our master at the address? (signed /secure/hello)
 
-    Gossip-адрес приходит от чужого узла. Чтобы не превращать мастера в
-    SSRF-клиент к произвольному внутреннему сервису, требуем самоподпись
-    ключа узла: чужой сервис её не отдаст. Адрес — только http(s) и не
-    link-local/метаданные (см. netpolicy).
+    A gossip address comes from a foreign node. To avoid turning the master into
+    an SSRF client to an arbitrary internal service, we require the self-signature
+    of the node key: a foreign service will not provide it. The address must be
+    http(s) and not link-local/metadata (see netpolicy).
     """
     if secure is None:
         return False                 # без транспорта проверить нельзя
@@ -5082,8 +5082,8 @@ def _peer_is_master(url: str) -> bool:
         return False
 
 
-# Живость пиров: адрес -> {last_ok, fails}. В памяти: после рестарта
-# живость неизвестна, и пинг-цикл наполняет её заново.
+# Peer liveness: address -> {last_ok, fails}. In memory: after a restart
+# liveness is unknown and the ping loop fills it again.
 _PEER_STATE: dict[str, dict] = {}
 _PEER_STATE_LOCK = threading.Lock()
 _WORKER_GOSSIP_HITS: list[float] = []
@@ -5126,7 +5126,7 @@ def _alive_peers(now: float | None = None) -> list[str]:
 
 
 def _order_peers() -> None:
-    """Живые — наверх (свежие первыми), мёртвые — в конец; и в peers.json."""
+    """Live first (freshest first), dead last; and into peers.json."""
     now = time.time()
     peers = list(CONFIG.get("peers") or [])
     if not peers:
