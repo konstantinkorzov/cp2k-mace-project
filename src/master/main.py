@@ -4598,8 +4598,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             # «подкрашен»: wfn настоящий, а числа в dft.json — нет.
             # ВСЕ наблюдаемые, которые мастер умеет пересчитать, обязаны
             # совпасть с пересчётом. Раньше сверялись только пять, и
-            # подкраска ip/ea/зарядов/разложения энергии/энергии в Ha
-            # проходила в историю (аудит-14, H-03).
+            # tinting of ip/ea/charges/energy decomposition/energy in Ha
+            # went into history (audit 14, H-03).
             props = res.get("props") or {}
             mine_props = dict(props)
             mine_props.setdefault("homo_lumo_gap_ev", res.get("gap"))
@@ -4608,15 +4608,15 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 claimed = dft.get(key)
                 mine = mine_props.get(key)
                 if claimed is None or mine is None:
-                    continue  # старые блоки без этих полей — не повод отбраковывать
+                    continue  # old blocks without these fields are no reason to reject
                 ok_cmp, why = _compare_numbers(claimed, mine, tol)
                 if not ok_cmp:
                     _bad_peer(peer, f"{key}: блок не совпал с пересчётом ({why})")
                     return False, [f"{key}: в блоке {claimed!r}, "
                                    f"пересчёт {mine!r} ({unit})"]
 
-            # Энергия изолированного атома и энергия связи — производные,
-            # но тоже наблюдаемые: подкраска E_binding портит датасет.
+            # Isolated atom energy and binding energy are derived,
+            # but also observables: tinting E_binding corrupts the dataset.
             e_iso_cfg = CONFIG.get("e_isolated_atom")
             claimed_iso = dft.get("e_isolated_atom_ev")
             if claimed_iso is not None and e_iso_cfg is not None:
@@ -4632,8 +4632,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                         return False, [f"e_binding_per_atom_ev: в блоке "
                                        f"{claimed_bind}, пересчёт {mine_bind:.6f} эВ"]
 
-            # Силы: датасет MACE строится из этого dft.json, поэтому подмена
-            # сил при «честных» E/gap раньше проходила и портила обучение.
+            # Forces: the MACE dataset is built from this dft.json, so force
+            # substitution with "honest" E/gap used to pass and spoil training.
             claimed_f = dft.get("forces_ev_ang")
             mine_f = res.get("forces_ev_ang")
             if claimed_f is not None and mine_f:
@@ -4649,7 +4649,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                         _bad_peer(peer, "forces: не числа")
                         return False, [f"forces: атом {idx} — не числа"]
                     if not math.isfinite(delta):
-                        # NaN в силах раньше проходил: nan > tol — False
+                        # NaN in forces used to pass: nan > tol is False
                         _bad_peer(peer, f"forces: атом {idx} — не конечное число")
                         return False, [f"forces: атом {idx} — не конечное число"]
                     if delta > worst:
@@ -4660,8 +4660,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                                    f"(атом {where}, допуск {PEER_TOL_FORCE_EV_ANG})"]
 
             with CHAIN_LOCK:
-                # Проверка и запись — атомарно: иначе блок, собранный
-                # параллельно, получает тот же seq и перезаписывается.
+                # Check and write atomically: otherwise a block assembled in
+                # parallel gets the same seq and is overwritten.
                 if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
                     return False, [f"блок с seq {seq} уже есть"]
                 dst = os.path.join(
@@ -4674,27 +4674,27 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             try:
                 _export_frames_from_chain([seq])
             except Exception as e:  # noqa: BLE001
-                print(f"[Master] ! экспорт кадра блока {seq}: {e}")
-            print(f"[Peer] ✓ блок {seq} от {peer}: DFT-пересчёт сошёлся "
-                  f"(E={res['energy_ev']:.6f} eV), блок записан")
+                print(f"[Master] ! frame export of block {seq}: {e}")
+            print(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
+                  f"(E={res['energy_ev']:.6f} eV), block written")
             return True, []
         finally:
-            # Не удаляем сразу: блок мог быть записан параллельным синком
-            # (аудит-12, M-04). Ставим на отложенное удаление: GC уберёт
-            # через BLOB_PENDING_SEC, если на файл не ссылается блок
-            # (аудит-15, H-01).
+            # Do not delete at once: the block may have been written by a parallel sync
+            # (audit 12, M-04). Schedule deferred deletion: the GC removes it after
+            # BLOB_PENDING_SEC if no block references the file
+            # (audit 15, H-01).
             if created_blob and not accepted:
                 _blob_schedule_delete(header.get("state_path"))
 
 
 def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
     """
-    Ищет высоту общего предка с пиром, спускаясь от local_height вниз.
+    Finds the common ancestor height with a peer, descending from local_height.
 
-    Поиск ОГРАНИЧЕН: глубина FORK_SEARCH_MAX_DEPTH блоков, суммарный объём
-    скачанного и время. Без предела пир, который на каждой высоте отдаёт
-    блок с чужим prev_id, заставлял мастера качать всю историю (десятки ГБ) и
-    держал BUSY часами — то есть выключал узел из работы (аудит 5, H4).
+    The search is LIMITED: depth FORK_SEARCH_MAX_DEPTH blocks, total downloaded
+    size and time. Without a limit a peer that returns a block with a foreign
+    prev_id at every height made the master download the whole history (tens of GB)
+    and held BUSY for hours - i.e. disabled the node (audit 5, H4).
     """
     mine = {b["seq"]: b["block_id"] for b in chain_mod.list_blocks(CONFIG["output_dir"])}
     stop = max(0, int(local_height) - int(FORK_SEARCH_MAX_DEPTH))
@@ -4702,16 +4702,16 @@ def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
     started = time.time()
     for seq in range(local_height, stop, -1):
         if time.time() - started > FORK_SEARCH_MAX_SEC:
-            print(f"[Fork] поиск предка с {peer} прерван по времени "
-                  f"(>{FORK_SEARCH_MAX_SEC:.0f} с, высота {seq})")
+            print(f"[Fork] ancestor search with {peer} stopped by time "
+                  f"(>{FORK_SEARCH_MAX_SEC:.0f} s, height {seq})")
             break
         data = _fetch_block(peer, seq)
         if data is None:
             continue
         fetched_bytes += len(data)
         if fetched_bytes > FORK_SEARCH_MAX_BYTES:
-            print(f"[Fork] поиск предка с {peer} прерван по объёму "
-                  f"({fetched_bytes} байт)")
+            print(f"[Fork] ancestor search with {peer} stopped by size "
+                  f"({fetched_bytes} bytes)")
             break
         try:
             header, _dft, _txs, _names = chain_mod.read_block_bytes(data)
@@ -4728,11 +4728,11 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
-    """Фаза 1 реорга: скачать blob'ы и проверить блоки ветки БЕЗ отката.
+    """Reorg phase 1: download blobs and verify branch blocks WITHOUT rollback.
 
-    Откат — дорогая и опасная операция (orphan/, перестройка индекса). Пир не
-    должен заставлять её делать одним анонсом, чтобы потом «не отдать blob»
-    (аудит-12, M-02).
+    Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
+    force it with one announcement and then "not give the blob"
+    (audit 12, M-02).
     """
     element_dir = CONFIG["output_dir"]
     start = int(ancestor) + 1
