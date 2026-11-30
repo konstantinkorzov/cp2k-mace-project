@@ -114,9 +114,16 @@ def prepare_env():
                 "config_loader.py", "archive_maker.py", "identity.py",
                 "chain.py", "consensus.py", "crypto.py",
                 "secure.py", "secure_http.py", "secure_client.py",
-                "chain_index.py", "netpolicy.py", "wire.py"):
+                "chain_index.py", "netpolicy.py", "wire.py", "i18n.py"):
         shutil.copy(os.path.join(SRC, rel),
                     os.path.join(ENV, os.path.basename(rel)))
+
+    # Translation catalogues are data next to the code; tests run with the
+    # Russian catalogue so existing message assertions keep their meaning.
+    try:
+        shutil.copytree(os.path.join(SRC, "locales"), os.path.join(ENV, "locales"))
+    except (OSError, shutil.Error):
+        pass
 
     # реальный config.json проекта (формат {"value":..., "help":...})
     shutil.copy(os.path.join(SRC, "config.json"), os.path.join(ENV, "config.json"))
@@ -6114,6 +6121,7 @@ def audit20_tests():
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
+    os.environ.setdefault("CP2K_LANG", "ru")
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money

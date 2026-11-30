@@ -99,6 +99,7 @@ import archive_maker
 import requests
 
 from config_loader import Config
+from i18n import tr
 
 
 # ---------- CONSTANTS ----------
@@ -221,13 +222,13 @@ MAX_TASK_ATOMS = consensus.MAX_TASK_ATOMS
 
 
 
-# ---------- Пути ----------
+# ---------- Paths ----------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-# Файл может лежать в src/master/ (обычный запуск) или плоско в песочнице
-# тестов — тогда src-каталог совпадает с его каталогом.
+# The file may live in src/master/ (normal run) or flat in the test sandbox -
+# then the src directory is its own directory.
 _SRC_DIR = (SCRIPT_DIR if os.path.basename(SCRIPT_DIR) not in
             ("master", "worker", "wallet") else os.path.dirname(SCRIPT_DIR))
-PROJECT_ROOT = os.path.dirname(_SRC_DIR)     # корень репозитория
+PROJECT_ROOT = os.path.dirname(_SRC_DIR)     # repository root
 CONFIG_PATH = os.path.join(_SRC_DIR, "config.json")
 RESULTS_ROOT = os.path.join(PROJECT_ROOT, "results")
 
@@ -240,7 +241,7 @@ HARTREE_TO_EV = 27.211386
 HARTREE_BOHR_TO_EV_ANG = 51.422067
 
 
-# ---------- Tee-логгер ----------
+# ---------- Tee logger ----------
 class Tee:
     def __init__(self, path: str, stream):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -275,7 +276,7 @@ def restore_std_logger():
     sys.stderr = _original_stderr
 
 
-# ---------- Статус процесса ----------
+# ---------- Process status ----------
 _START_TS = time.time()
 
 
@@ -293,7 +294,7 @@ def write_status(state: str, exit_code=None, extra=None):
         with open(STATUS_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"[status] не удалось записать {STATUS_FILE}: {e}")
+        print(f"[status] {tr('failed to write')} {STATUS_FILE}: {e}")
 
 
 def write_pid():
@@ -301,7 +302,7 @@ def write_pid():
         with open(PID_FILE, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
     except Exception as e:
-        print(f"[pid] не удалось записать {PID_FILE}: {e}")
+        print(f"[pid] {tr('failed to write')} {PID_FILE}: {e}")
 
 
 def remove_pid():
@@ -312,13 +313,13 @@ def remove_pid():
         pass
 
 
-# ---------- Обработка сигналов ----------
+# ---------- Signal handling ----------
 class _Terminated(Exception):
     pass
 
 
 def _sig_handler(signum, frame):
-    raise _Terminated(f"Получен сигнал {signum}")
+    raise _Terminated(f"{tr('signal received')}: {signum}")
 
 
 def install_signal_handlers():
@@ -326,11 +327,11 @@ def install_signal_handlers():
     signal.signal(signal.SIGINT, _sig_handler)
 
 
-# ---------- Загрузка конфига ----------
+# ---------- Config loading ----------
 def _require(cfg, keys):
     missing = [k for k in keys if k not in cfg or cfg[k] is None]
     if missing:
-        raise KeyError(f"В config.json отсутствуют обязательные параметры: {missing}")
+        raise KeyError(f"{tr('config.json is missing required parameters')}: {missing}")
 
 
 def load_config(path: str, results_root: str | None = None) -> Config:

@@ -18,5 +18,8 @@
   "Worker is offline": "Воркер не на связи",
   "Verification slots are busy": "Слоты проверки заняты",
   "Worker history recorded": "История воркера записана",
-  "Quota exhausted": "Квота исчерпана"
+  "Quota exhausted": "Квота исчерпана",
+  "failed to write": "не удалось записать",
+  "signal received": "Получен сигнал",
+  "config.json is missing required parameters": "В config.json отсутствуют обязательные параметры"
 }
