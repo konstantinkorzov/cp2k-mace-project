@@ -1,18 +1,26 @@
 """Block assembly helpers, rollback/restore, chain properties and balances."""
 
+import json
 import os
 import shutil
 import time
+import zipfile
 
-from ..protocol.consensus import COINBASE_MATURITY, DEFAULT_CONFIRMATIONS
+import numpy as np
 
-from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of
+from ..core.elements import chemistry_for
+from ..protocol import consensus
+from ..protocol.block import SYMBOL_RE
+from ..protocol.consensus import (
+    BLOCK_VERSION, COINBASE_MATURITY, DEFAULT_CONFIRMATIONS,
+)
 from ..protocol.geometry import expected_geometry
+from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
 from . import index as chain_index
 from .paths import blocks_dir, now_iso
-from .queries import list_blocks, next_seq, utxo_set
-from .store import read_block, read_block_txs
+from .queries import list_blocks, next_seq, previous_hash, utxo_set
+from .store import DFT_NAME, HEADER_NAME, _BLOCK_ID_CACHE, read_block, read_block_txs
 from .txbuild import _CHAIN_NAMES
 
 _DIAMETER_CACHE: dict[tuple, object] = {}
@@ -167,3 +175,116 @@ def balances(element_dir: str, addresses: set[str] | None = None,
             else:
                 rec["pending"] += int(info["value"])
     return result
+
+
+def write_block(element_dir: str, system: str, n_atoms: int,
+                state_sha256: str, state_path: str,
+                transactions: list[dict],
+                cp2k_version: str = "",
+                cp2k_build: str = "",
+                cp2k_params: dict | None = None,
+                dft: dict | None = None,
+                nonce: int = 0,
+                dim: int | None = None,
+                atom_diameter: float = 2.0,
+                geom_version: int | None = None,
+                composition: dict | None = None,
+                chemistry: dict | None = None,
+                charge: int = 0,
+                multiplicity: int = 1) -> str:
+    """Creates the next block of the element chain (protocol v2).
+
+    block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
+    prev_id). Block geometry must be a function of (prev_id, nonce).
+    """
+
+    if geom_version is None:
+        geom_version = consensus.GEOM_VERSION
+
+    if composition is None:
+        if not SYMBOL_RE.match(str(system)):
+            raise ValueError("composition is required for a system without a symbolic name")
+        composition = {str(system): 1}
+    composition = {str(k): int(v) for k, v in composition.items()}
+    if chemistry is None:
+        # Default chemistry comes from the element catalogue (basis, potential,
+        # valence). The master passes it explicitly (CONFIG["chemistry"]), tests and
+        # utilities get a consistent set without extra arguments.
+        chemistry = chemistry_for(composition)
+    chemistry = {str(sym): dict(rec) for sym, rec in chemistry.items()}
+
+    # Canonicalize txid BEFORE computing tx_root: otherwise the root would be
+    # computed from the submitted field while the archive got the recomputed one - the block lost validity.
+    txs = []
+    for tx in transactions:
+        # The tag is set on the SAME dict that came from the caller: otherwise the
+        # txid computed outside (tests, wallet) diverges from the written one.
+        if tx.get("type") == "coinbase" and "chain" not in tx:
+            tx["chain"] = str(system)
+        # A block has exactly one output form ({value, policy}) and exactly one version.
+        tx["version"] = consensus.TX_VERSION
+        if isinstance(tx.get("outputs"), list):
+            tx["outputs"] = [canonical_output(o) for o in tx["outputs"]]
+        tx["txid"] = txid_of(tx)
+        txs.append(tx)
+    transactions = txs
+
+    d = blocks_dir(element_dir)
+    os.makedirs(d, exist_ok=True)
+    seq = next_seq(element_dir)
+    if dim is None:
+        dim = consensus.dim_for_height(seq - 1, atom_diameter,
+                                       sum(composition.values()) or 1)
+    prev_id = previous_hash(element_dir, seq)
+    path = os.path.join(d, block_name(seq, system, n_atoms))
+
+    header = {
+        "version": BLOCK_VERSION,
+        "seq": seq,
+        "system": system,
+        "composition": composition,
+        "chemistry": chemistry,
+        "charge": int(charge),
+        "multiplicity": int(multiplicity),
+        "n_atoms": int(n_atoms),
+        "dim": int(dim),
+        "atom_diameter": consensus.canonical_diameter_text(atom_diameter),
+        "prev_id": prev_id,
+        "created_at": now_iso(),
+        "state_sha256": state_sha256,
+        "state_path": state_path,
+        "cp2k_version": cp2k_version,
+        "cp2k_build": cp2k_build,
+        "cp2k_params": cp2k_params or {},
+        "tx_root": tx_root_of(transactions),
+        "nonce": int(nonce),
+        "dft_sha256": dft_sha256(dft or {}),
+        "geom_version": int(geom_version),
+    }
+    header["block_id"] = block_id_of(header)
+
+    # Cheap check in place: geometry must follow from prev_id+nonce.
+    if dft is not None:
+        expect = expected_geometry(header)
+        got = np.asarray(dft.get("geometry"), dtype=float)
+        if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
+            raise ValueError("geometry does not match seed(prev_id, nonce)")
+
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        # Compact: the file size must match what was checked at tx acceptance.
+        # With indent=2 the same tx was 2.5% larger and failed MAX_TX_BYTES inside
+        # its own block (audit 11, F-01).
+        z.writestr(HEADER_NAME, json.dumps(header, ensure_ascii=False,
+                                           separators=(",", ":")))
+        if dft is not None:
+            z.writestr(DFT_NAME, json.dumps(dft, ensure_ascii=False,
+                                            separators=(",", ":")))
+        for idx, tx in enumerate(transactions):
+            fname = f"tx-{idx:04d}-{tx.get('type', 'tx')}.json"
+            z.writestr(fname, json.dumps(tx, ensure_ascii=False,
+                                         separators=(",", ":")))
+    os.replace(tmp, path)
+    _BLOCK_ID_CACHE.clear()
+    chain_index.invalidate(element_dir)
+    return path
