@@ -87,6 +87,7 @@ import consensus
 import reasons as rc
 from dftnet.master import peer_budget
 from dftnet.master import quotas
+from dftnet.master import state
 from dftnet.master import state_quota
 
 try:                     # transport encryption requires cryptography
@@ -104,6 +105,13 @@ import requests
 
 from config_loader import Config
 from i18n import tr, trf
+
+# The single master state object: task queues, worker registries, locks and
+# dedup caches. The bare names further down alias its containers - the very
+# same objects - so code and tests that poke main.pending_tasks / main.MEMPOOL
+# keep touching the live state (no hidden copy). A queue is replaced in place
+# (slice assignment), so aliases never go stale.
+_STATE = state.AppState()
 
 
 # ---------- CONSTANTS ----------
@@ -656,7 +664,6 @@ def _sync_stage(reason: str = ""):
     """Rebuilds the queue when the height moved to a new stage (size)."""
     if not schedule_enabled(CONFIG):
         return
-    global pending_tasks
     height = chain_mod.next_seq(CONFIG["output_dir"]) - 1
     stage = stage_for_height(height, CONFIG)
     if CONFIG.get("_stage") == stage["stage"]:
@@ -666,7 +673,7 @@ def _sync_stage(reason: str = ""):
     CONFIG["_stage_info"] = stage
     with task_queue_lock:
         CONFIG["_task_counter"] = 0
-        pending_tasks = schedule_tasks_for_stage(stage, CONFIG)
+        _STATE.replace_pending(schedule_tasks_for_stage(stage, CONFIG))
         CONFIG["_task_counter"] = stage["blocks"]
     suffix = f" ({reason})" if reason else ""
     print(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
@@ -1274,11 +1281,8 @@ def _quarantine_sweep() -> int:
     return removed
 
 
-def _mark_completed(sid: str) -> None:
-    """Dedup of accepted tasks; old entries are evicted so the set does not grow unbounded."""
-    completed_tasks.add(sid)
-    if len(completed_tasks) > 20_000:
-        completed_tasks.pop()
+# Dedup of accepted tasks; the set is bounded inside the state object.
+_mark_completed = _STATE.mark_completed
 
 
 def _mempool_commit(txs: list[dict]) -> None:
@@ -2351,11 +2355,10 @@ async def _admin_guard(request, call_next):
                 status_code=401)
     return await call_next(request)
 
-task_queue_lock = threading.RLock()   # RLock: a block is written under it and _sync_stage() runs inside
-# A separate lock for CHAIN MUTATIONS: writing our block, accepting a peer
-# block, reorg. Lock order is always task_queue_lock -> CHAIN_LOCK; a reorg
-# holds only CHAIN_LOCK and never takes the queue, so there is no wait cycle.
-CHAIN_LOCK = threading.RLock()
+task_queue_lock = _STATE.task_queue_lock
+# Lock order is always task_queue_lock -> CHAIN_LOCK; a reorg holds only
+# CHAIN_LOCK and never takes the queue, so there is no wait cycle.
+CHAIN_LOCK = _STATE.chain_lock
 
 # Network catch-up - only outside locks. At most once per 5 s: a burst of
 # submissions must not hit the network each time, and a hung peer must not hold the queue.
@@ -2392,17 +2395,15 @@ def _after_block_write() -> None:
             print(f"[Master] ! block announce: {e}")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
-pending_tasks = []      # list of unsolved structures
-active_tasks = {}       # struct_id -> {"task": dict, "time_sent": float, "worker_id": str}
-verifying_tasks = set() # struct_ids whose results are being verified right now
-completed_tasks = set() # completed struct_ids
-failed_tasks = set()    # finally rejected struct_ids
+pending_tasks = _STATE.pending_tasks        # list of unsolved structures
+active_tasks = _STATE.active_tasks          # sid -> {task, time_sent, worker_id}
+verifying_tasks = _STATE.verifying_tasks    # results being verified right now
+completed_tasks = _STATE.completed_tasks    # completed struct_ids
+failed_tasks = _STATE.failed_tasks          # finally rejected struct_ids
 
 next_worker_id = 1
-# worker_id -> {name, pubkey_hash, public_key, registered_at, last_seen}
-registered_workers: dict[str, dict] = {}
-# pubkey_hash -> worker_id (a worker is unique by public key hash)
-worker_by_pubkey: dict[str, str] = {}
+registered_workers = _STATE.registered_workers  # worker_id -> worker record
+worker_by_pubkey = _STATE.worker_by_pubkey      # pubkey_hash -> worker_id
 # Task issuing pause (controlled by master-cli.py)
 PAUSED = False
 # The master is building/catching up the chain: no new work is accepted
@@ -2411,13 +2412,13 @@ BUSY = threading.Event()
 # Mempool: txid -> transaction waiting for inclusion in a block.
 # Bitcoin-like policy: bounded size, eviction by fee,
 # conflict replacement only by a more expensive transaction.
-MEMPOOL: dict[str, dict] = {}
-MEMPOOL_LOCK = threading.Lock()
+MEMPOOL = _STATE.mempool                # txid -> tx
+MEMPOOL_LOCK = _STATE.mempool_lock
 MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
 # cap bounds both RAM and mempool.json (audit 13, M-2).
 MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
-MEMPOOL_SIZES: dict[str, int] = {}
+MEMPOOL_SIZES = _STATE.mempool_sizes    # txid -> wire size, for the byte cap
 
 
 def _mempool_bytes_locked() -> int:
@@ -3310,10 +3311,10 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
 
 
 # ---------- ready acceptance: quota, dedup, head binding ----------
-_READY_LOCK = threading.Lock()
+_READY_LOCK = _STATE.ready_lock
 # Attempts of keys without history get separate windows (Sybil budget, M-01).
-_READY_SEEN: dict[str, float] = {}
-_READY_SEEN_MAX = 20000
+_READY_SEEN = _STATE.ready_seen
+_READY_SEEN_MAX = state.READY_SEEN_MAX
 QUOTA_WINDOW_SEC = 3600
 QUOTA_MAX_KEYS = 4096
 
@@ -3321,8 +3322,7 @@ QUOTA_MAX_KEYS = 4096
 def _reset_ready_quota():
     """Reset quotas and ready dedup (tests, diagnostics)."""
     _QUOTA.reset()
-    with _READY_LOCK:
-        _READY_SEEN.clear()
+    _STATE.reset_ready()
 
 
 
@@ -3522,49 +3522,21 @@ def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
     return _ready_key(prev_id, nonce), None
 
 
-def _ready_seen(key: str) -> bool:
-    now = time.time()
-    with _READY_LOCK:
-        if len(_READY_SEEN) > _READY_SEEN_MAX:
-            for k, t in list(_READY_SEEN.items()):
-                if now - t > 7200:
-                    _READY_SEEN.pop(k, None)
-        return key in _READY_SEEN
-
-
-def _ready_mark(key: str) -> None:
-    with _READY_LOCK:
-        _READY_SEEN[key] = time.time()
+# Ready dedup lives in the state object; these names stay for call sites.
+_ready_seen = _STATE.ready_seen_check
+_ready_mark = _STATE.ready_mark
 
 
 # Rejected frames are remembered separately: the already-accepted dedup
 # must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
 # geometry (n=250 - 8 s, n=2000 - up to a minute from a free key; audit 19,
 # H-05). The cache is bounded and pruned by age, like _READY_SEEN.
-_READY_REJECTED: dict[str, tuple[float, str]] = {}
-_READY_REJECTED_MAX = 2000
+_READY_REJECTED = _STATE.ready_rejected
+_READY_REJECTED_MAX = state.READY_REJECTED_MAX
 
-
-def _ready_rejection(key: str) -> str | None:
-    now = time.time()
-    with _READY_LOCK:
-        if len(_READY_REJECTED) > _READY_REJECTED_MAX:
-            for k, (ts, _why) in list(_READY_REJECTED.items()):
-                if now - ts > 7200:
-                    _READY_REJECTED.pop(k, None)
-        item = _READY_REJECTED.get(key)
-        return item[1] if item else None
-
-
-def _ready_reject(key: str, reason: str) -> None:
-    with _READY_LOCK:
-        _READY_REJECTED[key] = (time.time(), str(reason)[:300])
-
-
-def _ready_unmark(key: str) -> None:
-    """A failed acceptance must not look accepted on a retry."""
-    with _READY_LOCK:
-        _READY_SEEN.pop(key, None)
+_ready_rejection = _STATE.ready_rejection
+_ready_reject = _STATE.ready_reject
+_ready_unmark = _STATE.ready_unmark     # a failed acceptance is not "seen" again
 
 
 def _ready_binding(payload: dict, sid: str):
