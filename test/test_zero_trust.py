@@ -4767,41 +4767,41 @@ def worker_registry_tests():
                                "n_atoms": 2, "dim": 3, "attempts": 0})
 
     got1 = main.get_task(r1["worker_id"], session=r1["session"])
-    check("первая задача выдана", got1.get("status") == "ok")
+    check("the first task is issued", got1.get("status") == "ok")
     busy = main.get_task(r1["worker_id"], session=r1["session"])
-    check("вторую задачу воркер не получает", busy.get("status") == "busy",
+    check("the worker does not get a second task", busy.get("status") == "busy",
           busy.get("struct_id"))
     got2 = main.get_task(r2["worker_id"], session=r2["session"])
-    check("другой уникальный воркер получает задачу", got2.get("status") == "ok")
+    check("another unique worker gets a task", got2.get("status") == "ok")
 
     # H2: worker_id публичен (/queue-status), поэтому пропуск — только session
     try:
         main.get_task(r2["worker_id"], session=r1["session"])
-        check("чужой session отклонён", False)
+        check("a foreign session is rejected", False)
     except Exception as e:
-        check("чужой session отклонён", getattr(e, "status_code", None) == 403, str(e))
+        check("a foreign session is rejected", getattr(e, "status_code", None) == 403, str(e))
     try:
         main.get_task(r2["worker_id"])
-        check("без session задача не выдаётся", False)
+        check("a task is not issued without a session", False)
     except Exception as e:
-        check("без session задача не выдаётся",
+        check("a task is not issued without a session",
               getattr(e, "status_code", None) == 403, str(e))
     try:
         main.submit_result(main.TaskResult(worker_id=r2["worker_id"],
                                            struct_id="reg_0002",
                                            success=False, data={}))
-        check("без session результат не принимается", False)
+        check("a result is not accepted without a session", False)
     except Exception as e:
         # повторная попытка без session может упереться в троттлинг (429) —
         # это тоже отказ, поэтому принимаем 403 и 429
-        check("без session результат не принимается",
+        check("a result is not accepted without a session",
               getattr(e, "status_code", None) in (403, 429), str(e))
 
-    hb = main.heartbeat(r2["worker_id"], session="подделка")
-    check("чужой heartbeat не продлевает lease", hb.get("status") == "unauthorized", hb)
+    hb = main.heartbeat(r2["worker_id"], session="forged")
+    check("a foreign heartbeat does not extend the lease", hb.get("status") == "unauthorized", hb)
 
     main.PAUSED = True
-    check("пауза блокирует выдачу",
+    check("pause blocks issuance",
           main.get_task(r1["worker_id"], session=r1["session"]).get("status") == "paused")
     main.PAUSED = False
 
@@ -4813,16 +4813,16 @@ def worker_registry_tests():
     # --- регистрация в HTTP-слое требует подписи ключа ---
     try:
         main.register_worker(main.WorkerRegistration(name="anon"))
-        check("регистрация без подписи отклонена", False)
+        check("registration without a signature is rejected", False)
     except Exception as e:
-        check("регистрация без подписи отклонена",
+        check("registration without a signature is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
     try:
         main.register_worker_get()
-        check("GET /register-worker закрыт (410)", False)
+        check("GET /register-worker is closed (410)", False)
     except Exception as e:
-        check("GET /register-worker закрыт (410)",
+        check("GET /register-worker is closed (410)",
               getattr(e, "status_code", None) == 410, str(e))
 
     seed = b"\x11" * 32
@@ -4833,15 +4833,15 @@ def worker_registry_tests():
     signed = main.register_worker(main.WorkerRegistration(
         name="signed", pubkey_hash=addr, public_key=pub.hex(),
         nonce=nonce, signature=sig.hex()))
-    check("регистрация с подписью принята",
+    check("registration with a signature is accepted",
           signed.get("status") == "ok" and bool(signed.get("session")), str(signed))
     try:
         main.register_worker(main.WorkerRegistration(
             name="signed", pubkey_hash=addr, public_key=pub.hex(),
             nonce=nonce, signature=sig.hex()))
-        check("повтор nonce (replay) отклонён", False)
+        check("a nonce replay is rejected", False)
     except Exception as e:
-        check("повтор nonce (replay) отклонён",
+        check("a nonce replay is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
     # --- потолок числа воркеров ---
@@ -4860,15 +4860,15 @@ def worker_registry_tests():
                                    "time_sent": 0}
         try:
             main._register_worker("c3", "cap_c", "p3", verified=True)
-            check("потолок воркеров соблюдается", False)
+            check("the worker cap is enforced", False)
         except Exception as e:
-            check("потолок воркеров соблюдается",
+            check("the worker cap is enforced",
                   getattr(e, "status_code", None) == 503, str(e))
-        check("при отказе старые воркеры целы", len(main.registered_workers) == 2)
+        check("on refusal the old workers are intact", len(main.registered_workers) == 2)
         # Аудит-12, M-01: простаивающие keyed-воркеры вытесняются, 503 не вечен.
         main.active_tasks.clear()
         r3 = main._register_worker("c3", "cap_c", "p3", verified=True)
-        check("keyed-idle вытесняются при переполнении",
+        check("keyed-idle workers are evicted on overflow",
               r3.get("status") == "ok" and len(main.registered_workers) == 2,
               (r3.get("status"), len(main.registered_workers)))
     finally:
@@ -4879,7 +4879,7 @@ def worker_registry_tests():
     # --- лимит регистраций по IP ---
     main._reset_reg_rate()
     taken = sum(1 for _ in range(main.REG_LIMIT_PER_IP) if main._reg_rate_ok("10.0.0.1"))
-    check("лимит регистраций по IP",
+    check("the per-IP registration limit",
           taken == main.REG_LIMIT_PER_IP
           and not main._reg_rate_ok("10.0.0.1")
           and main._reg_rate_ok("10.0.0.2"),
@@ -4888,7 +4888,7 @@ def worker_registry_tests():
 
 
 def audit18_tests():
-    print("\n--- 47. Аудит 18: отказ воркера — чей это сбой ---")
+    print("\n--- 47. Audit 18: a worker refusal - whose fault ---")
     tmp = tempfile.mkdtemp(prefix="audit18_")
     saved = {k: main.CONFIG.get(k)
              for k in ("output_dir", "element", "failed_ids_file")}
@@ -4906,12 +4906,12 @@ def audit18_tests():
              "attempts": 0}
         main._requeue_or_fail(t, "worker failure (system): rc=-9",
                               count_attempt=False)
-        check("audit18: мягкий отказ не увеличивает attempts", t["attempts"] == 0)
-        check("audit18: мягкий отказ идёт в свой счётчик",
+        check("audit18: a soft refusal does not increase attempts", t["attempts"] == 0)
+        check("audit18: a soft refusal goes to its own counter",
               t.get("soft_failures") == 1)
-        check("audit18: мягкий отказ возвращает задачу в очередь",
+        check("audit18: a soft refusal returns the task to the queue",
               any(x is t for x in main.pending_tasks))
-        check("audit18: повтор сразу получает новый nonce",
+        check("audit18: a repeat immediately gets a new nonce",
               isinstance(t.get("nonce"), int))
 
         # 2) Потолок мягких отказов: дальше это обычная попытка
@@ -4919,16 +4919,16 @@ def audit18_tests():
             if t["attempts"]:
                 break
             main._requeue_or_fail(t, "system", count_attempt=False)
-        check("audit18: после потолка мягкий отказ штрафуется",
+        check("audit18: after the cap a soft refusal is penalised",
               t["attempts"] == 1 and t["soft_failures"] == main.MAX_SOFT_ATTEMPTS)
 
         # 3) Повтор задачи — другая геометрия (а не тот же расчёт)
         t2 = {"struct_id": "G1", "task_index": 0, "n_atoms": 2, "dim": 3,
               "attempts": 0}
         g1 = main._issue_geometry(t2)
-        main._requeue_or_fail(t2, "тест повтора", count_attempt=True)
+        main._requeue_or_fail(t2, "repeat test", count_attempt=True)
         g2 = main._issue_geometry(t2)
-        check("audit18: повтор выдаёт другую геометрию",
+        check("audit18: a repeat issues another geometry",
               g2["nonce"] == t2["nonce"] and g2["nonce"] != g1["nonce"]
               and g1["seed"] != g2["seed"])
 
@@ -4954,45 +4954,45 @@ def audit18_tests():
             return task
 
         sys_task = _submit("system")
-        check("audit18: system через /submit-result не штрафует",
+        check("audit18: system through /submit-result is not penalised",
               sys_task["attempts"] == 0 and sys_task.get("soft_failures") == 1
               and any(x is sys_task for x in main.pending_tasks))
         cp2k_task = _submit("cp2k")
-        check("audit18: cp2k через /submit-result штрафует",
+        check("audit18: cp2k through /submit-result is penalised",
               cp2k_task["attempts"] == 1)
         old_task = _submit(None)
-        check("audit18: старый воркер без reason_kind штрафуется",
+        check("audit18: an old worker without reason_kind is penalised",
               old_task["attempts"] == 1)
-        fake_task = _submit("сделайте меня белым")
-        check("audit18: незнакомый reason_kind не освобождает от попытки",
+        fake_task = _submit("make me whitelisted")
+        check("audit18: an unknown reason_kind does not exempt from an attempt",
               fake_task["attempts"] == 1)
 
         # 5) Классификация на стороне воркера
-        check("audit18: OOM (rc<0, не CP2K) — сбой машины",
+        check("audit18: OOM (rc<0, not CP2K) is a machine failure",
               worker._failure_kind({"rc": -9, "is_cp2k_error": False}) == "system")
-        check("audit18: внутренняя ошибка CP2K — вина расчёта",
+        check("audit18: an internal CP2K error is the calculation fault",
               worker._failure_kind({"rc": 3, "is_cp2k_error": True}) == "cp2k")
-        check("audit18: расхождение SCF — вина расчёта",
+        check("audit18: an SCF divergence is the calculation fault",
               worker._failure_kind({"rc": -1, "is_cp2k_error": True}) == "cp2k")
-        check("audit18: таймаут — сбой машины",
+        check("audit18: a timeout is a machine failure",
               worker._failure_kind({"rc": -1, "is_cp2k_error": True,
                                     "timeout": True}) == "system")
-        check("audit18: нечисловой rc не освобождает от попытки",
+        check("audit18: a non-numeric rc does not exempt from an attempt",
               worker._failure_kind({"rc": None}) == "cp2k")
 
         # 6) Кэш детерминированного сбоя: свежий / просроченный / удалённый
         fpath = os.path.join(tmp, "g.failed.json")
         cp2k_runner._write_fail_cache(fpath, -1)
         rec = cp2k_runner._fail_cache_read(fpath)
-        check("audit18: свежий кэш сбоя читается",
+        check("audit18: a fresh failure cache is read",
               bool(rec) and rec.get("rc") == -1)
         with open(fpath, "w", encoding="utf-8") as f:
             json.dump({"rc": 5,
                        "at": time.time() - cp2k_runner.FAIL_CACHE_TTL - 10}, f)
-        check("audit18: просроченный кэш сбоя игнорируется",
+        check("audit18: an expired failure cache is ignored",
               cp2k_runner._fail_cache_read(fpath) is None)
         cp2k_runner._drop_fail_cache(fpath)
-        check("audit18: кэш сбоя удаляется", not os.path.exists(fpath))
+        check("audit18: the failure cache is removed", not os.path.exists(fpath))
     finally:
         main.pending_tasks.clear()
         main.active_tasks.clear()
@@ -5003,7 +5003,7 @@ def audit18_tests():
 
 
 def wfn_limits_tests():
-    print("\n--- 48. wfn больше 64 МиБ: разбор не режется срезом ---")
+    print("\n--- 48. wfn above 64 MiB: parsing is not clipped ---")
     import struct
 
     tmp = tempfile.mkdtemp(prefix="wfn_big_")
@@ -5030,21 +5030,21 @@ def wfn_limits_tests():
                     rec(f, col_len)
 
         size = os.path.getsize(path)
-        check("wfn: тестовый файл больше 64 МиБ", size > 64 * 1024 * 1024,
+        check("wfn: the test file is larger than 64 MiB", size > 64 * 1024 * 1024,
               f"размер {size}")
         fit = (64 * 1024 * 1024 - 4096) // (col_len + 8)
-        check("wfn: в 64 МиБ помещается меньше столбцов", fit < nspin * n_occ,
+        check("wfn: fewer columns fit into 64 MiB", fit < nspin * n_occ,
               f"помещается {fit}")
 
         head = cp2k_runner.parse_wfn_header(path)
-        check("wfn: большой файл разобран целиком", head.get("ok") is True,
+        check("wfn: the large file is parsed completely", head.get("ok") is True,
               head.get("reason", ""))
-        check("wfn: nao из заголовка", head.get("nao") == nao)
-        check("wfn: столбцов ровно nspin*n_occ",
+        check("wfn: nao from the header", head.get("nao") == nao)
+        check("wfn: exactly nspin*n_occ columns",
               head.get("columns") == nspin * n_occ, str(head.get("columns")))
 
         small = cp2k_runner.read_fortran_records(path, max_records=5)
-        check("wfn: потолок числа записей отбивает мусор", small == [])
+        check("wfn: the record cap rejects garbage", small == [])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -5089,11 +5089,11 @@ def format_vector_tests():
 
 
 def peer_budget_tests():
-    print("\n--- 50. Бюджет пересчёта блока пира (аудит 19) ---")
+    print("\n--- 50. Peer block recompute budget (audit 19) ---")
     main._reset_peer_verify_budget()
     allowed = sum(1 for _ in range(main.PEER_VERIFY_PER_HOUR)
                   if main._peer_verify_budget_ok())
-    check("peer: бюджет выдаёт ровно N проверок",
+    check("peer: the budget allows exactly N checks",
           allowed == main.PEER_VERIFY_PER_HOUR,
           f"{allowed}/{main.PEER_VERIFY_PER_HOUR}")
     check("peer: N+1-я проверка отклоняется",
