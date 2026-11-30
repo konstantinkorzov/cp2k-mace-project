@@ -6,7 +6,7 @@
     <style>
         body { margin: 0; overflow: hidden; background-color: #1a1a2e; font-family: Arial, sans-serif; display: flex; flex-direction: column; height: 100vh; }
         
-        /* Верхняя панель с галереей */
+        /* Top panel with the gallery */
         #gallery-container {
             height: 140px;
             background-color: #222233;
@@ -23,7 +23,7 @@
             gap: 10px;
             padding: 10px;
             flex-grow: 1;
-            /* Скрываем скроллбар для красоты */
+            /* Hide the scrollbar for looks */
             scrollbar-width: none; 
         }
         #gallery::-webkit-scrollbar { display: none; }
@@ -47,7 +47,7 @@
             pointer-events: none;
         }
         
-        /* Кнопки скролла */
+        /* Scroll buttons */
         .scroll-btn {
             width: 40px; height: 100%;
             background: rgba(0,0,0,0.5);
@@ -57,14 +57,14 @@
         }
         .scroll-btn:hover { background: rgba(0,0,0,0.8); }
 
-        /* Главное окно 3D */
+        /* Main 3D window */
         #main-view {
             flex-grow: 1;
             position: relative;
         }
         canvas { display: block; }
 
-        /* Панель информации */
+        /* Information panel */
         #panel {
             position: absolute; top: 20px; right: 20px; width: 280px;
             color: #ddd; font-size: 13px; background: rgba(0,0,0,0.7);
@@ -74,7 +74,7 @@
         #panel h3 { margin: 0 0 10px 0; color: #fff; font-size: 16px; border-bottom: 1px solid #555; padding-bottom: 6px; }
         #panel .hint { color: #9ab; font-size: 12px; margin-top: 15px; border-top: 1px solid #333; padding-top: 10px; }
         
-        /* Кнопка сброса */
+        /* Reset button */
         #btn-reset {
             position: absolute; bottom: 20px; left: 20px; z-index: 10;
             padding: 10px 16px; border-radius: 6px; background: rgba(30,40,60,0.9);
@@ -84,26 +84,26 @@
     </style>
 </head>
 <body>
-    <!-- Верхняя панель галереи -->
+    <!-- Top gallery panel -->
     <div id="gallery-container">
         <button class="scroll-btn" id="scroll-left">&#10094;</button>
         <div id="gallery"></div>
         <button class="scroll-btn" id="scroll-right">&#10095;</button>
     </div>
 
-    <!-- Основное окно -->
+    <!-- Main window -->
     <div id="main-view">
         <div id="panel">
-            <h3>Информация</h3>
-            <div id="info-content">Выберите структуру</div>
+            <h3>Information</h3>
+            <div id="info-content">Choose a structure</div>
             <div class="hint">
-                <b>Управление:</b><br>
-                ЛКМ — вращение<br>
-                Колесо — зум<br>
-                Двойной клик — сброс
+                <b>Controls:</b><br>
+                Left mouse - rotate<br>
+                Wheel - zoom<br>
+                Double click - reset
             </div>
         </div>
-        <button id="btn-reset">Сброс камеры</button>
+        <button id="btn-reset">Reset camera</button>
     </div>
 
     <script type="importmap">
@@ -118,7 +118,7 @@
         const BG_COLOR = '#1a1a2e';
 
         // ==========================================
-        // 1. Настройка сцены (основное окно)
+        // 1. Scene setup (main window)
         // ==========================================
         const scene = new THREE.Scene();
         scene.background = new THREE.Color(BG_COLOR);
@@ -154,9 +154,9 @@
         }
         updateCamera();
 
-        // Очистка группы и загрузка новой молекулы
+        // Clear the group and load a new molecule
         function loadStructure(index) {
-            // Очищаем группу
+            // Clear the group
             while(moleculeGroup.children.length > 0) { 
                 moleculeGroup.remove(moleculeGroup.children[0]); 
             }
@@ -164,7 +164,7 @@
             const data = structuresData[index];
             const atoms = data.atoms;
             
-            // Центр масс
+            // Centre of mass
             let cx = 0, cy = 0, cz = 0;
             atoms.forEach(a => { cx += a.x; cy += a.y; cz += a.z; });
             cx /= atoms.length; cy /= atoms.length; cz /= atoms.length;
@@ -177,20 +177,20 @@
                 moleculeGroup.add(sphere);
             });
 
-            // Обновляем инфо-панель
+            // Update the info panel
             document.getElementById('info-content').innerHTML = data.info_html;
 
-            // Сброс камеры
+            // Reset the camera
             moleculeGroup.rotation.set(0, 0, 0);
             zoomDistance = DEFAULT_DISTANCE;
             updateCamera();
 
-            // Обновляем активный класс в галерее
+            // Update the active class in the gallery
             document.querySelectorAll('.thumb').forEach(t => t.classList.remove('active'));
             document.querySelector(`.thumb[data-index="${index}"]`).classList.add('active');
         }
 
-        // Управление мышью
+        // Mouse controls
         const dom = renderer.domElement;
         let isDragging = false, lastX = 0, lastY = 0;
         dom.addEventListener('pointerdown', (e) => {
@@ -222,14 +222,14 @@
         dom.addEventListener('dblclick', resetAction);
         document.getElementById('btn-reset').onclick = resetAction;
 
-        // Анимация
+        // Animation
         function animate() { 
             requestAnimationFrame(animate); 
             renderer.render(scene, camera); 
         }
         animate();
 
-        // Ресайз
+        // Resize
         window.addEventListener('resize', () => {
             const w = container.clientWidth;
             const h = container.clientHeight;
@@ -239,7 +239,7 @@
         });
 
         // ==========================================
-        // 2. Настройка миниатюр (Галерея)
+        // 2. Thumbnails setup (gallery)
         // ==========================================
         const galleryDiv = document.getElementById('gallery');
         structuresData.forEach((data, index) => {
@@ -247,18 +247,18 @@
             thumb.className = 'thumb';
             thumb.dataset.index = index;
             
-            // Рисуем миниатюру через 2D Canvas (проекция)
+            // Draw a thumbnail via a 2D canvas (projection)
             const canvas2d = document.createElement('canvas');
             canvas2d.width = 100;
             canvas2d.height = 100;
             const ctx = canvas2d.getContext('2d');
             
-            // Вычисляем 2D координаты
+            // Compute 2D coordinates
             let cx = 0, cy = 0, cz = 0;
             data.atoms.forEach(a => { cx += a.x; cy += a.y; cz += a.z; });
             cx /= data.atoms.length; cy /= data.atoms.length; cz /= data.atoms.length;
             
-            // Находим максимальный разброс для масштабирования
+            // Find the maximum spread for scaling
             let maxD = 0;
             data.atoms.forEach(a => {
                 const d = Math.sqrt((a.x-cx)**2 + (a.y-cy)**2 + (a.z-cz)**2);
@@ -266,12 +266,12 @@
             });
             const scale = 40 / (maxD || 1);
 
-            // Рисуем атомы (сортируем по Z для правильного перекрытия)
+            // Draw atoms (sorted by Z for correct overlap)
             const sortedAtoms = [...data.atoms].sort((a, b) => a.z - b.z);
             sortedAtoms.forEach(a => {
                 const x = 50 + (a.x - cx) * scale;
-                const y = 50 - (a.y - cy) * scale; // Инверсия Y для Canvas
-                const r = Math.max(3, ATOM_RADIUS * scale * 0.8); // Радиус на миниатюре
+                const y = 50 - (a.y - cy) * scale; // Y inversion for canvas
+                const r = Math.max(3, ATOM_RADIUS * scale * 0.8); // Radius on the thumbnail
 
                 ctx.beginPath();
                 ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -284,18 +284,18 @@
             
             thumb.appendChild(canvas2d);
             
-            // Подпись
+            // Label
             const label = document.createElement('div');
             label.className = 'thumb-label';
             label.innerText = data.formula;
             thumb.appendChild(label);
 
-            // Обработчик клика
+            // Click handler
             thumb.onclick = () => loadStructure(index);
             galleryDiv.appendChild(thumb);
         });
 
-        // Кнопки прокрутки галереи
+        // Gallery scroll buttons
         document.getElementById('scroll-left').onclick = () => {
             galleryDiv.scrollLeft -= 200;
         };
@@ -303,7 +303,7 @@
             galleryDiv.scrollLeft += 200;
         };
 
-        // Загружаем первую структуру при старте
+        // Load the first structure at start
         if (structuresData.length > 0) {
             loadStructure(0);
         }
