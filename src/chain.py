@@ -404,9 +404,10 @@ def make_transfer(inputs: list[dict], outputs: list[dict],
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-# Адрес — sha256 открытого ключа. Мягкая проверка («непустая строка») пропускала
-# опечатки и перевод в никуда; в Bitcoin такой перевод не собрать из-за чексуммы.
-ADDRESS_RE = re.compile(r"^[0-9a-f]{64}$")
+# Адрес — bech32 (dft1…) от sha256 открытого ключа: контрольная сумма ловит
+# опечатку до отправки. Раньше был «64 hex» — опечатка вела в сожжённые монеты.
+# Быстрая проверка формы: payload 32 байта -> 52 символа + 6 чексуммы.
+ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{58}$")
 # Открытый ключ Ed25519 в hex — 32 байта.
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -459,6 +460,11 @@ def canonical_output(out):
     return out
 
 
+def is_address(value) -> bool:
+    """Адрес с контрольной суммой (bech32, hrp=dft)."""
+    return crypto.address_is_valid(value)
+
+
 def policy_addresses(policy) -> set[str]:
     """Адреса (sha256 ключей), которые могут тратить выход по этой policy."""
     if not isinstance(policy, dict):
@@ -501,7 +507,9 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
             return [f"policy p2pkh: лишние поля {sorted(extra)}"]
         addr = policy.get("address")
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
-            return ["policy p2pkh: address должен быть 64 hex (sha256 ключа)"]
+            return ["policy p2pkh: address должен быть dft1… (bech32, 32 байта)"]
+        if not crypto.address_is_valid(addr):
+            return ["policy p2pkh: неверная контрольная сумма адреса"]
         return []
     if kind == "m_of_n":
         extra = set(policy) - {"type", "m", "keys"}

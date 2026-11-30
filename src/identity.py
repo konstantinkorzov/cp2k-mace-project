@@ -4,7 +4,7 @@
 wallet_store в общей базе results/keys.db).
 
 Приватный ключ — 32 случайных байта (seed), публичный — Ed25519,
-pubkey_hash — адрес = sha256("cp2k-addr-v1|" + public_key).
+pubkey_hash — адрес bech32 (dft1…): sha256("cp2k-addr-v1|" + key) + чексумма.
 """
 
 import secrets

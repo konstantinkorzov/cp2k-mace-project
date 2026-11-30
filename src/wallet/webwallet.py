@@ -448,10 +448,10 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         return {"ok": False, "error": f"нет цепочки {element}: {element_dir}"}
 
     if policy is None:
-        if not chain.ADDRESS_RE.match(str(to or "")):
+        if not chain.is_address(str(to or "")):
             return {"ok": False,
-                    "error": "адрес получателя должен быть 64 hex "
-                             "(sha256 открытого ключа), либо задайте policy"}
+                    "error": "адрес получателя должен быть dft1… (bech32 "
+                             "с контрольной суммой), либо задайте policy"}
         policy = {"type": "p2pkh", "address": str(to)}
     problems = chain.policy_problems(policy)
     if problems:

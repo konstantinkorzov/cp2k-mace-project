@@ -42,6 +42,16 @@ ENV = os.path.join(TEST_DIR, "_test_env")
 RESULTS = []
 
 
+def bech(seed: str) -> str:
+    """Валидный адрес с чексуммой из произвольного сида (ключ не нужен).
+
+    Тесты, которым адрес нужен только как получатель, не обязаны иметь
+    приватный ключ: bech32-хэш считается от любых 32 байт.
+    """
+    raw = (seed * 32)[:64]
+    return crypto.address_from_public(bytes.fromhex(raw))
+
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -609,7 +619,8 @@ def identity_tests():
     b = identity.make_identity("beta")
     check("приватный ключ — 256 бит", len(a["private_key"]) == 64, a["private_key"][:16] + "...")
     check("публичный ключ — 32 байта", len(bytes.fromhex(a["public_key"])) == 32)
-    check("pubkey_hash — 64 hex", len(a["pubkey_hash"]) == 64)
+    check("pubkey_hash — адрес с чексуммой", crypto.address_is_valid(a["pubkey_hash"]),
+          a["pubkey_hash"][:12] + "…")
     check("разные имена — разные id", a["pubkey_hash"] != b["pubkey_hash"])
     check("каждый запуск — новая пара",
           identity.make_identity("alpha")["pubkey_hash"] != a["pubkey_hash"])
@@ -658,7 +669,7 @@ def chain_tests():
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "master", "root")
         master = wallet.latest_key()["address"]
-        worker = "b" * 64
+        worker = bech("b")
         cp2k = {"cp2k_version": "2024.3",
                 "cp2k_build": cp2k_runner.CP2K_BUILD_CPU,
                 "cp2k_params": dict(chain.consensus.CP2K_PROFILE)}
@@ -819,7 +830,7 @@ def chain_tests():
               v2["problems"][:2])
 
         # --- мемпул: сборка и проверка перевода ---
-        to_addr = "c" * 64
+        to_addr = bech("c")
         tx = chain.build_wallet_transfer(wallet, tmp, to_addr, 10.0,
                                          fee=chain.DEFAULT_FEE, confirmations=1, height=3)
         check("кошелёк собрал перевод",
@@ -923,13 +934,13 @@ def chain_tests():
                   {"value": 1, "policy": {"type": "p2pkh", "address": "A" * 64}}]})))
         check("корректный адрес принимается",
               not chain.invalid_outputs({"outputs": [
-                  {"value": 1, "policy": {"type": "p2pkh", "address": "a" * 64}}]}))
+                  {"value": 1, "policy": {"type": "p2pkh", "address": bech("a")}}]}))
 
         # --- аудит: txid — обязательство на тело транзакции ---
         tx_bad = {"version": 1, "type": "transfer",
                   "chain": chain.chain_name(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
-                  "outputs": [{"value": 100, "address": "b" * 64}],
+                  "outputs": [{"value": 100, "address": bech("b")}],
                   "txid": "c" * 64}
         ok_bad, probs = chain.validate_tx(tx_bad, tmp, utxo={})
         check("txid, не совпадающий с телом, отклоняется",
@@ -1522,7 +1533,7 @@ def money_int_tests():
     print("\n--- 33. Деньги: только целые, без эпсилонов ---")
     tmp = tempfile.mkdtemp(prefix="money_")
     try:
-        owner = "b" * 64
+        owner = bech("b")
         # UTXO с огромной суммой: во float 10**30 и 10**30+1 — одно и то же число
         huge = 10 ** 30
         utxo = {("a" * 64, 0): {"value": huge, "address": owner,
@@ -1532,7 +1543,7 @@ def money_int_tests():
             tx = {"version": 1, "type": "transfer",
                   "chain": chain.chain_name(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
-                  "outputs": [{"value": to_value, "address": "c" * 64}]}
+                  "outputs": [{"value": to_value, "address": bech("c")}]}
             tx["txid"] = chain.txid_of(tx)
             return tx
 
@@ -1612,7 +1623,7 @@ def audit3_tests():
                "geometry": issued["coords"], "species": issued["species"]}
         bpath = chain.write_block(
             edir, "Cu", 2, sha, rel,
-            [chain.make_coinbase(1, "a" * 64)],
+            [chain.make_coinbase(1, bech("a"))],
             cp2k_version="2024.3", cp2k_build="",
             cp2k_params=dict(chain.consensus.CP2K_PROFILE), dft=dft, nonce=11,
             atom_diameter=2.56, composition={"Cu": 1})
@@ -1721,12 +1732,12 @@ def audit3_tests():
             check("F9: смена пароля короче минимума отклонена", True)
 
         # ---------- комиссия: любая, не консенсус ----------
-        utxo = {("a" * 64, 0): {"value": 1000, "address": "b" * 64,
+        utxo = {("a" * 64, 0): {"value": 1000, "address": bech("b"),
                                 "height": 1, "coinbase": False}}
         for fee, name in ((0, "нулевая"), (1, "минимальная"), (999, "большая")):
             tx = {"version": 1, "type": "transfer",
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
-                  "outputs": [{"value": 1000 - fee, "address": "c" * 64}]}
+                  "outputs": [{"value": 1000 - fee, "address": bech("c")}]}
             tx["txid"] = chain.txid_of(tx)
             ok, probs = chain.validate_tx(tx, edir, height=10, confirmations=0,
                                           utxo=dict(utxo))
@@ -1788,7 +1799,7 @@ def wire_tests():
     check("block_id: порядок ключей не влияет",
           chain.block_id_of(h1) == chain.block_id_of(h2))
     tx1 = {"type": "transfer", "inputs": [{"txid": "ab" * 32, "vout": 0}],
-           "outputs": [{"value": 5, "address": "cd" * 32}]}
+           "outputs": [{"value": 5, "address": bech("cd")}]}
     tx2 = dict(reversed(list(tx1.items())))
     check("txid: порядок ключей не влияет",
           chain.txid_of(tx1) == chain.txid_of(tx2))
@@ -1844,7 +1855,7 @@ def audit11_tests():
                "system": "Cu", "composition": {"Cu": 1}}
         geom = chain.expected_geometry(hdr).tolist()
         p = chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
-                              [chain.make_coinbase(1, "c" * 64)],
+                              [chain.make_coinbase(1, bech("c"))],
                               cp2k_version="x", cp2k_build="x",
                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                               dft={"energy_ev": -1.0, "geometry": geom,
@@ -1868,13 +1879,13 @@ def audit12_tests():
     try:
         u = {}
         for i in range(32):
-            u[(f"{i:064x}", 0)] = {"value": 1000, "address": "cd" * 32,
+            u[(f"{i:064x}", 0)] = {"value": 1000, "address": bech("cd"),
                                    "height": 1, "coinbase": False}
         tx = {"type": "transfer", "chain": chain.chain_name(tmp),
               "inputs": [{"txid": f"{i:064x}", "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}
                          for i in range(32)],
-              "outputs": [{"value": 1, "address": "cd" * 32}]}
+              "outputs": [{"value": 1, "address": bech("cd")}]}
         tx["txid"] = chain.txid_of(tx)
         ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u)
         check("H-02: после 16 неверных подписей проверка прекращается",
@@ -1943,7 +1954,7 @@ def audit14_tests():
           and not main._compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
 
     # L-02: у coinbase ровно один вход-заглушка нужной высоты
-    cb1 = chain.make_coinbase(1, "c" * 64)
+    cb1 = chain.make_coinbase(1, bech("c"))
     two = dict(cb1, inputs=[{"coinbase": "block-000001"},
                             {"coinbase": "block-000001"}])
     _fee, probs = chain._check_txs([two], {}, "blk", height=1, n_atoms=2)
@@ -1965,7 +1976,7 @@ def audit14_tests():
                "system": "Cu", "composition": {"Cu": 1}}
         geom = chain.expected_geometry(hdr).tolist()
         chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
-                          [chain.make_coinbase(1, "c" * 64)],
+                          [chain.make_coinbase(1, bech("c"))],
                           cp2k_version="x", cp2k_build="x",
                           cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                           dft={"energy_ev": -1.0, "geometry": geom,
@@ -2039,7 +2050,7 @@ def audit15_tests():
                "system": "Cu", "composition": {"Cu": 1}}
         geom = chain.expected_geometry(hdr).tolist()
         chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
-                          [chain.make_coinbase(1, "c" * 64)],
+                          [chain.make_coinbase(1, bech("c"))],
                           cp2k_version="x", cp2k_build="x",
                           cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                           dft={"energy_ev": -1.0, "geometry": geom,
@@ -2093,7 +2104,7 @@ def audit16_tests():
                "system": "Cu", "composition": {"Cu": 1}}
         geom = chain.expected_geometry(hdr).tolist()
         p = chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
-                              [chain.make_coinbase(1, "c" * 64)],
+                              [chain.make_coinbase(1, bech("c"))],
                               cp2k_version="x", cp2k_build="x",
                               cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                               dft={"energy_ev": -1.0, "geometry": geom,
@@ -2169,7 +2180,7 @@ def audit17_tests():
           "inputs": [{"txid": "ab" * 32, "vout": 0,
                       "witness": [{"key": "11" * 32, "signature": "22" * 64}]}],
           "outputs": [{"value": 1,
-                       "policy": {"type": "p2pkh", "address": "cd" * 32}}]}
+                       "policy": {"type": "p2pkh", "address": bech("cd")}}]}
     tx["txid"] = chain.txid_of(tx)
     main.MEMPOOL.clear()
     main.MEMPOOL[tx["txid"]] = tx
@@ -2193,7 +2204,7 @@ def audit17_tests():
                "system": "Cu", "composition": {"Cu": 1}}
         geom = chain.expected_geometry(hdr).tolist()
         chain.write_block(tmp, "Cu", 2, sha, "blobs/" + sha + ".wfn",
-                          [chain.make_coinbase(1, "c" * 64)],
+                          [chain.make_coinbase(1, bech("c"))],
                           cp2k_version="x", cp2k_build="x",
                           cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                           dft={"energy_ev": -1.0, "geometry": geom,
@@ -2440,7 +2451,7 @@ def audit4_tests():
                                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft1, nonce=3, atom_diameter=2.56,
                                composition={"Cu": 1})
-        reward = chain.build_wallet_transfer(wallet, edir, "c" * 64, 1_000_000,
+        reward = chain.build_wallet_transfer(wallet, edir, bech("c"), 1_000_000,
                                              fee=100_000, confirmations=1,
                                              height=2)
         cb2 = chain.make_coinbase(2, master, chain.COINBASE_VALUE + 100_000)
@@ -3063,13 +3074,13 @@ def audit5_d_tests():
                                       "type": "transfer", "chain": "Cu",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1, "policy": {
-                                          "type": "p2pkh", "address": "1" * 64}}]})
+                                          "type": "p2pkh", "address": bech("1")}}]})
               is None)
         check("D5: дробная сумма отвергается формой",
               main._tx_shape_problem({"type": "transfer",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1.5,
-                                                   "address": "1" * 64}]}) is not None)
+                                                   "address": bech("1")}]}) is not None)
     finally:
         main.CONFIG["output_dir"] = saved_dir
         main._reset_ip_rate()
@@ -3151,7 +3162,7 @@ def chain_index_tests():
             sha = chain.store_blob(tmp, _write_tmp_wfn(tmp, seq))[0]
             return chain.write_block(
                 tmp, "Cu", n_atoms, sha, "blobs/" + sha + ".wfn",
-                [chain.make_coinbase(seq, "a" * 64)],
+                [chain.make_coinbase(seq, bech("a"))],
                 cp2k_version="x", cp2k_build="",
                 cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
@@ -3452,7 +3463,7 @@ def audit6_tests():
                "dim": chain.consensus.dim_for_height(0),
                "atom_diameter": 2.56, "system": "Cu",
                "composition": {"Cu": 1}}
-        cb = chain.make_coinbase(1, "a" * 64)
+        cb = chain.make_coinbase(1, bech("a"))
         cb["outputs"].append({"value": 5})          # выход без адреса
         cb["txid"] = chain.txid_of(cb)
         p = chain.write_block(edir, "Cu", 2, sha, rel, [cb],
@@ -3531,7 +3542,7 @@ def audit6_tests():
                  "atom_diameter": 2.9, "system": "Ag",
                  "composition": {"Ag": 1}}
         p29 = chain.write_block(edir2, "Ag", 2, sha2, rel2,
-                                [chain.make_coinbase(1, "b" * 64)],
+                                [chain.make_coinbase(1, bech("b"))],
                                 cp2k_version="x", cp2k_build="",
                                 cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                 dft={"energy_ev": -1.0,
@@ -4457,7 +4468,7 @@ def reward_format_tests():
             wfn_b64 = base64.b64encode(f.read()).decode("ascii")
 
         issued = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7})
-        addr = "c" * 64
+        addr = bech("c")
         main.registered_workers["worker_x"] = {"pubkey_hash": addr, "name": "x",
                                                "sessions": []}
 
@@ -5334,7 +5345,7 @@ def wave_b_tests():
     bad_tx = {"version": 1, "type": "transfer", "chain": "Cu",
               "inputs": [{"txid": "ab" * 32, "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}],
-              "outputs": [{"value": 1, "address": "cd" * 32}]}
+              "outputs": [{"value": 1, "address": bech("cd")}]}
     bad_tx["txid"] = chain.txid_of(bad_tx)
     tmp = tempfile.mkdtemp(prefix="waveb_")
     saved_dir = main.CONFIG.get("output_dir")
@@ -5415,6 +5426,48 @@ def wave_c_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def address_tests():
+    print("\n--- 56. Адрес с чексуммой (bech32) и миграция ключей ---")
+    good = crypto.address_from_public(bytes.fromhex("11" * 32))
+    bad = good[:-1] + ("q" if good[-1] != "q" else "p")
+    check("адрес: формат dft1…, 62 символа",
+          good.startswith("dft1") and len(good) == 62, good)
+    check("адрес: опечатка в одном символе отвергается",
+          not crypto.address_is_valid(bad))
+    check("адрес: верхний регистр отвергается",
+          not crypto.address_is_valid(good.upper()))
+    check("адрес: старый 64-hex отвергается",
+          not crypto.address_is_valid("a" * 64))
+    check("адрес: payload — 32 байта хэша ключа",
+          len(crypto.address_payload(good) or b"") == 32)
+    check("адрес: policy с битой чексуммой отвергается",
+          bool(chain.policy_problems({"type": "p2pkh", "address": bad})))
+
+    tmp = tempfile.mkdtemp(prefix="addr_")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        wallet = wallet_store.create_wallet(conn, "old", "root")
+        key = wallet.keys()[0]
+        legacy = crypto.legacy_address_from_public(bytes.fromhex(key["public_key"]))
+        conn.execute("UPDATE wallet_keys SET address=? WHERE id=?",
+                     (legacy, key["id"]))
+        conn.commit()
+        reopened = wallet_store.open_wallet(conn, "old", "root")
+        check("миграция: старый 64-hex адрес стал bech32",
+              chain.is_address(reopened.latest_key()["address"]),
+              reopened.latest_key()["address"][:12] + "…")
+        # Приватный ключ шифровался с AAD = legacy-хэш: после смены адреса
+        # расшифровка обязана работать, иначе кошелёк не подпишет.
+        new_addr = reopened.latest_key()["address"]
+        seed2 = reopened.private_seed(new_addr)
+        sig2 = crypto.sign(seed2, b"aad-test")
+        check("миграция: приватный ключ расшифровывается и подписывает",
+              crypto.verify(crypto.public_key_from_seed(seed2), b"aad-test",
+                            sig2))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def policy_tests():
     print("\n--- 55. Транзакции v2: policy, мультисиг, таймлок ---")
     tmp = tempfile.mkdtemp(prefix="policy_")
@@ -5431,7 +5484,7 @@ def policy_tests():
 
         # схема policy
         check("policy: p2pkh валидна",
-              not chain.policy_problems({"type": "p2pkh", "address": "a" * 64}))
+              not chain.policy_problems({"type": "p2pkh", "address": bech("a")}))
         check("policy: 2-of-3 валидна",
               not chain.policy_problems({"type": "m_of_n", "m": 2, "keys": pubs}))
         check("policy: m > n отвергается",
@@ -5439,12 +5492,12 @@ def policy_tests():
         check("policy: неизвестный тип отвергается",
               bool(chain.policy_problems({"type": "script", "code": "x"})))
         check("policy: лишнее поле отвергается",
-              bool(chain.policy_problems({"type": "p2pkh", "address": "a" * 64,
+              bool(chain.policy_problems({"type": "p2pkh", "address": bech("a"),
                                           "memo": "x"})))
         check("policy: timelock с неверной высотой отвергается",
               bool(chain.policy_problems({"type": "timelock", "not_before": -1,
                                           "inner": {"type": "p2pkh",
-                                                    "address": "a" * 64}})))
+                                                    "address": bech("a")}})))
 
         def make_chain(name, policy):
             d = os.path.join(tmp, name)
@@ -5668,6 +5721,7 @@ def _run_tests():
     wave_b_tests()
     wave_c_tests()
     policy_tests()
+    address_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

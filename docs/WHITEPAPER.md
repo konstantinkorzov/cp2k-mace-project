@@ -1,6 +1,6 @@
 # CP2K–MACE: сеть проверяемых DFT-расчётов
 
-**Whitepaper · протокол v14 · ноябрь 2026**
+**Whitepaper · протокол v15 · ноябрь 2026**
 
 > [README](../README.md) · [Аудит](AUDIT.md) · [Измерения](MEASUREMENTS.md) · [Публикация](PUBLISHING.md)
 
@@ -124,7 +124,7 @@ flowchart LR
 
 ## 5. Цепочка и привязка истории
 
-### 5.1 Блок v14
+### 5.1 Блок v15
 
 ```
 block_id   = sha256("cp2k-block-v3\0" ‖ Wire(header без block_id))

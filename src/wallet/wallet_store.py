@@ -93,7 +93,10 @@ class Wallet:
         seed = secrets.token_bytes(32)
         public = crypto.public_key_from_seed(seed)
         address = crypto.address_from_public(public)
-        enc = crypto.encrypt(self._enc_key, seed, address.encode("ascii"))
+        # AAD шифрования НЕ зависит от формата адреса: иначе миграция адреса
+        # (bech32) сломала бы расшифровку приватного ключа.
+        enc = crypto.encrypt(self._enc_key, seed,
+                             crypto.legacy_address_from_public(public).encode("ascii"))
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         cur = self.conn.execute(
             "INSERT INTO wallet_keys (wallet_id, created_at, public_key, address, enc_private) "
@@ -105,11 +108,51 @@ class Wallet:
 
     def private_seed(self, address: str) -> bytes:
         row = self.conn.execute(
-            "SELECT enc_private FROM wallet_keys WHERE wallet_id = ? AND address = ?",
+            "SELECT enc_private, public_key FROM wallet_keys "
+            "WHERE wallet_id = ? AND address = ?",
             (self.id, address)).fetchone()
+        if row is not None:
+            try:
+                pub = bytes.fromhex(row["public_key"])
+                return crypto.decrypt(
+                    self._enc_key, row["enc_private"],
+                    crypto.legacy_address_from_public(pub).encode("ascii"))
+            except Exception:  # noqa: BLE001
+                pass
         if row is None:
             raise WalletError(f"адрес {address} не принадлежит кошельку")
         return crypto.decrypt(self._enc_key, row["enc_private"], address.encode("ascii"))
+
+    def migrate_addresses(self) -> int:
+        """Переписывает старые адреса (64 hex) в bech32 с чексуммой.
+
+        Цепочка пуста, UTXO на старых адресах нет; адрес выводится из
+        открытого ключа, поэтому миграция однозначна. UNIQUE(address) может
+        конфликтовать только с уже исправленной записью — тогда строка
+        удаляется как дубль.
+        """
+        fixed = 0
+        for row in self.conn.execute(
+                "SELECT id, public_key, address FROM wallet_keys WHERE wallet_id=?",
+                (self.id,)).fetchall():
+            try:
+                pub = bytes.fromhex(row["public_key"])
+                want = crypto.address_from_public(pub)
+            except (ValueError, TypeError):
+                continue
+            if row["address"] == want:
+                continue
+            try:
+                self.conn.execute(
+                    "UPDATE wallet_keys SET address=? WHERE id=?",
+                    (want, row["id"]))
+            except Exception:  # noqa: BLE001
+                self.conn.execute("DELETE FROM wallet_keys WHERE id=?",
+                                  (row["id"],))
+            fixed += 1
+        if fixed:
+            self.conn.commit()
+        return fixed
 
     def public_for(self, address: str) -> bytes:
         row = self.conn.execute(
@@ -134,12 +177,15 @@ class Wallet:
         pw_salt, pw_hash = crypto.hash_password(new)
 
         keys = self.conn.execute(
-            "SELECT address, enc_private FROM wallet_keys WHERE wallet_id = ?",
-            (self.id,)).fetchall()
+            "SELECT address, public_key, enc_private FROM wallet_keys "
+            "WHERE wallet_id = ?", (self.id,)).fetchall()
         for k in keys:
-            seed = crypto.decrypt(self._enc_key, k["enc_private"], k["address"].encode("ascii"))
-            enc = crypto.encrypt(new_enc_key, seed, k["address"].encode("ascii"))
-            self.conn.execute("UPDATE wallet_keys SET enc_private = ? WHERE wallet_id = ? AND address = ?",
+            aad = crypto.legacy_address_from_public(
+                bytes.fromhex(k["public_key"])).encode("ascii")
+            seed = crypto.decrypt(self._enc_key, k["enc_private"], aad)
+            enc = crypto.encrypt(new_enc_key, seed, aad)
+            self.conn.execute("UPDATE wallet_keys SET enc_private = ? "
+                              "WHERE wallet_id = ? AND address = ?",
                               (enc, self.id, k["address"]))
 
         self.conn.execute(
@@ -150,6 +196,31 @@ class Wallet:
 
 
 # ---------- база ----------
+def migrate_all_addresses(conn: sqlite3.Connection) -> int:
+    """Переписывает все адреса в bech32 (пароль не нужен).
+
+    Адрес выводится из открытого ключа, поэтому миграция не зависит от
+    разблокировки кошелька и работает сразу для панели и CLI.
+    """
+    fixed = 0
+    for row in conn.execute("SELECT id, public_key, address FROM wallet_keys"):
+        try:
+            want = crypto.address_from_public(bytes.fromhex(row["public_key"]))
+        except (ValueError, TypeError):
+            continue
+        if row["address"] == want:
+            continue
+        try:
+            conn.execute("UPDATE wallet_keys SET address=? WHERE id=?",
+                         (want, row["id"]))
+        except Exception:  # noqa: BLE001
+            conn.execute("DELETE FROM wallet_keys WHERE id=?", (row["id"],))
+        fixed += 1
+    if fixed:
+        conn.commit()
+    return fixed
+
+
 def open_db(path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
@@ -169,6 +240,8 @@ def open_db(path: str) -> sqlite3.Connection:
     except OSError:
         pass
     _migrate(conn)
+    # Адреса с чексуммой: переписываем старые 64-hex из открытого ключа.
+    migrate_all_addresses(conn)
     conn.commit()
     return conn
 
@@ -292,7 +365,11 @@ def open_wallet(conn, name: str, password: str) -> Wallet:
         raise WalletError(f"кошелёк «{name}» не найден ({hint})")
     if not _check_password(row, password):
         raise WalletError(f"неверный пароль кошелька «{name}»")
-    return Wallet(conn, row, password)
+    wallet = Wallet(conn, row, password)
+    # Старые keys.db хранили адрес как 64 hex: переводим в bech32 с чексуммой
+    # (адрес выводится из ключа, цепочка пуста — потерь нет).
+    wallet.migrate_addresses()
+    return wallet
 
 
 def rename_wallet(conn, name: str, new_name: str) -> dict:

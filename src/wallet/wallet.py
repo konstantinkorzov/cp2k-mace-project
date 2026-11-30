@@ -601,8 +601,8 @@ def main():
         if fee_units < 0:
             print("✗ Комиссия не может быть отрицательной", file=sys.stderr)
             sys.exit(2)
-        if not chain.ADDRESS_RE.match(str(args.send_to)):
-            print("✗ Адрес получателя должен быть 64 hex (sha256 ключа)",
+        if not chain.is_address(str(args.send_to)):
+            print("✗ Адрес получателя должен быть dft1… (bech32 с чексуммой)",
                   file=sys.stderr)
             sys.exit(2)
         masters = [m.rstrip("/") for m in (args.master or

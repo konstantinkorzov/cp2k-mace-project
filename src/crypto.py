@@ -218,8 +218,104 @@ def decrypt(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
     return bytes(a ^ b for a, b in zip(ct, stream))
 
 
-def address_from_public(public_key: bytes) -> str:
+# ---------- адрес: bech32 (BIP173) с контрольной суммой ----------
+# Payload — sha256("cp2k-addr-v1|" + pubkey), 32 байта в 5-битных группах,
+# 6 символов контрольной суммы. Опечатка в 1-2 символах отвергается до
+# отправки: раньше адрес был «64 hex», и ошибка вела в сожжённые монеты.
+ADDRESS_HRP = "dft"
+_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
+_GEN = (0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
+
+
+def _polymod(values) -> int:
+    chk = 1
+    for value in values:
+        top = chk >> 25
+        chk = (chk & 0x1ffffff) << 5 ^ value
+        for i in range(5):
+            if (top >> i) & 1:
+                chk ^= _GEN[i]
+    return chk
+
+
+def _hrp_expand(hrp: str):
+    return ([ord(x) >> 5 for x in hrp] + [0]
+            + [ord(x) & 31 for x in hrp])
+
+
+def _create_checksum(hrp: str, data) -> list[int]:
+    values = _hrp_expand(hrp) + list(data)
+    polymod = _polymod(values + [0] * 6) ^ 1
+    return [(polymod >> 5 * (5 - i)) & 31 for i in range(6)]
+
+
+def _convertbits(data, frombits: int, tobits: int, pad: bool = True):
+    acc = bits = 0
+    out = []
+    maxv = (1 << tobits) - 1
+    for value in data:
+        if value < 0 or value >> frombits:
+            raise ValueError("convertbits: значение вне диапазона")
+        acc = (acc << frombits) | value
+        bits += frombits
+        while bits >= tobits:
+            bits -= tobits
+            out.append((acc >> bits) & maxv)
+    if pad:
+        if bits:
+            out.append((acc << (tobits - bits)) & maxv)
+    elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
+        raise ValueError("convertbits: лишний хвост")
+    return out
+
+
+def _bech32_encode(hrp: str, data) -> str:
+    combined = list(data) + _create_checksum(hrp, data)
+    return hrp + "1" + "".join(_CHARSET[d] for d in combined)
+
+
+def _bech32_decode(addr: str):
+    if not isinstance(addr, str) or not addr or len(addr) > 90:
+        return None
+    if addr.lower() != addr:          # регистр фиксирован: только нижний
+        return None
+    pos = addr.rfind("1")
+    if pos < 1 or pos + 7 > len(addr):
+        return None
+    hrp, payload = addr[:pos], addr[pos + 1:]
+    try:
+        data = [_CHARSET.index(ch) for ch in payload]
+    except ValueError:
+        return None
+    if _polymod(_hrp_expand(hrp) + data) != 1:
+        return None
+    return hrp, data[:-6]
+
+
+def address_payload(address: str) -> bytes | None:
+    """32-байтный хэш ключа из адреса или None, если адрес невалиден."""
+    decoded = _bech32_decode(address)
+    if not decoded or decoded[0] != ADDRESS_HRP:
+        return None
+    try:
+        raw = bytes(_convertbits(decoded[1], 5, 8, pad=False))
+    except ValueError:
+        return None
+    return raw if len(raw) == 32 else None
+
+
+def address_is_valid(address) -> bool:
+    return address_payload(address) is not None
+
+
+def legacy_address_from_public(public_key: bytes) -> str:
+    """Прежний адрес (64 hex) — только для миграции старых keys.db."""
     return hashlib.sha256(b"cp2k-addr-v1|" + public_key).hexdigest()
+
+
+def address_from_public(public_key: bytes) -> str:
+    payload = hashlib.sha256(b"cp2k-addr-v1|" + public_key).digest()
+    return _bech32_encode(ADDRESS_HRP, _convertbits(payload, 8, 5))
 
 
 if __name__ == "__main__":

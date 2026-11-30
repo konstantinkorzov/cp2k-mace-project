@@ -1511,8 +1511,9 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     # перевод из монет мастера. При росте n субсидия растёт вместе с работой, а
     # баланс мастера — нет: платить ему было бы нечем, и ready-блок на 200
     # атомов никто не собрал бы. Теперь платит сеть, из новых монет.
-    # Адрес обязан быть sha256-hex (64 символа), иначе монеты уходят в никуда.
-    if worker_address and not re.fullmatch(r"[0-9a-f]{64}", str(worker_address)):
+    # Адрес обязан быть bech32 dft1… с контрольной суммой: иначе монеты
+    # уходят в никуда (опечатку в 64-hex не поймать).
+    if worker_address and not chain_mod.is_address(str(worker_address)):
         print(f"[Master] ! адрес воркера {worker_address!r} не похож на адрес — "
               "награда не выплачивается")
         worker_address = None
