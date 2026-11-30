@@ -1,10 +1,12 @@
-"""Compatibility shim: the module moved to dftnet.worker.runner."""
+#!/usr/bin/env python3
+"""Worker entry point. The implementation lives in dftnet.worker.runner."""
 
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from dftnet.worker import runner as _impl  # noqa: E402
+from dftnet.worker.runner import main  # noqa: E402
 
-sys.modules[__name__] = _impl
+if __name__ == "__main__":
+    main()

@@ -102,7 +102,7 @@
   - `python3 test/test_secure.py`
   - `python3 test/check_project.py --no-cp2k`
 - Зафиксируй состояние: `git rev-parse HEAD`, `grep BLOCK_VERSION
-  src/consensus.py`, вывод тестов. Историю коммитов для выбора области
+  src/dftnet/protocol/consensus.py`, вывод тестов. Историю коммитов для выбора области
   атаки не используй (§1.1); числа в брифе/доках могут быть старее кода.
 
 ## 3. Модель угроз

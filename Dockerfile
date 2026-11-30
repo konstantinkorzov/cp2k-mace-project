@@ -1,7 +1,7 @@
 # Базовая сборка CP2K — пин по digest, а не по плавающему тегу: тег могут
 # пересобрать, и тогда у узлов сети окажутся разные бинарники (другая
 # арифметика и другой формат лога). Digest меняется только вместе с версией
-# протокола: см. CP2K_BUILD_EXPECTED в src/cp2k_runner.py.
+# протокола: см. CP2K_BUILD_EXPECTED в src/dftnet/worker/cp2k.py.
 ARG CP2K_IMAGE=cp2k/cp2k:2024.3_mpich_generic_psmp@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443
 FROM ${CP2K_IMAGE}
 

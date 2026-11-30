@@ -35,10 +35,10 @@ from datetime import datetime
 
 import numpy as np
 
-import chain_index
-import consensus
-import crypto
-import wire
+from dftnet.chain import index as chain_index
+from dftnet.protocol import consensus
+from dftnet.protocol import crypto
+from dftnet.protocol import wire
 
 from dftnet.chain.blobs import (  # content-addressed blobs
     BlobTooBig, blob_sha256, gzip_isize, materialize_blob, store_blob,

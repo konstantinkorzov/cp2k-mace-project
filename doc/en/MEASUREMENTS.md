@@ -11,7 +11,7 @@ unless stated otherwise. Since v8 `mpi_ranks`/`omp_threads` are local node setti
 
 ## 1. CP2K parameters: why these values
 
-The constants live in `src/cp2k_runner.py -> CP2K_PARAMS`. They are deliberately absent
+The constants live in `src/dftnet/worker/cp2k.py -> CP2K_PARAMS`. They are deliberately absent
 from `config.json`: these are "hardware" settings that must match on the master and the
 worker, otherwise the certificate would compare different tasks.
 

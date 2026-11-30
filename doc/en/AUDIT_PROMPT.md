@@ -104,7 +104,7 @@ complete.
   - `python3 test/test_secure.py`
   - `python3 test/check_project.py --no-cp2k`
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
-  src/consensus.py`, test output. Do not use commit history to choose the attack
+  src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
   area (§1.1); numbers in briefs/docs may be older than the code.
 
 ## 3. Threat model

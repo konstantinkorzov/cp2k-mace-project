@@ -1,11 +1,11 @@
 # Hash format (protocol v16, tx v3)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
-a **strict binary canon** (`src/wire.py`), never as JSON text. JSON remains the
+a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
 storage format only (human-readable, convenient for debugging); it is not
 hashed.
 
-Reference implementation: `src/wire.py`. Russian version: `doc/ru/FORMAT.md`.
+Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
 ## Why
 

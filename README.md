@@ -493,7 +493,7 @@ tolerances), so blocks of different builds may live in one chain.
 
 **Money is integral only.** One unit = one coin, no fractions at all (float in
 consensus produces summation drift and bypasses checks). Protocol constants in
-`src/consensus.py` (`chain.py` re-exports them): `COINBASE_VALUE = 50 000 000`,
+`src/dftnet/protocol/consensus.py` (`chain.py` re-exports them): `COINBASE_VALUE = 50 000 000`,
 `REWARD_VALUE = 25 000 000`.
 
 **Fee is not consensus.** A transaction may pay **any** fee, including zero: consensus
@@ -526,7 +526,7 @@ in full chain verification. Changing the units means a new genesis (old blocks w
 float amounts are incompatible).
 
 **Hashes follow the strict binary canon (v13).** `block_id`, `txid` and `dft_sha256`
-are computed from a typed encoding (`src/wire.py`, see [docs/FORMAT.md](docs/FORMAT.md)),
+are computed from a typed encoding (`src/dftnet/protocol/wire.py`, see [docs/FORMAT.md](docs/FORMAT.md)),
 not from JSON text: map keys are sorted, floats go to nano-units by truncation, `-0.0`
 equals `0.0`, NaN/Inf have separate tags. Whitespace, key order and the sign of zero do
 not change the hash; `400` and `400.0` remain different values of different types.
@@ -547,7 +547,7 @@ composition. Per-atom species (`species`) live in `dft.json` and are derived fro
 single block, the chain, peer acceptance).
 
 **What the network checks (consensus).** All consensus numbers live in one place -
-`src/consensus.py`; both the master and chain verification import it, so "the master
+`src/dftnet/protocol/consensus.py`; both the master and chain verification import it, so "the master
 computes one thing, a peer another" is impossible by construction.
 
 | Rule | Value |
@@ -683,7 +683,7 @@ But the chain does not pin the build.
 * a PC and a cluster with different CP2K can run one chain (the divergence of converged
   values due to the build is ~1e-8 Ha - orders of magnitude below the tolerance);
 * at startup the master only reports which build started the chain;
-* the standard network builds are `CP2K_BUILD_EXPECTED` in `src/cp2k_runner.py`; your
+* the standard network builds are `CP2K_BUILD_EXPECTED` in `src/dftnet/worker/cp2k.py`; your
   own (cluster image, local CP2K) - `CP2K_ALLOW_BUILD=<digest>[,<digest>]` or
   `CP2K_ALLOW_BUILD=*`; this affects reports/warnings only;
 * `CP2K_BUILD` unset -> the block says `build not specified`, the standard mode of
@@ -709,7 +709,7 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
-> **protocol constants** in `src/consensus.py` (`ATOM_SCHEDULE`, `DIM_CYCLE`). If two
+> **protocol constants** in `src/dftnet/protocol/consensus.py` (`ATOM_SCHEDULE`, `DIM_CYCLE`). If two
 > masters set them differently, they will mint blocks of different sizes at the same
 > height - an uncontrolled fork. Changing the rule means releasing a new protocol
 > version and starting a chain with a new genesis.
@@ -851,19 +851,22 @@ cp2k-mace-project/
 ├── README_RU.md               # Russian version
 ├── pyproject.toml             # package metadata (pip install -e .)
 ├── src/
-│   ├── dftnet/                # layered package: core / protocol
-│   │   ├── core/              # money, reason codes
-│   │   └── protocol/          # wire canon, consensus, crypto (pure)
-│   ├── consensus.py           # compatibility shim -> dftnet.protocol
-│   ├── chain.py               # blocks (zip), UTXO, transactions
-│   ├── chain_index.py         # SQLite index of blocks and UTXO
-│   ├── wire.py                # canonical binary encoding
-│   ├── crypto.py              # Ed25519, scrypt, key encryption
-│   ├── cp2k_runner.py         # CP2K input, parsing, wfn acceptance
-│   ├── structure_generator.py # cluster generator
-│   ├── master/                # master: queue, verification, API, CLI
-│   ├── worker/                # worker: structure + SCF + wfn upload
-│   ├── wallet/                # wallet (CLI and JSON adapter)
+│   ├── dftnet/                # layered package (no other src module imports up)
+│   │   ├── core/              # money, reason codes, identity, net policy
+│   │   ├── protocol/          # wire canon, consensus, crypto, tx, block, geometry
+│   │   ├── chain/             # blocks (zip), UTXO, transactions, SQLite index
+│   │   ├── transport/         # secure envelope, HTTP client
+│   │   ├── wallet/            # keys, operations, panel adapter
+│   │   ├── worker/            # CP2K input/parsing, runner, stub
+│   │   └── master/            # state, queue, mempool, workers, blobs, API
+│   ├── chain.py               # chain facade (public API for scripts)
+│   ├── i18n.py                # translation helper (en/ru catalogues)
+│   ├── config_loader.py       # config.json loader
+│   ├── archive_maker.py       # results archive
+│   ├── webadmin.py            # admin helper
+│   ├── master/                # main.py entry point
+│   ├── worker/                # worker.py, worker_stub.py entry points
+│   ├── wallet/                # wallet.py, webwallet.py entry points
 │   ├── webserver/             # web panel (Express + EJS), i18n
 │   └── config.json
 ├── mace_pipeline/             # MACE: training, BFGS, HTML

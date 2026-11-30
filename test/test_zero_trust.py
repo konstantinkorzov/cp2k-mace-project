@@ -111,15 +111,10 @@ def prepare_env():
     # real project modules: in src they are laid out by role (master/, worker/,
     # wallet/), but they are copied into the sandbox flat - the tests import them
     # by their previous bare names (import main, import worker, import wallet).
-    for rel in ("master/main.py", "master/runtime.py", "worker/worker.py", "worker/worker_stub.py",
-                "wallet/wallet.py", "wallet/wallet_store.py",
-                "wallet/webwallet.py", "wallet/money.py",
-                "cp2k_runner.py", "structure_generator.py",
-                "config_loader.py", "archive_maker.py", "identity.py",
-                "chain.py", "consensus.py", "crypto.py",
-                "secure.py", "secure_http.py", "secure_client.py",
-                "chain_index.py", "netpolicy.py", "wire.py", "i18n.py",
-                "reasons.py"):
+    # Only the modules that still live in src/ root (entry points and the chain
+    # facade); everything else comes from the copied dftnet tree.
+    for rel in ("master/main.py", "master/runtime.py", "chain.py",
+                "config_loader.py", "archive_maker.py", "i18n.py"):
         shutil.copy(os.path.join(SRC, rel),
                     os.path.join(ENV, os.path.basename(rel)))
 
@@ -132,7 +127,7 @@ def prepare_env():
 
     # the real project config.json (format {"value":..., "help":...})
     shutil.copy(os.path.join(SRC, "config.json"), os.path.join(ENV, "config.json"))
-    # element catalogue: cp2k_runner reads it on import
+    # element catalogue: the worker's cp2k module reads it on import
     shutil.copy(os.path.join(SRC, "elements.json"), os.path.join(ENV, "elements.json"))
 
     # stubs of heavy dependencies (fastapi as a package: refusal handlers
@@ -657,7 +652,7 @@ def block_dft(element_dir, n_atoms=2, dim=None, nonce=0, system="Cu",
 
     dim=None means the dimension by height (protocol v6), as the master builds it.
     """
-    import structure_generator
+    from dftnet.protocol import geometry as structure_generator
 
     comp = composition or {system: 1}
     seq = chain.next_seq(element_dir)
@@ -1085,7 +1080,7 @@ def wallet_tests():
               wallet.show(m2, element_dir, 1, "element") == 0)
 
         # --- element = chain, the panel: list/create/select ---
-        import webwallet
+        from dftnet.wallet import web as webwallet
 
         os.makedirs(os.path.join(tmp, "Cu", "blocks"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "Fe", "blocks"), exist_ok=True)
@@ -1784,7 +1779,7 @@ def audit3_tests():
 def wire_tests():
     print("\n--- 40. Binary canon (protocol v11) ---")
     import struct
-    import wire
+    from dftnet.protocol import wire
 
     check("wire: null", wire.encode(None) == b"\x00")
     check("wire: bool", wire.encode(True) == b"\x02"
@@ -1992,7 +1987,7 @@ def audit14_tests():
 
     # M-02: logical corruption of the UTXO table is rebuilt by count/sum
     import sqlite3
-    import chain_index
+    from dftnet.chain import index as chain_index
     tmp = tempfile.mkdtemp(prefix="utxo_inv_")
     try:
         sha = "a" * 64
@@ -2501,7 +2496,7 @@ def audit4_tests():
                 "atom_diameter": 2.9, "system": "Cu",
                 "composition": {"Cu": 1}}
         geom3 = chain.expected_geometry(hdr3).tolist()
-        import structure_generator
+        from dftnet.protocol import geometry as structure_generator
         spec3 = structure_generator.assign_species(
             2, {"composition": {"Cu": 1}},
             seed=chain.geometry_seed(hdr3["prev_id"], 5))
@@ -2672,7 +2667,7 @@ def audit4_tests():
 
 def audit5_tests():
     print("\n--- 40. Audit 5: NaN in a block, diameter on acceptance, coinbase.height ---")
-    import structure_generator
+    from dftnet.protocol import geometry as structure_generator
 
     tmp = tempfile.mkdtemp(prefix="audit5_")
     saved = {k: main.CONFIG.get(k) for k in
@@ -2870,7 +2865,7 @@ def transport_ticket_tests():
     print("\n--- 41. Transport: ticket for /submit-state, fail-closed ---")
     import asyncio
 
-    import secure_http
+    from dftnet.transport import http as secure_http
 
     check("B: /submit-state does not need an envelope (a stream cannot be fully encrypted)",
           "/submit-state" not in secure_http.SECURE_REQUIRED_PREFIXES)
@@ -3172,7 +3167,7 @@ def ready_quota_v2_tests():
 
 def chain_index_tests():
     print("\n--- 45. D4a: block index (SQLite) ---")
-    import chain_index
+    from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="index_")
     old_dir = main.CONFIG.get("output_dir")
@@ -3252,7 +3247,7 @@ def chain_index_tests():
 
 def chain_utxo_index_tests():
     print("\n--- 46. D4b: UTXO from the index vs files (parity) ---")
-    import chain_index
+    from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="utxo_idx_")
     old_dir = main.CONFIG.get("output_dir")
@@ -3392,7 +3387,7 @@ def chain_utxo_index_tests():
 
 def audit6_tests():
     print("\n--- 47. Audit 6: blob bomb, verification slots, limits, noblock ---")
-    import chain_index
+    from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="audit6_")
     old_dir = main.CONFIG.get("output_dir")
@@ -3820,7 +3815,7 @@ def audit7_tests():
     print("\n--- 51. Audit 7: unified tx rules, canonicalisation, index ---")
     import sqlite3
 
-    import chain_index
+    from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="audit7_")
     edir = os.path.join(tmp, "Cu")
@@ -4024,8 +4019,8 @@ def audit8_tests():
     import hashlib
     import sqlite3
 
-    import chain_index
-    import netpolicy
+    from dftnet.chain import index as chain_index
+    from dftnet.core import netpolicy
 
     tmp = tempfile.mkdtemp(prefix="audit8_")
     saved_dir = main.CONFIG.get("output_dir")
@@ -5058,7 +5053,7 @@ def wfn_limits_tests():
 def format_vector_tests():
     print("\n--- 49. doc/{en,ru}/FORMAT.md: reference vectors vs wire.encode ---")
     import re as _re
-    import wire
+    from dftnet.protocol import wire
 
     sources = [
         (os.path.join(PROJECT_ROOT, "doc", "ru", "FORMAT.md"),
@@ -5283,7 +5278,7 @@ def audit19_tests():
 
 def wave_a_tests():
     print("\n--- 52. Wave A: wire int64, block names, dft comparison, peers, mempool ---")
-    import wire
+    from dftnet.protocol import wire
 
     ok_wire = True
     try:
@@ -5348,7 +5343,7 @@ def wave_b_tests():
     print("\n--- 53. Wave B: body, peer budget, reorg mempool, deadline ---")
     import asyncio
 
-    import secure_http
+    from dftnet.transport import http as secure_http
 
     async def _slow_receive():
         await asyncio.sleep(0.5)
@@ -5434,7 +5429,7 @@ def wave_c_tests():
               chain.previous_hash(tmp, 2) == b1["block_id"])
 
         # M-06: the wallet scan is cached by head
-        import wallet
+        from dftnet.wallet import core as wallet
         tip1, head1, amap1, vals1, entries1 = wallet._scan(tmp)
         tip2, head2, amap2, _v2, entries2 = wallet._scan(tmp)
         check("M-06: a repeated wallet scan comes from the cache",
@@ -6130,17 +6125,17 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons
-    import cp2k_runner
-    import structure_generator
+    from dftnet.worker import cp2k as cp2k_runner
+    from dftnet.protocol import geometry as structure_generator
     import main
-    import worker
-    import identity
+    from dftnet.worker import runner as worker
+    from dftnet.core import identity
     import chain
-    import crypto
-    import wallet_store
-    import wallet
-    import money
-    import reasons
+    from dftnet.protocol import crypto
+    from dftnet.wallet import store as wallet_store
+    from dftnet.wallet import core as wallet
+    from dftnet.core import money
+    from dftnet.core import reasons
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

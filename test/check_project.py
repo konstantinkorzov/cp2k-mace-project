@@ -188,7 +188,7 @@ def step_project_modules():
         step("config.json is readable", "FAIL", f"{e}")
         return None, None, None
 
-    for mod in ("cp2k_runner", "structure_generator"):
+    for mod in ("dftnet.worker.cp2k", "dftnet.protocol.geometry"):
         try:
             __import__(mod)
             step(f"import {mod}", "PASS")
@@ -196,11 +196,11 @@ def step_project_modules():
             step(f"import {mod}", "FAIL", f"{e}")
             return cfg, None, None
 
-    import cp2k_runner
-    import structure_generator
+    from dftnet.worker import cp2k as cp2k_runner
+    from dftnet.protocol import geometry as structure_generator
 
     try:
-        import worker as worker_mod
+        from dftnet.worker import runner as worker_mod
         step("import worker", "PASS")
     except Exception as e:
         worker_mod = None
@@ -211,8 +211,8 @@ def step_project_modules():
     # image without cryptography passed this check (audit-14, H-01).
     try:
         import cryptography  # noqa: F401
-        import secure  # noqa: F401
-        import secure_http  # noqa: F401
+        from dftnet.transport import secure  # noqa: F401
+        from dftnet.transport import http as secure_http  # noqa: F401
         step("import secure/secure_http (cryptography)", "PASS")
     except Exception as e:
         step("import secure/secure_http (cryptography)", "FAIL",
@@ -272,7 +272,7 @@ def step_props_parsers():
     """
     hr("4a. PHYSICAL OBSERVABLES FROM THE LOG (no CP2K)")
     try:
-        import cp2k_runner
+        from dftnet.worker import cp2k as cp2k_runner
     except Exception as e:  # noqa: BLE001
         step("import cp2k_runner", "FAIL", f"{e}")
         return
@@ -522,8 +522,8 @@ def main():
         elif cfg is None:
             step("real mini runs", "SKIP", "config.json was not read")
         else:
-            import cp2k_runner
-            import structure_generator
+            from dftnet.worker import cp2k as cp2k_runner
+            from dftnet.protocol import geometry as structure_generator
             if args.elements:
                 elements = [e.strip() for e in args.elements.split(",") if e.strip()]
             else:

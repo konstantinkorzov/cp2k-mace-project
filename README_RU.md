@@ -497,7 +497,7 @@ API: те же поля `policy`, `preimage`, `spend` (`["TXID:VOUT", …]`).
 
 **Деньги — только целые.** Единица = 1 монета, дробей нет вообще (float в
 консенсусе даёт расхождения при суммировании и обходит проверки). Константы
-протокола в `src/consensus.py` (`chain.py` их реэкспортирует):
+протокола в `src/dftnet/protocol/consensus.py` (`chain.py` их реэкспортирует):
 `COINBASE_VALUE = 50 000 000`, `REWARD_VALUE = 25 000 000`.
 
 **Комиссия — не консенсус.** Транзакция может платить **любую** комиссию,
@@ -533,7 +533,7 @@ API: те же поля `policy`, `preimage`, `spend` (`["TXID:VOUT", …]`).
 
 **Хэши — по строгому бинарному канону (v13).** `block_id`, `txid` и
 `dft_sha256` считаются не по JSON-тексту, а по типизированной записи
-(`src/wire.py`, описание — [docs/FORMAT.md](docs/FORMAT.md)): ключи map
+(`src/dftnet/protocol/wire.py`, описание — [docs/FORMAT.md](docs/FORMAT.md)): ключи map
 сортированы, float переводится в нано-единицы усечением, `-0.0` совпадает с
 `0.0`, NaN/Inf — отдельные теги. Пробелы, порядок ключей и знак нуля на хэш не
 влияют; `400` и `400.0` остаются разными значениями разных типов.
@@ -557,7 +557,7 @@ geom_version, block_id`) с
 приём от пира).
 
 **Что проверяет сеть (консенсус).** Все консенсусные числа живут в одном
-месте — `src/consensus.py`; его импортируют и мастер, и проверка цепочки,
+месте — `src/dftnet/protocol/consensus.py`; его импортируют и мастер, и проверка цепочки,
 поэтому «мастер считает одно, пир другое» невозможно по конструкции.
 
 | Правило | Значение |
@@ -697,7 +697,7 @@ HTTP 8080 наружу не публикуется.
 * ПК и кластер с разными CP2K могут вести одну цепочку (расхождение
   сходящихся величин из-за сборки ~1e-8 Ha — на порядки меньше допуска);
 * мастер при старте только сообщает, какой сборкой начата цепочка;
-* штатные сборки сети — `CP2K_BUILD_EXPECTED` в `src/cp2k_runner.py`; своя
+* штатные сборки сети — `CP2K_BUILD_EXPECTED` в `src/dftnet/worker/cp2k.py`; своя
   (кластерный образ, локальный CP2K) — `CP2K_ALLOW_BUILD=<digest>[,<digest>]`
   или `CP2K_ALLOW_BUILD=*`; это влияет только на отчёт/предупреждения;
 * `CP2K_BUILD` не задан → в блоке `build не указан`, штатный режим запуска
@@ -862,19 +862,22 @@ cp2k-mace-project/
 ├── run.sh                     # запуск контейнеров (Docker)
 ├── pyproject.toml             # метаданные пакета (pip install -e .)
 ├── src/
-│   ├── dftnet/                # слоистый пакет: core / protocol
-│   │   ├── core/              # деньги, коды причин
-│   │   └── protocol/          # канон wire, консенсус, криптография (чистые)
-│   ├── consensus.py           # шим -> dftnet.protocol
-│   ├── chain.py               # блоки (zip), UTXO, транзакции
-│   ├── chain_index.py         # SQLite-индекс блоков и UTXO
-│   ├── wire.py                # каноническое бинарное кодирование
-│   ├── crypto.py              # Ed25519, scrypt, шифрование ключей
-│   ├── cp2k_runner.py         # вход CP2K, разбор, приёмка wfn
-│   ├── structure_generator.py # генератор кластеров
-│   ├── master/                # мастер: очередь, проверка, API, CLI
-│   ├── worker/                # воркер: структура + SCF + отправка wfn
-│   ├── wallet/                # кошелёк (CLI и JSON-адаптер)
+│   ├── dftnet/                # слоистый пакет (импорты только вниз)
+│   │   ├── core/              # деньги, коды причин, identity, netpolicy
+│   │   ├── protocol/          # канон wire, консенсус, crypto, tx, block, geometry
+│   │   ├── chain/             # блоки (zip), UTXO, транзакции, SQLite-индекс
+│   │   ├── transport/         # защищённый конверт, HTTP-клиент
+│   │   ├── wallet/            # ключи, операции, адаптер панели
+│   │   ├── worker/            # вход CP2K, разбор, runner, stub
+│   │   └── master/            # состояние, очередь, мемпул, воркеры, blobs, API
+│   ├── chain.py               # фасад цепочки (публичный API для скриптов)
+│   ├── i18n.py                # перевод (каталоги en/ru)
+│   ├── config_loader.py       # загрузка config.json
+│   ├── archive_maker.py       # архив результатов
+│   ├── webadmin.py            # админ-хелпер
+│   ├── master/                # точка входа main.py
+│   ├── worker/                # точки входа worker.py, worker_stub.py
+│   ├── wallet/                # точки входа wallet.py, webwallet.py
 │   ├── webserver/             # веб-панель (Express + EJS), i18n
 │   └── config.json
 ├── mace_pipeline/             # MACE: обучение, BFGS, HTML

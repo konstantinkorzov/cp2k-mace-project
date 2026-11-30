@@ -82,9 +82,9 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import cp2k_runner
-import consensus
-import reasons as rc
+from dftnet.worker import cp2k as cp2k_runner
+from dftnet.protocol import consensus
+from dftnet.core import reasons as rc
 from dftnet.master import peer_budget
 from dftnet.master import blobs
 from dftnet.master import mempool
@@ -95,14 +95,14 @@ from dftnet.master import taskqueue
 from dftnet.master import workers
 
 try:                     # transport encryption requires cryptography
-    import secure
+    from dftnet.transport import secure
 except Exception as _e:  # noqa: BLE001
     secure = None
     print(f"[Master] ! transport encryption unavailable: {_e}")
-import crypto
+from dftnet.protocol import crypto
 import chain as chain_mod
-import wallet_store
-import structure_generator
+from dftnet.wallet import store as wallet_store
+from dftnet.protocol import geometry as structure_generator
 import archive_maker
 
 import requests
@@ -1699,7 +1699,7 @@ def _transport_seed() -> bytes:
 # and nobody reads a warning in the log (audit, H1).
 _SECURE_TRANSPORT = False
 try:                       # in offline tests the fastapi stub has no add_middleware
-    from secure_http import SecureASGIMiddleware
+    from dftnet.transport.http import SecureASGIMiddleware
     app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed)
     _SECURE_TRANSPORT = secure is not None
     if not _SECURE_TRANSPORT:
@@ -3716,7 +3716,7 @@ def _peer_client():
     with _PEER_CLIENT_LOCK:
         if _PEER_CLIENT is None:
             try:
-                from secure_client import SecureClient
+                from dftnet.transport.client import SecureClient
                 wallet = CONFIG.get("wallet")
                 latest = wallet.latest_key() if wallet is not None else None
                 if latest is None:
@@ -3761,7 +3761,7 @@ def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
 
 
 def _collect_peers(args) -> list[str]:
-    import netpolicy
+    from dftnet.core import netpolicy
 
     raw = list(CONFIG.get("peers") or [])
     raw += list(getattr(args, "peer", None) or [])
@@ -4109,7 +4109,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 dst = os.path.join(
                     blocks_dir, chain_mod.block_name(seq, CONFIG["element"], expected_n))
                 shutil.move(path, dst)
-                import chain_index
+                from dftnet.chain import index as chain_index
                 chain_index.invalidate(element_dir)
             accepted = True
             _blob_mark_used(header.get("state_path"))
@@ -4662,7 +4662,7 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
     """
     if not urls:
         return
-    import netpolicy
+    from dftnet.core import netpolicy
     now = time.time()
     with _PEER_STATE_LOCK:
         _WORKER_GOSSIP_HITS[:] = [t for t in _WORKER_GOSSIP_HITS
@@ -4688,7 +4688,7 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
 
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
     """Checks candidates (from workers/previous gossip) and adds the live ones."""
-    import netpolicy
+    from dftnet.core import netpolicy
     path = _candidates_file()
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -4721,7 +4721,7 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
 
 def _ask_get_masters(sources: list[str]) -> list[str]:
     """get_masters from masters; /peers is a fallback for older versions."""
-    import netpolicy
+    from dftnet.core import netpolicy
     out: list[str] = []
     for peer in sources:
         urls = []
@@ -5461,7 +5461,7 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
     url = _normalize_peer(req.url)
     if not url:
         raise HTTPException(status_code=400, detail=tr("empty url"))
-    import netpolicy
+    from dftnet.core import netpolicy
     # The URL comes from the panel/CLI, but the master then fetches it itself:
     # filtering the scheme and addresses (link-local/metadata) is mandatory, plus
     # we ask it to prove the node key when that is available (audit-10, M6).
@@ -5693,7 +5693,7 @@ def _main_impl():
     # The index is derived: compare COUNT/SUM of UTXO with the files (O(n), at
     # startup only). A mismatch means a rebuild, not silently wrong balances.
     try:
-        import chain_index as chain_index_mod
+        from dftnet.chain import index as chain_index_mod
         parity = chain_index_mod.assert_parity(CONFIG["output_dir"])
         if parity["ok"]:
             print(f"[Master] UTXO index: {parity['index_count']} outputs - "
