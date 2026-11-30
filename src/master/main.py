@@ -3400,12 +3400,12 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
     return None
 
 
-# ---------- ready-приёмка: квота, дедуп, привязка к голове ----------
+# ---------- ready acceptance: quota, dedup, head binding ----------
 _READY_LOCK = threading.Lock()
 _READY_HITS: dict[str, list[float]] = {}
 _READY_HITS_IP: dict[str, list[float]] = {}
 _READY_HITS_ALL: list[float] = []
-# Попытки ключей без истории — отдельные окна (Sybil-бюджет, M-01).
+# Attempts of keys without history get separate windows (Sybil budget, M-01).
 _NEW_KEY_HITS_ALL: list[float] = []
 _NEW_KEY_HITS_IP: dict[str, list[float]] = {}
 _READY_SEEN: dict[str, float] = {}
@@ -3415,7 +3415,7 @@ QUOTA_MAX_KEYS = 4096
 
 
 def _reset_ready_quota():
-    """Сбросить квоты и дедуп ready-приёмок (тесты, диагностика)."""
+    """Reset quotas and ready dedup (tests, diagnostics)."""
     with _READY_LOCK:
         _READY_HITS.clear()
         _READY_HITS_IP.clear()
@@ -3429,30 +3429,30 @@ def _quota_window(hits: list[float], now: float) -> list[float]:
     return [t for t in hits if now - t < QUOTA_WINDOW_SEC]
 
 
-# Пересчёт блока пира — самая дорогая проверка узла: пир самоподписан (ключи
-# бесплатны), ему достаточно анонсировать высоту+1 и отдать блок, который
-# упадёт уже на пересчёте. Пока идёт пересчёт, BUSY не даёт воркерам ни брать
-# задачи, ни сдавать результаты (аудит-19, F-02). Поэтому: бюджет на узел
-# целиком (как READY_QUOTA_TOTAL_PER_HOUR) и свой потолок времени — проверка
-# состояния это RESTART_VERIFY_SCF шагов OT, а не полный SCF.
-# Бюджет пересчёта блока пира: на узел и отдельно на пир. Настраивается,
-# потому что 10/час на узел — это и защита, и запрет на догон: новый мастер
-# с такой квотой не войдёт в сеть (аудит-19, H-06).
+# Peer block recomputation is the most expensive node check: a peer is self-
+# signed (keys are free), it only needs to announce height+1 and hand a block that
+# fails on recomputation. While it runs, BUSY prevents workers from taking
+# tasks or submitting results (audit 19, F-02). Hence: a node-wide budget
+# (like READY_QUOTA_TOTAL_PER_HOUR) and a separate time cap - verifying a state
+# is RESTART_VERIFY_SCF OT steps, not a full SCF.
+# Peer block recomputation budget: per node and per peer. Configurable because
+# 10/hour per node both protects and blocks catch-up: a new master with such a
+# quota would never join the network (audit 19, H-06).
 PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
 PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
-PEER_VERIFY_TIMEOUT = 600          # сек на один пересчёт блока пира
+PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
 _PEER_VERIFY_LOCK = threading.Lock()
 _PEER_VERIFY_HITS: list[float] = []
 _PEER_VERIFY_BY_PEER: dict[str, list[float]] = {}
 
 
 def _peer_verify_budget_ok(peer: str = "") -> bool:
-    """Есть ли ещё бюджет на пересчёт блока пира.
+    """Is there budget left for peer block recomputation.
 
-    Учитывается и общий бюджет узла, и бюджет конкретного пира: один пир не
-    должен выжигать узел, а узел — отказывать всем из-за одного адреса.
-    Попытка списывается при выдаче: стоимость платится даже если пересчёт не
-    сойдётся, иначе отказ дешевле успеха и лимит обходится.
+    Both the node budget and the per-peer budget are counted: one peer must not
+    burn the node, and the node must not refuse everyone because of one address.
+    The attempt is charged on issue: the cost is paid even if recomputation does
+    not match, otherwise refusal is cheaper than success and the limit is bypassed.
     """
     now = time.time()
     key = str(peer or "")
@@ -3477,20 +3477,20 @@ def _peer_verify_budget_ok(peer: str = "") -> bool:
 
 
 def _reset_peer_verify_budget() -> None:
-    """Сброс бюджета (тесты, диагностика)."""
+    """Reset the budget (tests, diagnostics)."""
     with _PEER_VERIFY_LOCK:
         _PEER_VERIFY_HITS.clear()
         _PEER_VERIFY_BY_PEER.clear()
 
 
-# ---------- история ключей: Sybil-бюджет (аудит-20, M-01) ----------
-# Принятая работа — единственная валюта, которой Sybil не запасается бесплатно.
-# Файл узла: RESULTS_ROOT/workers_history.json, ключ — pubkey_hash (стабилен
-# после рестарта и перерегистрации), иначе worker_id.
+# ---------- key history: Sybil budget (audit 20, M-01) ----------
+# Accepted work is the only currency Sybil cannot stockpile for free.
+# Node file: RESULTS_ROOT/workers_history.json, key - pubkey_hash (stable
+# after restart and re-registration), otherwise worker_id.
 _WORKER_HISTORY_LOCK = threading.Lock()
 _WORKER_HISTORY: dict[str, dict] = {}
 _WORKER_HISTORY_STAMP: tuple = ()
-_WORKER_HISTORY_MAX = 5000          # потолок памяти и файла
+_WORKER_HISTORY_MAX = 5000          # memory and file cap
 
 
 def _worker_history_path() -> str:
@@ -3498,7 +3498,7 @@ def _worker_history_path() -> str:
 
 
 def _worker_history_key(worker_id: str) -> str:
-    """Стабильный ключ истории: хэш публичного ключа, иначе worker_id."""
+    """Stable history key: public key hash, otherwise worker_id."""
     rec = registered_workers.get(str(worker_id)) or {}
     return str(rec.get("pubkey_hash") or worker_id or "")
 
@@ -3513,7 +3513,7 @@ def _history_stamp() -> tuple:
 
 
 def _load_worker_history() -> dict[str, dict]:
-    """История работ с кэшем по (путь, mtime, размер). Вызывать под локом."""
+    """Work history cached by (path, mtime, size). Call under the lock."""
     global _WORKER_HISTORY, _WORKER_HISTORY_STAMP
     stamp = _history_stamp()
     if stamp == _WORKER_HISTORY_STAMP:
@@ -3536,7 +3536,7 @@ def _load_worker_history() -> dict[str, dict]:
 
 
 def _save_worker_history(data: dict[str, dict]) -> None:
-    """Атомарная запись; ошибка диска не должна ломать приёмку."""
+    """Atomic write; a disk error must not break acceptance."""
     path = _worker_history_path()
     tmp = path + ".tmp"
     try:
@@ -3545,7 +3545,7 @@ def _save_worker_history(data: dict[str, dict]) -> None:
             json.dump(data, f, ensure_ascii=False, sort_keys=True)
         os.replace(tmp, path)
     except OSError as e:
-        print(f"[Master] ! история воркеров не сохраняется: {e}")
+        print(f"[Master] ! worker history is not saved: {e}")
         return
     global _WORKER_HISTORY_STAMP
     _WORKER_HISTORY_STAMP = _history_stamp()
@@ -3561,7 +3561,7 @@ def _worker_has_history(worker_id: str) -> bool:
 
 
 def _note_worker_accepted(worker_id: str) -> None:
-    """+1 принятая работа: ключ переходит на полную квоту."""
+    """+1 accepted job: the key moves to the full quota."""
     key = _worker_history_key(worker_id)
     if not key:
         return
@@ -3581,17 +3581,17 @@ def _note_worker_accepted(worker_id: str) -> None:
 
 
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
-    """Квота приёмок: воркер (по типу пути), IP и узел целиком.
+    """Acceptance quota: worker (by path kind), IP and the whole node.
 
-    Каждая приёмка — прогон CP2K, поэтому бюджет узла и IP общий для обоих
-    путей (ready и обычного): иначе обычный путь обходил бы любые лимиты.
-    Пер-воркерное окно своё: ready (чужие кадры) и normal (свои задания)
-    имеют разную цену для мастера.
+    Every acceptance is a CP2K run, so the node and IP budgets are shared by both
+    paths (ready and normal): otherwise the normal path would bypass any limit.
+    The per-worker window is its own: ready (foreign frames) and normal (own tasks)
+    cost the master differently.
 
-    Ключ без истории (ни одного принятого блока) получает маленькое окно и
-    маленький общий пул — Sybil-бюджет (аудит-20, M-01). Остаток часового
-    бюджета зарезервирован за ключами с историей: сколько бы бесплатных
-    ключей ни наплодили, выжечь можно не больше NEW_KEY_*.
+    A key without history (no accepted block) gets a small window and a small
+    shared pool - the Sybil budget (audit 20, M-01). The rest of the hourly
+    budget is reserved for keys with history: no matter how many free keys are
+    created, they can burn no more than NEW_KEY_*.
     """
     trusted = _worker_has_history(worker_id)
     per_hour = READY_QUOTA_PER_HOUR if kind == "ready" else VERIFY_QUOTA_PER_HOUR
