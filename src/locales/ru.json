@@ -21,5 +21,15 @@
   "Quota exhausted": "Квота исчерпана",
   "failed to write": "не удалось записать",
   "signal received": "Получен сигнал",
-  "config.json is missing required parameters": "В config.json отсутствуют обязательные параметры"
+  "config.json is missing required parameters": "В config.json отсутствуют обязательные параметры",
+  "slug: latin letters, digits, . _ - (e.g. cu3, al2o3).": "слаг: латиница, цифры, . _ - (например cu3, al2o3).",
+  "The formula is set in system.composition, not in the name": "Формула задаётся в system.composition, а не в имени",
+  "set the composition, e.g. {'Al': 2, 'O': 3}": "задайте состав, например {'Al': 2, 'O': 3}",
+  "system chemistry": "химия системы",
+  "could not read": "не прочитан",
+  "System charge": "Заряд системы",
+  "chain charge": "заряд цепочки",
+  "configuration": "конфигурации",
+  "charge is part of block_id and changes the electrons of the system.": "заряд входит в block_id и меняет электроны системы.",
+  "Charge matches the chain": "Заряд совпадает с цепочкой"
 }

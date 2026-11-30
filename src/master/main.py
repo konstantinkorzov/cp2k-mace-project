@@ -340,25 +340,25 @@ def load_config(path: str, results_root: str | None = None) -> Config:
         RESULTS_ROOT = os.path.abspath(results_root)
     cfg = Config.load(path)
 
-    # Генерацию делает воркер; мастер передаёт только диаметр атома (он же
-    # определяет min/max расстояние в _check_geometry — параметр консенсуса,
-    # поэтому живёт в system, а не в общих настройках).
+    # Generation is done by the worker; the master passes only the atom diameter (it
+    # also defines min/max distance in _check_geometry - a consensus parameter,
+    # hence it lives in system, not in shared settings).
     cfg["cell_size"] = float(cp2k_runner.CP2K_PARAMS["min_cell_size"])
 
     cfg.setdefault("hartree_to_ev", HARTREE_TO_EV)
     cfg.setdefault("hartree_bohr_to_ev_ang", HARTREE_BOHR_TO_EV_ANG)
     cfg.setdefault("cp2k_cmd", "cp2k")
     cfg.setdefault("verbose_cp2k", True)
-    # Приёмка всегда одна: по -RESTART.wfn. Число шагов SCF на приёмку, требование
-    # подтверждения чтения restart — константы в cp2k_runner.py (RESTART_VERIFY_SCF).
-    cfg.setdefault("restart_max_mb", 50)                  # лимит размера принятого wfn
+    # Acceptance is always one: by -RESTART.wfn. The SCF step count and the restart
+    # read confirmation are constants in cp2k_runner.py (RESTART_VERIFY_SCF).
+    cfg.setdefault("restart_max_mb", 50)                  # accepted wfn size cap
 
-    # Мастеру обязательно нужно описание системы
+    # The master needs a system description
     _require(cfg, ["system"])
 
     system = cfg.get("system") or {}
-    # 3 знака, усечение — см. consensus.DIAMETER_DECIMALS. Значение сразу
-    # канонично: оно уходит и в генератор, и в заголовок, и в config воркера.
+    # 3 digits, truncation - see consensus.DIAMETER_DECIMALS. The value is already
+    # canonical: it goes to the generator, the header and the worker config.
     try:
         cfg["atom_diameter"] = consensus.canonical_diameter(
             system.get("atom_diameter") or cfg.get("atom_diameter") or 2.0)
@@ -367,26 +367,26 @@ def load_config(path: str, results_root: str | None = None) -> Config:
     name = str(system.get("name") or cfg.get("element") or "Cu")
     if not chain_mod.SYSTEM_RE.match(name):
         raise SystemExit(
-            f"system.name {name!r} — слаг: латиница, цифры, . _ - (например cu3, al2o3). "
-            "Формула задаётся в system.composition, а не в имени")
+            f"system.name {name!r} - " + tr("slug: latin letters, digits, . _ - (e.g. cu3, al2o3).") + " "
+            + tr("The formula is set in system.composition, not in the name"))
     comp = system.get("composition") or cfg.get("composition") or {}
     comp = {str(k): int(v) for k, v in comp.items()}
     if not comp:
         if not chain_mod.SYMBOL_RE.match(name):
             raise SystemExit(
-                f"system.composition не задан, а имя {name!r} не химический символ — "
-                "задайте состав, например {'Al': 2, 'O': 3}")
+                f"system.composition is not set, and the name {name!r} is not a chemical symbol - "
+                + tr("set the composition, e.g. {'Al': 2, 'O': 3}"))
         comp = {name: 1}
-    cfg["element"] = name                 # slug системы: каталог results/<slug> и header
+    cfg["element"] = name                 # system slug: results/<slug> directory and header
     cfg["composition"] = comp
     cfg["formula_size"] = sum(comp.values())
-    # Профиль химии системы: {элемент: базис, потенциал, валентность}. Уходит
-    # в заголовок блока (протокол v9) и в block_id — два узла с разными
-    # справочниками больше не могут посчитать разную химию под одним block_id.
+    # Chemistry profile of the system: {element: basis, potential, valence}. It goes
+    # into the block header (protocol v9) and block_id - two nodes with different
+    # catalogues can no longer compute different chemistry under one block_id.
     try:
         cfg["chemistry"] = cp2k_runner.chemistry_for(comp)
     except (KeyError, ValueError) as e:
-        raise SystemExit(f"химия системы {comp}: {e}")
+        raise SystemExit(f"{tr('system chemistry')} {comp}: {e}")
     cfg.setdefault("charge", 0)
     cfg.setdefault("multiplicity", 0)
     cfg["potential"] = (cp2k_runner.get_potential(next(iter(comp)))
@@ -405,7 +405,7 @@ def load_config(path: str, results_root: str | None = None) -> Config:
     cfg.setdefault("peers", [])
     if not isinstance(cfg["peers"], list):
         cfg["peers"] = [str(cfg["peers"])]
-    # Пиры, добавленные через CLI, живут в своём results-каталоге
+    # Peers added via the CLI live in their own results directory
     cfg["peers_file"] = os.path.join(RESULTS_ROOT, "peers.json")
     if os.path.exists(cfg["peers_file"]):
         try:
@@ -414,7 +414,7 @@ def load_config(path: str, results_root: str | None = None) -> Config:
             if isinstance(extra, list):
                 cfg["peers"] = list(cfg["peers"]) + [p for p in extra if p not in cfg["peers"]]
         except Exception as e:  # noqa: BLE001
-            print(f"[Master] ⚠ не прочитан {cfg['peers_file']}: {e}")
+            print(f"[Master] WARN {tr('could not read')} {cfg['peers_file']}: {e}")
     cfg.setdefault("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS)
     cfg["failed_ids_file"] = os.path.join(element_dir, f"{cfg['element']}_failed_ids.txt")
     cfg["verified_ids_file"] = os.path.join(
@@ -423,7 +423,7 @@ def load_config(path: str, results_root: str | None = None) -> Config:
     cfg["isolated_atom_energy_file"] = os.path.join(
         element_dir, f"{cfg['element']}_isolated_atom_energy.txt"
     )
-    # На каждый элемент — свой кэш E_iso (для соединений вроде Al2O3)
+    # Each element gets its own E_iso cache (for compounds such as Al2O3)
     cfg["isolated_atom_energy_files"] = {
         sym: os.path.join(element_dir, f"{sym}_isolated_atom_energy.txt")
         for sym in comp
@@ -452,23 +452,23 @@ def _chemistry_brief(chem: dict) -> str:
 
 
 def _check_chain_charge() -> None:
-    """Заряд — вход расчёта: сменить его посреди цепочки нельзя."""
+    """Charge is an input of the calculation: it cannot change mid-chain."""
     local = int(CONFIG.get("charge") or 0)
     pinned = chain_mod.chain_header(CONFIG["output_dir"]).get("charge")
     if pinned is None:
-        print(f"[Master] Заряд системы: {local}")
+        print(f"[Master] {tr('System charge')}: {local}")
         return
     if int(pinned) != local:
-        print(f"[Master] ✗ заряд цепочки {pinned} != конфигурации {local}:")
-        print("[Master]   заряд входит в block_id и меняет электроны системы.")
+        print(f"[Master] FAIL {tr('chain charge')} {pinned} != {tr('configuration')} {local}:")
+        print(f"[Master]   {tr('charge is part of block_id and changes the electrons of the system.')}")
         sys.exit(3)
-    print(f"[Master] Заряд совпадает с цепочкой: {local}")
+    print(f"[Master] {tr('Charge matches the chain')}: {local}")
 
 
 def _check_chain_chemistry() -> None:
-    """Химия — свойство цепочки: сменили базис/потенциал — это другая цепочка.
+    """Chemistry is a chain property: change basis/potential and it is another chain.
 
-    Иначе мастер дописывал бы блоки с другим базисом в цепочку, посчитанную
+    Otherwise the master would append blocks with another basis to a chain computed
     другим, и пиры (да и он сам через verify_chain) такой блок отвергали.
     """
     local = CONFIG.get("chemistry") or {}
