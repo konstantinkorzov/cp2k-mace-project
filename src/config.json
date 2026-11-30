@@ -7,43 +7,43 @@
       },
       "atom_diameter": 2.56
     },
-    "help": "Что считаем: name — имя системы (каталог results/<name>, поле в header), composition — формульная единица, atom_diameter — диаметр атома (Å), от него min_dist = diameter, max_dist = 2*diameter. Примеры: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Элементы должны быть в PSEUDOPOTENTIALS (src/cp2k_runner.py)."
+    "help": "What we compute: name is the system name (results/<name> directory, header field), composition is the formula unit, atom_diameter is the atom diameter (A); min_dist = diameter, max_dist = 2*diameter. Examples: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Every element must exist in PSEUDOPOTENTIALS (src/cp2k_runner.py)."
   },
   "charge": {
     "value": 0,
-    "help": "Заряд системы (0 — нейтральная)."
+    "help": "System charge (0 - neutral)."
   },
   "multiplicity": {
     "value": 0,
-    "help": "Мультиплетность (2S+1); 0 — не задавать, CP2K выберет по чётности электронов."
+    "help": "Multiplicity (2S+1); 0 - do not set, CP2K picks it from electron parity."
   },
   "port": {
     "value": 8000,
-    "help": "Порт, на котором мастер слушает HTTP API. Используется, если не задан --port; панель берёт его как порт по умолчанию."
+    "help": "Port the master listens on for the HTTP API. Used when --port is not given; the panel takes it as the default port."
   },
   "peers": {
     "value": [],
-    "help": "URL других мастеров для синхронизации цепочки, напр. ['http://127.0.0.1:8001']. Также --peer и MASTER_PEERS."
+    "help": "URLs of other masters for chain sync, e.g. ['http://127.0.0.1:8001']. Also --peer and MASTER_PEERS."
   },
   "verbose_cp2k": {
     "value": true,
-    "help": "Печатать ключевые строки вывода CP2K в реальном времени."
+    "help": "Print key CP2K output lines in real time."
   },
   "restart_max_mb": {
     "value": 512,
-    "help": "Лимит размера принятого файла состояния (-RESTART.wfn), МБ. Для 55+ атомов wfn заметно больше, чем у димера."
+    "help": "Size cap for an accepted state file (-RESTART.wfn), MB. For 55+ atoms the wfn is much larger than for the dimer."
   },
   "cp2k_timeout_sec": {
     "value": 3600,
-    "help": "Таймаут одного прогона CP2K, секунды (1 ч). Для димера хватает с запасом; для десятков атомов увеличьте (не параметр консенсуса — у каждого мастера свой)."
+    "help": "Timeout of one CP2K run, seconds (1 h). Enough for the dimer with margin; raise it for dozens of atoms (not a consensus parameter - each master has its own)."
   },
   "task_timeout_sec": {
     "value": 7200,
-    "help": "Жёсткий предел удержания задачи за воркером (2 ч). Должен быть больше cp2k_timeout_sec. Обычно задача возвращается раньше — через 3 минуты, если воркер перестал слать heartbeat; это значение — только предохранитель."
+    "help": "Hard limit on holding a task by a worker (2 h). Must exceed cp2k_timeout_sec. Usually a task returns much earlier - after 3 minutes without a heartbeat; this value is only a safeguard."
   },
   "coinbase_confirmations": {
     "value": 1,
-    "help": "Сколько блоков должно пройти, чтобы выход coinbase стал доступен для ОБЫЧНЫХ переводов (по умолчанию 1). Это настройка кошелька: python3 src/wallet.py --set-confirmations N. ВАЖНО: зрелость coinbase внутри блока — консенсус (COINBASE_MATURITY = 1 в src/consensus.py), этот ключ её НЕ меняет."
+    "help": "How many blocks must pass before a coinbase output becomes available for REGULAR transfers (default 1). This is a wallet setting: python3 src/wallet.py --set-confirmations N. IMPORTANT: coinbase maturity inside a block is consensus (COINBASE_MATURITY = 1 in src/consensus.py); this key does NOT change it."
   },
   "cluster": {
     "value": {
@@ -70,28 +70,28 @@
       },
       "help": {
         "limits": {
-          "max_registered_workers": "Сколько воркеров мастер держит в памяти. Для кластера поднять (например 1000+): каждый воркер — запись с ключом и сессиями.",
-          "reg_limit_per_ip": "Запросов регистрации (challenge+register) в минуту с одного IP. За NAT все узлы кластера делят один IP — на кластере поднять.",
-          "verify_max_concurrent": "Сколько проверок CP2K идёт одновременно. 0 — авто: min(ядра/8, RAM_ГБ/7). Одна проверка при n=2 занимает ~6.5 ГБ.",
-          "verify_quota_per_hour": "Квота обычных приёмок на воркера в час (свои задания). Каждая приёмка — прогон CP2K у мастера.",
-          "ready_quota_per_hour": "Квота ready-приёмок на воркера в час (кадры, посчитанные для другого мастера).",
-          "ready_quota_total_per_hour": "Общий бюджет приёмок узла в час (оба пути вместе) — главный ограничитель CPU. Поднимать вместе с железом.",
-          "ready_quota_per_ip_per_hour": "Квота приёмок на один IP в час. 0 — не ограничивать (доверенная сеть или кластер за одним NAT).",
-          "new_key_ready_per_hour": "Ready-приёмок в час ключу без истории (ни одного принятого блока). Sybil-бюджет: регистрация бесплатна.",
-          "new_key_verify_per_hour": "Обычных приёмок в час ключу без истории.",
-          "new_key_total_per_hour": "Суммарный бюджет новых ключей на узел в час — резерв остального бюджета ключам с историей.",
-          "new_key_ip_per_hour": "Приёмок новых ключей с одного IP в час.",
-          "tx_submit_per_min": "Сколько транзакций в минуту принимается с одного IP.",
-          "chain_read_per_min": "Сколько запросов к /chain/block и /chain/blob в минуту с одного IP.",
-          "peers_per_min": "Сколько запросов к /peers в минуту с одного IP."
+          "max_registered_workers": "How many workers the master keeps in memory. Raise it for a cluster (e.g. 1000+): each worker is a record with a key and sessions.",
+          "reg_limit_per_ip": "Registration requests (challenge+register) per minute from one IP. Behind NAT all cluster nodes share one IP - raise it on a cluster.",
+          "verify_max_concurrent": "How many CP2K verifications run at once. 0 - auto: min(cores/8, RAM_GB/7). One verification at n=2 takes ~6.5 GB.",
+          "verify_quota_per_hour": "Hourly quota of normal acceptances per worker (own tasks). Each acceptance is a CP2K run on the master.",
+          "ready_quota_per_hour": "Hourly quota of ready acceptances per worker (frames computed for another master).",
+          "ready_quota_total_per_hour": "Hourly acceptance budget of the whole node (both paths) - the main CPU limiter. Raise it together with the hardware.",
+          "ready_quota_per_ip_per_hour": "Hourly acceptance quota per IP. 0 - unlimited (trusted network or a cluster behind one NAT).",
+          "new_key_ready_per_hour": "Ready acceptances per hour for a key without history (no accepted block yet). Sybil budget: registration is free.",
+          "new_key_verify_per_hour": "Normal acceptances per hour for a key without history.",
+          "new_key_total_per_hour": "Total hourly budget of new keys on the node - the rest is reserved for keys with history.",
+          "new_key_ip_per_hour": "Acceptances of new keys from one IP per hour.",
+          "tx_submit_per_min": "Transactions per minute accepted from one IP.",
+          "chain_read_per_min": "Requests to /chain/block and /chain/blob per minute from one IP.",
+          "peers_per_min": "Requests to /peers per minute from one IP."
         },
         "execution": {
-          "mpi_ranks": "Сколько MPI-рангов даёт CP2K на ЭТОМ узле (>1 — запуск через mpirun/srun). В блок не пишется и консенсусом не проверяется (v8).",
-          "omp_threads": "OMP-потоков на ранг; 0 — авто (ядра / ранги). Локальная настройка производительности.",
-          "print_level": "Детальность лога CP2K (LOW/DEBUG). Влияет на разбор лога и его размер."
+          "mpi_ranks": "How many MPI ranks CP2K gets on THIS node (>1 - launch via mpirun/srun). Not written into a block and not checked by consensus (v8).",
+          "omp_threads": "OMP threads per rank; 0 - auto (cores / ranks). Local performance setting.",
+          "print_level": "CP2K log verbosity (LOW/DEBUG). Affects log parsing and size."
         }
       }
     },
-    "help": "Настройки узла для кластера/суперкомпьютера (политика, НЕ консенсус). limits — сколько воркеров помнить и сколько запросов/проверок в час пускать (env MASTER_* важнее: MASTER_MAX_WORKERS, MASTER_VERIFY_CONCURRENCY, MASTER_VERIFY_QUOTA_PER_HOUR, MASTER_READY_QUOTA_TOTAL_PER_HOUR, MASTER_READY_QUOTA_PER_IP, MASTER_TX_PER_MIN, MASTER_CHAIN_PER_MIN, MASTER_PEERS_PER_MIN). verify_max_concurrent = 0 — авто по CPU/RAM (7 ГБ и 8 ядер на прогон). execution — ранги MPI, OMP-потоки и print_level ЭТОГО узла: в блок не попадают, консенсусом не проверяются (env MASTER_MPI_RANKS / WORKER_MPI_RANKS и т.п.). Пояснение к каждому ключу — в cluster.value.help."
+    "help": "Node settings for a cluster/supercomputer (policy, NOT consensus). limits - how many workers to remember and how many requests/verifications per hour to allow (env MASTER_* wins: MASTER_MAX_WORKERS, MASTER_VERIFY_CONCURRENCY, MASTER_VERIFY_QUOTA_PER_HOUR, MASTER_READY_QUOTA_TOTAL_PER_HOUR, MASTER_READY_QUOTA_PER_IP, MASTER_TX_PER_MIN, MASTER_CHAIN_PER_MIN, MASTER_PEERS_PER_MIN). verify_max_concurrent = 0 - auto by CPU/RAM (7 GB and 8 cores per run). execution - MPI ranks, OMP threads and print_level of THIS node: they never enter a block and are not checked by consensus (env MASTER_MPI_RANKS / WORKER_MPI_RANKS etc.). Each key is explained in cluster.value.help."
   }
 }

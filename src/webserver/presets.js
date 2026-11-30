@@ -17,7 +17,7 @@ function loadElements() {
     for (const [symbol, d] of Object.entries(raw.elements || {})) {
         list.push({
             symbol,
-            name_ru: d.name_ru || symbol,
+            name: d.name || symbol,
             atom_diameter: d.atom_diameter,
             pseudopotential: d.pseudopotential,
             valence: d.valence,

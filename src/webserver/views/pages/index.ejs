@@ -1252,7 +1252,7 @@ function applyChains(chains, current) {
   const rows = [];
   for (const el of ELEMENT_LIST) {
     const c = byName.get(el.symbol);
-    const label = `${el.name_ru} (${el.symbol})`;
+    const label = `${el.name} (${el.symbol})`;
     rows.push(`<option value="${esc(el.symbol)}">${esc(label)}`
       + (c ? ` — ${numText(c.height)} ${blocksWord(c.height)}` : ' — цепочки ещё нет') + '</option>');
     byName.delete(el.symbol);
@@ -1413,14 +1413,14 @@ async function loadElements() {
   const master = $('#m-element');
   if (master) {
     master.innerHTML = ELEMENT_LIST.map((el) =>
-      `<option value="${esc(el.symbol)}">${esc(el.name_ru)} (${esc(el.symbol)})</option>`).join('')
+      `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('')
       + '<option value="__config__">Config.json — свой состав</option>';
     master.value = ELEMENT_LIST.some((el) => el.symbol === 'Cu') ? 'Cu' : (ELEMENT_LIST[0] || {}).symbol;
   }
   const mace = $('#mace-element');
   if (mace) {
     mace.innerHTML = ELEMENT_LIST.map((el) =>
-      `<option value="${esc(el.symbol)}">${esc(el.name_ru)} (${esc(el.symbol)})</option>`).join('');
+      `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('');
   }
   if (walletState && walletState.chains) {
     applyChains(walletState.chains, walletState.element);

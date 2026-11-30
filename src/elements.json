@@ -1,270 +1,272 @@
 {
   "_comment": [
-    "Справочник элементов — единственный источник правды для панели и CP2K.",
-    "atom_diameter: длина связи в простом веществе (Å); в заголовке блока пишется",
-    "  строкой с ровно 3 знаками (\"2.560\"), тоньше — физически бессмысленно.",
-    "  Для металлов — металлическая длина связи, для неметаллов — удвоенный",
-    "  ковалентный радиус. Для генератора это min_dist, max_dist = 2 x диаметр.",
-    "  Попадает в заголовок блока и в block_id, поэтому у всех мастеров одной",
-    "  цепочки он обязан совпадать; сменить его на середине нельзя.",
-    "pseudopotential: имя потенциала из GTH_POTENTIALS (CP2K), например GTH-PBE-q11.",
-    "valence: число валентных электронов (q-число из имени потенциала).",
-    "basis: имя базиса из BASIS_MOLOPT для ЭТОГО элемента (поле в записи элемента",
-    "  главнее общего basis ниже). Базис и потенциал уходят в заголовок блока",
-    "  (протокол v9): тот же элемент с другим базисом — ДРУГАЯ цепочка.",
-    "  На старте мастер сверяет имена с файлами данных CP2K (BASIS_MOLOPT,",
-    "  GTH_POTENTIALS) и собирает пробный .inp без запуска CP2K.",
-    "basis (верхний уровень): базис по умолчанию для элементов, которых нет",
-    "  в справочнике (составные системы вроде Al2O3 задаются в config.json).",
-    "Составные системы (Al2O3, NaCl) сюда не входят: их задают в src/config.json",
-    "  вручную (composition), потенциалы берутся из этого же справочника."
+    "Element catalogue - the single source of truth for the panel and CP2K.",
+    "atom_diameter: bond length in the simple substance (A); it is written into",
+    "  the block header as a string with exactly 3 digits (\"2.560\"); finer is",
+    "  physically meaningless. For metals - the metallic bond length, for",
+    "  non-metals - twice the covalent radius. For the generator this is",
+    "  min_dist, and max_dist = 2 x diameter. It is part of the block header and",
+    "  block_id, so it must match on every master of a chain; it cannot be",
+    "  changed in the middle of a chain.",
+    "pseudopotential: potential name from GTH_POTENTIALS (CP2K), e.g. GTH-PBE-q11.",
+    "valence: number of valence electrons (the q number from the potential name).",
+    "basis: BASIS_MOLOPT basis name for THIS element (the per-element field wins",
+    "  over the top-level basis below). Basis and potential enter the block",
+    "  header (protocol v9): the same element with another basis is ANOTHER chain.",
+    "  At startup the master checks the names against the CP2K data files",
+    "  (BASIS_MOLOPT, GTH_POTENTIALS) and builds a trial .inp without running CP2K.",
+    "basis (top level): default basis for elements missing from the catalogue",
+    "(composite systems such as Al2O3 are set in config.json).",
+    "Composite systems (Al2O3, NaCl) are not listed here: they are configured",
+    "  manually in src/config.json (composition); potentials come from this",
+    "  catalogue."
   ],
   "basis": "DZVP-MOLOPT-SR-GTH",
   "elements": {
     "H": {
-      "name_ru": "Водород",
       "atom_diameter": 0.62,
       "pseudopotential": "GTH-PBE-q1",
       "valence": 1,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Hydrogen"
     },
     "He": {
-      "name_ru": "Гелий",
       "atom_diameter": 0.56,
       "pseudopotential": "GTH-PBE-q2",
       "valence": 2,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Helium"
     },
     "Li": {
-      "name_ru": "Литий",
       "atom_diameter": 3.04,
       "pseudopotential": "GTH-PBE-q3",
       "valence": 3,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Lithium"
     },
     "Be": {
-      "name_ru": "Бериллий",
       "atom_diameter": 2.22,
       "pseudopotential": "GTH-PBE-q4",
       "valence": 4,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Beryllium"
     },
     "B": {
-      "name_ru": "Бор",
       "atom_diameter": 1.68,
       "pseudopotential": "GTH-PBE-q3",
       "valence": 3,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Boron"
     },
     "C": {
-      "name_ru": "Углерод",
       "atom_diameter": 1.52,
       "pseudopotential": "GTH-PBE-q4",
       "valence": 4,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Carbon"
     },
     "N": {
-      "name_ru": "Азот",
       "atom_diameter": 1.42,
       "pseudopotential": "GTH-PBE-q5",
       "valence": 5,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Nitrogen"
     },
     "O": {
-      "name_ru": "Кислород",
       "atom_diameter": 1.32,
       "pseudopotential": "GTH-PBE-q6",
       "valence": 6,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Oxygen"
     },
     "F": {
-      "name_ru": "Фтор",
       "atom_diameter": 1.14,
       "pseudopotential": "GTH-PBE-q7",
       "valence": 7,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Fluorine"
     },
     "Ne": {
-      "name_ru": "Неон",
       "atom_diameter": 1.16,
       "pseudopotential": "GTH-PBE-q8",
       "valence": 8,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Neon"
     },
     "Na": {
-      "name_ru": "Натрий",
       "atom_diameter": 3.72,
       "pseudopotential": "GTH-PBE-q9",
       "valence": 9,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Sodium"
     },
     "Mg": {
-      "name_ru": "Магний",
       "atom_diameter": 3.2,
       "pseudopotential": "GTH-PBE-q10",
       "valence": 10,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Magnesium"
     },
     "Al": {
-      "name_ru": "Алюминий",
       "atom_diameter": 2.86,
       "pseudopotential": "GTH-PBE-q3",
       "valence": 3,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Aluminium"
     },
     "Si": {
-      "name_ru": "Кремний",
       "atom_diameter": 2.22,
       "pseudopotential": "GTH-PBE-q4",
       "valence": 4,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Silicon"
     },
     "P": {
-      "name_ru": "Фосфор",
       "atom_diameter": 2.14,
       "pseudopotential": "GTH-PBE-q5",
       "valence": 5,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Phosphorus"
     },
     "S": {
-      "name_ru": "Сера",
       "atom_diameter": 2.1,
       "pseudopotential": "GTH-PBE-q6",
       "valence": 6,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Sulfur"
     },
     "Cl": {
-      "name_ru": "Хлор",
       "atom_diameter": 2.04,
       "pseudopotential": "GTH-PBE-q7",
       "valence": 7,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Chlorine"
     },
     "Ar": {
-      "name_ru": "Аргон",
       "atom_diameter": 2.12,
       "pseudopotential": "GTH-PBE-q8",
       "valence": 8,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Argon"
     },
     "K": {
-      "name_ru": "Калий",
       "atom_diameter": 4.62,
       "pseudopotential": "GTH-PBE-q9",
       "valence": 9,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Potassium"
     },
     "Ca": {
-      "name_ru": "Кальций",
       "atom_diameter": 3.93,
       "pseudopotential": "GTH-PBE-q10",
       "valence": 10,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Calcium"
     },
     "Ti": {
-      "name_ru": "Титан",
       "atom_diameter": 2.95,
       "pseudopotential": "GTH-PBE-q12",
       "valence": 12,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Titanium"
     },
     "V": {
-      "name_ru": "Ванадий",
       "atom_diameter": 2.62,
       "pseudopotential": "GTH-PBE-q13",
       "valence": 13,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Vanadium"
     },
     "Cr": {
-      "name_ru": "Хром",
       "atom_diameter": 2.5,
       "pseudopotential": "GTH-PBE-q14",
       "valence": 14,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Chromium"
     },
     "Mn": {
-      "name_ru": "Марганец",
       "atom_diameter": 2.73,
       "pseudopotential": "GTH-PBE-q15",
       "valence": 15,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Manganese"
     },
     "Fe": {
-      "name_ru": "Железо",
       "atom_diameter": 2.48,
       "pseudopotential": "GTH-PBE-q16",
       "valence": 16,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Iron"
     },
     "Co": {
-      "name_ru": "Кобальт",
       "atom_diameter": 2.5,
       "pseudopotential": "GTH-PBE-q17",
       "valence": 17,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Cobalt"
     },
     "Ni": {
-      "name_ru": "Никель",
       "atom_diameter": 2.49,
       "pseudopotential": "GTH-PBE-q18",
       "valence": 18,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Nickel"
     },
     "Cu": {
-      "name_ru": "Медь",
       "atom_diameter": 2.56,
       "pseudopotential": "GTH-PBE-q11",
       "valence": 11,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Copper"
     },
     "Zn": {
-      "name_ru": "Цинк",
       "atom_diameter": 2.66,
       "pseudopotential": "GTH-PBE-q12",
       "valence": 12,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Zinc"
     },
     "Br": {
-      "name_ru": "Бром",
       "atom_diameter": 2.4,
       "pseudopotential": "GTH-PBE-q7",
       "valence": 7,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Bromine"
     },
     "Kr": {
-      "name_ru": "Криптон",
       "atom_diameter": 2.32,
       "pseudopotential": "GTH-PBE-q8",
       "valence": 8,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Krypton"
     },
     "Ag": {
-      "name_ru": "Серебро",
       "atom_diameter": 2.89,
       "pseudopotential": "GTH-PBE-q11",
       "valence": 11,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Silver"
     },
     "Cd": {
-      "name_ru": "Кадмий",
       "atom_diameter": 2.98,
       "pseudopotential": "GTH-PBE-q12",
       "valence": 12,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Cadmium"
     },
     "I": {
-      "name_ru": "Иод",
       "atom_diameter": 2.78,
       "pseudopotential": "GTH-PBE-q7",
       "valence": 7,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Iodine"
     },
     "Au": {
-      "name_ru": "Золото",
       "atom_diameter": 2.88,
       "pseudopotential": "GTH-PBE-q11",
       "valence": 11,
-      "basis": "DZVP-MOLOPT-SR-GTH"
+      "basis": "DZVP-MOLOPT-SR-GTH",
+      "name": "Gold"
     }
   }
 }
