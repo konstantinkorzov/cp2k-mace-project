@@ -87,6 +87,7 @@ import consensus
 import reasons as rc
 from dftnet.master import peer_budget
 from dftnet.master import quotas
+from dftnet.master import state_quota
 
 try:                     # transport encryption requires cryptography
     import secure
@@ -832,129 +833,43 @@ INCOMING_MAX_BYTES = _env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
 INCOMING_MIN_AGE_SEC = 1800
 
 
+_STATE_QUOTA = state_quota.StateQuota()
+# Compatibility aliases: the same objects as the state quota (tests poke them).
+_STATE_HITS = _STATE_QUOTA.hits
+_STATE_HITS_IP = _STATE_QUOTA.ip_hits
+_STATE_HITS_ALL = _STATE_QUOTA.total
+
+
 def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
-    """Quotas of /submit-state: (worker, IP, node, incoming) per hour.
-
-    The budget is derived from the largest state, not taken as a constant:
-    max_state_bytes(n) grows as n^2, and at n >= 724 the fixed 2 GiB is less than
-    ONE honest file - the upload was rejected with 413 before the master saw the
-    content, and the node could not accept a valid block (audit 20, H-02). The
-    constants remain a floor for small systems; env
-    MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES raises this floor.
-
-    n_atoms=None - without a size correction (old behaviour: directory cleanup,
-    manual/admin calls, tests).
-    """
-    if n_atoms is None or int(n_atoms) <= 0:
-        return (STATE_QUOTA_BYTES_HOUR, STATE_QUOTA_PER_IP_HOUR,
-                STATE_QUOTA_TOTAL_HOUR, INCOMING_MAX_BYTES)
-    one = consensus.max_state_bytes(int(n_atoms))
-    return (max(STATE_QUOTA_BYTES_HOUR, 2 * one),    # one submission + one retry
-                    max(STATE_QUOTA_PER_IP_HOUR, 4 * one),   # two workers from one IP
-                    max(STATE_QUOTA_TOTAL_HOUR, 8 * one),    # several submissions per hour
-                    max(INCOMING_MAX_BYTES, 3 * one))        # fresh + acceptance
-
-
-_STATE_HITS: dict[str, list[tuple[float, int]]] = {}
-_STATE_HITS_IP: dict[str, list[tuple[float, int]]] = {}
-_STATE_HITS_ALL: list[tuple[float, int]] = []
-_STATE_LOCK = threading.Lock()
-_STATE_WINDOW_SEC = 3600
+    """(worker, IP, node, incoming) floors raised by max_state_bytes(n)."""
+    return state_quota.limits(
+        n_atoms,
+        (STATE_QUOTA_BYTES_HOUR, STATE_QUOTA_PER_IP_HOUR,
+         STATE_QUOTA_TOTAL_HOUR, INCOMING_MAX_BYTES))
 
 
 def _state_quota_left(worker_id: str, ip: str | None = None,
                       n_atoms: int | None = None) -> int:
-    """How many bytes may still be uploaded (minimum over three windows).
-
-    n_atoms - size of the current system: window limits are computed from
-    max_state_bytes(n) (audit 20, H-02).
-    """
-    quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
-    now = time.time()
-    wid = str(worker_id)
-    ip = str(ip or "")
-    with _STATE_LOCK:
-        hits = [(t, n) for t, n in _STATE_HITS.get(wid, [])
-                if now - t < _STATE_WINDOW_SEC]
-        ip_hits = [(t, n) for t, n in _STATE_HITS_IP.get(ip, [])
-                   if now - t < _STATE_WINDOW_SEC] if ip else []
-        all_hits = [(t, n) for t, n in _STATE_HITS_ALL
-                    if now - t < _STATE_WINDOW_SEC]
-        left_w = quota_w - sum(n for _t, n in hits)
-        left_ip = (quota_ip - sum(n for _t, n in ip_hits)
-                   if ip else left_w)
-        left_all = quota_all - sum(n for _t, n in all_hits)
-    return max(0, int(min(left_w, left_ip, left_all)))
+    """How many bytes may still be uploaded (minimum of the three windows)."""
+    return _STATE_QUOTA.left(worker_id, ip, _state_limits(n_atoms)[:3])
 
 
 def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> None:
-    """Return an unused quota reservation (a negative entry in the window)."""
-    size = int(size)
-    if size <= 0:
-        return
-    now = time.time()
-    wid = str(worker_id)
-    ip = str(ip or "")
-    with _STATE_LOCK:
-        _STATE_HITS.setdefault(wid, []).append((now, -size))
-        if ip:
-            _STATE_HITS_IP.setdefault(ip, []).append((now, -size))
-        _STATE_HITS_ALL.append((now, -size))
+    """Return an unused quota reservation."""
+    _STATE_QUOTA.refund(worker_id, size, ip)
 
 
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                     dry_run: bool = False,
                     n_atoms: int | None = None) -> bool:
-    """Three hourly windows: worker, IP and the whole node.
+    """Three hourly windows: worker, IP and the whole node."""
+    return _STATE_QUOTA.ok(worker_id, size, ip, _state_limits(n_atoms)[:3],
+                           dry_run=dry_run)
 
-    dry_run - check the budget without charging: a single upload is checked
-    both by Content-Length and by fact; it used to be charged twice and an honest
-    worker hit 429 at half the budget (audit 11, F-06).
 
-    n_atoms - size of the current system: windows are computed from max_state_bytes(n),
-    otherwise a state at n >= 724 does not fit the fixed quota
-    (audit 20, H-02).
-    """
-    quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
-    now = time.time()
-    size = int(size)
-    wid = str(worker_id)
-    ip = str(ip or "")
-    with _STATE_LOCK:
-        hits = [(t, n) for t, n in _STATE_HITS.get(wid, [])
-                if now - t < _STATE_WINDOW_SEC]
-        ip_hits = [(t, n) for t, n in _STATE_HITS_IP.get(ip, [])
-                   if now - t < _STATE_WINDOW_SEC] if ip else []
-        all_hits = [(t, n) for t, n in _STATE_HITS_ALL
-                    if now - t < _STATE_WINDOW_SEC]
-        over = (sum(n for _t, n in hits) + size > quota_w
-                or (bool(ip) and sum(n for _t, n in ip_hits) + size
-                    > quota_ip)
-                or sum(n for _t, n in all_hits) + size > quota_all)
-        if over:
-            _STATE_HITS[wid] = hits
-            if ip:
-                _STATE_HITS_IP[ip] = ip_hits
-            _STATE_HITS_ALL[:] = all_hits
-            return False
-        if dry_run:
-            return True
-        hits.append((now, size))
-        all_hits.append((now, size))
-        if ip:
-            ip_hits.append((now, size))
-        _STATE_HITS[wid] = hits
-        if ip:
-            _STATE_HITS_IP[ip] = ip_hits
-        _STATE_HITS_ALL[:] = all_hits
-        # Do not accumulate expired windows (as with acceptance quotas).
-        for k, v in list(_STATE_HITS.items()):
-            if not v:
-                _STATE_HITS.pop(k, None)
-        for k, v in list(_STATE_HITS_IP.items()):
-            if not v:
-                _STATE_HITS_IP.pop(k, None)
-    return True
+
+
+
 
 
 def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
