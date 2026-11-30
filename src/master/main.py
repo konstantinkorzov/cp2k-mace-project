@@ -803,16 +803,16 @@ def _decode_wfn_b64(payload: dict):
     if not raw or not isinstance(raw, str):
         return None
     if len(raw) > (INLINE_STATE_MAX_BYTES * 4) // 3 + 1024:
-        print(f"[Master] ! wfn_b64 {len(raw)} символов > лимита "
-              f"{INLINE_STATE_MAX_BYTES} байт — нужен /submit-state")
+        print(f"[Master] ! wfn_b64 {len(raw)} chars > limit "
+              f"{INLINE_STATE_MAX_BYTES} bytes - /submit-state is required")
         return None
     try:
         data = base64.b64decode(raw, validate=False)
     except Exception:
         return None
     if len(data) > INLINE_STATE_MAX_BYTES:
-        print(f"[Master] ! wfn_b64 {len(data)} байт > лимита "
-              f"{INLINE_STATE_MAX_BYTES} — нужен /submit-state")
+        print(f"[Master] ! wfn_b64 {len(data)} bytes > limit "
+              f"{INLINE_STATE_MAX_BYTES} - /submit-state is required")
         return None
     return data
 
@@ -824,7 +824,7 @@ def _incoming_dir() -> str:
 
 
 def _incoming_state_path(sha) -> str | None:
-    """Путь к состоянию, загруженному через POST /submit-state (по sha256)."""
+    """Path to a state uploaded via POST /submit-state (by sha256)."""
     sha = str(sha or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         return None
@@ -832,15 +832,15 @@ def _incoming_state_path(sha) -> str | None:
     return path if os.path.exists(path) else None
 
 
-# Квоты на загрузку состояний: без них один воркер льёт гигабайты в минуты.
-STATE_RATE_SEC = 10.0                    # не чаще одного состояния в 10 с
+# Quota limits for state uploads: without them one worker uploads gigabytes in minutes.
+STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 
 
 def _env_bytes(name: str, default: int) -> int:
-    """Байты из env; мусор/ноль — значение по умолчанию.
+    """Bytes from env; garbage/zero means the default.
 
-    Нужно, чтобы оператор мог поднять пол квоты под свой диск, не правя код
-    (аудит-20, H-02).
+    Needed so the operator can raise the quota floor for their disk without
+    editing code (audit 20, H-02).
     """
     raw = os.environ.get(name)
     if raw is None:
@@ -852,43 +852,43 @@ def _env_bytes(name: str, default: int) -> int:
     return value if value > 0 else int(default)
 
 
-# Полы квот на загрузку состояний. Сами лимиты считает _state_limits() от
-# max_state_bytes(n): при n ≥ 724 фиксированные 2 ГиБ меньше ОДНОГО честного
-# состояния, и воркер получал 413 на заведомо допустимом файле (аудит-20,
-# H-02). Env MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES задаёт пол.
+# Quota floors for state uploads. The limits themselves are computed by
+# _state_limits() from max_state_bytes(n): at n >= 724 the fixed 2 GiB is less
+# than ONE honest state, and the worker got a 413 on a valid file (audit 20,
+# H-02). Env MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES sets the floor.
 STATE_QUOTA_BYTES_HOUR = _env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR", 2 * 1024 ** 3)
-# Ключ регистрации бесплатен, поэтому квота «на воркера» — не квота: нужен
-# бюджет на IP и на узел, иначе 200 воркеров с одной машины льют диск
-# (аудит-8, M3).
+# Registration is free, so a per-worker quota is no quota: an IP and node
+# budget is needed, otherwise 200 workers from one machine flood the disk
+# (audit 8, M3).
 STATE_QUOTA_PER_IP_HOUR = _env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR", 4 * 1024 ** 3)
 STATE_QUOTA_TOTAL_HOUR = _env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR", 16 * 1024 ** 3)
 INCOMING_MAX_BYTES = _env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
-# Свежие загрузки не вытесняем: между /submit-state и /submit-result проходит
-# до нескольких минут, и удалённый файл ломает честную приёмку.
+# Fresh uploads are not evicted: /submit-state and /submit-result are minutes
+# apart, and a removed file breaks honest acceptance.
 INCOMING_MIN_AGE_SEC = 1800
 
 
 def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
-    """Квоты /submit-state: (воркер, IP, узел, incoming) на час.
+    """Quotas of /submit-state: (worker, IP, node, incoming) per hour.
 
-    Бюджет выводится из состояния максимального размера, а не берётся
-    константой: max_state_bytes(n) растёт как n², и при n ≥ 724 фиксированные
-    2 ГиБ меньше ОДНОГО честного файла — загрузка отбивалась 413 раньше, чем
-    мастер видел содержимое, а узел не мог принять валидный блок (аудит-20,
-    H-02). Константы остаются полом для малых систем; env
-    MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES поднимает этот пол.
+    The budget is derived from the largest state, not taken as a constant:
+    max_state_bytes(n) grows as n^2, and at n >= 724 the fixed 2 GiB is less than
+    ONE honest file - the upload was rejected with 413 before the master saw the
+    content, and the node could not accept a valid block (audit 20, H-02). The
+    constants remain a floor for small systems; env
+    MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES raises this floor.
 
-    n_atoms=None — без поправки на размер (старое поведение: очистка
-    каталога, ручные/админские вызовы, тесты).
+    n_atoms=None - without a size correction (old behaviour: directory cleanup,
+    manual/admin calls, tests).
     """
     if n_atoms is None or int(n_atoms) <= 0:
         return (STATE_QUOTA_BYTES_HOUR, STATE_QUOTA_PER_IP_HOUR,
                 STATE_QUOTA_TOTAL_HOUR, INCOMING_MAX_BYTES)
     one = consensus.max_state_bytes(int(n_atoms))
-    return (max(STATE_QUOTA_BYTES_HOUR, 2 * one),    # сдача + один повтор
-            max(STATE_QUOTA_PER_IP_HOUR, 4 * one),   # два воркера с одного IP
-            max(STATE_QUOTA_TOTAL_HOUR, 8 * one),    # несколько сдач в час
-            max(INCOMING_MAX_BYTES, 3 * one))        # свежие + приёмка
+    return (max(STATE_QUOTA_BYTES_HOUR, 2 * one),    # one submission + one retry
+                    max(STATE_QUOTA_PER_IP_HOUR, 4 * one),   # two workers from one IP
+                    max(STATE_QUOTA_TOTAL_HOUR, 8 * one),    # several submissions per hour
+                    max(INCOMING_MAX_BYTES, 3 * one))        # fresh + acceptance
 
 
 _STATE_HITS: dict[str, list[tuple[float, int]]] = {}
@@ -900,10 +900,10 @@ _STATE_WINDOW_SEC = 3600
 
 def _state_quota_left(worker_id: str, ip: str | None = None,
                       n_atoms: int | None = None) -> int:
-    """Сколько байт ещё можно залить (минимум по трём окнам).
+    """How many bytes may still be uploaded (minimum over three windows).
 
-    n_atoms — размер текущей системы: лимиты окон считаются от
-    max_state_bytes(n) (аудит-20, H-02).
+    n_atoms - size of the current system: window limits are computed from
+    max_state_bytes(n) (audit 20, H-02).
     """
     quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
     now = time.time()
@@ -924,7 +924,7 @@ def _state_quota_left(worker_id: str, ip: str | None = None,
 
 
 def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> None:
-    """Вернуть неиспользованный резерв квоты (отрицательная запись в окне)."""
+    """Return an unused quota reservation (a negative entry in the window)."""
     size = int(size)
     if size <= 0:
         return
@@ -941,15 +941,15 @@ def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> Non
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                     dry_run: bool = False,
                     n_atoms: int | None = None) -> bool:
-    """Три окна по часу: воркер, IP и узел целиком.
+    """Three hourly windows: worker, IP and the whole node.
 
-    dry_run — проверить бюджет, не списывая: одиночная загрузка проверяется
-    и по Content-Length, и по факту; раньше она списывалась дважды и честный
-    воркер упирался в 429 на половине бюджета (аудит-11, F-06).
+    dry_run - check the budget without charging: a single upload is checked
+    both by Content-Length and by fact; it used to be charged twice and an honest
+    worker hit 429 at half the budget (audit 11, F-06).
 
-    n_atoms — размер текущей системы: окна считаются от max_state_bytes(n),
-    иначе состояние при n ≥ 724 не влезает в фиксированную квоту
-    (аудит-20, H-02).
+    n_atoms - size of the current system: windows are computed from max_state_bytes(n),
+    otherwise a state at n >= 724 does not fit the fixed quota
+    (audit 20, H-02).
     """
     quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
     now = time.time()
@@ -983,7 +983,7 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
         if ip:
             _STATE_HITS_IP[ip] = ip_hits
         _STATE_HITS_ALL[:] = all_hits
-        # Просроченные окна не копим (как у квот приёмок).
+        # Do not accumulate expired windows (as with acceptance quotas).
         for k, v in list(_STATE_HITS.items()):
             if not v:
                 _STATE_HITS.pop(k, None)
@@ -995,9 +995,9 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
 
 def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
                    min_age: float = INCOMING_MIN_AGE_SEC) -> int:
-    """Удаляет СТАРЫЕ загрузки, пока каталог не влезет в лимит.
+    """Deletes OLD uploads until the directory fits the limit.
 
-    Файлы моложе min_age не трогаем: между загрузкой состояния и
+    Files younger than min_age are not touched: between a state upload and
     submit-result проходит до нескольких минут, и вытеснение «свежего» файла
     ломает честную приёмку (аудит-8, M3).
     """
