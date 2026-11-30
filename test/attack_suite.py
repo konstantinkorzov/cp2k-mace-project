@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-Стресс-тесты протокола: атаки на блоки, транзакции и приём данных.
+Stress tests of the protocol: attacks on blocks, transactions and data acceptance.
 
-Принцип: каждый тест строит атаку и проверяет, что ПРОТОКОЛ ЕЁ ОТКЛОНЯЕТ.
-Если атака проходит — это уязвимость, и тест падает (exit 1).
+Principle: every test builds an attack and checks that the PROTOCOL REJECTS IT.
+If an attack passes, that is a vulnerability and the test fails (exit 1).
 
     python3 test/attack_suite.py
 
-CP2K не нужен: проверяются правила блоков/транзакций и валидаторы.
+CP2K is not needed: block/transaction rules and validators are checked.
 """
 
 import json
@@ -22,7 +22,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
-# Модули разложены по ролям: master/, worker/, wallet/ внутри src.
+# Modules are laid out by role: master/, worker/, wallet/ inside src.
 for _pkg in ("master", "worker", "wallet"):
     sys.path.insert(0, os.path.join(ROOT, "src", _pkg))
 
@@ -36,12 +36,12 @@ RESULTS = []
 def check(name, ok, extra="", attack=False):
     RESULTS.append((name, bool(ok), attack, extra))
     tag = "OK  " if ok else "FAIL"
-    kind = "атака отбита" if (attack and ok) else ("АТАКА ПРОШЛА" if attack else "")
+    kind = "attack defended" if (attack and ok) else ("ATTACK PASSED" if attack else "")
     print(f"[{tag}] {name} {kind} {extra}")
 
 
 def new_element():
-    """Каталог элемента с именем Cu (verify_block сверяет имя каталога)."""
+    """Element directory named Cu (verify_block compares the directory name)."""
     d = os.path.join(tempfile.mkdtemp(prefix="attack_"), "Cu")
     os.makedirs(d, exist_ok=True)
     return d
@@ -55,7 +55,7 @@ def make_state(element_dir, data=b"fake-wfn-state" * 200):
 
 
 def make_dft(element_dir, n_atoms=2, nonce=0, energy=-42.0):
-    """Геометрия следует из (prev_id, nonce); dim — по высоте (v6)."""
+    """Geometry follows from (prev_id, nonce); dim - by height (v6)."""
     seq = chain.next_seq(element_dir)
     prev = chain.previous_hash(element_dir, seq)
     geom = chain.expected_geometry({
@@ -97,11 +97,11 @@ def sign_tx(tx, seed, pub):
 
 
 def transfer(inputs, outputs):
-    """Перевод с КАНОНИЧЕСКИМИ выходами и меткой цепочки.
+    """A transfer with CANONICAL outputs and a chain tag.
 
-    Раньше не было ни `chain`, ни канонической формы выхода: блок отбивался
-    «транзакция из другой цепочки»/«не имя системы» ДО денежных правил, и
-    регрессия самих правил не ловилась (аудит-20, L-02).
+    There used to be neither `chain` nor a canonical output shape: the block was
+    rejected as "transaction from another chain"/"not a system name" BEFORE the
+    money rules, and regressions of the rules were not caught (audit-20, L-02).
     """
     outs = []
     for o in outputs:
@@ -115,18 +115,18 @@ def transfer(inputs, outputs):
 
 
 def expect_problem(name, v, needle):
-    """Атака отбита именно ожидаемым правилом, а не побочным отказом.
+    """The attack is rejected by the expected rule, not by a side refusal.
 
-    Без проверки причины тест «проходил» на чужом отказе: деньги не
-    проверялись вовсе (аудит-20, L-02).
+    Without a reason check the test "passed" on a foreign refusal: money was not
+    checked at all (audit-20, L-02).
     """
     probs = v.get("problems") if isinstance(v, dict) else None
     probs = [str(p) for p in (probs or [])]
     found = any(needle in p for p in probs)
-    check(name, found, "" if found else f"нет {needle!r} в {probs[:3]}", attack=True)
+    check(name, found, "" if found else f"no {needle!r} in {probs[:3]}", attack=True)
 
 
-# ---------------------------------------------------------------- атаки
+# ---------------------------------------------------------------- attacks
 
 def test_valid_chain_sanity():
     d = new_element()
@@ -135,7 +135,7 @@ def test_valid_chain_sanity():
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
         v = chain.verify_chain(d, "Cu")
-        check("эталон: корректная цепочка проходит проверку", v["ok"], str(v["problems"][:3]))
+        check("reference: a correct chain passes verification", v["ok"], str(v["problems"][:3]))
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -147,13 +147,13 @@ def test_coinbase_overpay():
         cb = chain.make_coinbase(1, addr, 10 ** 9)
         write_block(d, [cb])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("coinbase 1 000 000 вместо 50+комиссии", v, "> subsidy")
+        expect_problem("coinbase 1 000 000 instead of 50+fees", v, "> subsidy")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
 
 def test_negative_output_inflation():
-    """Выход с отрицательной суммой + большой положительный = эмиссия."""
+    """An output with a negative amount plus a large positive one = emission."""
     d = new_element()
     try:
         seed, pub, addr = keypair()
@@ -164,7 +164,7 @@ def test_negative_output_inflation():
                                {"value": chain.COINBASE_VALUE + 1_000_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("отрицательный выход (эмиссия 1 000 000)", v,
+        expect_problem("negative output (emission 1 000 000)", v,
                        "must be > 0")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
@@ -181,13 +181,13 @@ def test_nan_output():
                                {"value": chain.COINBASE_VALUE, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("NaN в сумме выхода", v, "is not an integer")
+        expect_problem("NaN in the output amount", v, "is not an integer")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
 
 def test_coinbase_maturity_policy():
-    """coinbase нельзя тратить в блоке его создания (зрелость — консенсус)."""
+    """A coinbase cannot be spent in the block that created it (maturity is consensus)."""
     d = new_element()
     try:
         seed, pub, addr = keypair()
@@ -196,13 +196,13 @@ def test_coinbase_maturity_policy():
         tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr}]), seed, pub)
         ok, probs = chain.validate_tx(tx, d, height=1, confirmations=0)
-        # У coinbase нужда = COINBASE_MATURITY (сообщение «не подтверждён»);
-        # при confirmations=0 для обычного входа такого сообщения не будет.
-        check("трата coinbase в том же блоке (height=1)",
+        # A coinbase needs COINBASE_MATURITY (the message says "not confirmed");
+        # with confirmations=0 there is no such message for an ordinary input.
+        check("coinbase spent in its own block (height=1)",
               (not ok) and any("is not confirmed (1" in str(p) for p in probs),
               str(probs[:2]), attack=True)
-        # зрелость — консенсус-константа, а не настройка конфига
-        check("зрелость coinbase зафиксирована в протоколе",
+        # maturity is a consensus constant, not a config setting
+        check("coinbase maturity is fixed by the protocol",
               isinstance(chain.COINBASE_MATURITY, int) and chain.COINBASE_MATURITY >= 1,
               f"COINBASE_MATURITY={chain.COINBASE_MATURITY}")
     finally:
@@ -221,7 +221,7 @@ def test_double_spend_same_block():
                               [{"value": 49_800_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), t1, t2])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("двойная трата одного входа в блоке", v,
+        expect_problem("double spend of one input in a block", v,
                        "unknown/spent")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
@@ -251,21 +251,21 @@ def test_tampered_tx_after_signature():
         write_block(d, [cb])
         tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr}]), seed, pub)
-        tx["outputs"][0]["value"] = 49_900_000        # подменили сумму после подписи
+        tx["outputs"][0]["value"] = 49_900_000        # the amount was changed after signing
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("подмена выхода после подписи (txid)", v,
+        expect_problem("output changed after signing (txid)", v,
                        "bad signature")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
 
 def test_rewrite_history_needs_work():
-    """Подмена блока с пересчётом всех хэшей, но без нового DFT — отбита.
+    """A block rewritten with all hashes recomputed but without a new DFT is rejected.
 
-    Атакующий правит dft первого блока, пересчитывает block_id и prev_id
-    второго, но оставляет старую геометрию/wfn. Хэши сходятся, а геометрия
-    не следует из нового seed(prev_id, nonce) — блок отклоняется.
+    The attacker edits the dft of the first block, recomputes block_id and prev_id
+    of the second, but keeps the old geometry/wfn. The hashes agree, while the
+    geometry does not follow from the new seed(prev_id, nonce) - the block is rejected.
     """
     d = new_element()
     try:
@@ -306,7 +306,7 @@ def test_rewrite_history_needs_work():
         rewrite(p2, reparent_second)
 
         v = chain.verify_chain(d, "Cu")
-        check("переписаны хэши, но не DFT → геометрия не сходится",
+        check("hashes rewritten but not DFT -> geometry does not match",
               (not v["ok"]) and any("does not follow from seed" in p for p in v["problems"]),
               v["problems"][:3])
     finally:
@@ -314,7 +314,7 @@ def test_rewrite_history_needs_work():
 
 
 def test_blob_path_traversal():
-    """state_path вне каталога элемента — блок ссылается на чужой файл."""
+    """state_path outside the element directory - the block references a foreign file."""
     d = new_element()
     try:
         outside = os.path.join(os.path.dirname(d), "outside.bin")
@@ -326,14 +326,14 @@ def test_blob_path_traversal():
                                  [chain.make_coinbase(1, addr, 50.0)],
                                  dft=make_dft(d), **CP2K)
         v = chain.verify_block(d, path)
-        check("state_path выходит за каталог элемента", not v["ok"],
+        check("state_path escapes the element directory", not v["ok"],
               str(v["problems"][:3]), attack=True)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
 
 def test_duplicate_seq_different_n():
-    """Второй блок с тем же seq (другой n_atoms) — коллизия имён."""
+    """A second block with the same seq (another n_atoms) - a name collision."""
     d = new_element()
     try:
         seed, pub, addr = keypair()
@@ -342,13 +342,13 @@ def test_duplicate_seq_different_n():
         dup = os.path.join(os.path.dirname(p1), "000001_Cu_3.zip")
         shutil.copyfile(p1, dup)
         v = chain.verify_chain(d, "Cu")
-        check("дубль seq с другим n_atoms", not v["ok"], str(v["problems"][:3]), attack=True)
+        check("duplicate seq with another n_atoms", not v["ok"], str(v["problems"][:3]), attack=True)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
 
 def test_xyz_comment_injection():
-    """struct_id попадает в XYZ-комментарий без экранирования (ready-путь)."""
+    """struct_id lands in the XYZ comment without escaping (ready path)."""
     coords = [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]
     forces = [[0.0, 0.0, 0.0]] * 2
     cfg = {"lattice_str": "20 0 0 0 20 0 0 0 20", "species": ["Cu", "Cu"],
@@ -356,16 +356,16 @@ def test_xyz_comment_injection():
     rec = cp2k_runner.build_xyz_record(coords, -42.0, forces, 2, 3,
                                        "x\n3\nEvil 0 0 0", cfg)
     lines = rec.strip().splitlines()
-    check("инъекция переводом строки в struct_id (порча датасета)",
-          len(lines) == 4, f"строк {len(lines)} вместо 4", attack=True)
+    check("newline injection into struct_id (dataset corruption)",
+          len(lines) == 4, f"lines {len(lines)} instead of 4", attack=True)
 
 
 def test_worker_registration_nonce():
-    """Регистрация без подписи nonce не должна давать чужой worker_id."""
+    """Registration without a nonce signature must not give away a worker_id."""
     try:
         import main  # noqa: F401
     except Exception as e:  # noqa: BLE001
-        check("регистрация: импорт main", False, str(e))
+        check("registration: import main", False, str(e))
         return
 
     main.registered_workers.clear()
@@ -373,24 +373,24 @@ def test_worker_registration_nonce():
     victim = keypair()
     victim_id = main._register_worker("victim", victim[2], victim[1].hex(),
                                       verified=True)["worker_id"]
-    # атакующий заявляет тот же адрес без подписи
+    # the attacker claims the same address without a signature
     attack_id = main._register_worker("evil", victim[2], victim[1].hex())["worker_id"]
-    check("чужой адрес без подписи не занимает worker_id",
+    check("a foreign address without a signature does not take a worker_id",
           attack_id != victim_id and victim_id in main.registered_workers,
           f"{attack_id} vs {victim_id}")
 
-    # nonce: верная подпись — ок, повтор — отказ, чужой ключ — отказ
+    # nonce: a correct signature is ok, a replay is rejected, a foreign key is rejected
     nonce = main._issue_registration_nonce()
     sig = crypto.sign(victim[0], main.REG_SIGN_PREFIX + bytes.fromhex(nonce)).hex()
-    check("nonce: верная подпись", main._verify_registration(
+    check("nonce: correct signature", main._verify_registration(
         nonce, victim[1].hex(), victim[2], sig) is None)
-    check("nonce: повторное использование отклонено",
+    check("nonce: replay rejected",
           main._verify_registration(nonce, victim[1].hex(), victim[2], sig) is not None)
 
     nonce2 = main._issue_registration_nonce()
     other = keypair()
     sig2 = crypto.sign(other[0], main.REG_SIGN_PREFIX + bytes.fromhex(nonce2)).hex()
-    check("nonce: подпись другим ключом отклонена",
+    check("nonce: signature by another key rejected",
           main._verify_registration(nonce2, victim[1].hex(), victim[2], sig2) is not None)
 
     main.registered_workers.clear()
@@ -398,26 +398,26 @@ def test_worker_registration_nonce():
 
 
 def test_admin_api_without_token():
-    """Админ-API при незаданном MASTER_ADMIN_TOKEN."""
+    """Admin API when MASTER_ADMIN_TOKEN is not set."""
     try:
         import main  # noqa: F401
     except Exception as e:  # noqa: BLE001
-        check("admin: импорт main", False, str(e))
+        check("admin: import main", False, str(e))
         return
     saved = main.ADMIN_TOKEN
     try:
         main.ADMIN_TOKEN = ""
-        check("админ-API без токена: локально можно, снаружи нельзя",
+        check("admin API without a token: local ok, external no",
               main._admin_allowed("127.0.0.1")
               and not main._admin_allowed("203.0.113.5"),
               attack=True)
         main.ADMIN_TOKEN = "s3cret-token"
-        check("админ-API с токеном: снаружи по верному токену",
+        check("admin API with a token: external with the right token",
               main._admin_allowed("203.0.113.5", "s3cret-token"), attack=True)
-        check("админ-API с токеном: без токена и с неверным — отказ",
+        check("admin API with a token: no token and a wrong one are rejected",
               not main._admin_allowed("203.0.113.5")
               and not main._admin_allowed("203.0.113.5", "bad"), attack=True)
-        check("админ-API: локально без токена по-прежнему можно",
+        check("admin API: local without a token is still allowed",
               main._admin_allowed("127.0.0.1"), attack=True)
     finally:
         main.ADMIN_TOKEN = saved
@@ -425,7 +425,7 @@ def test_admin_api_without_token():
 
 def main_run():
     print("=" * 66)
-    print("СТРЕСС-ТЕСТЫ ПРОТОКОЛА (атаки на блоки/транзакции)")
+    print("PROTOCOL STRESS TESTS (attacks on blocks/transactions)")
     print("=" * 66)
     test_valid_chain_sanity()
     test_coinbase_overpay()
@@ -444,9 +444,9 @@ def main_run():
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)
-    print(f"ИТОГО: {len(RESULTS) - len(broken)}/{len(RESULTS)} проверок пройдено")
+    print(f"TOTAL: {len(RESULTS) - len(broken)}/{len(RESULTS)} checks passed")
     if broken:
-        print("\nПРОБИЛИ (протокол принял атаку или не отбил):")
+        print("\nBROKEN (the protocol accepted an attack or did not reject it):")
         for name, _, is_attack, extra in broken:
             print(f"  ✗ {name} {extra}")
     print("=" * 66)
