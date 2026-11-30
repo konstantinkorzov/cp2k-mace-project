@@ -3368,7 +3368,7 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
         return tr("no nonce/signature")
     now = time.time()
     with _REG_LOCK:
-        issued = _REG_NONCES.pop(str(nonce), None)   # одноразовый
+        issued = _REG_NONCES.pop(str(nonce), None)   # one-time
     if issued is None:
         return tr("nonce is unknown or already used")
     if now - issued > REG_NONCE_TTL:
@@ -3665,11 +3665,14 @@ def _ready_quota_ok(worker_id: str) -> bool:
 
 
 def _ready_quota_reason() -> str:
-    return (f"квота приёмок исчерпана: {VERIFY_QUOTA_PER_HOUR}/час на воркера "
-            f"(свои задания), {READY_QUOTA_PER_HOUR}/час (чужие кадры), "
-            f"{READY_QUOTA_TOTAL_PER_HOUR}/час на узел, "
-            f"{READY_QUOTA_PER_IP_PER_HOUR}/час на IP; новым ключам — "
-            f"до {NEW_KEY_READY_PER_HOUR}/час и {NEW_KEY_TOTAL_PER_HOUR}/час на узел")
+    return trf("acceptance quota exhausted: {verify}/hour per worker "
+               "(own tasks), {ready}/hour (foreign frames), {total}/hour per "
+               "node, {ip}/hour per IP; for new keys - up to {new_ready}/hour "
+               "and {new_total}/hour per node",
+               verify=VERIFY_QUOTA_PER_HOUR, ready=READY_QUOTA_PER_HOUR,
+               total=READY_QUOTA_TOTAL_PER_HOUR, ip=READY_QUOTA_PER_IP_PER_HOUR,
+               new_ready=NEW_KEY_READY_PER_HOUR,
+               new_total=NEW_KEY_TOTAL_PER_HOUR)
 
 
 def _ready_key(prev_id: str, nonce: int) -> str:
@@ -3685,13 +3688,13 @@ def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
     """
     prev_id = str(payload.get("prev_id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
-        return None, "нет prev_id (64 hex) в ready-результате"
+        return None, tr("no prev_id (64 hex) in the ready result")
     try:
         nonce = int(payload.get("nonce"))
     except (TypeError, ValueError):
-        return None, "нет nonce в ready-результате"
+        return None, tr("no nonce in the ready result")
     if not 0 <= nonce < (1 << 64):
-        return None, "nonce вне диапазона uint64"
+        return None, tr("nonce is outside the uint64 range")
     return _ready_key(prev_id, nonce), None
 
 
@@ -3754,19 +3757,20 @@ def _ready_binding(payload: dict, sid: str):
     """
     prev_id = str(payload.get("prev_id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
-        return None, None, "нет prev_id (64 hex) в ready-результате"
+        return None, None, tr("no prev_id (64 hex) in the ready result")
     try:
         nonce = int(payload.get("nonce"))
     except (TypeError, ValueError):
-        return None, None, "нет nonce в ready-результате"
+        return None, None, tr("no nonce in the ready result")
     if not 0 <= nonce < (1 << 64):
-        return None, None, "nonce вне диапазона uint64"
+        return None, None, tr("nonce is outside the uint64 range")
     try:
         n_atoms = int(payload.get("n_atoms") or 0)
     except (TypeError, ValueError):
-        return None, None, "n_atoms не число"
+        return None, None, tr("n_atoms is not a number")
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
-        return None, None, f"n_atoms {n_atoms} вне диапазона 1..{MAX_TASK_ATOMS}"
+        return None, None, trf("n_atoms {n} is outside the range 1..{max}",
+                               n=n_atoms, max=MAX_TASK_ATOMS)
     # Dimension comes from height (consensus v6), not from the request body: the
     # worker sends geometry, and which one the network expects is decided by height.
     dim = consensus.dim_for_height(
@@ -3775,9 +3779,9 @@ def _ready_binding(payload: dict, sid: str):
         int(CONFIG.get("formula_size") or 1))
     geometry = payload.get("geometry")
     if not geometry:
-        return None, None, "в ready-результате нет geometry"
+        return None, None, tr("no geometry in the ready result")
     if len(geometry) != n_atoms:
-        return None, None, "geometry не соответствует n_atoms"
+        return None, None, tr("geometry does not match n_atoms")
     stale = _stale_reason(n_atoms)
     if stale:
         return None, None, stale
@@ -3785,21 +3789,23 @@ def _ready_binding(payload: dict, sid: str):
     tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                   chain_mod.next_seq(CONFIG["output_dir"]))
     if prev_id != tip:
-        return None, None, ("prev_id не совпадает с головой мастера: работа для "
-                            "старой головы — ищите мастера с этой головой")
+        return None, None, tr("prev_id does not match the master head: work "
+                              "for an old head - look for a master with this head")
 
     try:
         issued = _issue_geometry({"n_atoms": n_atoms, "dim": dim, "nonce": nonce})
     except Exception as e:  # noqa: BLE001
-        return None, None, f"геометрия для (prev_id, nonce) не строится: {e}"
+        return None, None, trf("geometry for (prev_id, nonce) cannot be "
+                               "built: {err}", err=e)
 
     try:
         coords = np.asarray(geometry, dtype=np.float64)
     except (TypeError, ValueError):
-        return None, None, "geometry не приводится к числам"
+        return None, None, tr("geometry cannot be converted to numbers")
     same, why = _same_geometry(coords, payload.get("species"), issued)
     if not same:
-        return None, None, f"готовый кадр не из seed(prev_id, nonce): {why}"
+        return None, None, trf("the ready frame is not from "
+                               "seed(prev_id, nonce): {why}", why=why)
 
     task_data = {"struct_id": sid, "task_index": -1, "n_atoms": n_atoms,
                  "dim": dim, "attempts": 0, "_nonce": nonce}
@@ -3828,11 +3834,13 @@ async def submit_state(request: Request, worker_id: str | None = None,
     if ticket:
         resolved = _consume_state_ticket(ticket)
         if not resolved:
-            raise HTTPException(status_code=403, detail="тикет неверен или истёк")
+            raise HTTPException(status_code=403,
+                                detail=tr("ticket is invalid or expired"))
         worker_id = resolved
         rec = registered_workers.get(worker_id)
         if not rec:
-            raise HTTPException(status_code=400, detail="неизвестный воркер")
+            raise HTTPException(status_code=400,
+                                detail=tr("unknown worker"))
         rec["last_seen"] = time.time()
     else:
         # Without a ticket - only from this machine (panel, old client). Otherwise
@@ -3840,11 +3848,13 @@ async def submit_state(request: Request, worker_id: str | None = None,
         if not _is_loopback_client(request):
             raise HTTPException(
                 status_code=403,
-                detail="загрузка состояния без тикета разрешена только с loopback; "
-                       "воркер должен брать тикет в POST /state-ticket")
+                detail=tr("state upload without a ticket is allowed only from "
+                          "loopback; a worker must get a ticket at "
+                          "POST /state-ticket"))
         _auth_worker(worker_id, session)
     if not isinstance(struct_id, str) or not STRUCT_ID_RE.match(struct_id):
-        raise HTTPException(status_code=400, detail="недопустимый struct_id")
+        raise HTTPException(status_code=400,
+                            detail=tr("invalid struct_id"))
 
     _rate_limit("state", str(worker_id), STATE_RATE_SEC)
     # n is the SAME function that issues tasks: with a composite system
@@ -3861,18 +3871,19 @@ async def submit_state(request: Request, worker_id: str | None = None,
     left = _state_quota_left(str(worker_id), client_ip, n_atoms=n)
     if left <= 0:
         raise HTTPException(status_code=429,
-                            detail="квота загрузок состояния исчерпана")
+                            detail=tr("state upload quota exhausted"))
     limit = min(consensus.max_state_bytes(n), left)
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > limit:
         raise HTTPException(status_code=413,
-                            detail=f"файл состояния больше {limit} байт "
-                                   f"(лимит состояния или остаток квоты, n={n})")
+                            detail=trf("state file is larger than {limit} bytes "
+                                       "(state limit or quota remainder, n={n})",
+                                       limit=limit, n=n))
     # Reserve the maximum under the lock: otherwise N parallel chunked uploads
     # get the same remainder and together write N x limit (audit 16, L-02).
     if not _state_quota_ok(str(worker_id), limit, ip=client_ip, n_atoms=n):
         raise HTTPException(status_code=429,
-                            detail="квота загрузок состояния исчерпана")
+                            detail=tr("state upload quota exhausted"))
     reserved = limit
 
     tmp = os.path.join(_incoming_dir(), f"{os.urandom(8).hex()}.part")
@@ -3885,11 +3896,12 @@ async def submit_state(request: Request, worker_id: str | None = None,
                 if total > limit:
                     raise HTTPException(
                         status_code=413,
-                        detail=f"файл состояния больше {limit} байт (n={n})")
+                        detail=trf("state file is larger than {limit} bytes "
+                                   "(n={n})", limit=limit, n=n))
                 h.update(chunk)
                 f.write(chunk)
         if total == 0:
-            raise HTTPException(status_code=400, detail="пустое тело")
+            raise HTTPException(status_code=400, detail=tr("empty body"))
         sha = h.hexdigest()
         os.replace(tmp, os.path.join(_incoming_dir(), f"{sha}.wfn"))
     except HTTPException:
