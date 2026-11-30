@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
 """
-Оффлайн-тесты архитектуры нулевого доверия (CP2K НЕ требуется).
+Offline tests of the zero-trust architecture (CP2K is NOT required).
 
-Модули проекта импортируются в изолированной песочнице `_test_env/`, куда
-подкладываются заглушки тяжёлых зависимостей (fastapi, uvicorn, pydantic, mace,
-ase, find_minimum, xyz_to_html). Матрица S_master эмулируется аналитической
-синтетической функцией fake_overlap(), поэтому проверки можно гонять без CP2K.
+Project modules are imported into an isolated sandbox `_test_env/`, where stubs
+of heavy dependencies (fastapi, uvicorn, pydantic, mace, ase, find_minimum,
+xyz_to_html) are placed. The S_master matrix is emulated by an analytic synthetic
+function fake_overlap(), so the checks run without CP2K.
 
-Запуск (из корня проекта):
+Run (from the project root):
     python3 test/test_zero_trust.py
 
-Проверяется:
-  * парсинг AO-матриц из лога CP2K;
-  * восстановление (λ, C) из H и S (Löwdin);
-  * правила верификации мастера (что ловят, а что нет);
-  * «глубокая» выборочная проверка энергии;
-  * генерация структуры воркером и сборка payload'а с матрицами;
-  * запись результатов только после успешной проверки;
-  * построение очереди заданий из config.json.
+What is checked:
+  * parsing AO matrices from the CP2K log;
+  * recovery of (lambda, C) from H and S (Lowdin);
+  * master verification rules (what they catch and what they do not);
+  * "deep" selective energy checking;
+  * worker structure generation and payload assembly with matrices;
+  * writing results only after successful verification;
+  * building the task queue from config.json.
 """
 
 import os
@@ -43,10 +43,10 @@ RESULTS = []
 
 
 def bech(seed: str) -> str:
-    """Валидный адрес с чексуммой из произвольного сида (ключ не нужен).
+    """A valid address with a checksum from an arbitrary seed (no key needed).
 
-    Тесты, которым адрес нужен только как получатель, не обязаны иметь
-    приватный ключ: bech32-хэш считается от любых 32 байт.
+    Tests that need an address only as a recipient do not need a private key:
+    the bech32 hash is computed from any 32 bytes.
     """
     raw = (seed * 32)[:64]
     return crypto.address_from_public(bytes.fromhex(raw))
@@ -57,7 +57,7 @@ def check(name, ok, extra=""):
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
 
 
-# ---------- изолированное окружение ----------
+# ---------- isolated environment ----------
 STUB_FILES = {
     "fastapi.py": '''
 class HTTPException(Exception):
@@ -104,9 +104,9 @@ def prepare_env():
         shutil.rmtree(ENV)
     os.makedirs(ENV)
 
-    # реальные модули проекта: в src они разложены по ролям (master/, worker/,
-    # wallet/), но в песочницу копируются плоско — тесты импортируют их по
-    # прежним bare-именам (import main, import worker, import wallet).
+    # real project modules: in src they are laid out by role (master/, worker/,
+    # wallet/), but they are copied into the sandbox flat - the tests import them
+    # by their previous bare names (import main, import worker, import wallet).
     for rel in ("master/main.py", "master/runtime.py", "worker/worker.py", "worker/worker_stub.py",
                 "wallet/wallet.py", "wallet/wallet_store.py",
                 "wallet/webwallet.py", "wallet/money.py",
@@ -125,13 +125,13 @@ def prepare_env():
     except (OSError, shutil.Error):
         pass
 
-    # реальный config.json проекта (формат {"value":..., "help":...})
+    # the real project config.json (format {"value":..., "help":...})
     shutil.copy(os.path.join(SRC, "config.json"), os.path.join(ENV, "config.json"))
-    # справочник элементов: cp2k_runner читает его при импорте
+    # element catalogue: cp2k_runner reads it on import
     shutil.copy(os.path.join(SRC, "elements.json"), os.path.join(ENV, "elements.json"))
 
-    # заглушки тяжёлых зависимостей (fastapi — пакетом: обработчики отказа
-    # импортируют fastapi.responses.JSONResponse)
+    # stubs of heavy dependencies (fastapi as a package: refusal handlers
+    # import fastapi.responses.JSONResponse)
     for fname, content in STUB_FILES.items():
         if fname == "fastapi.py":
             continue
@@ -177,12 +177,12 @@ class FileResponse:
         f.write("def read(*a, **k):\n    return None\n\n\ndef write(*a, **k):\n    return None\n")
 
 
-# ---------- синтетическая матрица перекрывания ----------
-B = 6   # «число базисных функций» на атом
+# ---------- synthetic overlap matrix ----------
+B = 6   # "number of basis functions" per atom
 
 
 def worker_tests():
-    print("\n--- 12. Воркер: генерация структуры + сборка payload'а ---")
+    print("\n--- 12. Worker: structure generation + payload assembly ---")
     logger = logging.getLogger("test_worker")
     logger.addHandler(logging.NullHandler())
 
@@ -212,21 +212,21 @@ def worker_tests():
                 "species": ["Cu", "Cu"]}
 
         ok, data = worker.run_task(task, cfg, logger)
-        check("задача выполнена", ok, data.get("message", ""))
-        check("payload содержит геометрию нужного размера", ok and len(data["geometry"]) == 2)
-        check("payload ссылается на файл состояния (путь + sha256)",
+        check("task completed", ok, data.get("message", ""))
+        check("payload contains geometry of the required size", ok and len(data["geometry"]) == 2)
+        check("payload references the state file (path + sha256)",
               ok and bool(data.get("wfn_path")) and os.path.exists(data["wfn_path"])
               and len(data.get("wfn_sha256") or "") == 64
               and data.get("wfn_size", 0) > 1000,
               f"size={data.get('wfn_size')} sha={str(data.get('wfn_sha256'))[:12]}")
-        check("base64 в payload нет (не тащим wfn через память)",
+        check("no base64 in the payload (wfn is not carried through memory)",
               "wfn_b64" not in (data or {}))
-        check("матрицы H/lam/C не шлются", "H" not in data and "C" not in data)
-        check("E_iso и E_binding/atom посчитаны",
+        check("H/lam/C matrices are not sent", "H" not in data and "C" not in data)
+        check("E_iso and E_binding/atom are computed",
               data.get("e_isolated_atom_ev") == -1000.0
               and abs((data.get("e_binding_per_atom") or 0) - (-1000.0 * 2 - (-42.0)) / 2) < 1e-9,
               f"iso={data.get('e_isolated_atom_ev')} bind={data.get('e_binding_per_atom')}")
-        check("payload содержит энергии и условия расчёта",
+        check("payload contains energies and calculation conditions",
               ok and data["energy_ev"] is not None
               and data["cell_size"] == cp2k_runner.resolve_cell_size(
                   np.asarray(data["geometry"]), cfg)
@@ -234,19 +234,19 @@ def worker_tests():
 
         g = np.asarray(data["geometry"])
         d = float(np.linalg.norm(g[0] - g[1]))
-        check("межатомное расстояние >= min_dist",
+        check("interatomic distance >= min_dist",
               d >= structure_generator.min_dist(cfg) - 1e-9, f"d={d:.3f}")
-        check("все атомы внутри ячейки",
+        check("all atoms are inside the cell",
               float(np.abs(g - data["cell_size"] / 2.0).max()) <= data["cell_size"] / 2.0)
 
         with open(data["wfn_path"], "rb") as f:
             state_bytes = f.read()
-        check("состояние читается и разбирается мастером",
+        check("the state is read and parsed by the master",
               cp2k_runner.parse_wfn_header(
                   os.path.join(cfg["output_dir"], "fake-RESTART.wfn"))["ok"]
               and len(state_bytes) == data["wfn_size"])
 
-        # --- несходящийся расчёт: воркер обязан взять новую структуру ---
+        # --- non-converged calculation: the worker must take a new structure ---
         bad = dict(
             energy_ev=-42.0, energy_hartree=-1.5, forces_ev_ang=[[0.0, 0.0, 0.0]] * 2,
             gap=None, mag=None, cached=False, elapsed=1.0, hash="x",
@@ -254,13 +254,13 @@ def worker_tests():
         )
         cp2k_runner.run_dft_for_single_structure = lambda **kw: dict(bad)
         ok3, data3 = worker.run_task(task, cfg, logger)
-        check("несходящийся расчёт не отправляется мастеру",
+        check("a non-converged calculation is not sent to the master",
               (not ok3) and "converge" in data3.get("message", "").lower(), data3.get("message", ""))
 
-        # --- провал CP2K ---
+        # --- CP2K failure ---
         cp2k_runner.run_dft_for_single_structure = lambda **kw: {"error": True, "rc": 1, "elapsed": 0.1}
         ok4, data4 = worker.run_task(task, cfg, logger)
-        check("провал CP2K сообщается мастеру как неуспех", (not ok4) and "message" in data4)
+        check("a CP2K failure is reported to the master as a failure", (not ok4) and "message" in data4)
     finally:
         cp2k_runner.run_dft_for_single_structure = original_runner
         main.CONFIG.pop("e_isolated_atom", None)
@@ -268,41 +268,41 @@ def worker_tests():
 
 
 def queue_tests():
-    print("\n--- 13. Очередь заданий и конфиг ---")
+    print("\n--- 13. Task queue and config ---")
     cfg = main.CONFIG
 
     st1 = main.stage_for_height(0, cfg)
-    check("этап 1: 2 атома, 10 блоков",
+    check("stage 1: 2 atoms, 10 blocks",
           st1["n_atoms"] == 2 and st1["blocks"] == 10, str(st1))
     st2 = main.stage_for_height(10, cfg)
-    check("высота 10 → 3 атома (димер больше не принимается)",
+    check("height 10 -> 3 atoms (the dimer is no longer accepted)",
           st2["n_atoms"] == 3 and st2["stage"] == 2, str(st2))
-    check("размер растёт с высотой",
+    check("the size grows with height",
           main.stage_for_height(5000, cfg)["n_atoms"] > st2["n_atoms"])
 
     tasks = main.schedule_tasks_for_stage(st1, cfg)
     ids = [t["struct_id"] for t in tasks]
-    check("заданий на этап = blocks", len(tasks) == st1["blocks"], f"{len(tasks)}")
-    check("ids уникальны", len(ids) == len(set(ids)))
-    check("размерности чередуются 2D/3D",
+    check("tasks per stage = blocks", len(tasks) == st1["blocks"], f"{len(tasks)}")
+    check("ids are unique", len(ids) == len(set(ids)))
+    check("dimensions alternate 2D/3D",
           sorted({t["dim"] for t in tasks}) == [2, 3],
           str([t["dim"] for t in tasks[:6]]))
-    check("мастер не передаёт готовые coords", all("coords" not in t for t in tasks))
+    check("the master does not pass ready coords", all("coords" not in t for t in tasks))
 
-    check("расписание — константы, а не config.json",
+    check("the schedule is constants, not config.json",
           "schedule" not in cfg and "max_atoms" in main.ATOM_SCHEDULE)
-    check("заряд/мультиплетность в конфиге",
+    check("charge/multiplicity are in the config",
           "charge" in cfg and "multiplicity" in cfg)
-    check("конфиг: псевдопотенциал и валентность определены",
+    check("config: pseudopotential and valence are defined",
           "GTH-PBE-q11" in str(cfg["potential"]) and cfg["n_valence"] == 11)
-    check("конфиг: реестры заданы",
+    check("config: registries are set",
           all(main.CONFIG.get(k) for k in ("verified_ids_file", "failed_ids_file")))
     payload_cfg = main.task_cfg_payload(main.CONFIG)
-    check("воркеру передаётся диаметр атома", "atom_diameter" in payload_cfg)
-    check("воркеру передаётся состав", "composition" in payload_cfg)
-    # v6: профиль сети уходит воркеру целиком и ровно с нашими значениями —
-    # это не «ручка выбора», а требование считать теми же числами.
-    check("воркеру передаётся профиль сети (не выбор физики)",
+    check("the atom diameter is passed to the worker", "atom_diameter" in payload_cfg)
+    check("the composition is passed to the worker", "composition" in payload_cfg)
+    # v6: the network profile goes to the worker in full and exactly with our values -
+    # it is not a "choice knob" but a requirement to compute with the same numbers.
+    check("the network profile is passed to the worker (not a physics choice)",
           all(payload_cfg.get(k) == v
               for k, v in main.consensus.CP2K_PROFILE.items())
           and not any(k in payload_cfg for k in (
@@ -311,10 +311,10 @@ def queue_tests():
           {k: payload_cfg.get(k) for k in ("cutoff", "eps_scf", "max_scf")})
 
 
-# ---------- макет файла состояния (-RESTART.wfn) по РЕАЛЬНОМУ формату ----------
-# Формат снят зондом test/probe_wfn.py на CP2K 2024.3:
-#   [20B: 5×int32] [8B] [8B] [56B: 14×int32] [16B: 4×int32] [176B: nspin*n_occ×f8]
-#   затем nspin*n_occ блоков по 8*nao байт (столбцы коэффициентов) и хвост 200 байт.
+# ---------- state file fixture (-RESTART.wfn) in the REAL format ----------
+# The format was captured by test/probe_wfn.py on CP2K 2024.3:
+#   [20B: 5x int32] [8B] [8B] [56B: 14x int32] [16B: 4x int32] [176B: nspin*n_occ x f8]
+#   then nspin*n_occ blocks of 8*nao bytes (coefficient columns) and a 200-byte tail.
 def make_wfn(path, nspin=2, nao=50, n_occ=11, nset=7):
     import struct
 
@@ -349,7 +349,7 @@ STATE_CONTROL = {"ok": True, "nao": 50, "n_occ": 11, "nspin": 2, "converged": Tr
 
 def fake_verify_state(coords, wfn_path, cfg, project="master_state", max_scf=None,
                       timeout=None, verbose=False):
-    """Заглушка master-side прогона CP2K: эмулирует разбор лога."""
+    """Stub of the master-side CP2K run: emulates log parsing."""
     head = cp2k_runner.parse_wfn_header(wfn_path)
     c = STATE_CONTROL
     res = {
@@ -365,7 +365,7 @@ def fake_verify_state(coords, wfn_path, cfg, project="master_state", max_scf=Non
         "elapsed": 0.05, "log_path": "<stub>",
     }
     if c["warnings"]:
-        res["reason"] = "CP2K предупредил о несовместимом restart: " + c["warnings"][0]
+        res["reason"] = "CP2K warned about an incompatible restart: " + c["warnings"][0]
         return res
     if not c["converged"]:
         res["reason"] = f"состояние не доводится до сходимости за {max_scf} шагов"
@@ -378,15 +378,15 @@ def fake_verify_state(coords, wfn_path, cfg, project="master_state", max_scf=Non
 
 
 def restart_tests():
-    print("\n--- 15. Формат -RESTART.wfn и приёмка по состоянию ---")
+    print("\n--- 15. -RESTART.wfn format and state acceptance ---")
     tmp = tempfile.mkdtemp(prefix="wfn_test_")
     try:
         # 1) макет Cu2 (nao=50, nspin=2, n_occ=11) — точная копия структуры реального файла
         p = os.path.join(tmp, "cu2-RESTART.wfn")
         size = make_wfn(p, nspin=2, nao=50, n_occ=11)
-        check("макет воспроизводит размер реального Cu2-wfn (9516 байт)", size == 9516, f"{size} байт")
+        check("the fixture reproduces the size of a real Cu2 wfn (9516 bytes)", size == 9516, f"{size} байт")
         head = cp2k_runner.parse_wfn_header(p)
-        check("разбор заголовка: ok/nao/nspin/столбцы",
+        check("header parse: ok/nao/nspin/columns",
               head["ok"] and head["nao"] == 50 and head["nspin"] == 2 and head["columns"] == 22,
               f"nao={head['nao']}, nspin={head['nspin']}, cols={head['columns']}")
 
@@ -394,13 +394,13 @@ def restart_tests():
         p_other = os.path.join(tmp, "fe2-RESTART.wfn")
         make_wfn(p_other, nspin=2, nao=78, n_occ=16)
         head_other = cp2k_runner.parse_wfn_header(p_other)
-        check("другой элемент/базис виден по nao", head_other["nao"] == 78)
+        check("another element/basis is visible by nao", head_other["nao"] == 78)
 
         # 3) мусор вместо файла
         p_bad = os.path.join(tmp, "bad.wfn")
         with open(p_bad, "wb") as f:
             f.write(os.urandom(4096))
-        check("мусорный файл не проходит синтаксис", not cp2k_runner.parse_wfn_header(p_bad)["ok"])
+        check("a garbage file does not pass the syntax check", not cp2k_runner.parse_wfn_header(p_bad)["ok"])
 
         # 4) приёмка: честное состояние
         original_verify = cp2k_runner.verify_state_from_wfn
@@ -412,26 +412,26 @@ def restart_tests():
         payload = {"geometry": A, "energy_ev": -2614.38,
                    "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
         v = main.verify_state_payload(cfg, task, payload)
-        check("честное состояние принято", v["valid"], v.get("reason", ""))
-        check("энергия/силы от мастера", v.get("energy_ev") == -2614.38 and v.get("forces_ev_ang"))
-        check("обучен nao системы (50 для Cu₂)", main._NAO_TOTAL.get(("Cu", 2)) == 50,
+        check("an honest state is accepted", v["valid"], v.get("reason", ""))
+        check("energy/forces from the master", v.get("energy_ev") == -2614.38 and v.get("forces_ev_ang"))
+        check("the system nao is trained (50 for Cu2)", main._NAO_TOTAL.get(("Cu", 2)) == 50,
               str(main._NAO_TOTAL))
 
         # 5) состояние «другого элемента» ловится ещё до CP2K (по обученному nao)
         payload_other = {"geometry": A, "wfn_b64": base64.b64encode(open(p_other, "rb").read()).decode("ascii")}
         v2 = main.verify_state_payload(cfg, task, payload_other)
-        check("nao не от этой задачи отклонён", not v2["valid"], v2.get("reason", ""))
+        check("nao from another task is rejected", not v2["valid"], v2.get("reason", ""))
 
         # 6) несходящееся состояние
         STATE_CONTROL["converged"] = False
         v3 = main.verify_state_payload(cfg, task, payload)
-        check("нестационарное состояние отклонено", not v3["valid"], v3.get("reason", ""))
+        check("a non-stationary state is rejected", not v3["valid"], v3.get("reason", ""))
         STATE_CONTROL["converged"] = True
 
         # 7) CP2K предупредил о несовместимом restart
         STATE_CONTROL["warnings"] = ["*** WARNING restart file not compatible ***"]
         v4 = main.verify_state_payload(cfg, task, payload)
-        check("предупреждение о несовместимом restart = отказ", not v4["valid"])
+        check("an incompatible restart warning = refusal", not v4["valid"])
         STATE_CONTROL["warnings"] = []
 
         # 8) лимит размера файла — бюджет зависит от n (consensus.max_state_bytes)
@@ -439,9 +439,9 @@ def restart_tests():
         main.consensus.max_state_bytes = lambda n: 10
         v5 = main.verify_state_payload(cfg, task, payload)
         main.consensus.max_state_bytes = _budget
-        check("слишком большой файл отклонён", not v5["valid"], v5.get("reason", ""))
+        check("an oversized file is rejected", not v5["valid"], v5.get("reason", ""))
 
-        print("\n--- 16. Keep-best по геометрии (набор для MACE) ---")
+        print("\n--- 16. Keep-best by geometry (MACE set) ---")
         v = main.verify_state_payload(cfg, task, payload)
         v["forces_ev_ang"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
         check("первый кадр принят", main._persist_verified_state(task, payload, v) == "accepted")
@@ -467,8 +467,8 @@ def restart_tests():
         main.completed_tasks.clear(); main.failed_tasks.clear(); main.registered_workers.clear()
         reg = main._register_worker("test", None, None)
         wid, sess = reg["worker_id"], reg["session"]
-        # В v4 сверка геометрии включается для блоков с зарегистрированным
-        # шаблоном (это проверяется отдельным тестом); здесь — сам механизм.
+        # In v4 the geometry check is enabled for blocks with a registered
+        # template (checked by a separate test); here - the mechanism itself.
         t = {**task, "struct_id": "n2_d3_0007", "attempts": 0}
         main.pending_tasks.append(t)
         got = main.get_task(wid, session=sess)
@@ -484,7 +484,7 @@ def restart_tests():
         check("подменённая геометрия отклоняется до CP2K",
               bad.get("status") == "rejected" and "не та" in str(bad.get("reason")), str(bad))
 
-        # задание вернулось в очередь — выдаём снова (новый seed → новая геометрия)
+        # the task returned to the queue - issue it again (new seed -> new geometry)
         got = main.get_task(wid, session=sess)
         issued = got["task"]
         good = {"geometry": issued["geometry"],
@@ -502,8 +502,8 @@ def restart_tests():
         check("результат для неизвестной задачи не принимается",
               unknown.get("status") == "not_found", str(unknown))
 
-        # шаблонов больше нет, но геометрия всё равно сверяется с выданной:
-        # мастер выдал координаты сам, воркер обязан считать ровно их
+        # there are no templates any more, but the geometry is still compared with the issued one:
+        # the master issued the coordinates itself, the worker must compute exactly them
         main.pending_tasks.clear(); main.active_tasks.clear()
         main.pending_tasks.append({**task, "struct_id": "n2_d3_0010", "attempts": 0})
         issued2 = main.get_task(wid, session=sess)["task"]
@@ -618,7 +618,7 @@ def master_state_tests():
 
         os.environ["FAKE_CP2K_MODE"] = "warning"
         res3 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
-        check("предупреждение о несовместимом restart = отказ",
+        check("an incompatible restart warning = refusal",
               (not res3["ok"]) and "restart" in res3.get("reason", "").lower(),
               res3.get("reason", ""))
 
@@ -6190,7 +6190,7 @@ def run():
 
 
 def _run_tests():
-    # CP2K не нужен: приёмку состояния проверяет отдельный тест master_state_tests
+    # CP2K is not needed: state acceptance is checked by the separate master_state_tests
     worker_tests()
     queue_tests()
     restart_tests()
@@ -6251,10 +6251,10 @@ def _run_tests():
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
-    print(f"ИТОГО: {passed}/{len(RESULTS)} проверок пройдено")
+    print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")
     failed = [n for n, ok, _ in RESULTS if not ok]
     if failed:
-        print("НЕ ПРОШЛИ: " + "; ".join(failed))
+        print("FAILED: " + "; ".join(failed))
     print("=" * 60)
     return 0 if not failed else 1
 
