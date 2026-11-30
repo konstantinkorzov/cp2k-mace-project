@@ -3999,7 +3999,7 @@ def submit_result(result: TaskResult):
         issued, task_data, why = _ready_binding(payload, sid)
         if why:
             _ready_unmark(key)
-            print(f"[Master] ✗ ready-результат {sid} от {w_id}: {why}")
+            print(f"[Master] FAIL ready result {sid} from {w_id}: {why}")
             return {"status": "rejected", "reason": why}
 
         payload["seed"] = issued["seed"]
@@ -4009,35 +4009,35 @@ def submit_result(result: TaskResult):
         try:
             try:
                 with _verify_slot():
-                    # Квота уже списана выше — до генерации геометрии.
+                    # The quota was already charged above - before geometry generation.
                     verdict = verify_state_payload(CONFIG, task_data, payload,
                                                    issued=issued,
                                                    quota_kind=None)
             except _VerifyBusy as busy:
                 verifying_tasks.discard(sid)
-                _ready_unmark(key)     # попытка не состоялась — квоту не жжём
+                _ready_unmark(key)     # the attempt did not happen - do not burn the quota
                 return {"status": "busy", "reason": str(busy)}
             verifying_tasks.discard(sid)
             if not verdict["valid"]:
-                # Отказ доказан проверкой — повторять его нечего: запоминаем
-                # причину, чтобы повтор не запускал CP2K и генерацию заново.
+                # The refusal is proven by verification - no point repeating it: remember
+                # the reason so a retry does not run CP2K and generation again.
                 _ready_reject(key, verdict["reason"])
                 _ready_unmark(key)
-                print(f"[Master] ✗ ready-результат {sid} от {w_id} отклонён: "
+                print(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
                       f"{verdict['reason']}")
                 return {"status": "rejected", "reason": verdict["reason"]}
 
-            # Блок пишем под тем же lock, что и обычный путь: голова не должна
-            # уйти, пока шла проверка (прогон CP2K — минуты), и два потока не
-            # должны собрать два блока на одной высоте.
-            cu = _catch_up_quick()          # сеть — до блокировки
+            # The block is written under the same lock as the normal path: the head must not
+            # move while verification runs (a CP2K run is minutes), and two threads must not
+            # build two blocks at one height.
+            cu = _catch_up_quick()          # network - before the lock
             with task_queue_lock:
                 tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                               chain_mod.next_seq(CONFIG["output_dir"]))
                 if tip != issued["prev_id"]:
                     _ready_unmark(key)
-                    print(f"[Master] ✗ ready-результат {sid}: голова ушла, "
-                          f"блок не собран")
+                    print(f"[Master] FAIL ready result {sid}: the head moved, "
+                          f"block not assembled")
                     return {"status": "stale",
                             "reason": "голова мастера изменилась во время проверки"}
                 kept = _persist_verified_state(task_data, payload, verdict,
@@ -4048,16 +4048,16 @@ def submit_result(result: TaskResult):
                     _mark_completed(sid)
 
             if not has_block:
-                # Блока нет — кадр не записан, задачу не помечаем принятой:
-                # воркер получит noblock и отнесёт работу другому мастеру
-                # (аудит-10, M2).
+                # No block - the frame is not written, the task is not marked accepted:
+                # the worker gets noblock and carries the work to another master
+                # (audit 10, M2).
                 _ready_unmark(key)
-                print(f"[Master] ✗ ready-результат {sid}: блок не собран — noblock")
+                print(f"[Master] FAIL ready result {sid}: block not assembled - noblock")
                 return {"status": "noblock", "kept": kept,
                         "reason": block_info.get("reason") or "блок не собран"}
 
-            print(f"[Master] ✓ ready-результат {sid} от {w_id} принят ({kept}), "
-                  f"блок {block_info.get('block')}")
+            print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
+                  f"block {block_info.get('block')}")
             resp = {"status": "accepted", "kept": kept,
                     "energy_ev": verdict.get("energy_ev"),
                     "scf": (verdict.get("state") or {}).get("scf"),
@@ -4074,37 +4074,37 @@ def submit_result(result: TaskResult):
             traceback.print_exc()
             verifying_tasks.discard(sid)
             if not block_info.get("block"):
-                _ready_unmark(key)     # блока нет — пусть воркер повторит
+                _ready_unmark(key)     # no block - let the worker retry
             return {"status": "error", "reason": str(e)}
 
-    # ---------- обычный путь: задача выдана этим мастером ----------
+    # ---------- normal path: the task was issued by this master ----------
     with task_queue_lock:
         if sid not in active_tasks:
-            print(f"[Master] Получен результат для неизвестной или просроченной задачи {sid} от воркера {w_id}")
+            print(f"[Master] Got a result for an unknown or expired task {sid} from worker {w_id}")
             return {"status": "not_found"}
         info = active_tasks[sid]
         task_data = info["task"]
 
-        # Мастер занят сборкой цепочки: работу не принимаем, но задачу НЕ снимаем —
-        # она останется за воркером и вернётся в очередь по таймауту _task_timeout().
+        # The master is building the chain: the work is not accepted, but the task is NOT
+        # removed - it stays with the worker and returns to the queue on _task_timeout().
         if BUSY.is_set():
-            print(f"[Master] занят синхронизацией: {sid} остаётся за воркером {w_id}, "
-                  f"ответ busy; вернётся по таймауту {_task_timeout()} с")
+            print(f"[Master] busy syncing: {sid} stays with worker {w_id}, "
+                  f"busy reply; will return on timeout {_task_timeout()} s")
             return {"status": "busy", "reason": "master is syncing"}
 
         active_tasks.pop(sid)
         verifying_tasks.add(sid)
         if info["worker_id"] != w_id:
-            # Задачу выдавали другому воркеру — результат не принимаем
+            # The task was issued to another worker - the result is not accepted
             verifying_tasks.discard(sid)
             _requeue_or_fail(task_data, f"результат от чужого воркера {w_id}")
-            print(f"[Master] ✗ {w_id} прислал результат задачи {sid}, "
-                  f"выданной воркеру {info['worker_id']} — отклонено")
+            print(f"[Master] FAIL {w_id} sent a result for task {sid}, "
+                  f"issued to worker {info['worker_id']} - rejected")
             return {"status": "rejected", "reason": "worker mismatch"}
 
     try:
-        # --- Голова цепочки изменилась: результат всё равно не примут ---
-        # Проверка дешёвая и делается ДО прогона CP2K.
+        # --- Chain head changed: the result would not be accepted anyway ---
+        # The check is cheap and runs BEFORE the CP2K run.
         if info.get("prev_id"):
             tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                           chain_mod.next_seq(CONFIG["output_dir"]))
@@ -4114,10 +4114,10 @@ def submit_result(result: TaskResult):
                     _requeue_or_fail(task_data, "голова цепочки изменилась")
                 return {"status": "rejected", "reason": "stale head"}
 
-        # --- Неуспех расчёта: возвращаем задачу в очередь (или бракуем) ---
-        # Воркер сообщает причину (reason_kind). «system» — сбой машины
-        # (OOM/SIGKILL, нет CP2K, таймаут): задача не виновата, бюджет попыток
-        # не жжётся. Иначе один слабый воркер бракует работу для всей сети.
+        # --- Calculation failure: return the task to the queue (or reject it) ---
+        # The worker reports a reason (reason_kind). "system" is a machine failure
+        # (OOM/SIGKILL, no CP2K, timeout): the task is not at fault, the attempt budget
+        # is not burned. Otherwise one weak worker blacklists work for the whole network.
         if not result.success:
             data = result.data or {}
             reason = (data.get("message") or data.get("error_reason")
@@ -4134,13 +4134,13 @@ def submit_result(result: TaskResult):
                                  count_attempt=kind not in SOFT_REASON_KINDS)
             return {"status": "rejected", "reason": reason, "reason_kind": kind}
 
-        # --- Приёмка: только по файлу состояния (-RESTART.wfn) ---
+        # --- Acceptance: by state file (-RESTART.wfn) only ---
         payload = dict(result.data or {})
-        # См. above: тело запроса не может сменить автора работы.
+        # See above: the request body must not change the author of the work.
         payload["worker_id"] = str(w_id)
 
-        # Эталон — та геометрия, которую мастер выдал (info), а не присланная.
-        # Сверка дешёвая; только после неё запускаются последние шаги DFT.
+        # The reference is the geometry the master issued (info), not the submitted one.
+        # The comparison is cheap; only after it the last DFT steps run.
         task_data["_nonce"] = info.get("nonce", 0)
         try:
             with _verify_slot():
@@ -4154,14 +4154,14 @@ def submit_result(result: TaskResult):
             return {"status": "busy", "reason": str(busy)}
         persist = _persist_verified_state
 
-        # Сеть — до блокировки: зависший пир не должен держать очередь.
+        # The network - before the lock: a hung peer must not hold the queue.
         cu = _catch_up_quick()
 
         with task_queue_lock:
             verifying_tasks.discard(sid)
             if verdict["valid"]:
-                # Голова могла измениться, пока шла проверка (минуты-часы):
-                # блок на старом prev_id уже не собрать — возвращаем задачу.
+                # The head may have changed while verification ran (minutes to hours):
+                # a block on the old prev_id cannot be built - return the task.
                 tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                               chain_mod.next_seq(CONFIG["output_dir"]))
                 if info.get("prev_id") and info["prev_id"] != tip:
@@ -4171,9 +4171,9 @@ def submit_result(result: TaskResult):
                 kept = persist(task_data, payload, verdict,
                                block_info=block_info, sync=cu)
                 if not block_info.get("block"):
-                    # Кадр в датасете есть, но блока нет — награда не выплачена.
-                    # Не выдаём это за «принято»: воркер должен увидеть, что
-                    # работа не зачтена (аудит-6, F7).
+                    # The frame is in the dataset, but there is no block - the reward was not paid.
+                    # Do not present it as accepted: the worker must see the work was not credited
+                    # (audit 6, F7).
                     completed_tasks.discard(sid)
                     _requeue_or_fail(task_data,
                                      f"блок не собран: {block_info.get('reason')}")
