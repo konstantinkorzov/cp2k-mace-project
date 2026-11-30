@@ -55,46 +55,91 @@
   формулировку в `doc/en`/`doc/ru` (в английской копии — пояснить, что отчёт
   нужен на русском).
 
-## 2. Рефакторинг `src/master/main.py` (6 348 строк → модули)
+## 2. Рефакторинг всего кода: ядро + независимые модули
 
-Цель: ни один модуль не больше ~400–500 строк, никаких «теневых» глобалов,
-явное состояние приложения, зависимости в одну сторону.
+Цель — код как у команды профессионалов: у каждого модуля одна ответственность, модули
+не знают о внутренностях друг друга, всё общение идёт через стабильный API ядра;
+ни один файл не больше ~400–500 строк.
+
+### 2.0. Принципы
+- **Ядро** (`src/core/`) — контракты и общие типы: деньги (`int`), wire/канон,
+  `block_id`/`txid`, policy, коды ошибок, конфиг, порты для fs/net/clock/rng.
+  Ядро не импортирует прикладные модули.
+- **Модули** — вертикальные срезы (`chain`, `wallet`, `worker`, `master`,
+  `panel`, `transport`); наружу отдают узкий API (функции/классы), внутрь — ничего.
+- **Зависимости в одну сторону**: core ← modules ← entrypoints (CLI, сервер,
+  панель). Циклов нет — проверяется тестом импорта.
+- **Внешние эффекты** (fs, net, subprocess, время, ГСЧ) — через явные порты
+  (Protocol) в ядре; модуль получает их аргументами, а не из глобалов.
+- **Взаимодействие через API**: HTTP — между мастером, воркером и панелью;
+  Python API — между модулями. Никаких «теневых» глобальных переменных.
+- Каждый этап — отдельный коммит, тесты зелёные, поведение не меняется.
 
 ### 2.1. Целевая раскладка
 ```
-src/master/
-  app.py           # FastAPI, middleware, startup/shutdown
-  state.py         # AppState: config, locks, queues, registries, caches
-  logging.py       # Tee, status/pid, signals
-  config.py        # load_config, cluster settings
-  geometry.py      # seed, issue geometry, checks, same_geometry, multiplicity
-  taskqueue.py     # schedule, issue, stage sync, requeue/attempts
-  workers.py       # registration, sessions, auth, lease/watchdog
-  quotas.py        # verify/ready quotas, state quotas, history
-  mempool.py       # persistence, conflicts, drain, prune
-  blobs.py         # incoming, GC, marks
-  blocks.py        # write block, persist frame, MACE export, quarantine
-  acceptance.py    # verify_state_payload, submit_result, submit_state
-  sync.py          # catch-up, precheck, reorg, fork search
-  peers.py         # peers, gossip, netpolicy, peer client
-  transport.py     # secure transport, tickets, hello
-  routes/          # HTTP layer: tasks.py, workers.py, submit.py, state.py,
-                   # admin.py, chain.py, peers.py, gossip.py
-  cli.py           # argparse, main()
+src/core/            # контракты без зависимостей
+  money.py           # int-деньги, комиссии, границы
+  errors.py          # ReasonCode, DomainError
+  ports.py           # Clock, Random, Storage, HttpClient (Protocol)
+  config.py          # схема конфига, загрузка/валидация
+src/protocol/        # правила сети как чистые функции
+  wire.py            # TLV-канон
+  consensus.py       # версии, расписания, лимиты
+  tx.py              # txid, validate_tx, policy
+  block.py           # block_id, заголовок, verify_block
+  crypto.py          # ключи, подписи, bech32
+  geometry.py        # seed, генерация/проверка геометрии
+src/chain/           # хранение и индекс
+  store.py           # блоки/blobs/mempool на диске
+  index.py           # SQLite-индекс
+  verify.py          # verify_chain, базовые проверки
+  views.py           # UTXO-представления (UtxoView)
+src/wallet/          # кошелёк
+  store.py           # SQLite-ключи
+  wallet.py          # операции
+  cli.py             # CLI
+  web.py             # веб-адаптер
+src/worker/
+  client.py          # регистрация, heartbeat, сдача
+  runner.py          # цикл задачи
+  cp2k.py            # запуск/разбор CP2K
+  wfn.py             # разбор wfn
+src/master/          # мастер
+  app.py             # сборка FastAPI
+  state.py           # AppState: конфиг, локи, очереди
+  runtime.py         # лог/pid/status
+  geometry.py        # выдача задач
+  quotas.py
+  mempool.py
+  blobs.py
+  workers.py
+  taskqueue.py
+  blocks.py
+  acceptance.py
+  sync.py
+  peers.py
+  transport.py
+  routes/*.py        # только HTTP-обвязка
+  cli.py
+src/panel/           # веб-панель
+  server.py          # Express-приложение
+  routes/*.js        # API-роуты
+  views/             # EJS
+  i18n.js
+src/entrypoints/     # тонкие запускалки
 ```
 
 ### 2.2. Этапы (каждый — отдельный коммит, тесты зелёные)
-- S0. Инвентаризация и швы: вынести `AppState` с конфигом и глобалами; без переноса кода.
-- S1. Чистые помощники: `logging.py`, `geometry.py` (без `CONFIG` — параметры явно).
-- S2. `quotas.py` (включая историю ключей) — самая изолированная часть.
-- S3. `mempool.py`.
-- S4. `blobs.py` + `incoming`.
-- S5. `workers.py` (регистрация, сессии, watchdog).
-- S6. `taskqueue.py`.
-- S7. `blocks.py`, `acceptance.py`.
-- S8. `sync.py`, `peers.py`, `transport.py`.
-- S9. `routes/*` — только HTTP-обвязка, логика уже снаружи.
-- S10. `cli.py`, `app.py`, удаление остатков.
+- S0. `core/`: деньги, коды причин, порты, схема конфига; без переноса логики.
+- S1. `protocol/`: wire/consensus/crypto/tx/block как чистые функции.
+- S2. `chain/`: store, index, verify, views.
+- S3. `wallet/` (store, операции, CLI, веб-адаптер).
+- S4. `worker/` (client, runner, cp2k, wfn).
+- S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue.
+- S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli.
+- S7. `panel/`: server, routes, views (без изменения поведения).
+- S8. entrypoints/ и удаление старых монолитов.
+- S9. Тест границ: запрет циклов импорта, лимит размера файла, `import core` только вниз.
 
 ### 2.3. Правила
 - Никаких изменений поведения в рефакторинге; только перенос + явные зависимости.
@@ -103,3 +148,9 @@ src/master/
 - Пока идёт перевод, сообщения не переписываются — переносятся как есть.
 - Сначала рефакторинг, потом массовый `tr()` для `main`? Нет: `tr()` уже применяется в
   новых правках, код переносится вместе с обёртками.
+
+### 2.4. README
+- `README.md` в корне — **на английском** (основной для аудита/публикации).
+- `README_RU.md` в корне — **на русском**, та же структура и команды.
+- В начале каждого файла — ссылка на вторую языковую версию.
+- `docs/` остаётся входной точкой в подробные документы (`doc/en` + `doc/ru`).

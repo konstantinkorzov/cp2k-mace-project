@@ -1,83 +1,87 @@
-# CP2K + MACE — распределённые DFT-расчёты
+# CP2K + MACE - distributed DFT calculations
 
-Молекулы и кластеры произвольного состава (Cu, Al₂O₃, NaCl, …) считаются в CP2K на сети машин: **мастер** раздаёт задания,
-**воркеры** считают, мастер **независимо проверяет** каждый результат, принятые данные
-складываются в блокчейн-цепочку с UTXO-экономикой, а из них обучается MACE-модель.
+[Russian version](README_RU.md)
 
-📚 Документы: **[Whitepaper — блокчейн и проверка](docs/WHITEPAPER.md)** ·
-[Измерения и производительность](docs/MEASUREMENTS.md) ·
-[Публикация (Docker, GitHub)](docs/PUBLISHING.md)
+Molecules and clusters of arbitrary composition (Cu, Al2O3, NaCl, ...) are computed
+with CP2K across a network of machines: a **master** hands out tasks, **workers**
+compute, the master **independently verifies** every result, accepted data goes
+into a blockchain with a UTXO economy, and a MACE model is trained from it.
 
----
-
-## Оглавление
-
-1. [Быстрый старт (параметры по умолчанию)](#быстрый-старт-параметры-по-умолчанию)
-2. [Веб-панель](#веб-панель)
-3. [Что происходит внутри](#что-происходит-внутри)
-4. [Справочник параметров](#справочник-параметров)
-   - [run.sh](#runsh) · [main.py](#мастер-mainpy) · [worker.py](#воркер-workerpy)
-   - [src/config.json](#srcconfigjson) · [Переменные окружения](#переменные-окружения)
-   - [master-cli.py](#master-clipy) · [wallet.py](#walletpy-и-webwalletpy)
-   - [HTTP API мастера](#http-api-мастера) · [Порты и адреса](#порты-и-адреса)
-5. [Структура проекта](#структура-проекта)
-6. [Сценарии запуска](#сценарии-запуска)
-7. [MACE-пайплайн](#mace-пайплайн)
-8. [Результаты, тесты, диагностика](#результаты-тесты-диагностика)
-9. [Устранение неполадок](#устранение-неполадок)
+Docs: **[Whitepaper - chain and verification](docs/WHITEPAPER.md)** ·
+[Measurements and performance](docs/MEASUREMENTS.md) ·
+[Publishing (Docker, GitHub)](docs/PUBLISHING.md)
 
 ---
 
-## Быстрый старт (параметры по умолчанию)
+## Contents
 
-**Что нужно:** Linux или Windows + WSL2, Docker, `git`, ~40 ГБ диска
-(образ ~13 ГБ CPU / ~21 ГБ GPU плюс данные расчётов).
+1. [Quick start (defaults)](#quick-start-defaults)
+2. [Web panel](#web-panel)
+3. [What happens inside](#what-happens-inside)
+4. [Parameter reference](#parameter-reference)
+   - [run.sh](#runsh) · [main.py](#master-mainpy) · [worker.py](#worker-workerpy)
+   - [src/config.json](#srcconfigjson) · [Environment variables](#environment-variables)
+   - [master-cli.py](#master-clipy) · [wallet.py / webwallet.py](#walletpy-and-webwalletpy)
+   - [Master HTTP API](#master-http-api) · [Ports](#ports)
+5. [Project layout](#project-layout)
+6. [Run scenarios](#run-scenarios)
+7. [MACE pipeline](#mace-pipeline)
+8. [Results, tests, diagnostics](#results-tests-diagnostics)
+9. [Troubleshooting](#troubleshooting)
 
-- Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
-  Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
-  (после установки включить **Settings → Resources → WSL Integration** для Ubuntu).
-- Linux: Docker ставится автоматически скриптом `run.sh` (нужны `sudo` и интернет);
-  вручную — <https://docs.docker.com/engine/install/ubuntu/>.
+---
+
+## Quick start (defaults)
+
+**Requirements:** Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk
+(~13 GB CPU / ~21 GB GPU image plus calculation data).
+
+- Windows: WSL2 - <https://learn.microsoft.com/windows/wsl/install>,
+  Docker Desktop - <https://docs.docker.com/desktop/setup/install/windows-install/>
+  (after installing, enable **Settings -> Resources -> WSL Integration** for Ubuntu).
+- Linux: `run.sh` installs Docker automatically (needs `sudo` and the internet);
+  manually - <https://docs.docker.com/engine/install/ubuntu/>.
 
 ```bash
-# 1. Код
+# 1. Code
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
 
-# 2. Контейнер (скачает образ, поднимет мастер-контейнер в фоне)
+# 2. Container (pulls the image, starts the master container in the background)
 ./run.sh --cpu -d
 
-# 3. Веб-панель внутри контейнера
-#    (если node_modules ещё нет — контейнер стартовал без интернета — добавьте `npm install &&`)
+# 3. Web panel inside the container
+#    (if node_modules is missing - the container started without internet -
+#     prepend `npm install &&`)
 docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
 ```
 
-Откройте <https://127.0.0.1:8443> (сертификат самоподписанный: «Дополнительно → Перейти»)
-и нажмите:
+Open <https://127.0.0.1:8443> (the certificate is self-signed: "Advanced -> Proceed")
+and click:
 
-1. вкладка **Мастер** → «Запустить мастера» (порт и папка — «авто», пароль `master`);
-2. вкладка **Воркер** → «Запустить воркера» (пароль `worker`).
+1. **Master** tab -> "Start the master" (port and directory are auto, password `master`);
+2. **Worker** tab -> "Start the worker" (password `worker`).
 
-Всё. Первый воркер возьмёт задачу, посчитает Cu₂ и отправит мастеру.
+That is it. The first worker takes a task, computes Cu2 and sends it to the master.
 
-**Проверка, что окружение в порядке** (внутри контейнера):
+**Check that the environment is healthy** (inside the container):
 
 ```bash
 docker exec -it cp2k-mace-cpu bash
-python3 test/check_project.py      # ожидаем FAIL=0
+python3 test/check_project.py      # expect FAIL=0
 ```
 
 <details>
-<summary>Запуск без веб-панели (чистый CLI)</summary>
+<summary>Running without the web panel (pure CLI)</summary>
 
 ```bash
 docker exec -it cp2k-mace-cpu bash
 
-# мастер (в первом терминале)
+# master (first terminal)
 python3 src/master/main.py --port 8000 --password master
 
-# воркер (во втором терминале)
+# worker (second terminal)
 docker exec -it cp2k-mace-cpu python3 src/worker/worker.py \
     --name worker1 --password worker --master http://127.0.0.1:8000
 ```
@@ -85,280 +89,281 @@ docker exec -it cp2k-mace-cpu python3 src/worker/worker.py \
 
 ---
 
-## Веб-панель
+## Web panel
 
-Одна страница, пять вкладок; всё делается мышью, без знания Linux.
+One page, four tabs; everything is done with the mouse, no Linux knowledge needed.
 
-| Вкладка | Что делает |
+| Tab | What it does |
 |---|---|
-| **Мастер** | Запуск/остановка; порт — «авто» (свободный с 8000) или явно; каталог результатов выбирает код (`results`, затем `results-<порт>`); кошелёк выбирается по имени + пароль (создаётся на вкладке «Кошелёк»); очередь, высота цепочки, пиры (добавить/удалить), «Настройки» (`src/config.json`). |
-| **Воркер** | Запуск/остановка; имя — ярлык процесса, отдельно выбираются кошелёк и пароль; список мастеров галочками (панель + пиры); чекбокс «подробный лог CP2K» (только для этого запуска); живой лог SCF и лог CP2K. |
-| **MACE** | Запуск `mace_pipeline/run_mace.py` и его лог. |
-| **Кошелёк** | Кошелёк — самостоятельная сущность, роли у него нет (мастер и воркер просто пользуются им). **Ничего не создаётся само:** по умолчанию список пуст, кошелёк появляется по кнопке «Создать» (имя + пароль). Имя — идентификатор, пароль — ключ; **пароль может быть общим у нескольких кошельков**. **«Система (элемент)»** — отдельная цепочка, как отдельный металл: у Cu и Fe свои монеты, свой UTXO и своя высота; монеты одной цепочки в другой не тратятся. Детали tx по клику, перевод **всем известным мастерам**, **«＋ адрес»**. |
+| **Master** | Start/stop; the port is auto (a free one from 8000) or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); the wallet is selected by name + password (created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
+| **Worker** | Start/stop; the name is a process label; wallet and password are selected separately; master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
+| **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
+| **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
-Панель слушает **HTTPS :8443** и **HTTP :8080** (`WEBUI_PORT`; HTTP — только
-`127.0.0.1`, `WEBUI_HTTP_BIND` меняет это осознанно), сертификат создаётся
-при первом запуске. Кошельков изначально нет: создайте нужный на вкладке «Кошелёк»
-(или `python3 src/wallet/wallet.py --create NAME`) и выберите его при запуске мастера/воркера.
-Без кошелька мастер и воркер не стартуют — сообщение об этом видно в логе.
+The panel listens on **HTTPS :8443** and **HTTP :8080** (`WEBUI_PORT`; HTTP only on
+`127.0.0.1`, `WEBUI_HTTP_BIND` changes that deliberately); the certificate is created
+on the first start. The language is English by default; **EN | RU** in the header
+switches it and stores the choice in the `lang` cookie.
 
-**Вход в панель обязателен.** Пароль администратора хранится scrypt-хэшем в
-`results/webui.db` (не в открытом виде). При первом запуске он генерируется и
-пишется в `results/webui_admin_password.txt` (права 600) и в лог панели;
-задать свой можно через `WEBUI_ADMIN_PASSWORD` до первого старта. Смена пароля —
-страница `/password` (ссылка в шапке), после смены все сессии инвалидируются.
-Сессия — HttpOnly + SameSite=Strict cookie на 12 часов; перебор ограничен
-5 попытками в минуту с одного IP. Без входа API отвечает `401`, страницы
-редиректят на `/login`.
+There are no wallets initially: create one on the Wallet tab
+(or `python3 src/wallet/wallet.py --create NAME`) and select it when starting the
+master/worker. Without a wallet neither starts - the log says so.
+
+**Signing in is mandatory.** The administrator password is stored as a scrypt hash in
+`results/webui.db` (never in clear text). On the first start it is generated and
+written to `results/webui_admin_password.txt` (mode 600) and to the panel log; you can
+set your own with `WEBUI_ADMIN_PASSWORD` before the first start. Change it on
+`/password` (link in the header); after a change all sessions are invalidated.
+The session is an HttpOnly + SameSite=Strict cookie for 12 hours; brute force is
+limited to 5 attempts per minute per IP. Without a sign-in the API answers `401` and
+pages redirect to `/login`.
 
 ---
 
-## Что происходит внутри
+## What happens inside
 
 ```mermaid
 flowchart LR
-    W1["Воркер 1"] -->|"-RESTART.wfn"| M["Мастер"]
-    W2["Воркер 2"] -->|"-RESTART.wfn"| M
-    M -->|"свой SCF от чужой плотности"| B[("Блокчейн-блок")]
+    W1["Worker 1"] -->|"-RESTART.wfn"| M["Master"]
+    W2["Worker 2"] -->|"-RESTART.wfn"| M
+    M -->|"own SCF from the foreign density"| B[("Chain block")]
     B -->|"blob: wfn"| S[("blobs/")]
-    M <-->|"высота, блоки, пиры"| P["Другой мастер"]
-    W["Кошелёк"] <-->|"мемпул, балансы"| M
-    B --> D["MACE-датасет"]
+    M <-->|"height, blocks, peers"| P["Another master"]
+    W["Wallet"] <-->|"mempool, balances"| M
+    B --> D["MACE dataset"]
 ```
 
-Коротко: геометрию задания строит **мастер** — только из `seed` —
-и выдаёт воркеру готовые координаты. Воркер считает ровно эту
-структуру до сходимости, но присылает не числа, а файл плотности (`-RESTART.wfn`).
-Мастер сначала **дёшево сверяет геометрию с выданной** (без DFT), затем стартует
-свой CP2K от этой плотности и требует, чтобы SCF сошёлся за 3 шага — только тогда
-состояние считается стационарным, а E/силы/gap/диполь берутся из прогона мастера.
-Подробно: [whitepaper](docs/WHITEPAPER.md).
+In short: the **master** builds the task geometry - only from `seed` - and hands the
+worker ready coordinates. The worker computes exactly that structure to convergence,
+but sends a density file (`-RESTART.wfn`) instead of numbers. The master first
+**cheaply compares the geometry with the issued one** (no DFT), then runs its own CP2K
+from that density and requires the SCF to converge within 3 steps - only then the state
+is stationary, and E/forces/gap/dipole are taken from the master's run.
+Details: [whitepaper](docs/WHITEPAPER.md).
 
 ---
 
-## Справочник параметров
+## Parameter reference
 
-Всё, что можно задать: аргументы запуска, `config.json`, переменные окружения, CLI и API.
-Если меняете только элемент и число задач — хватит `config.json` или панели.
+Everything that can be configured: launch arguments, `config.json`, environment
+variables, CLI and API. If you only change the element and the number of tasks,
+`config.json` or the panel is enough.
 
 ### run.sh
 
-| Флаг | Смысл |
+| Flag | Meaning |
 |---|---|
-| `--cpu` / `--gpu` | какой образ запускать (по умолчанию CPU) |
-| `-d`, `--detach` | в фоне (иначе интерактивная оболочка) |
-| `-w`, `--worker` | сразу запустить `src/worker/worker.py` внутри контейнера |
-| `-n`, `--name NAME` | имя контейнера: `cp2k-mace-<cpu\|gpu>-NAME` (по умолчанию `cp2k-mace-cpu`) |
-| `--port 8443` | порт хоста для веб-панели |
-| `--port2 8000` | порт хоста для API мастера |
-| `--master-host HOST` | адрес мастера для воркера (по умолчанию `host.docker.internal`) |
-| `--no-pull` | не тянуть образ перед запуском |
-| `--prune` | удалить «висячие» образы после старта |
+| `--cpu` / `--gpu` | which image to run (CPU by default) |
+| `-d`, `--detach` | in the background (otherwise an interactive shell) |
+| `-w`, `--worker` | immediately run `src/worker/worker.py` inside the container |
+| `-n`, `--name NAME` | container name: `cp2k-mace-<cpu\|gpu>-NAME` (default `cp2k-mace-cpu`) |
+| `--port 8443` | host port for the web panel |
+| `--port2 8000` | host port for the master API |
+| `--master-host HOST` | master address for the worker (default `host.docker.internal`) |
+| `--no-pull` | do not pull the image before starting |
+| `--prune` | remove dangling images after start |
 
-### Мастер: main.py
+### Master: main.py
 
 ```bash
 python3 src/master/main.py --port 8000 --wallet master --password root \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
-| Флаг / env | По умолчанию | Смысл |
+| Flag / env | Default | Meaning |
 |---|---|---|
-| `--port` | `port` из `config.json`, иначе 8000 | порт HTTP API |
-| `--wallet` / `MASTER_WALLET` | — | имя кошелька мастера (обязательно; создаётся явно) |
-| `--password` / `MASTER_PASSWORD` | запрос в консоли | пароль этого кошелька |
-| `--peer URL` (можно несколько) / `MASTER_PEERS` | пусто | другие мастера для синхронизации |
-| `--results-dir` / `MASTER_RESULTS_DIR` | `results` | каталог цепочки, кошельков и логов |
-| `MASTER_ADMIN_TOKEN` | пусто | токен для **удалённого** админ-API; пусто — админка только с localhost |
+| `--port` | `port` from `config.json`, else 8000 | HTTP API port |
+| `--wallet` / `MASTER_WALLET` | - | master wallet name (required; created explicitly) |
+| `--password` / `MASTER_PASSWORD` | console prompt | password of that wallet |
+| `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
+| `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
+| `MASTER_ADMIN_TOKEN` | empty | token for the **remote** admin API; empty - localhost only |
 
-### Удалённое управление мастером
+### Remote master control
 
-По умолчанию админ-API (`/admin/*`, его использует `master-cli.py`) доступен
-только с localhost — панели и `master-cli` на той же машине этого достаточно.
-Чтобы управлять мастером с другой машины, задайте длинный случайный токен:
+By default the admin API (`/admin/*`, used by `master-cli.py`) is available only from
+localhost - enough for the panel and `master-cli` on the same machine. To control the
+master from another machine, set a long random token:
 
 ```bash
 MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" python3 src/master/main.py \
     --wallet master --password root
 ```
 
-и передайте его клиенту (заголовок `X-Admin-Token`):
+and pass it to the client (header `X-Admin-Token`):
 
 ```bash
-python3 src/master/master-cli.py --url http://203.0.113.10:8000 --token <тот же токен> status
+python3 src/master/master-cli.py --url http://203.0.113.10:8000 --token <same token> status
 ```
 
-Токен в `master-cli.py` можно не писать в argv, а положить в `MASTER_ADMIN_TOKEN`.
+The token can also come from `MASTER_ADMIN_TOKEN` instead of argv.
 
-⚠️ Порт мастера — **HTTP**: токен и ответы идут открытым текстом. Для управления
-через интернет используйте SSH-туннель (`ssh -L 8000:127.0.0.1:8000 host`) или
-VPN; тогда `--url http://127.0.0.1:8000` и токен вообще не нужен. Публичный
-`GET /peers` (список адресов мастеров) открыт всем — это нужно воркерам для
-gossip, секрета там нет.
+NOTE: the master port is **HTTP** - the token and answers travel in clear text. For
+remote administration use an SSH tunnel (`ssh -L 8000:127.0.0.1:8000 host`) or a VPN;
+then `--url http://127.0.0.1:8000` works and no token is needed at all. The public
+`GET /peers` (master address list) is open to everyone - workers need it for gossip
+and there is no secret in it.
 
-### Воркер: worker.py
+### Worker: worker.py
 
 ```bash
 python3 src/worker/worker.py --name worker1 --wallet worker1 --password root \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
-| Флаг / env | По умолчанию | Смысл |
+| Flag / env | Default | Meaning |
 |---|---|---|
-| `--name` | генерируется | ярлык процесса для логов и панели |
-| `--wallet` / `WORKER_WALLET` | — | имя кошелька воркера (обязательно) |
-| `--password` / `WORKER_PASSWORD` | запрос в консоли | пароль этого кошелька |
-| `--master URL` (можно несколько) / `WORKER_MASTERS` | `http://<server>:<port>` | мастера; первый — основной |
-| `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | адрес основного мастера, если не задан `--master` |
-| `--verbose` / `--no-verbose` | как передал мастер | печатать шаги SCF для этого запуска воркера |
+| `--name` | generated | process label for logs and the panel |
+| `--wallet` / `WORKER_WALLET` | - | worker wallet name (required) |
+| `--password` / `WORKER_PASSWORD` | console prompt | password of that wallet |
+| `--master URL` (repeatable) / `WORKER_MASTERS` | `http://<server>:<port>` | masters; the first one is primary |
+| `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | primary master address when `--master` is not given |
+| `--verbose` / `--no-verbose` | as passed by the master | print SCF steps for this worker run |
 
-Воркер **не слушает порт**: он клиент. Раз в минуту он спрашивает у мастеров адреса
-других мастеров (резерв на случай занятости основного).
+The worker **does not listen on a port**: it is a client. Once a minute it asks the
+masters for the addresses of other masters (a fallback for a busy primary).
 
-**Что воркер берёт у мастера, а что своё.** Физика задания — от мастера:
-элемент, потенциал, состав, заряд, мультиплетность и весь профиль CP2K
-(`cutoff`, `rel_cutoff`, `eps_scf`, `eps_default`, `max_scf`, ячейка, решатель)
-приходят в задании, и воркер считает ровно этими числами: иначе присланная
-плотность не будет стационарна на сетке мастера и SCF не сойдётся за
-`RESTART_VERIFY_SCF` шагов. Своё у воркера — только исполнение: `cp2k_cmd`
-(`CP2K_CMD`), таймаут, каталоги, `omp_threads` и `print_level` (последние два —
-из его `config.json`; задание их не переопределяет).
+**What the worker takes from the master and what is its own.** The physics of the task
+comes from the master: element, potential, composition, charge, multiplicity and the
+whole CP2K profile (`cutoff`, `rel_cutoff`, `eps_scf`, `eps_default`, `max_scf`, cell,
+solver) arrive in the task, and the worker computes with exactly those numbers -
+otherwise the submitted density would not be stationary on the master's grid and the
+SCF would not converge within `RESTART_VERIFY_SCF` steps. The worker owns only
+execution: `cp2k_cmd` (`CP2K_CMD`), timeout, directories, `omp_threads` and
+`print_level` (the last two from its `config.json`; the task does not override them).
 
-Значения профиля при этом не подставляются в `.inp` как текст: числа
-разбираются и печатаются заново, ключевые слова проверяются по маске
-`[A-Za-z0-9_]`. Строка вида `400\n&END MGRID …`, присланная мастером,
-становится ошибкой задачи, а не лишней секцией CP2K. Виды атомов сверяются
-со справочником потенциалов, а несовпадение их числа с `n_atoms` — ошибка
-задачи (раньше молча считался «один элемент на всех», то есть другая система).
+Profile values are not pasted into the `.inp` as text: numbers are parsed and printed
+again, keywords are checked against `[A-Za-z0-9_]`. A line like `400\n&END MGRID ...`
+sent by a master becomes a task error, not an extra CP2K section. Atom species are
+checked against the potential catalogue, and a mismatch with `n_atoms` is a task error
+(it used to silently compute "one element for all", i.e. another system).
 
-**Воркер работает с ЛЮБЫМ мастером из списка.** `--master` (несколько раз) или
-`WORKER_MASTERS` — это не «основной + резерв для сдачи», а пул: задачу воркер
-берёт у любого, кто её даёт (`_fetch_task` перебирает список по кругу, у
-каждого мастера своя сессия `worker_id`/`session`). Если посчитанную работу
-мастер не принял — занят синхронизацией, недоступен по сети, снял задачу или
-не собрал блок (`noblock`) — воркер автоматически несёт результат другому
-мастеру из списка (`deliver_result`, ready-путь с привязкой к `prev_id/nonce`).
-Heartbeat идёт каждому мастеру, с которым есть сессия.
+**The worker uses ANY master from the list.** `--master` (repeated) or
+`WORKER_MASTERS` is not "primary + fallback" but a pool: the worker takes a task from
+anyone who offers one (`_fetch_task` cycles through the list, each master has its own
+`worker_id`/`session`). If the master rejects the computed work - busy syncing,
+unreachable, the task was withdrawn, or no block was assembled (`noblock`) - the
+worker automatically carries the result to another master from the list
+(`deliver_result`, the ready path bound to `prev_id/nonce`). A heartbeat goes to every
+master it has a session with.
 
-**Heartbeat и возврат задач.** Воркер раз в 30 с шлёт `GET /heartbeat` — в том числе
-пока идёт расчёт CP2K. Мастер считает воркера пропавшим, если тот молчит дольше
-`WORKER_LEASE_SEC = 180` с, и сразу возвращает его задачу в очередь (раньше задача
-висела до `task_timeout_sec`, т.е. сутки). Через 30 минут молчания запись о воркере
-удаляется совсем. Если мастер перезапустили, воркер получает `400` от `/get-task`
-и регистрируется заново автоматически.
+**Heartbeat and task return.** The worker sends `GET /heartbeat` every 30 s, including
+while CP2K runs. The master considers the worker lost after
+`WORKER_LEASE_SEC = 180` s of silence and immediately returns its task to the queue
+(it used to hang until `task_timeout_sec`, i.e. a day). After 30 minutes of silence the
+worker record is removed entirely. If the master is restarted, the worker gets `400`
+from `/get-task` and registers again automatically.
 
-**Регистрация воркера с доказательством ключа.** Мастер выдаёт одноразовый
-nonce (`GET /register-challenge`), воркер подписывает `cp2k-mace-register:<nonce>`
-своим ключом и присылает подпись. Без подписи регистрация не проходит (`403`),
-старый `GET /register-worker` закрыт (`410`).
+**Worker registration with key proof.** The master issues a one-time nonce
+(`GET /register-challenge`); the worker signs `cp2k-mace-register:<nonce>` with its key
+and sends the signature. Without it registration fails (`403`); the old
+`GET /register-worker` is closed (`410`).
 
-**Сессия воркера.** Регистрация возвращает `session` — единственное
-удостоверение: `worker_id` публичен (`/queue-status`, блоки), поэтому
-`/get-task`, `/heartbeat` и `/submit-result` без `session` отвечают `403`.
-В памяти мастера лежит только `sha256(session)`. У воркера может быть до
-`WORKER_SESSION_MAX = 4` живых сессий — по одной на мастера, у которого он
-берёт работу (например, когда уносит `ready`-результат другому мастеру).
+**Worker session.** Registration returns `session` - the only credential:
+`worker_id` is public (`/queue-status`, blocks), so `/get-task`, `/heartbeat` and
+`/submit-result` answer `403` without it. Only `sha256(session)` is kept in the master
+memory. A worker may hold up to `WORKER_SESSION_MAX = 4` live sessions - one per master
+it takes work from (for example when it carries a `ready` result to another master).
 
-**Лимиты регистрации.** Потолок `MAX_REGISTERED_WORKERS = 200` записей
-(сначала вытесняются молчащие, затем самые старые бесключевые; их задачи
-возвращаются в очередь) и `REG_LIMIT_PER_IP = 60` запросов регистрации в минуту
-с одного IP. Регистрация — это право на DFT-прогоны за счёт мастера, поэтому
-набивать её бесплатно нельзя.
+**Registration limits.** A cap of `MAX_REGISTERED_WORKERS = 200` records (silent ones
+are evicted first, then the oldest keyless ones; their tasks return to the queue) and
+`REG_LIMIT_PER_IP = 60` registration requests per minute per IP. Registration is the
+right to DFT runs paid by the master, so it cannot be filled for free.
 
-**`GET /work/height`** — публичная справка (элемент и высота цепочки); воркера
-она не регистрирует. Доставка готового результата другому мастеру начинается
-с подписанной регистрации у него же.
+**`GET /work/height`** - a public status (element and chain height); it does not
+register the worker. Delivering a ready result to another master starts with a signed
+registration there.
 
-**Задания и seed.** `struct_id` содержит тег запуска мастера (`n2_t00000_<tag>`),
-поэтому после перезапуска не появляются два блока с одинаковым идентификатором
-задания. Seed геометрии теперь не «время запуска», а
-`H(prev_id ‖ nonce)`: он однозначно определяется головой цепочки и попадает в
-блок (`nonce`, `prev_id`), поэтому кадр воспроизводим, а подмена головы ломает
-ранее выданные задания (мастер отвечает `stale head` и возвращает задачу).
-Очередь пересобирается с избытком: лишние задания — буфер на случай отвала
-воркеров, при смене размера они снимаются.
+**Tasks and seed.** `struct_id` contains the master run tag (`n2_t00000_<tag>`), so a
+restart never produces two blocks with the same task id. The geometry seed is no longer
+"start time" but `H(prev_id || nonce)`: it is defined by the chain head and goes into
+the block (`nonce`, `prev_id`), so the frame is reproducible and a head change
+invalidates earlier tasks (the master answers `stale head` and returns the task).
+The queue is rebuilt with a surplus: extra tasks are a buffer against worker loss and
+are dropped when the size changes.
 
-**Кто строит геометрию и когда она проверяется.** Мастер строит координаты и
-сорт атомов сам и кладёт их в задание. Воркер считает ровно выданное.
+**Who builds the geometry and when it is checked.** The master builds coordinates and
+atom species itself and puts them into the task. The worker computes exactly that.
 
-Геометрия — только функция `seed = H(prev_id ‖ nonce)` и параметров системы
-(состав, диаметр): никаких шаблонов и внешних структур. Присланная геометрия
-сверяется с выданной (допуск 1e-6 Å, без CP2K) — подмена ловится до запуска DFT.
-В блоке `geometry_policy: seed`, `geometry_verified: true`.
+Geometry is only a function of `seed = H(prev_id || nonce)` and the system parameters
+(composition, diameter): no templates, no external structures. The submitted geometry
+is compared with the issued one (tolerance 1e-6 A, no CP2K) - substitution is caught
+before DFT. The block carries `geometry_policy: seed`, `geometry_verified: true`.
 
-**ready-путь — работа, принесённая другому мастеру.** Воркер, посчитавший
-задание, может отдать готовый результат любому мастеру сети, если не вышло
-сдать своему (тот занят синхронизацией, перезапустился, задача снята). Запрос
-несёт `prev_id` и `nonce` из выданного задания, поэтому принимающий мастер
-проверяет кадр ровно теми же правилами, что и свой блок: `prev_id` == его
-голова, `n_atoms` по расписанию, `geometry` == `Generate(seed(prev_id, nonce))`,
-`species` по составу, а E/силы/gap — из его собственного прогона от присланного
-wfn. Совпало — блок пишется на его голове, награда идёт на адрес, доказанный
-сессией. Для сети такой блок неотличим от обычного: новых правил консенсуса нет.
+**The ready path - work brought to another master.** A worker that computed a task may
+hand the ready result to any master in the network if its own master could not take it
+(busy syncing, restarted, task withdrawn). The request carries `prev_id` and `nonce`
+from the issued task, so the receiving master checks the frame by exactly the same
+rules as its own block: `prev_id` == its head, `n_atoms` by schedule,
+`geometry` == `Generate(seed(prev_id, nonce))`, `species` by composition, and
+E/forces/gap from its own run on the submitted wfn. If all matches, the block is
+written on its head and the reward goes to the address proven by the session. To the
+network such a block is indistinguishable from a normal one: there are no new consensus
+rules.
 
-Приёмка ready стоит мастеру одного прогона CP2K, поэтому ограничена:
-`READY_QUOTA_PER_HOUR = 12` на воркера и запрет повторной проверки той же пары
-`(prev_id, nonce)`. Если голова мастера ушла, пока шёл прогон, блок не
-собирается: кадр остаётся в датасете, воркер получает `stale` и ищет мастера
-с этой головой.
+Ready acceptance costs the master one CP2K run, so it is limited:
+`READY_QUOTA_PER_HOUR = 12` per worker and no repeated verification of the same
+`(prev_id, nonce)`. If the master head moves while the run is in progress, no block is
+assembled: the frame stays in the dataset, the worker gets `stale` and looks for a
+master with that head.
 
-**Справочник элементов — `src/elements.json`.** Один файл на всё: символ,
-русское имя, диаметр атома (металлическая длина связи), псевдопотенциал GTH,
-валентность и **базис элемента** (поле `basis` в записи элемента главнее
-общего `basis`; элементы вне справочника берут общий). Это важно для
-кластеров разных составов: `DZVP-MOLOPT-SR-GTH` есть не для всех элементов,
-и «один базис на всё» ломал бы такие системы прямо на входе CP2K. Из него строятся выпадающие списки в панели (мастер,
-MACE, кошелёк) и берутся потенциалы/базис в `cp2k_runner`. В нём все 35
-элементов таблицы `GTH_PBE` (H…Au), и каждый элемент — отдельная цепочка;
-составные системы (Al2O3, NaCl) задаются в `src/config.json` вручную через
-`composition`.
+**Element catalogue - `src/elements.json`.** One file for everything: symbol, name,
+atom diameter (metallic bond length), GTH pseudopotential, valence and the **element
+basis** (the `basis` field in an entry wins over the common `basis`; elements outside
+the catalogue use the common one). This matters for multi-component clusters:
+`DZVP-MOLOPT-SR-GTH` is not available for every element, and "one basis for everything"
+would break such systems right at the CP2K input. Drop-down lists in the panel (master,
+MACE, wallet) are built from it, and `cp2k_runner` takes potentials/basis from it. It
+contains all 35 elements of the `GTH_PBE` table (H...Au), and every element is a
+separate chain; composite systems (Al2O3, NaCl) are set in `src/config.json` by hand
+via `composition`.
 
-**Химия — в заголовке (v9).** `chemistry` = `{элемент: {basis, potential,
-valence}}` входит в `block_id`, а `verify_chain` требует один и тот же набор
-на всю цепочку. Один и тот же элемент с другим базисом или потенциалом —
-это другая цепочка, а не «тот же блок». На старте мастер сверяет имена с
-файлами данных CP2K (`BASIS_MOLOPT`, `GTH_POTENTIALS`) и собирает пробный
-`.inp` текущей системы **без запуска CP2K** (`results/<system>/dry_run/`):
-отсутствующий базис виден сразу, а не через час расчёта.
+**Chemistry is in the header (v9).** `chemistry` = `{element: {basis, potential,
+valence}}` is part of `block_id`, and `verify_chain` requires one set for the whole
+chain. The same element with another basis or potential is another chain, not "the
+same block". At startup the master checks names against the CP2K data files
+(`BASIS_MOLOPT`, `GTH_POTENTIALS`) and builds a trial `.inp` for the current system
+**without running CP2K** (`results/<system>/dry_run/`): a missing basis is visible
+immediately, not an hour into the calculation.
 
-**Координаты канонизируются до 1e-3 Å.** Генератор — единственный источник
-геометрии (мастер, воркер и проверка блока используют один код), но его
-float-арифметика (`sqrt`, `pow`, суммы) на разных архитектурах может отличаться
-в последних битах. `dft_sha256` включает `geometry`, поэтому ULP-разница давала
-бы другой `block_id` у «той же» геометрии. Лечится как `atom_diameter`:
-каждая координата усекается до 3 знаков после точки (без округления),
-`GEOM_VERSION = 2`. Хвостовые нули для чисел не нужны — `2.5` и `2.500` это
-один `double` и одна запись в canonical JSON.
+**Coordinates are canonicalised to 1e-3 A.** The generator is the only source of
+geometry (the master, the worker and block verification use the same code), but its
+float arithmetic (`sqrt`, `pow`, sums) may differ in the last bits across
+architectures. `dft_sha256` includes `geometry`, so a ULP difference would give a
+different `block_id` for "the same" geometry. This is handled like `atom_diameter`:
+every coordinate is truncated to 3 decimals (no rounding), `GEOM_VERSION = 3`.
+Trailing zeros are not needed for numbers - `2.5` and `2.500` are one `double` and one
+canonical JSON entry.
 
-**`atom_diameter` — свойство цепочки.** Диаметр задаёт распределение
-геометрий, поэтому в одной цепочке он один (`verify_chain`), а мастер не
-собирает блок, если в конфиге другой. В заголовке он всегда **строка с ровно
-тремя знаками после точки**: `"2.560"`. Число в JSON не хранит хвостовой
-ноль, поэтому `2.56`, `2.560` и `2` дали бы три разных `block_id` у одного и
-того же блока — строка оставляет ровно одну запись (та же логика strict-типов
-в `cp2k_params`: `400.0` вместо `400` тоже отвергается). Геометрия выводится
-из `seed(prev_id, nonce)` с этим диаметром.
+**`atom_diameter` is a chain property.** The diameter defines the geometry
+distribution, so a chain has exactly one (`verify_chain`), and the master refuses to
+build a block if the config has another one. In the header it is always a **string with
+exactly three decimals**: `"2.560"`. A JSON number does not keep the trailing zero, so
+`2.56`, `2.560` and `2` would give three different `block_id`s for the same block - the
+string keeps exactly one entry (the same strict-type logic as in `cp2k_params`: `400.0`
+instead of `400` is also rejected). The geometry is derived from `seed(prev_id, nonce)`
+with this diameter.
 
-Точность — тысячные доли ангстрема (`consensus.DIAMETER_DECIMALS = 3`):
-тоньше физически бессмысленно, там главную роль играет соотношение
-неопределённостей. Лишние знаки **отбрасываются, а не округляются**
-(`consensus.canonical_diameter_text`): `2.5689 → "2.568"`, не `"2.569"` —
-округление молча сдвигало бы распределение геометрий. Разбор идёт по
-десятичной записи (`Decimal`), иначе float-арифметика на границах даёт то
-`2568`, то `2569`.
+The precision is thousandths of an angstrom (`consensus.DIAMETER_DECIMALS = 3`): finer
+is physically meaningless and the main role there is played by the ratio of
+uncertainties. Extra digits are **truncated, not rounded**
+(`consensus.canonical_diameter_text`): `2.5689 -> "2.568"`, not `"2.569"` - rounding
+would silently shift the geometry distribution. Parsing uses the decimal
+representation (`Decimal`), otherwise float arithmetic on the boundaries gives
+`2568` or `2569`.
 
-**Минимум диаметра — 0.5 Å** (`consensus.MIN_DIAMETER_ANG`), это консенсус:
-`min_dist = diameter`, и диаметр меньше физического предела связи делает
-геометрию бессмысленной. Такие блоки отвергаются, а запись падает с ошибкой.
+**Minimum diameter - 0.5 A** (`consensus.MIN_DIAMETER_ANG`), this is consensus:
+`min_dist = diameter`, and a diameter below the physical bond limit makes the geometry
+meaningless. Such blocks are rejected and the entry fails with an error.
 
-**Кластер и суперкомпьютер: блок `cluster` в `config.json`.** Всё, что узел
-отдаёт сети, — политика, а не консенсус, поэтому живёт в одном месте:
+**Cluster and supercomputer: the `cluster` block in `config.json`.** Everything the
+node offers to the network is policy, not consensus, so it lives in one place:
 
 ```json
 "cluster": {
   "limits": {
     "max_registered_workers": 200,      "reg_limit_per_ip": 60,
-    "verify_max_concurrent": 0,          // 0 — авто по CPU/RAM
+    "verify_max_concurrent": 0,          // 0 - auto by CPU/RAM
     "verify_quota_per_hour": 40,         "ready_quota_per_hour": 12,
     "ready_quota_total_per_hour": 60,    "ready_quota_per_ip_per_hour": 24,
     "tx_submit_per_min": 60,             "chain_read_per_min": 120,
@@ -368,384 +373,371 @@ float-арифметика (`sqrt`, `pow`, суммы) на разных арх�
 }
 ```
 
-`verify_max_concurrent = 0` — авто: `min(ядра/8, RAM_ГБ/7)`, то есть узел сам
-решает, сколько проверок CP2K держать одновременно (каждая ~6.5 ГБ при n=2).
-Для кластера за одним NAT поставьте `ready_quota_per_ip_per_hour: 0` (квота по
-IP выключается) и поднимите `max_registered_workers`/`verify_quota_*`.
+`verify_max_concurrent = 0` means auto: `min(cores/8, RAM_GB/7)` - the node decides
+how many CP2K verifications to keep running (each ~6.5 GB at n=2). For a cluster
+behind one NAT set `ready_quota_per_ip_per_hour: 0` (per-IP quota disabled) and raise
+`max_registered_workers`/`verify_quota_*`.
 
-**У каждого параметра есть пояснение в самом JSON** — у верхнеуровневых в
-поле `"help"`, у вложенных в `cluster.value.help.<секция>` (тот же JSON, никаких
-комментариев в синтаксисе). Посмотреть всё разом:
+**Every parameter has a description in the JSON itself** - top-level ones in `"help"`,
+nested ones in `cluster.value.help.<section>` (same JSON, no syntax comments). See them
+all at once:
 
 ```bash
 python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
   config_loader.Config.load('src/config.json').print_help()"
 ```
 
-env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
+env wins over the file: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
 `MASTER_VERIFY_CONCURRENCY`, `MASTER_VERIFY_QUOTA_PER_HOUR`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
 `MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,
-`MASTER_MPI_RANKS` / `MASTER_OMP_THREADS` / `MASTER_PRINT_LEVEL` (мастер),
-`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (воркер).
+`MASTER_MPI_RANKS` / `MASTER_OMP_THREADS` / `MASTER_PRINT_LEVEL` (master),
+`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (worker).
 
-**Карантин и адреса.** Невалидные собранные блоки уносятся в
-`results/<system>/quarantine/<дата>/` и удаляются через неделю (форензика без
-роста диска).
+**Quarantine and addresses.** Invalid assembled blocks go to
+`results/<system>/quarantine/<date>/` and are deleted after a week (forensics without
+disk growth).
 
-Мастера находят друг друга сами: адрес из gossip (`/peers`) проверяется
-двумя фильтрами — `netpolicy` (только `http(s)://host:port`, без link-local и
-облачных метаданных `169.254.0.0/16`) и **подписанный `/secure/hello`** (это
-действительно наш мастер, а не произвольный внутренний сервис). Прошедший
-добавляется в активные пиры и `peers.json`; не прошедший остаётся в
-`results/peers_candidates.json` и не опрашивается. Приватные диапазоны
-(LAN/docker) разрешены — это и есть среда развёртывания.
+Masters find each other on their own: an address from gossip (`/peers`) passes two
+filters - `netpolicy` (`http(s)://host:port` only, no link-local / cloud metadata
+`169.254.0.0/16`) and a **signed `/secure/hello`** (this really is our master, not an
+arbitrary internal service). A passing one is added to active peers and `peers.json`;
+a failing one stays in `results/peers_candidates.json` and is not polled. Private
+ranges (LAN/docker) are allowed - that is the deployment environment.
 
-**Индекс цепочки (SQLite, `results/<system>/index.db`).** Блоки и UTXO
-хранятся в индексе: `chain.list_blocks()` — это `SELECT`, а не чтение всех
-zip-файлов и `sha256` каждого (раньше — O(размер цепочки × блок) на запрос).
-Файлы блоков остаются источником правды: индекс удаляется и пересобирается
+**Chain index (SQLite, `results/<system>/index.db`).** Blocks and UTXO are stored in
+the index: `chain.list_blocks()` is a `SELECT`, not reading every zip and hashing it
+(once O(chain size x block) per request). Block files remain the source of truth: the
+index is deleted and rebuilt
 (`python3 -c "import sys; sys.path.insert(0,'src'); import chain_index;
-chain_index.rebuild('results/Cu')"`), при битом `index.db` список блоков
-собирается из файлов. Независимая проверка `utxo_set_files()` считает UTXO
-только по файлам, поэтому ошибку индекса видно.
+chain_index.rebuild('results/Cu')"`), and with a broken `index.db` the block list is
+assembled from files. The independent `utxo_set_files()` counts UTXO from files only, so
+an index error is visible.
 
-**Квоты приёмок.** Готовый результат другого мастера (ready-путь) — это
-полный прогон CP2K за счёт принимающего узла, поэтому квота тройная:
-Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
+**Acceptance quotas.** A ready result from another master is a full CP2K run at the
+receiving node's expense, so the quota is threefold: `READY_QUOTA_PER_HOUR = 12` per
+worker, `READY_QUOTA_TOTAL_PER_HOUR = 60` per node and
+`READY_QUOTA_PER_IP_PER_HOUR = 24` per IP. Recreating the key (`worker_id`) does not
+help: the IP is remembered at registration.
+
+Gossip: `MASTER_PEER_PING_INTERVAL` (60 s), `MASTER_PEER_ALIVE_SEC` (180),
 `MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
 `WORKER_MIN_ALIVE_MASTERS` (3), `WORKER_MASTER_ALIVE_SEC` (180).
 
-Новые лимиты узла: `MASTER_PEER_VERIFY_PER_HOUR` (60) и
-`MASTER_PEER_VERIFY_PER_PEER` (6) — пересчёт блока пира;
-`MASTER_REORG_DEADLINE_SEC` (900) — потолок реорга;
-`MASTER_VERIFY_FULL=1` — форсировать полную проверку цепочки при старте.
+New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (60) and `MASTER_PEER_VERIFY_PER_PEER`
+(6) - peer block recomputation; `MASTER_REORG_DEADLINE_SEC` (900) - reorg ceiling;
+`MASTER_VERIFY_FULL=1` - force a full chain check at startup.
 
-### Получатель-мультисиг и таймлок
+### Multisig recipient and timelock
 
 ```bash
-# 2 из 3: платёж на общий счёт (ключи — открытые, hex, по 32 байта)
+# 2 of 3: payment to a shared account (public keys, hex, 32 bytes each)
 python3 src/wallet/wallet.py --wallet master --password root \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
-# вестинг: получатель сможет потратить не раньше высоты 100000
+# vesting: the recipient can spend only from height 100000
 python3 src/wallet/wallet.py --wallet master --password root \
-  --send-to <адрес> --lock-until 100000 --amount 5 \
+  --send-to <address> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
 
-Панель и API принимают произвольную policy: `POST /api/wallet/send` с полем
-`policy` (JSON того же вида) вместо `to`.
+The panel and the API accept any policy: `POST /api/wallet/send` with a `policy` field
+(same JSON shape) instead of `to`.
 
-### Как мастера и воркеры находят друг друга
+### How masters and workers find each other
 
-1. Мастер раз в `PEER_PING_INTERVAL` пингует каждого известного пира
-   (`GET /chain/height`). Живые (ответили за `PEER_ALIVE_SEC`) поднимаются
-   вверх списка и первыми идут в синк; мёртвые уходят вниз.
-2. Если живых меньше `PEER_MIN_ALIVE`, мастер спрашивает у них
-   `GET /get_masters?element=…&limit=…` — каждый отвечает списком своих
-   живых пиров. Адреса проверяются netpolicy и подписанным `/secure/hello`,
-   затем добавляются (до `MAX_PEERS`); не подтвердившиеся лежат в
-   `peers_candidates.json`.
-3. Воркер — клиент без порта: раз в минуту он пингует мастеров, поднимает
-   живых наверх и, если живых меньше `MIN_ALIVE_MASTERS`, спрашивает
-   `get_masters`.
-4. Со **каждой** сдачей результата воркер передаёт мастеру список известных
-   ему живых мастеров (поле `masters`). Мастер складывает их в кандидаты —
-   отдельного запроса к чужим адресам на каждую сдачу не делает (SSRF-проба
-   отложена до gossip-цикла).
+1. Every `PEER_PING_INTERVAL` the master pings each known peer (`GET /chain/height`).
+   Live ones (answered within `PEER_ALIVE_SEC`) move up the list and are synced first;
+   dead ones move down.
+2. If fewer than `PEER_MIN_ALIVE` are alive, the master asks them
+   `GET /get_masters?element=...&limit=...` - each answers with its live peers.
+   Addresses are checked by netpolicy and signed `/secure/hello`, then added (up to
+   `MAX_PEERS`); unconfirmed ones stay in `peers_candidates.json`.
+3. The worker has no port: once a minute it pings masters, moves live ones up and, if
+   fewer than `MIN_ALIVE_MASTERS` are alive, asks `get_masters`.
+4. With **every** result submission the worker passes the master the list of live
+   masters it knows (field `masters`). The master keeps them as candidates - it does
+   not query foreign addresses on every submission (the SSRF probe is deferred to the
+   gossip cycle).
 
-### HTLC (атомарный своп)
+### HTLC (atomic swap)
 
 ```bash
-# 1) продавец блокирует монеты: секрет — у покупателя, возврат — после высоты 100000
+# 1) the seller locks coins: the secret is with the buyer, refund after height 100000
 python3 src/wallet/wallet.py --wallet seller --password root --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
-      "inner":{"type":"p2pkh","address":"<адрес покупателя>"}},
+      "inner":{"type":"p2pkh","address":"<buyer address>"}},
      {"type":"timelock","not_before":100000,
-      "inner":{"type":"p2pkh","address":"<адрес продавца>"}}]}' \
+      "inner":{"type":"p2pkh","address":"<seller address>"}}]}' \
   --master http://127.0.0.1:8000
 
-# 2) покупатель забирает, раскрывая preimage; --spend — именно HTLC-выход
+# 2) the buyer claims by revealing the preimage; --spend selects the HTLC output
 python3 src/wallet/wallet.py --wallet buyer --password root --amount 10 \
-  --preimage <32 байта hex> --spend <TXID>:<VOUT> \
+  --preimage <32 bytes hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
 
-API: те же поля `policy`, `preimage`, `spend` (`["TXID:VOUT", …]`).
+API: the same fields `policy`, `preimage`, `spend` (`["TXID:VOUT", ...]`).
 
-`READY_QUOTA_PER_HOUR = 12` на воркера, `READY_QUOTA_TOTAL_PER_HOUR = 60` на
-узел и `READY_QUOTA_PER_IP_PER_HOUR = 24` на IP. Пересоздание ключа
-(`worker_id`) не помогает: IP запоминается при регистрации.
+**Block rules are one function.** `_check_txs` is used both on acceptance (mempool,
+`verify_block`) and on history verification (`verify_chain`): outputs are added along
+the way, so a block whose transaction spends an output of an earlier transaction of the
+same block is valid in both paths. `verify_chain` used to have its own loop - they
+diverged and the node would not start after such a block (AUDIT section 16).
 
-**Правила блока — одна функция.** `_check_txs` применяется и при приёме
-(мемпул, `verify_block`), и при проверке истории (`verify_chain`): выходы
-добавляются по ходу, поэтому блок, где транзакция тратит выход предыдущей
-транзакции того же блока, валиден в обоих путях. Раньше в `verify_chain` был
-свой цикл — они разошлись, и узел не стартовал после такого блока (AUDIT §16).
+**CP2K build in the block.** `cp2k_build` is a printable string up to 200 characters
+("build not specified" - running outside the image). It is a reproducibility label, not
+a gate: a foreign block is verified by recomputing from its `.wfn` (E/forces within
+tolerances), so blocks of different builds may live in one chain.
 
-**Сборка CP2K в блоке.** `cp2k_build` — печатная строка до 200 символов
-(«build не указан» — режим запуска мимо образа). Это метка воспроизводимости,
-а не допуск: чужой блок проверяется пересчётом от его `.wfn` (E/силы в
-допусках), поэтому блоки разных сборок в одной цепочке допустимы.
+**Money is integral only.** One unit = one coin, no fractions at all (float in
+consensus produces summation drift and bypasses checks). Protocol constants in
+`src/consensus.py` (`chain.py` re-exports them): `COINBASE_VALUE = 50 000 000`,
+`REWARD_VALUE = 25 000 000`.
 
-**Деньги — только целые.** Единица = 1 монета, дробей нет вообще (float в
-консенсусе даёт расхождения при суммировании и обходит проверки). Константы
-протокола в `src/consensus.py` (`chain.py` их реэкспортирует):
-`COINBASE_VALUE = 50 000 000`, `REWARD_VALUE = 25 000 000`.
+**Fee is not consensus.** A transaction may pay **any** fee, including zero: consensus
+checks only "inputs >= outputs" and that the coinbase does not exceed the subsidy plus
+the block's actual fees. `DEFAULT_FEE = 100 000` in `src/chain.py` is the wallet
+default (`--fee`, the panel field), not a network rule. The mempool policy (evicting
+the cheapest tx when full, replacing a conflict only with a more expensive one) is also
+local: a node may change it and the block stays valid.
 
-**Комиссия — не консенсус.** Транзакция может платить **любую** комиссию,
-включая нулевую: консенсус проверяет только «входы ≥ выходов» и что coinbase
-не больше субсидии плюс фактических комиссий блока. `DEFAULT_FEE = 100 000` в
-`src/chain.py` — значение по умолчанию для кошелька (`--fee`, поле в панели),
-а не правило сети. Политика мемпула (вытеснение дешёвой tx при заполнении,
-замена конфликта только более дорогой) тоже локальная: узел вправе её менять,
-блок от этого невалидным не станет.
+**Units: DFT.** Consensus counts in integer base units (like satoshi), but a human sees
+the coin **DFT**: `1 DFT = 1 000 000 base units`. A block subsidy of 50 000 000 base =
+**50 DFT** (25 to the worker + 25 to the master), the default fee 100 000 = **0.1 DFT**.
 
-**Единицы: DFT.** Консенсус считает в целых базовых единицах (как сатоши),
-но человеку показывается крупная монета **DFT**: `1 DFT = 1 000 000 базовых
-единиц`. Субсидия блока 50 000 000 базовых = **50 DFT** (25 воркеру + 25
-мастеру), комиссия по умолчанию 100 000 = **0.1 DFT**.
+- In the panel and the CLI all balances, amounts and fees are in DFT, up to 6 decimals,
+  trailing zeros removed (`25`, `0.1`, `0.000001`).
+- Input is in DFT too: `--amount 12.5`, the "Amount (DFT)" field. Parsing is strictly
+  string-based, no float: `1.2345678` is an error, not a rounding.
+- Consensus and the API (`/tx/submit`, `dft.json`, blocks) still use **integer base
+  units** - only display and input change.
 
-- В панели и в CLI все балансы, суммы и комиссии — в DFT, до 6 знаков,
-  хвостовые нули убираются (`25`, `0.1`, `0.000001`).
-- Ввод тоже в DFT: `--amount 12.5`, поле «Сумма (DFT)». Разбор строго
-  строковый, без float: `1.2345678` — ошибка, а не округление.
-- Консенсус и API (`/tx/submit`, `dft.json`, блоки) по-прежнему в **целых
-  базовых единицах** — меняется только отображение и ввод.
+**Emission is fixed per block (since v8).** `COINBASE_VALUE = 50 000 000` per block,
+like the Bitcoin subsidy: 25 000 000 to the worker that computed, 25 000 000 to the
+master that verified and assembled the block. It is split right in the coinbase, so the
+reward no longer depends on the master's balance (it used to be a separate transfer,
+and a block on a large cluster could be unpayable). The cluster size does not affect
+emission: "pay per atom" would be inflation growing with the schedule; the rarity of
+large blocks is regulated by fees. Transfers are whole amounts only; `0` and negative
+values are rejected and amounts are checked as `int` in the mempool, in the block and
+in full chain verification. Changing the units means a new genesis (old blocks with
+float amounts are incompatible).
 
-**Эмиссия фиксирована за блок (с v8).** `COINBASE_VALUE = 50 000 000` на блок,
-как субсидия в Bitcoin: 25 000 000 — воркеру, который считал, 25 000 000 —
-мастеру, который проверил и собрал блок. Делится прямо в coinbase, поэтому
-награда больше не зависит от баланса мастера (раньше она шла ему отдельным
-переводом, и блок на большом кластере было бы нечем оплатить). Размер кластера
-на эмиссию не влияет: «платить за атом» — это инфляция, растущая вместе с
-расписанием; редкость крупных блоков регулируют комиссии. Переводы — только целыми суммами; `0` и
-отрицательные отклоняются, суммы проверяются как `int` на входе mempool, в
-блоке и при полной проверке цепочки. Смена единиц = новый генезис (старые блоки
-с float-суммами несовместимы).
+**Hashes follow the strict binary canon (v13).** `block_id`, `txid` and `dft_sha256`
+are computed from a typed encoding (`src/wire.py`, see [docs/FORMAT.md](docs/FORMAT.md)),
+not from JSON text: map keys are sorted, floats go to nano-units by truncation, `-0.0`
+equals `0.0`, NaN/Inf have separate tags. Whitespace, key order and the sign of zero do
+not change the hash; `400` and `400.0` remain different values of different types.
 
-**Хэши — по строгому бинарному канону (v13).** `block_id`, `txid` и
-`dft_sha256` считаются не по JSON-тексту, а по типизированной записи
-(`src/wire.py`, описание — [docs/FORMAT.md](docs/FORMAT.md)): ключи map
-сортированы, float переводится в нано-единицы усечением, `-0.0` совпадает с
-`0.0`, NaN/Inf — отдельные теги. Пробелы, порядок ключей и знак нуля на хэш не
-влияют; `400` и `400.0` остаются разными значениями разных типов.
+**The block header is a strict schema (v13).** `header.json` contains exactly 22 fields
+(`version, seq, system, composition, chemistry, charge, multiplicity, n_atoms, dim,
+atom_diameter, prev_id, created_at, state_sha256, state_path, cp2k_version, cp2k_build,
+cp2k_params, tx_root, nonce, dft_sha256, geom_version, block_id`) with fixed types; an
+extra or missing field means the block is not ours (in particular there are no
+`template*` fields - templates were removed from the protocol).
 
-**Заголовок блока — строгая схема (v13).** `header.json` содержит ровно 22
-поля (`version, seq, system, composition, chemistry, charge, multiplicity,
-n_atoms, dim, atom_diameter, prev_id, created_at, state_sha256, state_path,
-cp2k_version, cp2k_build, cp2k_params, tx_root, nonce, dft_sha256,
-geom_version, block_id`) с
-фиксированными типами; лишнее или отсутствующее поле = блок не наш
-(в частности, поля `template*` в консенсусе нет — шаблоны удалены из протокола).
+`system` is the chain slug (directory `results/<system>`,
+`[A-Za-z][A-Za-z0-9._-]{0,63}`: `cu`, `cu3`, `al2o3`, `cu10-tpl`), `composition` is the
+formula unit (`{"Al": 2, "O": 3}`); all blocks of a chain must have the same
+composition. Per-atom species (`species`) live in `dft.json` and are derived from
+`seed(prev_id, nonce)`. `block_id` is the canonical header hash; `prev_id` is the
+`block_id` of the previous block (not a zip hash). Checked in `validate_header` (a
+single block, the chain, peer acceptance).
 
+**What the network checks (consensus).** All consensus numbers live in one place -
+`src/consensus.py`; both the master and chain verification import it, so "the master
+computes one thing, a peer another" is impossible by construction.
 
-`system` — слаг цепочки (каталог `results/<system>`, `[A-Za-z][A-Za-z0-9._-]{0,63}`:
-`cu`, `cu3`, `al2o3`, `cu10-tpl`), `composition` — формульная единица
-(`{"Al": 2, "O": 3}`); все блоки цепочки обязаны иметь один и тот же состав.
-Виды атомов по атомам (`species`) лежат в `dft.json` и выводятся из
-`seed(prev_id, nonce)`.
-`block_id` — канонический хэш заголовка; `prev_id` — `block_id` предыдущего
-блока (не хэш zip). Проверяется в `validate_header` (один блок, цепочка,
-приём от пира).
-
-**Что проверяет сеть (консенсус).** Все консенсусные числа живут в одном
-месте — `src/consensus.py`; его импортируют и мастер, и проверка цепочки,
-поэтому «мастер считает одно, пир другое» невозможно по конструкции.
-
-| Правило | Значение |
+| Rule | Value |
 |---|---|
-| Размер кластера | задаётся высотой: `n = start + (s-1)·unit`, `blocks(s) = 10·s^1.5`, потолок `max_atoms = 2000` |
-| `dim` | задаётся высотой: 3D, 2D, 3D… (`DIM_CYCLE[(seq-1) % 2]`) |
-| `n_atoms` | `1..10 000` (предел парсера) и **ровно по расписанию** для своей высоты |
-| Геометрия | точно `Generate(seed(prev_id, nonce))`, допуск 1e-6 Å |
-| Профиль CP2K | `cp2k_params` блока обязаны совпадать с профилем сети **ровно** (лишний ключ — блок не наш): сетка (`cutoff`, `rel_cutoff`), допуски (`eps_scf`, `eps_default`), ячейка (`min/max_cell_size`, `box_padding`), решатель. **`mpi_ranks`, `omp_threads` и `print_level` — исполнение узла** (v8): в блок не пишутся и консенсусом не проверяются, поэтому одна цепочка может считаться и на 1 ранге, и на 32 |
-| Деньги | `int`, coinbase ≤ 50 000 000 + комиссии; 25 000 000 воркеру — **политика мастера** (консенсус проверяет только потолок), ≤ 2000 переводов, зрелость coinbase 1 |
-| Блок | ≤ 2003 записей (2000 переводов + coinbase + header + dft), ≤ 128 МБ распакованного; лимит записей выводится из `MAX_TXS_PER_BLOCK`, чтобы блок всегда читался своим же guard'ом |
-| Числа блока у пира | пересчёт DFT: E `max(0.02, 0.1 мэВ×n)` эВ, силы ±0.02 эВ/Å поэлементно, gap ±0.01, mag ±0.05 |
+| Cluster size | set by height: `n = start + (s-1)*unit`, `blocks(s) = 10*s^1.5`, cap `max_atoms = 2000` |
+| `dim` | set by height: 3D, 2D, 3D... (`DIM_CYCLE[(seq-1) % 2]`) |
+| `n_atoms` | `1..10 000` (parser limit) and **exactly by schedule** for its height |
+| Geometry | exactly `Generate(seed(prev_id, nonce))`, tolerance 1e-6 A |
+| CP2K profile | the block `cp2k_params` must match the network profile **exactly** (an extra key means not our block): grid (`cutoff`, `rel_cutoff`), tolerances (`eps_scf`, `eps_default`), cell (`min/max_cell_size`, `box_padding`), solver. **`mpi_ranks`, `omp_threads` and `print_level` are node execution** (v8): not written to the block and not checked by consensus, so one chain can be computed on 1 rank or on 32 |
+| Money | `int`, coinbase <= 50 000 000 + fees; 25 000 000 to the worker is **master policy** (consensus checks the cap only), <= 2000 transfers, coinbase maturity 1 |
+| Block | <= 2003 entries (2000 transfers + coinbase + header + dft), <= 128 MB unpacked; the entry limit derives from `MAX_TXS_PER_BLOCK`, so a block is always readable by its own guard |
+| Peer block numbers | DFT recomputation: E `max(0.02, 0.1 meV*n)` eV, forces +-0.02 eV/A per atom, gap +-0.01, mag +-0.05 |
 
-Раньше расписание проверял только мастер, а `chain.py` принимал любой
-`n_atoms` до 10 000 — «строгое расписание» было обещанием, а не правилом.
-Теперь `validate_header` требует `n_atoms == stage_for_height(seq-1)` и
-`dim ∈ DIM_CYCLE`; прежние блоки (n=2 на высотах 1–2) остаются валидными.
+The schedule used to be checked by the master only, while `chain.py` accepted any
+`n_atoms` up to 10 000 - "strict schedule" was a promise, not a rule. Now
+`validate_header` requires `n_atoms == stage_for_height(seq-1)` and `dim in DIM_CYCLE`;
+old blocks (n=2 at heights 1-2) remain valid.
 
-**Работа привязана к цепочке (v8).** Геометрия блока N считается из
-`seed = H(prev_id(N-1) ‖ nonce)`, а `block_id` включает `tx_root`
-(меркл-корень транзакций), `state_sha256` (wfn) и `dft_sha256`. Поэтому:
+**Work is bound to the chain (v8).** The geometry of block N is computed from
+`seed = H(prev_id(N-1) || nonce)`, and `block_id` includes `tx_root` (the Merkle root
+of transactions), `state_sha256` (wfn) and `dft_sha256`. Therefore:
 
-- правка любой транзакции или числа в блоке N меняет `block_id(N)`;
-- у блока N+1 меняется `prev_id` → по правилам протокола обязана измениться
-  геометрия → старый `-RESTART.wfn` перестаёт соответствовать ей → нужен
-  новый прогон DFT;
-- переписать K блоков = **K прогонов DFT**, ровно как намайнить их заново.
-  Подпись мастера этого не отменяет — она только атрибуция.
+- editing any transaction or number in block N changes `block_id(N)`;
+- block N+1 gets another `prev_id` -> the protocol requires another geometry -> the old
+  `-RESTART.wfn` no longer matches it -> a new DFT run is needed;
+- rewriting K blocks = **K DFT runs**, exactly like mining them again. A master
+  signature does not change that - it is only attribution.
 
-Это биткоиновая модель «переписать K блоков = K работ», но работа полезная
-(кадры датасета), а не хэши. Самый свежий блок не защищён работой потомка
-(0 подтверждений) — как и в Bitcoin; защита растёт с каждой высотой.
+This is the Bitcoin model "rewrite K blocks = K works of work", but the work is useful
+(dataset frames), not hashes. The newest block is not protected by a descendant's work
+(0 confirmations), as in Bitcoin; protection grows with every height.
 
-**Транспорт шифруется без HTTPS (v7+).** Своих сертификатов и CA нет:
-мастер и воркер договариваются о ключе сами. X25519-ключ каждого узла
-выводится из seed его кошелька, общий ключ — `X25519(свой, ключ пира)` →
-HKDF-SHA256, шифр — AES-256-GCM с nonce на сообщение. Метод, путь, query и
-тело каждого запроса уходят **внутри** конверта (`POST /get-task` с
-`X-Secure: 1`), ответ — тоже конверт. AAD связывает «от кого, кому, путь,
-время», время ±120 с, повтор nonce не проходит.
+**Transport is encrypted without HTTPS (v7+).** There are no certificates or CAs: the
+master and the worker agree on a key themselves. Each node's X25519 key is derived from
+its wallet seed, the shared key is `X25519(own, peer key)` -> HKDF-SHA256, the cipher is
+AES-256-GCM with a per-message nonce. The method, path, query and body of every request
+travel **inside** the envelope (`POST /get-task` with `X-Secure: 1`), and so does the
+answer. AAD binds "from, to, path, time", the time window is +-120 s, and a nonce
+replay does not pass.
 
-- Ключ мастера запоминается при первом обращении (TOFU, как `known_hosts`);
-  при смене — отказ, пока не удалить запись в `results/*_trust.json`.
-- Незашифрованные запросы к API воркера **не с loopback** получают `426`.
-  Панель и кошелёк на той же машине работают без изменений (они не в сети).
-- Мастер↔мастер: высоты, анонсы и список пиров идут тем же конвертом
-  (`_peer_get`/`_peer_post` в `main.py`).
-- Большие бинарные данные (блоки, `.wfn`) идут открыто: они не секретны, а
-  целостность у них своя (`block_id`, `state_sha256`). Сессия при загрузке
-  `.wfn` не светится в URL: мастер выдаёт одноразовый тикет
-  (`POST /state-ticket`, зашифрованно) на 120 с.
-- Поэтому `POST /submit-state` — **единственный** путь без конверта, и он
-  закрыт тикетом: без тикета загрузка разрешена только с loopback. В самом
-  тикете сессии нет (он одноразовый, 120 с), а выдаётся он только по
-  зашифрованному запросу — перехватить по LAN нечего.
-- `GET /secure/hello` — публичный ключ узла с самоподписью.
-- Требуется пакет `cryptography` (есть в образе). **Fail-closed:** если
-  модуля нет или middleware не встал, а мастер слушает не loopback
-  (`MASTER_BIND`, по умолчанию `0.0.0.0`), он **не стартует** и просит либо
-  поставить `cryptography`, либо запуститься с `MASTER_BIND=127.0.0.1`.
-  Молча работать открытым текстом он больше не может.
+- The master key is pinned on first contact (TOFU, like `known_hosts`); on a change it
+  is refused until the entry in `results/*_trust.json` is removed.
+- Unencrypted requests to the worker API **not from loopback** get `426`. The panel and
+  the wallet on the same machine work unchanged (they are not on the network).
+- Master<->master: heights, announcements and the peer list use the same envelope
+  (`_peer_get`/`_peer_post` in `main.py`).
+- Large binary data (blocks, `.wfn`) go in the clear: they are not secret and have
+  their own integrity (`block_id`, `state_sha256`). The session is not exposed in the
+  URL when uploading a `.wfn`: the master issues a one-time ticket
+  (`POST /state-ticket`, encrypted) for 120 s.
+- Therefore `POST /submit-state` is the **only** path without an envelope, and it is
+  closed by a ticket: without a ticket, upload is allowed only from loopback. The ticket
+  itself carries no session (it is one-time, 120 s) and is issued only over an encrypted
+  request - there is nothing to intercept on the LAN.
+- `GET /secure/hello` - the node public key with a self-signature.
+- The `cryptography` package is required (present in the image). **Fail-closed:** if the
+  module is missing or the middleware did not install, and the master listens not on
+  loopback (`MASTER_BIND`, default `0.0.0.0`), it **does not start** and asks either to
+  install `cryptography` or to run with `MASTER_BIND=127.0.0.1`. It can no longer
+  silently run in clear text.
 
-**Состояние (wfn) не едет через память.** `-RESTART.wfn` — матрица
-плотности в AO-базисе: объём растёт как `n²` (9.5 КБ при n=2, ~7 МБ при 55,
-~0.6 ГБ при 500). Поэтому:
+**The state (wfn) does not travel through memory.** `-RESTART.wfn` is a density matrix
+in the AO basis: its size grows as `n^2` (9.5 KB at n=2, ~7 MB at 55, ~0.6 GB at 500).
+Therefore:
 
-- воркер заливает файл отдельным запросом `POST /submit-state`
-  (`application/octet-stream`), мастер пишет его на диск кусками и хэширует на
-  лету; в `/submit-result` уходит только `state_sha256` (base64-путь оставлен
-  для маленьких состояний и совместимости);
-- лимит — не константа, а `consensus.max_state_bytes(n) ≈ 8·(32n)²` байт
-  (не меньше 64 МБ): маленьким кластерам не мешает, большой запрос отбивается
-  до того, как съест память;
-- на диске blob может лежать gzip-ом (magic `1f 8b`) — сжатие берётся, только
-  если экономит ≥5%; `state_sha256` всегда от несжатых байт, поэтому проверка
-  не зависит от формата хранения;
-- пир качает blob потоком в `.part` + `rename`, без `b"".join(...)` в памяти;
-- брошенные загрузки в `incoming/` чистятся по возрасту.
+- the worker uploads the file with a separate request `POST /submit-state`
+  (`application/octet-stream`); the master writes it to disk in chunks and hashes it on
+  the fly; `/submit-result` carries only `state_sha256` (the base64 path is kept for
+  small states and compatibility);
+- the limit is not a constant but `consensus.max_state_bytes(n)` (~8*(32n)^2 bytes, at
+  least 64 MB): it does not bother small clusters and rejects a large request before it
+  eats memory;
+- on disk a blob may be gzip (magic `1f 8b`) - compression is used only if it saves
+  >=5%; `state_sha256` is always over uncompressed bytes, so verification does not
+  depend on the storage format;
+- a peer downloads a blob as a stream into `.part` + `rename`, without
+  `b"".join(...)` in memory;
+- abandoned uploads in `incoming/` are cleaned by age.
 
-**Панель снаружи (HTTPS, самоподписанный сертификат).** Панель слушает
-HTTPS на 8443, `run.sh` публикует порт на всех интерфейсах хоста
-(`PANEL_BIND`, по умолчанию `0.0.0.0`) — панель открывается сразу, без
-дополнительных разрешений. Ограничить локальной машиной можно явно:
-`PANEL_BIND=127.0.0.1 ./run.sh ...` (API мастера — так же, `MASTER_API_BIND`).
-HTTP 8080 наружу не публикуется.
+**Panel exposure (HTTPS, self-signed certificate).** The panel listens on HTTPS 8443;
+`run.sh` publishes the port on all host interfaces (`PANEL_BIND`, default `0.0.0.0`) -
+the panel opens immediately, without extra permissions. Restricting it to the local
+machine is explicit: `PANEL_BIND=127.0.0.1 ./run.sh ...` (same for the master API,
+`MASTER_API_BIND`). HTTP 8080 is not published.
 
-- Сертификат самоподписанный, создаётся при старте (`src/webserver/*.pem`,
-  в git не попадают) и выпускается под `localhost`, `127.0.0.1`, `CN` и всё,
-  что перечислено в `WEBUI_TLS_SAN` — туда стоит вписать внешний IP или домен:
+- The certificate is self-signed, created at startup (`src/webserver/*.pem`, not in
+  git) and issued for `localhost`, `127.0.0.1`, `CN` and everything in `WEBUI_TLS_SAN` -
+  put your external IP or domain there:
   `WEBUI_TLS_SAN="panel.example.com,203.0.113.7" ./run.sh`.
-- HTTP-порт 8080 наружу не публикуется (только HTTPS 8443); cookie сессии
-  получает флаг `Secure` только на HTTPS — поэтому вход по HTTP возможен лишь
-  изнутри контейнера/машины.
-- Браузер один раз покажет предупреждение (сертификат не от CA) — это
-  ожидаемо. Перед тем как принять, сверьте отпечаток SHA-256:
+- HTTP port 8080 is not published (HTTPS 8443 only); the session cookie gets `Secure`
+  only over HTTPS - so signing in over HTTP is possible only inside the container/machine.
+- The browser shows a warning once (the certificate is not from a CA) - expected.
+  Before accepting, compare the SHA-256 fingerprint:
   `openssl x509 -in src/webserver/fullchain.pem -noout -fingerprint -sha256`.
-- Пароль администратора — `results/webui_admin_password.txt` (0600),
-  меняется на странице `/password`. В лог контейнера пароль **не пишется**
-  (логи уезжают в journald/CI и копируются вместе с отчётами); если файл
-  создать не удалось, панель просит задать `WEBUI_ADMIN_PASSWORD`.
-- Для доступа из интернета: проброс TCP 8443 на роутере на LAN-адрес машины
-  и разрешающее правило брандмауэра Windows:
+- The administrator password is in `results/webui_admin_password.txt` (0600) and is
+  changed on `/password`. The password is **not written to the container log** (logs go
+  to journald/CI and are copied with reports); if the file cannot be created, the panel
+  asks for `WEBUI_ADMIN_PASSWORD`.
+- For internet access: forward TCP 8443 on the router to the machine's LAN address and
+  add a Windows firewall rule:
   `New-NetFirewallRule -DisplayName "CP2K panel 8443" -Direction Inbound -Protocol TCP -LocalPort 8443 -Action Allow -Profile Private`
-  (в PowerShell от администратора). Если провайдер даёт «серый» IP (CGNAT),
-  проброс не заработает — нужен внешний IP или туннель.
-- **Порт 8000 наружу открывать не нужно**, если воркеры в той же сети: это
-  API мастера. Панель управляет процессами — держите пароль сильным и
-  открывайте порт только когда нужно.
+  (PowerShell as administrator). If the ISP gives a "grey" IP (CGNAT), forwarding will
+  not work - you need a public IP or a tunnel.
+- **Port 8000 does not need to be exposed** if the workers are on the same network: it
+  is the master API. The panel controls processes - keep the password strong and open
+  the port only when needed.
 
-**Мемпул — как в Bitcoin.** Не больше `MEMPOOL_MAX_TX = 2 000` транзакций
-(тело tx ≤ `MAX_TX_BYTES = 512 КБ`, блок собирается с байтовым бюджетом).
-Когда мемпул полон, вытесняется самая дешёвая tx; новая принимается, только
-если её комиссия выше минимальной в мемпуле. Конфликт (тот же вход) заменяется
-только транзакцией с большей комиссией, чем у конфликтующих. В блок попадают
-до `MAX_TXS_PER_BLOCK = 2000` переводов **по убыванию комиссии**, остальные
-ждут следующего блока. Запись на диск — с дебаунсом 2 с (раньше файл
-переписывался на каждый submit — O(n²) по диску).
+**Mempool - like Bitcoin.** At most `MEMPOOL_MAX_TX = 2 000` transactions (tx body
+<= `MAX_TX_BYTES = 512 KB`, blocks are assembled with a byte budget). When the mempool
+is full the cheapest tx is evicted; a new one is accepted only if its fee is above the
+minimum in the mempool. A conflict (the same input) is replaced only by a transaction
+with a higher fee than the conflicting ones. Up to `MAX_TXS_PER_BLOCK = 2000` transfers
+enter a block **in descending fee order**, the rest wait for the next block. Disk writes
+are debounced by 2 s (the file used to be rewritten on every submit - O(n^2) on disk).
 
-**Лимит тела запроса.** JSON-запросы — 8 МБ, `/submit-result` — 12 МБ
-(base64 небольшого состояния; крупный wfn обязан идти потоком через
-`/submit-state`), конверт транспорта — 8/12 МБ соответственно. Превышение →
-`413` до разбора JSON; тело буферизуется только для путей, где оно реально
-читается.
+**Request body limit.** JSON requests - 8 MB, `/submit-result` - 12 MB (base64 of a
+small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
+8/12 MB respectively. Exceeding gives `413` before JSON parsing; the body is buffered
+only for paths that really read it.
 
-**Rate limit мастера.** Выдача задачи воркеру и приём результата — не чаще
-раза в 5 секунд на воркера (`RATE_LIMIT_SEC`), иначе `429` с `Retry-After`.
-Честный воркер этого не замечает: задача считается минутами.
+**Master rate limit.** Task issuance and result acceptance - at most once per 5 seconds
+per worker (`RATE_LIMIT_SEC`), otherwise `429` with `Retry-After`. An honest worker does
+not notice: a task takes minutes.
 
-**Сборка CP2K — метка воспроизводимости, не допуск.** `Dockerfile`
-выставляет `CP2K_BUILD` (`образ@sha256:…`), строка уезжает в `header.json`
-каждого блока (`cp2k_build`) и входит в `block_id`: по ней блок можно
-воспроизвести побайтово. Но цепочку сборка не пинит.
+**CP2K build is a reproducibility label, not a gate.** The `Dockerfile` sets
+`CP2K_BUILD` (`image@sha256:...`); the string goes into every `header.json`
+(`cp2k_build`) and is part of `block_id`: it lets you reproduce a block byte for byte.
+But the chain does not pin the build.
 
-* в одной цепочке допустимы блоки разных сборок — чужой блок проверяется
-  собственным прогоном от его `.wfn`: SCF за 3 шага, E/силы/gap/магнитный
-  момент в допусках (E — 0.02 эВ). Сходятся числа — блок принят;
-* ПК и кластер с разными CP2K могут вести одну цепочку (расхождение
-  сходящихся величин из-за сборки ~1e-8 Ha — на порядки меньше допуска);
-* мастер при старте только сообщает, какой сборкой начата цепочка;
-* штатные сборки сети — `CP2K_BUILD_EXPECTED` в `src/cp2k_runner.py`; своя
-  (кластерный образ, локальный CP2K) — `CP2K_ALLOW_BUILD=<digest>[,<digest>]`
-  или `CP2K_ALLOW_BUILD=*`; это влияет только на отчёт/предупреждения;
-* `CP2K_BUILD` не задан → в блоке `build не указан`, штатный режим запуска
-  мимо образа;
-* воркер сборку не проверяет вовсе: мастер всё равно повторяет SCF своей
-  сборкой и берёт E/силы только из своего прогона.
+* blocks of different builds may live in one chain - a foreign block is verified by its
+  own run from its `.wfn`: SCF within 3 steps, E/forces/gap/magnetic moment within
+  tolerances (E - 0.02 eV). Numbers agree - the block is accepted;
+* a PC and a cluster with different CP2K can run one chain (the divergence of converged
+  values due to the build is ~1e-8 Ha - orders of magnitude below the tolerance);
+* at startup the master only reports which build started the chain;
+* the standard network builds are `CP2K_BUILD_EXPECTED` in `src/cp2k_runner.py`; your
+  own (cluster image, local CP2K) - `CP2K_ALLOW_BUILD=<digest>[,<digest>]` or
+  `CP2K_ALLOW_BUILD=*`; this affects reports/warnings only;
+* `CP2K_BUILD` unset -> the block says `build not specified`, the standard mode of
+  running outside the image;
+* the worker does not check the build at all: the master still repeats the SCF with its
+  own build and takes E/forces only from its own run.
 
 ### src/config.json
 
-Один файл на мастер и воркера, формат `{"ключ": {"value": ..., "help": "..."}}`.
+One file for the master and the worker, format `{"key": {"value": ..., "help": "..."}}`.
 
-| Ключ | Смысл |
+| Key | Meaning |
 |---|---|
-| `system` | что считаем: `{"name": "Cu", "composition": {"Cu": 1}, "atom_diameter": 2.0}` — имя системы (каталог `results/<name>`, поле в header), формульная единица и диаметр атома (от него `min_dist = diameter`, `max_dist = 2·diameter`) |
-| `charge` / `multiplicity` | заряд системы и мультиплетность (`multiplicity: 0` — по чётности числа электронов, т.е. 1 или 2); фактическое значение пишется в `dft.json` блока — у одного и того же элемента оно зависит от `n` |
-| `port` | порт мастера, если не передан `--port` (панель берёт его для «авто») |
-| `peers` | список URL других мастеров |
-| `verbose_cp2k` | печатать шаги SCF в лог (воркер может переопределить флагом `--verbose/--no-verbose` или чекбоксом при запуске) |
-| `restart_max_mb` | **не используется** (оставлен для совместимости конфигов): фактический лимит состояния — `consensus.max_state_bytes(n)` |
-| `cp2k_timeout_sec` | таймаут одного прогона CP2K, секунды (по умолчанию 1 ч; для димера хватает, для десятков атомов увеличьте) |
-| `task_timeout_sec` | жёсткий предел удержания задачи (2 ч) — предохранитель; обычно задача возвращается через 3 минуты после пропажи heartbeat |
-| `coinbase_confirmations` | через сколько блоков доступны новые монеты (настройка кошелька: `wallet.py --set-confirmations N`) |
+| `system` | what we compute: `{"name": "Cu", "composition": {"Cu": 1}, "atom_diameter": 2.0}` - system name (directory `results/<name>`, header field), formula unit and atom diameter (`min_dist = diameter`, `max_dist = 2*diameter`) |
+| `charge` / `multiplicity` | system charge and multiplicity (`multiplicity: 0` - by electron parity, i.e. 1 or 2); the actual value is written to the block `dft.json` - for one element it depends on `n` |
+| `port` | master port when `--port` is not passed (the panel uses it for "auto") |
+| `peers` | list of URLs of other masters |
+| `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
+| `restart_max_mb` | **unused** (kept for config compatibility): the actual state limit is `consensus.max_state_bytes(n)` |
+| `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
+| `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
+| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`) |
 
-> ⚠️ **Чего в config.json нет и не должно быть.** Расписание размеров
-> (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) и чередование
-> размерностей — **константы протокола** в `src/master/main.py` (`ATOM_SCHEDULE`,
-> `DIM_CYCLE`). Если два мастера задают их по-разному, они начнут минтить блоки
-> разных размеров на одной высоте — это неконтролируемый форк. Поменять правило
-> = выпустить новую версию протокола и поднять сеть с новым генезисом.
+> WARNING: **what config.json does not and must not contain.** The size schedule
+> (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
+> **protocol constants** in `src/consensus.py` (`ATOM_SCHEDULE`, `DIM_CYCLE`). If two
+> masters set them differently, they will mint blocks of different sizes at the same
+> height - an uncontrolled fork. Changing the rule means releasing a new protocol
+> version and starting a chain with a new genesis.
 
+### Environment variables
 
-### Переменные окружения
-
-| Переменная | Где | Смысл |
+| Variable | Where | Meaning |
 |---|---|---|
-| `MASTER_PASSWORD` | мастер, панель | пароль кошелька мастера |
-| `WORKER_PASSWORD` | воркер | пароль кошелька воркера |
-| `WORKER_MASTERS` | воркер | список мастеров через запятую |
-| `MASTER_PEERS` | мастер | пиры через запятую |
-| `MASTER_HOST`, `MASTER_PORT` | воркер | адрес основного мастера |
-| `MASTER_RESULTS_DIR` | мастер | каталог результатов |
-| `MASTER_URL` | master-cli | адрес мастера (команды — только с localhost) |
-| `WEBUI_PORT`, `WEBUI_SSL_PORT` | панель | HTTP-порт (8080) и HTTPS-порт (8443) |
-| `WEBUI_HTTP_BIND` | панель | адрес HTTP (по умолчанию `127.0.0.1`) |
-| `WEBUI_ADMIN_PASSWORD` | панель | пароль admin при ПЕРВОМ создании базы панели |
+| `MASTER_PASSWORD` | master, panel | master wallet password |
+| `WORKER_PASSWORD` | worker | worker wallet password |
+| `WORKER_MASTERS` | worker | comma-separated master list |
+| `MASTER_PEERS` | master | comma-separated peers |
+| `MASTER_HOST`, `MASTER_PORT` | worker | primary master address |
+| `MASTER_RESULTS_DIR` | master | results directory |
+| `MASTER_URL` | master-cli | master address |
+| `MASTER_ADMIN_TOKEN` | master, master-cli | token for the remote admin API |
+| `WEBUI_PORT`, `WEBUI_SSL_PORT` | panel | HTTP port (8080) and HTTPS port (8443) |
+| `WEBUI_HTTP_BIND` | panel | HTTP bind address (default `127.0.0.1`) |
+| `WEBUI_ADMIN_PASSWORD` | panel | admin password on the FIRST panel database creation |
+| `CP2K_LANG` | master, worker, panel | message language: `en` (default) or `ru` |
 
 ### master-cli.py
 
-Управление работающим мастером через его админ-API:
+Control a running master through its admin API:
 
 ```bash
-python3 src/master/master-cli.py status          # состояние, очередь, воркеры
-python3 src/master/master-cli.py queue           # что в очереди
+python3 src/master/master-cli.py status          # state, queue, workers
+python3 src/master/master-cli.py queue           # what is queued
 python3 src/master/master-cli.py workers
 python3 src/master/master-cli.py config list
 python3 src/master/master-cli.py config set verbose_cp2k false
@@ -758,51 +750,51 @@ python3 src/master/master-cli.py passwd
 python3 src/master/master-cli.py sync
 ```
 
-Меняемые на лету: `verbose_cp2k`. `atom_diameter` — только
-до первого блока: он свойство цепочки, и мастер откажется собирать блок с
-другим диаметром. `print_level`/`omp_threads` читаются при старте воркера.
-`coinbase_confirmations` — настройка **кошелька**, не мастера:
-`python3 src/wallet/wallet.py --set-confirmations N` (применится к следующему запуску
-мастера). Остальное — при следующем запуске.
+Changeable at runtime: `verbose_cp2k`. `atom_diameter` - only before the first block:
+it is a chain property and the master will refuse to assemble a block with another
+diameter. `print_level`/`omp_threads` are read when the worker starts.
+`coinbase_confirmations` is a **wallet** setting, not a master one:
+`python3 src/wallet/wallet.py --set-confirmations N` (applies on the next master start).
+Everything else applies on the next start.
 
-### wallet.py и webwallet.py
+### wallet.py and webwallet.py
 
 ```bash
-# какие кошельки есть (только имена)
+# list wallets (names only)
 python3 src/wallet/wallet.py --list
 
-# создать кошелёк: имя + пароль (только так; мастер и воркер ничего не создают)
+# create a wallet: name + password (the only way; the master and the worker create nothing)
 python3 src/wallet/wallet.py --create master --password root
 
-# кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
+# a wallet by name and password: addresses, balances, transactions with confirmations
 python3 src/wallet/wallet.py --wallet master --password root
 
-# адреса и содержимое кошелька
-python3 src/wallet/wallet.py --wallet master --password root --new-address   # новый адрес
-python3 src/wallet/wallet.py --wallet master --password root --info          # сводка
+# addresses and wallet contents
+python3 src/wallet/wallet.py --wallet master --password root --new-address   # new address
+python3 src/wallet/wallet.py --wallet master --password root --info          # summary
 python3 src/wallet/wallet.py --wallet master --password root --balance       # available=/pending=/total=
-python3 src/wallet/wallet.py --wallet master --password root --unspent       # непотраченные выходы
-python3 src/wallet/wallet.py --wallet master --password root --tx <txid>     # детали транзакции
-python3 src/wallet/wallet.py --wallet master --password root --address <адрес>
+python3 src/wallet/wallet.py --wallet master --password root --unspent       # unspent outputs
+python3 src/wallet/wallet.py --wallet master --password root --tx <txid>     # transaction details
+python3 src/wallet/wallet.py --wallet master --password root --address <address>
 
-# копия базы (пароль не нужен) и переименование кошелька
+# database copy (no password needed) and wallet rename
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
 python3 src/wallet/wallet.py --wallet master --password root --rename main
 
-# подписать и проверить текст ключом кошелька (--address — какой адрес, по умолчанию последний)
+# sign and verify text with the wallet key (--address selects the address, last by default)
 python3 src/wallet/wallet.py --wallet master --password root --sign-message "hello"
 python3 src/wallet/wallet.py --wallet master --password root --verify-message "hello" --signature <hex>
 
-# то же по конкретной цепочке (элементу): results/<element>
+# the same for a specific chain (element): results/<element>
 python3 src/wallet/wallet.py --wallet master --password root --element Fe
 
-# настройка кошелька: сколько блоков ждать до доступности монет
+# wallet setting: how many blocks to wait until coins are available
 python3 src/wallet/wallet.py --set-confirmations 2
 
-# новый адрес (ключ) в кошельке
+# a new address (key) in a wallet
 python3 src/wallet/webwallet.py newkey --name worker1 --password root
 
-# JSON-версия (та же логика; её использует веб-панель)
+# JSON version (same logic; used by the web panel)
 python3 src/wallet/webwallet.py list
 python3 src/wallet/webwallet.py create --name worker1 --password root
 python3 src/wallet/webwallet.py info --name master --password root \
@@ -810,194 +802,200 @@ python3 src/wallet/webwallet.py info --name master --password root \
 python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
-# перевод (уйдёт всем перечисленным мастерам)
-python3 src/wallet/wallet.py --wallet master --password root --send-to <адрес> --amount 5 \
+# transfer (goes to all listed masters)
+python3 src/wallet/wallet.py --wallet master --password root --send-to <address> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
-# смена пароля одного кошелька (другие не затрагиваются)
+# change the password of one wallet (others are unaffected)
 python3 src/wallet/wallet.py --wallet master --password old --change-to new
 ```
 
-### HTTP API мастера
+### Master HTTP API
 
-| Метод и путь | Назначение |
+| Method and path | Purpose |
 |---|---|
-| `POST /register-worker`, `GET /get-task`, `POST /submit-result` | протокол воркера (задача → результат → проверка); `session` обязателен |
-| `POST /submit-state` | потоковая загрузка `-RESTART.wfn` (бинарное тело), ответ — `sha256` |
-| `GET /register-worker` | закрыт (`410`): регистрация — только подписью nonce |
-| `GET /queue-status` | очередь, активные, проверяемые, воркеры |
-| `GET /work/height` | публичная справка: элемент и высота цепочки (воркера не регистрирует) |
-| `POST /tx/submit` | приём подписанной транзакции в мемпул |
-| `GET /tx/mempool` | `{count, txids, txs}` — мемпул целиком |
-| `GET /chain/height`, `GET /chain/block/{seq}`, `GET /chain/blob/{sha}` | синхронизация цепочки |
-| `POST /chain/announce` | «у меня новый блок» от пира |
-| `GET/POST/DELETE /admin/peers` | список пиров |
-| `GET /admin/status`, `GET/POST /admin/config` | состояние и настройки |
-| `GET /register-challenge` | одноразовый nonce для доказательства ключа воркера |
-| `GET/DELETE /admin/keys`, `POST /admin/passwd` | ключи мастера и пароль |
-| `GET /admin/balances` | балансы мастера и воркеров |
-| `GET /admin/chain` | проверка цепочки |
+| `POST /register-worker`, `GET /get-task`, `POST /submit-result` | worker protocol (task -> result -> verification); `session` is mandatory |
+| `POST /submit-state` | streaming upload of `-RESTART.wfn` (binary body), answer `sha256` |
+| `GET /register-worker` | closed (`410`): registration only with a nonce signature |
+| `GET /queue-status` | queue, active, verifying, workers |
+| `GET /work/height` | public status: element and chain height (does not register a worker) |
+| `POST /tx/submit` | accept a signed transaction into the mempool |
+| `GET /tx/mempool` | `{count, txids}` (bodies only with `full=1` from loopback) |
+| `GET /chain/height`, `GET /chain/block/{seq}`, `GET /chain/blob/{sha}` | chain synchronisation |
+| `POST /chain/announce` | "I have a new block" from a peer |
+| `GET/POST/DELETE /admin/peers` | peer list |
+| `GET /admin/status`, `GET/POST /admin/config` | state and settings |
+| `GET /register-challenge` | one-time nonce to prove the worker key |
+| `GET/DELETE /admin/keys`, `POST /admin/passwd` | master keys and password |
+| `GET /admin/balances` | master and worker balances |
+| `GET /admin/chain` | chain verification |
 
-### Порты и адреса
+### Ports
 
-| Что | Порт | Кто слушает |
+| What | Port | Who listens |
 |---|---|---|
-| API мастера (очередь, блоки, транзакции) | 8000 | `src/master/main.py` |
-| Веб-панель HTTPS / HTTP | 8443 / 8080 | `src/webserver/index.js` |
-| Воркер | — | не слушает, только исходящие |
+| Master API (queue, blocks, transactions) | 8000 | `src/master/main.py` |
+| Web panel HTTPS / HTTP | 8443 / 8080 | `src/webserver/index.js` |
+| Worker | - | listens on nothing, outgoing only |
 
 ---
 
-## Структура проекта
+## Project layout
 
 ```text
 cp2k-mace-project/
 ├── Dockerfile                 # CP2K 2024.3 + Python + Node + MACE
-├── Makefile                   # сборка/публикация образов в GHCR
-├── run.sh                     # запуск контейнеров (Docker)
+├── Makefile                   # build/publish images to GHCR
+├── run.sh                     # container launcher (Docker)
+├── README.md                  # this file (English)
+├── README_RU.md               # Russian version
 ├── src/
-│   ├── main.py                # мастер: очередь, проверка, блокчейн, API
-│   ├── worker.py              # воркер: структура + SCF + отправка wfn
-│   ├── cp2k_runner.py         # вход CP2K, разбор, приёмка wfn
-│   ├── structure_generator.py # генератор кластеров
-│   ├── chain.py               # блоки (zip), UTXO, транзакции
-│   ├── crypto.py              # Ed25519, scrypt, шифрование ключей
-│   ├── wallet.py              # кошелёк (CLI)
-│   ├── webwallet.py           # кошелёк (JSON для панели)
-│   ├── wallet_store.py        # SQLite-хранилище кошельков
-│   ├── identity.py, master-cli.py, config.json
-│   └── webserver/             # веб-панель (Express + EJS)
-├── mace_pipeline/             # MACE: обучение, BFGS, HTML
+│   ├── consensus.py           # protocol constants and schedules
+│   ├── chain.py               # blocks (zip), UTXO, transactions
+│   ├── chain_index.py         # SQLite index of blocks and UTXO
+│   ├── wire.py                # canonical binary encoding
+│   ├── crypto.py              # Ed25519, scrypt, key encryption
+│   ├── cp2k_runner.py         # CP2K input, parsing, wfn acceptance
+│   ├── structure_generator.py # cluster generator
+│   ├── master/                # master: queue, verification, API, CLI
+│   ├── worker/                # worker: structure + SCF + wfn upload
+│   ├── wallet/                # wallet (CLI and JSON adapter)
+│   ├── webserver/             # web panel (Express + EJS), i18n
+│   └── config.json
+├── mace_pipeline/             # MACE: training, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
+├── doc/                       # bilingual format/architecture docs
 ├── docs/                      # WHITEPAPER.md, MEASUREMENTS.md, PUBLISHING.md
-├── results/                   # создаётся автоматически (в git не хранится)
-└── README.md
+├── results/                   # created automatically (not in git)
+└── TODO.md                    # roadmap (translation, refactoring)
 ```
 
 ---
 
-## Сценарии запуска
+## Run scenarios
 
-Три типовых расклада: несколько воркеров на одной машине, мастер на удалённом сервере
-и работа в фоне.
+Three typical setups: several workers on one machine, a master on a remote server,
+and background operation.
 
-### Несколько воркеров на одной машине
+### Several workers on one machine
 
 ```bash
 ./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
 ./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
 ```
 
-Не проще ли из панели? Вкладка «Воркер» → запускайте сколько нужно, порты не нужны
-(у воркера их нет), папка общая.
+Why not use the panel? Worker tab -> start as many as needed, no ports required
+(a worker has none), the directory is shared.
 
-### Мастер на удалённом сервере
+### Master on a remote server
 
 ```bash
-# на сервере
+# on the server
 sudo ufw allow 8000/tcp && sudo ufw allow 8443/tcp
 ./run.sh --cpu --name master --port 8443 --port2 8000 -d
 
-# на машине воркера
+# on the worker machine
 ./run.sh --cpu --name worker1 --port 8444 --port2 8001 \
         --master-host 203.0.113.10 --worker -d
-# или изнутри контейнера:
+# or from inside the container:
 python3 src/worker/worker.py --server 203.0.113.10 --port 8000 --name worker1
 ```
 
-Если порт закрыт — пробросьте его по SSH: `ssh -L 8000:127.0.0.1:8000 user@server`,
-затем `--master http://127.0.0.1:8000`.
+If the port is closed, tunnel it over SSH: `ssh -L 8000:127.0.0.1:8000 user@server`,
+then `--master http://127.0.0.1:8000`.
 
-### Фон и остановка
+### Background and stopping
 
 ```bash
-docker logs -f cp2k-mace-cpu            # лог контейнера
-docker exec -it cp2k-mace-cpu bash      # внутрь
+docker logs -f cp2k-mace-cpu            # container log
+docker exec -it cp2k-mace-cpu bash      # get inside
 nohup python3 src/worker/worker.py > /workspace/results/worker_nohup.log 2>&1 &
-ps aux | grep worker.py; kill <PID>     # найти и остановить
+ps aux | grep worker.py; kill <PID>     # find and stop
 ```
 
 ---
 
-## MACE-пайплайн
+## MACE pipeline
 
-Отдельно от мастера: читает блокчейн → `train.xyz` → обучение → BFGS → HTML.
+Separate from the master: reads the chain -> `train.xyz` -> training -> BFGS -> HTML.
 
 ```bash
-python3 mace_pipeline/run_mace.py                      # всё
+python3 mace_pipeline/run_mace.py                      # everything
 python3 mace_pipeline/run_mace.py --element Fe
 python3 mace_pipeline/run_mace.py --skip-train --model path/to.model
 ```
 
-Результаты — в `mace_output/`: `*_train.xyz`, `*_best_n*.xyz`, `structures.html`.
+Results are in `mace_output/`: `*_train.xyz`, `*_best_n*.xyz`, `structures.html`.
 
-**По умолчанию работает без интернета.** В образе лежит предобученная
-**MACE-MP-0 (small)** — `/opt/mace-models/mace-mp-0-small.model`, 32.6 МБ,
-универсальная модель на все элементы (Materials Project, ~89 элементов;
-отдельной модели «на медь» не нужно). `mace_pipeline/config.json` указывает
-на этот файл и `"E0s": "average"`.
+**By default it works without the internet.** The image contains the pretrained
+**MACE-MP-0 (small)** - `/opt/mace-models/mace-mp-0-small.model`, 32.6 MB, a universal
+model for all elements (Materials Project, ~89 elements; a separate "copper" model is
+not needed). `mace_pipeline/config.json` points to this file and `"E0s": "average"`.
 
-- Имя (`"small"`) вместо пути MACE трактует как foundation-модель и **скачивает**
-  и модель, и 10 000 структур Materials Project для replay — без интернета
-  это не работает, поэтому по умолчанию путь к файлу.
-- Датасет несёт и `energy`/`forces`, и `REF_energy`/`REF_forces` (стандарт
-  MACE): обучение идёт с явными `--energy_key/--forces_key`, а `REF_*` делает
-  файл сразу пригодным для инструментов MACE по умолчанию.
-- Путь к `.model` — это multiheads-finetuning, поэтому нужен `--E0s`
-  ("average" считает атомные энергии по нашему датасету).
-- Свою модель можно указать в поле «Готовая модель» панели — тогда обучение
-  пропускается и BFGS идёт на ней.
+- A name (`"small"`) rather than a path makes MACE treat it as a foundation model and
+  **download** both the model and 10 000 Materials Project structures for replay -
+  without the internet that does not work, hence the file path by default.
+- The dataset carries both `energy`/`forces` and `REF_energy`/`REF_forces` (the MACE
+  standard): training uses explicit `--energy_key/--forces_key`, and `REF_*` makes the
+  file immediately usable by default MACE tools.
+- A `.model` path means multiheads finetuning, hence `--E0s` is needed ("average"
+  computes atomic energies from our dataset).
+- Your own model can be passed in the panel "Ready model" field - then training is
+  skipped and BFGS runs on it.
 
-Если модели в образе нет (старая сборка), скачайте её один раз:
+If the model is missing in the image (an old build), download it once:
 
 ```bash
-docker run --rm -v "$PWD":/workspace <образ> bash -lc \
+docker run --rm -v "$PWD":/workspace <image> bash -lc \
   'mkdir -p /opt/mace-models && curl -fsSL -o /opt/mace-models/mace-mp-0-small.model \
    https://github.com/ACEsuit/mace-mp/releases/download/mace_mp_0/2023-12-10-mace-128-L0_energy_epoch-249.model'
 ```
 
 ---
 
-## Результаты, тесты, диагностика
+## Results, tests, diagnostics
 
 ```
-results/<element>/<element>_all_data.xyz   # все принятые кадры (энергия + силы)
-results/<element>/frames/*.xyz|*.json      # кадры по одному + метаданные проверок
-results/<element>/blocks/*.zip             # блоки цепочки
-results/<element>/blobs/<sha>.wfn          # плотности (дедупликация по содержимому)
-results/main.log                           # журнал мастера
-results/worker_logs/worker_N.log           # журналы воркеров
+results/<element>/<element>_all_data.xyz   # all accepted frames (energy + forces)
+results/<element>/frames/*.xyz|*.json      # per-frame files + verification metadata
+results/<element>/blocks/*.zip             # chain blocks
+results/<element>/blobs/<sha>.wfn          # densities (deduplicated by content)
+results/main.log                           # master log
+results/worker_logs/worker_N.log           # worker logs
 ```
 
 ```bash
-python3 test/test_zero_trust.py        # оффлайн-тесты логики, CP2K не нужен
-python3 test/check_project.py          # полная проверка (модули + реальный Cu₂)
+python3 test/test_zero_trust.py        # offline logic tests, CP2K not needed
+python3 test/attack_suite.py           # attack scenarios
+python3 test/test_secure.py            # encrypted transport
+python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Ожидаемое: `test_zero_trust.py` — 118/118, `check_project.py` — `FAIL=0`.
-Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
+Expected: `test_zero_trust.py` - 889/889, `attack_suite.py` - 21/21,
+`test_secure.py` - 15/15, `check_project.py` - `PASS=16 WARN=0 FAIL=0`.
+Run them **inside the container** (it has CP2K, numpy, fastapi).
 
-Признаки нормальной работы в `results/main.log`:
-`1. состояние прочитано: nao=..., столбцов=...` → `2. SCF сошёлся за N шагов` →
-`3. E = ... eV (посчитал мастер)` → `✅ PASS`.
+Signs of a healthy run in `results/main.log`:
+`1. state read: nao=..., columns=...` -> `2. SCF converged in N steps` ->
+`3. E = ... eV (computed by the master)` -> `PASS`.
 
 ---
 
-## Устранение неполадок
+## Troubleshooting
 
-| Симптом | Причина и решение |
+| Symptom | Cause and fix |
 |---|---|
-| `libcuda.so.1: cannot open shared object file` | GPU-образ без видеокарты/драйверов: запустите `--cpu` или поставьте NVIDIA Container Toolkit. |
-| `Docker daemon not accessible` | `run.sh` добавляет пользователя в группу `docker`; перезайдите в систему. |
-| `port is already allocated` | занят порт хоста: `--port2 8002` или `--port 8445`. |
-| Панель не открывается | проверьте, что веб-сервер запущен: `docker exec -it cp2k-mace-cpu bash -c "ps aux | grep node"`. |
-| Мастер не платит награду | у воркера нет подтверждённых монет или адрес не похож на адрес (64 hex) — смотрите лог мастера. |
-| Воркер не находит работу | мастер занят синхронизацией (`busy`) — подождите; или укажите другого мастера. |
-| Панель показывает «мастер запущен вне панели» | мастер поднят из терминала: панель его видит, но остановить может только терминал. |
+| `libcuda.so.1: cannot open shared object file` | GPU image without a GPU/drivers: run with `--cpu` or install the NVIDIA Container Toolkit. |
+| `Docker daemon not accessible` | `run.sh` adds the user to the `docker` group; sign in again. |
+| `port is already allocated` | the host port is taken: `--port2 8002` or `--port 8445`. |
+| The panel does not open | check that the web server is running: `docker exec -it cp2k-mace-cpu bash -c "ps aux | grep node"`. |
+| The master pays no reward | the worker has no confirmed coins or the address does not look like one (bech32) - see the master log. |
+| The worker finds no work | the master is busy syncing (`busy`) - wait, or point to another master. |
+| The panel says "started outside the panel" | the master was started from a terminal: the panel sees it but only the terminal can stop it. |
 
 ---
 
-## Лицензия
+## License
 
-MIT — см. [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
