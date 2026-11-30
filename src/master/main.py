@@ -4210,50 +4210,50 @@ def submit_result(result: TaskResult):
 
 
 # =====================================================================
-# СЕТЬ МАСТЕРОВ: синхронизация цепочки
+# MASTER NETWORK: chain synchronisation
 # =====================================================================
 PEER_TIMEOUT = 10
 PEER_TOL_ENERGY_EV = 0.02
-MAX_PEERS = 64                 # сколько адресов мастер готов держать в списке пиров
-MAX_GOSSIP_ADD = 8             # сколько новых принимаем за один цикл gossip
-# Кандидатов тоже ограничиваем: иначе пир отдаёт 1000 URL, и на каждый идёт
-# исходящий HTTP-проверка (blind SSRF + минуты занятости) — аудит-12, M-03.
+MAX_PEERS = 64                 # how many peer addresses the master keeps
+MAX_GOSSIP_ADD = 8             # how many new ones are accepted per gossip cycle
+# Candidates are limited too: otherwise a peer hands out 1000 URLs and each
+# gets an outgoing HTTP check (blind SSRF + minutes of busy) - audit 12, M-03.
 MAX_GOSSIP_CANDIDATES = 8
-PEER_GOSSIP_INTERVAL = 120     # как часто обмениваться адресами с пирами
-# Живость пиров: пинг раз в минуту, живой — если отвечал последние 3 минуты.
-# Мёртвые уходят вниз списка, вверх — те, кто отвечал недавно.
+PEER_GOSSIP_INTERVAL = 120     # how often to exchange addresses with peers
+# Peer liveness: ping once a minute; alive if it answered in the last 3 minutes.
+# Dead ones sink down the list, recent responders rise.
 PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
 PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
 PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
 PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
-# Сколько адресов мастеров принимаем из сдачи воркера и как часто (потолок
-# нужен: иначе сдача результата превращается в канал SSRF-проб).
+# How many master addresses are accepted from a worker submission and how often
+# (a cap is needed: otherwise a result submission becomes an SSRF probe channel).
 WORKER_GOSSIP_MAX = 8
 WORKER_GOSSIP_PER_HOUR = 60
-# Наблюдаемые в dft.json должны воспроизводиться пиром: пересчёт идёт от ТОЙ ЖЕ
-# плотности тем же CP2K, поэтому допуски на порядок жёстче, чем для энергии.
+# Observables in dft.json must reproduce at a peer: recomputation uses the SAME
+# density and the same CP2K, so tolerances are an order tighter than for energy.
 PEER_TOL_GAP_EV = 0.01
 PEER_TOL_MAG_UB = 0.05
 PEER_TOL_DIPOLE_DEBYE = 0.01
-# Силы попадают в датасет MACE прямо из dft.json блока, поэтому их тоже
-# сверяем: пересчёт от того же wfn даёт силы с точностью ~1e-4 эВ/Å,
-# допуск 0.02 ловит подкраску и терпит разницу машин.
+# Forces go into the MACE dataset straight from block dft.json, so they are
+# compared too: recomputation from the same wfn gives forces to ~1e-4 eV/Å,
+# the 0.02 tolerance catches tinting and tolerates machine differences.
 PEER_TOL_FORCE_EV_ANG = 0.02
-# Допуски на наблюдаемые, которые мастер умеет пересчитывать в том же прогоне.
-# Раньше сверялись только E/силы/gap/маг/диполь, а остальное (ip/ea, заряды,
-# разложение энергии, max_force) писалось в историю без проверки — аудит-14, H-03.
+# Tolerances for observables the master can recompute in the same run.
+# Only E/forces/gap/mag/dipole used to be compared; the rest (ip/ea, charges,
+# energy decomposition, max_force) went into history unchecked - audit 14, H-03.
 PEER_TOL_PROP = {
-    "homo_lumo_gap_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "homo_lumo_gap_ev": (PEER_TOL_GAP_EV, "eV"),
     "magnetic_moment": (PEER_TOL_MAG_UB, "μB"),
-    "ip_koopmans_ev": (PEER_TOL_GAP_EV, "эВ"),
-    "ea_koopmans_ev": (PEER_TOL_GAP_EV, "эВ"),
-    "homo_ev": (PEER_TOL_GAP_EV, "эВ"),
-    "lumo_ev": (PEER_TOL_GAP_EV, "эВ"),
+    "ip_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
+    "ea_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
+    "homo_ev": (PEER_TOL_GAP_EV, "eV"),
+    "lumo_ev": (PEER_TOL_GAP_EV, "eV"),
     "s2": (PEER_TOL_MAG_UB, "S²"),
-    "max_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "эВ/Å"),
-    "rms_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "эВ/Å"),
-    "dipole_total_debye": (PEER_TOL_DIPOLE_DEBYE, "Д"),
-    "dipole_debye": (PEER_TOL_DIPOLE_DEBYE, "Д"),
+    "max_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
+    "rms_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
+    "dipole_total_debye": (PEER_TOL_DIPOLE_DEBYE, "D"),
+    "dipole_debye": (PEER_TOL_DIPOLE_DEBYE, "D"),
     "mulliken_total_charge": (0.05, "e"),
     "mulliken_total_spin": (0.05, "μB"),
     "charges_mulliken": (0.05, "e"),
@@ -4264,16 +4264,16 @@ PEER_TOL_PROP = {
 
 
 def _compare_numbers(claimed, mine, tol):
-    """Рекурсивное сравнение чисел/списков/словарей с допуском."""
+    """Recursive comparison of numbers/lists/dicts with a tolerance."""
     if isinstance(claimed, bool) or isinstance(mine, bool):
-        return False, "bool вместо числа"
+        return False, "bool instead of a number"
     if isinstance(claimed, (int, float)) and isinstance(mine, (int, float)):
         if not (math.isfinite(float(claimed)) and math.isfinite(float(mine))):
-            return False, "не конечное число"
+            return False, "not a finite number"
         return abs(float(claimed) - float(mine)) <= tol, f"{claimed} vs {mine}"
     if isinstance(claimed, list) and isinstance(mine, list):
         if len(claimed) != len(mine):
-            return False, f"длины {len(claimed)} != {len(mine)}"
+            return False, f"lengths {len(claimed)} != {len(mine)}"
         for i, (a, b) in enumerate(zip(claimed, mine)):
             ok, why = _compare_numbers(a, b, tol)
             if not ok:
@@ -4281,13 +4281,13 @@ def _compare_numbers(claimed, mine, tol):
         return True, ""
     if isinstance(claimed, dict) and isinstance(mine, dict):
         if set(claimed) != set(mine):
-            return False, f"ключи {sorted(set(claimed) ^ set(mine))}"
+            return False, f"keys {sorted(set(claimed) ^ set(mine))}"
         for key in claimed:
             ok, why = _compare_numbers(claimed[key], mine[key], tol)
             if not ok:
                 return False, f"{key}: {why}"
         return True, ""
-    return False, f"тип {type(claimed).__name__} != {type(mine).__name__}"
+    return False, f"type {type(claimed).__name__} != {type(mine).__name__}"
 MAX_CATCHUP_ROUNDS = 10
 BAD_PEER_COOLDOWN = 300
 _BAD_PEERS: dict[str, float] = {}
@@ -4304,13 +4304,13 @@ def _normalize_peer(url: str) -> str:
     return str(url).strip().rstrip("/")
 
 
-# ---------- обращения к пирам: тот же шифрованный транспорт, что у воркеров ----------
+# ---------- peer requests: the same encrypted transport as workers ----------
 _PEER_CLIENT = None
 _PEER_CLIENT_LOCK = threading.Lock()
 
 
 def _peer_client():
-    """Клиент к пирам (X25519 из seed кошелька мастера). None — нет кошелька."""
+    """Client for peers (X25519 from the master wallet seed). None - no wallet."""
     global _PEER_CLIENT
     with _PEER_CLIENT_LOCK:
         if _PEER_CLIENT is None:
@@ -4324,16 +4324,16 @@ def _peer_client():
                 _PEER_CLIENT = SecureClient(
                     wallet.private_seed(latest["address"]), trust)
             except Exception as e:  # noqa: BLE001
-                print(f"[Master] ! шифрованный клиент пиров недоступен: {e}")
+                print(f"[Master] ! encrypted peer client unavailable: {e}")
                 return None
         return _PEER_CLIENT
 
 
 def _peer_url_ok(url: str) -> bool:
-    """Пир не ходит в админ-API.
+    """A peer does not go to the admin API.
 
-    Сравниваем ДЕКОДИРОВАННЫЕ сегменты: `/%61dmin/peers`, `//admin/peers`,
-    `/./admin/peers` обходили сырое сравнение (аудит-16, L-01).
+    We compare DECODED segments: `/%61dmin/peers`, `//admin/peers`,
+    `/./admin/peers` bypassed a raw comparison (audit 16, L-01).
     """
     from urllib.parse import unquote, urlsplit
     raw = urlsplit(str(url)).path or "/"
@@ -4373,10 +4373,10 @@ def _collect_peers(args) -> list[str]:
         p = _normalize_peer(p)
         if not p or p in out or p in self_urls:
             continue
-        # netpolicy и к конфигурируемым пирам: иначе подменённый peers.json
-        # направлял узел на метаданные/служебные адреса (аудит-19, L-05).
+        # netpolicy applies to configured peers too: otherwise a substituted peers.json
+        # pointed the node at metadata/service addresses (audit 19, L-05).
         if not netpolicy.url_allowed(p):
-            print(f"[Master] ! пир {p} запрещён netpolicy — пропускаю")
+            print(f"[Master] ! peer {p} is forbidden by netpolicy - skipping")
             continue
         out.append(p)
     return out
@@ -4384,20 +4384,20 @@ def _collect_peers(args) -> list[str]:
 
 def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
     """
-    Скачивает файл состояния ПОТОКОМ в blobs/<sha>.wfn и возвращает путь.
+    Downloads a state file as a STREAM into blobs/<sha>.wfn and returns the path.
 
-    Раньше blob собирался в память целиком (`b"".join(chunks)`): на кластере
-    из 500 атомов это 0.6 ГБ на каждый приём блока. Теперь — .part и
-    переименование, как у блока. Лимит — от размера кластера, а не константа.
+    Previously the blob was collected in memory whole (`b"".join(chunks)`): on a
+    500-atom cluster that is 0.6 GB per block acceptance. Now - .part and rename,
+    as for a block. The limit comes from the cluster size, not a constant.
 
-    sha обязан быть 64 hex: из него строится имя файла, иначе "../../x"
-    писал бы вне каталога элемента.
+    sha must be 64 hex: the file name is built from it, otherwise "../../x"
+    would write outside the element directory.
     """
     import re as _re
     if not _re.fullmatch(r"[0-9a-f]{64}", str(sha or "")):
         return None
     limit = consensus.max_state_bytes(n_atoms or 2)
-    # Жёсткая квота каталога: BLOBS_MAX_BYTES раньше только логировался
+    # Hard directory quota: BLOBS_MAX_BYTES used to be only logged
     # (аудит-16, L-04). При исчерпании честный блок будет отвергнут — но
     # диск не выжигается; GC освобождает непривязанные.
     if _blobs_size() >= BLOBS_MAX_BYTES:
