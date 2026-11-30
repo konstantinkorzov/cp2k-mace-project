@@ -1410,8 +1410,8 @@ def master_geometry_tests():
               main._is_fork_conflict(
                   "prev_id does not match the local chain head"))
         check("форк: распознаётся старое сообщение v1",
-              main._is_fork_conflict("prev_sha256 не совпадает"))
-        check("публичный /peers отдаёт список",
+              main._is_fork_conflict("prev_sha256 does not match"))
+        check("public /peers returns a list",
               isinstance(main.peers_public().get("peers"), list))
 
         # --- H3: потолок n_atoms до аллокаций и блочная проверка расстояний ---
@@ -1419,13 +1419,13 @@ def master_geometry_tests():
             main.CONFIG,
             {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
             {"geometry": [[0.0, 0.0, 0.0]]})
-        check("n_atoms сверх потолка отклоняется до аллокаций",
+        check("n_atoms above the cap is rejected before allocations",
               not over["valid"] and "диапазона" in over["reason"],
               over["reason"])
         line = np.zeros((3000, 3))
         line[:, 0] = np.arange(3000) * 2.0
         ok_line, why_line = main._check_geometry(line, 3000, main.CONFIG)
-        check("геометрия 3000 атомов проверяется блочно", ok_line, why_line)
+        check("3000-atom geometry is checked blockwise", ok_line, why_line)
     finally:
         main.pending_tasks.clear()
         main.active_tasks.clear()
@@ -1436,7 +1436,7 @@ def master_geometry_tests():
 
 
 def ready_binding_tests():
-    print("\n--- 31. ready: привязка к (prev_id, nonce), блок и квота ---")
+    print("\n--- 31. ready: binding to (prev_id, nonce), block and quota ---")
     tmp = tempfile.mkdtemp(prefix="ready_")
     saved = {k: main.CONFIG.get(k) for k in
              ("output_dir", "element", "frames_dir", "verified_ids_file")}
@@ -1468,18 +1468,18 @@ def ready_binding_tests():
                 data=data, ready=True))
 
         r = submit("r1", {"geometry": issued["coords"], "n_atoms": 2})
-        check("ready без prev_id/nonce отклонён", r.get("status") == "rejected", r)
+        check("ready without prev_id/nonce is rejected", r.get("status") == "rejected", r)
 
         r = submit("r2", dict(good, prev_id="11" * 32))
-        check("ready для чужой головы отклонён",
+        check("ready for a foreign head is rejected",
               r.get("status") == "rejected" and "голов" in str(r.get("reason")), r)
 
         r = submit("r3", dict(good, geometry=[[0.0, 0.0, 0.0], [0.0, 0.0, 9.0]]))
-        check("ready с геометрией не из seed отклонён",
+        check("ready with geometry not from the seed is rejected",
               r.get("status") == "rejected" and "seed" in str(r.get("reason")), r)
 
         r = submit("r4", dict(good, n_atoms=55))
-        check("ready с n_atoms не по расписанию отклонён",
+        check("ready with n_atoms not by the schedule is rejected",
               r.get("status") == "rejected", r)
 
         # правильный кадр: прогон CP2K заглушён, запись блока — под запись.
@@ -1507,18 +1507,18 @@ def ready_binding_tests():
         main.READY_QUOTA_PER_HOUR = 5
 
         r = submit("r5", good)
-        check("ready с привязкой к голове принят",
+        check("ready bound to the head is accepted",
               r.get("status") == "accepted", r)
-        check("в блок ушёл nonce из ready-результата",
+        check("the nonce from the ready result went into the block",
               bool(blocks) and blocks[-1][0] == 424242, str(blocks[-1:]))
-        check("эталон геометрии — из seed(prev_id, nonce)",
+        check("the geometry reference is from seed(prev_id, nonce)",
               bool(blocks) and blocks[-1][2] == issued["seed"])
-        check("ответ сообщает о блоке и награде",
+        check("the answer reports the block and the reward",
               bool(r.get("block")) and r.get("reward_paid") is True, r)
 
         n_blocks = len(blocks)
         r = submit("r6", good)
-        check("повтор (prev_id, nonce) не тратит прогон",
+        check("a repeat (prev_id, nonce) does not spend a run",
               r.get("status") == "accepted" and len(blocks) == n_blocks, r)
 
         main.READY_QUOTA_PER_HOUR = 2
@@ -1531,7 +1531,7 @@ def ready_binding_tests():
                                     "species": iss["species"], "n_atoms": 2,
                                     "dim": 3, "prev_id": iss["prev_id"],
                                     "nonce": nonce, "wfn_b64": "AA=="})
-        check("квота ready-приёмок соблюдается",
+        check("the ready acceptance quota is enforced",
               last.get("status") == "rejected" and "квота" in str(last.get("reason")),
               last)
     finally:
@@ -1549,7 +1549,7 @@ def ready_binding_tests():
 
 
 def money_int_tests():
-    print("\n--- 33. Деньги: только целые, без эпсилонов ---")
+    print("\n--- 33. Money: integers only, no epsilons ---")
     tmp = tempfile.mkdtemp(prefix="money_")
     try:
         owner = bech("b")
@@ -1568,33 +1568,33 @@ def money_int_tests():
 
         ok, problems = chain.validate_tx(make(huge + 1), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
-        check("вход 10^30 < выход 10^30+1 отклонён (без эпсилона)",
+        check("input 10^30 < output 10^30+1 is rejected (no epsilon)",
               not ok and any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(huge), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
-        check("равные огромные суммы не ловятся как расхождение",
+        check("equal huge amounts are not treated as a discrepancy",
               not any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(1.5), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
-        check("дробная сумма в выходе отклонена",
+        check("a fractional amount in an output is rejected",
               not ok and any("is not an integer" in p for p in problems), problems)
 
         fee_cb = chain.tx_fee(chain.make_coinbase(1, owner), {})
         check("tx_fee(coinbase) — int 0", type(fee_cb) is int and fee_cb == 0, repr(fee_cb))
 
         fee, _ = chain._check_txs([], {}, "t")
-        check("_check_txs возвращает int", type(fee) is int, repr(fee))
+        check("_check_txs returns int", type(fee) is int, repr(fee))
 
         # v6: эмиссия фиксирована за блок и делится в coinbase 50/50
-        check("субсидия не зависит от n",
+        check("the subsidy does not depend on n",
               chain.subsidy_for(2) == 50_000_000 and chain.subsidy_for(55) == 50_000_000,
               (chain.subsidy_for(2), chain.subsidy_for(55)))
-        check("coinbase делится 50/50",
+        check("the coinbase is split 50/50",
               chain.coinbase_split(2) == (25_000_000, 25_000_000),
               chain.coinbase_split(2))
-        check("допуск энергии растёт с n",
+        check("the energy tolerance grows with n",
               chain.consensus.peer_tol_energy_ev(2) == 0.02
               and chain.consensus.peer_tol_energy_ev(2000) > 0.02,
               chain.consensus.peer_tol_energy_ev(2000))
@@ -1603,7 +1603,7 @@ def money_int_tests():
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "m", "root")
         addr = wallet.latest_key()["address"]
-        check("баланс пустого кошелька — int",
+        check("the balance of an empty wallet is int",
               all(type(v) is int for r in chain.balances(tmp, {addr}).values()
                   for v in r.values()))
     finally:
@@ -1611,7 +1611,7 @@ def money_int_tests():
 
 
 def audit3_tests():
-    print("\n--- 37. Аудит 3: F1-F9 ---")
+    print("\n--- 37. Audit 3: F1-F9 ---")
     import zipfile
 
     tmp = tempfile.mkdtemp(prefix="audit3_")
@@ -1662,10 +1662,10 @@ def audit3_tests():
         os.remove(bpath)     # «чужой» блок приходит на пустую цепочку
         ok, why = main._accept_peer_block("http://127.0.0.1:1", 1,
                                           chain.ZERO_HASH, block_bytes)
-        check("F1: блок пира со сжатым blob принят", ok, why[:2])
-        check("F1: CP2K получил РАСПАКОВАННЫЙ wfn", seen.get("gz") is False, seen)
-        check("F1: распакованный wfn совпадает по sha", seen.get("sha") == sha, seen)
-        check("F1: blob на диске действительно сжат", is_gz)
+        check("F1: a peer block with a compressed blob is accepted", ok, why[:2])
+        check("F1: CP2K received the UNPACKED wfn", seen.get("gz") is False, seen)
+        check("F1: the unpacked wfn matches by sha", seen.get("sha") == sha, seen)
+        check("F1: the blob on disk is really compressed", is_gz)
 
         # ---------- F2: мастер не задаёт exec/пути ----------
         cfg = worker._local_cfg(
@@ -1673,17 +1673,17 @@ def audit3_tests():
              "cp2k_cmd": "sh -c id", "output_dir": "/etc",
              "cp2k_timeout_sec": 1, "composition": {"Cu": 1}},
             tmp, os.path.join(tmp, "res"))
-        check("F2: cp2k_cmd не из задания",
+        check("F2: cp2k_cmd is not from the task",
               cfg["cp2k_cmd"] == worker.LOCAL_CP2K_CMD and cfg["cp2k_cmd"] != "sh -c id",
               cfg["cp2k_cmd"])
-        check("F2: output_dir под results воркера",
+        check("F2: output_dir under the worker results",
               cfg["output_dir"] == os.path.join(tmp, "res", "Cu"), cfg["output_dir"])
-        check("F2: таймаут локальный", cfg["cp2k_timeout_sec"] != 1)
+        check("F2: the timeout is local", cfg["cp2k_timeout_sec"] != 1)
         for bad_cfg, name in (
-            ({"element": "Cu", "potential": "GTH; &END"}, "потенциал-инъекция"),
-            ({"element": "../../etc", "potential": "GTH-PBE-q11"}, "имя системы с .."),
+            ({"element": "Cu", "potential": "GTH; &END"}, "potential injection"),
+            ({"element": "../../etc", "potential": "GTH-PBE-q11"}, "system name with .."),
             ({"element": "Cu", "potential": "GTH-PBE-q11",
-              "composition": {"Cu\n&END": 1}}, "состав-инъекция"),
+              "composition": {"Cu\n&END": 1}}, "composition injection"),
         ):
             try:
                 worker._local_cfg(bad_cfg, tmp, os.path.join(tmp, "res"))
@@ -1703,12 +1703,12 @@ def audit3_tests():
         main.sync_all_peers = fake_sync
         started = sum(1 for _ in range(50) if main._start_sync("test"))
         time.sleep(0.4)
-        check("F3: 50 запросов → один поток синка", started == 1 and len(calls) <= 1,
+        check("F3: 50 requests -> one sync thread", started == 1 and len(calls) <= 1,
               (started, len(calls)))
 
         # ---------- F4: квоты и обрезка incoming ----------
         main._STATE_HITS.clear()
-        check("F4: квота на воркера соблюдается",
+        check("F4: the per-worker quota is enforced",
               main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
               and not main._state_quota_ok("w1", 100))
         d = main._incoming_dir()
@@ -1719,7 +1719,7 @@ def audit3_tests():
             old = time.time() - main.INCOMING_MIN_AGE_SEC - 100 + i
             os.utime(p, (old, old))
         removed = main._incoming_trim(max_bytes=1500)
-        check("F4: каталог обрезается по размеру", removed >= 1 and
+        check("F4: the directory is trimmed by size", removed >= 1 and
               sum(os.path.getsize(os.path.join(d, n)) for n in os.listdir(d)) <= 1500,
               removed)
 
@@ -1729,7 +1729,7 @@ def audit3_tests():
             f.write(" READ RESTART : WARNING : DIFFERENT natom, returning 2 "
                     "density matrix elements\n")
         r = cp2k_runner.check_restart_reading(log)
-        check("F6: 'READ RESTART : WARNING' ловится", bool(r["warnings"]), r)
+        check("F6: 'READ RESTART : WARNING' is caught", bool(r["warnings"]), r)
 
         # ---------- F8: битый блок не выпадает молча ----------
         chain.BROKEN_BLOCKS.clear()
@@ -1737,7 +1737,7 @@ def audit3_tests():
         with open(bad, "wb") as f:
             f.write(b"not a zip")
         chain.utxo_set(edir)
-        check("F8: битый блок помечен", bad in chain.BROKEN_BLOCKS, chain.BROKEN_BLOCKS)
+        check("F8: a broken block is marked", bad in chain.BROKEN_BLOCKS, chain.BROKEN_BLOCKS)
         chain.BROKEN_BLOCKS.clear()
         os.remove(bad)
 
@@ -1746,9 +1746,9 @@ def audit3_tests():
         w = wallet_store.create_wallet(conn, "pwtest", "root")
         try:
             w.change_password("root", "x")
-            check("F9: смена пароля короче минимума отклонена", False)
+            check("F9: a password change shorter than the minimum is rejected", False)
         except wallet_store.WalletError:
-            check("F9: смена пароля короче минимума отклонена", True)
+            check("F9: a password change shorter than the minimum is rejected", True)
 
         # ---------- комиссия: любая, не консенсус ----------
         utxo = {("a" * 64, 0): {"value": 1000, "address": bech("b"),
@@ -1762,7 +1762,7 @@ def audit3_tests():
                                           utxo=dict(utxo))
             check(f"комиссия {fee} ({name}) — валидна",
                   not any("сумма" in p for p in probs), probs)
-        check("комиссия не в консенсусе: TX_FEE нет в consensus",
+        check("fee is not in consensus: TX_FEE is absent from consensus",
               not hasattr(chain.consensus, "TX_FEE")
               and chain.DEFAULT_FEE == 100_000)
     finally:
@@ -1776,7 +1776,7 @@ def audit3_tests():
 
 
 def wire_tests():
-    print("\n--- 40. Бинарный канон (protocol v11) ---")
+    print("\n--- 40. Binary canon (protocol v11) ---")
     import struct
     import wire
 
@@ -1786,16 +1786,16 @@ def wire_tests():
     check("wire: int zigzag", wire.encode(0) == b"\x03\x00"
           and wire.encode(-1) == b"\x03\x01"
           and wire.encode(1) == b"\x03\x02", wire.encode(1).hex())
-    check("wire: float в нано-единицах",
+    check("wire: float in nano-units",
           wire.encode(1.0) == b"\x04" + struct.pack("<q", 10 ** 9),
           wire.encode(1.0).hex())
     check("wire: -0.0 == 0.0", wire.encode(-0.0) == wire.encode(0.0))
-    check("wire: 0.1 -> ровно 1e8 (Decimal, не double)",
+    check("wire: 0.1 -> exactly 1e8 (Decimal, not double)",
           wire.encode(0.1) == b"\x04" + struct.pack("<q", 100_000_000),
           wire.encode(0.1).hex())
-    check("wire: усечение, не округление",
+    check("wire: truncation, not rounding",
           wire.encode(2.5689) == b"\x04" + struct.pack("<q", 2_568_900_000))
-    check("wire: порядок ключей не важен",
+    check("wire: key order does not matter",
           wire.encode({"b": 1, "a": 2}) == wire.encode({"a": 2, "b": 1}))
     check("wire: вложенные структуры детерминированы",
           wire.encode({"x": [1, {"y": 2.5}]}) ==
