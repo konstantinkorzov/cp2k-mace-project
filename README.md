@@ -433,6 +433,26 @@ python3 src/wallet/wallet.py --wallet master --password root \
 Панель и API принимают произвольную policy: `POST /api/wallet/send` с полем
 `policy` (JSON того же вида) вместо `to`.
 
+### HTLC (атомарный своп)
+
+```bash
+# 1) продавец блокирует монеты: секрет — у покупателя, возврат — после высоты 100000
+python3 src/wallet/wallet.py --wallet seller --password root --amount 10 \
+  --policy-json '{"type":"or","branches":[
+     {"type":"hashlock","hash":"<SHA256(preimage)>",
+      "inner":{"type":"p2pkh","address":"<адрес покупателя>"}},
+     {"type":"timelock","not_before":100000,
+      "inner":{"type":"p2pkh","address":"<адрес продавца>"}}]}' \
+  --master http://127.0.0.1:8000
+
+# 2) покупатель забирает, раскрывая preimage; --spend — именно HTLC-выход
+python3 src/wallet/wallet.py --wallet buyer --password root --amount 10 \
+  --preimage <32 байта hex> --spend <TXID>:<VOUT> \
+  --master http://127.0.0.1:8000
+```
+
+API: те же поля `policy`, `preimage`, `spend` (`["TXID:VOUT", …]`).
+
 `READY_QUOTA_PER_HOUR = 12` на воркера, `READY_QUOTA_TOTAL_PER_HOUR = 60` на
 узел и `READY_QUOTA_PER_IP_PER_HOUR = 24` на IP. Пересоздание ключа
 (`worker_id`) не помогает: IP запоминается при регистрации.

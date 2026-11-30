@@ -20,7 +20,7 @@ import re
 # v11: block_id/txid/dft_sha256 считаются по строгому бинарному канону
 # (src/wire.py, docs/FORMAT.md), а не по JSON-тексту: -0.0/0.0, 400/400.0 и
 # порядок ключей больше не дают разных хэшей у одних данных.
-BLOCK_VERSION = 15
+BLOCK_VERSION = 16
 
 # 1 Ha в эВ. Нужна для структурной сверки energy_hartree ↔ energy_ev в
 # dft.json (аудит-14, H-03): подмена одного из них без второго — подделка.
@@ -46,13 +46,16 @@ MAX_OUTPUT_VALUE = 10 ** 15
 # ---------- транзакции v2: policy-выходы ----------
 # Версия формата транзакции. Поле version в теле обязательно и входит в txid:
 # иначе старый и новый формат одного платежа дали бы один txid.
-TX_VERSION = 2
+TX_VERSION = 3
 # m_of_n: сколько ключей максимум и до какой глубины можно вкладывать timelock.
 POLICY_MAX_KEYS = 15
-POLICY_MAX_DEPTH = 3
+POLICY_MAX_DEPTH = 4
 POLICY_MAX_NOT_BEFORE = 2 ** 31
 # Сколько байт может занимать сериализованная policy (защита от раздувания).
 POLICY_MAX_BYTES = 4096
+# or: сколько альтернативных ветвей; hashlock: длина секрета (sha256 preimage).
+POLICY_MAX_BRANCHES = 4
+POLICY_PREIMAGE_BYTES = 32
 
 # atom_diameter попадает в заголовок и в block_id. В заголовке он хранится
 # СТРОКОЙ с ровно тремя знаками после точки: "2.560". Число 2.56 в JSON

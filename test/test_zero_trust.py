@@ -5605,6 +5605,138 @@ def policy_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def htlc_tests():
+    print("\n--- 57. HTLC: hashlock + or (атомарный своп) ---")
+    tmp = tempfile.mkdtemp(prefix="htlc_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        seller = wallet_store.create_wallet(conn, "seller", "root")
+        buyer = wallet_store.create_wallet(conn, "buyer", "root")
+        s_addr = seller.latest_key()["address"]
+        b_addr = buyer.latest_key()["address"]
+
+        secret = os.urandom(32).hex()
+        digest = chain.htlc_hash(bytes.fromhex(secret))
+        refund_height = 10
+        htlc = {"type": "or", "branches": [
+            {"type": "hashlock", "hash": digest,
+             "inner": {"type": "p2pkh", "address": b_addr}},
+            {"type": "timelock", "not_before": refund_height,
+             "inner": {"type": "p2pkh", "address": s_addr}},
+        ]}
+        check("HTLC: policy or/hashlock/timelock валидна",
+              not chain.policy_problems(htlc), chain.policy_problems(htlc))
+        check("HTLC: or без ветвей отвергается",
+              bool(chain.policy_problems({"type": "or", "branches": []})))
+        check("HTLC: hashlock с битым hash отвергается",
+              bool(chain.policy_problems(
+                  {"type": "hashlock", "hash": "zz",
+                   "inner": {"type": "p2pkh", "address": b_addr}})))
+        check("HTLC: слишком много ветвей отвергается",
+              bool(chain.policy_problems(
+                  {"type": "or", "branches": [htlc["branches"][0]] * 5})))
+
+        d = os.path.join(tmp, "Cu")
+        os.makedirs(d, exist_ok=True)
+        wfn = os.path.join(d, "s.wfn")
+        with open(wfn, "wb") as f:
+            f.write(b"H" * 1500)
+        sha, rel = chain.store_blob(d, wfn)
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 9, "n_atoms": 2,
+               "dim": chain.consensus.dim_for_height(0),
+               "atom_diameter": 2.56, "system": "Cu",
+               "composition": {"Cu": 1}}
+        chain.write_block(
+            d, "Cu", 2, sha, rel,
+            [chain.make_coinbase_outputs(
+                1, [{"value": chain.COINBASE_VALUE, "policy": htlc}])],
+            cp2k_version="x", cp2k_build="",
+            cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+            dft={"energy_ev": -1.0,
+                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                 "geometry": chain.expected_geometry(hdr).tolist(),
+                 "species": ["Cu", "Cu"]},
+            nonce=9, atom_diameter=2.56, composition={"Cu": 1})
+
+        u = chain.utxo_set(d)
+        key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
+        check("HTLC: utxo принадлежит обоим адресам",
+              set(u[key]["addresses"]) == {s_addr, b_addr}, u[key]["addresses"])
+
+        secrets = {digest: secret}
+        claim = chain.build_wallet_transfer(
+            buyer, d, "", 1000, height=5, confirmations=0,
+            to_policy={"type": "p2pkh", "address": b_addr}, secrets=secrets)
+        check("HTLC: покупатель собирает claim по секрету", claim is not None)
+        if claim is not None:
+            inp = claim["inputs"][0]
+            check("HTLC: claim выбрал ветку 0 и приложил preimage",
+                  inp.get("branch") == 0 and inp.get("preimage") == secret,
+                  (inp.get("branch"), bool(inp.get("preimage"))))
+            ok_c, pr_c = chain.validate_tx(claim, d, height=5, confirmations=0)
+            check("HTLC: claim валиден", ok_c, pr_c[:2])
+
+            wrong = json.loads(json.dumps(claim))
+            wrong["inputs"][0]["preimage"] = os.urandom(32).hex()
+            ok_w, pr_w = chain.validate_tx(wrong, d, height=5, confirmations=0)
+            check("HTLC: чужой preimage отвергается",
+                  not ok_w and any("hash" in p for p in pr_w), pr_w[:2])
+
+            no_pre = json.loads(json.dumps(claim))
+            no_pre["inputs"][0].pop("preimage")
+            ok_n, pr_n = chain.validate_tx(no_pre, d, height=5, confirmations=0)
+            check("HTLC: claim без preimage отвергается", not ok_n, pr_n[:2])
+
+            forced = chain.build_wallet_transfer(
+                buyer, d, "", 1000, height=5, confirmations=0,
+                secrets=secrets, include=[key])
+            check("HTLC: --spend тратит именно HTLC-выход",
+                  forced is not None
+                  and [(i["txid"], int(i["vout"])) for i in forced["inputs"]]
+                  == [key], forced and [(i["txid"], i["vout"])
+                                       for i in forced["inputs"]])
+            check("HTLC: --spend на неизвестный UTXO не собирается",
+                  chain.build_wallet_transfer(
+                      buyer, d, "", 1000, height=5, confirmations=0,
+                      secrets=secrets, include=[("ab" * 32, 0)]) is None)
+
+        check("HTLC: до таймлока возврат недоступен",
+              not chain.available_utxos(d, {s_addr}, confirmations=0, height=5))
+        refund = chain.build_wallet_transfer(
+            seller, d, "", 1000, height=refund_height, confirmations=0,
+            to_policy={"type": "p2pkh", "address": s_addr})
+        check("HTLC: возврат после таймлока собирается", refund is not None)
+        if refund is not None:
+            check("HTLC: возврат идёт веткой 1 без preimage",
+                  refund["inputs"][0].get("branch") == 1
+                  and "preimage" not in refund["inputs"][0],
+                  refund["inputs"][0].get("branch"))
+            ok_r, pr_r = chain.validate_tx(refund, d, height=refund_height,
+                                           confirmations=0)
+            check("HTLC: возврат валиден", ok_r, pr_r[:2])
+
+        # без секрета и до таймлока покупатель не может выбрать hashlock-ветку
+        check("HTLC: без секрета hashlock-ветка не тратится",
+              not chain.build_wallet_transfer(
+                  buyer, d, "", 1000, height=5, confirmations=0))
+
+        # or: ветка вне диапазона
+        bad_tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
+                                     [{"value": 1000, "address": b_addr}],
+                                     chain="Cu")
+        chain.sign_transaction(bad_tx, buyer,
+                               chain.utxo_set(d), height=5, secrets=secrets)
+        bad_tx["txid"] = chain.txid_of(bad_tx)
+        bad_tx["inputs"][0]["branch"] = 7
+        ok_b, pr_b = chain.validate_tx(bad_tx, d, height=5, confirmations=0)
+        check("HTLC: branch вне диапазона отвергается",
+              not ok_b and any("branch" in p for p in pr_b), pr_b[:2])
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5722,6 +5854,7 @@ def _run_tests():
     wave_c_tests()
     policy_tests()
     address_tests()
+    htlc_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

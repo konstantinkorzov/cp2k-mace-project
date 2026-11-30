@@ -304,7 +304,9 @@ def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
 
 def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
                masters: list[str], confirmations: int,
-               to_policy: dict | None = None) -> int:
+               to_policy: dict | None = None,
+               secrets: dict | None = None,
+               include: list[tuple[str, int]] | None = None) -> int:
     """
     Перевод из CLI: собрать, подписать и отправить на мастеров.
 
@@ -318,7 +320,8 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
         return 1
     tx = chain.build_wallet_transfer(
         wallet, element_dir, to or "", amount, fee=fee,
-        confirmations=confirmations, to_policy=to_policy)
+        confirmations=confirmations, to_policy=to_policy, secrets=secrets,
+        include=include)
     if tx is None:
         print("✗ недостаточно подтверждённых средств", file=sys.stderr)
         return 1
@@ -435,6 +438,14 @@ def main():
                     help="получатель — m-of-n мультисиг из открытых ключей (hex)")
     ap.add_argument("--lock-until", type=int, default=None, metavar="HEIGHT",
                     help="получатель сможет потратить не раньше этой высоты")
+    ap.add_argument("--policy-json", default=None, metavar="JSON",
+                    help="policy получателя целиком (p2pkh/m_of_n/timelock/"
+                         "hashlock/or)")
+    ap.add_argument("--preimage", default=None, metavar="HEX",
+                    help="секрет для траты hashlock-выхода (32 байта hex)")
+    ap.add_argument("--spend", action="append", default=None,
+                    metavar="TXID:VOUT",
+                    help="обязательно потратить этот UTXO (HTLC-claim)")
     ap.add_argument("--amount", default=None,
                     help=f"сумма перевода в {money.TICKER} (например 12.5)")
     ap.add_argument("--fee", default=None,
@@ -607,8 +618,27 @@ def main():
             sys.exit(2)
         masters = [m.rstrip("/") for m in (args.master or
                    [os.environ.get("MASTER_URL", "http://127.0.0.1:8000")]) if m]
+        secrets = None
+        if args.preimage:
+            try:
+                pre = args.preimage.strip().lower()
+                raw = bytes.fromhex(pre)
+            except ValueError:
+                print("✗ --preimage должен быть 32 байта hex", file=sys.stderr)
+                sys.exit(2)
+            if len(raw) != 32:
+                print("✗ --preimage должен быть 32 байта hex", file=sys.stderr)
+                sys.exit(2)
+            secrets = {chain.htlc_hash(raw): pre}
+
         policy = None
-        if args.multisig:
+        if args.policy_json:
+            try:
+                policy = json.loads(args.policy_json)
+            except ValueError as e:
+                print(f"✗ --policy-json: {e}", file=sys.stderr)
+                sys.exit(2)
+        elif args.multisig:
             try:
                 m_text, keys_text = args.multisig.split(":", 1)
                 policy = {"type": "m_of_n", "m": int(m_text),
@@ -629,8 +659,20 @@ def main():
         if policy is None:
             print("✗ нужен --send-to или --multisig", file=sys.stderr)
             sys.exit(2)
+        include = None
+        if args.spend:
+            include = []
+            for item in args.spend:
+                try:
+                    txid, vout = item.split(":", 1)
+                    include.append((txid.strip().lower(), int(vout)))
+                except ValueError:
+                    print("✗ --spend ждёт TXID:VOUT", file=sys.stderr)
+                    sys.exit(2)
         sys.exit(send_coins(wallet, element_dir, args.send_to or "", amount_units,
-                            fee_units, masters, confirmations, to_policy=policy))
+                            fee_units, masters, confirmations,
+                            to_policy=policy, secrets=secrets,
+                            include=include))
 
     sys.exit(show(wallet, element_dir, confirmations, element))
 

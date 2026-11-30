@@ -251,22 +251,55 @@ def txid_of(tx: dict) -> str:
         body = dict(body)
         body["inputs"] = [
             {k: v for k, v in i.items()
-             if k not in ("signature", "public_key", "witness")}
+             # witness-данные не входят в txid: подпись висит на теле, а
+             # branch/preimage проверяются policy (иначе добавление preimage
+             # после подписи ломало бы txid).
+             if k not in ("signature", "public_key", "witness",
+                          "branch", "preimage")}
             for i in body["inputs"]
         ]
     return hashlib.sha256(b"cp2k-tx-v1\x00" + wire.encode(body)).hexdigest()
 
 
-def _witness_for(policy: dict, signer, msg: bytes,
-                 addresses: set[str]) -> list[dict]:
-    """Подписи, которые может дать кошелёк для этой policy."""
+def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
+                 height: int | None,
+                 secrets: dict | None) -> tuple[list[dict], int | None,
+                                                str | None]:
+    """Подписи для policy: (entries, branch, preimage).
+
+    branch/preimage возвращаются, только если их требует выбранный путь:
+    так вход не несёт мусорных полей, а or/hashlock проверяются строго.
+    """
     kind = policy.get("type")
     if kind == "p2pkh":
         addr = policy.get("address")
-        return [{"key": signer.public_for(addr).hex(),
-                 "signature": signer.sign(addr, msg).hex()}]
+        return ([{"key": signer.public_for(addr).hex(),
+                  "signature": signer.sign(addr, msg).hex()}], None, None)
     if kind == "timelock":
-        return _witness_for(policy.get("inner") or {}, signer, msg, addresses)
+        nb = int(policy.get("not_before") or 0)
+        if height is not None and height < nb:
+            raise ValueError(f"таймлок: тратить можно с высоты {nb}")
+        return _witness_for(policy.get("inner") or {}, signer, msg,
+                            addresses, height, secrets)
+    if kind == "hashlock":
+        digest = str(policy.get("hash") or "").lower()
+        pre = (secrets or {}).get(digest)
+        if not pre:
+            raise ValueError("hashlock: нет preimage для этого hash")
+        entries, _b, _p = _witness_for(policy.get("inner") or {}, signer, msg,
+                                       addresses, height, secrets)
+        return entries, None, pre
+    if kind == "or":
+        for idx, branch in enumerate(policy.get("branches") or []):
+            if not policy_spendable(branch, addresses, height, secrets):
+                continue
+            try:
+                entries, _b, pre = _witness_for(branch, signer, msg, addresses,
+                                                height, secrets)
+            except ValueError:
+                continue
+            return entries, idx, pre
+        raise ValueError("or: ни одна ветка не доступна")
     if kind == "m_of_n":
         out = []
         need = int(policy.get("m") or 0)
@@ -281,14 +314,17 @@ def _witness_for(policy: dict, signer, msg: bytes,
                             "signature": signer.sign(addr, msg).hex()})
                 if len(out) >= need:
                     break
-        return out
-    return []
+        return out, None, None
+    return [], None, None
 
 
-def sign_transaction(tx: dict, signer, utxo: dict) -> dict:
+def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
+                     secrets: dict | None = None) -> dict:
     """
-    Подписывает входы по policy их выходов. `signer` — объект с методами
-    public_for(address), sign(address, message) и addresses().
+    Подписывает входы по policy их выходов.
+
+    height — высота блока, в котором поедет tx (нужна для timelock);
+    secrets — {sha256 preimage: preimage} для hashlock-веток.
     """
     tid = txid_of(tx)
     msg = bytes.fromhex(tid)
@@ -298,9 +334,15 @@ def sign_transaction(tx: dict, signer, utxo: dict) -> dict:
             continue
         info = utxo[(i["txid"], int(i["vout"]))]
         policy = _policy_or_legacy(info)
-        i.pop("public_key", None)
-        i.pop("signature", None)
-        i["witness"] = _witness_for(policy, signer, msg, have)
+        for stale in ("public_key", "signature", "branch", "preimage"):
+            i.pop(stale, None)
+        entries, branch, preimage = _witness_for(policy, signer, msg, have,
+                                                 height, secrets)
+        i["witness"] = entries
+        if branch is not None:
+            i["branch"] = branch
+        if preimage is not None:
+            i["preimage"] = preimage
     return tx
 
 
@@ -483,6 +525,13 @@ def policy_addresses(policy) -> set[str]:
         return out
     if kind == "timelock":
         return policy_addresses(policy.get("inner"))
+    if kind == "hashlock":
+        return policy_addresses(policy.get("inner"))
+    if kind == "or":
+        out = set()
+        for branch in policy.get("branches") or []:
+            out |= policy_addresses(branch)
+        return out
     return set()
 
 
@@ -494,12 +543,26 @@ def primary_address(policy) -> str:
     return ""
 
 
+HTLC_DOMAIN = b"cp2k-htlc-v1\x00"
+
+
+def htlc_hash(preimage: bytes) -> str:
+    """Хэш секрета для hashlock: sha256 с доменом протокола."""
+    return hashlib.sha256(HTLC_DOMAIN + preimage).hexdigest()
+
+
 def policy_problems(policy, depth: int = 0) -> list[str]:
     """Схема policy. Всё неизвестное отвергается — «нестандартных» выходов нет."""
     if not isinstance(policy, dict):
         return ["выход без policy"]
     if depth > consensus.POLICY_MAX_DEPTH:
         return ["policy: слишком глубокая вложенность"]
+    if depth == 0:
+        try:
+            if len(json.dumps(policy, sort_keys=True)) > consensus.POLICY_MAX_BYTES:
+                return ["policy: слишком большая"]
+        except (TypeError, ValueError):
+            return ["policy: не сериализуется"]
     kind = policy.get("type")
     if kind == "p2pkh":
         extra = set(policy) - {"type", "address"}
@@ -540,6 +603,28 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
             return [f"policy timelock: not_before {nb!r} вне "
                     f"0..{consensus.POLICY_MAX_NOT_BEFORE}"]
         return policy_problems(policy.get("inner"), depth + 1)
+    if kind == "hashlock":
+        extra = set(policy) - {"type", "hash", "inner"}
+        if extra:
+            return [f"policy hashlock: лишние поля {sorted(extra)}"]
+        digest = policy.get("hash")
+        if not isinstance(digest, str) or not SHA_RE.match(digest.lower()):
+            return ["policy hashlock: hash должен быть sha256 (64 hex)"]
+        return policy_problems(policy.get("inner"), depth + 1)
+    if kind == "or":
+        extra = set(policy) - {"type", "branches"}
+        if extra:
+            return [f"policy or: лишние поля {sorted(extra)}"]
+        branches = policy.get("branches")
+        if (not isinstance(branches, list) or not branches
+                or len(branches) > consensus.POLICY_MAX_BRANCHES):
+            return [f"policy or: ветвей должно быть 1.."
+                    f"{consensus.POLICY_MAX_BRANCHES}"]
+        problems = []
+        for idx, branch in enumerate(branches):
+            for p in policy_problems(branch, depth + 1):
+                problems.append(f"policy or[{idx}]: {p}")
+        return problems[:4]
     return [f"policy: неизвестный тип {kind!r}"]
 
 
@@ -555,6 +640,12 @@ def policy_label(policy) -> str:
     if kind == "timelock":
         return (f"timelock ≥{policy.get('not_before')} → "
                 f"{policy_label(policy.get('inner'))}")
+    if kind == "hashlock":
+        return f"hashlock {str(policy.get('hash'))[:12]}… → " \
+               f"{policy_label(policy.get('inner'))}"
+    if kind == "or":
+        return "or(" + " | ".join(policy_label(b)
+                                  for b in policy.get("branches") or []) + ")"
     return str(kind)
 
 
@@ -567,8 +658,13 @@ def _policy_or_legacy(info: dict) -> dict:
     return {"type": "p2pkh", "address": addr if isinstance(addr, str) else ""}
 
 
-def policy_spendable(policy, addresses: set[str], height: int) -> bool:
-    """Может ли набор адресов потратить выход на этой высоте."""
+def policy_spendable(policy, addresses: set[str], height: int,
+                     secrets: dict | None = None) -> bool:
+    """Может ли набор адресов потратить выход на этой высоте.
+
+    secrets — {sha256 preimage (hex): preimage (hex)}: без секрета ветку
+    hashlock выбрать нельзя, но ветка возврата по таймлоку остаётся.
+    """
     if not isinstance(policy, dict):
         return False
     kind = policy.get("type")
@@ -588,8 +684,17 @@ def policy_spendable(policy, addresses: set[str], height: int) -> bool:
             nb = int(policy.get("not_before"))
         except (TypeError, ValueError):
             return False
-        return height >= nb and policy_spendable(policy.get("inner"), addresses,
-                                                 height)
+        if height is None or height < nb:
+            return False
+        return policy_spendable(policy.get("inner"), addresses, height, secrets)
+    if kind == "hashlock":
+        digest = str(policy.get("hash") or "").lower()
+        if not (secrets or {}).get(digest):
+            return False
+        return policy_spendable(policy.get("inner"), addresses, height, secrets)
+    if kind == "or":
+        return any(policy_spendable(branch, addresses, height, secrets)
+                   for branch in policy.get("branches") or [])
     return False
 
 
@@ -604,18 +709,58 @@ def _witness_entries(inp: dict) -> list[dict]:
     return []
 
 
-def witness_problems(policy, inp: dict, tid_hex: str, height: int | None
-                     ) -> tuple[list[str], int]:
+def _policy_uses_hashlock(policy) -> bool:
+    if not isinstance(policy, dict):
+        return False
+    kind = policy.get("type")
+    if kind == "hashlock":
+        return True
+    if kind == "timelock":
+        return _policy_uses_hashlock(policy.get("inner"))
+    if kind == "or":
+        return any(_policy_uses_hashlock(b)
+                   for b in policy.get("branches") or [])
+    return False
+
+
+def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
+                     top: bool = True) -> tuple[list[str], int]:
     """Проверяет подписи входа против policy. Возвращает (проблемы, ошибок)."""
     if not isinstance(policy, dict):
         return ["вход: нет policy"], 0
     kind = policy.get("type")
+    if top:
+        # Лишние поля — признак путаницы (branch для не-or, preimage без
+        # hashlock): в блок такое пускать нельзя, иначе witness раздувается.
+        if "branch" in inp and kind != "or":
+            return ["branch указан, но policy не or"], 0
+        if "preimage" in inp and not _policy_uses_hashlock(policy):
+            return ["preimage указан, но hashlock в policy нет"], 0
     if kind == "timelock":
         nb = int(policy.get("not_before") or 0)
         h = int(height or 0)
         if h < nb:
             return [f"таймлок: тратить можно с высоты {nb} (сейчас {h})"], 0
-        return witness_problems(policy.get("inner"), inp, tid_hex, height)
+        return witness_problems(policy.get("inner"), inp, tid_hex, height,
+                                top=False)
+    if kind == "hashlock":
+        try:
+            pre = bytes.fromhex(str(inp.get("preimage") or ""))
+        except (ValueError, TypeError):
+            return ["hashlock: нужен preimage (32 байта hex)"], 0
+        if len(pre) != consensus.POLICY_PREIMAGE_BYTES:
+            return ["hashlock: preimage должен быть 32 байта"], 0
+        if htlc_hash(pre) != str(policy.get("hash") or "").lower():
+            return ["hashlock: preimage не соответствует hash"], 0
+        return witness_problems(policy.get("inner"), inp, tid_hex, height,
+                                top=False)
+    if kind == "or":
+        branches = policy.get("branches") or []
+        branch = inp.get("branch")
+        if type(branch) is not int or not 0 <= branch < len(branches):
+            return [f"or: нужен branch 0..{len(branches) - 1}"], 0
+        return witness_problems(branches[branch], inp, tid_hex, height,
+                                top=False)
 
     entries = _witness_entries(inp)
     if not entries:
@@ -1024,13 +1169,17 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
 
 def available_utxos(element_dir: str, addresses: set[str],
                     confirmations: int = DEFAULT_CONFIRMATIONS,
-                    height: int | None = None) -> list[dict]:
-    """Выходы, доступные на высоте `height` (height + confirmations <= высота нового блока)."""
+                    height: int | None = None,
+                    secrets: dict | None = None) -> list[dict]:
+    """Выходы, доступные на высоте `height` (height + confirmations <= высота нового блока).
+
+    secrets — preimage-ы: без них ветка hashlock не считается доступной.
+    """
     height = height if height is not None else next_seq(element_dir)
     out = []
     for (txid, vout), info in utxo_set(element_dir).items():
         policy = _policy_or_legacy(info)
-        if not policy_spendable(policy, addresses, height):
+        if not policy_spendable(policy, addresses, height, secrets):
             continue
         need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         if info["height"] + need > height:
@@ -1045,14 +1194,18 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
                    height: int | None = None,
                    fee: int = DEFAULT_FEE,
                    exclude: set[tuple[str, int]] | None = None,
-                   to_policy: dict | None = None) -> dict | None:
+                   to_policy: dict | None = None,
+                   secrets: dict | None = None,
+                   include: list[tuple[str, int]] | None = None
+                   ) -> dict | None:
     """
     Собирает перевод `value` монет на `to_address` с подтверждённых выходов
     мастера. Комиссия `fee` уходит майнеру (в coinbase этого же блока),
     сдача возвращается на `change_address`. Если средств мало — None.
     """
     height = height if height is not None else next_seq(element_dir)
-    available = available_utxos(element_dir, from_addresses, confirmations, height)
+    available = available_utxos(element_dir, from_addresses, confirmations,
+                                height, secrets)
     if exclude:
         # не тратим то, что уже заблокировано в мемпуле (иначе заменим свою же tx)
         available = [u for u in available
@@ -1061,11 +1214,23 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
         return None
 
     chosen, total = [], 0
+    include_set = {(str(t), int(v)) for t, v in (include or [])}
+    if include_set:
+        # HTLC-claim обязан потратить ИМЕННО этот выход: иначе preimage не
+        # попадёт в блок, а своп не завершится.
+        chosen = [u for u in available
+                  if (u["txid"], int(u["vout"])) in include_set]
+        if len(chosen) != len(include_set):
+            return None
+        total = sum(int(u["value"]) for u in chosen)
     for u in sorted(available, key=lambda x: -x["value"]):
-        chosen.append(u)
-        total += int(u["value"])
         if total >= int(value) + int(fee):
             break
+        if any(u["txid"] == c["txid"] and int(u["vout"]) == int(c["vout"])
+               for c in chosen):
+            continue
+        chosen.append(u)
+        total += int(u["value"])
     if total < value + fee:
         return None
 
@@ -1171,17 +1336,22 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
                           confirmations: int = DEFAULT_CONFIRMATIONS,
                           height: int | None = None,
                           exclude: set[tuple[str, int]] | None = None,
-                          to_policy: dict | None = None) -> dict | None:
+                          to_policy: dict | None = None,
+                          secrets: dict | None = None,
+                          include: list[tuple[str, int]] | None = None
+                          ) -> dict | None:
     """Собирает и подписывает перевод с адресов кошелька (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
     change = wallet.latest_key()["address"]
     tx = build_transfer(element_dir, wallet.addresses(), to_address, change,
                         value=value, confirmations=confirmations,
                         height=height, fee=fee, exclude=exclude,
-                        to_policy=to_policy)
+                        to_policy=to_policy, secrets=secrets,
+                        include=include)
     if tx is None:
         return None
-    sign_transaction(tx, wallet, utxo_set(element_dir))
+    sign_transaction(tx, wallet, utxo_set(element_dir), height=height,
+                     secrets=secrets)
     tx["txid"] = txid_of(tx)
     return tx
 
@@ -1416,7 +1586,7 @@ MAX_BAD_SIGNATURES = 16
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
                              "height", "chain"})
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
-                           "witness", "coinbase"})
+                           "witness", "branch", "preimage", "coinbase"})
 TX_WITNESS_KEYS = frozenset({"key", "signature"})
 TX_OUTPUT_KEYS = frozenset({"value", "policy"})
 
@@ -1454,6 +1624,14 @@ def tx_shape_problems(tx) -> list[str]:
                         if extra_w:
                             problems.append(
                                 f"неизвестные поля witness: {sorted(extra_w)}")
+            branch = i.get("branch")
+            if branch is not None and type(branch) is not int:
+                problems.append("branch — не целое")
+            preimage = i.get("preimage")
+            if preimage is not None and (
+                    not isinstance(preimage, str)
+                    or not KEY_RE.match(preimage.lower())):
+                problems.append("preimage — 32 байта hex")
     for o in tx.get("outputs") or []:
         if isinstance(o, dict):
             extra_o = set(o) - TX_OUTPUT_KEYS

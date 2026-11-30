@@ -437,7 +437,9 @@ def locked_utxos(masters: list[str] | None,
 
 def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
          masters: list[str], confirmations: int,
-         element: str | None = None, policy: dict | None = None) -> dict:
+         element: str | None = None, policy: dict | None = None,
+         preimage: str | None = None,
+         spend: list[tuple[str, int]] | None = None) -> dict:
     root = _root(root)
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     try:
@@ -462,10 +464,20 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
     except wallet_store.WalletError as e:
         return {"ok": False, "error": str(e)}
 
+    secrets = None
+    if preimage:
+        try:
+            raw = bytes.fromhex(str(preimage).strip().lower())
+        except ValueError:
+            return {"ok": False, "error": "preimage должен быть 32 байта hex"}
+        if len(raw) != 32:
+            return {"ok": False, "error": "preimage должен быть 32 байта hex"}
+        secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
     tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
                                      exclude=locked_utxos(masters, element),
-                                     to_policy=policy)
+                                     to_policy=policy, secrets=secrets,
+                                     include=spend)
     if tx is None:
         return {"ok": False,
                 "error": "недостаточно подтверждённых средств (часть может быть "
@@ -523,6 +535,23 @@ def new_address(root: str, name: str, password: str) -> dict:
     }
 
 
+def _parse_spend(text) -> list[tuple[str, int]] | None:
+    """TXID:VOUT[,TXID:VOUT] -> список ключей UTXO (None — без ограничения)."""
+    if not text:
+        return None
+    out = []
+    for item in str(text).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            txid, vout = item.split(":", 1)
+            out.append((txid.strip().lower(), int(vout)))
+        except ValueError:
+            continue
+    return out or None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="JSON-кошелёк для веб-панели")
     ap.add_argument("action",
@@ -540,7 +569,12 @@ def main() -> int:
     ap.add_argument("--confirmations", type=int, default=None)
     ap.add_argument("--to", default=None)
     ap.add_argument("--policy", default=None,
-                    help="JSON policy получателя (p2pkh / m_of_n / timelock)")
+                    help="JSON policy получателя (p2pkh/m_of_n/timelock/"
+                         "hashlock/or)")
+    ap.add_argument("--preimage", default=None,
+                    help="секрет для траты hashlock-выхода (32 байта hex)")
+    ap.add_argument("--spend", default=None,
+                    help="TXID:VOUT[,TXID:VOUT] — обязательные входы")
     ap.add_argument("--amount", default="0",
                     help=f"сумма в {money.TICKER} (например 12.5)")
     ap.add_argument("--fee", default=None,
@@ -609,7 +643,9 @@ def main() -> int:
             "MASTER_URL", "http://127.0.0.1:8000")]) if m]
         result = send(args.results_root, args.name, password, args.to,
                       amount_units, fee_units, masters, confirmations,
-                      element=args.element, policy=policy)
+                      element=args.element, policy=policy,
+                      preimage=args.preimage,
+                      spend=_parse_spend(args.spend))
     else:
         if not args.change_to:
             print(json.dumps({"ok": False, "error": "нужен --change-to"},
