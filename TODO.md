@@ -26,7 +26,7 @@
 | `index.ejs` | 0 | готово: английские ключи, `T()`/`t()`, `src/webserver/i18n.js`, cookie `lang` |
 | `test/check_project.py` | 160 | сообщения и шаги — английский |
 | `test/attack_suite.py` | 60 | метки атак — английский (needle'ы уже английские) |
-| `doc/*` | — | `doc/en` + `doc/ru`: README, WHITEPAPER, AUDIT_PROMPT, AUDIT, MEASUREMENTS, PUBLISHING |
+| `doc/*` | 0 | готово: `README` (en) + `README_RU`, `WHITEPAPER`, `AUDIT_PROMPT`, `AUDIT` (en summary + ru история), `MEASUREMENTS`, `PUBLISHING`, `FORMAT`; `docs/` — указатели |
 
 ### 1.3. Коды причин вместо сравнения текста (главное ускорение)
 - Ввести `reason_code: int` в:

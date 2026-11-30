@@ -6,8 +6,8 @@ Canonical documentation lives here, in two languages:
 |---|---|
 | [doc/en](en/) | [doc/ru](ru/) |
 
-`docs/` keeps only files that have not been migrated yet (see the status table
-below). Each document is a self-contained translation of the same revision; if
+`docs/` keeps only thin pointers to these bilingual copies, so old links keep
+working. Each document is a self-contained translation of the same revision; if
 they disagree, the code and the English version are authoritative, and the
 discrepancy is a bug.
 
