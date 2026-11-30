@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """
-wallet.py — кошелёк по паролю.
+wallet.py - a wallet by password.
 
-Запрашивает пароль, находит в общей базе (results/keys.db) все кошельки,
-к которым он подходит (мастер и/или воркеры — соли разные, поэтому даже
-одинаковый пароль даёт разные записи), и показывает:
+Asks for a password, finds in the shared database (results/keys.db) every
+wallet it opens (master and/or workers - salts differ, so even the same
+password gives different records) and shows:
 
-  * элемент (система) — отдельная цепочка, каталог results/<element>;
-  * адреса и балансы (доступно / pending);
-  * транзакции по этим адресам (приход/расход, комиссия, подтверждения).
+  * the element (system) - a separate chain, directory results/<element>;
+  * addresses and balances (available / pending);
+  * transactions for these addresses (in/out, fee, confirmations).
 
-Роли у кошелька нет: мастер и воркер — это процессы, которые им пользуются.
-Пароль — это кошелёк, все его адреса дают один баланс и одну историю.
+A wallet has no role: master and worker are processes that use it. The
+password is the wallet, all its addresses give one balance and one history.
 
-Пример:
+Example:
     python3 src/wallet/wallet.py
     python3 src/wallet/wallet.py --password root
 """
@@ -26,10 +26,10 @@ import sys
 
 import requests
 
-# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
-# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
-# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
-# и при импорте из другого пакета.
+# Layout: this file lives in src/<role>/, the shared modules (chain, consensus,
+# cp2k_runner, crypto...) are in the src root. The entry point adds the src root
+# and the sibling packages so that bare imports work both when running the file
+# directly and when importing from another package.
 _SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
            os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
@@ -41,9 +41,9 @@ import money
 import crypto
 import wallet_store
 
-# src/wallet/wallet.py -> src/wallet -> src -> корень репо
+# src/wallet/wallet.py -> src/wallet -> src -> repo root
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# src/<роль>/<файл>.py или плоская копия в песочнице тестов
+# src/<role>/<file>.py or a flat copy in the test sandbox
 _SRC_DIR = (_HERE if os.path.basename(_HERE) not in
             ("master", "worker", "wallet") else os.path.dirname(_HERE))
 PROJECT_ROOT = os.path.dirname(_SRC_DIR)
@@ -51,7 +51,7 @@ DEFAULT_DB = os.path.join(PROJECT_ROOT, "results", "keys.db")
 
 
 def _save_confirmations(value: int) -> None:
-    """Пишет coinbase_confirmations в src/config.json, сохраняя владельца файла."""
+    """Write coinbase_confirmations to src/config.json, keeping the file owner."""
     path = os.path.join(PROJECT_ROOT, "src", "config.json")
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
@@ -73,11 +73,12 @@ def _save_confirmations(value: int) -> None:
 
 def _element() -> str:
     """
-    Имя текущей системы (элемента) из config.json.
+    Name of the current system (element) from config.json.
 
-    Раньше читался ключ `element`, теперь система описывается в `system.name`
-    (там же состав). Старый формат поддерживаем как запасной вариант — иначе
-    кошелёк молча смотрел бы в results/Cu при системе Al2O3.
+    It used to read the `element` key; the system is now described in
+    `system.name` (composition lives there too). The old format is supported as
+    a fallback - otherwise the wallet would silently look into results/Cu while
+    the system is Al2O3.
     """
     try:
         with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
@@ -100,12 +101,12 @@ _scan_cache: dict[str, tuple] = {}
 
 
 def _scan(element_dir: str):
-    """Один проход по блокам: адреса выходов, суммы, транзакции.
+    """One pass over blocks: output addresses, values, transactions.
 
-    Кошелёк читал ВСЕ блоки на каждое обновление страницы (аудит-19, M-06).
-    Кэш привязан к (каталог, высота, block_id головы): голова меняется раз в
-    блок, поэтому повторные запросы панели бесплатны, а реорг меняет block_id
-    и кэш пересобирается сам.
+    The wallet used to read ALL blocks on every page refresh (audit 19, M-06).
+    The cache is keyed by (directory, height, head block_id): the head changes
+    once per block, so repeated panel requests are free, and a reorg changes
+    block_id and the cache rebuilds itself.
     """
     blocks = chain.list_blocks(element_dir)
     tip = blocks[-1]["seq"] if blocks else 0
@@ -134,7 +135,7 @@ def _scan(element_dir: str):
     cached = (tip, head, addr_map, values, entries)
     _scan_cache[key] = cached
     if len(_scan_cache) > 16:
-        # Каталоги временных цепочек (тесты, реорг) не должны копиться.
+        # Directories of temporary chains (tests, reorg) must not pile up.
         for k in list(_scan_cache):
             if len(_scan_cache) <= 8:
                 break
@@ -144,7 +145,7 @@ def _scan(element_dir: str):
 
 
 def _address_map(element_dir: str) -> dict:
-    """(txid, vout) -> адрес по всем блокам (чтобы понять, чьи входы)."""
+    """(txid, vout) -> address over all blocks (to see whose inputs these are)."""
     return dict(_scan(element_dir)[2])
 
 
@@ -192,36 +193,37 @@ def show(wallet, element_dir: str, confirmations: int,
     keys = wallet.keys()
     addrs = wallet.addresses()
     print("=" * 70)
-    print(f"Кошелёк «{wallet.name}»   ·   цепочка: {chain_name}")
-    print(f"Адресов: {len(keys)}")
+    print(f"Wallet '{wallet.name}'   |   chain: {chain_name}")
+    print(f"Addresses: {len(keys)}")
     for k in keys:
-        print(f"  {k['address']}  (создан {k['created_at']})")
+        print(f"  {k['address']}  (created {k['created_at']})")
 
     bal = chain.balances(element_dir, addrs, confirmations)
-    print("\nБалансы:")
+    print("\nBalances:")
     if not bal:
-        print("  (пусто)")
+        print("  (empty)")
     for a, b in bal.items():
-        print(f"  {a[:16]}…  доступно {b['available']:>10.2f}  "
-              f"pending {b['pending']:>8.2f}  всего {b['total']:>10.2f}")
+        print(f"  {a[:16]}...  available {b['available']:>10.2f}  "
+              f"pending {b['pending']:>8.2f}  total {b['total']:>10.2f}")
 
-    print("\nТранзакции:")
+    print("\nTransactions:")
     rows = _transactions(element_dir, addrs)
     if not rows:
-        print("  (нет)")
+        print("  (none)")
     for r in rows:
         if r["received"]:
             sign = f"+{r['received']:.2f}"
         else:
             sign = f"-{r['sent']:.2f}"
-        print(f"  блок {r['block']:>3}  {r['type']:<8} {sign:>10}  "
-              f"подтв. {r['confirmations']:>3}  {r['txid'][:16]}…"
-              + (f"  комиссия {r['fee']:.8f}" if r["fee"] else ""))
+        print(f"  block {r['block']:>3}  {r['type']:<8} {sign:>10}  "
+              f"conf {r['confirmations']:>3}  {r['txid'][:16]}..."
+              + (f"  fee {r['fee']:.8f}" if r["fee"] else ""))
     return 0
 
 
 def backup_db(db_path: str, dest: str) -> str:
-    """Копия базы кошельков (sqlite backup API) — страховка единственной копии ключей."""
+    """Copy of the wallet database (sqlite backup API) - insurance for the only
+    copy of the keys."""
     dest = os.path.abspath(dest)
     if os.path.exists(dest):
         raise FileExistsError(dest)
@@ -263,13 +265,13 @@ def _totals(element_dir: str, addresses: set[str], confirmations: int) -> dict:
 
 def show_info(wallet, element: str, element_dir: str, confirmations: int) -> int:
     totals = _totals(element_dir, wallet.addresses(), confirmations)
-    print(f"Кошелёк «{wallet.name}»")
-    print(f"  цепочка : {element} (results/{element})")
-    print(f"  высота  : {max(0, chain.next_seq(element_dir) - 1)}")
-    print(f"  адресов : {len(wallet.keys())}")
-    print(f"  доступно: {money.fmt(totals['available'])} {money.TICKER}"
+    print(f"Wallet '{wallet.name}'")
+    print(f"  chain    : {element} (results/{element})")
+    print(f"  height   : {max(0, chain.next_seq(element_dir) - 1)}")
+    print(f"  addresses: {len(wallet.keys())}")
+    print(f"  available: {money.fmt(totals['available'])} {money.TICKER}"
           f"  pending: {money.fmt(totals['pending'])}"
-          f"  всего: {money.fmt(totals['total'])}")
+          f"  total: {money.fmt(totals['total'])}")
     return 0
 
 
@@ -282,7 +284,7 @@ def show_balance(wallet, element_dir: str, confirmations: int) -> int:
 
 
 def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
-    """Выходы кошелька: сколько подтверждений и можно ли их тратить сейчас."""
+    """Wallet outputs: how many confirmations and whether they are spendable now."""
     next_height = chain.next_seq(element_dir)
     rows = []
     for (txid, vout), info in sorted(chain.utxo_set(element_dir).items()):
@@ -290,13 +292,13 @@ def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
             continue
         need = chain.COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         ready = info["height"] + need <= next_height
-        rows.append(f"  {txid[:16]}…:{vout:<3} {money.fmt(info['value']):>14}  "
-                    f"подтв. {max(0, next_height - 1 - info['height']):>3}  "
-                    f"{info['address'][:16]}…  "
-                    + ("доступен" if ready else "ждёт подтверждений")
+        rows.append(f"  {txid[:16]}...:{vout:<3} {money.fmt(info['value']):>14}  "
+                    f"conf {max(0, next_height - 1 - info['height']):>3}  "
+                    f"{info['address'][:16]}...  "
+                    + ("spendable" if ready else "waiting for confirmations")
                     + ("  coinbase" if info.get("coinbase") else ""))
     if not rows:
-        print("  (непотраченных выходов нет)")
+        print("  (no unspent outputs)")
     for r in rows:
         print(r)
     return 0
@@ -308,22 +310,22 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
                secrets: dict | None = None,
                include: list[tuple[str, int]] | None = None) -> int:
     """
-    Перевод из CLI: собрать, подписать и отправить на мастеров.
+    CLI transfer: assemble, sign and submit to masters.
 
-    Раньше эта функция вызывалась, но не была написана — `--send-to` из CLI
-    падал с NameError. Суммы приходят уже в базовых единицах (их разобрал
-    `money.parse` в main()).
+    This function used to be called but was never written - CLI `--send-to`
+    failed with NameError. Amounts arrive already in base units (parsed by
+    `money.parse` in main()).
     """
     problems = chain.policy_problems(to_policy) if to_policy else []
     if problems:
-        print("✗ policy выхода: " + "; ".join(problems), file=sys.stderr)
+        print("FAIL output policy: " + "; ".join(problems), file=sys.stderr)
         return 1
     tx = chain.build_wallet_transfer(
         wallet, element_dir, to or "", amount, fee=fee,
         confirmations=confirmations, to_policy=to_policy, secrets=secrets,
         include=include)
     if tx is None:
-        print("✗ недостаточно подтверждённых средств", file=sys.stderr)
+        print("FAIL not enough confirmed funds", file=sys.stderr)
         return 1
 
     accepted, errors = 0, []
@@ -340,18 +342,18 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
         else:
             errors.append(f"{url}: {body.get('reason') or body.get('status')}")
 
-    target = (chain.policy_label(to_policy) if to_policy else f"{to[:16]}…")
-    print(f"Перевод {money.fmt(amount, ticker=True)} на {target}, "
-          f"комиссия {money.fmt(fee)} {money.TICKER}")
+    target = (chain.policy_label(to_policy) if to_policy else f"{to[:16]}...")
+    print(f"Transfer {money.fmt(amount, ticker=True)} to {target}, "
+          f"fee {money.fmt(fee)} {money.TICKER}")
     print(f"  txid: {tx.get('txid')}")
-    print(f"  принят мастерами: {accepted}/{len(masters)}")
+    print(f"  accepted by masters: {accepted}/{len(masters)}")
     for e in errors:
-        print(f"  ✗ {e}")
+        print(f"  FAIL {e}")
     return 0 if accepted else 1
 
 
 def show_tx(element_dir: str, wallet, txid: str) -> int:
-    """Детали транзакции из блоков: входы (с адресами), выходы, комиссия."""
+    """Transaction details from blocks: inputs (with addresses), outputs, fee."""
     addrs = wallet.addresses()
     owners = _address_map(element_dir)
     for b in chain.list_blocks(element_dir):
@@ -363,128 +365,128 @@ def show_tx(element_dir: str, wallet, txid: str) -> int:
             tid = tx.get("txid") or chain.txid_of(tx)
             if tid != txid:
                 continue
-            print(f"Транзакция {tid}")
-            print(f"  блок {b['seq']}   тип {tx.get('type')}")
+            print(f"Transaction {tid}")
+            print(f"  block {b['seq']}   type {tx.get('type')}")
             total_in = 0
             for i in tx.get("inputs", []):
                 if i.get("coinbase"):
-                    print("  ← coinbase (новые монеты)")
+                    print("  <- coinbase (new coins)")
                     continue
                 value = _output_value(element_dir, i["txid"], int(i["vout"]))
                 owners_of = owners.get((i["txid"], int(i["vout"]))) or set()
                 total_in += value
-                mark = " (наш)" if owners_of & addrs else ""
-                shown = ", ".join(sorted(owners_of))[:32] or "—"
-                print(f"  ← {money.fmt(value):>14}  {shown}…{mark}")
+                mark = " (ours)" if owners_of & addrs else ""
+                shown = ", ".join(sorted(owners_of))[:32] or "-"
+                print(f"  <- {money.fmt(value):>14}  {shown}...{mark}")
             total_out = 0
             for n, o in enumerate(tx.get("outputs", [])):
                 total_out += int(o["value"])
                 policy = o.get("policy") or {}
                 owners_of = chain.policy_addresses(policy)
-                mark = " (наш)" if owners_of & addrs else ""
-                print(f"  → #{n:<2} {money.fmt(o['value']):>12}  "
+                mark = " (ours)" if owners_of & addrs else ""
+                print(f"  -> #{n:<2} {money.fmt(o['value']):>12}  "
                       f"{chain.policy_label(policy)}{mark}")
             if tx.get("type") != "coinbase" and total_in:
-                print(f"  комиссия: {money.fmt(total_in - total_out)} {money.TICKER}")
+                print(f"  fee: {money.fmt(total_in - total_out)} {money.TICKER}")
             return 0
-    print(f"✗ транзакция {txid} не найдена в блоках цепочки "
+    print(f"FAIL transaction {txid} not found in the blocks of chain "
           f"{os.path.basename(os.path.normpath(element_dir))}")
-    print("  если перевод только что отправлен — он ещё в мемпуле у мастера")
+    print("  if the transfer was just sent - it is still in the master's mempool")
     return 1
 
 
 def show_address(wallet, element_dir: str, address: str, confirmations: int) -> int:
     key = next((k for k in wallet.keys() if k["address"] == address), None)
-    print(f"Адрес {address}")
+    print(f"Address {address}")
     if key:
-        print(f"  наш: ключ #{key['id']} (создан {key['created_at']})")
+        print(f"  ours: key #{key['id']} (created {key['created_at']})")
     else:
-        print("  наш: нет (чужой адрес — только баланс по цепочке)")
+        print("  ours: no (foreign address - chain balance only)")
     bal = chain.balances(element_dir, {address}, confirmations).get(address)
     if bal:
-        print(f"  доступно {money.fmt(bal['available'])}, "
+        print(f"  available {money.fmt(bal['available'])}, "
               f"pending {money.fmt(bal['pending'])}, "
-              f"всего {money.fmt(bal['total'])} {money.TICKER}")
+              f"total {money.fmt(bal['total'])} {money.TICKER}")
     else:
-        print("  баланс: пусто")
+        print("  balance: empty")
     return 0
 
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Кошелёк: создание, балансы, переводы, смена пароля")
+        description="Wallet: create, balances, transfers, password change")
     ap.add_argument("--db", default=DEFAULT_DB,
-                    help=f"база кошельков (по умолчанию {DEFAULT_DB})")
-    ap.add_argument("--list", action="store_true", help="список кошельков (имена)")
+                    help=f"wallet database (default {DEFAULT_DB})")
+    ap.add_argument("--list", action="store_true", help="list wallets (names)")
     ap.add_argument("--create", metavar="NAME", default=None,
-                    help="создать кошелёк с этим именем (пароль — --password или запрос)")
+                    help="create a wallet with this name (password from --password or a prompt)")
     ap.add_argument("--wallet", "--name", dest="wallet", default=None,
-                    help="имя кошелька для операций с балансом")
+                    help="wallet name for balance operations")
     ap.add_argument("--password", default=None,
-                    help="пароль кошелька (иначе запрос); виден в ps — "
-                         "лучше --password-env")
+                    help="wallet password (otherwise a prompt); visible in ps - "
+                         "prefer --password-env")
     ap.add_argument("--change-to", default=None,
-                    help="новый пароль для этого кошелька")
+                    help="new password for this wallet")
     ap.add_argument("--element", "--system", dest="element", default=None,
-                    help="элемент/система: цепочка results/<element> "
-                         "(по умолчанию system.name из config.json)")
+                    help="element/system: chain results/<element> "
+                         "(default: system.name from config.json)")
     ap.add_argument("--confirmations", type=int, default=None,
-                    help="подтверждений до доступности баланса (по умолчанию из config.json)")
+                    help="confirmations before a balance is available (default from config.json)")
     ap.add_argument("--set-confirmations", type=int, default=None,
-                    help="сохранить число подтверждений в config.json "
-                         "(для мастеров применится при следующем запуске)")
-    ap.add_argument("--send-to", default=None, help="адрес получателя")
+                    help="save the confirmation count to config.json "
+                         "(masters apply it on their next start)")
+    ap.add_argument("--send-to", default=None, help="recipient address")
     ap.add_argument("--multisig", metavar="M:KEY1,KEY2,...", default=None,
-                    help="получатель — m-of-n мультисиг из открытых ключей (hex)")
+                    help="recipient is an m-of-n multisig of public keys (hex)")
     ap.add_argument("--lock-until", type=int, default=None, metavar="HEIGHT",
-                    help="получатель сможет потратить не раньше этой высоты")
+                    help="the recipient can spend only from this height")
     ap.add_argument("--policy-json", default=None, metavar="JSON",
-                    help="policy получателя целиком (p2pkh/m_of_n/timelock/"
+                    help="full recipient policy (p2pkh/m_of_n/timelock/"
                          "hashlock/or)")
     ap.add_argument("--preimage", default=None, metavar="HEX",
-                    help="секрет для траты hashlock-выхода (32 байта hex)")
+                    help="secret for spending a hashlock output (32 bytes hex)")
     ap.add_argument("--spend", action="append", default=None,
                     metavar="TXID:VOUT",
-                    help="обязательно потратить этот UTXO (HTLC-claim)")
+                    help="mandatory UTXO to spend (HTLC claim)")
     ap.add_argument("--amount", default=None,
-                    help=f"сумма перевода в {money.TICKER} (например 12.5)")
+                    help=f"transfer amount in {money.TICKER} (for example 12.5)")
     ap.add_argument("--fee", default=None,
-                    help=f"комиссия в {money.TICKER} (по умолчанию "
+                    help=f"fee in {money.TICKER} (default "
                          f"{money.fmt(chain.DEFAULT_FEE)})")
     ap.add_argument("--master", action="append", default=None,
-                    help="URL мастера для отправки tx (можно несколько)")
+                    help="master URL for tx submission (several allowed)")
     ap.add_argument("--new-address", action="store_true",
-                    help="добавить новый адрес (ключ) в кошелёк")
+                    help="add a new address (key) to the wallet")
     ap.add_argument("--rename", metavar="NEW", default=None,
-                    help="переименовать кошелёк (ключи и пароль не меняются)")
+                    help="rename the wallet (keys and password unchanged)")
     ap.add_argument("--info", action="store_true",
-                    help="сводка: имя, цепочка, высота, адресов, баланс")
+                    help="summary: name, chain, height, addresses, balance")
     ap.add_argument("--balance", action="store_true",
-                    help="только числа баланса (available=/pending=/total=)")
+                    help="balance numbers only (available=/pending=/total=)")
     ap.add_argument("--unspent", action="store_true",
-                    help="непотраченные выходы кошелька (listunspent)")
+                    help="wallet unspent outputs (listunspent)")
     ap.add_argument("--tx", metavar="TXID", default=None,
-                    help="детали транзакции из блоков")
+                    help="transaction details from blocks")
     ap.add_argument("--address", metavar="ADDR", default=None,
-                    help="информация об адресе (или адрес для подписи)")
+                    help="address information (or the address to sign with)")
     ap.add_argument("--backup", metavar="PATH", default=None,
-                    help="копия базы кошельков (пароль не нужен)")
+                    help="copy of the wallet database (no password needed)")
     ap.add_argument("--sign-message", metavar="TEXT", default=None,
-                    help="подписать текст ключом адреса (--address или последний)")
+                    help="sign text with the key of the address (--address or the latest)")
     ap.add_argument("--verify-message", metavar="TEXT", default=None,
-                    help="проверить подпись для адреса из этого кошелька")
+                    help="verify a signature for an address of this wallet")
     ap.add_argument("--signature", default=None,
-                    help="подпись в hex для --verify-message")
+                    help="signature in hex for --verify-message")
     args = ap.parse_args()
 
     if args.set_confirmations is not None:
         value = int(args.set_confirmations)
         if value < 0:
-            print("✗ --set-confirmations не может быть отрицательным", file=sys.stderr)
+            print("FAIL --set-confirmations cannot be negative", file=sys.stderr)
             sys.exit(2)
         _save_confirmations(value)
-        print(f"✓ coinbase_confirmations = {value} "
-              f"(применится к следующему запуску мастера)")
+        print(f"OK coinbase_confirmations = {value} "
+              f"(applies to the next master start)")
         return
 
     conn = wallet_store.open_db(args.db)
@@ -492,82 +494,82 @@ def main():
     if args.list:
         rows = wallet_store.list_wallets(conn)
         if not rows:
-            print("кошельков нет — создайте: python3 src/wallet/wallet.py --create NAME")
+            print("no wallets - create one: python3 src/wallet/wallet.py --create NAME")
             return
         for w in rows:
-            print(f"  {w['name']:<24} адресов {w['keys']:>3}   создан {w['created_at']}")
+            print(f"  {w['name']:<24} addresses {w['keys']:>3}   created {w['created_at']}")
         return
 
     if args.create:
-        password = args.password or _prompt("Новый пароль: ")
+        password = args.password or _prompt("New password: ")
         if not args.password:
-            if _prompt("Повторите пароль: ") != password:
-                print("✗ пароли не совпадают", file=sys.stderr)
+            if _prompt("Repeat password: ") != password:
+                print("FAIL passwords do not match", file=sys.stderr)
                 sys.exit(2)
         try:
             made = wallet_store.create_wallet(conn, args.create, password)
         except wallet_store.WalletError as e:
-            print(f"✗ {e}", file=sys.stderr)
+            print(f"FAIL {e}", file=sys.stderr)
             sys.exit(2)
-        print(f"✓ кошелёк «{made.name}» создан, адрес {made.latest_key()['address']}")
+        print(f"OK wallet '{made.name}' created, address {made.latest_key()['address']}")
         return
 
     if args.backup:
         try:
             dest = backup_db(args.db, args.backup)
         except FileExistsError:
-            print(f"✗ файл уже существует: {args.backup}", file=sys.stderr)
+            print(f"FAIL file already exists: {args.backup}", file=sys.stderr)
             sys.exit(2)
-        print(f"✓ копия базы кошельков: {dest}")
+        print(f"OK wallet database copy: {dest}")
         return
 
     if not args.wallet:
-        print("✗ нужно имя кошелька: --wallet NAME "
-              "(список — --list, создать — --create NAME)", file=sys.stderr)
+        print("FAIL wallet name required: --wallet NAME "
+              "(list - --list, create - --create NAME)", file=sys.stderr)
         sys.exit(2)
 
-    password = args.password or _prompt(f"Пароль кошелька «{args.wallet}»: ")
+    password = args.password or _prompt(f"Wallet '{args.wallet}' password: ")
     try:
         wallet = wallet_store.open_wallet(conn, args.wallet, password)
     except wallet_store.WalletError as e:
-        print(f"✗ {e}", file=sys.stderr)
+        print(f"FAIL {e}", file=sys.stderr)
         sys.exit(1)
 
     if args.rename:
         try:
             renamed = wallet_store.rename_wallet(conn, wallet.name, args.rename)
         except wallet_store.WalletError as e:
-            print(f"✗ {e}", file=sys.stderr)
+            print(f"FAIL {e}", file=sys.stderr)
             sys.exit(2)
-        print(f"✓ кошелёк «{wallet.name}» переименован в «{renamed['name']}»")
+        print(f"OK wallet '{wallet.name}' renamed to '{renamed['name']}'")
         return
 
     if args.new_address:
         key = wallet.add_key()
-        print(f"✓ новый адрес: {key['address']} (ключ #{key['id']})")
+        print(f"OK new address: {key['address']} (key #{key['id']})")
         return
 
     if args.sign_message is not None:
         addr = args.address or (wallet.latest_key() or {}).get("address")
         if not addr:
-            print("✗ в кошельке нет адресов", file=sys.stderr)
+            print("FAIL the wallet has no addresses", file=sys.stderr)
             sys.exit(2)
-        print(f"адрес: {addr}")
-        print(f"подпись: {sign_text(wallet, addr, args.sign_message)}")
+        print(f"address: {addr}")
+        print(f"signature: {sign_text(wallet, addr, args.sign_message)}")
         return
 
     if args.verify_message is not None:
         if not args.signature:
-            print("✗ нужна --signature HEX", file=sys.stderr)
+            print("FAIL --signature HEX is required", file=sys.stderr)
             sys.exit(2)
         addr = args.address or (wallet.latest_key() or {}).get("address")
         ok = verify_text(wallet, addr, args.verify_message, args.signature)
-        print("✓ подпись верна" if ok else "✗ подпись не совпадает")
+        print("OK signature is valid" if ok else "FAIL signature does not match")
         sys.exit(0 if ok else 1)
 
     if args.change_to:
         wallet.change_password(password, args.change_to)
-        print(f"✓ Пароль кошелька «{wallet.name}» изменён")
+        print(f"OK password of wallet '{wallet.name}' changed")
         return
 
     if args.confirmations is not None:
@@ -603,17 +605,17 @@ def main():
             fee_units = (money.parse(args.fee, "--fee") if args.fee is not None
                          else chain.DEFAULT_FEE)
         except ValueError as e:
-            print(f"✗ {e}", file=sys.stderr)
+            print(f"FAIL {e}", file=sys.stderr)
             sys.exit(2)
         if amount_units <= 0:
-            print(f"✗ Нужна положительная сумма: --amount (в {money.TICKER})",
+            print(f"FAIL a positive amount is required: --amount (in {money.TICKER})",
                   file=sys.stderr)
             sys.exit(2)
         if fee_units < 0:
-            print("✗ Комиссия не может быть отрицательной", file=sys.stderr)
+            print("FAIL fee cannot be negative", file=sys.stderr)
             sys.exit(2)
         if not chain.is_address(str(args.send_to)):
-            print("✗ Адрес получателя должен быть dft1… (bech32 с чексуммой)",
+            print("FAIL recipient address must be dft1... (bech32 with a checksum)",
                   file=sys.stderr)
             sys.exit(2)
         masters = [m.rstrip("/") for m in (args.master or
@@ -624,10 +626,10 @@ def main():
                 pre = args.preimage.strip().lower()
                 raw = bytes.fromhex(pre)
             except ValueError:
-                print("✗ --preimage должен быть 32 байта hex", file=sys.stderr)
+                print("FAIL --preimage must be 32 bytes of hex", file=sys.stderr)
                 sys.exit(2)
             if len(raw) != 32:
-                print("✗ --preimage должен быть 32 байта hex", file=sys.stderr)
+                print("FAIL --preimage must be 32 bytes of hex", file=sys.stderr)
                 sys.exit(2)
             secrets = {chain.htlc_hash(raw): pre}
 
@@ -636,7 +638,7 @@ def main():
             try:
                 policy = json.loads(args.policy_json)
             except ValueError as e:
-                print(f"✗ --policy-json: {e}", file=sys.stderr)
+                print(f"FAIL --policy-json: {e}", file=sys.stderr)
                 sys.exit(2)
         elif args.multisig:
             try:
@@ -645,19 +647,19 @@ def main():
                           "keys": [k.strip().lower()
                                    for k in keys_text.split(",") if k.strip()]}
             except ValueError:
-                print("✗ --multisig ждёт M:KEY1,KEY2,...", file=sys.stderr)
+                print("FAIL --multisig expects M:KEY1,KEY2,...", file=sys.stderr)
                 sys.exit(2)
         elif args.send_to:
             policy = {"type": "p2pkh", "address": args.send_to}
         if args.lock_until is not None:
             if policy is None:
-                print("✗ --lock-until нужен получатель (--send-to или --multisig)",
+                print("FAIL --lock-until needs a recipient (--send-to or --multisig)",
                       file=sys.stderr)
                 sys.exit(2)
             policy = {"type": "timelock", "not_before": int(args.lock_until),
                       "inner": policy}
         if policy is None:
-            print("✗ нужен --send-to или --multisig", file=sys.stderr)
+            print("FAIL --send-to or --multisig is required", file=sys.stderr)
             sys.exit(2)
         include = None
         if args.spend:
@@ -667,7 +669,7 @@ def main():
                     txid, vout = item.split(":", 1)
                     include.append((txid.strip().lower(), int(vout)))
                 except ValueError:
-                    print("✗ --spend ждёт TXID:VOUT", file=sys.stderr)
+                    print("FAIL --spend expects TXID:VOUT", file=sys.stderr)
                     sys.exit(2)
         sys.exit(send_coins(wallet, element_dir, args.send_to or "", amount_units,
                             fee_units, masters, confirmations,
