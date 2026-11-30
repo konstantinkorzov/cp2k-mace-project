@@ -1753,14 +1753,14 @@ def audit3_tests():
         # ---------- комиссия: любая, не консенсус ----------
         utxo = {("a" * 64, 0): {"value": 1000, "address": bech("b"),
                                 "height": 1, "coinbase": False}}
-        for fee, name in ((0, "нулевая"), (1, "минимальная"), (999, "большая")):
+        for fee, name in ((0, "zero"), (1, "minimal"), (999, "large")):
             tx = {"version": 1, "type": "transfer",
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": 1000 - fee, "address": bech("c")}]}
             tx["txid"] = chain.txid_of(tx)
             ok, probs = chain.validate_tx(tx, edir, height=10, confirmations=0,
                                           utxo=dict(utxo))
-            check(f"комиссия {fee} ({name}) — валидна",
+            check(f"fee {fee} ({name}) is valid",
                   not any("сумма" in p for p in probs), probs)
         check("fee is not in consensus: TX_FEE is absent from consensus",
               not hasattr(chain.consensus, "TX_FEE")
@@ -1800,9 +1800,9 @@ def wire_tests():
     check("wire: nested structures are deterministic",
           wire.encode({"x": [1, {"y": 2.5}]}) ==
           wire.encode({"x": [1, {"y": 2.5}]}))
-    check("wire: строка — UTF-8 с длиной",
+    check("wire: a string is UTF-8 with a length",
           wire.encode("é") == b"\x05\x02\xc3\xa9", wire.encode("é").hex())
-    check("wire: NaN/Inf — отдельные теги (хэш определён)",
+    check("wire: NaN/Inf have separate tags (the hash is defined)",
           wire.encode(float("nan")) == b"\x09"
           and wire.encode(float("inf")) == b"\x0a"
           and wire.encode(float("-inf")) == b"\x0b")
@@ -1811,35 +1811,35 @@ def wire_tests():
         bad_key = False
     except wire.WireError:
         bad_key = True
-    check("wire: ключ map должен быть строкой", bad_key)
+    check("wire: a map key must be a string", bad_key)
 
     h1 = {"version": 11, "seq": 1, "x": [1.0, 2.5]}
     h2 = dict(reversed(list(h1.items())))
-    check("block_id: порядок ключей не влияет",
+    check("block_id: key order does not matter",
           chain.block_id_of(h1) == chain.block_id_of(h2))
     tx1 = {"type": "transfer", "inputs": [{"txid": "ab" * 32, "vout": 0}],
            "outputs": [{"value": 5, "address": bech("cd")}]}
     tx2 = dict(reversed(list(tx1.items())))
-    check("txid: порядок ключей не влияет",
+    check("txid: key order does not matter",
           chain.txid_of(tx1) == chain.txid_of(tx2))
-    check("dft_sha256: -0.0 и 0.0 совпадают",
+    check("dft_sha256: -0.0 and 0.0 are equal",
           chain.dft_sha256({"f": [[-0.0, 0.0]]})
           == chain.dft_sha256({"f": [[0.0, 0.0]]}))
-    check("dft_sha256: 400 и 400.0 — разные типы",
+    check("dft_sha256: 400 and 400.0 are different types",
           chain.dft_sha256({"x": 400}) != chain.dft_sha256({"x": 400.0}))
 
 
 def audit11_tests():
-    print("\n--- 41. Аудит 11: бюджет блока, лимиты тела, квоты ---")
+    print("\n--- 41. Audit 11: block budget, body limits, quotas ---")
     tx = {"type": "transfer", "inputs": [], "outputs": [], "pad": "x"}
-    check("F-01: неизвестное поле tx отвергается формой",
+    check("F-01: an unknown tx field is rejected by shape",
           bool(chain.tx_shape_problems(tx))
           and main._tx_shape_problem(tx) is not None)
-    check("F-02: бюджет блока оставляет место header/dft",
+    check("F-02: the block budget leaves room for header/dft",
           main.BLOCK_BYTES_BUDGET + chain.MAX_DFT_BYTES + chain.MAX_HEADER_BYTES
           <= chain.MAX_BLOCK_UNPACKED,
           main.BLOCK_BYTES_BUDGET)
-    check("F-03: тело /tx/submit ограничено 1 МБ",
+    check("F-03: the /tx/submit body is limited to 1 MB",
           main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES
           and main.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
           main.TX_SUBMIT_MAX_BYTES)
@@ -1850,17 +1850,17 @@ def audit11_tests():
     w = "worker-quota"
     ok1 = main._state_quota_ok(w, 100, dry_run=True)
     ok2 = main._state_quota_ok(w, 100, dry_run=True)
-    check("F-06: dry_run не списывает квоту", ok1 and ok2)
+    check("F-06: dry_run does not charge the quota", ok1 and ok2)
     ok3 = main._state_quota_ok(w, 100)
     ok4 = main._state_quota_ok(w, 100)
-    check("F-06: реальная проверка списывает", ok3 and ok4,
+    check("F-06: a real check charges", ok3 and ok4,
           (ok3, ok4))
 
     main.MEMPOOL.clear()
     main.MEMPOOL["a" * 64] = {"type": "transfer", "inputs": [],
                               "outputs": [], "txid": "a" * 64}
     out = main.tx_mempool(None)
-    check("F-07: /tx/mempool без full не отдаёт тела",
+    check("F-07: /tx/mempool without full does not return bodies",
           "txs" not in out and out.get("count") == 1, out)
     main.MEMPOOL.clear()
 
@@ -1885,14 +1885,14 @@ def audit11_tests():
         with _zip.ZipFile(p) as z:
             raw = z.read("header.json")
         compact = json.dumps(json.loads(raw), separators=(",", ":")).encode()
-        check("F-01: header.json в блоке компактный", raw == compact,
+        check("F-01: header.json in the block is compact", raw == compact,
               len(raw))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def audit12_tests():
-    print("\n--- 42. Аудит 12: подписи, gossip, тикеты ---")
+    print("\n--- 42. Audit 12: signatures, gossip, tickets ---")
     # H-02: ранний выход после 16 неверных подписей
     tmp = tempfile.mkdtemp(prefix="sig_")
     try:
@@ -1907,7 +1907,7 @@ def audit12_tests():
               "outputs": [{"value": 1, "address": bech("cd")}]}
         tx["txid"] = chain.txid_of(tx)
         ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u)
-        check("H-02: после 16 неверных подписей проверка прекращается",
+        check("H-02: after 16 wrong signatures verification stops",
               (not ok) and any("verification stopped" in p for p in pr),
               pr[:2])
     finally:
@@ -1933,14 +1933,14 @@ def audit12_tests():
         main._persist_candidates = lambda *a, **k: None
         main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
         added = main._gossip_peers()
-        check("M-03: за цикл принимается не больше MAX_GOSSIP_ADD",
+        check("M-03: at most MAX_GOSSIP_ADD are accepted per cycle",
               len(added) <= main.MAX_GOSSIP_ADD, len(added))
         main._peer_is_master = lambda url: False
         got = []
         main._persist_candidates = lambda c: got.extend(c)
         main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
         main._gossip_peers()
-        check("M-03: кандидатов за цикл не больше лимита",
+        check("M-03: candidates per cycle are within the limit",
               len(got) <= main.MAX_GOSSIP_CANDIDATES, len(got))
     finally:
         main._peer_get, main._peer_is_master = old_get, old_master
@@ -1951,23 +1951,23 @@ def audit12_tests():
     main._STATE_TICKETS.clear()
     for _ in range(10_100):
         main._issue_state_ticket("w")
-    check("L-01: словарь тикетов ограничен",
+    check("L-01: the ticket dictionary is bounded",
           len(main._STATE_TICKETS) <= 10_000, len(main._STATE_TICKETS))
     main._STATE_TICKETS.clear()
 
 
 def audit14_tests():
-    print("\n--- 43. Аудит 14: наблюдаемые, coinbase-вход, инвариант UTXO ---")
+    print("\n--- 43. Audit 14: observables, coinbase input, UTXO invariant ---")
     # H-03: энергия в двух единицах обязана сходиться
     bad = {"energy_hartree": -1.0, "energy_ev": -1.0}
-    check("H-03: energy_hartree не согласован с energy_ev",
+    check("H-03: energy_hartree disagrees with energy_ev",
           any("energy_hartree" in p for p in chain.dft_number_problems(bad)),
           chain.dft_number_problems(bad))
     ok_dft = {"energy_hartree": -48.0, "energy_ev": -48.0 * 27.211386}
-    check("H-03: согласованные единицы проходят",
+    check("H-03: consistent units pass",
           not any("energy_hartree" in p
                   for p in chain.dft_number_problems(ok_dft)))
-    check("H-03: сравнение props ловит подмену",
+    check("H-03: the props comparison catches substitution",
           not main._compare_numbers(1.0, 1.5, 0.1)[0]
           and main._compare_numbers([1, 2], [1, 2], 0.1)[0]
           and not main._compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
@@ -1977,11 +1977,11 @@ def audit14_tests():
     two = dict(cb1, inputs=[{"coinbase": "block-000001"},
                             {"coinbase": "block-000001"}])
     _fee, probs = chain._check_txs([two], {}, "blk", height=1, n_atoms=2)
-    check("L-02: два coinbase-входа отвергаются",
+    check("L-02: two coinbase inputs are rejected",
           any("coinbase" in p for p in probs), probs[:2])
     wrong = dict(cb1, inputs=[{"coinbase": "block-000009"}])
     _fee, probs = chain._check_txs([wrong], {}, "blk", height=1, n_atoms=2)
-    check("L-02: coinbase-вход не той высоты отвергается",
+    check("L-02: a coinbase input of the wrong height is rejected",
           any("block-000001" in p for p in probs), probs[:2])
 
     # M-02: логическая порча UTXO-таблицы перестраивается по count/sum
@@ -2009,7 +2009,7 @@ def audit14_tests():
         con.commit()
         con.close()
         after = chain.utxo_set(tmp)
-        check("M-02: инвариант count/sum перестраивает UTXO",
+        check("M-02: the count/sum invariant rebuilds UTXO",
               len(before) == len(after) == 1, (len(before), len(after)))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2024,7 +2024,7 @@ def audit14_tests():
         main._BAD_PEERS["http://dead-peer:8000"] = time.time() + 300
         main.CONFIG["peers"] = ["http://dead-peer:8000"]
         main.sync_all_peers()
-        check("M-01: пир в карантине не опрашивается", not called, called)
+        check("M-01: a quarantined peer is not polled", not called, called)
     finally:
         main.sync_from_peer = old_sync
         main.CONFIG["peers"] = saved_peers
@@ -2032,7 +2032,7 @@ def audit14_tests():
 
 
 def audit15_tests():
-    print("\n--- 44. Аудит 15: blobs GC, multiplicity, admin-SSRF ---")
+    print("\n--- 44. Audit 15: blobs GC, multiplicity, admin-SSRF ---")
     # H-01: GC удаляет непривязанные blobs и не трогает используемые
     tmp = tempfile.mkdtemp(prefix="blob_gc_")
     saved_dir = main.CONFIG.get("output_dir")
@@ -2052,8 +2052,8 @@ def audit15_tests():
         main._BLOB_PENDING.clear()
         main._blob_mark_used(f"blobs/{used_sha}.wfn")
         main._blob_gc()
-        check("H-01: GC удалил непривязанный blob", not os.path.exists(junk))
-        check("H-01: GC не тронул используемый blob", os.path.exists(used))
+        check("H-01: the GC removed an unreferenced blob", not os.path.exists(junk))
+        check("H-01: the GC did not touch a used blob", os.path.exists(used))
     finally:
         main.CONFIG["output_dir"] = saved_dir
         main._BLOB_USED.clear()
@@ -2078,11 +2078,11 @@ def audit15_tests():
                           nonce=1, atom_diameter=2.56, composition={"Cu": 1},
                           multiplicity=3)
         vc_no = chain.verify_chain(tmp, "Cu")
-        check("L-02: без проверки multiplicity-проблемы нет",
+        check("L-02: without the check there is no multiplicity problem",
               not any("multiplicity" in p for p in vc_no["problems"]),
               vc_no["problems"][:2])
         vc = chain.verify_chain(tmp, "Cu", multiplicity_check=lambda n: 1)
-        check("L-02: multiplicity не по правилу узла ловится",
+        check("L-02: multiplicity not by the node rule is caught",
               (not vc["ok"]) and any("multiplicity" in p for p in vc["problems"]),
               vc["problems"][:2])
     finally:
@@ -2094,13 +2094,13 @@ def audit15_tests():
         blocked = False
     except ValueError:
         blocked = True
-    check("L-06: админ-путь для пира запрещён", blocked)
+    check("L-06: an admin path for a peer is forbidden", blocked)
 
     # L-03: completed_tasks не растёт без предела
     main.completed_tasks.clear()
     for i in range(20_100):
         main._mark_completed(f"s{i}")
-    check("L-03: completed_tasks ограничен", len(main.completed_tasks) <= 20_000,
+    check("L-03: completed_tasks is bounded", len(main.completed_tasks) <= 20_000,
           len(main.completed_tasks))
     main.completed_tasks.clear()
 
@@ -2109,11 +2109,11 @@ def audit15_tests():
     main._STATE_HITS_IP.clear()
     main._STATE_HITS_ALL.clear()
     left = main._state_quota_left("w-left", "10.0.0.9")
-    check("M-02: остаток квоты состояния > 0", left > 0, left)
+    check("M-02: the state quota remainder > 0", left > 0, left)
 
 
 def audit16_tests():
-    print("\n--- 45. Аудит 16: n_atoms ветки, admin-фильтр, резерв квоты ---")
+    print("\n--- 45. Audit 16: branch n_atoms, admin filter, quota reserve ---")
     # H-01: verify_block умеет сверять n_atoms с расписанием
     tmp = tempfile.mkdtemp(prefix="n_atoms_")
     try:
@@ -2131,7 +2131,7 @@ def audit16_tests():
                                    "species": ["Cu", "Cu"]},
                               nonce=1, atom_diameter=2.56, composition={"Cu": 1})
         v = chain.verify_block(tmp, p, expected_n_atoms=3)
-        check("H-01: чужой n_atoms отвергается до geometry",
+        check("H-01: a foreign n_atoms is rejected before geometry",
               (not v["ok"]) and any("n_atoms" in p_ for p_ in v["problems"]),
               v["problems"][:2])
     finally:
@@ -2142,7 +2142,7 @@ def audit16_tests():
                 "http://h//admin/peers",
                 "http://h/./admin/peers"):
         check(f"L-01: {bad} запрещён", not main._peer_url_ok(bad))
-    check("L-01: публичный путь разрешён",
+    check("L-01: a public path is allowed",
           main._peer_url_ok("http://h/chain/height"))
 
     # L-02: резерв квоты и возврат остатка
@@ -2151,18 +2151,18 @@ def audit16_tests():
     main._STATE_HITS_ALL.clear()
     w, ip = "w-res", "10.9.9.9"
     left0 = main._state_quota_left(w, ip)
-    check("L-02: резерв списывается сразу",
+    check("L-02: the reserve is charged immediately",
           main._state_quota_ok(w, 1000, ip=ip)
           and main._state_quota_left(w, ip) == left0 - 1000,
           (left0, main._state_quota_left(w, ip)))
     main._state_quota_refund(w, 1000, ip)
-    check("L-02: неиспользованный резерв возвращается",
+    check("L-02: an unused reserve is returned",
           main._state_quota_left(w, ip) == left0,
           main._state_quota_left(w, ip))
 
 
 def audit17_tests():
-    print("\n--- 46. Аудит 17: zip-потолок, слоты тела, дедуп tx, прокси ---")
+    print("\n--- 46. Audit 17: zip cap, body slots, tx dedup, proxy ---")
     # H-1: чтение записи с потолком (большой dft не распаковывается целиком)
     import io as _io
     import zipfile as _zip
@@ -2175,10 +2175,10 @@ def audit17_tests():
         heavy = True
     except ValueError:
         heavy = False
-    check("H-1: запись больше лимита не читается", not heavy)
+    check("H-1: an entry above the limit is not read", not heavy)
 
     # H-2: таймаут чтения тела объявлен
-    check("H-2: таймаут чтения тела задан", main.BODY_READ_TIMEOUT > 0)
+    check("H-2: the body read timeout is set", main.BODY_READ_TIMEOUT > 0)
 
     # M-2: за прокси loopback не считается локальным
     class _Req:
@@ -2189,7 +2189,7 @@ def audit17_tests():
         client = type("C", (), {"host": "127.0.0.1"})()
         headers = {}
 
-    check("M-2: X-Forwarded-For снимает loopback",
+    check("M-2: X-Forwarded-For removes loopback",
           not main._is_loopback_client(_Req())
           and main._is_loopback_client(_ReqLocal()))
 
@@ -2204,7 +2204,7 @@ def audit17_tests():
     main.MEMPOOL.clear()
     main.MEMPOOL[tx["txid"]] = tx
     r = main.tx_submit(main.TxSubmit(tx=tx))
-    check("M-1: известная tx принимается без повторной проверки",
+    check("M-1: a known tx is accepted without re-verification",
           r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
     main.MEMPOOL.clear()
 
