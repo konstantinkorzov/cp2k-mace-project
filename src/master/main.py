@@ -242,38 +242,15 @@ HARTREE_BOHR_TO_EV_ANG = 51.422067
 
 
 # ---------- Tee logger ----------
-class Tee:
-    def __init__(self, path: str, stream):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.file = open(path, "w", encoding="utf-8", buffering=1)
-        self.stream = stream
-
-    def write(self, data):
-        self.stream.write(data)
-        self.file.write(data)
-        self.file.flush()
-
-    def flush(self):
-        self.stream.flush()
-        self.file.flush()
-
-    def isatty(self):
-        return getattr(self.stream, "isatty", lambda: False)()
-
-
-_original_stdout = sys.stdout
-_original_stderr = sys.stderr
+import runtime
 
 
 def install_tee_logger():
-    os.makedirs(RESULTS_ROOT, exist_ok=True)
-    sys.stdout = Tee(LOG_FILE, _original_stdout)
-    sys.stderr = Tee(LOG_FILE, _original_stderr)
+    runtime.install_tee(LOG_FILE, RESULTS_ROOT)
 
 
 def restore_std_logger():
-    sys.stdout = _original_stdout
-    sys.stderr = _original_stderr
+    runtime.restore_std()
 
 
 # ---------- Process status ----------
@@ -281,36 +258,16 @@ _START_TS = time.time()
 
 
 def write_status(state: str, exit_code=None, extra=None):
-    data = {
-        "state": state,
-        "pid": os.getpid(),
-        "started_at": _START_TS,
-        "updated_at": time.time(),
-        "exit_code": exit_code,
-    }
-    if extra:
-        data.update(extra)
-    try:
-        with open(STATUS_FILE, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"[status] {tr('failed to write')} {STATUS_FILE}: {e}")
+    runtime.write_status(STATUS_FILE, state, exit_code=exit_code, extra=extra,
+                         started_at=_START_TS)
 
 
 def write_pid():
-    try:
-        with open(PID_FILE, "w", encoding="utf-8") as f:
-            f.write(str(os.getpid()))
-    except Exception as e:
-        print(f"[pid] {tr('failed to write')} {PID_FILE}: {e}")
+    runtime.write_pid(PID_FILE)
 
 
 def remove_pid():
-    try:
-        if os.path.exists(PID_FILE):
-            os.remove(PID_FILE)
-    except Exception:
-        pass
+    runtime.remove_pid(PID_FILE)
 
 
 # ---------- Signal handling ----------

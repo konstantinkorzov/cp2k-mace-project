@@ -107,7 +107,7 @@ def prepare_env():
     # реальные модули проекта: в src они разложены по ролям (master/, worker/,
     # wallet/), но в песочницу копируются плоско — тесты импортируют их по
     # прежним bare-именам (import main, import worker, import wallet).
-    for rel in ("master/main.py", "worker/worker.py", "worker/worker_stub.py",
+    for rel in ("master/main.py", "master/runtime.py", "worker/worker.py", "worker/worker_stub.py",
                 "wallet/wallet.py", "wallet/wallet_store.py",
                 "wallet/webwallet.py", "wallet/money.py",
                 "cp2k_runner.py", "structure_generator.py",
