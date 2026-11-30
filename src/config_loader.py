@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Загрузчик конфига с подсказками.
+Config loader with help strings.
 
-Формат config.json:
+The config.json format:
   {
-    "param": {"value": <any>, "help": "<строка>"},
+    "param": {"value": <any>, "help": "<string>"},
     ...
   }
-Допускается и «плоский» вид — тогда help отсутствует:
+A "flat" form is also accepted, without help:
   {
     "param": <any>
   }
 
-Доступ:
-  cfg["param"]            -> значение
-  cfg.get("param", def)   -> значение или default
-  cfg.help("param")       -> строка подсказки или ""
-  cfg.print_help()        -> печать всех параметров с подсказками
+Access:
+  cfg["param"]            -> value
+  cfg.get("param", def)   -> value or default
+  cfg.help("param")       -> help string or ""
+  cfg.print_help()        -> print all parameters with help
   "param" in cfg          -> True/False
-  cfg.raw                 -> исходный dict (только значения)
+  cfg.raw                 -> source dict (values only)
 """
 
 import json
@@ -34,21 +34,21 @@ class Config(dict):
 
     def print_help(self):
         print("\n" + "=" * 60)
-        print("ПАРАМЕТРЫ КОНФИГА")
+        print("CONFIG PARAMETERS")
         print("=" * 60)
         for key in sorted(self._helps):
-            val = self.get(key, "<нет>")
+            val = self.get(key, "<missing>")
             if isinstance(val, dict) and isinstance(val.get("help"), dict):
-                # Вложенный блок (cluster): не печатаем весь словарь,
-                # параметры и так идут ниже с пояснениями.
+                # Nested block (cluster): do not print the whole dict, its
+                # parameters follow below with explanations.
                 parts = ", ".join(f"{k}: {len(v)}" for k, v in val.items()
                                   if k != "help" and isinstance(v, dict))
-                print(f"  {key} = <словарь: {parts}>")
+                print(f"  {key} = <dict: {parts}>")
             else:
                 print(f"  {key} = {val!r}")
             print(f"      {self._helps[key]}")
-            # Вложенные пояснения (например cluster.value.help): один формат
-            # на весь файл — комментарий лежит рядом с параметром в JSON.
+            # Nested help (for example cluster.value.help): one format for the
+            # whole file - the comment lives next to the parameter in JSON.
             nested = val.get("help") if isinstance(val, dict) else None
             if isinstance(nested, dict):
                 for section in sorted(nested):
@@ -70,6 +70,6 @@ class Config(dict):
                 values[k] = v["value"]
                 helps[k] = v["help"]
             else:
-                # плоский вид — без help
+                # flat form - no help
                 values[k] = v
         return cls(values, helps)

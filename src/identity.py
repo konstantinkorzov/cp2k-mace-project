@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Идентичность воркера на Ed25519 (утилита; в самом воркере ключи хранит
-wallet_store в общей базе results/keys.db).
+Worker identity on Ed25519 (a utility; inside the worker itself keys are kept
+by wallet_store in the shared results/keys.db).
 
-Приватный ключ — 32 случайных байта (seed), публичный — Ed25519,
-pubkey_hash — адрес bech32 (dft1…): sha256("cp2k-addr-v1|" + key) + чексумма.
+The private key is 32 random bytes (seed), the public key is Ed25519, and
+pubkey_hash is a bech32 address (dft1...): sha256("cp2k-addr-v1|" + key) plus
+a checksum.
 """
 
 import secrets
@@ -13,9 +14,9 @@ import crypto
 
 
 def make_identity(name: str) -> dict:
-    """Новая пара ключей для имени (в БД не пишет — только утилита/тесты)."""
+    """A fresh key pair for a name (does not write to the DB - utility/tests)."""
     if not name:
-        raise ValueError("Имя воркера не может быть пустым")
+        raise ValueError("worker name must not be empty")
     seed = secrets.token_bytes(32)
     public = crypto.public_key_from_seed(seed)
     return {
@@ -34,8 +35,8 @@ if __name__ == "__main__":
     import argparse
     import json
 
-    ap = argparse.ArgumentParser(description="Сгенерировать идентичность воркера (Ed25519)")
-    ap.add_argument("--name", default=None, help="имя воркера (по умолчанию случайное)")
+    ap = argparse.ArgumentParser(description="Generate a worker identity (Ed25519)")
+    ap.add_argument("--name", default=None, help="worker name (random by default)")
     args = ap.parse_args()
 
     ident = make_identity(args.name or new_worker_name())
