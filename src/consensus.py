@@ -18,8 +18,9 @@ import re
 # block_id stayed equal. Chemistry is now part of block_id, so "the same
 # element with a different basis" is a different chain.
 # v11: block_id/txid/dft_sha256 are computed with the strict binary canon
-# (src/wire.py, docs/FORMAT.md), not from JSON text: -0.0/0.0, 400/400.0 and
-# key order no longer give different hashes for the same data.
+# (src/wire.py, docs/FORMAT.md), not from JSON text: key order and float noise
+# no longer change the hash, and -0.0 is unified with 0.0. Integer and float
+# values stay distinct: 400 and 400.0 carry different type tags (0x03/0x04).
 BLOCK_VERSION = 16
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
