@@ -1400,9 +1400,9 @@ def _mempool_commit(txs: list[dict]) -> None:
 
 def _drain_mempool(utxo: dict, height: int, confirmations: int):
     """
-    Отбирает транзакции для блока: по убыванию комиссии (как в Bitcoin),
-    не больше MAX_TXS_PER_BLOCK. Остальные остаются ждать следующего блока.
-    Невалидные/конфликтующие (вход уже потрачен) удаляются.
+    Selects transactions for a block: by descending fee (as in Bitcoin),
+    not more than MAX_TXS_PER_BLOCK. The rest wait for the next block.
+    Invalid/conflicting ones (input already spent) are dropped.
     """
     included, drop = [], []
     fee_total = 0
@@ -1413,29 +1413,29 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
         fee = chain_mod.tx_fee_safe(item[1], utxo)
         return -1 if fee is None else fee
 
-    # Верхний предел — минимум из консенсусного и «сколько влезает в zip»
-    # (header + dft + coinbase). Иначе собранный блок не читается своим же
-    # guard'ом и узел встаёт (аудит-8, H1).
+    # Upper bound is the minimum of consensus and "what fits into the zip"
+    # (header + dft + coinbase). Otherwise the assembled block is unreadable by
+    # its own guard and the node stalls (audit 8, H1).
     block_tx_limit = min(chain_mod.MAX_TXS_PER_BLOCK,
                          chain_mod.MAX_BLOCK_ENTRIES - 3)
     used_bytes = 0
     for tid, tx in sorted(items, key=fee_of, reverse=True):
         if len(included) >= block_tx_limit:
-            break                     # остаток ждёт следующего блока
+            break                     # the rest waits for the next block
         size = chain_mod.tx_wire_size(tx)
         if size > chain_mod.MAX_TX_BYTES:
-            drop.append(tid)          # не влезет ни в один блок — мусор
+            drop.append(tid)          # will not fit any block - garbage
             continue
         if used_bytes + size > BLOCK_BYTES_BUDGET:
-            continue                  # в этот блок не влезает, ждёт следующего
+            continue                  # does not fit this block, waits for the next
         ok, _problems = chain_mod.validate_tx(
             tx, CONFIG["output_dir"], height, confirmations, utxo=utxo)
         if not ok:
-            drop.append(tid)          # мусор: его и так нельзя включить
+            drop.append(tid)          # garbage: it cannot be included anyway
             continue
-        # Вход, созданный в ЭТОМ же блоке, не включаем: цепочка «родитель →
-        # ребёнок» внутри блока валит verify_chain (аудит-7, H1). Остаётся в
-        # мемпуле до следующего блока.
+        # Do not include an input created in THIS block: a parent -> child chain
+        # inside a block breaks verify_chain (audit 7, H1). It stays in the
+        # mempool until the next block.
         fresh = False
         for i in tx.get("inputs") or []:
             info = utxo.get((i["txid"], int(i["vout"])))
@@ -1457,9 +1457,9 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
                 "height": height, "coinbase": False}
         used_bytes += size
         fee_total += total_in - sum(int(o["value"]) for o in tx["outputs"])
-        # Включённые НЕ удаляем: блок может не собраться (нет wfn, провал
-        # проверки, реорг), и тогда работа из мемпула просто исчезла бы.
-        # Удаляет _mempool_commit() — только после успешной записи блока.
+        # Included ones are NOT deleted: the block may fail to be built (no wfn,
+        # failed check, reorg), and then the work would simply vanish from the mempool.
+        # _mempool_commit() deletes them - only after a successful block write.
         included.append(tx)
     if drop:
         with MEMPOOL_LOCK:
@@ -1472,21 +1472,21 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
 def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
                        info: dict | None = None, sync: dict | None = None) -> str | None:
     """
-    Собирает блок под CHAIN_LOCK, но сеть — вне его.
+    Builds a block under CHAIN_LOCK, but the network - outside it.
 
-    Догон пиров делается ДО блокировки (или принимается готовым `sync`),
-    анонс и пересборка этапа — после. Иначе зависший пир с таймаутом 120 с
-    держал бы task_queue_lock, и мастер переставал бы выдавать задачи.
+    Peer catch-up happens BEFORE the lock (or is accepted as a ready `sync`),
+    announce and stage rebuild - after. Otherwise a hung peer with a 120 s timeout
+    would hold task_queue_lock and the master would stop issuing tasks.
     """
     cu = sync if sync is not None else _catch_up_quick()
     if not cu.get("ok", True):
-        print("[Master] ✗ не удалось догнать самую длинную цепочку — свой блок не создаю")
+        print("[Master] FAIL could not catch up with the longest chain - not creating my block")
         if info is not None:
             info["reason"] = "не удалось догнать цепочку"
         return None
     if cu.get("accepted"):
-        print(f"[Master] догнал сеть: высота {cu.get('height')} "
-              f"(принято {cu['accepted']} блоков)")
+        print(f"[Master] caught up with the network: height {cu.get('height')} "
+              f"(accepted {cu['accepted']} blocks)")
 
     with CHAIN_LOCK:
         path = _write_chain_block_inner(task_data, payload, verdict, info=info)
@@ -1498,19 +1498,19 @@ def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
 def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
                              info: dict | None = None) -> str | None:
     """
-    Кладёт проверенный результат в блокчейн-блок: blob + подписанные UTXO-транзакции.
+    Puts the verified result into a blockchain block: blob + signed UTXO transactions.
 
-    info (необязательно) заполняется итогом: block — путь к блоку,
-    reward_paid — ушла ли награда воркеру, reason — почему блока нет.
+    info (optional) is filled with the outcome: block - path to the block,
+    reward_paid - whether the worker reward was paid, reason - why there is no block.
     """
     def _fail(reason: str) -> None:
         if info is not None:
             info["reason"] = reason
 
-    # Источник состояния — ТОЛЬКО то, что проверил verify_state_payload.
-    # Раньше base64 отсюда декодировался безусловно, без лимита: 8.5 МиБ
-    # подменяли проверенный файл, блок публиковался с чужим sha, пиры его
-    # отвергали, и мастер оставался в изолированной ветке (аудит-12, H-01).
+    # The state source is ONLY what verify_state_payload checked.
+    # base64 used to be decoded here unconditionally, without a limit: 8.5 MiB
+    # substituted the checked file, the block was published with a foreign sha,
+    # peers rejected it and the master stayed on an isolated branch (audit 12, H-01).
     checked_sha = str((verdict or {}).get("state_sha256")
                       or payload.get("state_sha256") or "").lower()
     wfn_bytes = None
@@ -1518,13 +1518,13 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     if re.fullmatch(r"[0-9a-f]{64}", checked_sha):
         wfn_path = _incoming_state_path(checked_sha)
     if wfn_path is None:
-        wfn_bytes = _decode_wfn_b64(payload)      # тот же лимит, что в проверке
+        wfn_bytes = _decode_wfn_b64(payload)      # same limit as in the check
         if wfn_bytes is None:
-            print("[Master] ! нет проверенного файла состояния — блок не создан")
+            print("[Master] ! no verified state file - block not created")
             _fail("нет проверенного файла состояния")
             return None
         if checked_sha and sha256_bytes(wfn_bytes) != checked_sha:
-            print("[Master] ! состояние в блоке не совпадает с проверенным")
+            print("[Master] ! the state in the block does not match the verified one")
             _fail("состояние блока не совпадает с проверенным")
             return None
 
@@ -1537,63 +1537,63 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
             wfn_path = os.path.join(td, f"{struct_id}.wfn")
             with open(wfn_path, "wb") as f:
                 f.write(wfn_bytes)
-        # store_blob сам сжимает (если есть выигрыш) и хэширует НЕсжатые байты
+        # store_blob compresses itself (if it saves space) and hashes UNCOMPRESSED bytes
         state_sha, state_rel = chain_mod.store_blob(CONFIG["output_dir"], wfn_path)
     if checked_sha and state_sha != checked_sha:
-        print(f"[Master] ✗ состояние блока {state_sha[:12]}… != проверенного "
-              f"{checked_sha[:12]}… — блок не создан")
+        print(f"[Master] FAIL block state {state_sha[:12]}... != verified "
+              f"{checked_sha[:12]}... - block not created")
         _fail("состояние блока не совпадает с проверенным")
         return None
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
-        print("[Master] ! кошелёк мастера не разблокирован — блок не создан")
+        print("[Master] ! master wallet is locked - block not created")
         _fail("кошелёк мастера не разблокирован")
         return None
     latest = wallet.latest_key()
     if latest is None:
-        print("[Master] ! нет ключей мастера — блок не создан")
+        print("[Master] ! the master has no keys - block not created")
         _fail("у мастера нет ключей")
         return None
-    # Догон сети и анонс — в обёртке _write_chain_block, вне блокировок.
-    # Битый блок в цепочке = неверный UTXO-взгляд: свой блок соберётся, но
-    # пиры его отвергнут (или он сам себя не пройдёт). Лучше не писать вовсе.
+    # Catch-up and announce - in the _write_chain_block wrapper, outside locks.
+    # A broken block in the chain means a wrong UTXO view: our block would be built
+    # but peers would reject it (or it would fail itself). Better not to write at all.
     broken = [p for p in chain_mod.BROKEN_BLOCKS
               if os.path.dirname(p) == chain_mod.blocks_dir(CONFIG["output_dir"])]
     if broken:
-        print(f"[Master] ✗ есть нечитаемые блоки ({len(broken)}), блок не собираю: "
-              f"{os.path.basename(broken[0])}; запустите verify_chain")
+        print(f"[Master] FAIL unreadable blocks ({len(broken)}), not assembling a block: "
+              f"{os.path.basename(broken[0])}; run verify_chain")
         _fail("в цепочке есть нечитаемый блок")
         return None
 
     seq = chain_mod.next_seq(CONFIG["output_dir"])
-    # Диаметр — свойство цепочки (он в заголовке и задаёт геометрию):
-    # сменили в конфиге на середине — блок не соберём, иначе пиры его
-    # отвергнут по несогласованности датасета.
+    # Diameter is a chain property (it is in the header and defines the geometry):
+    # changing it mid-chain means the block cannot be built, otherwise peers would
+    # reject it for dataset inconsistency.
     pinned = chain_mod.chain_diameter(CONFIG["output_dir"])
     if pinned is not None and str(pinned) != consensus.canonical_diameter_text(
             CONFIG.get("atom_diameter") or 2.0):
-        print(f"[Master] ✗ atom_diameter в конфиге "
-              f"{CONFIG.get('atom_diameter')} != {pinned} (как в цепочке)")
+        print(f"[Master] FAIL atom_diameter in config "
+              f"{CONFIG.get('atom_diameter')} != {pinned} (as in the chain)")
         _fail(f"atom_diameter {CONFIG.get('atom_diameter')} != {pinned}")
         return None
     worker_address = (registered_workers.get(w_id) or {}).get("pubkey_hash")
     confirmations = int(CONFIG.get("coinbase_confirmations",
                                    chain_mod.DEFAULT_CONFIRMATIONS))
 
-    # Награда воркеру — доля эмиссии ЭТОГО блока (второй выход coinbase), а не
-    # перевод из монет мастера. При росте n субсидия растёт вместе с работой, а
-    # баланс мастера — нет: платить ему было бы нечем, и ready-блок на 200
-    # атомов никто не собрал бы. Теперь платит сеть, из новых монет.
-    # Адрес обязан быть bech32 dft1… с контрольной суммой: иначе монеты
-    # уходят в никуда (опечатку в 64-hex не поймать).
+    # The worker reward is a share of THIS block emission (the second coinbase output),
+    # not a transfer from the master coins. As n grows the subsidy grows with the work,
+    # while the master balance does not: it could not pay, and a ready block of 200
+    # atoms would never be built. Now the network pays, from new coins.
+    # The address must be bech32 dft1... with a checksum: otherwise coins go
+    # nowhere (a typo in 64-hex cannot be caught).
     if worker_address and not chain_mod.is_address(str(worker_address)):
-        print(f"[Master] ! адрес воркера {worker_address!r} не похож на адрес — "
-              "награда не выплачивается")
+        print(f"[Master] ! worker address {worker_address!r} does not look like an address - "
+              "the reward is not paid")
         worker_address = None
 
-    # Ленивый вид: сборка блока не материализует UTXO всей цепочки.
-    # Мемпул работает на СВОЁМ слое изменений — индекс он не трогает.
+    # Lazy view: block assembly does not materialize the whole chain UTXO.
+    # The mempool works on ITS OWN change layer - it never touches the index.
     utxo = chain_mod.utxo_view(CONFIG["output_dir"])
     mem_txs, mem_fee = _drain_mempool(
         utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
