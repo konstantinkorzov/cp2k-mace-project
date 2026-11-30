@@ -2401,9 +2401,9 @@ async def _body_guard(request, call_next):
 @app.middleware("http")
 async def _reg_guard(request, call_next):
     """
-    Лимит регистраций по IP: регистрация даёт право на DFT-прогоны за счёт
-    мастера, поэтому бесплатно набивать воркеров нельзя ни ключами, ни
-    скриптом. Счётчик по IP (ключи бесплатны), окно — REG_WINDOW_SEC.
+    The per-IP registration limit: registration entitles one to DFT runs paid by
+    the master, so workers must not be recruited for free, by keys or by a script.
+    The counter is per IP (keys are free), the window is REG_WINDOW_SEC.
     """
     try:
         path = (request.url.path or "").rstrip("/") or "/"
@@ -2421,11 +2421,11 @@ async def _reg_guard(request, call_next):
 
 def _admin_allowed(host: str, token: str | None = None) -> bool:
     """
-    Админ-API: локально — всегда, снаружи — только по MASTER_ADMIN_TOKEN.
+    Admin API: locally always, externally only with MASTER_ADMIN_TOKEN.
 
-    Локальный доступ нужен панели и master-cli на той же машине. Удалённое
-    управление (--url http://host:8000) требует токена: без него любой, кто
-    видит порт мастера, менял бы config.json, паузу и пиров.
+    Local access is needed by the panel and master-cli on the same machine.
+    Remote control (--url http://host:8000) requires a token: otherwise anyone
+    who sees the master port would change config.json, pause and peers.
     """
     if (host or "") in ("127.0.0.1", "::1", "localhost"):
         return True
@@ -2439,9 +2439,9 @@ async def _admin_guard(request, call_next):
     if request.url.path.startswith("/admin"):
         host = (request.client.host if request.client else "") or ""
         if not _is_loopback_client(request):
-            host = "external"       # за прокси loopback не считается локальным
-        # Только заголовок: ?token= попадает в логи прокси, историю и Referer
-        # (аудит-6, F9). master-cli уже шлёт X-Admin-Token.
+            host = "external"       # behind a proxy loopback does not count as local
+        # Header only: ?token= leaks into proxy logs, history and Referer
+        # (audit 6, F9). master-cli already sends X-Admin-Token.
         token = request.headers.get("x-admin-token")
         if not _admin_allowed(host, token):
             from fastapi.responses import JSONResponse
@@ -2451,14 +2451,14 @@ async def _admin_guard(request, call_next):
                 status_code=401)
     return await call_next(request)
 
-task_queue_lock = threading.RLock()   # RLock: блок пишется под этим же lock, а внутри зовётся _sync_stage()
-# Отдельный lock на МУТАЦИИ ЦЕПОЧКИ: запись своего блока, приём блока пира,
-# реорг. Порядок захвата — всегда task_queue_lock → CHAIN_LOCK; реорг держит
-# только CHAIN_LOCK и очередь не берёт, поэтому цикла ожидания нет.
+task_queue_lock = threading.RLock()   # RLock: a block is written under it and _sync_stage() runs inside
+# A separate lock for CHAIN MUTATIONS: writing our block, accepting a peer
+# block, reorg. Lock order is always task_queue_lock -> CHAIN_LOCK; a reorg
+# holds only CHAIN_LOCK and never takes the queue, so there is no wait cycle.
 CHAIN_LOCK = threading.RLock()
 
-# Догон сети — только вне блокировок. Не чаще раза в 5 с: серия сдач не должна
-# каждый раз ходить по сети, а зависший пир — держать очередь мастера.
+# Network catch-up - only outside locks. At most once per 5 s: a burst of
+# submissions must not hit the network each time, and a hung peer must not hold the queue.
 _CATCHUP_LOCK = threading.Lock()
 _LAST_CATCHUP = 0.0
 CATCHUP_MIN_INTERVAL = 5.0
@@ -2474,48 +2474,48 @@ def _catch_up_quick(force: bool = False) -> dict:
     try:
         return catch_up_chain()
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! догон сети: {e}")
+        print(f"[Master] ! network catch-up: {e}")
         return {"ok": False, "accepted": 0, "error": str(e)}
 
 
 def _after_block_write() -> None:
-    """Анонс и пересборка этапа — после снятия блокировок, в фоне."""
+    """Announce and stage rebuild - after locks are released, in the background."""
     def run():
         try:
-            _sync_stage("свой блок")
+            _sync_stage("own block")
         except Exception as e:  # noqa: BLE001
-            print(f"[Master] ! этап после блока: {e}")
+            print(f"[Master] ! stage after block: {e}")
         try:
             seq = chain_mod.next_seq(CONFIG["output_dir"]) - 1
             _announce_to_peers(seq)
         except Exception as e:  # noqa: BLE001
-            print(f"[Master] ! анонс блока: {e}")
+            print(f"[Master] ! block announce: {e}")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
-pending_tasks = []      # Список нерешенных структур
+pending_tasks = []      # list of unsolved structures
 active_tasks = {}       # struct_id -> {"task": dict, "time_sent": float, "worker_id": str}
-verifying_tasks = set() # struct_id, результаты которых проверяются прямо сейчас
-completed_tasks = set() # Завершенные struct_id
-failed_tasks = set()    # Окончательно забракованные struct_id
+verifying_tasks = set() # struct_ids whose results are being verified right now
+completed_tasks = set() # completed struct_ids
+failed_tasks = set()    # finally rejected struct_ids
 
 next_worker_id = 1
 # worker_id -> {name, pubkey_hash, public_key, registered_at, last_seen}
 registered_workers: dict[str, dict] = {}
-# pubkey_hash -> worker_id (уникальность воркера по хэшу публичного ключа)
+# pubkey_hash -> worker_id (a worker is unique by public key hash)
 worker_by_pubkey: dict[str, str] = {}
-# Пауза выдачи задач (управляется master-cli.py)
+# Task issuing pause (controlled by master-cli.py)
 PAUSED = False
-# Мастер занят сборкой/догоном цепочки: новые работы не принимаются
+# The master is building/catching up the chain: no new work is accepted
 BUSY = threading.Event()
 
-# Мемпул: txid -> транзакция, ожидающая включения в блок.
-# Политика как в Bitcoin: ограниченный размер, вытеснение по комиссии,
-# замена конфликта только более дорогой транзакцией.
+# Mempool: txid -> transaction waiting for inclusion in a block.
+# Bitcoin-like policy: bounded size, eviction by fee,
+# conflict replacement only by a more expensive transaction.
 MEMPOOL: dict[str, dict] = {}
 MEMPOOL_LOCK = threading.Lock()
 MEMPOOL_MAX_TX = 2_000
-# Числовой лимит сам по себе не предел памяти: 2000 × 512 КБ ≈ 1 ГБ. Байтовый
-# потолок ограничивает и RAM, и mempool.json (аудит-13, M-2).
+# A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
+# cap bounds both RAM and mempool.json (audit 13, M-2).
 MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
 MEMPOOL_SIZES: dict[str, int] = {}
 
@@ -2532,16 +2532,16 @@ def _mempool_put_locked(tid: str, tx: dict) -> None:
 def _mempool_drop_locked(tid: str) -> None:
     MEMPOOL.pop(tid, None)
     MEMPOOL_SIZES.pop(tid, None)
-# Бюджет байт на транзакции одного блока: из лимита распакованного блока
-# вычитаем header, dft.json и запас на coinbase. Без него 2000 tx по 46 КБ
-# давали zip больше лимита, блок не читался собственным guard'ом, и узел
-# переставал производить блоки (аудит-11, F-02).
+# Byte budget for transactions of one block: from the unpacked block limit
+# subtract header, dft.json and coinbase headroom. Without it 2000 tx of 46 KB
+# gave a zip above the limit, the block was unreadable by its own guard, and the node
+# stopped producing blocks (audit 11, F-02).
 BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
                       - chain_mod.MAX_HEADER_BYTES - 1024 * 1024)
-TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # валидная tx <= MAX_TX_BYTES (512 КБ)
-# Blobs: используются блоками (GC их не трогает), мусор от непринятых блоков
-# живёт минуту и удаляется фоновой чисткой. Без этого один пир выжигает диск
-# (аудит-15, H-01).
+TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # a valid tx <= MAX_TX_BYTES (512 KB)
+# Blobs: used ones are referenced by blocks (the GC skips them); garbage from
+# rejected blocks lives a minute and is removed by the background sweeper. Without it
+# one peer burns the disk (audit 15, H-01).
 BLOBS_MAX_BYTES = 64 * 1024 ** 3
 BLOB_PENDING_SEC = 60
 BLOB_ORPHAN_SEC = 1800
@@ -2564,8 +2564,8 @@ def _blob_mark_unused(rel: str | None) -> None:
 
 
 def _blob_schedule_delete(rel: str | None) -> None:
-    """Не удалять сразу: блок мог быть записан параллельным синком (M-04),
-    поэтому даём BLOB_PENDING_SEC и проверяем _BLOB_USED в GC."""
+    """Do not delete at once: the block may have been written by a parallel sync (M-04),
+    so we allow BLOB_PENDING_SEC and check _BLOB_USED in the GC."""
     if rel:
         with _BLOB_LOCK:
             _BLOB_PENDING[str(rel)] = time.time()
