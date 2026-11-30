@@ -1,21 +1,21 @@
 'use strict';
 
 /**
- * Менеджер процессов для веб-панели.
+  * Process manager for the web panel.
  *
- * Запускает master (src/master/main.py), worker (src/worker/worker.py) и MACE-пайплайн
- * (mace_pipeline/run_mace.py) дочерними процессами, следит за портами и
- * каталогами результатов так, чтобы несколько мастеров могли жить в одном
- * контейнере одновременно.
+  * Launches master (src/master/main.py), worker (src/worker/worker.py) and the
+  * MACE pipeline (mace_pipeline/run_mace.py) as child processes, watching ports
+  * and results directories so several masters can live in one container at the
+  * same time.
  *
- * Правила:
- *   * мастер всегда получает СВОБОДНЫЙ порт (по умолчанию с 8000 вверх);
- *   * у каждого мастера свой каталог результатов: results, results-8001, ...
- *     (каталог, в котором уже работает живой main.py, не переиспользуется —
- *     проверяется по <dir>/main.pid);
- *   * пароли передаются через окружение (MASTER_PASSWORD / WORKER_PASSWORD),
- *     чтобы не светиться в ps;
- *   * stdout+stderr каждого процесса пишутся в .webui/logs/<id>.log.
+  * Rules:
+  *   * a master always gets a FREE port (from 8000 upwards by default);
+  *   * every master has its own results directory: results, results-8001, ...
+  *     (a directory where a live main.py already runs is not reused - checked
+  *     by <dir>/main.pid);
+  *   * passwords are passed through the environment (MASTER_PASSWORD / WORKER_PASSWORD),
+  *     so they do not show up in ps;
+  *   * stdout+stderr of every process go to .webui/logs/<id>.log.
  */
 
 const fs = require('fs');
@@ -65,10 +65,10 @@ async function pickPort(from) {
         // eslint-disable-next-line no-await-in-loop
         if (await portFree(p)) return p;
     }
-    throw new Error('нет свободных портов в диапазоне ' + from + '..' + (from + 100));
+    throw new Error('no free ports in the range ' + from + '..' + (from + 100));
 }
 
-/** Живой ли master.py в этом каталоге (по main.pid). */
+/** Is main.py alive in this directory (by main.pid). */
 function dirBusy(dir) {
     try {
         const pid = parseInt(fs.readFileSync(path.join(dir, 'main.pid'), 'utf8').trim(), 10);
@@ -88,17 +88,17 @@ function pickDir(port) {
 }
 
 function resolveDir(dir) {
-    // каталоги, которые запускает панель, обязаны быть внутри проекта:
-    // иначе имя/путь из веб-формы выводит запись за его пределы
+    // directories the panel launches must be inside the project: otherwise a
+    // name/path from a web form writes outside it
     if (!dir) return null;
     const abs = path.resolve(ROOT, String(dir));
     if (abs !== ROOT && !abs.startsWith(ROOT + path.sep)) {
-        throw new Error('каталог должен быть внутри проекта');
+        throw new Error('the directory must be inside the project');
     }
     return abs;
 }
 
-/** Порт мастера по умолчанию из src/config.json (ключ "port"). */
+/** Default master port from src/config.json (key "port"). */
 function configuredMasterPort() {
     try {
         const raw = JSON.parse(fs.readFileSync(path.join(ROOT, 'src', 'config.json'), 'utf8'));
@@ -114,7 +114,7 @@ function configuredMasterPort() {
 function start(rec, cmd, args, extraEnv) {
     const logFile = path.join(LOG_DIR, rec.id + '.log');
     const fd = fs.openSync(logFile, 'a');
-    fs.writeSync(fd, `\n=== ${new Date().toISOString()} запуск: ${cmd} ${args.join(' ')}\n`);
+    fs.writeSync(fd, `\n=== ${new Date().toISOString()} start: ${cmd} ${args.join(' ')}\n`);
 
     const child = spawn(cmd, args, {
         cwd: ROOT,
@@ -122,7 +122,7 @@ function start(rec, cmd, args, extraEnv) {
         stdio: ['ignore', fd, fd],
         detached: false,
     });
-    try { fs.closeSync(fd); } catch (e) { /* уже закрыт */ }
+    try { fs.closeSync(fd); } catch (e) { /* already closed */ }
 
     rec.pid = child.pid;
     rec.logFile = logFile;
@@ -156,26 +156,26 @@ function addRecord(kind, name) {
 async function startMaster(opts = {}) {
     const wallet = String(opts.wallet || '').trim();
     if (!wallet) {
-        throw new Error('не выбран кошелёк: создайте его на вкладке «Кошелёк» '
-            + 'и выберите в поле «Кошелёк (имя)»');
+        throw new Error('no wallet selected: create one on the "Wallet" tab '
+            + 'and choose it in the "Wallet (name)" field');
     }
     const password = String(opts.password || '');
-    if (!password) throw new Error('нужен пароль кошелька');
+    if (!password) throw new Error('wallet password required');
     let port = parseInt(opts.port, 10);
     if (!Number.isInteger(port) || port <= 0) {
         port = await pickPort(configuredMasterPort());
     } else if (!(await portFree(port))) {
-        throw new Error(`порт ${port} занят — укажите другой или оставьте «авто»`);
+        throw new Error(`port ${port} is busy - choose another one or leave "auto"`);
     }
 
     let dir = resolveDir(opts.dir);
     if (dir) {
-        if (dirBusy(dir)) throw new Error(`в каталоге ${dir} уже работает master`);
+        if (dirBusy(dir)) throw new Error(`a master is already running in ${dir}`);
     } else {
         dir = pickDir(port);
     }
 
-    const rec = addRecord('master', opts.name || `мастер :${port}`);
+    const rec = addRecord('master', opts.name || `master :${port}`);
     rec.port = port;
     rec.dir = dir;
     rec.password = password;
@@ -202,19 +202,19 @@ async function startWorker(opts = {}) {
     }
     if ([...processes.values()].some((r) => r.kind === 'worker' && r.name === name
         && isAlive(r.pid))) {
-        throw new Error(`воркер с именем ${name} уже запущен (имя = кошелёк)`);
+        throw new Error(`a worker named ${name} is already running (name = wallet)`);
     }
 
     const masters = (opts.masters || []).map((m) => String(m).trim()).filter(Boolean);
-    if (!masters.length) throw new Error('не выбран ни один адрес мастера');
+    if (!masters.length) throw new Error('no master address selected');
 
     const wallet = String(opts.wallet || '').trim();
     if (!wallet) {
-        throw new Error('не выбран кошелёк: создайте его на вкладке «Кошелёк» '
-            + 'и выберите в поле «Кошелёк (имя)»');
+        throw new Error('no wallet selected: create one on the "Wallet" tab '
+            + 'and choose it in the "Wallet (name)" field');
     }
     const password = String(opts.password || '');
-    if (!password) throw new Error('нужен пароль кошелька');
+    if (!password) throw new Error('wallet password required');
     const rec = addRecord('worker', name);
     rec.masters = masters;
     rec.password = password;
@@ -236,15 +236,15 @@ function startMace(opts = {}) {
     const args = ['mace_pipeline/run_mace.py'];
     if (opts.element) {
         if (!ELEMENT_RE.test(String(opts.element))) {
-            throw new Error('недопустимое имя системы (латиница/цифры/._-)');
+            throw new Error('invalid system name (latin letters/digits/._-)');
         }
         args.push('--element', String(opts.element));
     }
     if (opts.resultsDir) args.push('--results-dir', resolveDir(opts.resultsDir));
     if (opts.outputDir) args.push('--output-dir', resolveDir(opts.outputDir));
-    // Модель: если указана — обучение пропускается (run_mace это понимает);
-    // если нет, обучение идёт от foundation_model из mace_pipeline/config.json
-    // (по умолчанию — предобученная MACE-MP-0 из образа).
+    // Model: if given, training is skipped (run_mace understands that);
+    // otherwise training starts from foundation_model in mace_pipeline/config.json
+    // (by default the pretrained MACE-MP-0 from the image).
     if (opts.model) args.push('--model', String(opts.model));
 
     const rec = addRecord('mace', 'MACE ' + (opts.element || ''));
@@ -259,12 +259,12 @@ function find(id) {
 
 function stop(id, signal = 'SIGTERM') {
     const rec = find(id);
-    if (!rec) throw new Error('процесс не найден');
-    if (!isAlive(rec.pid)) throw new Error('процесс уже завершён');
-    try { process.kill(rec.pid, signal); } catch (e) { /* уже нет */ }
+    if (!rec) throw new Error('process not found');
+    if (!isAlive(rec.pid)) throw new Error('process has already exited');
+    try { process.kill(rec.pid, signal); } catch (e) { /* already gone */ }
     setTimeout(() => {
         if (isAlive(rec.pid)) {
-            try { process.kill(rec.pid, 'SIGKILL'); } catch (e) { /* уже нет */ }
+            try { process.kill(rec.pid, 'SIGKILL'); } catch (e) { /* already gone */ }
         }
     }, 5000).unref();
     return publicRecord(rec);
@@ -296,10 +296,10 @@ function list() {
     return out;
 }
 
-/** Порции лога: offset → {offset, chunk}. */
+/** Log slices: offset -> {offset, chunk}. */
 function readLog(id, offset) {
     const rec = find(id);
-    if (!rec) throw new Error('процесс не найден');
+    if (!rec) throw new Error('process not found');
     const file = path.join(LOG_DIR, id + '.log');
     let stat;
     try {
@@ -322,7 +322,7 @@ function readLog(id, offset) {
     return { offset: stat.size, chunk: buf.toString('utf8') };
 }
 
-/** Каталоги результатов, которые панель знает: свои процессы + results*, . */
+/** Results directories the panel knows: its processes + results*, . */
 function knownResultsDirs() {
     const dirs = new Set();
     for (const rec of processes.values()) {
@@ -334,11 +334,11 @@ function knownResultsDirs() {
                 dirs.add(path.join(ROOT, name));
             }
         }
-    } catch (e) { /* нет каталога */ }
+    } catch (e) { /* no directory */ }
     return [...dirs].sort();
 }
 
-/** Один GET-запрос JSON (без зависимостей, только для локальной сети). */
+/** One JSON GET request (no dependencies, LAN only). */
 function getJson(url, timeoutMs = 1200) {
     return new Promise((resolve) => {
         const req = http.get(url, { timeout: timeoutMs }, (res) => {
@@ -355,8 +355,8 @@ function getJson(url, timeoutMs = 1200) {
 }
 
 /**
- * Мастера, запущенные вне панели (например, из терминала): ищем по портам.
- * Признак мастера — ответ /chain/height вида {element, height, head_sha256}.
+  * Masters launched outside the panel (for example from a terminal): found by ports.
+  * A master is recognised by a /chain/height answer of the form {element, height, head_sha256}.
  */
 async function discoverMasters(from = 8000, to = 8010) {
     const skip = new Set([...processes.values()]
@@ -365,7 +365,7 @@ async function discoverMasters(from = 8000, to = 8010) {
     for (let port = from; port <= to; port += 1) {
         if (!skip.has(port)) ports.push(port);
     }
-    // параллельно: последовательный опрос 10 портов занимал ~10 с
+    // in parallel: a sequential poll of 10 ports took ~10 s
     const found = await Promise.all(ports.map(async (port) => {
         const h = await getJson(`http://127.0.0.1:${port}/chain/height`);
         if (!h || typeof h.element !== 'string') return null;
@@ -387,10 +387,10 @@ async function discoverMasters(from = 8000, to = 8010) {
     return found.filter(Boolean);
 }
 
-/** Самый свежий .out CP2K в каталоге результатов (для вкладки «Воркер»). */
+/** The freshest CP2K .out in the results directory (for the "Worker" tab). */
 function latestCp2kLog(dir, tailBytes = 64 * 1024) {
     const base = resolveDir(dir);
-    if (!base) throw new Error('не указан каталог результатов');
+    if (!base) throw new Error('results directory not specified');
     const files = [];
     const walk = (d, depth) => {
         if (depth > 3) return;
@@ -403,7 +403,7 @@ function latestCp2kLog(dir, tailBytes = 64 * 1024) {
                 try {
                     const st = fs.statSync(p);
                     files.push({ path: p, size: st.size, mtime: st.mtimeMs });
-                } catch (err) { /* пропускаем */ }
+                } catch (err) { /* skip */ }
             }
         }
     };

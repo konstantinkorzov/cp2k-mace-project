@@ -43,7 +43,7 @@ function runPython(args, env, timeoutMs = 60000) {
             if (parsed) return resolve(parsed);
             resolve({
                 ok: false,
-                error: (stderr || '').trim() || (err && err.message) || 'пустой ответ',
+                error: (stderr || '').trim() || (err && err.message) || 'empty response',
             });
         });
     });
@@ -87,7 +87,7 @@ exports.handle = function (app) {
 
     app.get('/', onMain);
 
-    // старые эндпоинты панели main.py (оставлены для совместимости)
+    // legacy panel endpoints of main.py (kept for compatibility)
     app.get('/api/elements', onGetElements);
     app.get('/api/config', onGetConfig);
     app.post('/api/config', onSaveConfig);
@@ -96,7 +96,7 @@ exports.handle = function (app) {
     app.get('/api/log', onLog);
     app.get('/download', onDownload);
 
-    // новые: процессы
+    // new: processes
     app.get('/api/overview', onOverview);
     app.post('/api/master/start', onMasterStart);
     app.post('/api/worker/start', onWorkerStart);
@@ -104,11 +104,11 @@ exports.handle = function (app) {
     app.get('/api/process/log', onProcessLog);
     app.get('/api/cp2k/log', onCp2kLog);
 
-    // сеть мастеров
+    // master network
     app.get('/api/network', onNetwork);
     app.post('/api/master/peers', onMasterPeers);
 
-    // кошелёк
+    // wallet
     app.post('/api/wallet/info', onWalletInfo);
     app.post('/api/wallet/chains', onWalletChains);
     app.post('/api/wallet/list', onWalletList);
@@ -127,7 +127,7 @@ function onMain(req, res) {
     res.render('pages/index', { lang: 'ru' });
 }
 
-// ---------- Обзор ----------
+// ---------- Overview ----------
 
 async function masterInfo(rec) {
     const base = `http://127.0.0.1:${rec.port}`;
@@ -176,7 +176,7 @@ async function onOverview(req, res) {
     }
 }
 
-// ---------- Запуск/остановка ----------
+// ---------- Start/stop ----------
 
 async function onMasterStart(req, res) {
     try {
@@ -218,7 +218,7 @@ async function onWorkerStart(req, res) {
 function onProcessStop(req, res) {
     try {
         const id = (req.body || {}).id;
-        if (!id) return bad(res, 400, 'нужен id процесса');
+        if (!id) return bad(res, 400, 'process id required');
         res.json({ ok: true, process: procs.stop(id) });
     } catch (e) {
         bad(res, 400, e.message || String(e));
@@ -228,7 +228,7 @@ function onProcessStop(req, res) {
 function onProcessLog(req, res) {
     try {
         const id = req.query.id;
-        if (!id) return bad(res, 400, 'нужен id');
+        if (!id) return bad(res, 400, 'id required');
         const offset = parseInt(req.query.offset, 10);
         res.json(Object.assign({ ok: true }, procs.readLog(id, offset)));
     } catch (e) {
@@ -246,36 +246,36 @@ function onCp2kLog(req, res) {
     }
 }
 
-// ---------- Сеть мастеров ----------
+// ---------- Master network ----------
 
 async function onNetwork(req, res) {
     try {
         const found = new Map(); // url -> entry
-        const peerLists = new Map(); // url мастера -> его список пиров
+        const peerLists = new Map(); // master url -> its peer list
 
         for (const rec of procs.list().filter((r) => r.kind === 'master' && r.alive)) {
             const url = `http://127.0.0.1:${rec.port}`;
             const info = await masterInfo(rec);
             found.set(url, {
-                url, source: 'эта панель', ok: info.reachable,
+                url, source: 'this panel', ok: info.reachable,
                 height: info.height, peers: info.peers | 0,
                 pid: rec.pid, dir: rec.dir,
             });
             peerLists.set(url, (info.peers || []).map(normaliseUrl));
         }
 
-        // мастера, запущенные вне панели (из терминала)
+        // masters launched outside the panel (from a terminal)
         for (const ext of await procs.discoverMasters(8000, 8010)) {
             if (!found.has(ext.url)) {
                 found.set(ext.url, {
-                    url: ext.url, source: 'вне панели', ok: true,
+                    url: ext.url, source: 'outside the panel', ok: true,
                     height: ext.height, peers: (ext.peers || []).length,
                 });
                 peerLists.set(ext.url, (ext.peers || []).map(normaliseUrl));
             }
         }
 
-        // адреса, которые мастер сообщает воркеру (его список пиров)
+        // addresses the master reports to workers (its peer list)
         const seeds = [...found.keys()];
         for (const url of seeds) {
             const peers = await fetchJson(url + '/admin/peers');
@@ -284,19 +284,19 @@ async function onNetwork(req, res) {
                 const clean = normaliseUrl(peer);
                 peerLists.get(url).push(clean);
                 if (found.has(clean)) {
-                    found.get(clean).source = found.get(clean).source + ', пир';
+                    found.get(clean).source = found.get(clean).source + ', peer';
                     continue;
                 }
                 const h = await fetchJson(clean + '/chain/height');
                 found.set(clean, {
-                    url: clean, source: 'пир мастера', ok: Boolean(h),
+                    url: clean, source: 'master peer', ok: Boolean(h),
                     height: h ? h.height : null, peers: 0,
                 });
             }
         }
 
-        // Обмен адресами (как в p2p): сообщаем каждому мастеру об известных
-        // нам узлах, которых у него нет. Не чаще раза в 30 с, по одному адресу.
+        // Address exchange (as in p2p): tell every master about the nodes we know
+        // that it does not have. At most once per 30 s, one address at a time.
         const gossip = [];
         if (Date.now() - _lastGossip > 30000) {
             _lastGossip = Date.now();
@@ -320,8 +320,8 @@ async function onMasterPeers(req, res) {
     try {
         const body = req.body || {};
         const port = parseInt(body.port, 10);
-        if (!port) return bad(res, 400, 'нужен port мастера');
-        if (!body.url) return bad(res, 400, 'нужен url пира');
+        if (!port) return bad(res, 400, 'master port required');
+        if (!body.url) return bad(res, 400, 'peer url required');
 
         const url = `http://127.0.0.1:${port}/admin/peers`;
         const text = await postJson(url, { url: String(body.url).trim() },
@@ -330,27 +330,27 @@ async function onMasterPeers(req, res) {
         try { body2 = JSON.parse(text.body); } catch (e) { body2 = null; }
         if (text.status === 200 && body2) return res.json({ ok: true, peers: body2.peers });
         if (text.status === 404 && body.action === 'del') {
-            return res.json({ ok: true, peers: null, note: 'пир уже удалён' });
+            return res.json({ ok: true, peers: null, note: 'peer already removed' });
         }
-        return bad(res, 502, `мастер ответил ${text.status}: ${text.body.slice(0, 200)}`);
+        return bad(res, 502, `master answered ${text.status}: ${text.body.slice(0, 200)}`);
     } catch (e) {
         bad(res, 500, String(e));
     }
 }
 
-// ---------- Кошелёк ----------
+// ---------- Wallet ----------
 
 function walletRoot(body) {
     const raw = (body && body.resultsRoot) || path.join(procs.ROOT, 'results');
     const abs = path.resolve(raw);
-    if (!isInsideRoot(abs)) throw new Error('каталог результатов должен быть внутри проекта');
+    if (!isInsideRoot(abs)) throw new Error('the results directory must be inside the project');
     return abs;
 }
 
 async function onWalletInfo(req, res) {
     try {
         const body = req.body || {};
-        if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
+        if (!body.password) return bad(res, 400, 'wallet password required');
         const root = walletRoot(body);
         const args = ['src/wallet/webwallet.py', 'info', '--results-root', root];
         if (body.name) args.push('--name', String(body.name));
@@ -368,7 +368,7 @@ async function onWalletInfo(req, res) {
 }
 
 async function onWalletList(req, res) {
-    // Какие кошельки вообще есть: только имена, без секретов.
+    // Which wallets exist at all: names only, no secrets.
     try {
         const body = req.body || {};
         const out = await runPython(
@@ -380,12 +380,12 @@ async function onWalletList(req, res) {
 }
 
 async function onWalletCreate(req, res) {
-    // Явное создание: имя + пароль. Ничего не создаётся само.
+    // Explicit creation: name + password. Nothing is created on its own.
     try {
         const body = req.body || {};
         const name = String(body.name || '').trim();
-        if (!name) return bad(res, 400, 'нужно имя кошелька');
-        if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
+        if (!name) return bad(res, 400, 'wallet name required');
+        if (!body.password) return bad(res, 400, 'wallet password required');
         const args = ['src/wallet/webwallet.py', 'create', '--results-root', walletRoot(body),
             '--name', name];
         const out = await runPython(
@@ -397,8 +397,8 @@ async function onWalletCreate(req, res) {
 }
 
 async function onWalletChains(req, res) {
-    // Какие элементы (системы) вообще есть в этом каталоге результатов: у
-    // каждого своя цепочка — в кошельке это как разные металлы.
+    // Which elements (systems) exist in this results directory: each has its own
+    // chain - in the wallet that is like different metals.
     try {
         const body = req.body || {};
         const out = await runPython(
@@ -412,22 +412,22 @@ async function onWalletChains(req, res) {
 async function onWalletSend(req, res) {
     try {
         const body = req.body || {};
-        if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
-        // Суммы вводятся в DFT ("12.5"), разбираются строго: без float,
-        // не больше 6 знаков. В webwallet уходит та же строка — он разберёт
-        // её в целые базовые единицы (консенсус целочисленный).
+        if (!body.password) return bad(res, 400, 'wallet password required');
+        // Amounts are entered in DFT ("12.5") and parsed strictly: no float,
+        // at most 6 digits. The same string goes to webwallet - it parses it into
+        // integer base units (consensus is integer).
         const amountText = String(body.amount === undefined || body.amount === null
             ? '' : body.amount).trim();
         const amountUnits = Money.parse(amountText);
         if (amountUnits === null || amountUnits <= 0) {
-            return bad(res, 400, `сумма в ${Money.TICKER}, например 12.5`);
+            return bad(res, 400, `amount in ${Money.TICKER}, for example 12.5`);
         }
         let feeText = '';
         if (body.fee !== undefined && body.fee !== null && body.fee !== '') {
             feeText = String(body.fee).trim();
             const feeUnits = Money.parse(feeText);
             if (feeUnits === null || feeUnits < 0) {
-                return bad(res, 400, `комиссия в ${Money.TICKER}, например 0.1`);
+                return bad(res, 400, `fee in ${Money.TICKER}, for example 0.1`);
             }
         }
 
@@ -454,7 +454,7 @@ async function onWalletSend(req, res) {
 async function onWalletNewKey(req, res) {
     try {
         const body = req.body || {};
-        if (!body.password) return bad(res, 400, 'нужен пароль кошелька');
+        if (!body.password) return bad(res, 400, 'wallet password required');
         const args = ['src/wallet/webwallet.py', 'newkey',
             '--results-root', walletRoot(body)];
         if (body.name) args.push('--name', String(body.name));
@@ -471,7 +471,7 @@ async function onWalletPasswd(req, res) {
     try {
         const body = req.body || {};
         if (!body.password || !body.newPassword) {
-            return bad(res, 400, 'нужны старый и новый пароли');
+            return bad(res, 400, 'old and new passwords required');
         }
         const root = walletRoot(body);
         const args = ['src/wallet/webwallet.py', 'passwd', '--results-root', root,
@@ -488,7 +488,7 @@ async function onWalletPasswd(req, res) {
 async function onWalletTx(req, res) {
     try {
         const body = req.body || {};
-        if (!body.txid) return bad(res, 400, 'нужен txid');
+        if (!body.txid) return bad(res, 400, 'txid required');
         const root = walletRoot(body);
         const args = ['src/wallet/webwallet.py', 'tx', '--results-root', root,
             '--txid', String(body.txid)];
@@ -522,11 +522,11 @@ function onMaceRun(req, res) {
     }
 }
 
-// ==================== старые обработчики ====================
+// ==================== legacy handlers ====================
 
 function onGetElements(req, res) {
-    // Справочник элементов для выпадающих списков (мастер, MACE, кошелёк).
-    // Секретов тут нет: символ, имя, диаметр, псевдопотенциал, валентность.
+    // Element catalogue for drop-downs (master, MACE, wallet).
+    // No secrets here: symbol, name, diameter, pseudopotential, valence.
     try {
         res.json({ ok: true, basis: presets.BASIS, elements: presets.ELEMENT_LIST });
     } catch (e) {
@@ -551,8 +551,8 @@ function onSaveConfig(req, res) {
 
         const raw = fs.readFileSync(global.paths.CONFIG_PATH, 'utf8');
         const current = JSON.parse(raw);
-        // сохраняем владельца файла: панель работает root'ом в контейнере,
-        // а проект в bind-mount принадлежит пользователю (иначе файл станет root-овым)
+        // keep the file owner: the panel runs as root in the container, while the
+        // project in a bind mount belongs to the user (otherwise the file becomes root-owned)
         let owner = null;
         try { owner = fs.statSync(global.paths.CONFIG_PATH); } catch (e) { owner = null; }
         const updated = {};
@@ -571,7 +571,7 @@ function onSaveConfig(req, res) {
         const tmp = global.paths.CONFIG_PATH + '.tmp';
         fs.writeFileSync(tmp, JSON.stringify(updated, null, 2), 'utf8');
         if (owner) {
-            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* без прав — пропускаем */ }
+            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
         }
         fs.renameSync(tmp, global.paths.CONFIG_PATH);
         res.json({ ok: true, config: updated });
