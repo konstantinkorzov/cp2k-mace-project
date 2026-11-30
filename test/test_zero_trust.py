@@ -743,20 +743,20 @@ def chain_tests():
               not any("dim" in p for p in chain.validate_header(dict(h1, seq=2, dim=2))))
 
         # v6: профиль вычислений — часть консенсуса
-        check("профиль сети в блоке",
+        check("network profile in the block",
               not chain.consensus.profile_mismatch(h1["cp2k_params"]))
         p_prof = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], cutoff=200)))
-        check("чужой профиль (cutoff=200) отвергается",
+        check("a foreign profile (cutoff=200) is rejected",
               any("does not match the network profile" in p for p in p_prof), p_prof[:2])
         # v8: mpi_ranks — исполнение узла, консенсусом не проверяется
-        check("v8: mpi_ranks вне профиля консенсуса",
+        check("v8: mpi_ranks is outside the consensus profile",
               "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
         p_rank = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
-        check("v8: лишний ключ профиля (mpi_ranks) отвергается",
+        check("v8: an extra profile key (mpi_ranks) is rejected",
               any("extra profile keys" in p for p in p_rank), p_rank[:2])
-        check("расписание: высота 10 → n=3, высота 0 → n=2",
+        check("schedule: height 10 -> n=3, height 0 -> n=2",
               main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
               and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
 
@@ -771,42 +771,42 @@ def chain_tests():
             pm = chain.write_block(tmpm, "al2o3", 5, sham, relm,
                                    [chain.make_coinbase(1, master)], dft=dftm,
                                    composition=comp, **cp2k)
-            check("молекула: имя блока с слагом",
+            check("molecule: block name with a slug",
                   os.path.basename(pm) == "000001_al2o3_5.zip", os.path.basename(pm))
             with zipfile.ZipFile(pm) as z:
                 hm = json.loads(z.read("header.json"))
-            check("молекула: состав в заголовке", hm["composition"] == comp)
-            check("молекула: цепочка проверяется",
+            check("molecule: composition in the header", hm["composition"] == comp)
+            check("molecule: the chain is verified",
                   chain.verify_chain(tmpm, "al2o3")["ok"],
                   chain.verify_chain(tmpm, "al2o3")["problems"][:2])
             bad = chain.validate_header(dict(hm, system="Al2O3!"))
-            check("молекула: неверный слаг отвергается",
+            check("molecule: a wrong slug is rejected",
                   any("system" in p for p in bad), bad[:2])
 
         finally:
             shutil.rmtree(tmpm, ignore_errors=True)
-        check("wfn в блок не кладётся, только ссылка",
+        check("wfn is not put into the block, only a reference",
               not any(n.endswith(".wfn") for n in names) and h1["state_path"] == rel1)
-        check("coinbase — 50 000 000 монет",
+        check("coinbase - 50 000 000 coins",
               sum(o["value"] for o in tx1["outputs"]) == chain.COINBASE_VALUE)
 
         no_reward = chain.build_transfer(tmp, {master}, worker, master,
                                          chain.REWARD_VALUE, 1, height=1)
-        check("в блоке 1 награда невозможна (нет подтверждений)", no_reward is None)
+        check("one block cannot pay a reward (no confirmations)", no_reward is None)
 
         reward = chain.build_transfer(tmp, {master}, worker, master,
                                       chain.REWARD_VALUE, 1, height=2,
                                       fee=chain.DEFAULT_FEE)
-        check("перевод 25 воркеру собирается", reward is not None
+        check("the transfer of 25 to the worker is assembled", reward is not None
               and any(worker in chain.output_owners(o)
                       and o["value"] == chain.REWARD_VALUE
                       for o in reward["outputs"]))
 
         utxo = chain.utxo_set(tmp)
         fee = chain.tx_fee(reward, utxo)
-        check("комиссия = входы − выходы", fee == chain.DEFAULT_FEE, fee)
+        check("fee = inputs - outputs", fee == chain.DEFAULT_FEE, fee)
         chain.sign_transaction(reward, wallet, utxo)
-        check("входы подписаны Ed25519",
+        check("inputs are signed with Ed25519",
               all(i.get("witness") and i["witness"][0].get("signature")
                   for i in reward["inputs"]))
 
@@ -817,18 +817,18 @@ def chain_tests():
         with zipfile.ZipFile(p2) as z:
             h2 = json.loads(z.read("header.json"))
             cb_tx = json.loads(z.read("tx-0000-coinbase.json"))
-        check("второй блок: prev_id = block_id(первого)",
+        check("second block: prev_id = block_id(first)",
               h2["prev_id"] == h1["block_id"])
-        check("coinbase = 50 000 000 + комиссия",
+        check("coinbase = 50 000 000 + fee",
               sum(o["value"] for o in cb_tx["outputs"]) == chain.COINBASE_VALUE + fee)
 
         v = chain.verify_chain(tmp, "Cu")
-        check("цепочка целая", v["ok"], v["problems"])
+        check("the chain is intact", v["ok"], v["problems"])
 
         bal = chain.balances(tmp, None, 1)
-        check("воркеру доступно 25 000 000", bal[worker]["available"] == chain.REWARD_VALUE,
+        check("25 000 000 is available to the worker", bal[worker]["available"] == chain.REWARD_VALUE,
               bal.get(worker))
-        check("у мастера 75 000 000", bal[master]["total"] == chain.COINBASE_VALUE + chain.REWARD_VALUE,
+        check("the master has 75 000 000", bal[master]["total"] == chain.COINBASE_VALUE + chain.REWARD_VALUE,
               bal.get(master))
 
         # --- подпись обязательна ---
@@ -844,7 +844,7 @@ def chain_tests():
                           [chain.make_coinbase(2, master, 50.0), bad_reward],
                           dft=block_dft(tmp2), **cp2k)
         v2 = chain.verify_chain(tmp2, "Cu")
-        check("блок без подписи входа отклоняется",
+        check("a block without an input signature is rejected",
               (not v2["ok"]) and any("without signature" in p for p in v2["problems"]),
               v2["problems"][:2])
 
@@ -852,15 +852,15 @@ def chain_tests():
         to_addr = bech("c")
         tx = chain.build_wallet_transfer(wallet, tmp, to_addr, 10.0,
                                          fee=chain.DEFAULT_FEE, confirmations=1, height=3)
-        check("кошелёк собрал перевод",
+        check("the wallet assembled the transfer",
               tx is not None and any(to_addr in chain.output_owners(o)
                                      for o in tx["outputs"]))
         ok_tx, probs = chain.validate_tx(tx, tmp, height=3, confirmations=1)
-        check("валидная tx проходит проверку", ok_tx, probs)
+        check("a valid tx passes verification", ok_tx, probs)
 
         bad_tx = json.loads(json.dumps(tx))
         bad_tx["inputs"][0]["witness"][0]["signature"] = "00" * 64
-        check("подпись входа проверяется",
+        check("the input signature is checked",
               not chain.validate_tx(bad_tx, tmp, height=3, confirmations=1)[0])
 
         utxo = chain.utxo_set(tmp)
@@ -868,7 +868,7 @@ def chain_tests():
         for i in tx["inputs"]:
             utxo.pop((i["txid"], int(i["vout"])), None)
         ok2, _ = chain.validate_tx(tx, tmp, height=3, confirmations=1, utxo=utxo)
-        check("повторная трата того же входа отклоняется", ok1 and not ok2)
+        check("spending the same input twice is rejected", ok1 and not ok2)
 
         # --- мемпул: включение в блок и комиссия ---
         saved_out = main.CONFIG.get("output_dir")
@@ -877,28 +877,28 @@ def chain_tests():
             main.MEMPOOL.clear()
             main.MEMPOOL[tx["txid"]] = tx
             inc, mem_fee = main._drain_mempool(chain.utxo_set(tmp), 3, 1)
-            check("мемпул включён в блок",
+            check("mempool included in the block",
                   len(inc) == 1 and abs(mem_fee - chain.DEFAULT_FEE) < 1e-9,
                   mem_fee)
-            check("D1: включённая tx остаётся в мемпуле до записи блока",
+            check("D1: an included tx stays in the mempool until the block is written",
                   tx["txid"] in main.MEMPOOL, sorted(main.MEMPOOL))
             main._mempool_commit(inc)
-            check("D1: после коммита блока tx уходит из мемпула",
+            check("D1: after the block commit the tx leaves the mempool",
                   tx["txid"] not in main.MEMPOOL, sorted(main.MEMPOOL))
         finally:
             main.CONFIG["output_dir"] = saved_out
             main.MEMPOOL.clear()
 
         # --- форк: откат в orphan, возврат tx, восстановление ---
-        check("height_of_hash находит высоту",
+        check("height_of_hash finds the height",
               chain.height_of_hash(tmp, chain.sha256_file(p1)) == 1)
         removed, txs = chain.truncate_chain(tmp, 1)
-        check("откат уносит блок в orphan",
+        check("rollback moves the block to orphan",
               len(removed) == 1 and not os.path.exists(p2), len(removed))
-        check("tx короткой ветки возвращаются",
+        check("tx of the short branch are returned",
               any(t.get("type") == "transfer" for t in txs))
         chain.restore_blocks(removed)
-        check("restore возвращает блок",
+        check("restore returns the block",
               os.path.exists(p2) and chain.verify_chain(tmp, "Cu")["ok"])
 
         # --- проверка ОДНОГО блока (как при синхронизации с пиром) ---
@@ -914,11 +914,11 @@ def chain_tests():
                                    dft=block_dft(edir), **cp2k)
             vb = chain.verify_block(edir, p3, expected_seq=1,
                                     expected_prev=chain.ZERO_HASH)
-            check("verify_block принимает корректный блок", vb["ok"], vb["problems"])
+            check("verify_block accepts a correct block", vb["ok"], vb["problems"])
 
             vb2 = chain.verify_block(edir, p3, expected_seq=2,
                                      expected_prev=chain.ZERO_HASH)
-            check("verify_block отвергает не тот seq", not vb2["ok"])
+            check("verify_block rejects a wrong seq", not vb2["ok"])
 
             # блок с размером не по расписанию (высота 1 → 3 атома нельзя)
             p_off3 = chain.write_block(edir, "Cu", 3, sha4, rel4,
@@ -926,7 +926,7 @@ def chain_tests():
                                        dft=block_dft(edir, n_atoms=3), **cp2k)
             vb3 = chain.verify_block(edir, p_off3, expected_seq=2,
                                      expected_prev=h1["block_id"])
-            check("verify_block отвергает блок не по расписанию",
+            check("verify_block rejects a block not by the schedule",
                   (not vb3["ok"])
                   and any("schedule" in p for p in vb3["problems"]),
                   vb3["problems"][:2])
@@ -942,16 +942,16 @@ def chain_tests():
         with zipfile.ZipFile(p1, "w", compression=zipfile.ZIP_DEFLATED) as z:
             for name, data in entries.items():
                 z.writestr(name, data)
-        check("подмена dft внутри блока ловится", not chain.verify_chain(tmp, "Cu")["ok"])
+        check("dft substitution inside a block is caught", not chain.verify_chain(tmp, "Cu")["ok"])
 
         # --- адрес получателя: 64 hex, иначе перевод в никуда ---
-        check("адрес-опечатка отклоняется",
+        check("an address typo is rejected",
               bool(chain.invalid_outputs({"outputs": [
                   {"value": 1, "policy": {"type": "p2pkh", "address": "abc"}}]})))
-        check("адрес в верхнем регистре отклоняется",
+        check("an upper-case address is rejected",
               bool(chain.invalid_outputs({"outputs": [
                   {"value": 1, "policy": {"type": "p2pkh", "address": "A" * 64}}]})))
-        check("корректный адрес принимается",
+        check("a correct address is accepted",
               not chain.invalid_outputs({"outputs": [
                   {"value": 1, "policy": {"type": "p2pkh", "address": bech("a")}}]}))
 
@@ -962,7 +962,7 @@ def chain_tests():
                   "outputs": [{"value": 100, "address": bech("b")}],
                   "txid": "c" * 64}
         ok_bad, probs = chain.validate_tx(tx_bad, tmp, utxo={})
-        check("txid, не совпадающий с телом, отклоняется",
+        check("a txid that does not match the body is rejected",
               not ok_bad and any("txid does not match" in x for x in probs), probs[:2])
 
         # --- аудит: мусор в coinbase не роняет проверку блока ---
@@ -978,7 +978,7 @@ def chain_tests():
             pv = chain.write_block(tmpv, "Cu", 2, shav, relv, [cb_bad],
                                    dft=block_dft(tmpv, n_atoms=2), **cp2k)
             vb = chain.verify_block(tmpv, pv)
-            check("coinbase с нечисловой суммой не роняет проверку",
+            check("a coinbase with a non-numeric amount does not break verification",
                   vb["ok"] is False
                   and any("is not an integer" in x for x in vb["problems"]),
                   vb["problems"][:2])
@@ -986,7 +986,7 @@ def chain_tests():
             # write_block правит переданный dict на месте (метка цепочки),
             # поэтому исходный «мусорный» txid запоминаем заранее.
             stored = chain.read_block_txs(pv)[0]
-            check("write_block пересчитывает txid, tx_root согласован",
+            check("write_block recomputes txid, tx_root is consistent",
                   stored["txid"] == chain.txid_of(stored)
                   and stored["txid"] != "c" * 64
                   and chain.tx_root_of([stored]) == chain.read_block(pv)[0]["tx_root"])
@@ -1004,14 +1004,14 @@ def chain_tests():
             chain.read_block_bytes(buf.getvalue())
         except ValueError:
             too_many = True
-        check("архив с лишними записями отбивается", too_many)
+        check("an archive with extra entries is rejected", too_many)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
         shutil.rmtree(tmp2, ignore_errors=True)
 
 
 def wallet_tests():
-    print("\n--- 22. Кошельки (имя + пароль; создание только явное) ---")
+    print("\n--- 22. Wallets (name + password; creation is explicit only) ---")
     tmp = tempfile.mkdtemp(prefix="wallet_test_")
     try:
         def err(fn):
@@ -1024,32 +1024,32 @@ def wallet_tests():
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         import stat as _stat
         _mode = _stat.S_IMODE(os.stat(os.path.join(tmp, "keys.db")).st_mode)
-        check("keys.db доступен только владельцу", _mode == 0o600, oct(_mode))
-        check("свежая база — ни одного кошелька", wallet_store.list_wallets(conn) == [])
-        check("несуществующий кошелёк не открывается молча",
+        check("keys.db is accessible only to the owner", _mode == 0o600, oct(_mode))
+        check("a fresh database has no wallets", wallet_store.list_wallets(conn) == [])
+        check("a non-existent wallet does not open silently",
               err(lambda: wallet_store.open_wallet(conn, "master", "root")) is not None)
 
         m = wallet_store.create_wallet(conn, "master", "root")
-        check("кошелёк создаётся только явной командой",
+        check("a wallet is created only by an explicit command",
               m.name == "master" and len(m.keys()) == 1)
-        check("занятое имя — ошибка",
+        check("a taken name is an error",
               err(lambda: wallet_store.create_wallet(conn, "master", "other")) is not None)
-        check("короткий пароль не принимается",
+        check("a short password is not accepted",
               err(lambda: wallet_store.create_wallet(conn, "short", "123")) is not None)
-        check("кривое имя не принимается",
+        check("a malformed name is not accepted",
               err(lambda: wallet_store.create_wallet(conn, "bad name", "root")) is not None)
 
         w1 = wallet_store.create_wallet(conn, "worker1", "root")
         w2 = wallet_store.create_wallet(conn, "worker2", "root")
-        check("один пароль открывает несколько кошельков",
+        check("one password opens several wallets",
               wallet_store.unlock(conn, "worker1", "root") is not None
               and wallet_store.unlock(conn, "worker2", "root") is not None)
-        check("у кошельков с общим паролем разные адреса",
+        check("wallets with a shared password have different addresses",
               w1.latest_key()["address"] != w2.latest_key()["address"])
-        check("чужой пароль не открывает",
+        check("a wrong password does not open",
               wallet_store.unlock(conn, "worker1", "nope") is None)
         e = err(lambda: wallet_store.open_wallet(conn, "worker1", "nope"))
-        check("ошибка пароля говорит, что пароль неверный",
+        check("a password error says the password is wrong",
               e is not None and "wrong password" in str(e))
 
         addr = m.latest_key()["address"]
