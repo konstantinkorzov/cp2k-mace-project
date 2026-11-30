@@ -40,6 +40,13 @@ import consensus
 import crypto
 import wire
 
+from dftnet.protocol.block import (  # pure block-header rules
+    CHEMISTRY_KEYS, HEADER_FIELDS, MAX_NONCE, REQUIRED_CP2K_PARAMS,
+    STATE_PATH_RE, SYMBOL_RE, SYSTEM_RE, TX_ALLOWED_KEYS, TX_INPUT_KEYS,
+    TX_OUTPUT_KEYS, TX_WITNESS_KEYS, _CHEM_STR_RE,
+    _build_text_ok, _header_diameter_value, _is_number, _parse_iso,
+    chemistry_problems, tx_shape_problems, tx_wire_size, validate_header,
+)
 from dftnet.protocol.tx import (  # pure transaction and policy rules
     ADDRESS_RE, HTLC_DOMAIN, KEY_RE, SHA_RE,
     canonical_output, coinbase_cap, dft_number_problems, htlc_hash,
@@ -415,7 +422,6 @@ def make_transfer(inputs: list[dict], outputs: list[dict],
     return tx
 
 
-STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
 # Address - bech32 (dft1...) from sha256 of the public key: the checksum
 # catches a typo before sending. It used to be "64 hex" - a typo led to burned
 # coins. Quick shape check: 32-byte payload -> 52 characters + 6 checksum.
@@ -1015,35 +1021,16 @@ def write_block(element_dir: str, system: str, n_atoms: int,
 
 
 # ---------- chain verification ----------
-def _parse_iso(value: str) -> bool:
-    try:
-        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-        return True
-    except (TypeError, ValueError):
-        return False
 
 
 # ---------- Block header schema v2 (consensus) ----------
-HEADER_FIELDS = frozenset({
-    "version", "seq", "system", "composition", "chemistry", "charge",
-    "multiplicity", "n_atoms", "dim", "atom_diameter",
-    "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
-    "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
-    "block_id",
-})
-REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
-                        "max_scf", "min_cell_size", "cell_padding_frac",
-                        "cell_max_factor", "box_padding")
 # system is the chain slug (results directory), not a chemical symbol:
 # cu, cu3, al2o3, cu10-tpl. The display formula is derived from composition.
-SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
-SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 # 000001_cu_2.zip / 000001_al2o3_10.zip: the slug may contain . _ -, so it is
 # taken greedily and n_atoms is the last _<number>.zip.
 # Six digits are a minimum, not a maximum: at block 1 000 000 the name became
 # 7 digits and stopped being found (audit 19, M-02).
 BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
-MAX_NONCE = 2 ** 64 - 1
 
 # Content limits: a legitimate block is units to tens of KB.
 # Records in a zip = header + dft + coinbase + transfers. The transfer count
@@ -1074,341 +1061,16 @@ MAX_BAD_SIGNATURES = 16
 # Allowed transaction fields. Any "own" field (for example 8 MB of padding)
 # changes txid and bloats the block: such a tx must be rejected, not take
 # space in the mempool and in the zip (audit 11, F-01/M3).
-TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
-                             "height", "chain"})
-TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
-                           "witness", "branch", "preimage", "coinbase"})
-TX_WITNESS_KEYS = frozenset({"key", "signature"})
-TX_OUTPUT_KEYS = frozenset({"value", "policy"})
 
 
-def tx_shape_problems(tx) -> list[str]:
-    """Transaction shape: only known top-level fields."""
-    if not isinstance(tx, dict):
-        return ["tx is not an object"]
-    if tx.get("type") not in ("transfer", "coinbase"):
-        return [f"unknown transaction type {tx.get('type')!r}"]
-    problems = []
-    if tx.get("version") != consensus.TX_VERSION:
-        problems.append(f"version {tx.get('version')!r} != "
-                        f"{consensus.TX_VERSION}")
-    allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
-        (TX_ALLOWED_KEYS - {"height"})
-    extra = set(tx) - allowed - {"_file"}
-    if extra:
-        problems.append(f"unknown transaction fields: {sorted(extra)}")
-    for i in tx.get("inputs") or []:
-        if isinstance(i, dict):
-            extra_i = set(i) - TX_INPUT_KEYS
-            if extra_i:
-                problems.append(f"unknown input fields: {sorted(extra_i)}")
-            witness = i.get("witness")
-            if witness is not None:
-                if not isinstance(witness, list) or len(witness) > consensus.POLICY_MAX_KEYS:
-                    problems.append("witness: a list of signatures is required")
-                else:
-                    for w in witness:
-                        if not isinstance(w, dict):
-                            problems.append("witness: item is not an object")
-                            continue
-                        extra_w = set(w) - TX_WITNESS_KEYS
-                        if extra_w:
-                            problems.append(
-                                f"unknown witness fields: {sorted(extra_w)}")
-            branch = i.get("branch")
-            if branch is not None and type(branch) is not int:
-                problems.append("branch is not an integer")
-            preimage = i.get("preimage")
-            if preimage is not None and (
-                    not isinstance(preimage, str)
-                    or not KEY_RE.match(preimage.lower())):
-                problems.append("preimage must be 32 bytes hex")
-    for o in tx.get("outputs") or []:
-        if isinstance(o, dict):
-            extra_o = set(o) - TX_OUTPUT_KEYS
-            if extra_o:
-                problems.append(f"unknown output fields: {sorted(extra_o)}")
-    chain_id = tx.get("chain")
-    if not isinstance(chain_id, str) or not SYSTEM_RE.fullmatch(chain_id):
-        problems.append(f"chain {chain_id!r} is not a system name")
-    return problems
 
-
-def tx_wire_size(tx: dict) -> int:
-    """Size of the tx in the same serialization it gets in a block."""
-    return len(json.dumps(tx, ensure_ascii=False, separators=(",", ":")))
-
-
-def _is_number(value) -> bool:
-    return (type(value) is int or type(value) is float) and \
-           not (isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))))
 
 
 _BUILD_UNKNOWN_MARK = "build not specified"
-_CHEM_STR_RE = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}$")
-CHEMISTRY_KEYS = frozenset({"basis", "potential", "valence"})
-
-
-def _build_text_ok(build) -> bool:
-    """cp2k_build is a printable build fingerprint of reasonable length.
-
-    A global whitelist of two digests used to live here, so a block with a
-    "local" build (local CP2K, cluster image) failed even its own check: after
-    a restart the chain was declared broken, and a master with an unknown digest
-    did not start at all. A build is now a property of the CHAIN: verify_chain
-    requires all blocks of one chain to be computed by one build. Whether a
-    build may join the network is decided by the node
-    (cp2k_runner.cp2k_build_allowed + CP2K_ALLOW_BUILD), not by reading a block.
-    """
-    if not isinstance(build, str) or len(build) > 200:
-        return False
-    if not build:
-        # An empty string means "build not recorded" (old blocks, tests, utilities).
-        # The master always writes at least "<version> (build not specified)".
-        return True
-    return all(32 <= ord(ch) < 127 for ch in build)
-
-
-def chemistry_problems(chem, composition=None) -> list[str]:
-    """Strict check of the chemistry field: {element: basis, potential, valence}.
-
-    Chemistry is part of consensus (v9). Basis and pseudopotential used to come
-    only from each machine element catalogue: two masters with different
-    catalogues computed different chemistry under the same block_id.
-    """
-    problems: list[str] = []
-    if not isinstance(chem, dict) or not chem:
-        return ["chemistry is not a non-empty object {element: {basis, potential, valence}}"]
-    if len(chem) > 20:
-        problems.append("chemistry: more than 20 elements")
-    if isinstance(composition, dict) and composition and set(chem) != set(composition):
-        problems.append(f"chemistry describes {sorted(chem)}, while composition is "
-                        f"{sorted(composition)}")
-    for sym, rec in chem.items():
-        if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-            problems.append(f"chemistry: {sym!r} is not a chemical symbol")
-            continue
-        if not isinstance(rec, dict):
-            problems.append(f"chemistry.{sym} is not an object")
-            continue
-        extra = sorted(set(rec) - CHEMISTRY_KEYS)
-        miss = sorted(CHEMISTRY_KEYS - set(rec))
-        if extra or miss:
-            problems.append(f"chemistry.{sym}: missing {miss}, extra {extra}")
-            continue
-        for key in ("basis", "potential"):
-            if not isinstance(rec[key], str) or not _CHEM_STR_RE.match(rec[key]):
-                problems.append(f"chemistry.{sym}.{key} {rec[key]!r} - "
-                                f"invalid name (^[A-Za-z0-9_.+/-]{{1,64}}$)")
-        val = rec["valence"]
-        if type(val) is not int or not 1 <= val <= 120:
-            problems.append(f"chemistry.{sym}.valence {val!r} is not an integer 1..120")
-        elif isinstance(rec.get("potential"), str):
-            m = re.search(r"-q(\d+)", rec["potential"])
-            if m and int(m.group(1)) != val:
-                problems.append(f"chemistry.{sym}: q{val} does not match "
-                                f"potential {rec['potential']}")
-    return problems
-
-
-def _header_diameter_value(header: dict) -> float | None:
-    """atom_diameter from the header as a number (for the dimension rule), or None."""
-    try:
-        value = float(header.get("atom_diameter"))
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
-
-
-def validate_header(header: dict, *, expected_seq: int | None = None,
-                    expected_system: str | None = None,
-                    expected_n_atoms: int | None = None) -> list[str]:
-    """Strict check of header.json v2. Returns a list of problems."""
-    problems: list[str] = []
-    if not isinstance(header, dict):
-        return ["header is not an object"]
-
-    keys = set(header)
-    if keys != HEADER_FIELDS:
-        missing = sorted(HEADER_FIELDS - keys)
-        extra = sorted(keys - HEADER_FIELDS)
-        problems.append(f"header field set violated: missing {missing}, extra {extra}")
-
-    if type(header.get("version")) is not int or header["version"] != BLOCK_VERSION:
-        problems.append(f"version {header.get('version')!r} != {BLOCK_VERSION}")
-
-    seq = header.get("seq")
-    if type(seq) is not int or seq < 1:
-        problems.append(f"seq {seq!r} is not an integer >= 1")
-    elif expected_seq is not None and seq != expected_seq:
-        problems.append(f"seq {seq} != expected {expected_seq}")
-
-    system = header.get("system")
-    if not isinstance(system, str) or not SYSTEM_RE.match(system):
-        problems.append(f"system {system!r} is not a slug ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$")
-    elif expected_system is not None and system != expected_system:
-        problems.append(f"block system {system} != {expected_system}")
-
-    n_atoms = header.get("n_atoms")
-    if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
-        problems.append(f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}")
-    elif expected_n_atoms is not None and n_atoms != expected_n_atoms:
-        problems.append(f"n_atoms {n_atoms} != expected {expected_n_atoms}")
-
-    comp = header.get("composition")
-    if not isinstance(comp, dict) or not comp:
-        problems.append("composition is not a non-empty object")
-    elif len(comp) > 20:
-        problems.append("composition: more than 20 elements")
-    else:
-        total = 0
-        for sym, cnt in comp.items():
-            if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-                problems.append(f"composition: {sym!r} is not a chemical symbol")
-            if type(cnt) is not int or cnt < 1:
-                problems.append(f"composition: {sym} count is not an integer >= 1")
-            else:
-                total += cnt
-        if type(n_atoms) is int and total:
-            # composition is the formula unit (Cu:1, Al2O3:5); n_atoms is a multiple of it
-            if n_atoms % total:
-                problems.append(f"n_atoms {n_atoms} is not a multiple of the formula ({total} atoms)")
-            elif (type(seq) is int and seq >= 1 and type(n_atoms) is int
-                  and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
-                # The cluster size is set by the network schedule, not by the block builder.
-                # Without this check the "strict schedule" held only on the master: a peer
-                # accepted any n (up to MAX_N_ATOMS) and the network could accumulate work
-                # nobody else would reproduce.
-                want = consensus.expected_n_atoms(seq - 1, total)
-                if n_atoms != want:
-                    problems.append(
-                        f"n_atoms {n_atoms} != schedule {want} for height {seq}")
-
-    # System chemistry is in the header (v9), hence in block_id: the same
-    # element with another basis or potential is another chain, not "the same block".
-    problems.extend(chemistry_problems(header.get("chemistry"), comp))
-
-    # Charge is a chain property, multiplicity is a block property (it depends
-    # on n): both are part of block_id, otherwise two nodes with different
-    # settings would compute different systems as one "block" (audit 10, M1).
-    charge = header.get("charge")
-    if type(charge) is not int or not -20 <= charge <= 20:
-        problems.append(f"charge {charge!r} is not an integer -20..20")
-    mult = header.get("multiplicity")
-    if type(mult) is not int or mult < 1:
-        problems.append(f"multiplicity {mult!r} is not an integer >= 1")
-    elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
-        problems.append(f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}")
-
-    dim = header.get("dim")
-    if type(dim) is not int or dim not in consensus.DIM_CYCLE:
-        problems.append(f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}")
-    elif type(seq) is int and seq >= 1:
-        # v6: dimension is set by height, not by the master task counter.
-        # v12: 2D is replaced by 3D if a flat cluster of this size does not fit the
-        # cell - otherwise generation failed or atoms ended up outside the cell
-        # (audit 19, H-04).
-        fsize = (sum(v for v in comp.values()
-                     if type(v) is int and v > 0)
-                 if isinstance(comp, dict) else 1) or 1
-        want_dim = consensus.dim_for_height(seq - 1,
-                                            _header_diameter_value(header),
-                                            fsize)
-        if dim != want_dim:
-            problems.append(f"dim {dim} != schedule {want_dim} for height {seq}")
-    # Diameter is a STRING with exactly DIAMETER_DECIMALS digits: "2.560". A JSON
-    # number cannot keep a trailing zero, so 2.56 / 2.560 / 2 would give different
-    # block_ids for the same block.
-    diam = header.get("atom_diameter")
-    if not isinstance(diam, str):
-        problems.append(f"atom_diameter {diam!r} is not a string "
-                        f"(need \"2.560\": a JSON number keeps no trailing zero)")
-    elif not consensus.DIAMETER_RE.match(diam):
-        problems.append(f"atom_diameter {diam!r} needs the canonical spelling "
-                        f"\"<integer>.{consensus.DIAMETER_DECIMALS} digits\", "
-                        f"for example \"2.560\" (extra digits are dropped on write)")
-    else:
-        value = float(diam)
-        if value < consensus.MIN_DIAMETER_ANG:
-            problems.append(f"atom_diameter {diam} A is below the physical minimum "
-                            f"{consensus.MIN_DIAMETER_ANG} A")
-
-    prev = header.get("prev_id")
-    if not isinstance(prev, str) or not SHA_RE.match(prev):
-        problems.append("prev_id is not 64 hex")
-
-    if not _parse_iso(header.get("created_at") or ""):
-        problems.append("created_at is not ISO 8601 UTC")
-
-    sha = header.get("state_sha256")
-    if not isinstance(sha, str) or not SHA_RE.match(sha):
-        problems.append("state_sha256 is not 64 hex")
-    rel = header.get("state_path")
-    if not isinstance(rel, str) or not STATE_PATH_RE.match(rel):
-        problems.append("state_path is not blobs/<64hex>.wfn")
-
-    version = header.get("cp2k_version")
-    if not isinstance(version, str) or not version.strip():
-        problems.append("cp2k_version is an empty string")
-    build = header.get("cp2k_build")
-    # The build is checked at the CHAIN level (verify_chain: all blocks by one
-    # build), not by a global list at read time: otherwise a block built by a
-    # cluster image is unreadable even by the node that wrote it.
-    if not _build_text_ok(build):
-        problems.append(f"cp2k_build {build!r} is not a build fingerprint "
-                        f"(a printable string up to 200 characters)")
-    params = header.get("cp2k_params")
-    if not isinstance(params, dict) or not params:
-        problems.append("cp2k_params is not a non-empty object")
-    else:
-        miss = [k for k in REQUIRED_CP2K_PARAMS if k not in params]
-        if miss:
-            problems.append(f"cp2k_params: missing keys {miss}")
-        else:
-            bad = consensus.profile_mismatch(params)
-            if bad:
-                problems.append("cp2k_params does not match the network profile: "
-                                + "; ".join(bad[:4]))
-
-    tx_root = header.get("tx_root")
-    if not isinstance(tx_root, str) or not SHA_RE.match(tx_root):
-        problems.append("tx_root is not 64 hex")
-
-    nonce = header.get("nonce")
-    if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
-        problems.append(f"nonce {nonce!r} is not an integer 0..2^64-1")
-
-    dsha = header.get("dft_sha256")
-    if not isinstance(dsha, str) or not SHA_RE.match(dsha):
-        problems.append("dft_sha256 is not 64 hex")
-
-    gv = header.get("geom_version")
-    if type(gv) is not int:
-        problems.append("geom_version is not an integer")
-    else:
-        # The generator is the only source of geometry: a block computed by another
-        # generation of it cannot be reproduced (audit 10, L4).
-        try:
-            import structure_generator
-            if gv != structure_generator.GEOM_VERSION:
-                problems.append(f"geom_version {gv} != generator "
-                                f"{structure_generator.GEOM_VERSION}")
-        except Exception:  # noqa: BLE001
-            pass
 
 
 
-    bid = header.get("block_id")
-    if not isinstance(bid, str) or not SHA_RE.match(bid):
-        problems.append("block_id is not 64 hex")
-    else:
-        try:
-            if block_id_of(header) != bid:
-                problems.append("block_id does not match the header content")
-        except Exception as e:  # noqa: BLE001
-            problems.append(f"block_id cannot be computed: {e}")
 
-    return problems
 
 
 def _member_limit(name: str) -> int:

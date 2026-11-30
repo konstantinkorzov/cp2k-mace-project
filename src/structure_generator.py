@@ -15,6 +15,8 @@ import math
 import os
 import random
 
+import consensus
+
 import numpy as np
 
 
@@ -350,7 +352,7 @@ def generate_structures(config: dict) -> str:
 # Peers must reproduce the geometry with the same algorithm.
 # v2: coordinates are canonicalized to 1e-3 A (truncation) - stable block_id
 #     across architectures; v1 blocks are not recomputed by this rule.
-GEOM_VERSION = 3
+GEOM_VERSION = consensus.GEOM_VERSION
 
 
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:

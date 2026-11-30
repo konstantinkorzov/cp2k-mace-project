@@ -22,6 +22,7 @@ import re
 # no longer change the hash, and -0.0 is unified with 0.0. Integer and float
 # values stay distinct: 400 and 400.0 carry different type tags (0x03/0x04).
 BLOCK_VERSION = 16
+GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
