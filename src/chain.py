@@ -2310,11 +2310,13 @@ def _verify_block(element_dir: str, block_path: str,
     elif isinstance(utxo, chain_index.UtxoView):
         owns_utxo = False
     else:
+        # Снимок словарём (utxo_set) приходит от реорга (_precheck_branch) и
+        # обязан сохранить policy/addresses. Раньше записи пересобирались из
+        # четырёх полей, policy терялась, и каждая ветка реорга с тратой
+        # m_of_n/hashlock отвергалась как «ключ не соответствует адресу»
+        # (аудит-20, H-01). Поверхностной копии достаточно: _check_txs при
+        # add_outputs=False сам копирует словарь в work и не мутирует наш.
         utxo = dict(utxo)
-        for key in list(utxo):
-            info = utxo[key]
-            utxo[key] = {"value": info["value"], "address": info["address"],
-                         "height": info["height"], "coinbase": info["coinbase"]}
         owns_utxo = False
     try:
         _, tx_problems = _check_txs(txs, utxo, os.path.basename(block_path),

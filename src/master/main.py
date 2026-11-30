@@ -822,16 +822,63 @@ def _incoming_state_path(sha) -> str | None:
 
 # Квоты на загрузку состояний: без них один воркер льёт гигабайты в минуты.
 STATE_RATE_SEC = 10.0                    # не чаще одного состояния в 10 с
-STATE_QUOTA_BYTES_HOUR = 2 * 1024 ** 3        # 2 ГБ в час на воркера
+
+
+def _env_bytes(name: str, default: int) -> int:
+    """Байты из env; мусор/ноль — значение по умолчанию.
+
+    Нужно, чтобы оператор мог поднять пол квоты под свой диск, не правя код
+    (аудит-20, H-02).
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return int(default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+    return value if value > 0 else int(default)
+
+
+# Полы квот на загрузку состояний. Сами лимиты считает _state_limits() от
+# max_state_bytes(n): при n ≥ 724 фиксированные 2 ГиБ меньше ОДНОГО честного
+# состояния, и воркер получал 413 на заведомо допустимом файле (аудит-20,
+# H-02). Env MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES задаёт пол.
+STATE_QUOTA_BYTES_HOUR = _env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR", 2 * 1024 ** 3)
 # Ключ регистрации бесплатен, поэтому квота «на воркера» — не квота: нужен
 # бюджет на IP и на узел, иначе 200 воркеров с одной машины льют диск
 # (аудит-8, M3).
-STATE_QUOTA_PER_IP_HOUR = 4 * 1024 ** 3       # 4 ГБ в час на IP
-STATE_QUOTA_TOTAL_HOUR = 16 * 1024 ** 3       # 16 ГБ в час на узел
-INCOMING_MAX_BYTES = 4 * 1024 ** 3            # 4 ГБ на каталог incoming
+STATE_QUOTA_PER_IP_HOUR = _env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR", 4 * 1024 ** 3)
+STATE_QUOTA_TOTAL_HOUR = _env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR", 16 * 1024 ** 3)
+INCOMING_MAX_BYTES = _env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
 # Свежие загрузки не вытесняем: между /submit-state и /submit-result проходит
 # до нескольких минут, и удалённый файл ломает честную приёмку.
 INCOMING_MIN_AGE_SEC = 1800
+
+
+def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
+    """Квоты /submit-state: (воркер, IP, узел, incoming) на час.
+
+    Бюджет выводится из состояния максимального размера, а не берётся
+    константой: max_state_bytes(n) растёт как n², и при n ≥ 724 фиксированные
+    2 ГиБ меньше ОДНОГО честного файла — загрузка отбивалась 413 раньше, чем
+    мастер видел содержимое, а узел не мог принять валидный блок (аудит-20,
+    H-02). Константы остаются полом для малых систем; env
+    MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES поднимает этот пол.
+
+    n_atoms=None — без поправки на размер (старое поведение: очистка
+    каталога, ручные/админские вызовы, тесты).
+    """
+    if n_atoms is None or int(n_atoms) <= 0:
+        return (STATE_QUOTA_BYTES_HOUR, STATE_QUOTA_PER_IP_HOUR,
+                STATE_QUOTA_TOTAL_HOUR, INCOMING_MAX_BYTES)
+    one = consensus.max_state_bytes(int(n_atoms))
+    return (max(STATE_QUOTA_BYTES_HOUR, 2 * one),    # сдача + один повтор
+            max(STATE_QUOTA_PER_IP_HOUR, 4 * one),   # два воркера с одного IP
+            max(STATE_QUOTA_TOTAL_HOUR, 8 * one),    # несколько сдач в час
+            max(INCOMING_MAX_BYTES, 3 * one))        # свежие + приёмка
+
+
 _STATE_HITS: dict[str, list[tuple[float, int]]] = {}
 _STATE_HITS_IP: dict[str, list[tuple[float, int]]] = {}
 _STATE_HITS_ALL: list[tuple[float, int]] = []
@@ -839,8 +886,14 @@ _STATE_LOCK = threading.Lock()
 _STATE_WINDOW_SEC = 3600
 
 
-def _state_quota_left(worker_id: str, ip: str | None = None) -> int:
-    """Сколько байт ещё можно залить (минимум по трём окнам)."""
+def _state_quota_left(worker_id: str, ip: str | None = None,
+                      n_atoms: int | None = None) -> int:
+    """Сколько байт ещё можно залить (минимум по трём окнам).
+
+    n_atoms — размер текущей системы: лимиты окон считаются от
+    max_state_bytes(n) (аудит-20, H-02).
+    """
+    quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
     now = time.time()
     wid = str(worker_id)
     ip = str(ip or "")
@@ -851,10 +904,10 @@ def _state_quota_left(worker_id: str, ip: str | None = None) -> int:
                    if now - t < _STATE_WINDOW_SEC] if ip else []
         all_hits = [(t, n) for t, n in _STATE_HITS_ALL
                     if now - t < _STATE_WINDOW_SEC]
-        left_w = STATE_QUOTA_BYTES_HOUR - sum(n for _t, n in hits)
-        left_ip = (STATE_QUOTA_PER_IP_HOUR - sum(n for _t, n in ip_hits)
+        left_w = quota_w - sum(n for _t, n in hits)
+        left_ip = (quota_ip - sum(n for _t, n in ip_hits)
                    if ip else left_w)
-        left_all = STATE_QUOTA_TOTAL_HOUR - sum(n for _t, n in all_hits)
+        left_all = quota_all - sum(n for _t, n in all_hits)
     return max(0, int(min(left_w, left_ip, left_all)))
 
 
@@ -874,13 +927,19 @@ def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> Non
 
 
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
-                    dry_run: bool = False) -> bool:
+                    dry_run: bool = False,
+                    n_atoms: int | None = None) -> bool:
     """Три окна по часу: воркер, IP и узел целиком.
 
     dry_run — проверить бюджет, не списывая: одиночная загрузка проверяется
     и по Content-Length, и по факту; раньше она списывалась дважды и честный
     воркер упирался в 429 на половине бюджета (аудит-11, F-06).
+
+    n_atoms — размер текущей системы: окна считаются от max_state_bytes(n),
+    иначе состояние при n ≥ 724 не влезает в фиксированную квоту
+    (аудит-20, H-02).
     """
+    quota_w, quota_ip, quota_all, _incoming = _state_limits(n_atoms)
     now = time.time()
     size = int(size)
     wid = str(worker_id)
@@ -892,10 +951,10 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                    if now - t < _STATE_WINDOW_SEC] if ip else []
         all_hits = [(t, n) for t, n in _STATE_HITS_ALL
                     if now - t < _STATE_WINDOW_SEC]
-        over = (sum(n for _t, n in hits) + size > STATE_QUOTA_BYTES_HOUR
+        over = (sum(n for _t, n in hits) + size > quota_w
                 or (bool(ip) and sum(n for _t, n in ip_hits) + size
-                    > STATE_QUOTA_PER_IP_HOUR)
-                or sum(n for _t, n in all_hits) + size > STATE_QUOTA_TOTAL_HOUR)
+                    > quota_ip)
+                or sum(n for _t, n in all_hits) + size > quota_all)
         if over:
             _STATE_HITS[wid] = hits
             if ip:
@@ -3640,8 +3699,10 @@ async def submit_state(request: Request, worker_id: str | None = None,
     client_ip = _client_ip(request)
     # Остаток квоты ограничивает поток ДО записи: иначе chunked-загрузка без
     # Content-Length писала на диск до 15 ГиБ и отказывала уже после
-    # (аудит-15, M-02).
-    left = _state_quota_left(str(worker_id), client_ip)
+    # (аудит-15, M-02). Окна квот считаются от размера состояния текущей
+    # системы, а не от фиксированных 2 ГиБ (аудит-20, H-02).
+    base_limits = _state_limits(n)
+    left = _state_quota_left(str(worker_id), client_ip, n_atoms=n)
     if left <= 0:
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
@@ -3653,7 +3714,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
                                    f"(лимит состояния или остаток квоты, n={n})")
     # Резервируем максимум под локом: иначе N параллельных chunked-загрузок
     # получают один и тот же остаток и вместе пишут N × лимит (аудит-16, L-02).
-    if not _state_quota_ok(str(worker_id), limit, ip=client_ip):
+    if not _state_quota_ok(str(worker_id), limit, ip=client_ip, n_atoms=n):
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
     reserved = limit
@@ -3694,7 +3755,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
     # Списано ровно total: возвращаем неиспользованный резерв.
     if int(total) < reserved:
         _state_quota_refund(str(worker_id), reserved - int(total), client_ip)
-    removed = _incoming_trim()
+    removed = _incoming_trim(max_bytes=base_limits[3])
     if removed:
         print(f"[Master] incoming: удалено {removed} старых загрузок (лимит каталога)")
     print(f"[Master] ⇪ состояние от {worker_id}: {struct_id}, {total} байт, "

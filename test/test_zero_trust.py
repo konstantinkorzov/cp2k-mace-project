@@ -5881,6 +5881,127 @@ def gossip_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit20_tests():
+    print("\n--- 59. Аудит 20: policy в снимке UTXO, квоты от размера состояния ---")
+    tmp = tempfile.mkdtemp(prefix="audit20_")
+    try:
+        # ---------- H-01: реорг проверяет ветку по снимку utxo_set ----------
+        # _precheck_branch берёт chain.utxo_set() — словарь. Если verify_block
+        # пересобирает записи из четырёх полей, policy теряется, и любая
+        # ветка с тратой m_of_n/hashlock отвергается «ключ не соответствует
+        # адресу» — узел навсегда остаётся на короткой ветке (аудит-20, H-01).
+        d = os.path.join(tmp, "Cu")
+        os.makedirs(d, exist_ok=True)
+        wfn = os.path.join(tmp, "state.wfn")
+        with open(wfn, "wb") as f:
+            f.write(b"S" * 1200)
+        sha, rel = chain.store_blob(d, wfn)
+
+        seeds = [os.urandom(32) for _ in range(3)]
+        pubs = [crypto.public_key_from_seed(s) for s in seeds]
+        ms = {"type": "m_of_n", "m": 2, "keys": [p.hex() for p in pubs]}
+        addr_c = crypto.address_from_public(pubs[2])
+
+        def make_dft(prev_id, nonce, seq):
+            hdr = {"prev_id": prev_id, "nonce": nonce, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(seq - 1, 2.56, 2),
+                   "atom_diameter": 2.56, "composition": {"Cu": 2},
+                   "system": "Cu"}
+            return {"energy_ev": -1.0,
+                    "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                    "geometry": chain.expected_geometry(hdr).tolist(),
+                    "species": ["Cu", "Cu"]}
+
+        p1 = chain.write_block(
+            d, "Cu", 2, sha, rel,
+            [chain.make_coinbase_outputs(
+                1, [{"value": chain.COINBASE_VALUE, "policy": ms}])],
+            cp2k_version="x", cp2k_build="",
+            cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+            dft=make_dft(chain.ZERO_HASH, 5, 1), nonce=5,
+            atom_diameter=2.56, composition={"Cu": 2})
+        hdr1, _dft1, txs1, _n1 = chain.read_block(p1)
+        cb_txid = txs1[0]["txid"]
+
+        tx2 = chain.make_transfer(
+            [{"txid": cb_txid, "vout": 0}],
+            [{"value": chain.COINBASE_VALUE - 1000, "address": addr_c}],
+            chain="Cu")
+        msg = bytes.fromhex(chain.txid_of(tx2))
+        tx2["inputs"][0]["witness"] = [
+            {"key": pubs[0].hex(),
+             "signature": crypto.sign(seeds[0], msg).hex()},
+            {"key": pubs[1].hex(),
+             "signature": crypto.sign(seeds[1], msg).hex()},
+        ]
+        tx2["txid"] = chain.txid_of(tx2)
+
+        p2 = chain.write_block(
+            d, "Cu", 2, sha, rel,
+            [chain.make_coinbase_outputs(
+                2, [{"value": chain.COINBASE_VALUE, "address": addr_c}]),
+             tx2],
+            cp2k_version="x", cp2k_build="",
+            cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+            dft=make_dft(str(hdr1.get("block_id")), 6, 2), nonce=6,
+            atom_diameter=2.56, composition={"Cu": 2})
+
+        snap = chain.utxo_set(d, before_seq=2)
+        key = (cb_txid, 0)
+        entry = snap.get(key) or {}
+        check("H-01: снимок UTXO несёт policy выхода",
+              isinstance(entry.get("policy"), dict) and entry["policy"], entry)
+        v = chain.verify_block(d, p2, expected_seq=2,
+                               expected_prev=str(hdr1.get("block_id")),
+                               utxo=snap, expected_n_atoms=2)
+        check("H-01: ветка со спендом m_of_n из снимка проходит", v["ok"],
+              v["problems"][:2])
+        check("H-01: проверка не испортила чужой снимок",
+              isinstance((snap.get(key) or {}).get("policy"), dict)
+              and snap.get(key) == entry, snap.get(key))
+        v_idx = chain.verify_block(d, p2, expected_seq=2,
+                                   expected_prev=str(hdr1.get("block_id")),
+                                   expected_n_atoms=2)
+        check("H-01: паритет снимка и индекса",
+              v_idx["ok"] and v_idx["ok"] == v["ok"],
+              (v["ok"], v_idx["problems"][:2]))
+
+        # ---------- H-02: квоты /submit-state от размера состояния ----------
+        one1000 = chain.consensus.max_state_bytes(1000)
+        lim = main._state_limits(1000)
+        check("H-02: состояние n=1000 больше старой квоты 2 ГиБ",
+              one1000 > 2 * 1024 ** 3, one1000)
+        check("H-02: квота воркера вмещает состояние n=1000",
+              lim[0] >= one1000, lim[0])
+        check("H-02: incoming вмещает состояние n=1000",
+              lim[3] >= one1000, lim[3])
+        check("H-02: узел вмещает несколько состояний n=1000",
+              lim[2] >= 2 * one1000, lim[2])
+        check("H-02: без размера — прежние полы",
+              main._state_limits()[0] == main.STATE_QUOTA_BYTES_HOUR
+              and main._state_limits()[3] == main.INCOMING_MAX_BYTES)
+
+        main._STATE_HITS.clear()
+        main._STATE_HITS_IP.clear()
+        main._STATE_HITS_ALL[:] = []
+        try:
+            ok1 = main._state_quota_ok("w-h02", one1000, ip="10.7.7.7",
+                                       n_atoms=1000)
+            ok2 = main._state_quota_ok("w-h02", one1000, ip="10.7.7.7",
+                                       n_atoms=1000)
+            ok3 = main._state_quota_ok("w-h02", 1, ip="10.7.7.7",
+                                       n_atoms=1000)
+            check("H-02: состояние n=1000 проходит бюджет", ok1)
+            check("H-02: повтор в тот же час тоже проходит", ok2)
+            check("H-02: третье состояние уже нет", not ok3, (ok1, ok2, ok3))
+        finally:
+            main._STATE_HITS.clear()
+            main._STATE_HITS_IP.clear()
+            main._STATE_HITS_ALL[:] = []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -6000,6 +6121,7 @@ def _run_tests():
     address_tests()
     htlc_tests()
     gossip_tests()
+    audit20_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
