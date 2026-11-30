@@ -24,6 +24,7 @@ LAYER = {
     "dftnet.core": 0,
     "dftnet.protocol": 1,
     "dftnet.chain": 2,
+    "dftnet.wallet": 3,
 }
 LEGACY = {
     "chain", "chain_index", "consensus", "crypto", "wire", "reasons", "money",
