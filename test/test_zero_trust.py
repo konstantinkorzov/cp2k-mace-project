@@ -2209,7 +2209,7 @@ def audit17_tests():
     main.MEMPOOL.clear()
 
     # L-2: неизвестный type отвергается формой
-    check("L-2: type вне transfer/coinbase отвергается",
+    check("L-2: a type outside transfer/coinbase is rejected",
           bool(chain.tx_shape_problems({"type": "foo", "inputs": [],
                                         "outputs": []})))
 
@@ -2630,32 +2630,32 @@ def audit4_tests():
         check("L4: geom_version not from the generator is rejected",
               any("geom_version" in x for x in probs_g), probs_g[:2])
 
-        check("канонизация: запись 2.56 даёт \"2.560\" (три знака)",
+        check("canonicalisation: writing 2.56 gives \"2.560\" (three decimals)",
               chain.consensus.canonical_diameter_text(2.56) == "2.560"
               and chain.consensus.canonical_diameter_text("2.56") == "2.560",
               chain.consensus.canonical_diameter_text(2.56))
         # Разбор по десятичной записи: float-арифметика на границе 2.9999
         # даёт то 2999, то 3000 в зависимости от двоичного представления.
-        check("канонизация: границы тысячных не зависят от float-шума",
+        check("canonicalisation: thousandth boundaries do not depend on float noise",
               chain.consensus.canonical_diameter(2.9999) == 2.999
               and chain.consensus.canonical_diameter("2.9999") == 2.999,
               (chain.consensus.canonical_diameter(2.9999),
                chain.consensus.canonical_diameter("2.9999")))
-        check("канонизация: 2 и 2.0 дают разные block_id (и второй теперь невалиден)",
+        check("canonicalisation: 2 and 2.0 give different block_id (and the second is now invalid)",
               chain.block_id_of(dict(header1, atom_diameter=2))
               != chain.block_id_of(dict(header1, atom_diameter=2.0)))
-        check("канонизация: профиль с cutoff=400.0 отвергается",
+        check("canonicalisation: a profile with cutoff=400.0 is rejected",
               bool(chain.consensus.profile_mismatch(
                   dict(header1["cp2k_params"], cutoff=400.0))))
-        check("канонизация: канонический профиль принимается",
+        check("canonicalisation: the canonical profile is accepted",
               not chain.consensus.profile_mismatch(dict(header1["cp2k_params"])))
 
         # ---------- L3: лимиты тела ----------
-        check("L3: обычный JSON-запрос ограничен 8 МБ",
+        check("L3: a normal JSON request is limited to 8 MB",
               main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
-        check("L3: /tx/submit ограничен 1 МБ",
+        check("L3: /tx/submit is limited to 1 MB",
               main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES)
-        check("L3: /submit-result — по бюджету состояния",
+        check("L3: /submit-result is by the state budget",
               main._body_limit_bytes("/submit-result") > main.JSON_BODY_MAX_BYTES)
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
@@ -2665,7 +2665,7 @@ def audit4_tests():
 
 
 def audit5_tests():
-    print("\n--- 40. Аудит 5: NaN в блоке, диаметр на приёме, coinbase.height ---")
+    print("\n--- 40. Audit 5: NaN in a block, diameter on acceptance, coinbase.height ---")
     import structure_generator
 
     tmp = tempfile.mkdtemp(prefix="audit5_")
@@ -2689,19 +2689,19 @@ def audit5_tests():
 
         # ---------- H5: сами проверки чисел ----------
         nan = float("nan")
-        check("H5: NaN в энергии ловится",
+        check("H5: NaN in energy is caught",
               chain.dft_number_problems({"energy_ev": nan}) ==
               ["dft.json: energy_ev is not a finite number"],
               chain.dft_number_problems({"energy_ev": nan}))
-        check("H5: NaN в силах ловится",
+        check("H5: NaN in forces is caught",
               any("forces of atom" in p for p in chain.dft_number_problems(
                   {"energy_ev": -1.0,
                    "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]})))
-        check("H5: NaN/Inf в gap и магнитном моменте ловятся",
+        check("H5: NaN/Inf in gap and magnetic moment are caught",
               len(chain.dft_number_problems(
                   {"energy_ev": -1.0, "homo_lumo_gap_ev": nan,
                    "magnetic_moment": float("inf")})) == 2)
-        check("H5: конечные числа проходят",
+        check("H5: finite numbers pass",
               chain.dft_number_problems(
                   {"energy_ev": -1.5, "homo_lumo_gap_ev": 0.5,
                    "forces_ev_ang": [[0.0, 0.0, 0.5], [0.1, 0.0, 0.0]]}) == [])
@@ -2718,11 +2718,11 @@ def audit5_tests():
                                dft=dft1, nonce=3, atom_diameter=2.56,
                                composition={"Cu": 1})
         head1 = chain.read_block(p1)[0]["block_id"]
-        check("H5: диаметр цепочки виден приёмке",
+        check("H5: the chain diameter is visible to acceptance",
               chain.chain_diameter(edir) == "2.560", chain.chain_diameter(edir))
 
         def block2(diameter, override, nonce):
-            """Блок высоты 2 под заданный диаметр; возвращает его байты."""
+            """A height-2 block for the given diameter; returns its bytes."""
             hdr = {"prev_id": head1, "nonce": nonce, "n_atoms": 2,
                    "dim": chain.consensus.dim_for_height(1),
                    "atom_diameter": diameter, "system": "Cu",
@@ -2757,9 +2757,9 @@ def audit5_tests():
         cp2k_runner.verify_state_from_wfn = nan_energy
         ok, why = main._accept_peer_block("http://nan1:8000", 2, head1,
                                           block2(2.56, {"energy_ev": nan}, 11))
-        check("H5: блок пира с NaN-энергией не принят",
+        check("H5: a peer block with NaN energy is not accepted",
               (not ok) and any("energy_ev" in w for w in why), why[:2])
-        check("H5: пир с NaN-энергией в карантине",
+        check("H5: a peer with NaN energy is quarantined",
               "http://nan1:8000" in main._BAD_PEERS, list(main._BAD_PEERS))
 
         main._BAD_PEERS.clear()
@@ -2767,14 +2767,14 @@ def audit5_tests():
         ok, why = main._accept_peer_block(
             "http://nan2:8000", 2, head1,
             block2(2.56, {"forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}, 12))
-        check("H5: блок пира с NaN в силах не принят",
+        check("H5: a peer block with NaN in forces is not accepted",
               (not ok) and any("forces of atom" in w for w in why), why[:2])
 
         main._BAD_PEERS.clear()
         ok, why = main._accept_peer_block(
             "http://nan3:8000", 2, head1,
             block2(2.56, {"homo_lumo_gap_ev": nan}, 13))
-        check("H5: блок пира с NaN в gap не принят",
+        check("H5: a peer block with NaN in gap is not accepted",
               (not ok) and any("homo_lumo_gap_ev" in w for w in why), why[:2])
 
         # ---------- M1: чужой диаметр — отказ при приёме, а не в verify_chain ----------
@@ -2782,9 +2782,9 @@ def audit5_tests():
         cp2k_runner.verify_state_from_wfn = nan_energy   # сюда не должно дойти
         ok, why = main._accept_peer_block("http://diam:8000", 2, head1,
                                           block2(2.9, {}, 14))
-        check("M1: блок пира с чужим atom_diameter не принят",
+        check("M1: a peer block with a foreign atom_diameter is not accepted",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
-        check("M1: чужой диаметр отвергнут ДО DFT (пир не в карантине)",
+        check("M1: a foreign diameter is rejected BEFORE DFT (the peer is not quarantined)",
               "http://diam:8000" not in main._BAD_PEERS, list(main._BAD_PEERS))
 
         # ---------- L1: coinbase.height != seq ----------
@@ -2802,7 +2802,7 @@ def audit5_tests():
                                  dft=dft15, nonce=15, atom_diameter=2.56,
                                  composition={"Cu": 1})
         v = chain.verify_block(edir, p_cb)
-        check("L1: verify_block ловит coinbase.height != seq",
+        check("L1: verify_block catches coinbase.height != seq",
               (not v["ok"]) and any("coinbase.height" in p for p in v["problems"]),
               v["problems"][:2])
         os.remove(p_cb)
@@ -2816,7 +2816,7 @@ def audit5_tests():
                                     dft=dft16, nonce=16, atom_diameter=2.56,
                                     composition={"Cu": 1})
         probs = chain.verify_chain(edir, "Cu")["problems"]
-        check("L1: verify_chain ловит переиспользованный coinbase (тот же txid)",
+        check("L1: verify_chain catches a reused coinbase (same txid)",
               any("coinbase.height" in p for p in probs), probs[:2])
         os.remove(p_reuse)
 
@@ -2836,7 +2836,7 @@ def audit5_tests():
 
         def spy(cfg_, task_, payload_, issued_=None, **kw):
             captured.update(payload_)
-            return {"valid": False, "reason": "тест: дальше не идём"}
+            return {"valid": False, "reason": "test: stop here"}
 
         main.verify_state_payload = spy
         try:
@@ -2848,7 +2848,7 @@ def audit5_tests():
                       "species": issued_t["species"]}))
         finally:
             main.verify_state_payload = real_vsp
-        check("L3: worker_id из тела запроса не подменяет автора работы",
+        check("L3: worker_id from the body does not change the author of the work",
               captured.get("worker_id") == wid, captured.get("worker_id"))
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
@@ -2861,18 +2861,18 @@ def audit5_tests():
 
 
 def transport_ticket_tests():
-    print("\n--- 41. Транспорт: тикет на /submit-state, fail-closed ---")
+    print("\n--- 41. Transport: ticket for /submit-state, fail-closed ---")
     import asyncio
 
     import secure_http
 
-    check("B: /submit-state не требует конверта (поток нельзя шифровать целиком)",
+    check("B: /submit-state does not need an envelope (a stream cannot be fully encrypted)",
           "/submit-state" not in secure_http.SECURE_REQUIRED_PREFIXES)
-    check("B: /submit-state опознан как путь «по тикету»",
+    check("B: /submit-state is recognised as a ticket path",
           "/submit-state" in secure_http.TICKET_AUTHORIZED_PATHS)
-    check("B: /state-ticket требует конверт (тикет выдаётся только по шифру)",
+    check("B: /state-ticket needs an envelope (a ticket is issued only over encryption)",
           "/state-ticket" in secure_http.SECURE_REQUIRED_PREFIXES)
-    check("B: docker-шлюз не считается loopback",
+    check("B: the docker gateway is not considered loopback",
           not main._is_loopback_client(
               types.SimpleNamespace(client=types.SimpleNamespace(host="172.17.0.1"))))
 
@@ -2888,12 +2888,12 @@ def transport_ticket_tests():
 
         main._SECURE_TRANSPORT = False
         main.MASTER_BIND = "0.0.0.0"
-        check("B: без шифрования мастер на 0.0.0.0 не стартует", dies())
+        check("B: without encryption the master on 0.0.0.0 does not start", dies())
         main.MASTER_BIND = "127.0.0.1"
-        check("B: без шифрования на loopback стартует (локальный режим)", not dies())
+        check("B: without encryption it starts on loopback (local mode)", not dies())
         main._SECURE_TRANSPORT = True
         main.MASTER_BIND = "0.0.0.0"
-        check("B: с шифрованием слушаем сеть", not dies())
+        check("B: with encryption we listen on the network", not dies())
     finally:
         main._SECURE_TRANSPORT, main.MASTER_BIND = saved
 
@@ -2913,21 +2913,21 @@ def transport_ticket_tests():
         except main.HTTPException as e:
             return e.status_code
 
-    check("B: состояние без тикета с чужого IP — 403 даже с верной сессией",
+    check("B: state without a ticket from a foreign IP is 403 even with a valid session",
           call(fake_request("10.1.2.3"), worker_id=wid, session=sess,
                struct_id="n2_d3_0001") == 403)
-    check("B: с loopback и сессией маршрут доходит до struct_id (400)",
+    check("B: from loopback with a session the route reaches struct_id (400)",
           call(fake_request("127.0.0.1"), worker_id=wid, session=sess,
-               struct_id="плохой id") == 400)
+               struct_id="bad id") == 400)
 
     ticket = main._issue_state_ticket(wid)
-    check("B: тикет заменяет session с чужого IP (доходит до struct_id)",
+    check("B: a ticket replaces the session from a foreign IP (reaches struct_id)",
           call(fake_request("10.1.2.3"), worker_id="worker_999",
-               struct_id="плохой id", ticket=ticket) == 400)
-    check("B: тикет одноразовый (повтор — 403)",
+               struct_id="bad id", ticket=ticket) == 400)
+    check("B: the ticket is one-time (a repeat is 403)",
           call(fake_request("10.1.2.3"), worker_id=wid,
-               struct_id="плохой id", ticket=ticket) == 403)
-    check("B: неизвестный тикет — 403",
+               struct_id="bad id", ticket=ticket) == 403)
+    check("B: an unknown ticket is 403",
           call(fake_request("10.1.2.3"), worker_id=wid,
                struct_id="n2_d3_0001", ticket="deadbeef") == 403)
 
@@ -2935,7 +2935,7 @@ def transport_ticket_tests():
 
 
 def worker_profile_tests():
-    print("\n--- 42. Воркер: числа профиля, print_level локально, species ---")
+    print("\n--- 42. Worker: profile numbers, print_level local, species ---")
     base = dict(cp2k_runner.CP2K_PARAMS, element="Cu",
                 potential=cp2k_runner.get_potential("Cu"),
                 charge=0, multiplicity=1, species=["Cu", "Cu"],
@@ -2953,20 +2953,20 @@ def worker_profile_tests():
             return True
 
     text = render()
-    check("C: обычный профиль рендерится",
+    check("C: a normal profile is rendered",
           "CUTOFF 400" in text and "MINIMIZER DIIS" in text)
 
-    check("C: cutoff с переводом строки не попадает в .inp",
+    check("C: a cutoff with a newline does not reach the .inp",
           raises(cutoff="400\n&END MGRID\n &MGRID\n  CUTOFF 50"))
-    check("C: cutoff строкой-числом принимается",
+    check("C: a numeric-string cutoff is accepted",
           "CUTOFF 400" in render(cutoff="400"))
-    check("C: eps_scf=bool отвергается", raises(eps_scf=True))
-    check("C: ot_minimizer с секцией отвергается",
+    check("C: eps_scf=bool is rejected", raises(eps_scf=True))
+    check("C: ot_minimizer with a section is rejected",
           raises(ot_minimizer="DIIS\n&END SCF"))
-    check("C: print_level с секцией отвергается",
+    check("C: print_level with a section is rejected",
           raises(print_level="LOW\n&END SCF"))
-    check("C: неизвестный вид атома отвергается", raises(species=["Cu", "Au2"]))
-    check("C: известные виды проходят",
+    check("C: an unknown atom species is rejected", raises(species=["Cu", "Au2"]))
+    check("C: known species pass",
           cp2k_runner._species_list(2, {"species": ["Cu", "Al"], "element": "Cu"})
           == ["Cu", "Al"])
 
@@ -2974,7 +2974,7 @@ def worker_profile_tests():
     task_cfg = dict(base, print_level="DEBUG", omp_threads=8)
     cfg = worker._local_cfg(task_cfg, "/workspace", "/tmp/res_c")
     local = worker._config_defaults()
-    check("C: print_level из локального config.json, а не из задания",
+    check("C: print_level from the local config.json, not from the task",
           cfg.get("print_level") == local.get("print_level", "LOW")
           and cfg.get("print_level") != "DEBUG", cfg.get("print_level"))
     check("C: omp_threads is local too",
@@ -3385,7 +3385,7 @@ def chain_utxo_index_tests():
 
 
 def audit6_tests():
-    print("\n--- 47. Аудит 6: бомба blob'а, слоты проверки, лимиты, noblock ---")
+    print("\n--- 47. Audit 6: blob bomb, verification slots, limits, noblock ---")
     import chain_index
 
     tmp = tempfile.mkdtemp(prefix="audit6_")
@@ -3406,15 +3406,15 @@ def audit6_tests():
                 f.write(chunk)
         compressed = os.path.getsize(bomb)
         hint = chain.gzip_isize(bomb)
-        check("F1: ISIZE из трейлера виден",
+        check("F1: ISIZE from the trailer is visible",
               hint is not None and hint >= 200 * 1024 * 1024, hint)
-        check("F1: бомба сжата сильно", compressed < 5 * 1024 * 1024, compressed)
+        check("F1: the bomb is compressed heavily", compressed < 5 * 1024 * 1024, compressed)
         try:
             chain.blob_sha256(edir, "blobs/bomb.wfn", max_bytes=1024 * 1024)
             ok = False
         except chain.BlobTooBig:
             ok = True
-        check("F1: blob_sha256 отбивает бомбу до распаковки", ok)
+        check("F1: blob_sha256 rejects the bomb before unpacking", ok)
 
         dst = os.path.join(tmp, "out.wfn")
         try:
@@ -3422,11 +3422,11 @@ def audit6_tests():
             ok = False
         except chain.BlobTooBig:
             ok = True
-        check("F1: materialize_blob отбивает бомбу и не оставляет файл",
+        check("F1: materialize_blob rejects the bomb and leaves no file",
               ok and not os.path.exists(dst))
 
         # ---------- F2: слот проверки ----------
-        check("F2: слотов проверки не больше настроенного",
+        check("F2: verification slots do not exceed the setting",
               main.VERIFY_MAX_CONCURRENT >= 1)
         got_busy = False
         with main._verify_slot():
@@ -3435,10 +3435,10 @@ def audit6_tests():
                     pass
             except main._VerifyBusy:
                 got_busy = True
-        check("F2: второй слот занят — _VerifyBusy", got_busy)
+        check("F2: the second slot is busy - _VerifyBusy", got_busy)
         with main._verify_slot():
             pass
-        check("F2: слот освобождается", True)
+        check("F2: the slot is released", True)
 
         # ---------- F2: квота обычного пути ----------
         main._reset_ready_quota()
