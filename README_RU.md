@@ -7,8 +7,8 @@
 складываются в блокчейн-цепочку с UTXO-экономикой, а из них обучается MACE-модель.
 
 📚 Документы: **[Whitepaper — блокчейн и проверка](docs/WHITEPAPER.md)** ·
-[Измерения и производительность](docs/MEASUREMENTS.md) ·
-[Публикация (Docker, GitHub)](docs/PUBLISHING.md)
+[Измерения и производительность](doc/ru/MEASUREMENTS.md) ·
+[Публикация (Docker, GitHub)](doc/ru/PUBLISHING.md)
 
 ---
 

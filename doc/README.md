@@ -13,19 +13,18 @@ discrepancy is a bug.
 
 ## Status / Статус
 
-Measured at the start of the translation work (repo at `5cf5719`):
-
-| Area | Cyrillic lines | Total lines | State |
+| Area | English | Русский | State |
 |---|---|---|---|
-| `doc/en`,`doc/ru` — format | — | 240 | **done: FORMAT** (protocol v16, tx v3, fixed int-2 vector) |
-| `docs/README` → README | 642 | 1003 | pending |
-| `docs/WHITEPAPER` | 293 | 439 | pending |
-| `docs/AUDIT_PROMPT` | 356 | 491 | pending |
-| `docs/AUDIT` (audit log, 39 sections) | 949 | 1266 | pending (ru history + en summary) |
-| `docs/MEASUREMENTS` | 67 | 112 | pending |
-| `docs/PUBLISHING` | 69 | 164 | pending |
-| `src/**` + `test/**` code | 6 609 | 24 000 | pending (file-by-file, tests green after each) |
-| web panel (`ejs`/`js`) | 448 | 4 200 | pending |
+| Protocol format | [en/FORMAT.md](en/FORMAT.md) | [ru/FORMAT.md](ru/FORMAT.md) | **done** (protocol v16, tx v3, GEOM 3) |
+| README | [README.md](../README.md) | [README_RU.md](../README_RU.md) | **done** (root of the repo) |
+| Measurements | [en/MEASUREMENTS.md](en/MEASUREMENTS.md) | [ru/MEASUREMENTS.md](ru/MEASUREMENTS.md) | **done** |
+| Publishing | [en/PUBLISHING.md](en/PUBLISHING.md) | [ru/PUBLISHING.md](ru/PUBLISHING.md) | **done** |
+| Whitepaper | — | [docs/WHITEPAPER.md](../docs/WHITEPAPER.md) | pending |
+| Audit prompt | — | [docs/AUDIT_PROMPT.md](../docs/AUDIT_PROMPT.md) | pending (must require a Russian report) |
+| Audit log (history) | — | [docs/AUDIT.md](../docs/AUDIT.md) | pending (en summary + ru history) |
+| Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
+| Web panel (`ejs`/`js`) | — | — | **done**: English default, `EN \| RU` switch, `lang` cookie |
+| Tests (`test/**`) | — | — | pending: English labels + `reason_code` instead of text matching |
 
 ## Order of work / Порядок работ
 

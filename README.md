@@ -8,8 +8,8 @@ compute, the master **independently verifies** every result, accepted data goes
 into a blockchain with a UTXO economy, and a MACE model is trained from it.
 
 Docs: **[Whitepaper - chain and verification](docs/WHITEPAPER.md)** ·
-[Measurements and performance](docs/MEASUREMENTS.md) ·
-[Publishing (Docker, GitHub)](docs/PUBLISHING.md)
+[Measurements and performance](doc/en/MEASUREMENTS.md) ·
+[Publishing (Docker, GitHub)](doc/en/PUBLISHING.md)
 
 ---
 
