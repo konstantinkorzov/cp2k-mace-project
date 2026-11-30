@@ -4399,11 +4399,11 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
         return None
 
 
-BLOCK_MAX_MB = 64          # легитимный блок — десятки КБ; больше — мусор
+BLOCK_MAX_MB = 64          # a legitimate block is tens of KB; more is garbage
 
 
 def _fetch_block(peer: str, seq: int) -> bytes | None:
-    """Скачивает блок с ограничением размера (как _fetch_blob для wfn)."""
+    """Downloads a block with a size cap (like _fetch_blob for wfn)."""
     limit = BLOCK_MAX_MB * 1024 * 1024
     try:
         with requests.get(f"{peer}/chain/block/{seq}", timeout=120,
@@ -4425,16 +4425,16 @@ def _fetch_block(peer: str, seq: int) -> bytes | None:
 
 
 def _expected_n_atoms(seq: int) -> int:
-    """Размер кластера для высоты seq по расписанию (консенсус)."""
+    """Cluster size for height seq by the schedule (consensus)."""
     return int(stage_for_height(max(0, int(seq) - 1), CONFIG)["n_atoms"])
 
 
 def _accept_peer_block(peer: str, seq: int, head: str,
                        block_bytes: bytes) -> tuple[bool, list[str]]:
-    """Проверяет чужой блок локально: структура/подписи, затем DFT-пересчёт.
+    """Checks a foreign block locally: structure/signatures, then DFT recomputation.
 
-    Blob пишется через .part и удаляется, если блок не принят: иначе пир
-    забивает диск мусорными файлами состояния (до restart_max_mb каждый).
+    The blob is written via .part and deleted if the block is not accepted: otherwise
+    a peer fills the disk with garbage state files (up to restart_max_mb each).
     """
     element_dir = CONFIG["output_dir"]
     blocks_dir = chain_mod.blocks_dir(element_dir)
@@ -4454,8 +4454,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
             return False, ["нет/некорректный state_sha256"]
 
-        # Имя блока строим только из КОНСЕНСУСНОГО n_atoms для этой высоты:
-        # чужой n_atoms давал второе имя с тем же seq и ломал цепочку.
+        # The block name is built only from the CONSENSUS n_atoms for this height:
+        # a foreign n_atoms gave a second name with the same seq and broke the chain.
         expected_n = _expected_n_atoms(seq)
         if int(header.get("n_atoms", -1)) != expected_n:
             return False, [f"n_atoms {header.get('n_atoms')} != {expected_n} "
@@ -4463,13 +4463,13 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         local_comp = CONFIG.get("composition") or {str(CONFIG.get("element")): 1}
         if header.get("composition") != local_comp:
             return False, [f"состав блока {header.get('composition')} != {local_comp}"]
-        # Диаметр — свойство цепочки (src/chain.py::verify_chain). Раньше он
-        # проверялся ТОЛЬКО там: пир присылал блок с другим диаметром (своя,
-        # легальная по seed геометрия), блок принимался, а потом проверка
-        # истории валила всю цепочку без возможности починить.
-        # На пустой цепочке диаметр ещё не «пришпилен» первым блоком: сверяем
-        # с конфигом мастера, иначе первый блок пира задаст диаметр, и свой
-        # мастер потом откажется собирать блоки (аудит-6, F8).
+        # Diameter is a chain property (src/chain.py::verify_chain). It used to be
+        # checked ONLY there: a peer sent a block with another diameter (its own,
+        # seed-legal geometry), the block was accepted, and then history verification
+        # killed the whole chain with no way to repair it.
+        # On an empty chain the diameter is not pinned by the first block yet: compare
+        # with the master config, otherwise the peer first block sets the diameter and
+        # the local master refuses to build blocks (audit 6, F8).
         pinned_diameter = chain_mod.chain_diameter(element_dir)
         if pinned_diameter is None:
             pinned_diameter = consensus.canonical_diameter_text(
@@ -4477,9 +4477,9 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if header.get("atom_diameter") != pinned_diameter:
             return False, [f"atom_diameter {header.get('atom_diameter')} != "
                            f"{pinned_diameter} (как в цепочке/конфиге)"]
-        # Химия — свойство цепочки (v9): блок с другим базисом/потенциалом
-        # это другая цепочка. На пустой цепочке сверяем с конфигом узла.
-        # charge — свойство цепочки, multiplicity — свойство блока (от n).
+        # Chemistry is a chain property (v9): a block with another basis/potential
+        # is another chain. On an empty chain compare with the node config.
+        # charge is a chain property, multiplicity is a block property (depends on n).
         pinned_charge = chain_mod.chain_header(element_dir).get("charge")
         local_charge = int(CONFIG.get("charge") or 0)
         if pinned_charge is None:
@@ -4495,17 +4495,17 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if pinned_chem and header.get("chemistry") != pinned_chem:
             return False, ["химия блока (базис/потенциал/валентность) не "
                            "совпадает с цепочкой — это другая цепочка"]
-        # Сборка — НЕ гейт: cp2k_build входит в block_id (побайтовая
-        # воспроизводимость), но блок проверяется пересчётом от его .wfn.
-        # Разные сборки в одной цепочке допустимы, если сходятся числа.
+        # Build is NOT a gate: cp2k_build is in block_id (byte reproducibility),
+        # but a block is verified by recomputation from its .wfn.
+        # Different builds in one chain are allowed if the numbers agree.
         block_build = header.get("cp2k_build")
         if block_build != CONFIG.get("cp2k_build"):
-            print(f"[Master] блок {seq} посчитан сборкой {block_build!r}; "
-                  f"проверяю своей {CONFIG.get('cp2k_build')!r}")
+            print(f"[Master] block {seq} was computed by build {block_build!r}; "
+                  f"verifying with mine {CONFIG.get('cp2k_build')!r}")
 
-        # Нечисловые/не-конечные величины — до скачивания blob и до DFT:
-        # abs(nan - x) > tol даёт False, то есть NaN «совпадал» с любым
-        # пересчётом. Такое не считает ни один честный CP2K → карантин.
+        # Non-numeric/non-finite values - before blob download and DFT:
+        # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
+        # No honest CP2K produces that -> quarantine.
         bad_numbers = chain_mod.dft_number_problems(dft)
         if bad_numbers:
             _bad_peer(peer, bad_numbers[0])
@@ -4529,10 +4529,10 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 return False, v["problems"][:4]
 
             coords = dft.get("geometry")
-            # Blob на диске может лежать gzip-ом (store_blob сжимает, если
-            # экономит ≥5%). CP2K не умеет читать gzip: без распаковки он
-            # получает мусор, SCF не сходится и ЛЮБОЙ блок пира отбраковывается —
-            # сеть из двух мастеров не сходится вообще. materialize_blob
+            # The blob on disk may be gzip (store_blob compresses if it saves >=5%).
+            # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does not
+            # converge and ANY peer block is rejected - a two-master network never syncs.
+            # materialize_blob returns the path to the uncompressed file (or the same one).
             # отдаёт путь к несжатому файлу (или тот же, если он не сжат).
             with tempfile.TemporaryDirectory(prefix="peer_wfn_") as wd:
                 try:
@@ -4543,20 +4543,20 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 except chain_mod.BlobTooBig as e:
                     _bad_peer(peer, f"blob состояния: {e}")
                     return False, [f"blob состояния: {e}"]
-                # Виды атомов — из блока (verify_block уже сверил их с
-                # seed(prev_id, nonce)). Без этого CP2K получал
-                # CONFIG["element"] — слаг системы вроде "al2o3" — как имя
-                # элемента для ВСЕХ атомов, падал на многокомпонентных
-                # системах, и сеть не могла синхронизировать такую цепочку,
+                # Atom species come from the block (verify_block already checked them against
+                # seed(prev_id, nonce)). Without this CP2K got CONFIG element - a system
+                # slug like al2o3 - as the element name for ALL atoms, failed on
+                # multi-component systems, and the network could not sync such a chain,
+                # while an honest peer went to quarantine (audit 9, H2).
                 # а честный пир уходил в карантин (аудит-9, H2).
                 run_cfg = dict(CONFIG)
                 block_species = dft.get("species")
                 if isinstance(block_species, list) and len(block_species) == expected_n:
                     run_cfg["species"] = [str(s) for s in block_species]
                 try:
-                    # Тот же слот, что у приёмки воркера: иначе два CP2K по
-                    # 6.5 ГБ работали одновременно и валили узел по памяти
-                    # (аудиты 10/19). Внутри слота — проверка бюджета: пир не
+                    # The same verification slot as worker acceptance: otherwise two CP2K runs of
+                    # 6.5 GB work at once and kill the node on memory (audits 10/19). Inside the slot
+                    # the budget is checked: a peer must not bypass it.
                     # должен занимать узел пересчётом без ограничения.
                     with _verify_slot():
                         if not _peer_verify_budget_ok(peer):
