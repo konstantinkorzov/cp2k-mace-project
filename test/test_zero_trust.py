@@ -3446,30 +3446,30 @@ def audit6_tests():
         main.READY_QUOTA_TOTAL_PER_HOUR = 100
         main.READY_QUOTA_PER_IP_PER_HOUR = 100
         w = main._register_worker("quota6", None, None)["worker_id"]
-        check("F2: обычная приёмка считается в квоте",
+        check("F2: a normal acceptance counts in the quota",
               main._verify_quota_ok(w, "normal")
               and main._verify_quota_ok(w, "normal")
               and not main._verify_quota_ok(w, "normal"))
-        check("F2: ready-путь имеет свою (более строгую) квоту",
+        check("F2: the ready path has its own (stricter) quota",
               main._verify_quota_ok(w, "ready"))
         main.READY_QUOTA_TOTAL_PER_HOUR = 1
         main._reset_ready_quota()
         w2 = main._register_worker("quota6b", None, None)["worker_id"]
-        check("F2: общий бюджет узла делится между путями",
+        check("F2: the node-wide budget is shared between paths",
               main._verify_quota_ok(w, "normal")
               and not main._verify_quota_ok(w2, "ready"))
 
         # ---------- F3: body limits ----------
-        check("F3: /submit-result ограничен 12 МиБ",
+        check("F3: /submit-result is limited to 12 MiB",
               main._body_limit_bytes("/submit-result") == main.SUBMIT_RESULT_MAX_BYTES
               and main.SUBMIT_RESULT_MAX_BYTES <= 12 * 1024 * 1024)
-        check("F3: обычный JSON по-прежнему 8 МиБ",
+        check("F3: a normal JSON is still 8 MiB",
               main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
         big = base64.b64encode(b"x" * (9 * 1024 * 1024)).decode("ascii")
-        check("F3: большой base64-стейт не декодируется",
+        check("F3: a large base64 state is not decoded",
               main._decode_wfn_b64({"wfn_b64": big}) is None)
         small = base64.b64encode(b"wfn" * 10).decode("ascii")
-        check("F3: маленький base64-стейт проходит",
+        check("F3: a small base64 state passes",
               main._decode_wfn_b64({"wfn_b64": small}) == b"wfn" * 10)
 
         # ---------- F4: an output without an address ----------
@@ -3499,9 +3499,9 @@ def audit6_tests():
             raised = False
         except Exception as e:  # noqa: BLE001
             probs, raised = [str(e)], True
-        check("F4: verify_chain не падает на выходе без адреса",
+        check("F4: verify_chain does not crash on an output without an address",
               not raised, probs[:2])
-        check("F4: проблема попала в список",
+        check("F4: the problem is in the list",
               any("policy" in p or "адрес должен быть 64 hex" in p
                   or "без адреса" in p for p in probs), probs[:3])
         try:
@@ -3509,14 +3509,14 @@ def audit6_tests():
             ok = True
         except Exception:  # noqa: BLE001
             ok = False
-        check("F4: utxo_set_files не падает на выходе без адреса", ok)
+        check("F4: utxo_set_files does not crash on an output without an address", ok)
         os.remove(p)
 
         # ---------- F6: the limits dictionary does not grow ----------
         main._reset_ip_rate()
         for i in range(main.IP_RATE_MAX_KEYS + 300):
             main._ip_rate_ok("t", f"10.{(i // 65536) % 256}.{(i // 256) % 256}.{i % 256}", 60)
-        check("F6: словарь лимитов держится в потолке",
+        check("F6: the limits dictionary stays within the cap",
               len(main._IP_RATE) <= main.IP_RATE_MAX_KEYS,
               len(main._IP_RATE))
         main._reset_ip_rate()
@@ -3546,7 +3546,7 @@ def audit6_tests():
                                     "species": issued["species"]}))
         finally:
             main.verify_state_payload, main._write_chain_block = old_verify, old_write
-        check("F7: без блока статус noblock, а не accepted",
+        check("F7: without a block the status is noblock, not accepted",
               r.get("status") == "noblock", r)
 
         # ---------- F8: diameter on an empty chain ----------
@@ -3585,7 +3585,7 @@ def audit6_tests():
         finally:
             main.CONFIG.update(saved_cfg)
             main._BAD_PEERS.clear()
-        check("F8: на пустой цепочке диаметр сверяется с конфигом",
+        check("F8: on an empty chain the diameter is compared with the config",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
     finally:
         main.CONFIG["output_dir"] = old_dir
@@ -3600,7 +3600,7 @@ def audit6_tests():
 
 
 def audit6_batch3_tests():
-    print("\n--- 48. Аудит 6 (3/4): снимок вида, токен, потолок coinbase ---")
+    print("\n--- 48. Audit 6 (3/4): view snapshot, token, coinbase cap ---")
     tmp = tempfile.mkdtemp(prefix="audit6b_")
     old_dir = main.CONFIG.get("output_dir")
     main.CONFIG["output_dir"] = tmp
@@ -3648,13 +3648,13 @@ def audit6_batch3_tests():
 
         key2 = (chain.txid_of(cb2), 0)
         with chain.utxo_view(tmp) as full:
-            check("F5: вид видит выход блока 2", key2 in full)
+            check("F5: the view sees the output of block 2", key2 in full)
             with chain.utxo_view(tmp, before_seq=2) as past:
-                check("F5: снимок на прошлую высоту без выхода блока 2",
+                check("F5: a snapshot at an earlier height has no block 2 output",
                       key2 not in past)
-            check("F5: открытый вид не потерял выход после снимка",
+            check("F5: an open view did not lose an output after the snapshot",
                   key2 in full)
-        check("F5: после снимка индекс цел",
+        check("F5: after the snapshot the index is intact",
               key2 in chain.utxo_set(tmp))
 
         # ---------- F9: ?token= is no longer accepted ----------
@@ -3675,14 +3675,14 @@ def audit6_batch3_tests():
             _Req({}, {"token": "s3cret-token"}), _next))
         allow = asyncio.run(main._admin_guard(
             _Req({"x-admin-token": "s3cret-token"}, {}), _next))
-        check("F9: токен в query больше не даёт доступа",
+        check("F9: a token in the query no longer grants access",
               getattr(deny, "status_code", 200) == 401)
-        check("F9: токен в заголовке работает", allow == {"ok": True})
+        check("F9: the token in the header works", allow == {"ok": True})
 
         # ---------- F10: one coinbase cap ----------
-        check("F10: coinbase_cap = субсидия + комиссии",
+        check("F10: coinbase_cap = subsidy + fees",
               chain.coinbase_cap(2, 500) == chain.COINBASE_VALUE + 500)
-        check("F10: без n — та же субсидия",
+        check("F10: without n it is the same subsidy",
               chain.coinbase_cap(None, 0) == chain.COINBASE_VALUE)
     finally:
         main.ADMIN_TOKEN = saved_token
@@ -3691,7 +3691,7 @@ def audit6_batch3_tests():
 
 
 def cluster_settings_tests():
-    print("\n--- 49. R2/R3: настройки кластера и авто-конкурентность ---")
+    print("\n--- 49. R2/R3: cluster settings and auto concurrency ---")
     import json as _json
 
     with open(os.path.join(PROJECT_ROOT, "src", "config.json"),
@@ -3699,13 +3699,13 @@ def cluster_settings_tests():
         raw = _json.load(f)
     block = raw.get("cluster") or {}
     value = block.get("value") if isinstance(block, dict) else None
-    check("R2: в config.json есть блок cluster",
+    check("R2: config.json has a cluster block",
           isinstance(value, dict) and "limits" in value and "execution" in value,
           list(value or {}))
-    check("R2: в блоке есть все лимиты",
+    check("R2: the block has all limits",
           set(main.CLUSTER_LIMIT_DEFAULTS) <= set((value or {}).get("limits") or {}),
           sorted((value or {}).get("limits") or {}))
-    check("R2: в блоке есть исполнение (mpi_ranks/omp/print)",
+    check("R2: the block has execution (mpi_ranks/omp/print)",
           {"mpi_ranks", "omp_threads", "print_level"}
           <= set((value or {}).get("execution") or {}))
 
@@ -3733,15 +3733,15 @@ def cluster_settings_tests():
                           "print_level": "DEBUG"},
         }
         info = main._apply_cluster_settings()
-        check("R2: лимиты применились из config.json",
+        check("R2: the limits were applied from config.json",
               main.MAX_REGISTERED_WORKERS == 1000
               and main.VERIFY_QUOTA_PER_HOUR == 400
               and main.READY_QUOTA_TOTAL_PER_HOUR == 600
               and main.READY_QUOTA_PER_IP_PER_HOUR == 0
               and info["verify_max_concurrent"] == 4, info)
-        check("R2: семафор пересоздан под новое число",
+        check("R2: the semaphore was recreated for the new number",
               main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
-        check("R2: исполнение мастера из cluster.execution",
+        check("R2: master execution from cluster.execution",
               main.CONFIG.get("mpi_ranks") == 16
               and main.CONFIG.get("omp_threads") == 4
               and main.CONFIG.get("print_level") == "DEBUG",
@@ -3752,14 +3752,14 @@ def cluster_settings_tests():
             main._apply_cluster_settings()
         finally:
             os.environ.pop("MASTER_MAX_WORKERS", None)
-        check("R2: env важнее config.json", main.MAX_REGISTERED_WORKERS == 11,
+        check("R2: env wins over config.json", main.MAX_REGISTERED_WORKERS == 11,
               main.MAX_REGISTERED_WORKERS)
 
         auto = main._auto_concurrency()
-        check("R3: авто-конкурентность >= 1", auto >= 1, auto)
-        check("R3: авто-конкурентность не больше ядер/8",
+        check("R3: auto concurrency >= 1", auto >= 1, auto)
+        check("R3: auto concurrency is at most cores/8",
               auto <= max(1, (os.cpu_count() or 1) // 8), auto)
-        check("R3: verify_max_concurrent=0 -> авто",
+        check("R3: verify_max_concurrent=0 means auto",
               main.CLUSTER_LIMIT_DEFAULTS["verify_max_concurrent"] == 0)
     finally:
         if saved_cluster is None:
@@ -3773,7 +3773,7 @@ def cluster_settings_tests():
 
 
 def config_help_tests():
-    print("\n--- 50. config.json: комментарий у каждого параметра ---")
+    print("\n--- 50. config.json: a comment for every parameter ---")
     import json as _json
 
     with open(os.path.join(PROJECT_ROOT, "src", "config.json"),
@@ -3783,7 +3783,7 @@ def config_help_tests():
     bad = [k for k, v in raw.items()
            if not (isinstance(v, dict) and "value" in v
                    and str(v.get("help") or "").strip())]
-    check("у каждого параметра верхнего уровня есть help", not bad, bad)
+    check("every top-level parameter has help", not bad, bad)
 
     cluster = raw.get("cluster") or {}
     value = cluster.get("value") or {}
@@ -3797,22 +3797,22 @@ def config_help_tests():
         check(f"cluster.{section}: help у всех ключей", not missing, missing)
         check(f"cluster.{section}: help непустой", not empty, empty)
 
-    check("нет дублей print_level/omp_threads на верхнем уровне",
+    check("no duplicate print_level/omp_threads at the top level",
           "print_level" not in raw and "omp_threads" not in raw,
           [k for k in ("print_level", "omp_threads") if k in raw])
 
     cfg = main.Config.load(os.path.join(PROJECT_ROOT, "src", "config.json"))
-    check("Config.load отдаёт cluster словарём",
+    check("Config.load returns cluster as a dict",
           isinstance(cfg.get("cluster"), dict)
           and set((cfg.get("cluster") or {}).get("limits") or {}),
           type(cfg.get("cluster")).__name__)
-    check("help(cluster) непустой", bool(cfg.help("cluster").strip()))
-    check("вложенный help не мешает чтению execution",
+    check("help(cluster) is not empty", bool(cfg.help("cluster").strip()))
+    check("nested help does not prevent reading execution",
           (cfg.get("cluster") or {}).get("execution", {}).get("mpi_ranks") is not None)
 
 
 def audit7_tests():
-    print("\n--- 51. Аудит 7: единые правила tx, канонизация, индекс ---")
+    print("\n--- 51. Audit 7: unified tx rules, canonicalisation, index ---")
     import sqlite3
 
     import chain_index
@@ -3874,7 +3874,7 @@ def audit7_tests():
         main.MEMPOOL[child["txid"]] = dict(child)
         included, _fee = main._drain_mempool(
             chain.utxo_view(edir), 2, 0)
-        check("H1: мемпул не включает ребёнка в тот же блок",
+        check("H1: the mempool does not include the child in the same block",
               len(included) == 1 and included[0]["txid"] == parent["txid"],
               [t["txid"][:8] for t in included])
         check("H1: the child stayed in the mempool",
@@ -4373,14 +4373,14 @@ def worker_multi_master_tests():
             None, sessions, threading.Lock(), logging.getLogger("mm"))
     finally:
         worker._http, worker._register_once = old_http, old_reg
-    check("воркер: если задач нет у всех — возвращает None и статусы",
+    check("worker: if no master has tasks, returns None and statuses",
           url2 is None and task2 is None and len(statuses2) == 2, statuses2)
 
 
 def elements_catalog_tests():
-    print("\n--- 36. Справочник элементов (src/elements.json) ---")
+    print("\n--- 36. Element catalogue (src/elements.json) ---")
     el = cp2k_runner.ELEMENTS.get("elements") or {}
-    check("в справочнике Au, Ag, Cu, Fe, Al",
+    check("the catalogue has Au, Ag, Cu, Fe, Al",
           set(el) >= {"Au", "Ag", "Cu", "Fe", "Al"}, sorted(el))
     for sym, d in el.items():
         check(f"{sym}: потенциал справочника = потенциал CP2K",
@@ -4398,15 +4398,15 @@ def elements_catalog_tests():
         check(f"{sym}: диаметр не меньше физического минимума",
               dt >= chain.consensus.MIN_DIAMETER_ANG, dt)
         check(f"{sym}: диаметр не больше 5 Å", dt <= 5.0, dt)
-    check("базис справочника уходит в CP2K",
+    check("the catalogue basis goes into CP2K",
           cp2k_runner.DEFAULT_BASIS == (cp2k_runner.ELEMENTS.get("basis") or ""),
           cp2k_runner.DEFAULT_BASIS)
-    check("составные элементы не потеряны (O для Al2O3)",
+    check("composite elements are not lost (O for Al2O3)",
           "O" in cp2k_runner.PSEUDOPOTENTIALS)
-    check("в справочнике — все элементы таблицы потенциалов",
+    check("the catalogue has all elements of the potential table",
           set(el) == set(cp2k_runner.PSEUDOPOTENTIALS),
           sorted(set(cp2k_runner.PSEUDOPOTENTIALS) - set(el)))
-    check("у каждого элемента свой базис",
+    check("every element has its own basis",
           all((d.get("basis") or "") for d in el.values()),
           [s for s, d in el.items() if not d.get("basis")])
 
