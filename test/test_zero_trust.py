@@ -718,7 +718,7 @@ def chain_tests():
         off = dict(h1, n_atoms=3)
         p_off = chain.validate_header(off)
         check("n_atoms не по расписанию отвергается",
-              any("расписания" in p for p in p_off), p_off[:2])
+              any("schedule" in p for p in p_off), p_off[:2])
 
         ok_n = chain.validate_header(dict(h1, block_id=h1["block_id"]))
         check("свой n_atoms расписанию соответствует",
@@ -726,12 +726,12 @@ def chain_tests():
 
         p_dim = chain.validate_header(dict(h1, dim=1))
         check("dim вне расписания (1) отвергается",
-              any("не из расписания" in p for p in p_dim), p_dim[:2])
+              any("is not from the schedule" in p for p in p_dim), p_dim[:2])
 
         # v6: размерность задаётся высотой (seq 2 → 2D)
         p_h = chain.validate_header(dict(h1, seq=2, dim=3))
         check("dim не по высоте отвергается",
-              any("для высоты" in p for p in p_h), p_h[:2])
+              any("for height" in p for p in p_h), p_h[:2])
         check("dim по высоте принимается",
               not any("dim" in p for p in chain.validate_header(dict(h1, seq=2, dim=2))))
 
@@ -741,7 +741,7 @@ def chain_tests():
         p_prof = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], cutoff=200)))
         check("чужой профиль (cutoff=200) отвергается",
-              any("не совпадают" in p for p in p_prof), p_prof[:2])
+              any("does not match the network profile" in p for p in p_prof), p_prof[:2])
         # v8: mpi_ranks — исполнение узла, консенсусом не проверяется
         check("v8: mpi_ranks вне профиля консенсуса",
               "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
@@ -921,7 +921,7 @@ def chain_tests():
                                      expected_prev=h1["block_id"])
             check("verify_block отвергает блок не по расписанию",
                   (not vb3["ok"])
-                  and any("расписания" in p for p in vb3["problems"]),
+                  and any("schedule" in p for p in vb3["problems"]),
                   vb3["problems"][:2])
         finally:
             shutil.rmtree(tmp3, ignore_errors=True)
@@ -2523,7 +2523,7 @@ def audit4_tests():
               chain.block_id_of(dict(hdr0, chemistry=other_chem))
               != chain.block_id_of(hdr0))
         check("v9: chemistry не про те элементы — ошибка",
-              any("состав" in x for x in chain.validate_header(
+              any("chemistry describes" in x for x in chain.validate_header(
                   dict(hdr0, chemistry={"Fe": other_chem["Cu"]}))))
         check("v9: valence расходится с q-числом потенциала — ошибка",
               any("расходится" in x or "-q" in x or "q9" in x
@@ -2569,20 +2569,20 @@ def audit4_tests():
               repr(header1.get("atom_diameter")))
         probs = chain.validate_header(dict(header1, atom_diameter=2))
         check("канонизация: atom_diameter 2 (число) отвергается",
-              any("не строка" in x for x in probs), probs[:2])
+              any("is not a string" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter=2.56))
         check("канонизация: atom_diameter 2.56 (без третьего знака) отвергается",
-              any("не строка" in x for x in probs), probs[:2])
+              any("is not a string" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.56"))
         check("канонизация: строка \"2.56\" отвергается (нет третьего знака)",
-              any("каноническая" in x for x in probs), probs[:2])
+              any("canonical spelling" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.5600"))
         check("канонизация: строка \"2.5600\" отвергается (четыре знака)",
-              any("каноническая" in x for x in probs), probs[:2])
-        # Минимум диаметра — консенсус: 0.5 Å (min_dist = diameter).
+              any("canonical spelling" in x for x in probs), probs[:2])
+        # Diameter minimum is consensus: 0.5 A (min_dist = diameter).
         probs = chain.validate_header(dict(header1, atom_diameter="0.400"))
         check("консенсус: диаметр 0.400 Å отвергается (минимум 0.5 Å)",
-              any("минимум" in x for x in probs), probs[:2])
+              any("physical minimum" in x for x in probs), probs[:2])
         try:
             chain.consensus.canonical_diameter_text(0.4)
             raised = False
@@ -2604,7 +2604,7 @@ def audit4_tests():
               (chain.consensus.canonical_diameter(2.5689),
                chain.consensus.canonical_diameter(2.5699999)))
         check("канонизация: диаметр 2.5689 (число) в заголовке отвергается",
-              any("не строка" in x for x in
+              any("is not a string" in x for x in
                   chain.validate_header(dict(header1, atom_diameter=2.5689))))
         check("канонизация: запись 2.5689 даёт \"2.568\" (усечение)",
               chain.consensus.canonical_diameter_text(2.5689) == "2.568",
@@ -3883,13 +3883,13 @@ def audit7_tests():
         check("H1: и verify_chain согласен с ним", vc["ok"], vc["problems"][:2])
 
         # ---------- L1: пустой transfer и дубли txid ----------
-        empty = {"type": "transfer", "inputs": [], "outputs": []}
+        empty = {"type": "transfer", "chain": "Cu", "inputs": [], "outputs": []}
         empty["txid"] = chain.txid_of(empty)
         p3 = block(3, 73, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), empty])
         v3 = chain.verify_block(edir, p3)
         check("L1: пустой transfer отвергается",
-              (not v3["ok"]) and any("нет входов" in p for p in v3["problems"]),
+              (not v3["ok"]) and any("has no inputs" in p for p in v3["problems"]),
               v3["problems"][:2])
         os.remove(p3)
 
@@ -3899,7 +3899,7 @@ def audit7_tests():
                     dict(dupe), dict(dupe)])
         v4 = chain.verify_block(edir, p4)
         check("L1: дубль txid в блоке отвергается",
-              any("повторяется" in p for p in v4["problems"]), v4["problems"][:2])
+              any("repeats in the block" in p for p in v4["problems"]), v4["problems"][:2])
         os.remove(p4)
 
         # ---------- L2: лишние ключи профиля ----------
@@ -3949,7 +3949,7 @@ def audit7_tests():
         check("M1: verify_chain не падает на vout=null",
               not raised, vc1["problems"][:2])
         check("M1: проблема попала в список",
-              any("некорректен" in p or "неизвестный" in p
+              any("malformed" in p or "unknown" in p
                   for p in vc1["problems"]), vc1["problems"][:3])
         os.remove(p7)
 

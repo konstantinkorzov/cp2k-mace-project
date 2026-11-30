@@ -1605,46 +1605,46 @@ def tx_shape_problems(tx) -> list[str]:
         (TX_ALLOWED_KEYS - {"height"})
     extra = set(tx) - allowed - {"_file"}
     if extra:
-        problems.append(f"неизвестные поля транзакции: {sorted(extra)}")
+        problems.append(f"unknown transaction fields: {sorted(extra)}")
     for i in tx.get("inputs") or []:
         if isinstance(i, dict):
             extra_i = set(i) - TX_INPUT_KEYS
             if extra_i:
-                problems.append(f"неизвестные поля входа: {sorted(extra_i)}")
+                problems.append(f"unknown input fields: {sorted(extra_i)}")
             witness = i.get("witness")
             if witness is not None:
                 if not isinstance(witness, list) or len(witness) > consensus.POLICY_MAX_KEYS:
-                    problems.append("witness: нужен список подписей")
+                    problems.append("witness: a list of signatures is required")
                 else:
                     for w in witness:
                         if not isinstance(w, dict):
-                            problems.append("witness: элемент не объект")
+                            problems.append("witness: item is not an object")
                             continue
                         extra_w = set(w) - TX_WITNESS_KEYS
                         if extra_w:
                             problems.append(
-                                f"неизвестные поля witness: {sorted(extra_w)}")
+                                f"unknown witness fields: {sorted(extra_w)}")
             branch = i.get("branch")
             if branch is not None and type(branch) is not int:
-                problems.append("branch — не целое")
+                problems.append("branch is not an integer")
             preimage = i.get("preimage")
             if preimage is not None and (
                     not isinstance(preimage, str)
                     or not KEY_RE.match(preimage.lower())):
-                problems.append("preimage — 32 байта hex")
+                problems.append("preimage must be 32 bytes hex")
     for o in tx.get("outputs") or []:
         if isinstance(o, dict):
             extra_o = set(o) - TX_OUTPUT_KEYS
             if extra_o:
-                problems.append(f"неизвестные поля выхода: {sorted(extra_o)}")
+                problems.append(f"unknown output fields: {sorted(extra_o)}")
     chain_id = tx.get("chain")
     if not isinstance(chain_id, str) or not SYSTEM_RE.fullmatch(chain_id):
-        problems.append(f"chain {chain_id!r} — не имя системы")
+        problems.append(f"chain {chain_id!r} is not a system name")
     return problems
 
 
 def tx_wire_size(tx: dict) -> int:
-    """Размер tx в той же сериализации, в которой она ляжет в блок."""
+    """Size of the tx in the same serialization it gets in a block."""
     return len(json.dumps(tx, ensure_ascii=False, separators=(",", ":")))
 
 
@@ -1653,75 +1653,75 @@ def _is_number(value) -> bool:
            not (isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))))
 
 
-_BUILD_UNKNOWN_MARK = "build не указан"
+_BUILD_UNKNOWN_MARK = "build not specified"
 _CHEM_STR_RE = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}$")
 CHEMISTRY_KEYS = frozenset({"basis", "potential", "valence"})
 
 
 def _build_text_ok(build) -> bool:
-    """cp2k_build — печатный отпечаток сборки разумной длины.
+    """cp2k_build is a printable build fingerprint of reasonable length.
 
-    Раньше здесь стоял глобальный whitelist из двух digest'ов, и блок с
-    «своей» сборкой (локальный CP2K, кластерный образ) не проходил даже
-    собственную проверку: после рестарта цепочка объявлялась битой, а мастер
-    с незнакомым digest'ом вообще не стартовал. Теперь сборка — свойство
-    ЦЕПОЧКИ: verify_chain требует, чтобы все блоки одной цепочки были
-    посчитаны одной сборкой. Пускать ли сборку в сеть, решает узел
-    (cp2k_runner.cp2k_build_allowed + CP2K_ALLOW_BUILD), а не чтение блока.
+    A global whitelist of two digests used to live here, so a block with a
+    "local" build (local CP2K, cluster image) failed even its own check: after
+    a restart the chain was declared broken, and a master with an unknown digest
+    did not start at all. A build is now a property of the CHAIN: verify_chain
+    requires all blocks of one chain to be computed by one build. Whether a
+    build may join the network is decided by the node
+    (cp2k_runner.cp2k_build_allowed + CP2K_ALLOW_BUILD), not by reading a block.
     """
     if not isinstance(build, str) or len(build) > 200:
         return False
     if not build:
-        # Пустая строка — «сборка не записана» (старые блоки, тесты, утилиты).
-        # Мастер всегда пишет хотя бы «<версия> (build не указан)».
+        # An empty string means "build not recorded" (old blocks, tests, utilities).
+        # The master always writes at least "<version> (build not specified)".
         return True
     return all(32 <= ord(ch) < 127 for ch in build)
 
 
 def chemistry_problems(chem, composition=None) -> list[str]:
-    """Строгая проверка поля chemistry: {элемент: базис, потенциал, валентность}.
+    """Strict check of the chemistry field: {element: basis, potential, valence}.
 
-    Химия — часть консенсуса (v9). Базис и псевдопотенциал раньше брались
-    только из справочника элементов каждой машины: два мастера с разными
-    справочниками считали разную химию при одинаковом block_id.
+    Chemistry is part of consensus (v9). Basis and pseudopotential used to come
+    only from each machine element catalogue: two masters with different
+    catalogues computed different chemistry under the same block_id.
     """
     problems: list[str] = []
     if not isinstance(chem, dict) or not chem:
-        return ["chemistry — не непустой объект {элемент: {basis, potential, valence}}"]
+        return ["chemistry is not a non-empty object {element: {basis, potential, valence}}"]
     if len(chem) > 20:
-        problems.append("chemistry: больше 20 элементов")
+        problems.append("chemistry: more than 20 elements")
     if isinstance(composition, dict) and composition and set(chem) != set(composition):
-        problems.append(f"chemistry описывает {sorted(chem)}, а состав — "
+        problems.append(f"chemistry describes {sorted(chem)}, while composition is "
                         f"{sorted(composition)}")
     for sym, rec in chem.items():
         if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-            problems.append(f"chemistry: {sym!r} — не химический символ")
+            problems.append(f"chemistry: {sym!r} is not a chemical symbol")
             continue
         if not isinstance(rec, dict):
-            problems.append(f"chemistry.{sym} — не объект")
+            problems.append(f"chemistry.{sym} is not an object")
             continue
         extra = sorted(set(rec) - CHEMISTRY_KEYS)
         miss = sorted(CHEMISTRY_KEYS - set(rec))
         if extra or miss:
-            problems.append(f"chemistry.{sym}: нет {miss}, лишние {extra}")
+            problems.append(f"chemistry.{sym}: missing {miss}, extra {extra}")
             continue
         for key in ("basis", "potential"):
             if not isinstance(rec[key], str) or not _CHEM_STR_RE.match(rec[key]):
                 problems.append(f"chemistry.{sym}.{key} {rec[key]!r} — "
-                                f"недопустимое имя (^[A-Za-z0-9_.+/-]{{1,64}}$)")
+                                f"invalid name (^[A-Za-z0-9_.+/-]{{1,64}}$)")
         val = rec["valence"]
         if type(val) is not int or not 1 <= val <= 120:
-            problems.append(f"chemistry.{sym}.valence {val!r} — не целое 1..120")
+            problems.append(f"chemistry.{sym}.valence {val!r} is not an integer 1..120")
         elif isinstance(rec.get("potential"), str):
             m = re.search(r"-q(\d+)", rec["potential"])
             if m and int(m.group(1)) != val:
-                problems.append(f"chemistry.{sym}: q{val} не совпадает с "
-                                f"потенциалом {rec['potential']}")
+                problems.append(f"chemistry.{sym}: q{val} does not match "
+                                f"potential {rec['potential']}")
     return problems
 
 
 def _header_diameter_value(header: dict) -> float | None:
-    """atom_diameter из заголовка числом (для правила размерности), или None."""
+    """atom_diameter from the header as a number (for the dimension rule), or None."""
     try:
         value = float(header.get("atom_diameter"))
     except (TypeError, ValueError):
@@ -1732,91 +1732,91 @@ def _header_diameter_value(header: dict) -> float | None:
 def validate_header(header: dict, *, expected_seq: int | None = None,
                     expected_system: str | None = None,
                     expected_n_atoms: int | None = None) -> list[str]:
-    """Строгая проверка header.json v2. Возвращает список проблем."""
+    """Strict check of header.json v2. Returns a list of problems."""
     problems: list[str] = []
     if not isinstance(header, dict):
-        return ["header не объект"]
+        return ["header is not an object"]
 
     keys = set(header)
     if keys != HEADER_FIELDS:
         missing = sorted(HEADER_FIELDS - keys)
         extra = sorted(keys - HEADER_FIELDS)
-        problems.append(f"набор полей заголовка нарушен: нет {missing}, лишние {extra}")
+        problems.append(f"header field set violated: missing {missing}, extra {extra}")
 
     if type(header.get("version")) is not int or header["version"] != BLOCK_VERSION:
         problems.append(f"version {header.get('version')!r} != {BLOCK_VERSION}")
 
     seq = header.get("seq")
     if type(seq) is not int or seq < 1:
-        problems.append(f"seq {seq!r} — не целое >= 1")
+        problems.append(f"seq {seq!r} is not an integer >= 1")
     elif expected_seq is not None and seq != expected_seq:
-        problems.append(f"seq {seq} != ожидаемого {expected_seq}")
+        problems.append(f"seq {seq} != expected {expected_seq}")
 
     system = header.get("system")
     if not isinstance(system, str) or not SYSTEM_RE.match(system):
-        problems.append(f"system {system!r} — не слаг ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$")
+        problems.append(f"system {system!r} is not a slug ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$")
     elif expected_system is not None and system != expected_system:
-        problems.append(f"система блока {system} != {expected_system}")
+        problems.append(f"block system {system} != {expected_system}")
 
     n_atoms = header.get("n_atoms")
     if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
-        problems.append(f"n_atoms {n_atoms!r} — не целое 1..{consensus.MAX_N_ATOMS}")
+        problems.append(f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}")
     elif expected_n_atoms is not None and n_atoms != expected_n_atoms:
-        problems.append(f"n_atoms {n_atoms} != ожидаемого {expected_n_atoms}")
+        problems.append(f"n_atoms {n_atoms} != expected {expected_n_atoms}")
 
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
-        problems.append("composition — не непустой объект")
+        problems.append("composition is not a non-empty object")
     elif len(comp) > 20:
-        problems.append("composition: больше 20 элементов")
+        problems.append("composition: more than 20 elements")
     else:
         total = 0
         for sym, cnt in comp.items():
             if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-                problems.append(f"composition: {sym!r} — не химический символ")
+                problems.append(f"composition: {sym!r} is not a chemical symbol")
             if type(cnt) is not int or cnt < 1:
-                problems.append(f"composition: {sym} — количество не целое >= 1")
+                problems.append(f"composition: {sym} count is not an integer >= 1")
             else:
                 total += cnt
         if type(n_atoms) is int and total:
-            # composition — формульная единица (Cu:1, Al2O3:5), n_atoms кратно ей
+            # composition is the formula unit (Cu:1, Al2O3:5); n_atoms is a multiple of it
             if n_atoms % total:
-                problems.append(f"n_atoms {n_atoms} не кратно формуле ({total} атомов)")
+                problems.append(f"n_atoms {n_atoms} is not a multiple of the formula ({total} atoms)")
             elif (type(seq) is int and seq >= 1 and type(n_atoms) is int
                   and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
-                # Размер кластера задаёт расписание сети, а не сборщик блока.
-                # Без этой проверки «строгое расписание» держалось только на
-                # мастере: пир принимал любой n (до MAX_N_ATOMS) и сеть могла
-                # копить работу, которую никто больше не воспроизведёт.
+                # The cluster size is set by the network schedule, not by the block builder.
+                # Without this check the "strict schedule" held only on the master: a peer
+                # accepted any n (up to MAX_N_ATOMS) and the network could accumulate work
+                # nobody else would reproduce.
                 want = consensus.expected_n_atoms(seq - 1, total)
                 if n_atoms != want:
                     problems.append(
-                        f"n_atoms {n_atoms} != расписания {want} для высоты {seq}")
+                        f"n_atoms {n_atoms} != schedule {want} for height {seq}")
 
     # Химия системы — в заголовке (v9) и, значит, в block_id: тот же элемент
     # с другим базисом или потенциалом — другая цепочка, а не «тот же блок».
     problems.extend(chemistry_problems(header.get("chemistry"), comp))
 
-    # Заряд — свойство цепочки, мультиплетность — свойство блока (она зависит
-    # от n): оба входят в block_id, иначе два узла с разными настройками
-    # считали бы разные системы «одним» блоком (аудит-10, M1).
+    # Charge is a chain property, multiplicity is a block property (it depends
+    # on n): both are part of block_id, otherwise two nodes with different
+    # settings would compute different systems as one "block" (audit 10, M1).
     charge = header.get("charge")
     if type(charge) is not int or not -20 <= charge <= 20:
-        problems.append(f"charge {charge!r} — не целое -20..20")
+        problems.append(f"charge {charge!r} is not an integer -20..20")
     mult = header.get("multiplicity")
     if type(mult) is not int or mult < 1:
-        problems.append(f"multiplicity {mult!r} — не целое >= 1")
+        problems.append(f"multiplicity {mult!r} is not an integer >= 1")
     elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
-        problems.append(f"multiplicity {mult} вне 1..{n_atoms + 1} для n={n_atoms}")
+        problems.append(f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}")
 
     dim = header.get("dim")
     if type(dim) is not int or dim not in consensus.DIM_CYCLE:
-        problems.append(f"dim {dim!r} — не из расписания {consensus.DIM_CYCLE}")
+        problems.append(f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}")
     elif type(seq) is int and seq >= 1:
-        # v6: размерность задаётся высотой, а не счётчиком заданий мастера.
-        # v12: 2D заменяется на 3D, если плоский кластер этого размера не
-        # помещается в ячейку — иначе генерация падала или атомы оказывались
-        # вне ячейки (аудит-19, H-04).
+        # v6: dimension is set by height, not by the master task counter.
+        # v12: 2D is replaced by 3D if a flat cluster of this size does not fit the
+        # cell - otherwise generation failed or atoms ended up outside the cell
+        # (audit 19, H-04).
         fsize = (sum(v for v in comp.values()
                      if type(v) is int and v > 0)
                  if isinstance(comp, dict) else 1) or 1
@@ -1824,83 +1824,83 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                                             _header_diameter_value(header),
                                             fsize)
         if dim != want_dim:
-            problems.append(f"dim {dim} != расписания {want_dim} для высоты {seq}")
-    # Диаметр — СТРОКА с ровно DIAMETER_DECIMALS знаками: "2.560". Число в
-    # JSON не позволяет записать хвостовой ноль, поэтому 2.56 / 2.560 / 2
-    # давали бы разные block_id у одного и того же блока.
+            problems.append(f"dim {dim} != schedule {want_dim} for height {seq}")
+    # Diameter is a STRING with exactly DIAMETER_DECIMALS digits: "2.560". A JSON
+    # number cannot keep a trailing zero, so 2.56 / 2.560 / 2 would give different
+    # block_ids for the same block.
     diam = header.get("atom_diameter")
     if not isinstance(diam, str):
-        problems.append(f"atom_diameter {diam!r} — не строка "
-                        f"(нужно \"2.560\": число в JSON не хранит хвостовой ноль)")
+        problems.append(f"atom_diameter {diam!r} is not a string "
+                        f"(need \"2.560\": a JSON number keeps no trailing zero)")
     elif not consensus.DIAMETER_RE.match(diam):
-        problems.append(f"atom_diameter {diam!r} — нужна каноническая запись "
-                        f"\"<целое>.{consensus.DIAMETER_DECIMALS} знака\", "
-                        f"например \"2.560\" (лишние знаки при записи отбрасываются)")
+        problems.append(f"atom_diameter {diam!r} needs the canonical spelling "
+                        f"\"<integer>.{consensus.DIAMETER_DECIMALS} digits\", "
+                        f"for example \"2.560\" (extra digits are dropped on write)")
     else:
         value = float(diam)
         if value < consensus.MIN_DIAMETER_ANG:
-            problems.append(f"atom_diameter {diam} Å меньше физического минимума "
+            problems.append(f"atom_diameter {diam} A is below the physical minimum "
                             f"{consensus.MIN_DIAMETER_ANG} Å")
 
     prev = header.get("prev_id")
     if not isinstance(prev, str) or not SHA_RE.match(prev):
-        problems.append("prev_id — не 64 hex")
+        problems.append("prev_id is not 64 hex")
 
     if not _parse_iso(header.get("created_at") or ""):
-        problems.append("created_at не ISO 8601 UTC")
+        problems.append("created_at is not ISO 8601 UTC")
 
     sha = header.get("state_sha256")
     if not isinstance(sha, str) or not SHA_RE.match(sha):
-        problems.append("state_sha256 — не 64 hex")
+        problems.append("state_sha256 is not 64 hex")
     rel = header.get("state_path")
     if not isinstance(rel, str) or not STATE_PATH_RE.match(rel):
-        problems.append("state_path — не blobs/<64hex>.wfn")
+        problems.append("state_path is not blobs/<64hex>.wfn")
 
     version = header.get("cp2k_version")
     if not isinstance(version, str) or not version.strip():
-        problems.append("cp2k_version — пустая строка")
+        problems.append("cp2k_version is an empty string")
     build = header.get("cp2k_build")
-    # Сборка проверяется на уровне ЦЕПОЧКИ (verify_chain: все блоки одной
-    # сборкой), а не глобальным списком на чтении: иначе блок, собранный
-    # кластерным образом, не читается даже тем узлом, который его записал.
+    # The build is checked at the CHAIN level (verify_chain: all blocks by one
+    # build), not by a global list at read time: otherwise a block built by a
+    # cluster image is unreadable even by the node that wrote it.
     if not _build_text_ok(build):
-        problems.append(f"cp2k_build {build!r} — не отпечаток сборки "
-                        f"(печатная строка до 200 символов)")
+        problems.append(f"cp2k_build {build!r} is not a build fingerprint "
+                        f"(a printable string up to 200 characters)")
     params = header.get("cp2k_params")
     if not isinstance(params, dict) or not params:
-        problems.append("cp2k_params — не непустой объект")
+        problems.append("cp2k_params is not a non-empty object")
     else:
         miss = [k for k in REQUIRED_CP2K_PARAMS if k not in params]
         if miss:
-            problems.append(f"cp2k_params: нет ключей {miss}")
+            problems.append(f"cp2k_params: missing keys {miss}")
         else:
             bad = consensus.profile_mismatch(params)
             if bad:
-                problems.append("cp2k_params не совпадают с профилем сети: "
+                problems.append("cp2k_params does not match the network profile: "
                                 + "; ".join(bad[:4]))
 
     tx_root = header.get("tx_root")
     if not isinstance(tx_root, str) or not SHA_RE.match(tx_root):
-        problems.append("tx_root — не 64 hex")
+        problems.append("tx_root is not 64 hex")
 
     nonce = header.get("nonce")
     if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
-        problems.append(f"nonce {nonce!r} — не целое 0..2^64-1")
+        problems.append(f"nonce {nonce!r} is not an integer 0..2^64-1")
 
     dsha = header.get("dft_sha256")
     if not isinstance(dsha, str) or not SHA_RE.match(dsha):
-        problems.append("dft_sha256 — не 64 hex")
+        problems.append("dft_sha256 is not 64 hex")
 
     gv = header.get("geom_version")
     if type(gv) is not int:
-        problems.append("geom_version — не целое")
+        problems.append("geom_version is not an integer")
     else:
-        # Генератор — единственный источник геометрии: блок, посчитанный
-        # другим его поколением, нельзя воспроизвести (аудит-10, L4).
+        # The generator is the only source of geometry: a block computed by another
+        # generation of it cannot be reproduced (audit 10, L4).
         try:
             import structure_generator
             if gv != structure_generator.GEOM_VERSION:
-                problems.append(f"geom_version {gv} != генератора "
+                problems.append(f"geom_version {gv} != generator "
                                 f"{structure_generator.GEOM_VERSION}")
         except Exception:  # noqa: BLE001
             pass
@@ -1909,13 +1909,13 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     bid = header.get("block_id")
     if not isinstance(bid, str) or not SHA_RE.match(bid):
-        problems.append("block_id — не 64 hex")
+        problems.append("block_id is not 64 hex")
     else:
         try:
             if block_id_of(header) != bid:
-                problems.append("block_id не совпадает с содержимым заголовка")
+                problems.append("block_id does not match the header content")
         except Exception as e:  # noqa: BLE001
-            problems.append(f"block_id не вычисляется: {e}")
+            problems.append(f"block_id cannot be computed: {e}")
 
     return problems
 
@@ -1929,42 +1929,42 @@ def _member_limit(name: str) -> int:
 
 
 def _zip_guard(z: zipfile.ZipFile) -> None:
-    """Быстрая отсечка по ОБЪЯВЛЕННЫМ размерам.
+    """Quick cut by DECLARED sizes.
 
-    Объявленный `file_size` — подсказка: заголовок zip можно подделать
-    (100 байт вместо ГиБ), и `z.read()` распакует всё. Реальная защита —
-    `_read_member()` ниже (чтение с потолком).
+    The declared `file_size` is a hint: a zip header can be forged (100 bytes
+    instead of GiB) and `z.read()` would unpack everything. The real protection
+    is `_read_member()` below (reading with a cap).
     """
     infos = z.infolist()
     if len(infos) > MAX_BLOCK_ENTRIES:
-        raise ValueError(f"в блоке {len(infos)} записей > {MAX_BLOCK_ENTRIES}")
+        raise ValueError(f"block has {len(infos)} entries > {MAX_BLOCK_ENTRIES}")
     total = 0
     for info in infos:
         name = info.filename
         limit = _member_limit(name)
         if info.file_size > limit:
-            raise ValueError(f"{name}: распакованный размер {info.file_size} > {limit}")
+            raise ValueError(f"{name}: unpacked size {info.file_size} > {limit}")
         total += info.file_size
         if total > MAX_BLOCK_UNPACKED:
-            raise ValueError("суммарный распакованный размер блока слишком велик")
+            raise ValueError("total unpacked block size is too large")
 
 
 def _read_member(z: zipfile.ZipFile, name: str) -> bytes:
-    """Читает запись с потолком, не доверяя объявленному `file_size`.
+    """Reads an entry with a cap, not trusting the declared `file_size`.
 
-    Зип-бомба: 261 КБ архива с заниженным заголовком распаковывались в
-    510 МиБ одним `z.read()` (аудит-17, H-1).
+    A zip bomb: a 261 KB archive with a lowered header unpacked to 510 MiB
+    with one `z.read()` (audit 17, H-1).
     """
     limit = _member_limit(name)
     with z.open(name) as f:
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise ValueError(f"{name}: распакованный размер больше {limit} байт")
+        raise ValueError(f"{name}: unpacked size exceeds {limit} bytes")
     return data
 
 
 def read_block_bytes(data: bytes) -> tuple[dict, dict, list[dict], set]:
-    """Разбирает zip-блок из памяти (для пиров и тестов)."""
+    """Parses a zip block from memory (for peers and tests)."""
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         _zip_guard(z)
         names = set(z.namelist())
@@ -1982,13 +1982,13 @@ def read_block_bytes(data: bytes) -> tuple[dict, dict, list[dict], set]:
 
 
 def read_block(path: str) -> tuple[dict, dict, list[dict], set]:
-    """Возвращает (header, dft, txs, имена файлов) из zip-блока."""
+    """Returns (header, dft, txs, file names) from a zip block."""
     with open(path, "rb") as f:
         return read_block_bytes(f.read())
 
 
 def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
-    """Добавляет выходы транзакции в UTXO (мусорную сумму считаем нулём)."""
+    """Adds transaction outputs to UTXO (a garbage value counts as zero)."""
     for vout, out in enumerate(tx.get("outputs") or []):
         if not isinstance(out, dict):
             continue
@@ -2010,23 +2010,23 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     problems = []
     coinbases = [t for t in txs if t.get("type") == "coinbase"]
     if len(coinbases) != 1:
-        problems.append(f"{label}: coinbase-транзакций {len(coinbases)}, ожидается 1")
+        problems.append(f"{label}: {len(coinbases)} coinbase transactions, 1 expected")
     transfers = [t for t in txs if t.get("type") != "coinbase"]
     if len(transfers) > MAX_TXS_PER_BLOCK:
-        problems.append(f"{label}: {len(transfers)} переводов > {MAX_TXS_PER_BLOCK}")
+        problems.append(f"{label}: {len(transfers)} transfers > {MAX_TXS_PER_BLOCK}")
 
     # Выходы применяются ПО ХОДУ цикла: транзакция может тратить выход
-    # предыдущей транзакции ЭТОГО же блока (в Bitcoin это норма). Раньше они
-    # добавлялись после цикла, поэтому такой блок не проходил собственную
-    # проверку и уезжал в .bad, хотя мемпул его собирал.
+    # of the previous transaction of THIS block (normal in Bitcoin). They used
+    # to be added after the loop, so such a block failed its own check and went
+    # to .bad even though the mempool assembled it.
     #
-    # Чужой словарь не портим: вызывающий передаёт свой UTXO-снимок
-    # (utxo_before), и он должен остаться неизменным. add_outputs=True —
-    # режим построения UTXO (utxo_set), там мутация и нужна.
+    # Do not spoil a foreign dict: the caller passes its own UTXO snapshot
+    # (utxo_before), and it must stay unchanged. add_outputs=True is the UTXO
+    # building mode (utxo_set), where mutation is the point.
     if add_outputs:
         work = utxo
     elif isinstance(utxo, chain_index.UtxoView):
-        work = utxo.child()        # изменения не должны утечь в индекс
+        work = utxo.child()        # changes must not leak into the index
     else:
         work = dict(utxo)
 
@@ -2035,39 +2035,39 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     bad_sigs = 0
     for tx in txs:
         problems_before = len(problems)
-        # Форма до любых дорогих проверок: неизвестное поле — это либо мусор,
-        # либо попытка раздуть блок (аудит-11, F-01).
+        # Shape before any expensive checks: an unknown field is either garbage or
+        # an attempt to bloat the block (audit 11, F-01).
         problems.extend(f"{label}: {p}" for p in tx_shape_problems(tx))
         if system is not None and tx.get("chain") != system:
-            # Транзакция для другой цепочки: проверку продолжаем (нужен полный
-            # список проблем), но блок всё равно будет отвергнут.
-            problems.append(f"{label}: транзакция из другой цепочки "
+            # Transaction for another chain: keep checking (a full problem list is
+            # needed), but the block will be rejected anyway.
+            problems.append(f"{label}: transaction from another chain "
                             f"({tx.get('chain')!r} != {system!r})")
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
-            problems.append(f"{label}: txid транзакции не совпадает с содержимым")
+            problems.append(f"{label}: txid does not match the content")
         if tid in seen_tids:
-            # Один и тот же txid дважды — это либо дубль работы, либо попытка
-            # раздуть блок (аудит-7, L1).
-            problems.append(f"{label}: txid {str(tid)[:12]}… повторяется в блоке")
+            # The same txid twice is either duplicate work or an attempt to bloat the
+            # block (audit 7, L1).
+            problems.append(f"{label}: txid {str(tid)[:12]}... repeats in the block")
         seen_tids.add(tid)
         problems.extend(f"{label}: {p}" for p in invalid_outputs(tx))
         outputs = tx.get("outputs")
         if not isinstance(outputs, list) or not outputs:
-            problems.append(f"{label}: у транзакции нет выходов")
+            problems.append(f"{label}: the transaction has no outputs")
         if tx.get("type") == "coinbase":
-            # Форма coinbase-входа: ровно один {"coinbase": "block-NNNNNN"}
-            # и именно этой высоты. 30k заглушек раздували блок без смысла
+            # Coinbase input shape: exactly one {"coinbase": "block-NNNNNN"} and exactly
+            # this height. 30k stubs bloated a block for nothing (audit 14, L-02).
             # (аудит-14, L-02).
             cb_inputs = tx.get("inputs")
             want = f"block-{int(height):06d}" if height is not None else None
             if (not isinstance(cb_inputs, list) or len(cb_inputs) != 1
                     or not isinstance(cb_inputs[0], dict)
                     or set(cb_inputs[0]) != {"coinbase"}):
-                problems.append(f"{label}: coinbase: нужен ровно один вход "
+                problems.append(f"{label}: coinbase: exactly one input required "
                                 f"{{\"coinbase\": \"block-NNNNNN\"}}")
             elif not isinstance(cb_inputs[0]["coinbase"], str):
-                problems.append(f"{label}: coinbase.inputs[0].coinbase — не строка")
+                problems.append(f"{label}: coinbase.inputs[0].coinbase is not a string")
             elif want is not None and cb_inputs[0]["coinbase"] != want:
                 problems.append(f"{label}: coinbase.inputs[0].coinbase "
                                 f"{cb_inputs[0]['coinbase']!r} != {want!r}")
@@ -2076,31 +2076,31 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
 
         inputs = tx.get("inputs")
         if not isinstance(inputs, list) or not inputs:
-            # Пустой transfer (0 входов, 0 выходов) проходил раньше и давал
-            # блок из мусорных tx с одинаковым txid (аудит-7, L1).
-            problems.append(f"{label}: у перевода нет входов")
+            # An empty transfer (0 inputs, 0 outputs) used to pass and gave a block of
+            # garbage txs with the same txid (audit 7, L1).
+            problems.append(f"{label}: the transfer has no inputs")
         elif len(inputs) > MAX_INPUTS_PER_TX:
-            problems.append(f"{label}: входов {len(inputs)} > {MAX_INPUTS_PER_TX}")
+            problems.append(f"{label}: {len(inputs)} inputs > {MAX_INPUTS_PER_TX}")
             continue
         total_in = 0
         for i in inputs or []:
             if bad_sigs >= MAX_BAD_SIGNATURES:
-                problems.append(f"{label}: неверных подписей больше "
-                                f"{MAX_BAD_SIGNATURES} — проверка прекращена")
+                problems.append(f"{label}: more than {MAX_BAD_SIGNATURES} bad signatures - "
+                                f"verification stopped")
                 break
             key = _input_key(i)
             if key is None:
-                problems.append(f"{label}: вход {str(i)[:40]}… некорректен "
-                                f"(нужен txid 64 hex и целый vout >= 0)")
+                problems.append(f"{label}: input {str(i)[:40]}... is malformed "
+                                f"(txid must be 64 hex and vout an integer >= 0)")
                 continue
             if key not in work:
-                problems.append(f"{label}: вход {key} ссылается на неизвестный/потраченный выход")
+                problems.append(f"{label}: input {key} references an unknown/spent output")
                 continue
             info = work.pop(key)
             total_in += info["value"]
             if (height is not None and info.get("coinbase")
                     and height - int(info.get("height") or 0) < COINBASE_MATURITY):
-                problems.append(f"{label}: вход {key} — незрелый coinbase "
+                problems.append(f"{label}: input {key} is an immature coinbase "
                                 f"({height} - {info.get('height')} < {COINBASE_MATURITY})")
 
             policy = _policy_or_legacy(info)

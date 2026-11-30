@@ -222,7 +222,7 @@ def test_double_spend_same_block():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), t1, t2])
         v = chain.verify_chain(d, "Cu")
         expect_problem("двойная трата одного входа в блоке", v,
-                       "неизвестный/потраченный")
+                       "unknown/spent")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
