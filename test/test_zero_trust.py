@@ -203,7 +203,7 @@ def worker_tests():
         return res
 
     cp2k_runner.run_dft_for_single_structure = fake_runner
-    main.CONFIG["e_isolated_atom"] = -1000.0  # как будто её посчитал мастер
+    main.CONFIG["e_isolated_atom"] = -1000.0  # as if the master computed it
     try:
         cfg = main.task_cfg_payload(main.CONFIG)
         cfg["output_dir"] = tempfile.mkdtemp(prefix="worker_scratch_")
@@ -368,7 +368,7 @@ def fake_verify_state(coords, wfn_path, cfg, project="master_state", max_scf=Non
         res["reason"] = "CP2K warned about an incompatible restart: " + c["warnings"][0]
         return res
     if not c["converged"]:
-        res["reason"] = f"состояние не доводится до сходимости за {max_scf} шагов"
+        res["reason"] = f"the state does not converge within {max_scf} steps"
         return res
     res.update({"ok": True, "energy_ev": c["energy_ev"],
                 "energy_hartree": c["energy_ev"] / 27.211386,
@@ -384,7 +384,7 @@ def restart_tests():
         # 1) Cu2 fixture (nao=50, nspin=2, n_occ=11) - an exact copy of the real file structure
         p = os.path.join(tmp, "cu2-RESTART.wfn")
         size = make_wfn(p, nspin=2, nao=50, n_occ=11)
-        check("the fixture reproduces the size of a real Cu2 wfn (9516 bytes)", size == 9516, f"{size} байт")
+        check("the fixture reproduces the size of a real Cu2 wfn (9516 bytes)", size == 9516, f"{size} bytes")
         head = cp2k_runner.parse_wfn_header(p)
         check("header parse: ok/nao/nspin/columns",
               head["ok"] and head["nao"] == 50 and head["nspin"] == 2 and head["columns"] == 22,
@@ -1630,7 +1630,7 @@ def audit3_tests():
         # ---------- F1: a compressed blob must be unpacked for CP2K ----------
         wfn = os.path.join(tmp, "state.wfn")
         with open(wfn, "wb") as f:
-            f.write(b"CP2K-WFN" + b"\x00" * 20000)     # хорошо сжимается
+            f.write(b"CP2K-WFN" + b"\x00" * 20000)     # compresses well
         sha, rel = chain.store_blob(edir, wfn)
         stored = chain.blob_path(edir, rel)
         with open(stored, "rb") as f:
@@ -1659,7 +1659,7 @@ def audit3_tests():
         cp2k_runner.verify_state_from_wfn = fake_verify
         with open(bpath, "rb") as f:
             block_bytes = f.read()
-        os.remove(bpath)     # «чужой» блок приходит на пустую цепочку
+        os.remove(bpath)     # a "foreign" block arrives on an empty chain
         ok, why = main._accept_peer_block("http://127.0.0.1:1", 1,
                                           chain.ZERO_HASH, block_bytes)
         check("F1: a peer block with a compressed blob is accepted", ok, why[:2])
@@ -1687,9 +1687,9 @@ def audit3_tests():
         ):
             try:
                 worker._local_cfg(bad_cfg, tmp, os.path.join(tmp, "res"))
-                check(f"F2: {name} отклонена", False)
+                check(f"F2: {name} rejected", False)
             except Exception:
-                check(f"F2: {name} отклонена", True)
+                check(f"F2: {name} rejected", True)
 
         # ---------- F3: announce single-flight ----------
         main._SYNC_ACTIVE.clear()
@@ -1913,7 +1913,7 @@ def audit12_tests():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # M-03: gossip ограничивает и принятые, и кандидатов
+    # M-03: gossip limits both accepted and candidate addresses
     class _R:
         status_code = 200
 
@@ -1947,7 +1947,7 @@ def audit12_tests():
         main._persist_peers, main._persist_candidates = old_p1, old_p2
         main.CONFIG["peers"] = saved_peers
 
-    # L-01: словарь тикетов ограничен
+    # L-01: the ticket dictionary is bounded
     main._STATE_TICKETS.clear()
     for _ in range(10_100):
         main._issue_state_ticket("w")
@@ -1958,7 +1958,7 @@ def audit12_tests():
 
 def audit14_tests():
     print("\n--- 43. Audit 14: observables, coinbase input, UTXO invariant ---")
-    # H-03: энергия в двух единицах обязана сходиться
+    # H-03: energy in two units must agree
     bad = {"energy_hartree": -1.0, "energy_ev": -1.0}
     check("H-03: energy_hartree disagrees with energy_ev",
           any("energy_hartree" in p for p in chain.dft_number_problems(bad)),
@@ -1972,7 +1972,7 @@ def audit14_tests():
           and main._compare_numbers([1, 2], [1, 2], 0.1)[0]
           and not main._compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
 
-    # L-02: у coinbase ровно один вход-заглушка нужной высоты
+    # L-02: a coinbase has exactly one stub input of the right height
     cb1 = chain.make_coinbase(1, bech("c"))
     two = dict(cb1, inputs=[{"coinbase": "block-000001"},
                             {"coinbase": "block-000001"}])
@@ -1984,7 +1984,7 @@ def audit14_tests():
     check("L-02: a coinbase input of the wrong height is rejected",
           any("block-000001" in p for p in probs), probs[:2])
 
-    # M-02: логическая порча UTXO-таблицы перестраивается по count/sum
+    # M-02: logical corruption of the UTXO table is rebuilt by count/sum
     import sqlite3
     import chain_index
     tmp = tempfile.mkdtemp(prefix="utxo_inv_")
@@ -2014,7 +2014,7 @@ def audit14_tests():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # M-01: недоступный пир не опрашивается каждый цикл
+    # M-01: an unreachable peer is not polled every cycle
     old_sync = main.sync_from_peer
     saved_peers = list(main.CONFIG.get("peers") or [])
     try:
@@ -2033,7 +2033,7 @@ def audit14_tests():
 
 def audit15_tests():
     print("\n--- 44. Audit 15: blobs GC, multiplicity, admin-SSRF ---")
-    # H-01: GC удаляет непривязанные blobs и не трогает используемые
+    # H-01: the GC removes unreferenced blobs and does not touch used ones
     tmp = tempfile.mkdtemp(prefix="blob_gc_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -2060,7 +2060,7 @@ def audit15_tests():
         main._BLOB_PENDING.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # L-02: multiplicity пинится в verify_chain
+    # L-02: multiplicity is pinned in verify_chain
     tmp = tempfile.mkdtemp(prefix="mult_")
     try:
         sha = "a" * 64
@@ -2088,7 +2088,7 @@ def audit15_tests():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # L-06: пир не ходит в админ-API
+    # L-06: a peer does not reach the admin API
     try:
         main._peer_get("http://127.0.0.1:8000/admin/peers", timeout=1)
         blocked = False
@@ -2096,7 +2096,7 @@ def audit15_tests():
         blocked = True
     check("L-06: an admin path for a peer is forbidden", blocked)
 
-    # L-03: completed_tasks не растёт без предела
+    # L-03: completed_tasks does not grow without a bound
     main.completed_tasks.clear()
     for i in range(20_100):
         main._mark_completed(f"s{i}")
@@ -2104,7 +2104,7 @@ def audit15_tests():
           len(main.completed_tasks))
     main.completed_tasks.clear()
 
-    # M-02: остаток квоты состояния считается
+    # M-02: the state quota remainder is computed
     main._STATE_HITS.clear()
     main._STATE_HITS_IP.clear()
     main._STATE_HITS_ALL.clear()
@@ -2114,7 +2114,7 @@ def audit15_tests():
 
 def audit16_tests():
     print("\n--- 45. Audit 16: branch n_atoms, admin filter, quota reserve ---")
-    # H-01: verify_block умеет сверять n_atoms с расписанием
+    # H-01: verify_block can compare n_atoms with the schedule
     tmp = tempfile.mkdtemp(prefix="n_atoms_")
     try:
         sha = "a" * 64
@@ -2137,15 +2137,15 @@ def audit16_tests():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # L-01: фильтр админ-пути по декодированным сегментам
+    # L-01: admin-path filter over decoded segments
     for bad in ("http://127.0.0.1:8000/%61dmin/peers",
                 "http://h//admin/peers",
                 "http://h/./admin/peers"):
-        check(f"L-01: {bad} запрещён", not main._peer_url_ok(bad))
+        check(f"L-01: {bad} is forbidden", not main._peer_url_ok(bad))
     check("L-01: a public path is allowed",
           main._peer_url_ok("http://h/chain/height"))
 
-    # L-02: резерв квоты и возврат остатка
+    # L-02: quota reserve and remainder return
     main._STATE_HITS.clear()
     main._STATE_HITS_IP.clear()
     main._STATE_HITS_ALL.clear()
@@ -2163,7 +2163,7 @@ def audit16_tests():
 
 def audit17_tests():
     print("\n--- 46. Audit 17: zip cap, body slots, tx dedup, proxy ---")
-    # H-1: чтение записи с потолком (большой dft не распаковывается целиком)
+    # H-1: reading an entry with a cap (a large dft is not unpacked entirely)
     import io as _io
     import zipfile as _zip
     buf = _io.BytesIO()
@@ -2177,10 +2177,10 @@ def audit17_tests():
         heavy = False
     check("H-1: an entry above the limit is not read", not heavy)
 
-    # H-2: таймаут чтения тела объявлен
+    # H-2: the body read timeout is declared
     check("H-2: the body read timeout is set", main.BODY_READ_TIMEOUT > 0)
 
-    # M-2: за прокси loopback не считается локальным
+    # M-2: behind a proxy loopback is not considered local
     class _Req:
         client = type("C", (), {"host": "127.0.0.1"})()
         headers = {"x-forwarded-for": "1.2.3.4"}
@@ -2193,7 +2193,7 @@ def audit17_tests():
           not main._is_loopback_client(_Req())
           and main._is_loopback_client(_ReqLocal()))
 
-    # M-1: реплей известной tx не идёт в проверку заново
+    # M-1: a replay of a known tx does not go through verification again
     tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
           "chain": chain.chain_name(main.CONFIG["output_dir"]),
           "inputs": [{"txid": "ab" * 32, "vout": 0,
@@ -2208,12 +2208,12 @@ def audit17_tests():
           r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
     main.MEMPOOL.clear()
 
-    # L-2: неизвестный type отвергается формой
+    # L-2: an unknown type is rejected by shape
     check("L-2: a type outside transfer/coinbase is rejected",
           bool(chain.tx_shape_problems({"type": "foo", "inputs": [],
                                         "outputs": []})))
 
-    # M-4: кадры экспортируются из блоков идемпотентно
+    # M-4: frames are exported from blocks idempotently
     tmp = tempfile.mkdtemp(prefix="frames_")
     saved = {k: main.CONFIG.get(k) for k in ("output_dir", "frames_dir")}
     try:
@@ -2263,7 +2263,7 @@ def dft_units_tests():
             ok = False
         except ValueError:
             ok = True
-        check(f"parse отвергает {bad!r}", ok)
+        check(f"parse rejects {bad!r}", ok)
 
 
 def audit4_tests():
@@ -2301,7 +2301,7 @@ def audit4_tests():
         data1 = open(p1, "rb").read()
         os.remove(p1)
 
-        # ---------- M1: подкрашенные силы ----------
+        # ---------- M1: tinted forces ----------
         def forces(shift):
             def fake(coords, wfn_path, cfg, project=None, **kw):
                 return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
@@ -2326,9 +2326,9 @@ def audit4_tests():
             if b["seq"] == 1:
                 os.remove(b["path"])
 
-        # ---------- v9: сборка не гейт, числа — да ----------
-        # Тот же кадр, но блок собран «другой сборкой»: принимаем по числам,
-        # потому что проверка идёт пересчётом от .wfn, а не по версии CP2K.
+        # ---------- v9: the build is not a gate, the numbers are ----------
+        # The same frame, but the block is assembled by "another build": accepted by numbers,
+        # because verification recomputes from the .wfn, not by the CP2K version.
         p1b = chain.write_block(edir, "Cu", 2, sha, rel,
                                 [chain.make_coinbase(1, master)],
                                 cp2k_version="x",
@@ -2346,7 +2346,7 @@ def audit4_tests():
             if b["seq"] == 1:
                 os.remove(b["path"])
 
-        # ---------- H2: виды атомов блока доходят до пересчёта ----------
+        # ---------- H2: block atom species reach the recomputation ----------
         seen_cfg = {}
 
         def capture(coords_, wfn_path, cfg_, project=None, **kw):
@@ -2365,7 +2365,7 @@ def audit4_tests():
             if b["seq"] == 1:
                 os.remove(b["path"])
 
-        # ---------- M1: verify_chain не слабее verify_block ----------
+        # ---------- M1: verify_chain is not weaker than verify_block ----------
         bad_dft = {"energy_ev": -1.5, "geometry": dft1["geometry"],
                    "species": ["Ag", "Ag"]}
         p_bad = chain.write_block(edir, "Cu", 2, sha, rel,
@@ -2383,7 +2383,7 @@ def audit4_tests():
               vbad["problems"][:3])
         os.remove(p_bad)
 
-        # ---------- L1: мемпул и блок считают вход одинаково ----------
+        # ---------- L1: mempool and block count inputs the same way ----------
         cb_x = chain.make_coinbase(1, master, chain.COINBASE_VALUE)
         tx_str = {"type": "transfer",
                   "inputs": [{"txid": chain.txid_of(cb_x), "vout": "0"}],
@@ -2397,7 +2397,7 @@ def audit4_tests():
         check("L1: vout as a string is rejected by the mempool",
               (not ok_tx) and pr_tx, pr_tx[:2])
 
-        # ---------- H1: JSON-бомба блока ----------
+        # ---------- H1: a block JSON bomb ----------
         bomb_tx = {"type": "transfer", "inputs": [],
                    "outputs": [{} for _ in range(chain.MAX_OUTPUTS_PER_TX + 10)]}
         probs_b = chain.invalid_outputs(bomb_tx)
@@ -2416,7 +2416,7 @@ def audit4_tests():
             heavy = False
         check("H1: dft.json above the limit is rejected", not heavy)
 
-        # ---------- H2: лимит входов до криптографии ----------
+        # ---------- H2: input limit before cryptography ----------
         many_in = {"type": "transfer", "chain": chain.chain_name(edir),
                    "inputs": [{"txid": "ab" * 32, "vout": i}
                               for i in range(chain.MAX_INPUTS_PER_TX + 1)],
@@ -2427,7 +2427,7 @@ def audit4_tests():
         check("H2: too many inputs are rejected",
               (not ok_many) and any("inputs >" in p for p in pr_many), pr_many[:2])
 
-        # ---------- M3: тело tx ограничено ----------
+        # ---------- M3: the tx body is limited ----------
         big_tx = {"type": "transfer",
                   "inputs": [{"txid": "ab" * 32, "vout": 0}],
                   "outputs": [{"value": 1, "address": master}],
@@ -2435,7 +2435,7 @@ def audit4_tests():
         check("M3: a tx body above the limit is rejected",
               main._tx_shape_problem(big_tx) is not None)
 
-        # ---------- M5: REG_NONCES соблюдает лимит ----------
+        # ---------- M5: REG_NONCES respects the limit ----------
         main._REG_NONCES.clear()
         for _ in range(main.REG_NONCE_MAX + 500):
             main._issue_registration_nonce()
@@ -2443,7 +2443,7 @@ def audit4_tests():
               len(main._REG_NONCES) <= main.REG_NONCE_MAX,
               len(main._REG_NONCES))
 
-        # ---------- H3: длина ветки реорга ограничена ----------
+        # ---------- H3: the reorg branch length is bounded ----------
         main._BAD_PEERS.clear()
         res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
                                          main.REORG_MAX_BLOCKS + 5)
@@ -2453,7 +2453,7 @@ def audit4_tests():
               res_reorg)
         main._BAD_PEERS.clear()
 
-        # ---------- M3: карантин на отказ DFT ----------
+        # ---------- M3: quarantine on a DFT refusal ----------
         main._BAD_PEERS.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
                                                              "reason": "SCF"}
@@ -2462,7 +2462,7 @@ def audit4_tests():
         check("M3: a DFT refusal quarantines the peer",
               (not ok) and "http://peer3:8000" in main._BAD_PEERS, why[:2])
 
-        # ---------- L4: verify_block без utxo на блоке с переводом ----------
+        # ---------- L4: verify_block without utxo on a block with a transfer ----------
         cp2k_runner.verify_state_from_wfn = forces(0.0)
         p1 = chain.write_block(edir, "Cu", 2, sha, rel,
                                [chain.make_coinbase(1, master)],
@@ -2484,12 +2484,12 @@ def audit4_tests():
                                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                                dft=dft2, nonce=4, atom_diameter=2.56,
                                composition={"Cu": 1})
-        v = chain.verify_block(edir, p2)          # без utxo= — как в API/CLI
+        v = chain.verify_block(edir, p2)          # without utxo= - as in the API/CLI
         check("L4: verify_block without utxo does not reject its own transfer",
               v["ok"], v["problems"][:2])
 
-        # ---------- L1: диаметр один на цепочку ----------
-        # геометрия под ДРУГОЙ диаметр: иначе write_block справедливо ругается
+        # ---------- L1: one diameter per chain ----------
+        # geometry for ANOTHER diameter: otherwise write_block rightly complains
         hdr3 = {"prev_id": chain.previous_hash(edir, 3), "nonce": 5,
                 "n_atoms": 2, "dim": chain.consensus.dim_for_height(2),
                 "atom_diameter": 2.9, "system": "Cu",
@@ -2514,7 +2514,7 @@ def audit4_tests():
               any("atom_diameter" in p for p in problems), problems[:2])
         os.remove(p3)
 
-        # ---------- v9: химия (базис/потенциал) — часть консенсуса ----------
+        # ---------- v9: chemistry (basis/potential) is part of consensus ----------
         hdr0, _dd0, _tt0, _nn0 = chain.read_block(p1)
         check("v9: chemistry (basis/potential/valence) in the header",
               hdr0.get("chemistry") == {
@@ -2537,7 +2537,7 @@ def audit4_tests():
                   for x in chain.validate_header(
                       dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
                                                        valence=9)}))))
-        # База для «другого базиса» в цепочке: та же геометрия, другая химия.
+        # A base for "another basis" in the chain: same geometry, another chemistry.
         hdr4 = {"prev_id": chain.previous_hash(edir, 3), "nonce": 6,
                 "n_atoms": 2, "dim": chain.consensus.dim_for_height(2),
                 "atom_diameter": 2.56, "system": "Cu",
@@ -2569,7 +2569,7 @@ def audit4_tests():
         check("L2: keys.db in WAL", str(mode).lower() == "wal", mode)
         check("L2: busy_timeout is set", int(busy) == 5000, busy)
 
-        # ---------- канонизация: один и тот же блок — один block_id ----------
+        # ---------- canonicalisation: the same block gives one block_id ----------
         header1, _d1, _t1, _n1 = chain.read_block(p1)
         check("canonicalisation: the block diameter is a string with 3 decimals",
               header1.get("atom_diameter") == "2.560",
@@ -2600,8 +2600,8 @@ def audit4_tests():
               chain.consensus.MIN_DIAMETER_ANG == 0.5
               and chain.consensus.canonical_diameter_text(0.5) == "0.500",
               chain.consensus.MIN_DIAMETER_ANG)
-        # Точность диаметра — 3 знака и именно УСЕЧЕНИЕМ: 2.5689 -> 2.568,
-        # а не 2.569. Округление молча меняло бы распределение геометрий.
+        # Diameter precision is 3 decimals and by TRUNCATION: 2.5689 -> 2.568,
+        # not 2.569. Rounding would silently shift the geometry distribution.
         check("canonicalisation: the diameter has exactly 3 decimals",
               chain.consensus.DIAMETER_DECIMALS == 3,
               chain.consensus.DIAMETER_DECIMALS)
@@ -2634,8 +2634,8 @@ def audit4_tests():
               chain.consensus.canonical_diameter_text(2.56) == "2.560"
               and chain.consensus.canonical_diameter_text("2.56") == "2.560",
               chain.consensus.canonical_diameter_text(2.56))
-        # Разбор по десятичной записи: float-арифметика на границе 2.9999
-        # даёт то 2999, то 3000 в зависимости от двоичного представления.
+        # Parsing by decimal representation: float arithmetic at the 2.9999 boundary
+        # gives 2999 or 3000 depending on the binary representation.
         check("canonicalisation: thousandth boundaries do not depend on float noise",
               chain.consensus.canonical_diameter(2.9999) == 2.999
               and chain.consensus.canonical_diameter("2.9999") == 2.999,
@@ -2650,7 +2650,7 @@ def audit4_tests():
         check("canonicalisation: the canonical profile is accepted",
               not chain.consensus.profile_mismatch(dict(header1["cp2k_params"])))
 
-        # ---------- L3: лимиты тела ----------
+        # ---------- L3: body limits ----------
         check("L3: a normal JSON request is limited to 8 MB",
               main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
         check("L3: /tx/submit is limited to 1 MB",
@@ -2687,7 +2687,7 @@ def audit5_tests():
             f.write(b"CP2K-WFN" + b"\x00" * 20000)
         sha, rel = chain.store_blob(edir, wfn)
 
-        # ---------- H5: сами проверки чисел ----------
+        # ---------- H5: the number checks themselves ----------
         nan = float("nan")
         check("H5: NaN in energy is caught",
               chain.dft_number_problems({"energy_ev": nan}) ==
@@ -2777,9 +2777,9 @@ def audit5_tests():
         check("H5: a peer block with NaN in gap is not accepted",
               (not ok) and any("homo_lumo_gap_ev" in w for w in why), why[:2])
 
-        # ---------- M1: чужой диаметр — отказ при приёме, а не в verify_chain ----------
+        # ---------- M1: a foreign diameter is a refusal on acceptance, not in verify_chain ----------
         main._BAD_PEERS.clear()
-        cp2k_runner.verify_state_from_wfn = nan_energy   # сюда не должно дойти
+        cp2k_runner.verify_state_from_wfn = nan_energy   # must not reach here
         ok, why = main._accept_peer_block("http://diam:8000", 2, head1,
                                           block2(2.9, {}, 14))
         check("M1: a peer block with a foreign atom_diameter is not accepted",
@@ -2820,7 +2820,7 @@ def audit5_tests():
               any("coinbase.height" in p for p in probs), probs[:2])
         os.remove(p_reuse)
 
-        # ---------- L3: worker_id из тела запроса ----------
+        # ---------- L3: worker_id from the request body ----------
         main.pending_tasks.clear()
         main.active_tasks.clear()
         main.completed_tasks.clear()
@@ -2897,7 +2897,7 @@ def transport_ticket_tests():
     finally:
         main._SECURE_TRANSPORT, main.MASTER_BIND = saved
 
-    # ---------- маршрут /submit-state ----------
+    # ---------- route /submit-state ----------
     main.registered_workers.clear()
     reg = main._register_worker("b", None, None)
     wid, sess = reg["worker_id"], reg["session"]
@@ -2970,7 +2970,7 @@ def worker_profile_tests():
           cp2k_runner._species_list(2, {"species": ["Cu", "Al"], "element": "Cu"})
           == ["Cu", "Al"])
 
-    # print_level/omp_threads — локальные: задание их не переопределяет
+    # print_level/omp_threads are local: the task does not override them
     task_cfg = dict(base, print_level="DEBUG", omp_threads=8)
     cfg = worker._local_cfg(task_cfg, "/workspace", "/tmp/res_c")
     local = worker._config_defaults()
@@ -2985,7 +2985,7 @@ def worker_profile_tests():
           and cfg.get("eps_scf") == cp2k_runner.CP2K_PARAMS["eps_scf"],
           (cfg.get("cutoff"), cfg.get("eps_scf")))
 
-    # species: несовпадение длины — явная ошибка до CP2K
+    # species: a length mismatch is an explicit error before CP2K
     ok, data = worker.run_task(
         {"struct_id": "n2_d3_0000", "n_atoms": 2, "dim": 3,
          "geometry": coords, "species": ["Cu"]}, cfg,
@@ -3002,7 +3002,7 @@ def audit5_d_tests():
     try:
         main.CONFIG["output_dir"] = tmp
 
-        # ---------- D1: транзакция тратит выход предыдущей в том же блоке ----------
+        # ---------- D1: a transaction spends an output of the previous one in the same block ----------
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
         addr = crypto.address_from_public(pub)
@@ -3055,7 +3055,7 @@ def audit5_d_tests():
         check("D1: without a coinbase the block is still invalid",
               any("coinbase" in p for p in bad), bad[:2])
 
-        # ---------- D3: глубина поиска предка ----------
+        # ---------- D3: ancestor search depth ----------
         calls = {"n": 0}
         real_fetch = main._fetch_block
         main._fetch_block = lambda peer, seq: (calls.__setitem__("n", calls["n"] + 1)
@@ -3065,12 +3065,12 @@ def audit5_d_tests():
             main.FORK_SEARCH_MAX_DEPTH = 3
             anc = main._find_fork_ancestor("http://fake:8000", 100)
             check("D3: the ancestor search is bounded by depth", anc is None and calls["n"] <= 3,
-                  f"anc={anc}, вызовов {calls['n']}")
+                  f"anc={anc}, calls {calls['n']}")
         finally:
             main._fetch_block = real_fetch
             main.FORK_SEARCH_MAX_DEPTH = old_depth
 
-        # ---------- D5: лимиты ----------
+        # ---------- D5: limits ----------
         check("D5: /submit-state is not buffered", not main._needs_body_guard("/submit-state"))
         check("D5: /tx/submit is buffered with a limit", main._needs_body_guard("/tx/submit"))
         check("D5: an unknown path is not buffered", not main._needs_body_guard("/nope"))
@@ -3115,7 +3115,7 @@ def ready_quota_v2_tests():
         def reg(name, ip):
             return main._register_worker(name, None, None, ip=ip)["worker_id"]
 
-        # --- бюджет узла ---
+        # --- node budget ---
         main.READY_QUOTA_PER_HOUR = 100
         main.READY_QUOTA_PER_IP_PER_HOUR = 100
         main.READY_QUOTA_TOTAL_PER_HOUR = 2
@@ -3132,12 +3132,12 @@ def ready_quota_v2_tests():
         check("D2: a refusal does not spend the budget (a repeat is refused too)",
               not main._ready_quota_ok(w3))
 
-        # --- квота на IP ---
+        # --- per-IP quota ---
         main.READY_QUOTA_TOTAL_PER_HOUR = 100
         main.READY_QUOTA_PER_IP_PER_HOUR = 2
         main._reset_ready_quota()
         a = reg("q4", "10.1.0.1")
-        b = reg("q5", "10.1.0.1")          # другой ключ, тот же IP
+        b = reg("q5", "10.1.0.1")          # another key, the same IP
         c = reg("q6", "10.1.0.2")
         check("D2: two workers from one IP are within the IP quota",
               main._ready_quota_ok(a) and main._ready_quota_ok(b))
@@ -3365,8 +3365,8 @@ def chain_utxo_index_tests():
             q1 = mk2(1, 31, "d" * 64, chain.ZERO_HASH)
             q1id = chain.read_block(q1)[0]["block_id"]
             q2 = mk2(2, 32, "d" * 64, q1id)
-            chain.utxo_set(d2)              # прогрев: UTXO применён до seq 2
-            shutil.copyfile(q2, q1)         # подменяем блок 1 (верхушка та же)
+            chain.utxo_set(d2)              # warm-up: UTXO applied up to seq 2
+            shutil.copyfile(q2, q1)         # substitute block 1 (the tip is the same)
             check("L2: a block substitution in the middle is caught by the index",
                   chain.utxo_set(d2) == chain.utxo_set_files(d2))
             # ---------- L3: the block list comes from files, not the index ----------
@@ -3402,7 +3402,7 @@ def audit6_tests():
         bomb = os.path.join(chain.blobs_dir(edir), "bomb.wfn")
         with gzip.open(bomb, "wb", compresslevel=9) as f:
             chunk = b"\x00" * (1 << 20)
-            for _ in range(200):           # 200 МиБ нулей -> ~200 КБ на диске
+            for _ in range(200):           # 200 MiB of zeros -> ~200 KB on disk
                 f.write(chunk)
         compressed = os.path.getsize(bomb)
         hint = chain.gzip_isize(bomb)
@@ -3483,7 +3483,7 @@ def audit6_tests():
                "atom_diameter": 2.56, "system": "Cu",
                "composition": {"Cu": 1}}
         cb = chain.make_coinbase(1, bech("a"))
-        cb["outputs"].append({"value": 5})          # выход без адреса
+        cb["outputs"].append({"value": 5})          # an output without an address
         cb["txid"] = chain.txid_of(cb)
         p = chain.write_block(edir, "Cu", 2, sha, rel, [cb],
                               cp2k_version="x", cp2k_build="",
@@ -3538,7 +3538,7 @@ def audit6_tests():
             "valid": True, "reason": "", "energy_ev": -1.0, "gap": None,
             "mag": None, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2, "props": {},
             "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
-        main._write_chain_block = lambda *a, **k: None      # блок НЕ собран
+        main._write_chain_block = lambda *a, **k: None      # block NOT assembled
         try:
             r = main.submit_result(main.TaskResult(
                 worker_id=wid, session=sess, struct_id=issued["struct_id"],
@@ -3794,8 +3794,8 @@ def config_help_tests():
         missing = sorted(keys - marked)
         empty = sorted(k for k in marked
                        if not str((helps.get(section) or {}).get(k) or "").strip())
-        check(f"cluster.{section}: help у всех ключей", not missing, missing)
-        check(f"cluster.{section}: help непустой", not empty, empty)
+        check(f"cluster.{section}: help for all keys", not missing, missing)
+        check(f"cluster.{section}: help is not empty", not empty, empty)
 
     check("no duplicate print_level/omp_threads at the top level",
           "print_level" not in raw and "omp_threads" not in raw,
@@ -4098,8 +4098,8 @@ def audit8_tests():
         hb = chain.read_block(pb)[0]["block_id"]
         dirty = signed([{"txid": chain.txid_of(cb), "vout": 0}],
                        [{"value": 1_000, "address": addr}], d2)
-        dirty["inputs"][0]["signature"] = "00" * 64      # битая подпись
-        dirty["txid"] = chain.txid_of(dirty)             # txid без подписей
+        dirty["inputs"][0]["signature"] = "00" * 64      # broken signature
+        dirty["txid"] = chain.txid_of(dirty)             # txid without signatures
         cb_big = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 1_001)
         p_big = block(d2, 2, 112, hb, [cb_big, dirty])
         v_big = chain.verify_block(d2, p_big)
@@ -4275,7 +4275,7 @@ def audit8_tests():
                                  "composition": {"Cu": 1}})
             got = hashlib.sha256(
                 np.asarray(coords, dtype=np.float64).tobytes()).hexdigest()
-            check(f"I1: golden-геометрия seed={seed_val} не изменилась",
+            check(f"I1: golden geometry seed={seed_val} unchanged",
                   got == expect, got)
 
         # ---------- I2: coordinates are canonicalised to 1e-3 (truncation) ----------
@@ -4383,10 +4383,10 @@ def elements_catalog_tests():
     check("the catalogue has Au, Ag, Cu, Fe, Al",
           set(el) >= {"Au", "Ag", "Cu", "Fe", "Al"}, sorted(el))
     for sym, d in el.items():
-        check(f"{sym}: потенциал справочника = потенциал CP2K",
+        check(f"{sym}: catalogue potential = CP2K potential",
               cp2k_runner.PSEUDOPOTENTIALS.get(sym) == d.get("pseudopotential"),
               (cp2k_runner.PSEUDOPOTENTIALS.get(sym), d.get("pseudopotential")))
-        check(f"{sym}: валентность из имени потенциала",
+        check(f"{sym}: valence from the potential name",
               cp2k_runner.valence_electrons(d.get("pseudopotential", ""))
               == d.get("valence"),
               (cp2k_runner.valence_electrons(d.get("pseudopotential", "")),
@@ -4395,9 +4395,9 @@ def elements_catalog_tests():
         # Metals use the metallic bond length (2.4-4.6 A for K), non-metals
         # twice the covalent radius (H2: 0.62 A): from below the consensus physical
         # minimum holds, from above a reasonable cluster bound.
-        check(f"{sym}: диаметр не меньше физического минимума",
+        check(f"{sym}: diameter not below the physical minimum",
               dt >= chain.consensus.MIN_DIAMETER_ANG, dt)
-        check(f"{sym}: диаметр не больше 5 Å", dt <= 5.0, dt)
+        check(f"{sym}: diameter not above 5 A", dt <= 5.0, dt)
     check("the catalogue basis goes into CP2K",
           cp2k_runner.DEFAULT_BASIS == (cp2k_runner.ELEMENTS.get("basis") or ""),
           cp2k_runner.DEFAULT_BASIS)
@@ -4419,25 +4419,25 @@ def elements_catalog_tests():
             {"Al": 2, "O": 3}, os.path.join(dtmp, "al2o3.inp"))
         with open(inp, encoding="utf-8") as f:
             text = f.read()
-        check("сухой .inp: KIND на каждый элемент системы",
+        check("dry .inp: a KIND for every system element",
               "&KIND Al" in text and "&KIND O" in text, text[:80])
-        check("сухой .inp: базис и потенциал из справочника",
+        check("dry .inp: basis and potential from the catalogue",
               "BASIS_SET DZVP-MOLOPT-SR-GTH" in text
               and "POTENTIAL GTH-PBE-q6" in text)
-        check("сухой .inp: координаты формульной единицы",
+        check("dry .inp: coordinates of the formula unit",
               text.count("\n      Al  ") + text.count("\n      O  ") == 5)
     finally:
         shutil.rmtree(dtmp, ignore_errors=True)
 
 
 def state_storage_tests():
-    print("\n--- 35. Состояние: бюджет по n, сжатие blob, incoming ---")
+    print("\n--- 35. State: budget by n, blob compression, incoming ---")
     tmp = tempfile.mkdtemp(prefix="state_")
     saved = {k: main.CONFIG.get(k) for k in ("output_dir",)}
     try:
         b2 = chain.consensus.max_state_bytes(2)
         b500 = chain.consensus.max_state_bytes(500)
-        check("бюджет состояния растёт с n",
+        check("the state budget grows with n",
               b2 == 64 * 1024 * 1024 and b500 > b2, (b2, b500))
 
         wfn = os.path.join(tmp, "s.wfn")
@@ -4445,38 +4445,38 @@ def state_storage_tests():
             f.write(b"CP2K-WFN" + b"\x00" * 200000)
         sha, rel = chain.store_blob(tmp, wfn)
         stored = chain.blob_path(tmp, rel)
-        check("blob сжат на диске",
+        check("the blob is compressed on disk",
               os.path.getsize(stored) < os.path.getsize(wfn) * 0.5,
               (os.path.getsize(stored), os.path.getsize(wfn)))
-        check("sha blob считается от несжатых байт",
+        check("the blob sha is computed from uncompressed bytes",
               chain.blob_sha256(tmp, rel) == sha)
         out = os.path.join(tmp, "out.wfn")
         chain.materialize_blob(tmp, rel, out)
         with open(out, "rb") as a, open(wfn, "rb") as b:
-            check("materialize возвращает исходные байты", a.read() == b.read())
+            check("materialize returns the original bytes", a.read() == b.read())
 
         main.CONFIG.update({"output_dir": tmp})
         incoming = main._incoming_dir()
         dst = os.path.join(incoming, f"{sha}.wfn")
         with open(dst, "wb") as f:
             f.write(b"x")
-        check("incoming находит состояние по sha",
+        check("incoming finds the state by sha",
               main._incoming_state_path(sha) == dst)
-        check("incoming не пускает не-sha",
+        check("incoming does not accept a non-sha name",
               main._incoming_state_path("../../etc/passwd") is None)
         old = time.time() - 7 * 3600
         os.utime(dst, (old, old))
         main._incoming_sweep()
-        check("incoming чистит брошенные загрузки", not os.path.exists(dst))
+        check("incoming cleans abandoned uploads", not os.path.exists(dst))
     finally:
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def reward_format_tests():
-    print("\n--- 32. Блок: эмиссия делится в coinbase (мастер + воркер) ---")
+    print("\n--- 32. Block: emission split in the coinbase (master + worker) ---")
     root = tempfile.mkdtemp(prefix="ready_wb_")
-    tmp = os.path.join(root, "Cu")      # система = имя каталога цепочки
+    tmp = os.path.join(root, "Cu")      # the system = the chain directory name
     os.makedirs(tmp, exist_ok=True)
     saved = {k: main.CONFIG.get(k) for k in ("output_dir", "element", "wallet")}
     try:
@@ -4518,7 +4518,7 @@ def reward_format_tests():
         path = main._REAL_WRITE_CHAIN_BLOCK(task_data, payload, verdict, info=info)
         # v6: the reward no longer depends on whether the master has coins -
         # it is part of this block's emission (second coinbase output).
-        check("эмиссия блока делится в coinbase (мастер + воркер)",
+        check("block emission is split in the coinbase (master + worker)",
               bool(path) and info.get("emission") == chain.subsidy_for(2)
               and info.get("worker_share") == chain.coinbase_split(2)[1]
               and info.get("reward_paid") is True, info)
@@ -4529,23 +4529,23 @@ def reward_format_tests():
 
 
 def build_tests():
-    print("\n--- 28. Пины сборки CP2K (Dockerfile/Makefile ↔ константы) ---")
+    print("\n--- 28. CP2K build pins (Dockerfile/Makefile vs constants) ---")
     with open(os.path.join(PROJECT_ROOT, "Dockerfile"), encoding="utf-8") as f:
         dockerfile = f.read()
     with open(os.path.join(PROJECT_ROOT, "Makefile"), encoding="utf-8") as f:
         makefile = f.read()
-    check("CPU-сборка закреплена в Dockerfile",
+    check("the CPU build is pinned in the Dockerfile",
           cp2k_runner.CP2K_BUILD_CPU in dockerfile)
-    check("GPU-сборка закреплена в Makefile",
+    check("the GPU build is pinned in the Makefile",
           cp2k_runner.CP2K_BUILD_GPU in makefile)
-    check("обе сборки содержат digest",
+    check("both builds contain a digest",
           all("@sha256:" in b for b in cp2k_runner.CP2K_BUILD_EXPECTED))
-    check("отпечаток неизвестной сборки не пропускается",
+    check("an unknown build fingerprint is not skipped",
           not cp2k_runner.cp2k_build_allowed("cp2k/cp2k:2024.3_other@sha256:deadbeef"))
 
 
 def rfc8032_tests():
-    print("\n--- 29. Ed25519: векторы RFC 8032 и малые порядки ---")
+    print("\n--- 29. Ed25519: RFC 8032 vectors and small orders ---")
     vectors = [
         ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
          "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
@@ -4568,10 +4568,10 @@ def rfc8032_tests():
         msg = bytes.fromhex(msg_hex)
         pub = crypto.public_key_from_seed(seed)
         sig = crypto.sign(seed, msg)
-        check(f"RFC 8032 вектор {i}: публичный ключ", pub.hex() == pk_hex, pub.hex()[:16])
-        check(f"RFC 8032 вектор {i}: подпись", sig.hex() == sig_hex, sig.hex()[:16])
-        check(f"RFC 8032 вектор {i}: проверка", crypto.verify(pub, msg, sig))
-        check(f"RFC 8032 вектор {i}: другое сообщение отклонено",
+        check(f"RFC 8032 vector {i}: public key", pub.hex() == pk_hex, pub.hex()[:16])
+        check(f"RFC 8032 vector {i}: signature", sig.hex() == sig_hex, sig.hex()[:16])
+        check(f"RFC 8032 vector {i}: verification", crypto.verify(pub, msg, sig))
+        check(f"RFC 8032 vector {i}: another message is rejected",
               not crypto.verify(pub, msg + b"x", sig))
 
     # identity as a public key: with A=identity the equation S*B = R + h*A
@@ -4581,11 +4581,11 @@ def rfc8032_tests():
     S = 1
     R = crypto._encode_point(crypto._scalarmult(crypto._B, S))
     forged = R + S.to_bytes(32, "little")
-    check("identity распознаётся как точка малого порядка",
+    check("identity is recognised as a small-order point",
           crypto._is_small_order(small))
-    check("identity как публичный ключ: подпись не проходит",
+    check("identity as a public key: the signature does not pass",
           not crypto.verify(small, b"msg", forged))
-    check("identity с любым S не проходит",
+    check("identity with any S does not pass",
           all(not crypto.verify(
                   small, b"msg",
                   crypto._encode_point(crypto._scalarmult(crypto._B, s))
@@ -4601,11 +4601,11 @@ def rfc8032_tests():
     q = 2 ** 252 + 27742317777372353535851937790883648493
     if S + q < 2 ** 256:
         malleated = sig[:32] + (S + q).to_bytes(32, "little")
-        check("неканоническая S (S+q) отклонена", not crypto.verify(pub, msg, malleated))
+        check("a non-canonical S (S+q) is rejected", not crypto.verify(pub, msg, malleated))
 
 
 def mempool_policy_tests():
-    print("\n--- 30. Мемпул: вытеснение по комиссии и отбор в блок ---")
+    print("\n--- 30. Mempool: fee eviction and block selection ---")
     tmp = tempfile.mkdtemp(prefix="mempool_")
     old_dir = main.CONFIG.get("output_dir")
     old_max = main.MEMPOOL_MAX_TX
@@ -4654,27 +4654,27 @@ def mempool_policy_tests():
         t100 = make_tx(coinbases[0], 100_000)
         t200 = make_tx(coinbases[1], 200_000)
         t300 = make_tx(coinbases[2], 300_000)
-        check("дешёвая tx принята", submit(t100).get("status") == "accepted")
-        check("средняя tx принята", submit(t200).get("status") == "accepted")
-        check("дорогая tx принята", submit(t300).get("status") == "accepted")
+        check("a cheap tx is accepted", submit(t100).get("status") == "accepted")
+        check("a medium tx is accepted", submit(t200).get("status") == "accepted")
+        check("an expensive tx is accepted", submit(t300).get("status") == "accepted")
 
         too_cheap = submit(make_tx(coinbases[3], 50_000))
-        check("полный мемпул не берёт tx с комиссией ниже минимальной",
+        check("a full mempool does not take a tx below the minimum fee",
               too_cheap.get("status") == "rejected" and "полон" in str(too_cheap.get("reason")),
               str(too_cheap))
 
         t400 = make_tx(coinbases[3], 400_000)
-        check("дорогая tx вытесняет дешёвую", submit(t400).get("status") == "accepted")
-        check("дешёвая (100k) вытеснена",
+        check("an expensive tx evicts a cheap one", submit(t400).get("status") == "accepted")
+        check("the cheap (100k) tx is evicted",
               t100["txid"] not in main.MEMPOOL and len(main.MEMPOOL) == 3,
-              f"в мемпуле {len(main.MEMPOOL)}")
+              f"in the mempool {len(main.MEMPOOL)}")
 
         low_replace = make_tx(coinbases[2], 250_000)
         r = submit(low_replace)
-        check("конфликт дешевле существующего отклонён",
+        check("a conflict cheaper than the existing one is rejected",
               r.get("status") == "rejected" and "дороже" in str(r.get("reason")), str(r))
         high_replace = make_tx(coinbases[2], 350_000)
-        check("конфликт дороже существующего заменяет его",
+        check("a conflict more expensive than the existing one replaces it",
               submit(high_replace).get("status") == "accepted"
               and t300["txid"] not in main.MEMPOOL)
 
@@ -4682,15 +4682,15 @@ def mempool_policy_tests():
         chain.MAX_TXS_PER_BLOCK = 1
         utxo = chain.utxo_set(tmp)
         included, fee = main._drain_mempool(utxo, 7, 1)
-        check("в блок попала самая дорогая tx", len(included) == 1
+        check("the most expensive tx entered the block", len(included) == 1
               and included[0]["txid"] == t400["txid"],
-              f"включено {len(included)}")
-        check("D1: отбор в блок не удаляет tx из мемпула",
-              len(main.MEMPOOL) == 3, f"осталось {len(main.MEMPOOL)}")
+              f"included {len(included)}")
+        check("D1: block selection does not remove tx from the mempool",
+              len(main.MEMPOOL) == 3, f"remaining {len(main.MEMPOOL)}")
         main._mempool_commit(included)
-        check("остальные остались в мемпуле для следующего блока",
-              len(main.MEMPOOL) == 2, f"осталось {len(main.MEMPOOL)}")
-        check("комиссия блока посчитана", fee == 400_000, fee)
+        check("the rest stayed in the mempool for the next block",
+              len(main.MEMPOOL) == 2, f"remaining {len(main.MEMPOOL)}")
+        check("the block fee is computed", fee == 400_000, fee)
     finally:
         chain.MAX_TXS_PER_BLOCK = old_block
         main.MEMPOOL_MAX_TX = old_max
@@ -4701,7 +4701,7 @@ def mempool_policy_tests():
 
 
 def peer_tests():
-    print("\n--- 23. Самая длинная цепочка (catch-up перед майнингом) ---")
+    print("\n--- 23. The longest chain (catch-up before mining) ---")
     import types
 
     tmp = tempfile.mkdtemp(prefix="catchup_")
@@ -4723,17 +4723,17 @@ def peer_tests():
 
         main.sync_from_peer = good_sync
         res = main.catch_up_chain()
-        check("догоняет цепочку до высоты пира",
+        check("catches up to the peer height",
               res["ok"] and res["height"] == 2 and res["accepted"] == 2, res)
 
         state["h"] = 0
         main._BAD_PEERS.clear()
         main.sync_from_peer = lambda peer: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = main.catch_up_chain()
-        check("плохой пир исключается, работа продолжается",
+        check("a bad peer is excluded, work continues",
               res2["ok"] and "http://peer1" in main._BAD_PEERS, res2)
 
-        check("без раундов догон не считается успешным",
+        check("without rounds catch-up is not successful",
               main.catch_up_chain(max_rounds=0)["ok"] is False)
     finally:
         main._local_head, main.sync_from_peer, main.requests.get = old_head, old_sync, old_get
@@ -4744,7 +4744,7 @@ def peer_tests():
 
 
 def worker_registry_tests():
-    print("\n--- 21. Регистрация по ключу и одна задача на воркера ---")
+    print("\n--- 21. Key registration and one task per worker ---")
     main.registered_workers.clear()
     main.worker_by_pubkey.clear()
     main.active_tasks.clear()
@@ -4753,13 +4753,13 @@ def worker_registry_tests():
 
     r1 = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
     r2 = main._register_worker("beta", "hash_b", "pub_b", verified=True)
-    check("разные ключи — разные воркеры", r1["worker_id"] != r2["worker_id"])
+    check("different keys give different workers", r1["worker_id"] != r2["worker_id"])
     r1b = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
-    check("тот же ключ — тот же worker_id",
+    check("the same key gives the same worker_id",
           r1b["worker_id"] == r1["worker_id"] and r1b["known"])
-    check("регистрация выдаёт session",
+    check("registration issues a session",
           bool(r1.get("session")) and bool(r1b.get("session"))
-          and r1["session"] != r1b["session"], "старая сессия остаётся живой")
+          and r1["session"] != r1b["session"], "the old session stays alive")
 
     main.pending_tasks.append({"struct_id": "reg_0001", "task_index": 0,
                                "n_atoms": 2, "dim": 3, "attempts": 0})
@@ -4774,7 +4774,7 @@ def worker_registry_tests():
     got2 = main.get_task(r2["worker_id"], session=r2["session"])
     check("another unique worker gets a task", got2.get("status") == "ok")
 
-    # H2: worker_id публичен (/queue-status), поэтому пропуск — только session
+    # H2: worker_id is public (/queue-status), so a session is the only pass
     try:
         main.get_task(r2["worker_id"], session=r1["session"])
         check("a foreign session is rejected", False)
@@ -4792,8 +4792,8 @@ def worker_registry_tests():
                                            success=False, data={}))
         check("a result is not accepted without a session", False)
     except Exception as e:
-        # повторная попытка без session может упереться в троттлинг (429) —
-        # это тоже отказ, поэтому принимаем 403 и 429
+        # a repeated attempt without a session may hit throttling (429) -
+        # that is a refusal too, so 403 and 429 are accepted
         check("a result is not accepted without a session",
               getattr(e, "status_code", None) in (403, 429), str(e))
 
@@ -4810,7 +4810,7 @@ def worker_registry_tests():
     main.registered_workers.clear()
     main.worker_by_pubkey.clear()
 
-    # --- регистрация в HTTP-слое требует подписи ключа ---
+    # --- registration in the HTTP layer requires a key signature ---
     try:
         main.register_worker(main.WorkerRegistration(name="anon"))
         check("registration without a signature is rejected", False)
@@ -4844,7 +4844,7 @@ def worker_registry_tests():
         check("a nonce replay is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
-    # --- потолок числа воркеров ---
+    # --- the worker count cap ---
     saved_cap = main.MAX_REGISTERED_WORKERS
     main.registered_workers.clear()
     main.worker_by_pubkey.clear()
@@ -4852,7 +4852,7 @@ def worker_registry_tests():
         main.MAX_REGISTERED_WORKERS = 2
         r1 = main._register_worker("c1", "cap_a", "p1", verified=True)
         r2 = main._register_worker("c2", "cap_b", "p2", verified=True)
-        # Оба заняты задачами — вытеснять некого: третий получает 503.
+        # Both are busy with tasks - nobody to evict: the third gets 503.
         main.active_tasks.clear()
         main.active_tasks["s1"] = {"worker_id": r1["worker_id"], "task": {},
                                    "time_sent": 0}
@@ -4865,7 +4865,7 @@ def worker_registry_tests():
             check("the worker cap is enforced",
                   getattr(e, "status_code", None) == 503, str(e))
         check("on refusal the old workers are intact", len(main.registered_workers) == 2)
-        # Аудит-12, M-01: простаивающие keyed-воркеры вытесняются, 503 не вечен.
+        # Audit-12, M-01: idle keyed workers are evicted, 503 is not forever.
         main.active_tasks.clear()
         r3 = main._register_worker("c3", "cap_c", "p3", verified=True)
         check("keyed-idle workers are evicted on overflow",
@@ -4876,14 +4876,14 @@ def worker_registry_tests():
         main.registered_workers.clear()
         main.worker_by_pubkey.clear()
 
-    # --- лимит регистраций по IP ---
+    # --- the per-IP registration limit ---
     main._reset_reg_rate()
     taken = sum(1 for _ in range(main.REG_LIMIT_PER_IP) if main._reg_rate_ok("10.0.0.1"))
     check("the per-IP registration limit",
           taken == main.REG_LIMIT_PER_IP
           and not main._reg_rate_ok("10.0.0.1")
           and main._reg_rate_ok("10.0.0.2"),
-          f"взято {taken} из {main.REG_LIMIT_PER_IP}")
+          f"taken {taken} of {main.REG_LIMIT_PER_IP}")
     main._reset_reg_rate()
 
 
@@ -4901,7 +4901,7 @@ def audit18_tests():
         main.registered_workers.clear()
         main.worker_by_pubkey.clear()
 
-        # 1) Мягкий отказ (OOM/SIGKILL) не жжёт бюджет попыток задачи
+        # 1) A soft refusal (OOM/SIGKILL) does not burn the task attempt budget
         t = {"struct_id": "S1", "task_index": 0, "n_atoms": 2, "dim": 3,
              "attempts": 0}
         main._requeue_or_fail(t, "worker failure (system): rc=-9",
@@ -4914,7 +4914,7 @@ def audit18_tests():
         check("audit18: a repeat immediately gets a new nonce",
               isinstance(t.get("nonce"), int))
 
-        # 2) Потолок мягких отказов: дальше это обычная попытка
+        # 2) Soft refusal cap: beyond it this is a normal attempt
         for _ in range(main.MAX_SOFT_ATTEMPTS + 2):
             if t["attempts"]:
                 break
@@ -4922,7 +4922,7 @@ def audit18_tests():
         check("audit18: after the cap a soft refusal is penalised",
               t["attempts"] == 1 and t["soft_failures"] == main.MAX_SOFT_ATTEMPTS)
 
-        # 3) Повтор задачи — другая геометрия (а не тот же расчёт)
+        # 3) A task repeat gives another geometry (not the same calculation)
         t2 = {"struct_id": "G1", "task_index": 0, "n_atoms": 2, "dim": 3,
               "attempts": 0}
         g1 = main._issue_geometry(t2)
@@ -4932,7 +4932,7 @@ def audit18_tests():
               g2["nonce"] == t2["nonce"] and g2["nonce"] != g1["nonce"]
               and g1["seed"] != g2["seed"])
 
-        # 4) /submit-result: reason_kind решает, штрафовать ли задачу
+        # 4) /submit-result: reason_kind decides whether to penalise the task
         reg = main._register_worker("a18", "hash_a18", None, verified=True)
         wid, sess = reg["worker_id"], reg["session"]
 
@@ -4967,7 +4967,7 @@ def audit18_tests():
         check("audit18: an unknown reason_kind does not exempt from an attempt",
               fake_task["attempts"] == 1)
 
-        # 5) Классификация на стороне воркера
+        # 5) Classification on the worker side
         check("audit18: OOM (rc<0, not CP2K) is a machine failure",
               worker._failure_kind({"rc": -9, "is_cp2k_error": False}) == "system")
         check("audit18: an internal CP2K error is the calculation fault",
@@ -4980,7 +4980,7 @@ def audit18_tests():
         check("audit18: a non-numeric rc does not exempt from an attempt",
               worker._failure_kind({"rc": None}) == "cp2k")
 
-        # 6) Кэш детерминированного сбоя: свежий / просроченный / удалённый
+        # 6) Deterministic failure cache: fresh / expired / removed
         fpath = os.path.join(tmp, "g.failed.json")
         cp2k_runner._write_fail_cache(fpath, -1)
         rec = cp2k_runner._fail_cache_read(fpath)
@@ -5008,7 +5008,7 @@ def wfn_limits_tests():
 
     tmp = tempfile.mkdtemp(prefix="wfn_big_")
     try:
-        nao, nspin, n_occ = 5000, 2, 1100        # модель Cu при n=200
+        nao, nspin, n_occ = 5000, 2, 1100        # Cu model at n=200
         col_len = 8 * nao
         path = os.path.join(tmp, "big-RESTART.wfn")
 
@@ -5017,7 +5017,7 @@ def wfn_limits_tests():
             if body:
                 f.write(body)
             else:
-                f.seek(length, 1)                # дыра в файле: sparse
+                f.seek(length, 1)                # a hole in the file: sparse
             f.write(struct.pack("<i", length))
 
         with open(path, "wb") as f:
@@ -5025,16 +5025,16 @@ def wfn_limits_tests():
             rec(f, 8, b"\0" * 8)
             rec(f, 16, b"\0" * 16)
             for _ in range(nspin):
-                rec(f, 8 * 22, b"\0" * (8 * 22))  # собственные значения
+                rec(f, 8 * 22, b"\0" * (8 * 22))  # eigenvalues
                 for _ in range(n_occ):
                     rec(f, col_len)
 
         size = os.path.getsize(path)
         check("wfn: the test file is larger than 64 MiB", size > 64 * 1024 * 1024,
-              f"размер {size}")
+              f"size {size}")
         fit = (64 * 1024 * 1024 - 4096) // (col_len + 8)
         check("wfn: fewer columns fit into 64 MiB", fit < nspin * n_occ,
-              f"помещается {fit}")
+              f"fits {fit}")
 
         head = cp2k_runner.parse_wfn_header(path)
         check("wfn: the large file is parsed completely", head.get("ok") is True,
@@ -5096,18 +5096,18 @@ def peer_budget_tests():
     check("peer: the budget allows exactly N checks",
           allowed == main.PEER_VERIFY_PER_HOUR,
           f"{allowed}/{main.PEER_VERIFY_PER_HOUR}")
-    check("peer: N+1-я проверка отклоняется",
+    check("peer: the N+1-th check is rejected",
           main._peer_verify_budget_ok() is False)
     main._reset_peer_verify_budget()
-    check("peer: сброс возвращает бюджет", main._peer_verify_budget_ok() is True)
-    check("peer: таймаут пересчёта ограничен 600 с",
+    check("peer: reset returns the budget", main._peer_verify_budget_ok() is True)
+    check("peer: the recompute timeout is limited to 600 s",
           main.PEER_VERIFY_TIMEOUT == 600
           and main.PEER_VERIFY_TIMEOUT < 86400)
     main._reset_peer_verify_budget()
 
 
 def audit19_tests():
-    print("\n--- 51. Аудит 19: межцепочечный реплей, blob, 2D, дедуп ---")
+    print("\n--- 51. Audit 19: cross-chain replay, blob, 2D, dedup ---")
     tmp = tempfile.mkdtemp(prefix="audit19_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -5131,7 +5131,7 @@ def audit19_tests():
 
         cu, cb_cu = make_chain("Cu")
         fe, cb_fe = make_chain("Fe")
-        check("C-01: coinbase разных цепочек — разные txid",
+        check("C-01: coinbases of different chains have different txid",
               chain.txid_of(cb_cu) != chain.txid_of(cb_fe))
 
         tx = chain.make_transfer([{"txid": chain.txid_of(cb_cu), "vout": 0}],
@@ -5145,26 +5145,26 @@ def audit19_tests():
 
         ok_cu, pr_cu = chain.validate_tx(tx, cu, height=2, confirmations=0)
         ok_fe, pr_fe = chain.validate_tx(tx, fe, height=2, confirmations=0)
-        check("C-01: перевод Cu проходит на Cu", ok_cu, pr_cu[:2])
-        check("C-01: тот же подписанный перевод на Fe отклонён",
+        check("C-01: a Cu transfer passes on Cu", ok_cu, pr_cu[:2])
+        check("C-01: the same signed transfer is rejected on Fe",
               not ok_fe and any("from another chain" in x for x in pr_fe), pr_fe[:2])
 
         no_tag = {k: v for k, v in tx.items() if k != "chain"}
         no_tag["txid"] = chain.txid_of(no_tag)
         ok_none, pr_none = chain.validate_tx(no_tag, cu, height=2, confirmations=0)
-        check("C-01: перевод без метки цепочки отклонён", not ok_none, pr_none[:2])
+        check("C-01: a transfer without a chain tag is rejected", not ok_none, pr_none[:2])
 
         main.CONFIG["output_dir"] = os.path.join(tmp, "Cu")
 
-        # H-01: /chain/blob не раздаёт blob, на который не ссылается блок
+        # H-01: /chain/blob does not serve a blob no block references
         served = True
         try:
             main.chain_blob("ab" * 32)
         except Exception as e:  # noqa: BLE001
             served = getattr(e, "status_code", 500) != 404
-        check("H-01: непривязанный blob не раздаётся", not served)
+        check("H-01: an unreferenced blob is not served", not served)
 
-        # H-01: скачивание без редиректов и с проверкой sha до публикации
+        # H-01: download without redirects and with a sha check before publishing
         class _FakeResp:
             def __init__(self, body):
                 self.status_code = 200
@@ -5194,12 +5194,12 @@ def audit19_tests():
             main.requests.get = saved_get
         leaked = os.path.join(chain.blobs_dir(main.CONFIG["output_dir"]),
                               "ab" * 32 + ".wfn")
-        check("H-01: blob качается без редиректов",
+        check("H-01: a blob is downloaded without redirects",
               seen.get("allow_redirects") is False)
-        check("H-01: blob с чужим sha не публикуется",
+        check("H-01: a blob with a wrong sha is not published",
               got is None and not os.path.exists(leaked))
 
-        # H-04: 2D-генерация не падает на прежнем пороге
+        # H-04: 2D generation does not fail at the old threshold
         for n in (280, 300):
             try:
                 pts = structure_generator.generate_random_cluster(
@@ -5207,28 +5207,28 @@ def audit19_tests():
                 ok = len(pts) == n
             except Exception as e:  # noqa: BLE001
                 ok = False
-            check(f"H-04: 2D-кластер n={n} генерируется", ok)
-        check("H-04: правило dim учитывает ячейку",
+            check(f"H-04: a 2D cluster n={n} is generated", ok)
+        check("H-04: the dim rule accounts for the cell",
               chain.consensus.dim_for_height(1, 2.56, 1) == 2
               and chain.consensus.dim_for_height(1, 30.0, 1) == 3
               and not chain.consensus.dim2_fits_cell(300, 2.56)
               and chain.consensus.dim2_fits_cell(200, 2.56))
 
-        # H-04b: ячейка растёт с кластером, статического потолка 100 Å нет
+        # H-04b: the cell grows with the cluster, no static 100 A ceiling
         prof = dict(chain.consensus.CP2K_PROFILE)
         cell_far = cp2k_runner.resolve_cell_size(
             [[0.0, 0.0, 0.0], [0.0, 0.0, 200.0]], prof)
         cell_near = cp2k_runner.resolve_cell_size(
             [[0.0, 0.0, 0.0], [0.0, 0.0, 2.7]], prof)
-        check("cell: большая геометрия не обрезается до 100 Å",
+        check("cell: a large geometry is not clipped to 100 A",
               cell_far == 280.0, cell_far)
-        check("cell: малая геометрия не изменилась (20 Å)",
+        check("cell: a small geometry did not change (20 A)",
               cell_near == prof["min_cell_size"], cell_near)
-        check("cell: статического max_cell_size в профиле нет",
+        check("cell: there is no static max_cell_size in the profile",
               "max_cell_size" not in prof
               and "cell_padding_frac" in prof and "cell_max_factor" in prof)
 
-        # H-05: повтор готового кадра не генерирует геометрию заново
+        # H-05: a repeated ready frame does not generate geometry again
         empty = os.path.join(tmp, "Empty")
         os.makedirs(empty, exist_ok=True)
         main.CONFIG["output_dir"] = empty
@@ -5246,7 +5246,7 @@ def audit19_tests():
 
         main._issue_geometry = fake_issue
         main.verify_state_payload = lambda *a, **k: {"valid": False,
-                                                     "reason": "стаб"}
+                                                     "reason": "stub"}
         main._reset_ready_quota()
         try:
             reg = main._register_worker("a19", "hash_a19", None, verified=True)
@@ -5262,9 +5262,9 @@ def audit19_tests():
 
             r1 = submit()
             r2 = submit()
-            check("H-05: первый ready-запрос генерирует геометрию один раз",
+            check("H-05: the first ready request generates geometry once",
                   calls["n"] == 1, calls)
-            check("H-05: повтор возвращает сохранённую причину отказа",
+            check("H-05: a repeat returns the stored refusal reason",
                   r2.get("status") == "rejected" and calls["n"] == 1, (r1, r2))
         finally:
             main._issue_geometry = saved_issue
@@ -5276,7 +5276,7 @@ def audit19_tests():
 
 
 def wave_a_tests():
-    print("\n--- 52. Волна A: wire int64, имена блоков, dft-сверка, пиры, мемпул ---")
+    print("\n--- 52. Wave A: wire int64, block names, dft comparison, peers, mempool ---")
     import wire
 
     ok_wire = True
@@ -5287,13 +5287,13 @@ def wave_a_tests():
         pass
     except Exception:  # noqa: BLE001
         ok_wire = False
-    check("L-01: float вне int64 даёт WireError, а не struct.error", ok_wire)
-    check("L-01: 1e9 по-прежнему кодируется",
+    check("L-01: a float outside int64 gives WireError, not struct.error", ok_wire)
+    check("L-01: 1e9 is still encoded",
           len(wire.encode(1e9)) == 9)
 
     name = chain.block_name(1_000_000, "Cu", 2)
     m = chain.BLOCK_NAME_RE.match(name)
-    check("M-02: имя блока на 1 000 000 находится",
+    check("M-02: the block name at 1 000 000 is found",
           bool(m) and m.group(1) == "1000000", name)
 
     hdr = {"charge": 0, "multiplicity": 1, "atom_diameter": "2.560",
@@ -5304,7 +5304,7 @@ def wave_a_tests():
                "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                "charge": 1, "multiplicity": 1, "atom_diameter": 2.560}
     probs = chain._dft_problems(hdr, dft_bad)
-    check("L-09: dft.charge, расходящийся с заголовком, — проблема",
+    check("L-09: dft.charge disagreeing with the header is a problem",
           any("charge" in x for x in probs), probs[:3])
 
     saved_peers = list(main.CONFIG.get("peers") or [])
@@ -5314,9 +5314,9 @@ def wave_a_tests():
         args = type("A", (), {"peer": ["http://169.254.169.254/",
                                        "http://10.0.0.5:8000"], "port": 8000})()
         got = main._collect_peers(args)
-        check("L-05: пир из link-local отброшен netpolicy",
+        check("L-05: a link-local peer is dropped by netpolicy",
               not any("169.254" in p for p in got), got)
-        check("L-05: обычный LAN-пир остаётся",
+        check("L-05: a normal LAN peer remains",
               any("10.0.0.5" in p for p in got), got)
     finally:
         main.CONFIG["peers"] = saved_peers
@@ -5326,7 +5326,7 @@ def wave_a_tests():
     main.MEMPOOL.clear()
     main.MEMPOOL["ab" * 32] = {"txid": "ab" * 32, "type": "transfer"}
     full_local = main.tx_mempool(request=None, full=1)
-    check("L-03: локальный запрос получает тела tx",
+    check("L-03: a local request gets tx bodies",
           "txs" in full_local and full_local["count"] == 1)
 
     class _ExtReq:
@@ -5334,12 +5334,12 @@ def wave_a_tests():
         headers = {}
 
     ext = main.tx_mempool(request=_ExtReq(), full=1)
-    check("L-03: внешний запрос тел не получает", "txs" not in ext, ext)
+    check("L-03: an external request gets no bodies", "txs" not in ext, ext)
     main.MEMPOOL.clear()
 
 
 def wave_b_tests():
-    print("\n--- 53. Волна B: тело, бюджет пира, мемпул реорга, дедлайн ---")
+    print("\n--- 53. Wave B: body, peer budget, reorg mempool, deadline ---")
     import asyncio
 
     import secure_http
@@ -5353,22 +5353,22 @@ def wave_b_tests():
         slow_ok = False
     except ValueError:
         slow_ok = True
-    check("H-03: медленное тело обрывается по таймауту", slow_ok)
+    check("H-03: a slow body is cut off by timeout", slow_ok)
 
     main._reset_peer_verify_budget()
     a_ok = sum(1 for _ in range(main.PEER_VERIFY_PER_PEER)
                if main._peer_verify_budget_ok("http://a:1"))
-    check("H-06: пир получает ровно свой лимит", a_ok == main.PEER_VERIFY_PER_PEER,
+    check("H-06: a peer gets exactly its limit", a_ok == main.PEER_VERIFY_PER_PEER,
           a_ok)
-    check("H-06: сверх лимита пир отклоняется",
+    check("H-06: above the limit a peer is rejected",
           main._peer_verify_budget_ok("http://a:1") is False)
-    check("H-06: другой пир не задет",
+    check("H-06: another peer is not affected",
           main._peer_verify_budget_ok("http://b:1") is True)
-    check("H-06: бюджет настраивается (env/константы)",
+    check("H-06: the budget is configurable (env/constants)",
           main.PEER_VERIFY_PER_HOUR >= 1 and main.PEER_VERIFY_PER_PEER >= 1)
     main._reset_peer_verify_budget()
 
-    # M-01: в мемпул не попадают невалидные tx
+    # M-01: invalid tx do not enter the mempool
     main.MEMPOOL.clear()
     bad_tx = {"version": 1, "type": "transfer", "chain": "Cu",
               "inputs": [{"txid": "ab" * 32, "vout": 0,
@@ -5380,9 +5380,9 @@ def wave_b_tests():
     try:
         main.CONFIG["output_dir"] = tmp
         added = main._requeue_orphan_txs([bad_tx])
-        check("M-01: невалидная tx из реорга в мемпул не попадает",
+        check("M-01: an invalid tx from a reorg does not enter the mempool",
               added == 0 and not main.MEMPOOL, (added, list(main.MEMPOOL)))
-        check("M-07: дедлайн реорга задан и конечен",
+        check("M-07: the reorg deadline is set and finite",
               0 < main.REORG_DEADLINE_SEC <= 3600, main.REORG_DEADLINE_SEC)
     finally:
         main.CONFIG["output_dir"] = saved_dir
@@ -5391,7 +5391,7 @@ def wave_b_tests():
 
 
 def wave_c_tests():
-    print("\n--- 54. Волна C: кэш блоков, кошелёк, маркер проверки ---")
+    print("\n--- 54. Wave C: block cache, wallet, verification marker ---")
     tmp = tempfile.mkdtemp(prefix="wavec_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -5423,31 +5423,31 @@ def wave_c_tests():
         b1 = chain.read_block(p1)[0]
         block(2, 32, b1["block_id"])
 
-        # H-02: previous_hash за O(1) по кэшу индекса
-        check("H-02: previous_hash отдаёт block_id блока 1",
+        # H-02: previous_hash in O(1) via the index cache
+        check("H-02: previous_hash returns block_id of block 1",
               chain.previous_hash(tmp, 2) == b1["block_id"])
 
-        # M-06: скан кошелька кэшируется по голове
+        # M-06: the wallet scan is cached by head
         import wallet
         tip1, head1, amap1, vals1, entries1 = wallet._scan(tmp)
         tip2, head2, amap2, _v2, entries2 = wallet._scan(tmp)
-        check("M-06: повторный скан кошелька — из кэша",
+        check("M-06: a repeated wallet scan comes from the cache",
               tip1 == tip2 == 2 and head1 == head2
               and amap2 is amap1 and entries2 is entries1)
-        check("M-06: скан знает выходы блоков",
+        check("M-06: the scan knows block outputs",
               len(amap1) >= 2 and len(vals1) >= 2, (len(amap1), len(vals1)))
 
-        # M-08: маркер проверенной цепочки
+        # M-08: the verified-chain marker
         chk = chain.verify_chain(tmp, "Cu")
-        check("M-08: цепочка проверена и маркер записан",
+        check("M-08: the chain is verified and the marker is written",
               chk["ok"] and chain.marker_matches(tmp, "Cu"), chk["problems"][:2])
         fast = chain.verify_chain(tmp, "Cu", deep=False)
-        check("M-08: быстрая проверка по маркеру проходит", fast["ok"],
+        check("M-08: the fast marker check passes", fast["ok"],
               fast["problems"][:2])
-        with open(p1, "r+b") as f:   # порча файла: маркер обязан не совпасть
+        with open(p1, "r+b") as f:   # file corruption: the marker must not match
             f.seek(40)
             f.write(b"XX")
-        check("M-08: изменённый блок сбрасывает маркер",
+        check("M-08: a changed block resets the marker",
               not chain.marker_matches(tmp, "Cu"))
     finally:
         main.CONFIG["output_dir"] = saved_dir
@@ -5455,14 +5455,14 @@ def wave_c_tests():
 
 
 def address_tests():
-    print("\n--- 56. Адрес с чексуммой (bech32) и миграция ключей ---")
+    print("\n--- 56. Address with a checksum (bech32) and key migration ---")
     good = crypto.address_from_public(bytes.fromhex("11" * 32))
     bad = good[:-1] + ("q" if good[-1] != "q" else "p")
-    check("адрес: формат dft1…, 62 символа",
+    check("address: dft1... format, 62 characters",
           good.startswith("dft1") and len(good) == 62, good)
-    check("адрес: опечатка в одном символе отвергается",
+    check("address: a one-character typo is rejected",
           not crypto.address_is_valid(bad))
-    check("адрес: верхний регистр отвергается",
+    check("address: upper case is rejected",
           not crypto.address_is_valid(good.upper()))
     check("address: the old 64-hex form is rejected",
           not crypto.address_is_valid("a" * 64))
@@ -5484,8 +5484,8 @@ def address_tests():
         check("migration: the old 64-hex address became bech32",
               chain.is_address(reopened.latest_key()["address"]),
               reopened.latest_key()["address"][:12] + "…")
-        # Приватный ключ шифровался с AAD = legacy-хэш: после смены адреса
-        # расшифровка обязана работать, иначе кошелёк не подпишет.
+        # The private key was encrypted with AAD = legacy hash: after an address change
+        # decryption must still work, otherwise the wallet cannot sign.
         new_addr = reopened.latest_key()["address"]
         seed2 = reopened.private_seed(new_addr)
         sig2 = crypto.sign(seed2, b"aad-test")
@@ -5501,7 +5501,7 @@ def policy_tests():
     tmp = tempfile.mkdtemp(prefix="policy_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
-        # три ключа в одном кошельке — для 2-of-3
+        # three keys in one wallet - for 2-of-3
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "p3", "root")
         wallet.add_key()
@@ -5510,7 +5510,7 @@ def policy_tests():
         pubs = [k["public_key"] for k in keys]
         owners = [k["address"] for k in keys]
 
-        # схема policy
+        # policy schema
         check("policy: p2pkh is valid",
               not chain.policy_problems({"type": "p2pkh", "address": bech("a")}))
         check("policy: 2-of-3 is valid",
@@ -5590,7 +5590,7 @@ def policy_tests():
         check("2-of-3: a repeated key does not count as a second signature",
               not okd, probsd[:2])
 
-        # ---- трата multisig-выхода кошельком (создание нового платежа) ----
+        # ---- spending a multisig output by the wallet (creating a new payment) ----
         tx_new = chain.build_wallet_transfer(
             wallet, d, "", 1000, confirmations=0,
             to_policy={"type": "p2pkh", "address": owners[1]})
@@ -5621,7 +5621,7 @@ def policy_tests():
         late, why2 = chain.validate_tx(tx2, d2, height=5, confirmations=0)
         check("timelock: spending at the height is allowed", late, why2[:2])
 
-        # версия транзакции
+        # transaction version
         old = json.loads(json.dumps(tx))
         old["version"] = 1
         old["txid"] = chain.txid_of(old)
@@ -5744,12 +5744,12 @@ def htlc_tests():
                                            confirmations=0)
             check("HTLC: the refund is valid", ok_r, pr_r[:2])
 
-        # без секрета и до таймлока покупатель не может выбрать hashlock-ветку
+        # without the secret and before the timelock the buyer cannot take the hashlock branch
         check("HTLC: without the secret the hashlock branch cannot be spent",
               not chain.build_wallet_transfer(
                   buyer, d, "", 1000, height=5, confirmations=0))
 
-        # or: ветка вне диапазона
+        # or: a branch out of range
         bad_tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                      [{"value": 1000, "address": b_addr}],
                                      chain="Cu")
@@ -5794,7 +5794,7 @@ def gossip_tests():
         check("gossip: a fresh peer moves up",
               main._alive_peers() == ["http://p2:8000"], main._alive_peers())
 
-        # мастера от воркера -> кандидаты (SSRF-проба отложена до gossip)
+        # masters from a worker -> candidates (the SSRF probe is deferred to gossip)
         main.CONFIG["peers"] = []
         main._WORKER_GOSSIP_HITS.clear()
         main._absorb_worker_masters(
@@ -5806,7 +5806,7 @@ def gossip_tests():
         check("gossip: a normal master from a worker submission is a candidate",
               "http://good:8000" in cand, cand)
 
-        # кандидат подтверждается и попадает в пиры
+        # a candidate is confirmed and becomes a peer
         main._peer_is_master = lambda url: True
         main._peer_mark_ok("http://good:8000")
         added = main._promote_candidates()
@@ -5816,7 +5816,7 @@ def gossip_tests():
         check("gossip: the peer list was extended",
               "http://good:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
 
-        # без подтверждения кандидат забывается
+        # without confirmation the candidate is forgotten
         main._peer_is_master = lambda url: False
         with open(main._candidates_file(), "w", encoding="utf-8") as f:
             json.dump(["http://bad:8000"], f)
@@ -5825,7 +5825,7 @@ def gossip_tests():
             check("gossip: an unconfirmed candidate is forgotten",
                   not json.load(f))
 
-        # мало живых -> спрашиваем get_masters
+        # too few alive -> ask get_masters
         main.CONFIG["peers"] = ["http://p1:8000"]
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p1:8000")
@@ -5837,7 +5837,7 @@ def gossip_tests():
         check("gossip: a new master is in the list",
               "http://new:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
 
-        # мастер: пинг живости
+        # master: liveness ping
         class _PingResp:
             status_code = 200
 
@@ -5862,7 +5862,7 @@ def gossip_tests():
                                                "http://b:8000"},
               (res, main._alive_peers()))
 
-        # воркер: пинг + get_masters
+        # worker: ping + get_masters
         class _Resp:
             def __init__(self, code, body):
                 self.status_code = code
@@ -5887,12 +5887,12 @@ def gossip_tests():
         try:
             ms = ["http://m1:8000", "http://dead:8000"]
             worker.refresh_masters(ms, logging.getLogger("g"))
-            check("gossip: воркер поднял живого мастера наверх",
+            check("gossip: the worker moved a live master up",
                   ms[0] == "http://m1:8000", ms)
-            check("gossip: воркер добрал мастера через get_masters",
+            check("gossip: the worker added a master via get_masters",
                   "http://fresh:8000" in ms, ms)
             alive = worker.alive_masters(ms)
-            check("gossip: воркер отдаёт только живых",
+            check("gossip: the worker returns only live masters",
                   "http://m1:8000" in alive and "http://dead:8000" not in alive,
                   alive)
         finally:
@@ -5910,14 +5910,14 @@ def gossip_tests():
 
 
 def audit20_tests():
-    print("\n--- 59. Аудит 20: policy в снимке UTXO, квоты от размера состояния ---")
+    print("\n--- 59. Audit 20: policy in the UTXO snapshot, quotas from state size ---")
     tmp = tempfile.mkdtemp(prefix="audit20_")
     try:
-        # ---------- H-01: реорг проверяет ветку по снимку utxo_set ----------
-        # _precheck_branch берёт chain.utxo_set() — словарь. Если verify_block
-        # пересобирает записи из четырёх полей, policy теряется, и любая
-        # ветка с тратой m_of_n/hashlock отвергается «ключ не соответствует
-        # адресу» — узел навсегда остаётся на короткой ветке (аудит-20, H-01).
+        # ---------- H-01: reorg verifies the branch against a utxo_set snapshot ----------
+        # _precheck_branch takes chain.utxo_set() - a dict. If verify_block
+        # rebuilds records from four fields, policy is lost, and any
+        # branch spending m_of_n/hashlock is rejected as "key does not match
+        # the address" - the node stays on the short branch forever (audit-20, H-01).
         d = os.path.join(tmp, "Cu")
         os.makedirs(d, exist_ok=True)
         wfn = os.path.join(tmp, "state.wfn")
@@ -5977,35 +5977,35 @@ def audit20_tests():
         snap = chain.utxo_set(d, before_seq=2)
         key = (cb_txid, 0)
         entry = snap.get(key) or {}
-        check("H-01: снимок UTXO несёт policy выхода",
+        check("H-01: the UTXO snapshot carries the output policy",
               isinstance(entry.get("policy"), dict) and entry["policy"], entry)
         v = chain.verify_block(d, p2, expected_seq=2,
                                expected_prev=str(hdr1.get("block_id")),
                                utxo=snap, expected_n_atoms=2)
-        check("H-01: ветка со спендом m_of_n из снимка проходит", v["ok"],
+        check("H-01: a branch spending m_of_n from the snapshot passes", v["ok"],
               v["problems"][:2])
-        check("H-01: проверка не испортила чужой снимок",
+        check("H-01: verification did not corrupt the foreign snapshot",
               isinstance((snap.get(key) or {}).get("policy"), dict)
               and snap.get(key) == entry, snap.get(key))
         v_idx = chain.verify_block(d, p2, expected_seq=2,
                                    expected_prev=str(hdr1.get("block_id")),
                                    expected_n_atoms=2)
-        check("H-01: паритет снимка и индекса",
+        check("H-01: snapshot and index parity",
               v_idx["ok"] and v_idx["ok"] == v["ok"],
               (v["ok"], v_idx["problems"][:2]))
 
-        # ---------- H-02: квоты /submit-state от размера состояния ----------
+        # ---------- H-02: /submit-state quotas from the state size ----------
         one1000 = chain.consensus.max_state_bytes(1000)
         lim = main._state_limits(1000)
-        check("H-02: состояние n=1000 больше старой квоты 2 ГиБ",
+        check("H-02: state n=1000 is larger than the old 2 GiB quota",
               one1000 > 2 * 1024 ** 3, one1000)
-        check("H-02: квота воркера вмещает состояние n=1000",
+        check("H-02: the worker quota holds state n=1000",
               lim[0] >= one1000, lim[0])
-        check("H-02: incoming вмещает состояние n=1000",
+        check("H-02: incoming holds state n=1000",
               lim[3] >= one1000, lim[3])
-        check("H-02: узел вмещает несколько состояний n=1000",
+        check("H-02: the node holds several states n=1000",
               lim[2] >= 2 * one1000, lim[2])
-        check("H-02: без размера — прежние полы",
+        check("H-02: without a size the old floors apply",
               main._state_limits()[0] == main.STATE_QUOTA_BYTES_HOUR
               and main._state_limits()[3] == main.INCOMING_MAX_BYTES)
 
@@ -6019,15 +6019,15 @@ def audit20_tests():
                                        n_atoms=1000)
             ok3 = main._state_quota_ok("w-h02", 1, ip="10.7.7.7",
                                        n_atoms=1000)
-            check("H-02: состояние n=1000 проходит бюджет", ok1)
-            check("H-02: повтор в тот же час тоже проходит", ok2)
-            check("H-02: третье состояние уже нет", not ok3, (ok1, ok2, ok3))
+            check("H-02: state n=1000 passes the budget", ok1)
+            check("H-02: a repeat in the same hour passes too", ok2)
+            check("H-02: a third state does not", not ok3, (ok1, ok2, ok3))
         finally:
             main._STATE_HITS.clear()
             main._STATE_HITS_IP.clear()
             main._STATE_HITS_ALL[:] = []
 
-        # ---------- M-01: Sybil-бюджет и резерв для ключей с историей ----------
+        # ---------- M-01: Sybil budget and a reserve for keys with history ----------
         saved_caps = (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
                       main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
                       main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
@@ -6052,22 +6052,22 @@ def audit20_tests():
             w1 = reg("sybil1", "10.5.0.1")
             w2 = reg("sybil2", "10.5.0.2")
             w3 = reg("sybil3", "10.5.0.3")
-            check("M-01: новый ключ — без истории",
+            check("M-01: a new key has no history",
                   not main._worker_has_history(w1))
-            check("M-01: новому ключу — только 2 приёмки",
+            check("M-01: a new key gets only 2 acceptances",
                   main._ready_quota_ok(w1) and main._ready_quota_ok(w1)
                   and not main._ready_quota_ok(w1))
-            check("M-01: общий пул новых ключей добивает второй ключ",
+            check("M-01: the shared new-key pool lets the second key through",
                   main._ready_quota_ok(w2))
-            check("M-01: третий новый ключ упирается в пул, а не в узел",
+            check("M-01: a third new key hits the pool, not the node",
                   not main._ready_quota_ok(w3)
                   and len(main._READY_HITS_ALL) < main.READY_QUOTA_TOTAL_PER_HOUR,
                   len(main._READY_HITS_ALL))
 
             main._note_worker_accepted(w1)
-            check("M-01: принятая работа даёт историю",
+            check("M-01: accepted work gives history",
                   main._worker_has_history(w1))
-            check("M-01: ключ с историей тратит бюджет сверх пула новых",
+            check("M-01: a key with history spends the budget beyond the new pool",
                   main._ready_quota_ok(w1))
             hp = main._worker_history_path()
             try:
@@ -6075,7 +6075,7 @@ def audit20_tests():
                     hist = json.load(f)
             except Exception:  # noqa: BLE001
                 hist = {}
-            check("M-01: история лежит в файле узла",
+            check("M-01: the history is in the node file",
                   int((hist.get(w1) or {}).get("accepted") or 0) >= 1, hist)
         finally:
             (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
@@ -6087,7 +6087,7 @@ def audit20_tests():
             main.registered_workers.update(saved_workers)
             main._reset_ready_quota()
 
-        # ---------- L-01: «распечатал вход» != «прочитал restart» ----------
+        # ---------- L-01: "printed the input" != "read the restart" ----------
         def _log(text):
             p = os.path.join(tmp, f"cp2k_{os.urandom(4).hex()}.log")
             with open(p, "w", encoding="utf-8") as f:
@@ -6097,22 +6097,22 @@ def audit20_tests():
         r1 = cp2k_runner.check_restart_reading(_log(
             " WFN_RESTART_FILE_NAME submitted-RESTART.wfn\n"
             " Reading wavefunction from file submitted-RESTART.wfn\n"))
-        check("L-01: эхо входа не считается чтением",
+        check("L-01: the input echo is not counted as reading",
               not r1["mentioned"] and not r1["read_ok"], r1)
         r2 = cp2k_runner.check_restart_reading(_log(
             " SCF PARAMETERS         Density guess:                                   RESTART\n"
             " Extrapolation method: initial_guess\n"))
-        check("L-01: старт с файла без отказа — чтение подтверждено",
+        check("L-01: starting from a file without a warning - reading confirmed",
               r2["configured"] and not r2["fallback"] and r2["read_ok"], r2)
         r3 = cp2k_runner.check_restart_reading(_log(
             " SCF PARAMETERS         Density guess:                                   RESTART\n"
             " *** does not exist. ... keyword WFN_RESTART_FILE_NAME ...\n"
             " *** continues using ATOMIC GUESS.\n"))
-        check("L-01: откат на ATOMIC-гад пойман",
+        check("L-01: the fallback to ATOMIC guess is caught",
               r3["configured"] and r3["fallback"] and not r3["read_ok"], r3)
         r4 = cp2k_runner.check_restart_reading(_log(
             " *** RESTART has been read successfully ***\n"))
-        check("L-01: положительная строка сборки тоже принимается",
+        check("L-01: a positive build line is accepted too",
               r4["mentioned"] and r4["read_ok"], r4)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -6136,16 +6136,16 @@ def run():
     import wallet
     import money
 
-    # Цепочка блоков проверяется отдельно (chain_tests); в приёмочных тестах
-    # блоки не пишем, чтобы не трогать боевые results/. Настоящую реализацию
-    # сохраняем: её проверяет тест формата награды.
+    # The block chain is checked separately (chain_tests); in acceptance tests
+    # we do not write blocks, so as not to touch the production results/. The real
+    # implementation is kept: it is checked by the reward format test.
     main._REAL_WRITE_CHAIN_BLOCK = main._write_chain_block
 
     def _stub_write_chain_block(task_data, payload, verdict, info=None, sync=None):
-        """Заглушка записи блока: считаем, что блок собран.
+        """Block write stub: assume the block is assembled.
 
-        Иначе приёмка честно вернёт статус noblock (аудит-6, F7), а тестам
-        приёмки нужен именно успешный путь.
+        Otherwise acceptance honestly returns noblock (audit-6, F7), while the
+        acceptance tests need the successful path.
         """
         if info is not None:
             info["block"] = os.path.join("results", "stub", "000001_Cu_2.zip")
@@ -6153,21 +6153,21 @@ def run():
         return info["block"] if info is not None else None
 
     main._write_chain_block = _stub_write_chain_block
-    # Rate limit (5 с на выдачу/сдачу) — политика HTTP-слоя; в юнит-тестах
-    # он мешает, поэтому выключаем и проверяем отдельно.
+    # Rate limit (5 s per issue/submit) is HTTP-layer policy; in unit tests
+    # it gets in the way, so we disable it and check it separately.
     main.RATE_LIMIT_SEC = 0
-    # Квоты приёмок проверяются отдельно (раздел 44); в остальных тестах
-    # они не должны упираться в потолок узла.
+    # Acceptance quotas are checked separately (section 44); in other tests
+    # they must not hit the node cap.
     main.READY_QUOTA_TOTAL_PER_HOUR = 10 ** 6
     main.READY_QUOTA_PER_IP_PER_HOUR = 10 ** 6
-    # Sybil-пул новых ключей (M-01) проверяется отдельно: остальные тесты
-    # регистрируют свежие ключи десятками и не должны упираться в его потолок.
+    # The Sybil pool of new keys (M-01) is checked separately: other tests
+    # register fresh keys in dozens and must not hit its cap.
     main.NEW_KEY_READY_PER_HOUR = 10 ** 6
     main.NEW_KEY_VERIFY_PER_HOUR = 10 ** 6
     main.NEW_KEY_TOTAL_PER_HOUR = 10 ** 6
     main.NEW_KEY_IP_PER_HOUR = 10 ** 6
 
-    # Все файловые артефакты тестов — во временном каталоге, боевые results/ не трогаем
+    # All file artefacts of the tests are in a temp directory, the production results/ is untouched
     scratch = tempfile.mkdtemp(prefix="test_results_")
     saved = {k: main.CONFIG.get(k) for k in (
         "output_dir", "frames_dir", "verified_ids_file",
