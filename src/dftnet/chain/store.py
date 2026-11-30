@@ -6,6 +6,7 @@ zip bomb cannot unpack GiB into memory.
 
 import io
 import json
+import re
 import zipfile
 
 from ..protocol.consensus import MAX_TXS_PER_BLOCK
@@ -97,3 +98,6 @@ def read_block(path: str) -> tuple[dict, dict, list[dict], set]:
     """Returns (header, dft, txs, file names) from a zip block."""
     with open(path, "rb") as f:
         return read_block_bytes(f.read())
+
+
+BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
