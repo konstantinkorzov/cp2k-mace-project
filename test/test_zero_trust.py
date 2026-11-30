@@ -444,25 +444,25 @@ def restart_tests():
         print("\n--- 16. Keep-best by geometry (MACE set) ---")
         v = main.verify_state_payload(cfg, task, payload)
         v["forces_ev_ang"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-        check("первый кадр принят", main._persist_verified_state(task, payload, v) == "accepted")
+        check("the first frame is accepted", main._persist_verified_state(task, payload, v) == "accepted")
         frame_files = os.listdir(main.CONFIG["frames_dir"])
-        check("создан ровно один кадр", len([f for f in frame_files if f.endswith('.xyz')]) == 1, str(frame_files))
+        check("exactly one frame is created", len([f for f in frame_files if f.endswith('.xyz')]) == 1, str(frame_files))
 
         worse = dict(v, energy_ev=v["energy_ev"] + 1.0)
-        check("худшая энергия той же геометрии не перезаписывает кадр",
+        check("the worst energy of the same geometry does not overwrite the frame",
               main._persist_verified_state(task, payload, worse) == "kept_old")
         better = dict(v, energy_ev=v["energy_ev"] - 1.0)
-        check("лучшая энергия заменяет кадр",
+        check("the better energy replaces the frame",
               main._persist_verified_state(task, payload, better) == "accepted")
 
         agg = os.path.join(main.CONFIG["output_dir"], main.CONFIG["output_all_xyz_name"])
         with open(agg, encoding="utf-8") as f:
             text = f.read()
-        check("агрегатный XYZ содержит ровно один кадр с лучшей энергией",
+        check("the aggregate XYZ contains exactly one frame with the best energy",
               text.count("\n") > 3 and text.count("Properties=species") == 1
               and f"energy={better['energy_ev']:.8f}" in text)
 
-        print("\n--- 17. Цикл мастера в режиме restart ---")
+        print("\n--- 17. Master loop in restart mode ---")
         main.pending_tasks.clear(); main.active_tasks.clear()
         main.completed_tasks.clear(); main.failed_tasks.clear(); main.registered_workers.clear()
         reg = main._register_worker("test", None, None)
@@ -472,7 +472,7 @@ def restart_tests():
         t = {**task, "struct_id": "n2_d3_0007", "attempts": 0}
         main.pending_tasks.append(t)
         got = main.get_task(wid, session=sess)
-        check("мастер не передаёт режим проверки (он всегда restart)",
+        check("the master does not pass a verification mode (it is always restart)",
               "verify_mode" not in got["task"]["cfg"])
         issued = got["task"]
         wrong = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
@@ -481,7 +481,7 @@ def restart_tests():
         bad = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id=issued["struct_id"],
             success=True, data=wrong))
-        check("подменённая геометрия отклоняется до CP2K",
+        check("substituted geometry is rejected before CP2K",
               bad.get("status") == "rejected" and "не та" in str(bad.get("reason")), str(bad))
 
         # the task returned to the queue - issue it again (new seed -> new geometry)
@@ -494,12 +494,12 @@ def restart_tests():
         resp = main.submit_result(main.TaskResult(worker_id=wid, session=sess,
                                                   struct_id=issued["struct_id"],
                                                   success=True, data=good))
-        check("submit-result принял состояние", resp["status"] == "accepted", str(resp))
+        check("submit-result accepted the state", resp["status"] == "accepted", str(resp))
 
         unknown = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="n2_d3_0008",
             success=True, data=good))
-        check("результат для неизвестной задачи не принимается",
+        check("a result for an unknown task is not accepted",
               unknown.get("status") == "not_found", str(unknown))
 
         # there are no templates any more, but the geometry is still compared with the issued one:
@@ -507,7 +507,7 @@ def restart_tests():
         main.pending_tasks.clear(); main.active_tasks.clear()
         main.pending_tasks.append({**task, "struct_id": "n2_d3_0010", "attempts": 0})
         issued2 = main.get_task(wid, session=sess)["task"]
-        check("без шаблона задание тоже содержит геометрию",
+        check("without a template the task still contains geometry",
               len(issued2.get("geometry") or []) == 2)
         free = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
                 "species": issued2["species"],
@@ -515,7 +515,7 @@ def restart_tests():
         free_resp = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id=issued2["struct_id"],
             success=True, data=free))
-        check("подменённая геометрия отклоняется без всяких шаблонов",
+        check("substituted geometry is rejected without any templates",
               free_resp.get("status") == "rejected", str(free_resp))
 
         shutil.rmtree(main.CONFIG["frames_dir"], ignore_errors=True)
@@ -576,8 +576,8 @@ with open(project + ".forces", "w", encoding="utf-8") as f:
 
 
 def master_state_tests():
-    """Проверка самого мастера через «фальшивый cp2k» — без настоящего CP2K."""
-    print("\n--- 18. Мастер: реальный прогон приёмки (фальшивый cp2k) ---")
+    """Verification of the master itself through a "fake cp2k" - without real CP2K."""
+    print("\n--- 18. Master: real acceptance run (fake cp2k) ---")
     tmp = tempfile.mkdtemp(prefix="fakecp2k_")
     try:
         fake = os.path.join(tmp, "fake_cp2k.py")
@@ -595,25 +595,25 @@ def master_state_tests():
 
         os.environ.pop("FAKE_CP2K_MODE", None)
         res = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
-        check("приёмка состояния: ok", res["ok"], res.get("reason", ""))
-        check("энергия разобрана из лога",
+        check("state acceptance: ok", res["ok"], res.get("reason", ""))
+        check("energy parsed from the log",
               abs(res["energy_ev"] - (-96.0987654321 * 27.211386)) < 1e-6,
               f"E={res.get('energy_ev')}")
-        check("силы разобраны (2 атома)", len(res.get("forces_ev_ang") or []) == 2)
-        check("сходимость: 2 шага", res["scf"]["converged"] and res["scf"]["steps"] == 2)
-        check("чтение restart подтверждено логом", res["restart"]["read_ok"])
-        check("system info: nao/занятые/электроны",
+        check("forces parsed (2 atoms)", len(res.get("forces_ev_ang") or []) == 2)
+        check("convergence: 2 steps", res["scf"]["converged"] and res["scf"]["steps"] == 2)
+        check("restart reading confirmed by the log", res["restart"]["read_ok"])
+        check("system info: nao/occupied/electrons",
               res["sysinfo"].get("nao") == 50 and res["sysinfo"].get("n_occ") == 11
               and res["sysinfo"].get("nelec") == 22)
-        check("невязка первой строки OT разобрана",
+        check("the first OT residual is parsed",
               res["first_step"].get("grad") is not None
               and abs(res["first_step"]["grad"] - 0.44442328) < 1e-9,
               str(res["first_step"]))
-        check("HOMO-LUMO gap разобран", abs((res.get("gap") or 0) - 1.2345) < 1e-9)
+        check("the HOMO-LUMO gap is parsed", abs((res.get("gap") or 0) - 1.2345) < 1e-9)
 
         os.environ["FAKE_CP2K_MODE"] = "notconverged"
         res2 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
-        check("несходящееся состояние отклонено",
+        check("a non-converged state is rejected",
               (not res2["ok"]) and "converge" in res2.get("reason", ""), res2.get("reason", ""))
 
         os.environ["FAKE_CP2K_MODE"] = "warning"
@@ -624,7 +624,7 @@ def master_state_tests():
 
         os.environ["FAKE_CP2K_MODE"] = "fallback"
         res4 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
-        check("L-01: откат на ATOMIC-гад = отказ (даже если вход распечатан)",
+        check("L-01: falling back to ATOMIC guess = refusal (even if the input was printed)",
               (not res4["ok"]) and "restart" in res4.get("reason", "").lower(),
               res4.get("reason", ""))
         os.environ.pop("FAKE_CP2K_MODE", None)
@@ -633,23 +633,23 @@ def master_state_tests():
 
 
 def identity_tests():
-    print("\n--- 19. Идентичность воркера ---")
+    print("\n--- 19. Worker identity ---")
     a = identity.make_identity("alpha")
     b = identity.make_identity("beta")
-    check("приватный ключ — 256 бит", len(a["private_key"]) == 64, a["private_key"][:16] + "...")
-    check("публичный ключ — 32 байта", len(bytes.fromhex(a["public_key"])) == 32)
-    check("pubkey_hash — адрес с чексуммой", crypto.address_is_valid(a["pubkey_hash"]),
+    check("private key is 256 bits", len(a["private_key"]) == 64, a["private_key"][:16] + "...")
+    check("public key is 32 bytes", len(bytes.fromhex(a["public_key"])) == 32)
+    check("pubkey_hash is an address with a checksum", crypto.address_is_valid(a["pubkey_hash"]),
           a["pubkey_hash"][:12] + "…")
-    check("разные имена — разные id", a["pubkey_hash"] != b["pubkey_hash"])
-    check("каждый запуск — новая пара",
+    check("different names give different ids", a["pubkey_hash"] != b["pubkey_hash"])
+    check("every run gives a new pair",
           identity.make_identity("alpha")["pubkey_hash"] != a["pubkey_hash"])
 
 
 def block_dft(element_dir, n_atoms=2, dim=None, nonce=0, system="Cu",
               composition=None):
-    """dft.json, геометрия которого следует из (prev_id, nonce) — правило v3.
+    """dft.json whose geometry follows from (prev_id, nonce) - rule v3.
 
-    dim=None — размерность по высоте (протокол v6), как её строит мастер.
+    dim=None means the dimension by height (protocol v6), as the master builds it.
     """
     import structure_generator
 
@@ -671,7 +671,7 @@ def block_dft(element_dir, n_atoms=2, dim=None, nonce=0, system="Cu",
 
 
 def chain_tests():
-    print("\n--- 20. Блокчейн-блоки, подписи и комиссии ---")
+    print("\n--- 20. Blockchain blocks, signatures and fees ---")
     import zipfile
     from datetime import datetime
 
@@ -682,7 +682,7 @@ def chain_tests():
         make_wfn(wfn)
         sha1, rel1 = chain.store_blob(tmp, wfn)
         sha2, rel2 = chain.store_blob(tmp, wfn)
-        check("blob дедуплицируется по sha256",
+        check("a blob is deduplicated by sha256",
               sha1 == sha2 and rel1 == rel2 == f"blobs/{sha1}.wfn")
 
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
@@ -696,7 +696,7 @@ def chain_tests():
         p1 = chain.write_block(tmp, "Cu", 2, sha1, rel1,
                                [chain.make_coinbase(1, master)],
                                dft=block_dft(tmp), **cp2k)
-        check("имя блока 000001_Cu_2.zip",
+        check("block name 000001_Cu_2.zip",
               os.path.basename(p1) == "000001_Cu_2.zip", os.path.basename(p1))
 
         with zipfile.ZipFile(p1) as z:
@@ -710,36 +710,36 @@ def chain_tests():
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
                     "tx_root", "nonce", "dft_sha256", "geom_version",
                     "block_id"}
-        check("в заголовке только нужные поля", set(h1) == expected, sorted(h1))
-        check("отпечаток сборки CP2K попал в заголовок",
+        check("the header has only the required fields", set(h1) == expected, sorted(h1))
+        check("the CP2K build fingerprint is in the header",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
         check("version = BLOCK_VERSION",
               h1["version"] == chain.consensus.BLOCK_VERSION)
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
-        check("CP2K version и params в блоке",
+        check("CP2K version and params in the block",
               h1["cp2k_version"] == "2024.3" and h1["cp2k_params"]["cutoff"] == 400)
-        check("первый блок: prev = нули", h1["prev_id"] == chain.ZERO_HASH)
+        check("first block: prev = zeros", h1["prev_id"] == chain.ZERO_HASH)
 
         # --- расписание размеров проверяется и пиром, а не только мастером ---
         off = dict(h1, n_atoms=3)
         p_off = chain.validate_header(off)
-        check("n_atoms не по расписанию отвергается",
+        check("n_atoms not by the schedule is rejected",
               any("schedule" in p for p in p_off), p_off[:2])
 
         ok_n = chain.validate_header(dict(h1, block_id=h1["block_id"]))
-        check("свой n_atoms расписанию соответствует",
+        check("our n_atoms matches the schedule",
               not any("расписания" in p for p in ok_n), ok_n[:2])
 
         p_dim = chain.validate_header(dict(h1, dim=1))
-        check("dim вне расписания (1) отвергается",
+        check("dim outside the schedule (1) is rejected",
               any("is not from the schedule" in p for p in p_dim), p_dim[:2])
 
         # v6: размерность задаётся высотой (seq 2 → 2D)
         p_h = chain.validate_header(dict(h1, seq=2, dim=3))
-        check("dim не по высоте отвергается",
+        check("dim not by height is rejected",
               any("for height" in p for p in p_h), p_h[:2])
-        check("dim по высоте принимается",
+        check("dim by height is accepted",
               not any("dim" in p for p in chain.validate_header(dict(h1, seq=2, dim=2))))
 
         # v6: профиль вычислений — часть консенсуса
@@ -1054,28 +1054,28 @@ def wallet_tests():
 
         addr = m.latest_key()["address"]
         sig = m.sign(addr, b"hello")
-        check("Ed25519-подпись кошелька проверяется",
+        check("the wallet Ed25519 signature is checked",
               crypto.verify(m.public_for(addr), b"hello", sig))
 
         m.change_password("root", "newpass")
-        check("старый пароль мастера после смены не работает",
+        check("the old master password does not work after a change",
               wallet_store.unlock(conn, "master", "root") is None)
         m2 = wallet_store.unlock(conn, "master", "newpass")
-        check("новый пароль работает, ключи на месте",
+        check("the new password works, keys are intact",
               m2 is not None and m2.latest_key()["address"] == addr)
         sig2 = m2.sign(addr, b"x")
-        check("ключи перешифрованы и подпись валидна",
+        check("keys are re-encrypted and the signature is valid",
               crypto.verify(m2.public_for(addr), b"x", sig2))
-        check("смена пароля одного кошелька не трогает другие",
+        check("changing one wallet password does not touch others",
               wallet_store.unlock(conn, "worker1", "root") is not None
               and wallet_store.unlock(conn, "worker2", "root") is not None)
 
         names = {w["name"] for w in wallet_store.list_wallets(conn)}
-        check("список кошельков показывает имена", names == {"master", "worker1", "worker2"})
+        check("the wallet list shows names", names == {"master", "worker1", "worker2"})
 
         element_dir = os.path.join(tmp, "element")
         os.makedirs(element_dir, exist_ok=True)
-        check("wallet.py показывает кошелёк по имени и паролю",
+        check("wallet.py shows the wallet by name and password",
               wallet.show(m2, element_dir, 1, "element") == 0)
 
         # --- элемент = цепочка, панель: список/создание/выбор ---
@@ -1084,13 +1084,13 @@ def wallet_tests():
         os.makedirs(os.path.join(tmp, "Cu", "blocks"), exist_ok=True)
         os.makedirs(os.path.join(tmp, "Fe", "blocks"), exist_ok=True)
         listed = webwallet.list_wallets(tmp)
-        check("панель получает список кошельков без пароля",
+        check("the panel gets the wallet list without a password",
               listed.get("ok") and {w["name"] for w in listed["wallets"]}
               == {"master", "worker1", "worker2"})
         made = webwallet.create_wallet(tmp, "panelw", "pass1234")
-        check("панель создаёт кошелёк явно",
+        check("the panel creates a wallet explicitly",
               made.get("ok") and any(w["name"] == "panelw" for w in made["wallets"]))
-        check("панель не даёт создать дубль имени",
+        check("the panel does not allow a duplicate name",
               not webwallet.create_wallet(tmp, "panelw", "pass1234").get("ok"))
 
         info = webwallet.collect(tmp, "worker1", "root", 1, element="Cu")
