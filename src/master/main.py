@@ -4748,9 +4748,9 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
             header, _dft, txs, _names = chain_mod.read_block_bytes(data)
             sha = str(header.get("state_sha256") or "")
             n_atoms = int(header.get("n_atoms") or 0)
-            # n_atoms — из чужого заголовка: без гейта пир выбирает и лимит
-            # скачивания, и O(n²) геометрию (аудит-16, H-01). Сверяем с
-            # расписанием ДО blob и verify_block.
+            # n_atoms comes from a foreign header: without a gate a peer picks both the
+            # download limit and the O(n^2) geometry (audit 16, H-01). Compare with the
+            # schedule BEFORE blob and verify_block.
             expected_n = _expected_n_atoms(seq)
             if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
                 raise RuntimeError(f"блок {seq}: n_atoms {n_atoms} вне "
@@ -4768,12 +4768,12 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
                                        expected_n_atoms=expected_n)
             if not v["ok"]:
                 raise RuntimeError(f"блок {seq}: {'; '.join(v['problems'][:2])}")
-            # Выходы нужны следующему блоку ветки (UTXO строится по ходу).
+            # Outputs are needed by the next branch block (UTXO is built along the way).
             chain_mod._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                                  height=seq, n_atoms=n_atoms)
             prev = str(header.get("block_id") or prev)
     except Exception:
-        # Ветка не прошла — скачанные состояния нам не нужны (аудит-15, H-01).
+        # The branch failed - downloaded states are not needed (audit 15, H-01).
         for rel in fetched:
             _blob_mark_unused(rel)
             _blob_schedule_delete(rel)
@@ -4784,18 +4784,18 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     """
-    Переключает локальную цепочку на ветку пира: откат до ancestor,
-    возврат transfer-транзакций короткой ветки в мемпул, затем догон
-    блоков ancestor+1..remote с DFT-проверкой. При ошибке — откат.
+    Switches the local chain to a peer branch: rollback to ancestor,
+    return of short-branch transfer transactions to the mempool, then catch-up of
+    blocks ancestor+1..remote with DFT checks. On error - rollback.
     """
     element_dir = CONFIG["output_dir"]
-    print(f"[Reorg] ветка {peer} длиннее: общий предок {ancestor}, "
-          f"догоняю до {remote}")
+    print(f"[Reorg] branch of {peer} is longer: common ancestor {ancestor}, "
+          f"catching up to {remote}")
 
-    # Пока переключаем ветку, новые работы не выдаются (BUSY) и свой блок не
-    # пишется: CHAIN_LOCK сериализует реорг с записью блока в submit-result.
-    # Ветку скачиваем ДО блокировки: сеть под CHAIN_LOCK замораживает и
-    # запись своих блоков, и submit-result.
+    # While switching the branch no new work is issued (BUSY) and no own block
+    # is written: CHAIN_LOCK serialises reorg with block writing in submit-result.
+    # The branch is downloaded BEFORE the lock: the network under CHAIN_LOCK freezes
+    # both own block writing and submit-result.
     span = int(remote) - int(ancestor)
     if span <= 0:
         return {"accepted": 0, "errors": ["ветка не длиннее локальной"]}
@@ -4831,25 +4831,25 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
             return _reorg_locked(peer, ancestor, remote, element_dir, branch)
     finally:
         BUSY.clear()
-        # Мемпул вернулся вместе с веткой — чистим уже включённые tx, даже
-        # если реорг сорвался (иначе протухшие tx остаются висеть).
+        # The mempool came back with the branch - clean already included tx, even
+        # if the reorg failed (otherwise stale tx keep hanging).
         try:
             _prune_mempool("reorg")
         except Exception as e:  # noqa: BLE001
             print(f"[Reorg] ! prune: {e}")
-        # Этап мог смениться вместе с высотой; вызывать _sync_stage под
-        # CHAIN_LOCK нельзя — он берёт task_queue_lock (обратный порядок).
+        # The stage may have changed with the height; calling _sync_stage under
+        # CHAIN_LOCK is forbidden - it takes task_queue_lock (reverse order).
         try:
             _sync_stage("reorg")
         except Exception as e:  # noqa: BLE001
-            print(f"[Reorg] ! этап: {e}")
+            print(f"[Reorg] ! stage: {e}")
 
 
 def _drop_orphan_frames(removed: list[dict]) -> int:
-    """Удаляет кадры MACE отброшенной ветки.
+    """Removes MACE frames of a discarded branch.
 
-    Иначе в датасете остаются геометрии, которых нет в цепочке, а keep-best
-    может сохранить «лучший» осиротевший кадр (аудит-11, F-08).
+    Otherwise the dataset keeps geometries absent from the chain, and keep-best
+    may keep a "best" orphaned frame (audit 11, F-08).
     """
     frames = CONFIG["frames_dir"]
     ids: set[str] = set()
@@ -4898,12 +4898,12 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
 
 
 def _requeue_orphan_txs(txs: list[dict]) -> int:
-    """Возвращает откатанные transfer-tx в мемпул — с теми же правилами, что
-    /tx/submit: валидность по текущему UTXO, лимиты числа и байт.
+    """Returns rolled-back transfer tx to the mempool - with the same rules as
+    /tx/submit: validity against the current UTXO, count and byte limits.
 
-    Раньше реорг клал их напрямую: 3 блока × 1000 tx давали 3000 tx при
-    лимите 2000, и следующий _prune_mempool проверял 3000 подписей
-    (аудит-19, M-01).
+    Previously a reorg put them in directly: 3 blocks x 1000 tx gave 3000 tx with
+    a limit of 2000, and the next _prune_mempool checked 3000 signatures
+    (audit 19, M-01).
     """
     if not txs:
         return 0
@@ -4922,15 +4922,15 @@ def _requeue_orphan_txs(txs: list[dict]) -> int:
             ok, _why = chain_mod.validate_tx(
                 tx, CONFIG["output_dir"], utxo=dict(utxo))
             if not ok:
-                # Вход уже потрачен новой веткой или tx больше не валидна —
-                # такая транзакция не должна занимать мемпул.
+                # The input is already spent by the new branch or the tx is no longer valid -
+                # such a transaction must not occupy the mempool.
                 skipped += 1
                 continue
             _mempool_put_locked(tid, tx)
             added += 1
     if added or skipped or dropped:
-        print(f"[Reorg] мемпул: вернул {added}, отброшено невалидных {skipped}, "
-              f"не влезло в лимит {dropped}")
+        print(f"[Reorg] mempool: returned {added}, dropped invalid {skipped}, "
+              f"did not fit the limit {dropped}")
     return added
 
 
@@ -4938,7 +4938,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                   branch: list | None = None) -> dict:
     removed, txs = chain_mod.truncate_chain(element_dir, ancestor)
     if removed:
-        print(f"[Reorg] откатил {len(removed)} блок(ов) короткой ветки")
+        print(f"[Reorg] rolled back {len(removed)} block(s) of the short branch")
         for b in removed:
             try:
                 h, _d, _t, _n = chain_mod.read_block(b["orphan_path"])
