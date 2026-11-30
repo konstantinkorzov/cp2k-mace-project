@@ -381,7 +381,7 @@ def restart_tests():
     print("\n--- 15. -RESTART.wfn format and state acceptance ---")
     tmp = tempfile.mkdtemp(prefix="wfn_test_")
     try:
-        # 1) макет Cu2 (nao=50, nspin=2, n_occ=11) — точная копия структуры реального файла
+        # 1) Cu2 fixture (nao=50, nspin=2, n_occ=11) - an exact copy of the real file structure
         p = os.path.join(tmp, "cu2-RESTART.wfn")
         size = make_wfn(p, nspin=2, nao=50, n_occ=11)
         check("the fixture reproduces the size of a real Cu2 wfn (9516 bytes)", size == 9516, f"{size} байт")
@@ -390,19 +390,19 @@ def restart_tests():
               head["ok"] and head["nao"] == 50 and head["nspin"] == 2 and head["columns"] == 22,
               f"nao={head['nao']}, nspin={head['nspin']}, cols={head['columns']}")
 
-        # 2) файл «другого элемента»: другое nao
+        # 2) "another element" file: another nao
         p_other = os.path.join(tmp, "fe2-RESTART.wfn")
         make_wfn(p_other, nspin=2, nao=78, n_occ=16)
         head_other = cp2k_runner.parse_wfn_header(p_other)
         check("another element/basis is visible by nao", head_other["nao"] == 78)
 
-        # 3) мусор вместо файла
+        # 3) garbage instead of a file
         p_bad = os.path.join(tmp, "bad.wfn")
         with open(p_bad, "wb") as f:
             f.write(os.urandom(4096))
         check("a garbage file does not pass the syntax check", not cp2k_runner.parse_wfn_header(p_bad)["ok"])
 
-        # 4) приёмка: честное состояние
+        # 4) acceptance: an honest state
         original_verify = cp2k_runner.verify_state_from_wfn
         cp2k_runner.verify_state_from_wfn = fake_verify_state
         cfg = main.CONFIG
@@ -417,24 +417,24 @@ def restart_tests():
         check("the system nao is trained (50 for Cu2)", main._NAO_TOTAL.get(("Cu", 2)) == 50,
               str(main._NAO_TOTAL))
 
-        # 5) состояние «другого элемента» ловится ещё до CP2K (по обученному nao)
+        # 5) "another element" state is caught before CP2K (by the trained nao)
         payload_other = {"geometry": A, "wfn_b64": base64.b64encode(open(p_other, "rb").read()).decode("ascii")}
         v2 = main.verify_state_payload(cfg, task, payload_other)
         check("nao from another task is rejected", not v2["valid"], v2.get("reason", ""))
 
-        # 6) несходящееся состояние
+        # 6) a non-converged state
         STATE_CONTROL["converged"] = False
         v3 = main.verify_state_payload(cfg, task, payload)
         check("a non-stationary state is rejected", not v3["valid"], v3.get("reason", ""))
         STATE_CONTROL["converged"] = True
 
-        # 7) CP2K предупредил о несовместимом restart
+        # 7) CP2K warned about an incompatible restart
         STATE_CONTROL["warnings"] = ["*** WARNING restart file not compatible ***"]
         v4 = main.verify_state_payload(cfg, task, payload)
         check("an incompatible restart warning = refusal", not v4["valid"])
         STATE_CONTROL["warnings"] = []
 
-        # 8) лимит размера файла — бюджет зависит от n (consensus.max_state_bytes)
+        # 8) the file size limit - the budget depends on n (consensus.max_state_bytes)
         _budget = main.consensus.max_state_bytes
         main.consensus.max_state_bytes = lambda n: 10
         v5 = main.verify_state_payload(cfg, task, payload)
@@ -721,7 +721,7 @@ def chain_tests():
               h1["cp2k_version"] == "2024.3" and h1["cp2k_params"]["cutoff"] == 400)
         check("first block: prev = zeros", h1["prev_id"] == chain.ZERO_HASH)
 
-        # --- расписание размеров проверяется и пиром, а не только мастером ---
+        # --- the size schedule is checked by a peer too, not only by the master ---
         off = dict(h1, n_atoms=3)
         p_off = chain.validate_header(off)
         check("n_atoms not by the schedule is rejected",
@@ -735,21 +735,21 @@ def chain_tests():
         check("dim outside the schedule (1) is rejected",
               any("is not from the schedule" in p for p in p_dim), p_dim[:2])
 
-        # v6: размерность задаётся высотой (seq 2 → 2D)
+        # v6: the dimension is set by height (seq 2 -> 2D)
         p_h = chain.validate_header(dict(h1, seq=2, dim=3))
         check("dim not by height is rejected",
               any("for height" in p for p in p_h), p_h[:2])
         check("dim by height is accepted",
               not any("dim" in p for p in chain.validate_header(dict(h1, seq=2, dim=2))))
 
-        # v6: профиль вычислений — часть консенсуса
+        # v6: the calculation profile is part of consensus
         check("network profile in the block",
               not chain.consensus.profile_mismatch(h1["cp2k_params"]))
         p_prof = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], cutoff=200)))
         check("a foreign profile (cutoff=200) is rejected",
               any("does not match the network profile" in p for p in p_prof), p_prof[:2])
-        # v8: mpi_ranks — исполнение узла, консенсусом не проверяется
+        # v8: mpi_ranks is node execution, not checked by consensus
         check("v8: mpi_ranks is outside the consensus profile",
               "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
         p_rank = chain.validate_header(
@@ -760,7 +760,7 @@ def chain_tests():
               main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
               and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
 
-        # --- молекула: слаг системы + состав в заголовке ---
+        # --- molecule: system slug + composition in the header ---
         tmpm = tempfile.mkdtemp(prefix="chain_mol_")
         try:
             wfnm = os.path.join(tmpm, "state.wfn")
@@ -831,7 +831,7 @@ def chain_tests():
         check("the master has 75 000 000", bal[master]["total"] == chain.COINBASE_VALUE + chain.REWARD_VALUE,
               bal.get(master))
 
-        # --- подпись обязательна ---
+        # --- a signature is mandatory ---
         wfn2 = os.path.join(tmp2, "state.wfn")
         make_wfn(wfn2)
         sha3, rel3 = chain.store_blob(tmp2, wfn2)
@@ -848,7 +848,7 @@ def chain_tests():
               (not v2["ok"]) and any("without signature" in p for p in v2["problems"]),
               v2["problems"][:2])
 
-        # --- мемпул: сборка и проверка перевода ---
+        # --- mempool: assembling and verifying a transfer ---
         to_addr = bech("c")
         tx = chain.build_wallet_transfer(wallet, tmp, to_addr, 10.0,
                                          fee=chain.DEFAULT_FEE, confirmations=1, height=3)
@@ -870,7 +870,7 @@ def chain_tests():
         ok2, _ = chain.validate_tx(tx, tmp, height=3, confirmations=1, utxo=utxo)
         check("spending the same input twice is rejected", ok1 and not ok2)
 
-        # --- мемпул: включение в блок и комиссия ---
+        # --- mempool: inclusion in a block and the fee ---
         saved_out = main.CONFIG.get("output_dir")
         try:
             main.CONFIG["output_dir"] = tmp
@@ -889,7 +889,7 @@ def chain_tests():
             main.CONFIG["output_dir"] = saved_out
             main.MEMPOOL.clear()
 
-        # --- форк: откат в orphan, возврат tx, восстановление ---
+        # --- fork: rollback to orphan, tx return, restore ---
         check("height_of_hash finds the height",
               chain.height_of_hash(tmp, chain.sha256_file(p1)) == 1)
         removed, txs = chain.truncate_chain(tmp, 1)
@@ -901,7 +901,7 @@ def chain_tests():
         check("restore returns the block",
               os.path.exists(p2) and chain.verify_chain(tmp, "Cu")["ok"])
 
-        # --- проверка ОДНОГО блока (как при синхронизации с пиром) ---
+        # --- checking ONE block (as during sync with a peer) ---
         tmp3 = tempfile.mkdtemp(prefix="chain_one_")
         edir = os.path.join(tmp3, "Cu")
         os.makedirs(edir, exist_ok=True)
@@ -920,7 +920,7 @@ def chain_tests():
                                      expected_prev=chain.ZERO_HASH)
             check("verify_block rejects a wrong seq", not vb2["ok"])
 
-            # блок с размером не по расписанию (высота 1 → 3 атома нельзя)
+            # a block whose size is not by the schedule (height 1 -> 3 atoms is not allowed)
             p_off3 = chain.write_block(edir, "Cu", 3, sha4, rel4,
                                        [chain.make_coinbase(2, master)],
                                        dft=block_dft(edir, n_atoms=3), **cp2k)
@@ -933,7 +933,7 @@ def chain_tests():
         finally:
             shutil.rmtree(tmp3, ignore_errors=True)
 
-        # --- порча: меняем dft.json внутри блока ---
+        # --- corruption: change dft.json inside the block ---
         with zipfile.ZipFile(p1) as z:
             entries = {n: z.read(n) for n in z.namelist()}
         tampered = json.loads(entries["dft.json"])
@@ -944,7 +944,7 @@ def chain_tests():
                 z.writestr(name, data)
         check("dft substitution inside a block is caught", not chain.verify_chain(tmp, "Cu")["ok"])
 
-        # --- адрес получателя: 64 hex, иначе перевод в никуда ---
+        # --- recipient address: 32 bytes of the key hash, otherwise the transfer goes nowhere ---
         check("an address typo is rejected",
               bool(chain.invalid_outputs({"outputs": [
                   {"value": 1, "policy": {"type": "p2pkh", "address": "abc"}}]})))
@@ -955,7 +955,7 @@ def chain_tests():
               not chain.invalid_outputs({"outputs": [
                   {"value": 1, "policy": {"type": "p2pkh", "address": bech("a")}}]}))
 
-        # --- аудит: txid — обязательство на тело транзакции ---
+        # --- audit: txid is a commitment to the transaction body ---
         tx_bad = {"version": 1, "type": "transfer",
                   "chain": chain.chain_name(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
@@ -965,7 +965,7 @@ def chain_tests():
         check("a txid that does not match the body is rejected",
               not ok_bad and any("txid does not match" in x for x in probs), probs[:2])
 
-        # --- аудит: мусор в coinbase не роняет проверку блока ---
+        # --- audit: garbage in the coinbase does not break block verification ---
         tmpv = tempfile.mkdtemp(prefix="chain_txid_")
         try:
             wfnv = os.path.join(tmpv, "state.wfn")
@@ -982,9 +982,9 @@ def chain_tests():
                   vb["ok"] is False
                   and any("is not an integer" in x for x in vb["problems"]),
                   vb["problems"][:2])
-            # записанный txid канонический, а tx_root считается по нему же.
-            # write_block правит переданный dict на месте (метка цепочки),
-            # поэтому исходный «мусорный» txid запоминаем заранее.
+            # the recorded txid is canonical, and tx_root is computed from it.
+            # write_block edits the passed dict in place (chain tag),
+            # so remember the original "garbage" txid in advance.
             stored = chain.read_block_txs(pv)[0]
             check("write_block recomputes txid, tx_root is consistent",
                   stored["txid"] == chain.txid_of(stored)
@@ -993,7 +993,7 @@ def chain_tests():
         finally:
             shutil.rmtree(tmpv, ignore_errors=True)
 
-        # --- аудит: zip-бомба по числу записей ---
+        # --- audit: zip bomb by entry count ---
         import io as _io
         buf = _io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zb:
@@ -1078,7 +1078,7 @@ def wallet_tests():
         check("wallet.py shows the wallet by name and password",
               wallet.show(m2, element_dir, 1, "element") == 0)
 
-        # --- элемент = цепочка, панель: список/создание/выбор ---
+        # --- element = chain, the panel: list/create/select ---
         import webwallet
 
         os.makedirs(os.path.join(tmp, "Cu", "blocks"), exist_ok=True)
@@ -1114,7 +1114,7 @@ def wallet_tests():
               and wallet_store.unlock(conn, "worker2", "new2") is not None
               and wallet_store.unlock(conn, "worker1", "root") is not None)
 
-        # --- команды кошелька: адрес, переименование, копия, подпись ---
+        # --- wallet commands: address, rename, copy, sign ---
         w2x = wallet_store.unlock(conn, "worker2", "new2")
         n_before = len(w2x.keys())
         key = w2x.add_key()
@@ -1198,7 +1198,7 @@ def busy_tests():
         main._persist_verified_state = lambda t, p, v, block_info=None, sync=None: "accepted"
         main._reset_ready_quota()
 
-        # ready-результат — работа для головы мастера: (prev_id, nonce)
+        # a ready result is work for the master head: (prev_id, nonce)
         issued_r = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337})
         ready_payload = {"geometry": issued_r["coords"],
                          "species": issued_r["species"],
@@ -1209,9 +1209,9 @@ def busy_tests():
         ready = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready", success=True,
             data=ready_payload, ready=True))
-        # Задача мастером не выдавалась, и блок в тестовом окружении не
-        # собирается: честный ответ — noblock (кадр не записан, награды нет),
-        # а не «accepted» (аудит-10, M2).
+        # The master did not issue the task, and no block is assembled in the test
+        # environment: the honest answer is noblock (the frame is not written, no reward),
+        # not "accepted" (audit-10, M2).
         check("ready without an assembled block -> noblock, not accepted",
               ready.get("status") == "noblock", ready)
         check("ready-noblock does not mark the task accepted",
@@ -1237,7 +1237,7 @@ def busy_tests():
               wh.get("status") == "ok" and "worker_id" not in wh
               and len(main.registered_workers) == before, wh)
 
-        # --- воркер: занятый мастер → другой мастер ---
+        # --- worker: busy master -> another master ---
         class R:
             def __init__(self, code, data):
                 self.status_code = code
@@ -1307,18 +1307,18 @@ def lease_tests():
         main.get_task(wid, session=sess)
         t0 = main.active_tasks["L1"]["time_sent"]
 
-        # воркер шлёт heartbeat → задача не снимается
+        # the worker sends a heartbeat -> the task is not withdrawn
         main.registered_workers[wid]["last_seen"] = t0 + 100
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC - 1)
         check("lease: a live worker holds the task", "L1" in main.active_tasks)
 
-        # воркер замолчал → задача вернулась в очередь через 3 минуты, а не через task_timeout
+        # the worker went silent -> the task returned to the queue in 3 minutes, not task_timeout
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC + 1)
         check("lease: the lost worker task returned to the queue",
               "L1" not in main.active_tasks
               and any(t["struct_id"] == "L1" for t in main.pending_tasks))
 
-        # жёсткий таймаут срабатывает даже при свежем heartbeat
+        # the hard timeout fires even with a fresh heartbeat
         main.pending_tasks.clear()
         main.pending_tasks.append({"struct_id": "L2", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
@@ -1329,7 +1329,7 @@ def lease_tests():
         main._expire_tasks(now=late)
         check("lease: the hard timeout also returns the task", "L2" not in main.active_tasks)
 
-        # перезапуск воркера (тот же pubkey) возвращает его текущую задачу
+        # a worker restart (same pubkey) returns its current task
         main.pending_tasks.clear()
         main.pending_tasks.append({"struct_id": "L3", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
@@ -1339,7 +1339,7 @@ def lease_tests():
               "L3" not in main.active_tasks
               and any(t["struct_id"] == "L3" for t in main.pending_tasks))
 
-        # забывание мёртвого воркера не трогает живого
+        # forgetting a dead worker does not touch a live one
         main.registered_workers[wid]["last_seen"] = time.time() - main.WORKER_FORGET_SEC - 1
         forgotten = main._forget_dead_workers()
         check("lease: the dead worker is forgotten", wid in forgotten
@@ -1380,7 +1380,7 @@ def master_geometry_tests():
               payload.get("struct_id") in main.active_tasks
               and len(main.active_tasks[payload["struct_id"]]["geometry"]) == 2)
 
-        # детерминизм: (prev_id, nonce) → та же геометрия
+        # determinism: (prev_id, nonce) -> the same geometry
         fixed = dict(task, nonce=12345)
         a = main._issue_geometry(dict(fixed))
         b = main._issue_geometry(dict(fixed))
@@ -1391,7 +1391,7 @@ def master_geometry_tests():
         check("task geometry without templates",
               "template_sha" not in g0 and "template_obj" not in g0)
 
-        # --- админ-API: локально или по токену ---
+        # --- admin API: local or by token ---
         saved_token = main.ADMIN_TOKEN
         try:
             main.ADMIN_TOKEN = ""
@@ -1414,7 +1414,7 @@ def master_geometry_tests():
         check("public /peers returns a list",
               isinstance(main.peers_public().get("peers"), list))
 
-        # --- H3: потолок n_atoms до аллокаций и блочная проверка расстояний ---
+        # --- H3: n_atoms cap before allocations and blockwise distance check ---
         over = main.verify_state_payload(
             main.CONFIG,
             {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
@@ -1482,9 +1482,9 @@ def ready_binding_tests():
         check("ready with n_atoms not by the schedule is rejected",
               r.get("status") == "rejected", r)
 
-        # правильный кадр: прогон CP2K заглушён, запись блока — под запись.
-        # Квота теперь списывается внутри verify_state_payload (аудит-13, H-1),
-        # поэтому мок её имитирует.
+        # the correct frame: the CP2K run is stubbed, block writing is patched.
+        # The quota is now charged inside verify_state_payload (audit-13, H-1),
+        # so the mock imitates it.
         def fake_verify(cfg, task, payload, issued=None, quota_kind=None):
             if quota_kind and not main._verify_quota_ok(
                     str(payload.get("worker_id") or ""), quota_kind):
@@ -1553,7 +1553,7 @@ def money_int_tests():
     tmp = tempfile.mkdtemp(prefix="money_")
     try:
         owner = bech("b")
-        # UTXO с огромной суммой: во float 10**30 и 10**30+1 — одно и то же число
+        # UTXO with a huge amount: in float 10**30 and 10**30+1 are the same number
         huge = 10 ** 30
         utxo = {("a" * 64, 0): {"value": huge, "address": owner,
                                 "height": 1, "coinbase": False}}
@@ -1587,7 +1587,7 @@ def money_int_tests():
         fee, _ = chain._check_txs([], {}, "t")
         check("_check_txs returns int", type(fee) is int, repr(fee))
 
-        # v6: эмиссия фиксирована за блок и делится в coinbase 50/50
+        # v6: emission is fixed per block and split in the coinbase 50/50
         check("the subsidy does not depend on n",
               chain.subsidy_for(2) == 50_000_000 and chain.subsidy_for(55) == 50_000_000,
               (chain.subsidy_for(2), chain.subsidy_for(55)))
@@ -1599,7 +1599,7 @@ def money_int_tests():
               and chain.consensus.peer_tol_energy_ev(2000) > 0.02,
               chain.consensus.peer_tol_energy_ev(2000))
 
-        # build_transfer: ровно хватает на сумму+комиссию, без 1e-9
+        # build_transfer: exactly enough for amount+fee, without 1e-9
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "m", "root")
         addr = wallet.latest_key()["address"]
@@ -1627,7 +1627,7 @@ def audit3_tests():
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
 
-        # ---------- F1: сжатый blob обязан быть распакован для CP2K ----------
+        # ---------- F1: a compressed blob must be unpacked for CP2K ----------
         wfn = os.path.join(tmp, "state.wfn")
         with open(wfn, "wb") as f:
             f.write(b"CP2K-WFN" + b"\x00" * 20000)     # хорошо сжимается
@@ -1648,7 +1648,7 @@ def audit3_tests():
             atom_diameter=2.56, composition={"Cu": 1})
 
         def fake_verify(coords, wfn_path, cfg, project=None, **kw):
-            # что именно получил CP2K: gzip-байты или распакованный файл?
+            # what exactly did CP2K get: gzip bytes or the unpacked file?
             with open(wfn_path, "rb") as f:
                 head = f.read(2)
             seen["gz"] = (head == b"\x1f\x8b")
@@ -1667,7 +1667,7 @@ def audit3_tests():
         check("F1: the unpacked wfn matches by sha", seen.get("sha") == sha, seen)
         check("F1: the blob on disk is really compressed", is_gz)
 
-        # ---------- F2: мастер не задаёт exec/пути ----------
+        # ---------- F2: the master does not set exec/paths ----------
         cfg = worker._local_cfg(
             {"element": "Cu", "potential": "GTH-PBE-q11",
              "cp2k_cmd": "sh -c id", "output_dir": "/etc",
@@ -1706,7 +1706,7 @@ def audit3_tests():
         check("F3: 50 requests -> one sync thread", started == 1 and len(calls) <= 1,
               (started, len(calls)))
 
-        # ---------- F4: квоты и обрезка incoming ----------
+        # ---------- F4: quotas and incoming trimming ----------
         main._STATE_HITS.clear()
         check("F4: the per-worker quota is enforced",
               main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
@@ -1723,7 +1723,7 @@ def audit3_tests():
               sum(os.path.getsize(os.path.join(d, n)) for n in os.listdir(d)) <= 1500,
               removed)
 
-        # ---------- F6: предупреждение CP2K о несовместимом restart ----------
+        # ---------- F6: a CP2K warning about an incompatible restart ----------
         log = os.path.join(tmp, "cp2k.log")
         with open(log, "w", encoding="utf-8") as f:
             f.write(" READ RESTART : WARNING : DIFFERENT natom, returning 2 "
@@ -1731,7 +1731,7 @@ def audit3_tests():
         r = cp2k_runner.check_restart_reading(log)
         check("F6: 'READ RESTART : WARNING' is caught", bool(r["warnings"]), r)
 
-        # ---------- F8: битый блок не выпадает молча ----------
+        # ---------- F8: a broken block does not disappear silently ----------
         chain.BROKEN_BLOCKS.clear()
         bad = os.path.join(chain.blocks_dir(edir), "000009_Cu_2.zip")
         with open(bad, "wb") as f:
@@ -1741,7 +1741,7 @@ def audit3_tests():
         chain.BROKEN_BLOCKS.clear()
         os.remove(bad)
 
-        # ---------- F9: короткий пароль при смене ----------
+        # ---------- F9: a short password on change ----------
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         w = wallet_store.create_wallet(conn, "pwtest", "root")
         try:
@@ -1750,7 +1750,7 @@ def audit3_tests():
         except wallet_store.WalletError:
             check("F9: a password change shorter than the minimum is rejected", True)
 
-        # ---------- комиссия: любая, не консенсус ----------
+        # ---------- fee: any, not consensus ----------
         utxo = {("a" * 64, 0): {"value": 1000, "address": bech("b"),
                                 "height": 1, "coinbase": False}}
         for fee, name in ((0, "zero"), (1, "minimal"), (999, "large")):
@@ -1864,7 +1864,7 @@ def audit11_tests():
           "txs" not in out and out.get("count") == 1, out)
     main.MEMPOOL.clear()
 
-    # F-01: блок пишется тем же компактным JSON, что и проверялся
+    # F-01: the block is written with the same compact JSON that was verified
     import zipfile as _zip
     tmp = tempfile.mkdtemp(prefix="a11_")
     try:
@@ -1893,7 +1893,7 @@ def audit11_tests():
 
 def audit12_tests():
     print("\n--- 42. Audit 12: signatures, gossip, tickets ---")
-    # H-02: ранний выход после 16 неверных подписей
+    # H-02: early exit after 16 wrong signatures
     tmp = tempfile.mkdtemp(prefix="sig_")
     try:
         u = {}
