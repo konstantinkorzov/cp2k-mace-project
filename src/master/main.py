@@ -3823,20 +3823,20 @@ async def submit_state(request: Request, worker_id: str | None = None,
                        session: str | None = None, struct_id: str = "",
                        ticket: str | None = None):
     """
-    Приём файла состояния потоком (application/octet-stream).
+    State file acceptance as a stream (application/octet-stream).
 
-    Раньше wfn ехал в base64 внутри JSON: состояние на 0.6 ГБ превращалось в
-    0.8 ГБ текста, который целиком разбирался в память и воркером, и мастером.
-    Здесь тело пишется на диск кусками, хэшируется на лету и ограничено
-    бюджетом состояния для текущего размера кластера.
+    wfn used to travel as base64 inside JSON: a 0.6 GB state became
+    0.8 GB of text parsed entirely into memory by both the worker and the master.
+    Here the body is written to disk in chunks, hashed on the fly and limited by
+    the state budget for the current cluster size.
 
-    Ответ: {"status": "ok", "sha256": ..., "size": ...}. Дальше воркер шлёт
-    state_sha256 в /submit-result.
+    Answer: {"status": "ok", "sha256": ..., "size": ...}. Then the worker sends
+    state_sha256 to /submit-result.
     """
-    # Основной путь: одноразовый тикет, выданный по зашифрованному каналу
-    # (POST /state-ticket проверяет session и выдаёт тикет на 120 с).
-    # Тикет одноразовый и уже доказывает право говорить за worker_id,
-    # поэтому session здесь не требуется — воркер его и не шлёт.
+    # Main path: a one-time ticket issued over the encrypted channel
+    # (POST /state-ticket checks the session and issues a 120 s ticket).
+    # The ticket is one-time and already proves the right to speak for worker_id,
+    # so the session is not required here - the worker does not send it.
     if ticket:
         resolved = _consume_state_ticket(ticket)
         if not resolved:
@@ -3847,8 +3847,8 @@ async def submit_state(request: Request, worker_id: str | None = None,
             raise HTTPException(status_code=400, detail="неизвестный воркер")
         rec["last_seen"] = time.time()
     else:
-        # Без тикета — только с этой машины (панель, старый клиент). Иначе
-        # перехваченная по LAN сессия давала бы загрузку состояния.
+        # Without a ticket - only from this machine (panel, old client). Otherwise
+        # a session captured on the LAN would allow state upload.
         if not _is_loopback_client(request):
             raise HTTPException(
                 status_code=403,
@@ -3859,16 +3859,16 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=400, detail="недопустимый struct_id")
 
     _rate_limit("state", str(worker_id), STATE_RATE_SEC)
-    # n — ТА ЖЕ функция, что выдаёт задание: при составной системе
-    # (formula_size = 5 у Al2O3) consensus без formula_size даёт n в 5 раз
-    # меньше, и лимит загрузки (~n²) — в 25 раз меньше нужного (аудит-19, F-03).
+    # n is the SAME function that issues tasks: with a composite system
+    # (formula_size = 5 for Al2O3) consensus without formula_size gives n 5 times
+    # smaller, and the upload limit (~n^2) is 25 times smaller than needed (audit 19, F-03).
     n = int(stage_for_height(
         chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)["n_atoms"])
     client_ip = _client_ip(request)
-    # Остаток квоты ограничивает поток ДО записи: иначе chunked-загрузка без
-    # Content-Length писала на диск до 15 ГиБ и отказывала уже после
-    # (аудит-15, M-02). Окна квот считаются от размера состояния текущей
-    # системы, а не от фиксированных 2 ГиБ (аудит-20, H-02).
+    # The quota remainder limits the stream BEFORE writing: otherwise a chunked upload
+    # without Content-Length wrote up to 15 GiB to disk and refused afterwards
+    # (audit 15, M-02). Quota windows are computed from the state size of the current
+    # system, not from fixed 2 GiB (audit 20, H-02).
     base_limits = _state_limits(n)
     left = _state_quota_left(str(worker_id), client_ip, n_atoms=n)
     if left <= 0:
@@ -3880,8 +3880,8 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=413,
                             detail=f"файл состояния больше {limit} байт "
                                    f"(лимит состояния или остаток квоты, n={n})")
-    # Резервируем максимум под локом: иначе N параллельных chunked-загрузок
-    # получают один и тот же остаток и вместе пишут N × лимит (аудит-16, L-02).
+    # Reserve the maximum under the lock: otherwise N parallel chunked uploads
+    # get the same remainder and together write N x limit (audit 16, L-02).
     if not _state_quota_ok(str(worker_id), limit, ip=client_ip, n_atoms=n):
         raise HTTPException(status_code=429,
                             detail="квота загрузок состояния исчерпана")
@@ -3920,40 +3920,40 @@ async def submit_state(request: Request, worker_id: str | None = None,
         raise HTTPException(status_code=500, detail=str(e))
 
     _incoming_sweep()
-    # Списано ровно total: возвращаем неиспользованный резерв.
+    # Exactly total was charged: return the unused reserve.
     if int(total) < reserved:
         _state_quota_refund(str(worker_id), reserved - int(total), client_ip)
     removed = _incoming_trim(max_bytes=base_limits[3])
     if removed:
-        print(f"[Master] incoming: удалено {removed} старых загрузок (лимит каталога)")
-    print(f"[Master] ⇪ состояние от {worker_id}: {struct_id}, {total} байт, "
+        print(f"[Master] incoming: removed {removed} old uploads (directory limit)")
+    print(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
           f"sha {sha[:12]}…")
     return {"status": "ok", "sha256": sha, "size": total}
 
 
 class TaskResult(BaseModel):
     worker_id: str
-    session: str | None = None   # выдаётся при регистрации с подписью ключа
+    session: str | None = None   # issued on registration with a key signature
     struct_id: str
     success: bool
     data: dict = None
-    ready: bool = False     # результат готов, задача выдана другим мастером
-    # Воркер — клиент без порта: вместе со сдачей он отдаёт известных ему
-    # живых мастеров, чтобы сеть узнавала о них без отдельного gossip.
+    ready: bool = False     # result is ready, the task was issued by another master
+    # The worker is a client without a port: together with a submission it sends
+    # the live masters it knows, so the network learns about them without separate gossip.
     masters: list[str] | None = None
 
 
 @app.post("/submit-result")
 def submit_result(result: TaskResult):
     """
-    Мастер не доверяет результату: снимает задачу с учёта, затем верифицирует
-    payload и только после этого пишет файлы.
+    The master does not trust the result: it takes the task off the books, then
+    verifies the payload and only after that writes files.
 
-    Если мастер занят сборкой цепочки — работа НЕ ставится в очередь и НЕ
-    принимается: воркер получает busy и уносит результат другому мастеру.
+    If the master is building the chain, the work is NOT queued and NOT
+    accepted: the worker gets busy and carries the result to another master.
 
-    ready=True — воркер уже посчитал работу по заданию другого мастера и
-    принёс готовый результат сюда (после /work/height).
+    ready=True - the worker already computed work for another master task and
+    brought the ready result here (after /work/height).
     """
     sid = result.struct_id
     w_id = result.worker_id
@@ -3963,7 +3963,7 @@ def submit_result(result: TaskResult):
     _rate_limit("submit", str(w_id))
     _absorb_worker_masters(result.masters, str(w_id))
 
-    # ---------- готовый результат от воркера (задание было у другого мастера) ----------
+    # ---------- ready result from a worker (the task was at another master) ----------
     if result.ready:
         if w_id not in registered_workers:
             raise HTTPException(status_code=400,
