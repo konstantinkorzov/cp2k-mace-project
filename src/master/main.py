@@ -998,8 +998,8 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
     """Deletes OLD uploads until the directory fits the limit.
 
     Files younger than min_age are not touched: between a state upload and
-    submit-result проходит до нескольких минут, и вытеснение «свежего» файла
-    ломает честную приёмку (аудит-8, M3).
+    submit-result take minutes, and evicting a "fresh" file
+    breaks honest acceptance (audit 8, M3).
     """
     d = _incoming_dir()
     now = time.time()
@@ -1025,11 +1025,11 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
         except OSError:
             pass
     if total > max_bytes:
-        # Аварийный режим: свежие не трогаем до 2× лимита (защита честной
-        # приёмки), но выше — диск важнее: вытесняем самые старые (аудит-10, M4).
-        # Аварийный порог — вдвое выше лимита, но не ближе гигабайта к нему:
-        # при тестовых/крошечных лимитах «вдвое» означало бы удалять свежее
-        # почти сразу (аудит-10, M4; тест аудита-8 это проверяет).
+        # Emergency mode: fresh files are not touched up to 2x the limit (protection
+        # of honest acceptance), above that the disk wins: evict the oldest (audit 10, M4).
+        # The emergency threshold is twice the limit, but not closer than a gigabyte to it:
+        # with test/tiny limits "twice" would mean deleting fresh files almost
+        # immediately (audit 10, M4; the audit 8 test checks this).
         hard = max(2 * max_bytes, max_bytes + 1024 ** 3)
         if total > hard:
             for mtime, size, p in sorted(files):
@@ -1043,18 +1043,18 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
                     removed += 1
                 except OSError:
                     pass
-            print(f"[Master] ⚠ incoming: превышен аварийный предел "
-                  f"{hard // (1024*1024)} МБ — вытеснены самые старые "
-                  f"загрузки (свежие тоже)")
+            print(f"[Master] WARN incoming: emergency limit exceeded "
+                  f"{hard // (1024*1024)} MB - evicted the oldest "
+                  f"uploads (fresh ones too)")
         if total > max_bytes:
-            print(f"[Master] ⚠ incoming: {total // (1024*1024)} МБ > лимита "
-                  f"{max_bytes // (1024*1024)} МБ, но все файлы свежие — "
-                  f"не вытесняю")
+            print(f"[Master] WARN incoming: {total // (1024*1024)} MB > limit "
+                  f"{max_bytes // (1024*1024)} MB, but all files are fresh - "
+                  f"not evicting")
     return removed
 
 
 def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
-    """Чистит брошенные загрузки: иначе они копятся гигабайтами."""
+    """Cleans abandoned uploads: otherwise they pile up by gigabytes."""
     d = _incoming_dir()
     now = time.time()
     removed = 0
@@ -1070,7 +1070,7 @@ def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
 
 
 def _geometry_key(coords, cfg) -> str:
-    """Ключ геометрии для дедупликации/keep-best (координаты с точностью 1e-3 Å)."""
+    """Geometry key for deduplication/keep-best (coordinates to 1e-3 Å)."""
     payload = {
         "coords": [[round(float(x), 3) for x in atom] for atom in coords],
         "element": cfg["element"],
@@ -1081,8 +1081,8 @@ def _geometry_key(coords, cfg) -> str:
 
 def _rebuild_aggregate_xyz() -> int:
     """
-    Пересобирает единый <element>_all_data.xyz из кадров frames/*.xyz
-    (нужно, потому что лучший кадр для геометрии может быть ПЕРЕЗАПИСАН).
+    Rebuilds the single <element>_all_data.xyz from frames/*.xyz
+    (needed because the best frame for a geometry may be REWRITTEN).
     """
     frames = CONFIG["frames_dir"]
     aggregate = os.path.join(CONFIG["output_dir"], CONFIG["output_all_xyz_name"])
@@ -1099,11 +1099,11 @@ def _rebuild_aggregate_xyz() -> int:
 
 
 def _effective_multiplicity(n_atoms: int, cfg) -> int:
-    """Мультиплетность, которая реально ушла в CP2K.
+    """Multiplicity that actually went to CP2K.
 
-    Если в конфиге 0 — CP2K берёт её по чётности числа электронов (1 или 2).
-    В блок пишется фактическое значение, чтобы по датасету было видно, какое
-    спиновое состояние посчитано: у одного и того же элемента оно зависит от n.
+    If the config has 0, CP2K picks it from electron parity (1 or 2).
+    The actual value is written to the block so the dataset shows which
+    spin state was computed: for one element it depends on n.
     """
     mult = int(cfg.get("multiplicity") or 0)
     if mult > 0:
@@ -1115,7 +1115,7 @@ def _effective_multiplicity(n_atoms: int, cfg) -> int:
 
 
 def _stale_reason(n_atoms: int) -> str | None:
-    """В режиме расписания работа старого размера не принимается."""
+    """In schedule mode work of an old size is not accepted."""
     if not schedule_enabled(CONFIG):
         return None
     stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
@@ -1126,10 +1126,10 @@ def _stale_reason(n_atoms: int) -> str | None:
 
 
 def _same_geometry(coords: np.ndarray, species, issued: dict) -> tuple[bool, str]:
-    """Сверка присланной геометрии с той, что выдал мастер (без CP2K).
+    """Compares the submitted geometry with the one the master issued (no CP2K).
 
-    Воркер не должен двигать атомы: он получает готовые координаты и обязан
-    вернуть их же. Допуск — только на округление JSON (~1e-6 Å).
+    The worker must not move atoms: it receives ready coordinates and must
+    return them unchanged. Tolerance is only for JSON rounding (~1e-6 Å).
     """
     ref = np.asarray(issued.get("coords") or issued.get("geometry") or [], dtype=np.float64)
     if ref.shape != coords.shape:
@@ -1148,18 +1148,18 @@ def verify_state_payload(cfg, task: dict, payload: dict,
                          issued: dict | None = None,
                          quota_kind: str | None = None) -> dict:
     """
-    Приёмка по файлу состояния (архитектура A). Мастер НЕ верит числом воркера:
+    State-file acceptance (architecture A). The master does NOT trust worker numbers:
 
-      1. геометрия — от воркера (это единственное, чем он управляет: число атомов,
-         конечность, минимальная дистанция);
-      2. синтаксис состояния: размер, структура Fortran-записей, nao/nspin/столбцы
-         (формат зафиксирован зондом test/probe_wfn.py);
-      3. один прогон CP2K ОТ этого состояния в задаче МАСТЕРА: элемент,
-         псевдопотенциал, базис, ячейка, функционал и геометрия — из конфига мастера;
-      4. сверка: restart прочитан (без предупреждений о несовместимости),
-         nao файла == nao системы мастера, столбцы == nspin×n_occ,
-         состояние доводится до SCF-сходимости за RESTART_VERIFY_SCF шагов;
-      5. E, силы, gap, mag — из прогона мастера (числа воркера — только телеметрия).
+        1. geometry - from the worker (the only thing it controls: atom count,
+              finiteness, minimal distance);
+        2. state syntax: size, Fortran record structure, nao/nspin/columns
+              (format fixed by the probe test/probe_wfn.py);
+        3. one CP2K run FROM this state in the MASTER task: element,
+              pseudopotential, basis, cell, functional and geometry from the master config;
+        4. cross-check: restart was read (no incompatibility warnings),
+              file nao == master system nao, columns == nspin x n_occ,
+              the state converges in RESTART_VERIFY_SCF steps;
+        5. E, forces, gap, mag - from the master run (worker numbers are telemetry only).
     """
     t0 = time.perf_counter()
     struct_id = task.get("struct_id", "?")
@@ -1171,14 +1171,14 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         print(f"  [Master] ✗ {struct_id}: {reason}")
         return res
 
-    # Потолок и этап — до геометрии, numpy и CP2K: размер приходит из запроса.
+    # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
         return fail(f"n_atoms {n_atoms} вне диапазона 1..{MAX_TASK_ATOMS}")
     stale = _stale_reason(n_atoms)
     if stale:
         return fail(stale)
 
-    print(f"\n[Master] Приёмка состояния '{struct_id}' (n_atoms={n_atoms})...")
+    print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
 
     if not payload.get("geometry"):
         return fail("нет геометрии в payload")
@@ -1187,16 +1187,16 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     if not ok:
         return fail(f"geometry rejected: {reason}")
 
-    # 0. Мастер выдал геометрию сам (seed → координаты), значит воркер обязан
-    #    посчитать ровно её. Сверка дешёвая и идёт до DFT. Готовый путь
-    #    (результат принесён мастеру, который задание не выдавал) эталона не имеет.
+    # 0. The master issued the geometry itself (seed -> coordinates), so the worker must
+    #    compute exactly it. The check is cheap and runs before DFT. The ready path
+    #    (result brought to a master that did not issue the task) has no reference.
     if issued:
         same, why = _same_geometry(coords, payload.get("species"), issued)
         if not same:
             return fail(f"геометрия не та, что выдана в задании: {why}")
 
-    # Состав. При обычной выдаче эталон — species от мастера; в ready-пути
-    # (результат принесён другому мастеру) проверяем только количество.
+    # Composition. On a normal issue the reference is species from the master; in the
+    # ready path (result brought to another master) only the count is checked.
     issued_species = (issued or {}).get("species")
     species = payload.get("species")
     if issued_species:
