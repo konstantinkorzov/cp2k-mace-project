@@ -1081,8 +1081,9 @@ def _stale_reason(n_atoms: int) -> str | None:
         return None
     stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
     if int(n_atoms) != int(stage["n_atoms"]):
-        return (f"этап {stage['stage']}: n={stage['n_atoms']} — работа для n={n_atoms} "
-                f"больше не принимается")
+        return trf("stage {stage}: n={expected} - work for n={got} is no longer "
+                   "accepted",
+                   stage=stage["stage"], expected=stage["n_atoms"], got=n_atoms)
     return None
 
 
@@ -1094,14 +1095,15 @@ def _same_geometry(coords: np.ndarray, species, issued: dict) -> tuple[bool, str
     """
     ref = np.asarray(issued.get("coords") or issued.get("geometry") or [], dtype=np.float64)
     if ref.shape != coords.shape:
-        return False, f"форма {coords.shape} != выданной {ref.shape}"
+        return False, trf("shape {got} != the issued {want}",
+                          got=coords.shape, want=ref.shape)
     if not np.allclose(coords, ref, atol=GEOMETRY_MATCH_TOL, rtol=0.0):
         shift = float(np.max(np.abs(coords - ref)))
-        return False, f"атомы смещены на {shift:.3g} Å"
+        return False, trf("atoms moved by {shift:.3g} Å", shift=shift)
     want = issued.get("species")
     if want and species is not None:
         if [str(s) for s in species] != [str(s) for s in want]:
-            return False, "другой сорт или порядок атомов"
+            return False, tr("different species or atom order")
     return True, ""
 
 
@@ -1134,7 +1136,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
 
     # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
-        return fail(f"n_atoms {n_atoms} вне диапазона 1..{MAX_TASK_ATOMS}")
+        return fail(trf("n_atoms {n} is outside the range 1..{max}",
+                        n=n_atoms, max=MAX_TASK_ATOMS))
     stale = _stale_reason(n_atoms)
     if stale:
         return fail(stale)
@@ -1142,7 +1145,7 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
 
     if not payload.get("geometry"):
-        return fail("нет геометрии в payload")
+        return fail(tr("no geometry in the payload"))
     coords = np.asarray(payload["geometry"], dtype=np.float64)
     ok, reason = _check_geometry(coords, n_atoms, cfg)
     if not ok:
@@ -1154,7 +1157,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     if issued:
         same, why = _same_geometry(coords, payload.get("species"), issued)
         if not same:
-            return fail(f"геометрия не та, что выдана в задании: {why}")
+            return fail(trf("geometry is not the one issued in the task: {why}",
+                            why=why))
 
     # Composition. On a normal issue the reference is species from the master; in the
     # ready path (result brought to another master) only the count is checked.
@@ -1162,18 +1166,19 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     species = payload.get("species")
     if issued_species:
         if species is not None and [str(s) for s in species] != [str(s) for s in issued_species]:
-            return fail("состав/порядок атомов не совпадает с выданным заданием")
+            return fail(tr("composition/atom order does not match the issued task"))
         cfg_species = [str(s) for s in issued_species]
     elif species:
         if not isinstance(species, list) or len(species) != n_atoms:
-            return fail("species не соответствует числу атомов")
+            return fail(tr("species does not match the atom count"))
         mult = n_atoms // int(cfg.get("formula_size") or 1)
         expected = {sym: cnt * mult for sym, cnt in cfg["composition"].items()}
         got: dict[str, int] = {}
         for sym in species:
             got[str(sym)] = got.get(str(sym), 0) + 1
         if got != expected:
-            return fail(f"состав {got} != ожидаемого {expected}")
+            return fail(trf("composition {got} != expected {expected}",
+                            got=got, expected=expected))
         cfg_species = [str(s) for s in species]
     else:
         cfg_species = [cfg["element"]] * n_atoms
@@ -1186,7 +1191,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         raw = _decode_wfn_b64(payload)
         if raw is not None:
             if len(raw) > max_bytes:
-                return fail(f"файл состояния {len(raw)} байт > лимита {max_bytes}")
+                return fail(trf("state file {size} bytes > limit {max}",
+                                size=len(raw), max=max_bytes))
             wfn_path = os.path.join(workdir, "submitted-RESTART.wfn")
             with open(wfn_path, "wb") as f:
                 f.write(raw)
@@ -1195,10 +1201,11 @@ def verify_state_payload(cfg, task: dict, payload: dict,
             # the payload holds only sha256. Neither base64 nor copies in memory.
             wfn_path = _incoming_state_path(payload.get("state_sha256"))
             if not wfn_path:
-                return fail("нет файла состояния (state_sha256 или wfn_b64)")
+                return fail(tr("no state file (state_sha256 or wfn_b64)"))
             size = os.path.getsize(wfn_path)
             if size > max_bytes:
-                return fail(f"файл состояния {size} байт > лимита {max_bytes}")
+                return fail(trf("state file {size} bytes > limit {max}",
+                                size=size, max=max_bytes))
 
         # Commitment to EXACTLY the state being checked: the block must write
         # this file, not whatever is in the payload (audit 12, H-01).
@@ -1206,13 +1213,15 @@ def verify_state_payload(cfg, task: dict, payload: dict,
 
         head = cp2k_runner.parse_wfn_header(wfn_path)
         if not head["ok"]:
-            return fail(f"синтаксис состояния: {head['reason']}")
+            return fail(trf("state syntax: {reason}", reason=head["reason"]))
 
         # Trained nao expectation of the system - catches another element/size before CP2K
         expected_nao = _NAO_TOTAL.get((cfg["element"], n_atoms))
         if expected_nao and head["nao"] != expected_nao:
-            return fail(f"nao={head['nao']} не соответствует {cfg['element']}×{n_atoms}"
-                        f" (ожидалось {expected_nao})")
+            return fail(trf("nao={nao} does not match {element}x{n} "
+                            "(expected {expected})",
+                            nao=head["nao"], element=cfg["element"],
+                            n=n_atoms, expected=expected_nao))
 
         # The acceptance quota is charged HERE - after all cheap checks and
         # before the CP2K run. It used to burn on garbage geometry:
@@ -1228,17 +1237,20 @@ def verify_state_payload(cfg, task: dict, payload: dict,
             project=f"verify_{struct_id}",
         )
         if not res.get("ok"):
-            return fail(res.get("reason", "состояние не принято"),
+            return fail(res.get("reason", tr("state not accepted")),
                         state={"submitted": head, "sysinfo": res.get("sysinfo"),
                                "scf": res.get("scf"), "restart": res.get("restart")})
 
         info = res.get("sysinfo") or {}
         nspin = info.get("nspin") or 2
         if info.get("nao") and head["nao"] != info["nao"]:
-            return fail(f"nao файла ({head['nao']}) != nao системы мастера ({info['nao']})")
+            return fail(trf("file nao ({file}) != master system nao ({system})",
+                            file=head["nao"], system=info["nao"]))
         n_occ = info.get("n_occ")
         if n_occ and head["columns"] not in (n_occ, n_occ * nspin):
-            return fail(f"столбцов {head['columns']}, ожидалось {n_occ} или {n_occ * nspin}")
+            return fail(trf("columns {columns}, expected {occ} or {occ_spin}",
+                            columns=head["columns"], occ=n_occ,
+                            occ_spin=n_occ * nspin))
 
         canon = res.get("canonical") or {}
         if canon.get("ok") and canon.get("size") and canon["size"] != head["size"]:
@@ -1443,7 +1455,7 @@ def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
     if not cu.get("ok", True):
         print("[Master] FAIL could not catch up with the longest chain - not creating my block")
         if info is not None:
-            info["reason"] = "не удалось догнать цепочку"
+            info["reason"] = tr("could not catch up with the chain")
         return None
     if cu.get("accepted"):
         print(f"[Master] caught up with the network: height {cu.get('height')} "
@@ -1482,11 +1494,11 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         wfn_bytes = _decode_wfn_b64(payload)      # same limit as in the check
         if wfn_bytes is None:
             print("[Master] ! no verified state file - block not created")
-            _fail("нет проверенного файла состояния")
+            _fail(tr("no verified state file"))
             return None
         if checked_sha and sha256_bytes(wfn_bytes) != checked_sha:
             print("[Master] ! the state in the block does not match the verified one")
-            _fail("состояние блока не совпадает с проверенным")
+            _fail(tr("the block state does not match the verified one"))
             return None
 
     struct_id = task_data["struct_id"]
@@ -1503,18 +1515,18 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     if checked_sha and state_sha != checked_sha:
         print(f"[Master] FAIL block state {state_sha[:12]}... != verified "
               f"{checked_sha[:12]}... - block not created")
-        _fail("состояние блока не совпадает с проверенным")
+        _fail(tr("the block state does not match the verified one"))
         return None
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
         print("[Master] ! master wallet is locked - block not created")
-        _fail("кошелёк мастера не разблокирован")
+        _fail(tr("master wallet is not unlocked"))
         return None
     latest = wallet.latest_key()
     if latest is None:
         print("[Master] ! the master has no keys - block not created")
-        _fail("у мастера нет ключей")
+        _fail(tr("the master has no keys"))
         return None
     # Catch-up and announce - in the _write_chain_block wrapper, outside locks.
     # A broken block in the chain means a wrong UTXO view: our block would be built
@@ -1524,7 +1536,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     if broken:
         print(f"[Master] FAIL unreadable blocks ({len(broken)}), not assembling a block: "
               f"{os.path.basename(broken[0])}; run verify_chain")
-        _fail("в цепочке есть нечитаемый блок")
+        _fail(tr("the chain has an unreadable block"))
         return None
 
     seq = chain_mod.next_seq(CONFIG["output_dir"])
@@ -1633,7 +1645,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
             pass
         print("[Master] FAIL assembled block failed verification and is not published: "
               + "; ".join(v["problems"][:3]))
-        _fail("блок не прошёл проверку: " + "; ".join(v["problems"][:2]))
+        _fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))
         return None
 
     # A blob counts as used only after a successful block check and write:
@@ -1865,13 +1877,13 @@ app = FastAPI()
 
 # ---------- encrypted transport master<->worker/master ----------
 def _transport_seed() -> bytes:
-    """Ключ шифрования узла — из seed кошелька (X25519 выводится из него)."""
+    """Node encryption key - from the wallet seed (X25519 is derived from it)."""
     wallet = CONFIG.get("wallet")
     if wallet is None:
-        raise RuntimeError("кошелёк мастера не разблокирован: шифрование недоступно")
+        raise RuntimeError(tr("master wallet is not unlocked: encryption unavailable"))
     latest = wallet.latest_key()
     if latest is None:
-        raise RuntimeError("у мастера нет ключей")
+        raise RuntimeError(tr("the master has no keys"))
     return wallet.private_seed(latest["address"])
 
 
@@ -1923,12 +1935,13 @@ def secure_hello(request: Request = None):
     without a limit 100 rps occupy a core (audit 11, F-05).
     """
     if secure is None:
-        raise HTTPException(status_code=503, detail="cryptography не установлена")
+        raise HTTPException(status_code=503,
+                            detail=tr("cryptography is not installed"))
     if request is not None and not _ip_rate_ok(
             "hello", _client_ip(request), HELLO_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много запросов: не больше "
-                                   f"{HELLO_PER_MIN} в минуту с одного IP")
+                            detail=trf("too many requests: at most {n} per "
+                                       "minute from one IP", n=HELLO_PER_MIN))
     try:
         return secure.hello_payload(_transport_seed())
     except Exception as e:  # noqa: BLE001
@@ -2304,11 +2317,11 @@ async def _body_guard(request, call_next):
             # must be accounted before reading, not after.
             if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN):
                 from fastapi.responses import JSONResponse
-                return JSONResponse({"detail": "слишком много результатов"},
+                return JSONResponse({"detail": tr("too many results")},
                                     status_code=429)
             if not _BODY_SLOTS.acquire(blocking=False):
                 from fastapi.responses import JSONResponse
-                return JSONResponse({"detail": "слишком много тел в обработке"},
+                return JSONResponse({"detail": tr("too many bodies being processed")},
                                     status_code=503)
             try:
                 body = bytearray()
@@ -2324,12 +2337,12 @@ async def _body_guard(request, call_next):
                         break
                     except asyncio.TimeoutError:
                         return JSONResponse(
-                            {"detail": "таймаут чтения тела"},
+                            {"detail": tr("body read timeout")},
                             status_code=408)
                     body.extend(chunk)
                     if len(body) > limit:
                         return JSONResponse(
-                            {"detail": "тело запроса больше лимита"},
+                            {"detail": tr("request body is larger than the limit")},
                             status_code=413)
                 request._body = bytes(body)
             finally:
@@ -2340,20 +2353,23 @@ async def _body_guard(request, call_next):
             if not _ip_rate_ok("tx", ip, TX_SUBMIT_PER_MIN, dry_run=True):
                 from fastapi.responses import JSONResponse
                 return JSONResponse(
-                    {"detail": f"слишком много транзакций: не больше "
-                               f"{TX_SUBMIT_PER_MIN} в минуту с одного IP"},
+                    {"detail": trf("too many transactions: at most {n} per "
+                                   "minute from one IP", n=TX_SUBMIT_PER_MIN)},
                     status_code=429)
         limit = _body_limit_bytes(request.url.path)
         declared = request.headers.get("content-length")
         from fastapi.responses import JSONResponse
         if declared and declared.isdigit() and int(declared) > limit:
-            return JSONResponse({"detail": f"тело запроса больше {limit} байт"},
+            return JSONResponse({"detail": trf("request body is larger than "
+                                              "{limit} bytes", limit=limit)},
                                 status_code=413)
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > limit:
-                return JSONResponse({"detail": f"тело запроса больше {limit} байт"},
+                return JSONResponse({"detail": trf("request body is larger "
+                                                  "than {limit} bytes",
+                                                  limit=limit)},
                                     status_code=413)
         request._body = bytes(body)
     return await call_next(request)
@@ -2374,8 +2390,10 @@ async def _reg_guard(request, call_next):
     if path in ("/register-worker", "/register-challenge") and not _reg_rate_ok(ip):
         from fastapi.responses import JSONResponse
         return JSONResponse(
-            {"detail": f"слишком много регистраций с {ip}: не больше "
-                       f"{REG_LIMIT_PER_IP} запросов в {int(REG_WINDOW_SEC)} с"},
+            {"detail": trf("too many registrations from {ip}: at most {n} "
+                           "requests in {window} s",
+                           ip=ip, n=REG_LIMIT_PER_IP,
+                           window=int(REG_WINDOW_SEC))},
             status_code=429)
     return await call_next(request)
 
@@ -2407,8 +2425,8 @@ async def _admin_guard(request, call_next):
         if not _admin_allowed(host, token):
             from fastapi.responses import JSONResponse
             return JSONResponse(
-                {"detail": "admin API: нужен MASTER_ADMIN_TOKEN "
-                           "(заголовок X-Admin-Token)"},
+                {"detail": tr("admin API: MASTER_ADMIN_TOKEN is required "
+                              "(X-Admin-Token header)")},
                 status_code=401)
     return await call_next(request)
 
