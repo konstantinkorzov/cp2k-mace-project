@@ -135,7 +135,7 @@ src/entrypoints/     # тонкие запускалки
 - S2. `chain/`: store, index, verify, views. **Сделано:** `dftnet/chain/` (paths, blobs, store, files_views, txbuild, index, queries, verify, blocks); `chain.py` — фасад ~408 строк, остался `write_block` (зависит от cp2k_runner, переедет после S4).
 - S3. `wallet/` (store, операции, CLI, веб-адаптер). **Сделано:** `dftnet/wallet/{store,core,web}.py`; старые пути — шимы; CLI и JSON-адаптер работают, тесты зелёные.
 - S4. `worker/` (client, runner, cp2k, wfn). **Сделано:** `dftnet/worker/{cp2k,wfn,runner,stub}.py`, `dftnet/core/{elements,identity,netpolicy,paths}.py`, транспорт `dftnet/transport/{secure,http,client}.py`, `write_block` в `chain/blocks.py`; `chain.py` — фасад ~294 строки; старые пути — шимы.
-- S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue.
+- S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue. **Сделано частично:** `peer_budget`, `quotas`, `state_quota`, `state` (AppState: очереди, реестры, локи, ready-дедуп), `mempool` (хранение, дебаунс-запись, выбор пачки по комиссии, prune), `blobs` (учёт used/pending, GC), `workers` (сессии, регистрация, вытеснение, забывание); `main.py` 6219 → 5837 строк. Осталось: taskqueue (расписание задач) и geometry.
 - S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli.
 - S7. `panel/`: server, routes, views (без изменения поведения).
 - S8. entrypoints/ и удаление старых монолитов.
