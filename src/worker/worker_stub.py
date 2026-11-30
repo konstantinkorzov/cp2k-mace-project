@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
-Скрипт-заглушка воркера. Регистрируется с подписью ключа, получает задачу
-и отправляет назад заведомо неправильный результат.
+Worker stub script. Registers with a signed key, takes a task and sends back a
+deliberately wrong result.
 
-Нужен, чтобы проверять приёмку: мастер обязан отбросить такой результат.
-Сам по себе он ничего не считает и ничего не доказывает, кроме владения
-ключом (этого мастер и требует для выдачи задачи).
+It exists to test acceptance: the master must reject such a result. The stub
+computes nothing and proves nothing except ownership of the key (which is all
+the master requires to issue a task).
 """
 
 import os
 import sys
 
-# Раскладка: файл лежит в src/<роль>/, а общие модули (chain, consensus,
-# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень и соседние
-# пакеты, чтобы bare-импорты (import chain, import wallet_store…) работали и
-# при запуске `python3 src/<роль>/<файл>.py`, и при импорте из другого пакета.
+# Layout: this file lives in src/<role>/, while the shared modules (chain,
+# consensus, cp2k_runner, crypto...) are in the src root. The entry point adds
+# the root and the sibling packages so that bare imports (import chain, import
+# wallet_store...) work both when running `python3 src/<role>/<file>.py` and
+# when importing from another package.
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (_ROOT, os.path.join(_ROOT, "master"), os.path.join(_ROOT, "worker"),
            os.path.join(_ROOT, "wallet")):
@@ -30,7 +31,7 @@ import crypto  # noqa: E402
 
 
 def register(base_url: str) -> tuple[str, str, str] | None:
-    """Регистрация с доказательством ключа → (worker_id, session, адрес)."""
+    """Register with proof of key -> (worker_id, session, address)."""
     seed = secrets.token_bytes(32)
     public_key = crypto.public_key_from_seed(seed)
     pubkey_hash = crypto.address_from_public(public_key)
@@ -48,7 +49,7 @@ def register(base_url: str) -> tuple[str, str, str] | None:
         "signature": sig,
     }, timeout=10)
     if reg.status_code != 200:
-        print(f"Ошибка регистрации: HTTP {reg.status_code} {reg.text}")
+        print(f"Registration failed: HTTP {reg.status_code} {reg.text}")
         return None
     data = reg.json()
     return data["worker_id"], data["session"], pubkey_hash
@@ -56,7 +57,7 @@ def register(base_url: str) -> tuple[str, str, str] | None:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8000, help="Порт сервера main.py")
+    parser.add_argument("--port", type=int, default=8000, help="main.py server port")
     parser.add_argument("--server", type=str, default="127.0.0.1")
     args = parser.parse_args()
 
@@ -66,9 +67,9 @@ def main():
     if not reg:
         return
     worker_id, session, pubkey_hash = reg
-    print(f"Зарегистрирован: {worker_id} (адрес {pubkey_hash[:12]}…)")
+    print(f"Registered: {worker_id} (address {pubkey_hash[:12]}...)")
 
-    print(f"[{worker_id}] Запрашиваю задачу...")
+    print(f"[{worker_id}] Requesting a task...")
     try:
         response = requests.get(base_url + "/get-task",
                                 params={"worker_id": worker_id, "session": session},
@@ -76,25 +77,25 @@ def main():
         res_data = response.json()
 
         if res_data.get("status") == "empty":
-            print(f"[{worker_id}] Очередь пуста.")
+            print(f"[{worker_id}] Queue is empty.")
             return
 
         task = res_data.get("task")
         struct_id = task["struct_id"]
-        print(f"[{worker_id}] Получена структура: {struct_id}. Имитирую расчет с ошибкой...")
+        print(f"[{worker_id}] Got structure: {struct_id}. Simulating a failed run...")
 
         submit_resp = requests.post(base_url + "/submit-result", json={
             "worker_id": worker_id,
             "session": session,
             "struct_id": struct_id,
-            "success": False,   # расчёт «не удался» — мастер обязан вернуть задачу
+            "success": False,   # the run "failed" - the master must requeue
             "data": {"error_reason": "SCF convergence failed / bad forces"},
         }, timeout=10)
-        print(f"[{worker_id}] Ответ сервера на сдачу фальшивого результата:")
+        print(f"[{worker_id}] Server response to the fake result:")
         print(submit_resp.json())
 
     except Exception as e:  # noqa: BLE001
-        print(f"[{worker_id}] Ошибка: {e}")
+        print(f"[{worker_id}] Error: {e}")
 
 
 if __name__ == "__main__":

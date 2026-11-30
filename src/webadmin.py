@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """
-Администраторы веб-панели: имя + scrypt-хэш в SQLite (results/webui.db).
+Web panel administrators: name + scrypt hash in SQLite (results/webui.db).
 
-Пароль никогда не хранится и не передаётся в аргументах командной строки —
-только через переменные окружения (их не видно в `ps`).
+The password is never stored in clear and never passed on the command line -
+only through environment variables (invisible in `ps`).
 
-Команды (вызываются из Node через execFile):
-    init   --root DIR [--name admin]     создать admin, если база пуста
+Commands (called from Node via execFile):
+    init   --root DIR [--name admin]     create admin if the DB is empty
     check  --root DIR [--name admin]     WEBUI_PASSWORD -> {"ok": bool}
     passwd --root DIR [--name admin]     WEBUI_OLD_PASSWORD/WEBUI_NEW_PASSWORD
     status --root DIR                    {"ok": True, "count": N}
 
-Все команды печатают один JSON в stdout.
+Every command prints a single JSON on stdout.
 """
 
 import argparse
@@ -44,7 +44,7 @@ def _conn(root: str) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute(SCHEMA)
     try:
-        os.chmod(db_path, 0o600)      # хэш пароля панели — не для всех
+        os.chmod(db_path, 0o600)      # the panel password hash is not public
     except OSError:
         pass
     return conn
@@ -83,7 +83,7 @@ def cmd_init(args) -> dict:
     _set_password(conn, args.name, password)
     out = {"ok": True, "created": True, "name": args.name, "count": 1}
     if not os.environ.get("WEBUI_ADMIN_PASSWORD"):
-        # Пароль показать один раз (первый запуск): его надо сменить в панели.
+        # Show the password once (first start): it must be changed in the panel.
         out["password"] = password
     return out
 
@@ -99,10 +99,10 @@ def cmd_passwd(args) -> dict:
     old = os.environ.get("WEBUI_OLD_PASSWORD") or ""
     new = os.environ.get("WEBUI_NEW_PASSWORD") or ""
     if len(new) < 8:
-        return {"ok": False, "error": "новый пароль короче 8 символов"}
+        return {"ok": False, "error": "new password is shorter than 8 characters"}
     conn = _conn(args.root)
     if not _verify(_row(conn, args.name), old):
-        return {"ok": False, "error": "неверный текущий пароль"}
+        return {"ok": False, "error": "wrong current password"}
     _set_password(conn, args.name, new)
     return {"ok": True}
 
