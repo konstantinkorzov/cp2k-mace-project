@@ -40,6 +40,7 @@ import consensus
 import crypto
 import wire
 
+from dftnet.protocol.geometry import expected_geometry  # seed -> coordinates
 from dftnet.protocol.block import (  # pure block-header rules
     CHEMISTRY_KEYS, HEADER_FIELDS, MAX_NONCE, REQUIRED_CP2K_PARAMS,
     STATE_PATH_RE, SYMBOL_RE, SYSTEM_RE, TX_ALLOWED_KEYS, TX_INPUT_KEYS,
@@ -481,24 +482,6 @@ def _input_key(item) -> tuple[str, int] | None:
 
 
 
-
-def expected_geometry(header: dict) -> np.ndarray:
-    """Which geometry a block must have for its prev_id/nonce/parameters."""
-    import structure_generator
-
-    comp = header.get("composition")
-    if not isinstance(comp, dict) or not comp:
-        comp = {str(header.get("system") or "X"): 1}
-    comp = {str(k): int(v) for k, v in comp.items()}
-    # Not `or 2.0`: an empty string/None means the field is absent, while an
-    # explicit zero is a header error and must not be replaced by a default (audit 8, L3).
-    raw_diameter = header.get("atom_diameter")
-    cfg = {"atom_diameter": 2.0 if raw_diameter in (None, "")
-           else float(raw_diameter),
-           "composition": comp}
-    return structure_generator.generate_for_seed(
-        geometry_seed(str(header["prev_id"]), int(header["nonce"])),
-        int(header["n_atoms"]), int(header["dim"]), cfg)
 
 
 _BLOCK_ID_CACHE: dict[tuple, str] = {}
