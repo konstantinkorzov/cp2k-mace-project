@@ -7,7 +7,7 @@ with CP2K across a network of machines: a **master** hands out tasks, **workers*
 compute, the master **independently verifies** every result, accepted data goes
 into a blockchain with a UTXO economy, and a MACE model is trained from it.
 
-Docs: **[Whitepaper - chain and verification](docs/WHITEPAPER.md)** ·
+Docs: **[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
 [Measurements and performance](doc/en/MEASUREMENTS.md) ·
 [Publishing (Docker, GitHub)](doc/en/PUBLISHING.md)
 

@@ -19,7 +19,7 @@ discrepancy is a bug.
 | README | [README.md](../README.md) | [README_RU.md](../README_RU.md) | **done** (root of the repo) |
 | Measurements | [en/MEASUREMENTS.md](en/MEASUREMENTS.md) | [ru/MEASUREMENTS.md](ru/MEASUREMENTS.md) | **done** |
 | Publishing | [en/PUBLISHING.md](en/PUBLISHING.md) | [ru/PUBLISHING.md](ru/PUBLISHING.md) | **done** |
-| Whitepaper | — | [docs/WHITEPAPER.md](../docs/WHITEPAPER.md) | pending |
+| Whitepaper | [en/WHITEPAPER.md](en/WHITEPAPER.md) | [ru/WHITEPAPER.md](ru/WHITEPAPER.md) | **done** (protocol v16, tx v3) |
 | Audit prompt | — | [docs/AUDIT_PROMPT.md](../docs/AUDIT_PROMPT.md) | pending (must require a Russian report) |
 | Audit log (history) | — | [docs/AUDIT.md](../docs/AUDIT.md) | pending (en summary + ru history) |
 | Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
