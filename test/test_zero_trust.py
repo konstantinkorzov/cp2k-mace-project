@@ -114,7 +114,8 @@ def prepare_env():
                 "config_loader.py", "archive_maker.py", "identity.py",
                 "chain.py", "consensus.py", "crypto.py",
                 "secure.py", "secure_http.py", "secure_client.py",
-                "chain_index.py", "netpolicy.py", "wire.py", "i18n.py"):
+                "chain_index.py", "netpolicy.py", "wire.py", "i18n.py",
+                "reasons.py"):
         shutil.copy(os.path.join(SRC, rel),
                     os.path.join(ENV, os.path.basename(rel)))
 
@@ -482,7 +483,8 @@ def restart_tests():
             worker_id=wid, session=sess, struct_id=issued["struct_id"],
             success=True, data=wrong))
         check("substituted geometry is rejected before CP2K",
-              bad.get("status") == "rejected" and "не та" in str(bad.get("reason")), str(bad))
+              bad.get("status") == "rejected"
+              and bad.get("code") == reasons.GEOMETRY_MISMATCH, str(bad))
 
         # the task returned to the queue - issue it again (new seed -> new geometry)
         got = main.get_task(wid, session=sess)
@@ -729,7 +731,7 @@ def chain_tests():
 
         ok_n = chain.validate_header(dict(h1, block_id=h1["block_id"]))
         check("our n_atoms matches the schedule",
-              not any("расписания" in p for p in ok_n), ok_n[:2])
+              not any("schedule" in p for p in ok_n), ok_n[:2])
 
         p_dim = chain.validate_header(dict(h1, dim=1))
         check("dim outside the schedule (1) is rejected",
@@ -1420,8 +1422,8 @@ def master_geometry_tests():
             {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
             {"geometry": [[0.0, 0.0, 0.0]]})
         check("n_atoms above the cap is rejected before allocations",
-              not over["valid"] and "диапазона" in over["reason"],
-              over["reason"])
+              not over["valid"] and over.get("code") == reasons.N_ATOMS_OUT_OF_RANGE,
+              over)
         line = np.zeros((3000, 3))
         line[:, 0] = np.arange(3000) * 2.0
         ok_line, why_line = main._check_geometry(line, 3000, main.CONFIG)
@@ -1472,7 +1474,7 @@ def ready_binding_tests():
 
         r = submit("r2", dict(good, prev_id="11" * 32))
         check("ready for a foreign head is rejected",
-              r.get("status") == "rejected" and "голов" in str(r.get("reason")), r)
+              r.get("status") == "rejected" and r.get("code") == reasons.HEAD_MISMATCH, r)
 
         r = submit("r3", dict(good, geometry=[[0.0, 0.0, 0.0], [0.0, 0.0, 9.0]]))
         check("ready with geometry not from the seed is rejected",
@@ -1532,7 +1534,7 @@ def ready_binding_tests():
                                     "dim": 3, "prev_id": iss["prev_id"],
                                     "nonce": nonce, "wfn_b64": "AA=="})
         check("the ready acceptance quota is enforced",
-              last.get("status") == "rejected" and "квота" in str(last.get("reason")),
+              last.get("status") == "rejected" and last.get("code") == reasons.QUOTA,
               last)
     finally:
         main._write_chain_block = old_write
@@ -1761,7 +1763,7 @@ def audit3_tests():
             ok, probs = chain.validate_tx(tx, edir, height=10, confirmations=0,
                                           utxo=dict(utxo))
             check(f"fee {fee} ({name}) is valid",
-                  not any("сумма" in p for p in probs), probs)
+                  not any("integer" in p for p in probs), probs)
         check("fee is not in consensus: TX_FEE is absent from consensus",
               not hasattr(chain.consensus, "TX_FEE")
               and chain.DEFAULT_FEE == 100_000)
@@ -2449,7 +2451,7 @@ def audit4_tests():
                                          main.REORG_MAX_BLOCKS + 5)
         check("H3: an overlong reorg branch is rejected",
               res_reorg.get("accepted") == 0
-              and any("ветка" in e for e in res_reorg.get("errors") or []),
+              and res_reorg.get("reason_code") == reasons.BRANCH_TOO_LONG,
               res_reorg)
         main._BAD_PEERS.clear()
 
@@ -2533,7 +2535,7 @@ def audit4_tests():
               any("chemistry describes" in x for x in chain.validate_header(
                   dict(hdr0, chemistry={"Fe": other_chem["Cu"]}))))
         check("v9: valence disagrees with the potential q-number - error",
-              any("расходится" in x or "-q" in x or "q9" in x
+              any("does not match potential" in x
                   for x in chain.validate_header(
                       dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
                                                        valence=9)}))))
@@ -3154,8 +3156,8 @@ def ready_quota_v2_tests():
         check("D2: the per-worker quota works",
               main._ready_quota_ok(a) and not main._ready_quota_ok(a))
         check("D2: the reason text names all three limits",
-              "на узел" in main._ready_quota_reason()
-              and "на IP" in main._ready_quota_reason())
+              "per node" in main._ready_quota_reason("en")
+              and "per IP" in main._ready_quota_reason("en"))
     finally:
         main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR, \
             main.READY_QUOTA_PER_IP_PER_HOUR = saved
@@ -3502,8 +3504,7 @@ def audit6_tests():
         check("F4: verify_chain does not crash on an output without an address",
               not raised, probs[:2])
         check("F4: the problem is in the list",
-              any("policy" in p or "адрес должен быть 64 hex" in p
-                  or "без адреса" in p for p in probs), probs[:3])
+              any("policy" in p for p in probs), probs[:3])
         try:
             chain.utxo_set_files(edir)
             ok = True
@@ -4660,8 +4661,8 @@ def mempool_policy_tests():
 
         too_cheap = submit(make_tx(coinbases[3], 50_000))
         check("a full mempool does not take a tx below the minimum fee",
-              too_cheap.get("status") == "rejected" and "полон" in str(too_cheap.get("reason")),
-              str(too_cheap))
+              too_cheap.get("status") == "rejected"
+              and too_cheap.get("code") == reasons.MEMPOOL_FULL, str(too_cheap))
 
         t400 = make_tx(coinbases[3], 400_000)
         check("an expensive tx evicts a cheap one", submit(t400).get("status") == "accepted")
@@ -4672,7 +4673,8 @@ def mempool_policy_tests():
         low_replace = make_tx(coinbases[2], 250_000)
         r = submit(low_replace)
         check("a conflict cheaper than the existing one is rejected",
-              r.get("status") == "rejected" and "дороже" in str(r.get("reason")), str(r))
+              r.get("status") == "rejected"
+              and r.get("code") == reasons.REPLACE_TOO_CHEAP, str(r))
         high_replace = make_tx(coinbases[2], 350_000)
         check("a conflict more expensive than the existing one replaces it",
               submit(high_replace).get("status") == "accepted"
@@ -6121,10 +6123,9 @@ def audit20_tests():
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
-    os.environ.setdefault("CP2K_LANG", "ru")
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global crypto, wallet_store, wallet, money
+    global crypto, wallet_store, wallet, money, reasons
     import cp2k_runner
     import structure_generator
     import main
@@ -6135,6 +6136,7 @@ def run():
     import wallet_store
     import wallet
     import money
+    import reasons
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

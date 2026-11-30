@@ -84,6 +84,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
 
 import cp2k_runner
 import consensus
+import reasons as rc
 
 try:                     # transport encryption requires cryptography
     import secure
@@ -1128,8 +1129,9 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     struct_id = task.get("struct_id", "?")
     n_atoms = int(task["n_atoms"])
 
-    def fail(reason, **extra):
-        res = {"valid": False, "reason": reason, "elapsed": time.perf_counter() - t0}
+    def fail(reason, code=rc.OK, **extra):
+        res = {"valid": False, "reason": reason, "code": code,
+               "elapsed": time.perf_counter() - t0}
         res.update(extra)
         print(f"  [Master] FAIL {struct_id}: {reason}")
         return res
@@ -1137,7 +1139,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
         return fail(trf("n_atoms {n} is outside the range 1..{max}",
-                        n=n_atoms, max=MAX_TASK_ATOMS))
+                        n=n_atoms, max=MAX_TASK_ATOMS),
+                    code=rc.N_ATOMS_OUT_OF_RANGE)
     stale = _stale_reason(n_atoms)
     if stale:
         return fail(stale)
@@ -1158,7 +1161,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         same, why = _same_geometry(coords, payload.get("species"), issued)
         if not same:
             return fail(trf("geometry is not the one issued in the task: {why}",
-                            why=why))
+                            why=why),
+                        code=rc.GEOMETRY_MISMATCH)
 
     # Composition. On a normal issue the reference is species from the master; in the
     # ready path (result brought to another master) only the count is checked.
@@ -1230,7 +1234,7 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         if quota_kind:
             w_id = str(payload.get("worker_id") or "")
             if not _verify_quota_ok(w_id, quota_kind):
-                return fail(_ready_quota_reason(), quota=True)
+                return fail(_ready_quota_reason(), quota=True, code=rc.QUOTA)
 
         res = cp2k_runner.verify_state_from_wfn(
             coords, wfn_path, run_cfg,
@@ -3664,7 +3668,7 @@ def _ready_quota_ok(worker_id: str) -> bool:
     return _verify_quota_ok(worker_id, "ready")
 
 
-def _ready_quota_reason() -> str:
+def _ready_quota_reason(lang: str | None = None) -> str:
     return trf("acceptance quota exhausted: {verify}/hour per worker "
                "(own tasks), {ready}/hour (foreign frames), {total}/hour per "
                "node, {ip}/hour per IP; for new keys - up to {new_ready}/hour "
@@ -3672,7 +3676,8 @@ def _ready_quota_reason() -> str:
                verify=VERIFY_QUOTA_PER_HOUR, ready=READY_QUOTA_PER_HOUR,
                total=READY_QUOTA_TOTAL_PER_HOUR, ip=READY_QUOTA_PER_IP_PER_HOUR,
                new_ready=NEW_KEY_READY_PER_HOUR,
-               new_total=NEW_KEY_TOTAL_PER_HOUR)
+               new_total=NEW_KEY_TOTAL_PER_HOUR,
+               lang=lang)
 
 
 def _ready_key(prev_id: str, nonce: int) -> str:
@@ -3757,20 +3762,25 @@ def _ready_binding(payload: dict, sid: str):
     """
     prev_id = str(payload.get("prev_id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
-        return None, None, tr("no prev_id (64 hex) in the ready result")
+        return None, None, tr("no prev_id (64 hex) in the ready result"), \
+            rc.INVALID_PAYLOAD
     try:
         nonce = int(payload.get("nonce"))
     except (TypeError, ValueError):
-        return None, None, tr("no nonce in the ready result")
+        return None, None, tr("no nonce in the ready result"), \
+            rc.INVALID_PAYLOAD
     if not 0 <= nonce < (1 << 64):
-        return None, None, tr("nonce is outside the uint64 range")
+        return None, None, tr("nonce is outside the uint64 range"), \
+            rc.INVALID_PAYLOAD
     try:
         n_atoms = int(payload.get("n_atoms") or 0)
     except (TypeError, ValueError):
-        return None, None, tr("n_atoms is not a number")
+        return None, None, tr("n_atoms is not a number"), \
+            rc.INVALID_PAYLOAD
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
         return None, None, trf("n_atoms {n} is outside the range 1..{max}",
-                               n=n_atoms, max=MAX_TASK_ATOMS)
+                               n=n_atoms, max=MAX_TASK_ATOMS), \
+            rc.N_ATOMS_OUT_OF_RANGE
     # Dimension comes from height (consensus v6), not from the request body: the
     # worker sends geometry, and which one the network expects is decided by height.
     dim = consensus.dim_for_height(
@@ -3779,37 +3789,42 @@ def _ready_binding(payload: dict, sid: str):
         int(CONFIG.get("formula_size") or 1))
     geometry = payload.get("geometry")
     if not geometry:
-        return None, None, tr("no geometry in the ready result")
+        return None, None, tr("no geometry in the ready result"), \
+            rc.INVALID_PAYLOAD
     if len(geometry) != n_atoms:
-        return None, None, tr("geometry does not match n_atoms")
+        return None, None, tr("geometry does not match n_atoms"), \
+            rc.GEOMETRY_MISMATCH
     stale = _stale_reason(n_atoms)
     if stale:
-        return None, None, stale
+        return None, None, stale, rc.STALE_TASK
 
     tip = chain_mod.previous_hash(CONFIG["output_dir"],
                                   chain_mod.next_seq(CONFIG["output_dir"]))
     if prev_id != tip:
         return None, None, tr("prev_id does not match the master head: work "
-                              "for an old head - look for a master with this head")
+                              "for an old head - look for a master with this head"), \
+            rc.HEAD_MISMATCH
 
     try:
         issued = _issue_geometry({"n_atoms": n_atoms, "dim": dim, "nonce": nonce})
     except Exception as e:  # noqa: BLE001
         return None, None, trf("geometry for (prev_id, nonce) cannot be "
-                               "built: {err}", err=e)
+                               "built: {err}", err=e), rc.GEOMETRY_MISMATCH
 
     try:
         coords = np.asarray(geometry, dtype=np.float64)
     except (TypeError, ValueError):
-        return None, None, tr("geometry cannot be converted to numbers")
+        return None, None, tr("geometry cannot be converted to numbers"), \
+            rc.GEOMETRY_MISMATCH
     same, why = _same_geometry(coords, payload.get("species"), issued)
     if not same:
         return None, None, trf("the ready frame is not from "
-                               "seed(prev_id, nonce): {why}", why=why)
+                               "seed(prev_id, nonce): {why}", why=why), \
+            rc.GEOMETRY_MISMATCH
 
     task_data = {"struct_id": sid, "task_index": -1, "n_atoms": n_atoms,
                  "dim": dim, "attempts": 0, "_nonce": nonce}
-    return issued, task_data, None
+    return issued, task_data, None, rc.OK
 
 
 @app.post("/submit-state")
@@ -3985,7 +4000,8 @@ def submit_result(result: TaskResult):
         # Dedup and quota run BEFORE geometry generation (audit-19, H-05).
         key, key_why = _ready_key_from(payload)
         if key_why:
-            return {"status": "rejected", "reason": key_why}
+            return {"status": "rejected", "reason": key_why,
+                    "code": rc.INVALID_PAYLOAD}
         if _ready_seen(key):
             return {"status": "accepted", "kept": "already", "energy_ev": None}
         prev_reason = _ready_rejection(key)
@@ -3995,13 +4011,13 @@ def submit_result(result: TaskResult):
         if not _verify_quota_ok(str(w_id), "ready"):
             _ready_unmark(key)
             return {"status": "rejected", "reason": _ready_quota_reason(),
-                    "reason_kind": "quota"}
+                    "reason_kind": "quota", "code": rc.QUOTA}
 
-        issued, task_data, why = _ready_binding(payload, sid)
+        issued, task_data, why, why_code = _ready_binding(payload, sid)
         if why:
             _ready_unmark(key)
             print(f"[Master] FAIL ready result {sid} from {w_id}: {why}")
-            return {"status": "rejected", "reason": why}
+            return {"status": "rejected", "reason": why, "code": why_code}
 
         payload["seed"] = issued["seed"]
         payload.setdefault("species", issued["species"])
@@ -4026,7 +4042,8 @@ def submit_result(result: TaskResult):
                 _ready_unmark(key)
                 print(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
                       f"{verdict['reason']}")
-                return {"status": "rejected", "reason": verdict["reason"]}
+                return {"status": "rejected", "reason": verdict["reason"],
+                        "code": verdict.get("code", rc.OK)}
 
             # The block is written under the same lock as the normal path: the head must not
             # move while verification runs (a CP2K run is minutes), and two threads must not
@@ -4041,7 +4058,8 @@ def submit_result(result: TaskResult):
                           f"block not assembled")
                     return {"status": "stale",
                             "reason": tr("the master head changed during "
-                                         "verification")}
+                                         "verification"),
+                            "code": rc.HEAD_MISMATCH}
                 kept = _persist_verified_state(task_data, payload, verdict,
                                                block_info=block_info, sync=cu)
                 has_block = bool(block_info.get("block"))
@@ -4204,7 +4222,8 @@ def submit_result(result: TaskResult):
             print(f"[Master] FAIL worker [{w_id}] sent a result for {sid} that did "
                   f"not pass verification. NOT written to files.")
             _requeue_or_fail(task_data, verdict["reason"])
-            return {"status": "rejected", "reason": verdict["reason"]}
+            return {"status": "rejected", "reason": verdict["reason"],
+                    "code": verdict.get("code", rc.OK)}
 
     except Exception as e:
         traceback.print_exc()
@@ -4852,7 +4871,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
                             span=span, max=REORG_MAX_BLOCKS))
         return {"accepted": 0,
                 "errors": [trf("branch {span} blocks > {max}",
-                               span=span, max=REORG_MAX_BLOCKS)]}
+                               span=span, max=REORG_MAX_BLOCKS)],
+                "reason_code": rc.BRANCH_TOO_LONG}
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
@@ -4876,7 +4896,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         print(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
               f"own chain untouched")
         return {"accepted": 0,
-                "errors": [trf("the branch failed precheck: {err}", err=e)]}
+                "errors": [trf("the branch failed precheck: {err}", err=e)],
+                "reason_code": rc.BRANCH_PRECHECK}
 
     BUSY.set()
     try:
@@ -5644,7 +5665,8 @@ def tx_submit(req: TxSubmit, request: Request = None):
                 return {"status": "rejected",
                         "reason": trf("replacement must be more expensive: "
                                       "conflicting fee {old}, yours {new}",
-                                      old=old_fee, new=fee)}
+                                      old=old_fee, new=fee),
+                        "code": rc.REPLACE_TOO_CHEAP}
 
         # 2) Size limit: evict the cheapest tx if the new one is more expensive.
         #    Conflicts go away by themselves - they are not counted or chosen.
@@ -5667,7 +5689,8 @@ def tx_submit(req: TxSubmit, request: Request = None):
                 return {"status": "rejected",
                         "reason": trf("mempool is full: minimum fee {cheapest}, "
                                       "yours {fee}",
-                                      cheapest=cheapest_fee, fee=fee)}
+                                      cheapest=cheapest_fee, fee=fee),
+                        "code": rc.MEMPOOL_FULL}
             _mempool_drop_locked(cheapest_tid)
             evicted = cheapest_tid
 
