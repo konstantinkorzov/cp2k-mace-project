@@ -6,6 +6,7 @@ zip bomb cannot unpack GiB into memory.
 
 import io
 import json
+import os
 import re
 import zipfile
 
@@ -101,3 +102,22 @@ def read_block(path: str) -> tuple[dict, dict, list[dict], set]:
 
 
 BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
+
+
+_BLOCK_ID_CACHE: dict[tuple, str] = {}
+
+
+def _block_id_of_file(path: str) -> str:
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size)
+    if key in _BLOCK_ID_CACHE:
+        return _BLOCK_ID_CACHE[key]
+    try:
+        with zipfile.ZipFile(path) as z:
+            header = (json.loads(z.read(HEADER_NAME).decode("utf-8"))
+                      if HEADER_NAME in set(z.namelist()) else {})
+        bid = str(header.get("block_id") or "")
+    except Exception:  # noqa: BLE001
+        bid = ""
+    _BLOCK_ID_CACHE[key] = bid
+    return bid
