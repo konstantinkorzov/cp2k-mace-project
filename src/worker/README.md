@@ -1,14 +1,15 @@
-# src/worker — независимый воркер
+# src/worker - independent worker
 
-Точка входа: `python3 src/worker/worker.py --name worker1 --wallet worker1
---password … --master http://HOST:8000` (можно несколько `--master`).
+Entry point: `python3 src/worker/worker.py --name worker1 --wallet worker1
+--password ... --master http://HOST:8000` (several `--master` allowed).
 
-- `worker.py` — опрос мастеров по кругу, расчёт выданной геометрии, сдача
-  состояния и результата. Мастеру не доверяет только он сам: числа всё равно
-  пересчитываются мастером.
-- `worker_stub.py` — заглушка «сдаю заведомо неверный результат», нужна для
-  проверки приёмки.
+- `worker.py` - polls masters in a circle, computes the issued geometry, submits
+  the state and the result. It is the only side that distrusts the master: the
+  numbers are recomputed by the master anyway.
+- `worker_stub.py` - a stub that "submits a deliberately wrong result", used to
+  test acceptance.
 
-Воркер не создаёт и не меняет геометрию: она приходит в задании (пара
-`prev_id`/`nonce`), а `cp2k_runner` лежит в корне `src/` и общий с мастером —
-иначе числа не воспроизвелись бы при приёмке.
+The worker neither creates nor changes the geometry: it comes in the task (the
+`prev_id`/`nonce` pair), and `cp2k_runner` lives in the `src/` root and is
+shared with the master - otherwise the numbers would not reproduce on
+acceptance.

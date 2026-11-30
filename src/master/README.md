@@ -1,15 +1,15 @@
-# src/master — узел-мастер
+# src/master - master node
 
-Точка входа: `python3 src/master/main.py --wallet NAME [--port 8000]`.
+Entry point: `python3 src/master/main.py --wallet NAME [--port 8000]`.
 
-- `main.py` — HTTP-узел: очередь заданий, приёмка результатов, запись блоков,
-  синхронизация с пирами, админ-API.
-- `master-cli.py` — управление работающим мастером из консоли.
+- `main.py` - HTTP node: task queue, result acceptance, block writing,
+  peer sync, admin API.
+- `master-cli.py` - manage a running master from the console.
 
-Общие модули (цепочка, консенсус, транспорт, генератор геометрии) лежат в
-корне `src/`; при запуске файла его каталог не становится `sys.path[0]` —
-`main.py` сам добавляет `src/`, `src/master`, `src/worker`, `src/wallet`
-(см. блок «Раскладка» в начале файла). Поэтому bare-импорты
-(`import chain`, `import wallet_store`) работают при любом способе запуска.
+Shared modules (chain, consensus, transport, geometry generator) live in the
+`src/` root; when a file is run its directory does not become `sys.path[0]` -
+`main.py` adds `src/`, `src/master`, `src/worker`, `src/wallet` itself (see the
+layout block at the top of the file). Therefore bare imports (`import chain`,
+`import wallet_store`) work with any launch method.
 
-Кошелёк (`results/keys.db`) — общий для мастера, воркеров и панели.
+The wallet (`results/keys.db`) is shared by the master, workers and the panel.
