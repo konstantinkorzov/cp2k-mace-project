@@ -471,7 +471,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     if res.get("gap") is not None:
         parts.append(f"Gap = {res['gap']:.4f} eV")
     if res.get("mag") is not None:
-        parts.append(f"MagMom = {res['mag']:.4f} μB")
+        parts.append(f"MagMom = {res['mag']:.4f} uB")
     if res.get("ip_koopmans_ev") is not None:
         parts.append(f"IP(Koopmans) = {res['ip_koopmans_ev']:.3f} eV")
     if res.get("dipole_total_debye") is not None:
@@ -912,7 +912,7 @@ def main():
             conn, args.wallet or os.environ.get("WORKER_WALLET"),
             _worker_password(args.password))
     except wallet_store.WalletError as e:
-        print(f"✗ {e}")
+        print(f"FAIL {e}")
         sys.exit(2)
 
     key = wallet.latest_key()
