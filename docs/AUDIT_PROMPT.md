@@ -337,6 +337,88 @@ PoW и выбор ветки по длине; открытость блоков 
 6. Если что-то не проверял — напиши прямо, не выдавай чтение кода за
    эксперимент.
 
+### 6.1. Минимальный стенд для репро policy (аудиторский)
+
+Стенд ниже проверен на текущем HEAD: он создаёт временную цепочку, кладёт в
+coinbase HTLC-выход (`or(hashlock, timelock)`) и делает claim по секрету и
+refund по высоте. Меняй policy/witness/высоту/суммы и смотри, что отвергается.
+
+Запускать **в контейнере** (файл сначала положить в него):
+
+```
+docker cp repro.py cp2k-mace-cpu:/tmp/repro.py
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 /tmp/repro.py'
+```
+
+```python
+import os, sys, tempfile
+sys.path[:0] = ["src", "src/master", "src/worker", "src/wallet"]
+import chain, consensus, wallet_store
+
+tmp = tempfile.mkdtemp(prefix="audit_policy_")   # боевой results/ не трогаем
+element = "Cu"                 # ВАЖНО: system == имя каталога цепочки
+d = os.path.join(tmp, element)
+os.makedirs(d, exist_ok=True)
+
+conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+w = wallet_store.create_wallet(conn, "audit", "root")
+addr = w.latest_key()["address"]
+
+pre = "11" * 32
+digest = chain.htlc_hash(bytes.fromhex(pre))
+policy = {"type": "or", "branches": [
+    {"type": "hashlock", "hash": digest,
+     "inner": {"type": "p2pkh", "address": addr}},
+    {"type": "timelock", "not_before": 10,
+     "inner": {"type": "p2pkh", "address": addr}},
+]}
+
+wfn = os.path.join(tmp, "s.wfn")
+with open(wfn, "wb") as f:
+    f.write(b"x" * 1200)
+sha, rel = chain.store_blob(d, wfn)
+hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+       "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
+       "system": element, "composition": {element: 1}}
+chain.write_block(
+    d, element, 2, sha, rel,
+    [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
+                                      "policy": policy}], chain=element)],
+    cp2k_version="audit", cp2k_build="",
+    cp2k_params=dict(consensus.CP2K_PROFILE),
+    dft={"energy_ev": -1.0,
+         "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+         "geometry": chain.expected_geometry(hdr).tolist(),
+         "species": [element, element]},
+    nonce=1, atom_diameter=2.56, composition={element: 1})
+
+cb = chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]
+key = (chain.txid_of(cb), 0)          # тот самый HTLC-выход
+
+claim = chain.build_wallet_transfer(
+    w, d, "", 1000, height=5, confirmations=0,
+    to_policy={"type": "p2pkh", "address": addr},
+    secrets={digest: pre}, include=[key])
+print("claim:", chain.validate_tx(claim, d, height=5, confirmations=0))
+
+refund = chain.build_wallet_transfer(
+    w, d, "", 1000, height=10, confirmations=0,
+    to_policy={"type": "p2pkh", "address": addr}, include=[key])
+print("refund:", chain.validate_tx(refund, d, height=10, confirmations=0))
+```
+
+Что удобно ломать дальше: `policy` (схема, ветки, глубина), `witness`/
+`branch`/`preimage` в `claim["inputs"][0]`, высоту в `validate_tx`, суммы,
+`include` (потратить не тот UTXO), `chain.make_transfer` + `sign_transaction`
+вместо `build_wallet_transfer`.
+
+Полезные помощники: `chain.policy_problems`, `chain.policy_addresses`,
+`chain.policy_spendable`, `chain.htlc_hash`, `chain.build_transfer`,
+`chain.sign_transaction`, `chain.available_utxos`, `chain.utxo_set`.
+
+Если стенд не запускается на HEAD — это находка (доки/API разошлись), а не
+«аудитор ошибся».
+
 ## 7. Формат отчёта
 
 ```
