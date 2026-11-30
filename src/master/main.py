@@ -2805,7 +2805,7 @@ def queue_status(request: Request = None):
             "paused": PAUSED,
             "stage": CONFIG.get("_stage_info"),
             "workers": sorted(registered_workers.keys()),
-            # Задача возвращается в очередь, если воркер молчит дольше этого
+            # The task returns to the queue if the worker is silent longer than this
             "worker_lease_sec": WORKER_LEASE_SEC,
         }
         if local:
@@ -2822,17 +2822,17 @@ def queue_status(request: Request = None):
 
 
 def _worker_last_seen(info: dict) -> float:
-    """Когда воркер, держащий задачу, последний раз подавал признаки жизни."""
+    """When the worker holding a task last showed signs of life."""
     rec = registered_workers.get(info["worker_id"]) or {}
     return max(float(rec.get("last_seen") or 0.0), float(info["time_sent"]))
 
 
 def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
-    """Снимает все задачи воркера и возвращает их в очередь (под task_queue_lock)."""
+    """Removes all tasks of the worker and returns them to the queue (under task_queue_lock)."""
     moved = [sid for sid, info in active_tasks.items() if info["worker_id"] == worker_id]
     for sid in moved:
         info = active_tasks.pop(sid)
-        print(f"[Master] ↺ {sid} снята с {worker_id}: {reason}")
+        print(f"[Master] <- {sid} taken from {worker_id}: {reason}")
         _requeue_or_fail(info["task"], reason)
     return moved
 
@@ -2840,12 +2840,12 @@ def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
 def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False,
                      count_attempt: bool = True):
     """
-    Возвращает задание в очередь либо окончательно бракует его.
-    Вызывать только под task_queue_lock.
+    Returns the task to the queue or finally rejects it.
+    Call only under task_queue_lock.
 
-    count_attempt=False — отказ пришёл не от геометрии, а от машины (OOM,
-    SIGKILL, нет CP2K). Такие отказы идут в soft_failures с потолком
-    MAX_SOFT_ATTEMPTS: бюджет задачи сжигают только настоящие провалы.
+    count_attempt=False - the refusal came from the machine (OOM,
+    SIGKILL, no CP2K), not from the geometry. Such refusals go to soft_failures with
+    the MAX_SOFT_ATTEMPTS cap: only real failures burn the task budget.
     """
     sid = task_data["struct_id"]
 
@@ -2853,34 +2853,34 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
         soft = int(task_data.get("soft_failures", 0)) + 1
         task_data["soft_failures"] = soft
         if soft < MAX_SOFT_ATTEMPTS:
-            # Следующая выдача начнётся с ДРУГОЙ геометрии: nonce — часть seed.
-            # Повторять расчёт, который уже не сошёлся, бессмысленно и дорого
-            # (один прогон больших систем — до часа) — C18.
+            # The next issue starts with ANOTHER geometry: nonce is part of the seed.
+            # Repeating a calculation that already failed is pointless and expensive
+            # (one run of large systems takes up to an hour) - C18.
             task_data["nonce"] = secrets.randbits(64)
             pending_tasks.append(task_data)
-            print(f"[Master] ↺ {sid} возвращена в очередь без штрафа "
-                  f"(сбой машины {soft}/{MAX_SOFT_ATTEMPTS}): {reason}")
+            print(f"[Master] <- {sid} returned to the queue without penalty "
+                  f"(machine failure {soft}/{MAX_SOFT_ATTEMPTS}): {reason}")
             return
-        print(f"[Master] ! {sid}: мягких отказов {soft} — потолок, "
-              f"считаю как обычную попытку: {reason}")
+        print(f"[Master] ! {sid}: soft refusals {soft} - cap reached, "
+              f"counting it as a normal attempt: {reason}")
 
     task_data["attempts"] = int(task_data.get("attempts", 0)) + 1
-    # Явная (а не случайная) смена геометрии на повторе: задача ссылается на
-    # свой nonce, и никакая будущая правка выдачи не заставит сеть снова
-    # считать ту же расходящуюся структуру.
+    # Explicit (not random) geometry change on retry: the task references
+    # its own nonce, and no future issue edit will make the network compute
+    # the same diverging structure again.
     task_data["nonce"] = secrets.randbits(64)
 
     if not requeue_always and task_data["attempts"] >= MAX_TASK_ATTEMPTS:
         failed_tasks.add(sid)
         _mark_as_failed(sid, CONFIG["failed_ids_file"])
-        print(f"[Master] ✗ {sid} отклонена окончательно после "
-              f"{task_data['attempts']} попыток: {reason}")
+        print(f"[Master] FAIL {sid} rejected finally after "
+              f"{task_data['attempts']} attempts: {reason}")
         return
 
     pending_tasks.append(task_data)
-    print(f"[Master] ↺ {sid} возвращена в очередь "
-          f"(попытка {task_data['attempts']}/{MAX_TASK_ATTEMPTS}, "
-          f"геометрия новая): {reason}")
+    print(f"[Master] <- {sid} returned to the queue "
+          f"(attempt {task_data['attempts']}/{MAX_TASK_ATTEMPTS}, "
+          f"new geometry): {reason}")
 
 
 class WorkerRegistration(BaseModel):
@@ -2891,22 +2891,22 @@ class WorkerRegistration(BaseModel):
     signature: str | None = None
 
 
-# ---------- сессия воркера: право говорить за worker_id ----------
+# ---------- worker session: the right to speak for worker_id ----------
 _REG_IP_LOCK = threading.Lock()
 _REG_IP_HITS: dict[str, list[float]] = {}
 _REG_IP_MAX_KEYS = 4096
 
 
 def _reset_reg_rate():
-    """Сбросить счётчики регистраций по IP (тесты, диагностика)."""
+    """Reset per-IP registration counters (tests, diagnostics)."""
     with _REG_IP_LOCK:
         _REG_IP_HITS.clear()
 
 
 def _reg_rate_ok(ip: str) -> bool:
     """
-    Скользящее окно: не больше REG_LIMIT_PER_IP запросов регистрации в минуту
-    с одного IP. Считаем по IP, а не по ключу: ключи бесплатны, а IP — нет.
+    Sliding window: at most REG_LIMIT_PER_IP registration requests per minute
+    from one IP. Counted per IP, not per key: keys are free, IPs are not.
     """
     now = time.time()
     key = str(ip or "?")
@@ -2928,9 +2928,9 @@ def _reg_rate_ok(ip: str) -> bool:
 
 def _session_add_locked(worker_id: str) -> str:
     """
-    Новый session-токен воркера. В памяти держим только sha256: дамп памяти
-    мастера не даёт играть за воркера. Старые сессии живут, пока их не
-    вытеснят новые — воркер одновременно ходит к нескольким мастерам.
+    New worker session token. Only sha256 is kept in memory: a master memory
+    dump must not allow acting as the worker. Old sessions live until new ones
+    evict them - a worker talks to several masters at once.
     """
     token = secrets.token_urlsafe(32)
     rec = registered_workers[worker_id]
@@ -2943,11 +2943,11 @@ def _session_add_locked(worker_id: str) -> str:
 
 def _auth_worker(worker_id: str, session: str | None) -> dict:
     """
-    Проверяет право говорить за worker_id.
+    Checks the right to speak for worker_id.
 
-    worker_id публичен (/queue-status, блоки), поэтому без session задача не
-    выдаётся и результат не принимается: иначе знающий номер брал бы задачи
-    жертвы, держал их heartbeat'ом и останавливал очередь.
+    worker_id is public (/queue-status, blocks), so without a session no task is
+    issued and no result accepted: otherwise anyone knowing the number could take
+    the victim tasks, hold them with a heartbeat and stall the queue.
     """
     rec = registered_workers.get(worker_id)
     if not rec:
@@ -2961,15 +2961,15 @@ def _auth_worker(worker_id: str, session: str | None) -> dict:
                    "(GET /register-challenge → POST /register-worker)")
     digest = hashlib.sha256(given.encode("utf-8", "ignore")).hexdigest()
     if not any(hmac.compare_digest(digest, s) for s in rec.get("sessions") or []):
-        # Перебирать 256-битный токен бессмысленно, поэтому троттлинг не нужен:
-        # проверка — сравнение двух хэшей, а отказ должен быть понятным.
+        # Brute-forcing a 256-bit token is pointless, so throttling is not needed:
+        # the check compares two hashes, and the refusal must be clear.
         raise HTTPException(status_code=403, detail="неверный session")
     rec["last_seen"] = time.time()
     return rec
 
 
 def _drop_worker_locked(worker_id: str, reason: str) -> None:
-    """Снимает воркера с учёта; его задачи возвращаются в очередь."""
+    """Unregisters the worker; its tasks return to the queue."""
     rec = registered_workers.pop(worker_id, None)
     if not rec:
         return
@@ -2981,8 +2981,8 @@ def _drop_worker_locked(worker_id: str, reason: str) -> None:
 
 def _evict_workers_locked(now: float) -> int:
     """
-    Освобождает место под новых воркеров: сначала молчащие дольше
-    WORKER_FORGET_SEC, затем самые старые бесключевые.
+    Frees room for new workers: first those silent longer than
+    WORKER_FORGET_SEC, then the oldest keyless ones.
     """
     dropped = 0
     for wid, rec in list(registered_workers.items()):
