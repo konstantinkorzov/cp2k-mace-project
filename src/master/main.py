@@ -597,52 +597,52 @@ DIM_CYCLE = consensus.DIM_CYCLE
 
 # Master run tag. Without it a restart issued n2_t00000 again,
 # and the chain could contain two blocks with the SAME struct_id
-# при этом разные — воркер генерирует их сам, — но идентификатор задания
-# должен быть уникален, иначе датасет и логи нельзя однозначно разобрать).
+# while they differ - the worker generates them itself - but the task id
+# must be unique, otherwise the dataset and logs cannot be parsed unambiguously).
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
 
-# Сколько заданий добавлять, когда очередь опустела (этап ещё не закрыт).
-# Небольшой избыток нужен, чтобы воркеры не простаивали на пересборке; держать
-# в памяти весь этап (тысячи заданий) смысла нет — при смене этапа они снимаются.
+# How many tasks to add when the queue runs dry (the stage is not closed yet).
+# A small surplus keeps workers from idling during a rebuild; keeping the whole
+# stage (thousands of tasks) in memory is pointless - they are dropped on stage change.
 TASK_REFILL_MIN = 8
 
 
 def _task_seed(task_index: int) -> int:
-    """Опорное число генератора структуры: время запуска + номер задания.
+    """Reference number of the structure generator: start time + task number.
 
-    Не константа: структуры одного размера не должны повторяться между
-    запусками мастера. Значение уходит воркеру в задании и пишется в блок,
-    поэтому кадр воспроизводим: тот же seed даёт ту же геометрию.
+    Not a constant: structures of one size must not repeat between master runs.
+    The value goes to the worker in the task and is written into the block, so the
+    frame is reproducible: the same seed gives the same geometry.
     """
     return int((time.time_ns() ^ (task_index * 0x9E3779B1)) % (2 ** 31))
 
 
 def schedule_enabled(cfg=None) -> bool:
-    """Расписание — единственный режим, поэтому всегда True (оставлено для совместимости)."""
+    """Schedule is the only mode, hence always True (kept for compatibility)."""
     return True
 
 
 def stage_for_height(height: int, cfg) -> dict:
     """
-    Этап = размер кластера. Расчёт — в consensus.stage_for_height, чтобы
-    мастер и проверка блока считали по одной и той же функции.
+    A stage is a cluster size. Computed in consensus.stage_for_height so that the
+    master and block verification use one and the same function.
 
-    Высота height — сколько блоков уже принято; этап s покрывает
-    [C(s-1), C(s)), где C — сумма blocks по предыдущим этапам.
+    Height - how many blocks are already accepted; stage s covers
+    [C(s-1), C(s)), where C is the sum of blocks of previous stages.
     """
     return consensus.stage_for_height(height, int(cfg.get("formula_size") or 1))
 
 
-GEOMETRY_RETRIES = 5          # сколько разных seed-ов перебрать при неудаче генерации
-GEOMETRY_SHIFT = 7919         # сдвиг seed при повторной выдаче того же задания
-GEOMETRY_MATCH_TOL = 1e-6     # Å: допуск сравнения присланной и выданной геометрии
+GEOMETRY_RETRIES = 5          # how many different seeds to try when generation fails
+GEOMETRY_SHIFT = 7919         # seed shift when the same task is reissued
+GEOMETRY_MATCH_TOL = 1e-6     # Å: tolerance for submitted vs issued geometry
 
 
 def _issue_geometry(task: dict) -> dict:
-    """Геометрия задания, привязанная к голове цепочки (протокол v2).
+    """Task geometry bound to the chain head (protocol v2).
 
-    seed = H(prev_id ‖ nonce). Значит, любая правка предыдущего блока меняет
-    геометрию этого и требует нового DFT. Переписать K блоков = K работ.
+    seed = H(prev_id || nonce). So any edit of the previous block changes the
+    geometry of this one and requires a new DFT. Rewriting K blocks costs K runs.
     """
     n_atoms = int(task["n_atoms"])
     dim = int(task["dim"])
@@ -668,12 +668,12 @@ def _issue_geometry(task: dict) -> dict:
         except Exception as e:  # noqa: BLE001
             last_error = e
 
-    raise RuntimeError(f"не удалось построить геометрию n={n_atoms}, dim={dim}: {last_error}")
+    raise RuntimeError(f"could not build geometry n={n_atoms}, dim={dim}: {last_error}")
 
 
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
                              count: int | None = None) -> list[dict]:
-    """Задания этапа. Размерность чередуется: 3D, 2D, 3D, 2D…"""
+    """Tasks of a stage. Dimension alternates: 3D, 2D, 3D, 2D..."""
     n_atoms = int(stage["n_atoms"])
     count = int(count or stage["blocks"])
     return [{
@@ -681,14 +681,14 @@ def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
         "task_index": start_index + i,
         "n_atoms": n_atoms,
         "dim": int(DIM_CYCLE[(start_index + i) % len(DIM_CYCLE)]),
-        # seed генерации: по нему мастер строит геометрию задания
+        # generation seed: the master builds the task geometry from it
         "seed": _task_seed(start_index + i),
         "attempts": 0,
     } for i in range(count)]
 
 
 def _sync_stage(reason: str = ""):
-    """Пересобирает очередь, когда высота перешла на новый этап (размер)."""
+    """Rebuilds the queue when the height moved to a new stage (size)."""
     if not schedule_enabled(CONFIG):
         return
     global pending_tasks
@@ -704,35 +704,35 @@ def _sync_stage(reason: str = ""):
         pending_tasks = schedule_tasks_for_stage(stage, CONFIG)
         CONFIG["_task_counter"] = stage["blocks"]
     suffix = f" ({reason})" if reason else ""
-    print(f"[Master] 🧬 этап {stage['stage']}{suffix}: кластер n={stage['n_atoms']}, "
-          f"блоков на этап {stage['blocks']}; старые размеры больше не принимаются")
+    print(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
+          f"blocks per stage {stage['blocks']}; old sizes are no longer accepted")
 
 
 def task_cfg_payload(cfg) -> dict:
-    """Часть конфига, которая передаётся воркеру вместе с заданием."""
+    """The part of the config passed to the worker with the task."""
     return {
         "element": cfg["element"],
         "potential": cfg["potential"],
-        # Команда запуска, таймауты и каталоги НЕ передаются: воркер берёт
-        # свои (src/worker/worker.py::_local_cfg). Иначе мастер мог бы заставить
-        # воркер выполнить произвольную команду и писать в чужой каталог.
+        # The launch command, timeouts and directories are NOT passed: the worker uses
+        # its own (src/worker/worker.py::_local_cfg). Otherwise the master could force
+        # the worker to run an arbitrary command and write into a foreign directory.
         "verbose_cp2k": cfg["verbose_cp2k"],
         "hartree_to_ev": cfg["hartree_to_ev"],
         "hartree_bohr_to_ev_ang": cfg["hartree_bohr_to_ev_ang"],
-        # единственный параметр генерации: диаметр атома (min/max_dist — константы
+        # the only generation parameter: the atom diameter (min/max_dist are constants)
         # structure_generator: min_dist = diameter, max_dist = 2*diameter)
         "atom_diameter": cfg["atom_diameter"],
-        # состав системы: воркер раскладывает формулу по атомам сам
+        # system composition: the worker spreads the formula over atoms itself
         "composition": cfg.get("composition") or {},
         "formula_size": cfg.get("formula_size") or 1,
         "charge": cfg.get("charge") or 0,
         "multiplicity": cfg.get("multiplicity") or 0,
-        # энергия изолированного атома считается ТОЛЬКО мастером (при старте)
-        # и передаётся воркеру для лога E_binding/atom
+        # the isolated atom energy is computed ONLY by the master (at start)
+        # and passed to the worker for the E_binding/atom log line
         "e_isolated_atom": cfg.get("e_isolated_atom"),
-        # профиль сети: сетка, допуски, решатель, число рангов. Воркер обязан
-        # считать ровно этими числами — иначе присланное состояние не
-        # воспроизведётся у мастера (и блок не пройдёт проверку у пиров).
+        # network profile: grid, tolerances, solver, rank count. The worker must
+        # compute with exactly these numbers - otherwise the submitted state will not
+        # reproduce at the master (and the block will fail peer checks).
         **consensus.CP2K_PROFILE,
     }
 
@@ -748,7 +748,7 @@ def _load_id_set(path):
     return ids
 
 
-# ---------- Вспомогательная функция для записи сбойных ID ----------
+# ---------- Helper for writing failed IDs ----------
 def _mark_as_failed(struct_id, filepath):
     parent_dir = os.path.dirname(filepath)
     if parent_dir:
@@ -758,7 +758,7 @@ def _mark_as_failed(struct_id, filepath):
 
 
 def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
-    """Дешёвые проверки геометрии: размер, конечность, отсутствие слипшихся атомов."""
+    """Cheap geometry checks: size, finiteness, no stuck atoms."""
     if coords.ndim != 2 or coords.shape[1] != 3:
         return False, f"geometry shape {coords.shape}"
     if coords.shape[0] != n_atoms:
@@ -766,8 +766,8 @@ def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
     if not np.isfinite(coords).all():
         return False, "non-finite coordinates"
     if n_atoms >= 2:
-        # Блочно: матрица N×N×3 для n=10⁴ — это гигабайты, а нам нужен только
-        # минимум. Память O(block²), время то же O(N²).
+        # Blockwise: an N×N×3 matrix for n=10^4 is gigabytes, while only the minimum
+        # is needed. Memory O(block^2), time the same O(N^2).
         step = 512
         d_min = float("inf")
         for i0 in range(0, n_atoms, step):
@@ -787,17 +787,17 @@ def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
 
 
 # =====================================================================
-# ПРИЁМКА ПО ФАЙЛУ СОСТОЯНИЯ (-RESTART.wfn): мастер считает всё сам
+# ACCEPTANCE BY STATE FILE (-RESTART.wfn): the master computes everything itself
 # =====================================================================
 _NAO_TOTAL: dict[tuple[str, int], int] = {}
 
 
 def _decode_wfn_b64(payload: dict):
-    """Раскодирует присланный файл состояния из payload (base64, старый путь).
+    """Decodes the submitted state file from the payload (base64, legacy path).
 
-    Ограничение INLINE_STATE_MAX_BYTES: крупный wfn обязан идти потоком через
-    /submit-state, иначе одно тело в JSON занимает память мастера кратно
-    размеру состояния (сама строка + декодированные байты).
+    INLINE_STATE_MAX_BYTES limit: a large wfn must go as a stream through
+    /submit-state, otherwise one JSON body takes master memory several times the
+    state size (the string itself plus the decoded bytes).
     """
     raw = payload.get("wfn_b64")
     if not raw or not isinstance(raw, str):
