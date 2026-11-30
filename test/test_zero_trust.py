@@ -5464,11 +5464,11 @@ def address_tests():
           not crypto.address_is_valid(bad))
     check("адрес: верхний регистр отвергается",
           not crypto.address_is_valid(good.upper()))
-    check("адрес: старый 64-hex отвергается",
+    check("address: the old 64-hex form is rejected",
           not crypto.address_is_valid("a" * 64))
-    check("адрес: payload — 32 байта хэша ключа",
+    check("address: payload is 32 bytes of the key hash",
           len(crypto.address_payload(good) or b"") == 32)
-    check("адрес: policy с битой чексуммой отвергается",
+    check("address: a policy with a broken checksum is rejected",
           bool(chain.policy_problems({"type": "p2pkh", "address": bad})))
 
     tmp = tempfile.mkdtemp(prefix="addr_")
@@ -5481,7 +5481,7 @@ def address_tests():
                      (legacy, key["id"]))
         conn.commit()
         reopened = wallet_store.open_wallet(conn, "old", "root")
-        check("миграция: старый 64-hex адрес стал bech32",
+        check("migration: the old 64-hex address became bech32",
               chain.is_address(reopened.latest_key()["address"]),
               reopened.latest_key()["address"][:12] + "…")
         # Приватный ключ шифровался с AAD = legacy-хэш: после смены адреса
@@ -5489,7 +5489,7 @@ def address_tests():
         new_addr = reopened.latest_key()["address"]
         seed2 = reopened.private_seed(new_addr)
         sig2 = crypto.sign(seed2, b"aad-test")
-        check("миграция: приватный ключ расшифровывается и подписывает",
+        check("migration: the private key decrypts and signs",
               crypto.verify(crypto.public_key_from_seed(seed2), b"aad-test",
                             sig2))
     finally:
@@ -5497,7 +5497,7 @@ def address_tests():
 
 
 def policy_tests():
-    print("\n--- 55. Транзакции v2: policy, мультисиг, таймлок ---")
+    print("\n--- 55. Transactions v2: policy, multisig, timelock ---")
     tmp = tempfile.mkdtemp(prefix="policy_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -5511,18 +5511,18 @@ def policy_tests():
         owners = [k["address"] for k in keys]
 
         # схема policy
-        check("policy: p2pkh валидна",
+        check("policy: p2pkh is valid",
               not chain.policy_problems({"type": "p2pkh", "address": bech("a")}))
-        check("policy: 2-of-3 валидна",
+        check("policy: 2-of-3 is valid",
               not chain.policy_problems({"type": "m_of_n", "m": 2, "keys": pubs}))
-        check("policy: m > n отвергается",
+        check("policy: m > n is rejected",
               bool(chain.policy_problems({"type": "m_of_n", "m": 4, "keys": pubs})))
-        check("policy: неизвестный тип отвергается",
+        check("policy: an unknown type is rejected",
               bool(chain.policy_problems({"type": "script", "code": "x"})))
-        check("policy: лишнее поле отвергается",
+        check("policy: an extra field is rejected",
               bool(chain.policy_problems({"type": "p2pkh", "address": bech("a"),
                                           "memo": "x"})))
-        check("policy: timelock с неверной высотой отвергается",
+        check("policy: a timelock with a wrong height is rejected",
               bool(chain.policy_problems({"type": "timelock", "not_before": -1,
                                           "inner": {"type": "p2pkh",
                                                     "address": bech("a")}})))
@@ -5557,10 +5557,10 @@ def policy_tests():
         utxo = chain.utxo_set(d)
         key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
         info = utxo[key]
-        check("UTXO: владельцы multisig — все три адреса",
+        check("UTXO: multisig owners are all three addresses",
               set(info.get("addresses") or []) == set(owners),
               info.get("addresses"))
-        check("балансы: multisig виден по каждому адресу",
+        check("balances: multisig is visible by each address",
               all(chain.balances(d).get(a, {}).get("total") == chain.COINBASE_VALUE
                   for a in owners))
 
@@ -5569,17 +5569,17 @@ def policy_tests():
                                  chain="Ms")
         chain.sign_transaction(tx, wallet, utxo)
         tx["txid"] = chain.txid_of(tx)
-        check("2-of-3: кошелёк собрал 2 подписи",
+        check("2-of-3: the wallet assembled 2 signatures",
               len(tx["inputs"][0].get("witness") or []) == 2,
               len(tx["inputs"][0].get("witness") or []))
         ok, probs = chain.validate_tx(tx, d, height=2, confirmations=0)
-        check("2-of-3: 2 подписи проходят", ok, probs[:2])
+        check("2-of-3: 2 signatures pass", ok, probs[:2])
 
         one = json.loads(json.dumps(tx))
         one["inputs"][0]["witness"] = one["inputs"][0]["witness"][:1]
         one["txid"] = chain.txid_of(one)
         ok1, probs1 = chain.validate_tx(one, d, height=2, confirmations=0)
-        check("2-of-3: одной подписи мало",
+        check("2-of-3: one signature is not enough",
               not ok1 and any("signatures, 2" in p for p in probs1), probs1[:2])
 
         dup = json.loads(json.dumps(tx))
@@ -5587,19 +5587,19 @@ def policy_tests():
         w[1] = dict(w[0])
         dup["txid"] = chain.txid_of(dup)
         okd, probsd = chain.validate_tx(dup, d, height=2, confirmations=0)
-        check("2-of-3: повтор ключа не считается второй подписью",
+        check("2-of-3: a repeated key does not count as a second signature",
               not okd, probsd[:2])
 
         # ---- трата multisig-выхода кошельком (создание нового платежа) ----
         tx_new = chain.build_wallet_transfer(
             wallet, d, "", 1000, confirmations=0,
             to_policy={"type": "p2pkh", "address": owners[1]})
-        check("кошелёк тратит 2-of-3 выход и создаёт платёж",
+        check("the wallet spends the 2-of-3 output and creates a payment",
               tx_new is not None)
         if tx_new is not None:
             ok_new, pr_new = chain.validate_tx(tx_new, d, height=2,
                                                confirmations=0)
-            check("платёж из multisig проходит проверку", ok_new, pr_new[:2])
+            check("a payment from multisig passes verification", ok_new, pr_new[:2])
 
         # ---- timelock ----
         tl = {"type": "timelock", "not_before": 5,
@@ -5607,7 +5607,7 @@ def policy_tests():
         d2 = make_chain("Tl", tl)
         u2 = chain.utxo_set(d2)
         k2 = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d2)[0]["path"])[0]), 0)
-        check("таймлок: выход не доступен раньше высоты",
+        check("timelock: the output is not available before the height",
               not chain.available_utxos(d2, {owners[0]}, confirmations=0, height=3))
 
         tx2 = chain.make_transfer([{"txid": k2[0], "vout": 0}],
@@ -5616,16 +5616,16 @@ def policy_tests():
         chain.sign_transaction(tx2, wallet, u2)
         tx2["txid"] = chain.txid_of(tx2)
         early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
-        check("таймлок: трата до высоты отклонена",
+        check("timelock: spending before the height is rejected",
               not early and any("timelock" in p for p in why), why[:2])
         late, why2 = chain.validate_tx(tx2, d2, height=5, confirmations=0)
-        check("таймлок: трата на высоте разрешена", late, why2[:2])
+        check("timelock: spending at the height is allowed", late, why2[:2])
 
         # версия транзакции
         old = json.loads(json.dumps(tx))
         old["version"] = 1
         old["txid"] = chain.txid_of(old)
-        check("tx: версия 1 отвергается",
+        check("tx: version 1 is rejected",
               bool(chain.tx_shape_problems(old)),
               chain.tx_shape_problems(old)[:2])
     finally:
@@ -5634,7 +5634,7 @@ def policy_tests():
 
 
 def htlc_tests():
-    print("\n--- 57. HTLC: hashlock + or (атомарный своп) ---")
+    print("\n--- 57. HTLC: hashlock + or (atomic swap) ---")
     tmp = tempfile.mkdtemp(prefix="htlc_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -5653,15 +5653,15 @@ def htlc_tests():
             {"type": "timelock", "not_before": refund_height,
              "inner": {"type": "p2pkh", "address": s_addr}},
         ]}
-        check("HTLC: policy or/hashlock/timelock валидна",
+        check("HTLC: the or/hashlock/timelock policy is valid",
               not chain.policy_problems(htlc), chain.policy_problems(htlc))
-        check("HTLC: or без ветвей отвергается",
+        check("HTLC: or without branches is rejected",
               bool(chain.policy_problems({"type": "or", "branches": []})))
-        check("HTLC: hashlock с битым hash отвергается",
+        check("HTLC: a hashlock with a broken hash is rejected",
               bool(chain.policy_problems(
                   {"type": "hashlock", "hash": "zz",
                    "inner": {"type": "p2pkh", "address": b_addr}})))
-        check("HTLC: слишком много ветвей отвергается",
+        check("HTLC: too many branches are rejected",
               bool(chain.policy_problems(
                   {"type": "or", "branches": [htlc["branches"][0]] * 5})))
 
@@ -5689,63 +5689,63 @@ def htlc_tests():
 
         u = chain.utxo_set(d)
         key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
-        check("HTLC: utxo принадлежит обоим адресам",
+        check("HTLC: the utxo belongs to both addresses",
               set(u[key]["addresses"]) == {s_addr, b_addr}, u[key]["addresses"])
 
         secrets = {digest: secret}
         claim = chain.build_wallet_transfer(
             buyer, d, "", 1000, height=5, confirmations=0,
             to_policy={"type": "p2pkh", "address": b_addr}, secrets=secrets)
-        check("HTLC: покупатель собирает claim по секрету", claim is not None)
+        check("HTLC: the buyer assembles a claim by secret", claim is not None)
         if claim is not None:
             inp = claim["inputs"][0]
-            check("HTLC: claim выбрал ветку 0 и приложил preimage",
+            check("HTLC: the claim chose branch 0 and attached the preimage",
                   inp.get("branch") == 0 and inp.get("preimage") == secret,
                   (inp.get("branch"), bool(inp.get("preimage"))))
             ok_c, pr_c = chain.validate_tx(claim, d, height=5, confirmations=0)
-            check("HTLC: claim валиден", ok_c, pr_c[:2])
+            check("HTLC: the claim is valid", ok_c, pr_c[:2])
 
             wrong = json.loads(json.dumps(claim))
             wrong["inputs"][0]["preimage"] = os.urandom(32).hex()
             ok_w, pr_w = chain.validate_tx(wrong, d, height=5, confirmations=0)
-            check("HTLC: чужой preimage отвергается",
+            check("HTLC: a foreign preimage is rejected",
                   not ok_w and any("hash" in p for p in pr_w), pr_w[:2])
 
             no_pre = json.loads(json.dumps(claim))
             no_pre["inputs"][0].pop("preimage")
             ok_n, pr_n = chain.validate_tx(no_pre, d, height=5, confirmations=0)
-            check("HTLC: claim без preimage отвергается", not ok_n, pr_n[:2])
+            check("HTLC: a claim without a preimage is rejected", not ok_n, pr_n[:2])
 
             forced = chain.build_wallet_transfer(
                 buyer, d, "", 1000, height=5, confirmations=0,
                 secrets=secrets, include=[key])
-            check("HTLC: --spend тратит именно HTLC-выход",
+            check("HTLC: --spend spends exactly the HTLC output",
                   forced is not None
                   and [(i["txid"], int(i["vout"])) for i in forced["inputs"]]
                   == [key], forced and [(i["txid"], i["vout"])
                                        for i in forced["inputs"]])
-            check("HTLC: --spend на неизвестный UTXO не собирается",
+            check("HTLC: --spend on an unknown UTXO is not assembled",
                   chain.build_wallet_transfer(
                       buyer, d, "", 1000, height=5, confirmations=0,
                       secrets=secrets, include=[("ab" * 32, 0)]) is None)
 
-        check("HTLC: до таймлока возврат недоступен",
+        check("HTLC: before the timelock the refund is unavailable",
               not chain.available_utxos(d, {s_addr}, confirmations=0, height=5))
         refund = chain.build_wallet_transfer(
             seller, d, "", 1000, height=refund_height, confirmations=0,
             to_policy={"type": "p2pkh", "address": s_addr})
-        check("HTLC: возврат после таймлока собирается", refund is not None)
+        check("HTLC: the refund after the timelock is assembled", refund is not None)
         if refund is not None:
-            check("HTLC: возврат идёт веткой 1 без preimage",
+            check("HTLC: the refund goes through branch 1 without a preimage",
                   refund["inputs"][0].get("branch") == 1
                   and "preimage" not in refund["inputs"][0],
                   refund["inputs"][0].get("branch"))
             ok_r, pr_r = chain.validate_tx(refund, d, height=refund_height,
                                            confirmations=0)
-            check("HTLC: возврат валиден", ok_r, pr_r[:2])
+            check("HTLC: the refund is valid", ok_r, pr_r[:2])
 
         # без секрета и до таймлока покупатель не может выбрать hashlock-ветку
-        check("HTLC: без секрета hashlock-ветка не тратится",
+        check("HTLC: without the secret the hashlock branch cannot be spent",
               not chain.build_wallet_transfer(
                   buyer, d, "", 1000, height=5, confirmations=0))
 
@@ -5758,7 +5758,7 @@ def htlc_tests():
         bad_tx["txid"] = chain.txid_of(bad_tx)
         bad_tx["inputs"][0]["branch"] = 7
         ok_b, pr_b = chain.validate_tx(bad_tx, d, height=5, confirmations=0)
-        check("HTLC: branch вне диапазона отвергается",
+        check("HTLC: a branch out of range is rejected",
               not ok_b and any("branch" in p for p in pr_b), pr_b[:2])
     finally:
         main.CONFIG["output_dir"] = saved_dir
@@ -5766,7 +5766,7 @@ def htlc_tests():
 
 
 def gossip_tests():
-    print("\n--- 58. Gossip: пинги живости, get_masters, мастера от воркеров ---")
+    print("\n--- 58. Gossip: liveness pings, get_masters, masters from workers ---")
     tmp = tempfile.mkdtemp(prefix="gossip_")
     saved_peers = list(main.CONFIG.get("peers") or [])
     saved_results = main.RESULTS_ROOT
@@ -5783,15 +5783,15 @@ def gossip_tests():
             main._peer_mark_fail("http://p2:8000")
 
         masters = main.get_masters(request=None, limit=8)
-        check("gossip: get_masters отдаёт только живых",
+        check("gossip: get_masters returns only live peers",
               masters.get("masters") == ["http://p1:8000"], masters)
-        check("gossip: мёртвый пир уходит вниз списка",
+        check("gossip: a dead peer goes down the list",
               main.CONFIG["peers"][0] == "http://p1:8000",
               main.CONFIG["peers"])
 
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p2:8000")
-        check("gossip: свежий пир поднимается наверх",
+        check("gossip: a fresh peer moves up",
               main._alive_peers() == ["http://p2:8000"], main._alive_peers())
 
         # мастера от воркера -> кандидаты (SSRF-проба отложена до gossip)
@@ -5801,19 +5801,19 @@ def gossip_tests():
             ["http://169.254.169.254/", "http://good:8000"], "w1")
         with open(main._candidates_file(), encoding="utf-8") as f:
             cand = json.load(f)
-        check("gossip: link-local из сдачи воркера отброшен",
+        check("gossip: link-local from a worker submission is dropped",
               not any("169.254" in u for u in cand), cand)
-        check("gossip: обычный мастер из сдачи воркера в кандидатах",
+        check("gossip: a normal master from a worker submission is a candidate",
               "http://good:8000" in cand, cand)
 
         # кандидат подтверждается и попадает в пиры
         main._peer_is_master = lambda url: True
         main._peer_mark_ok("http://good:8000")
         added = main._promote_candidates()
-        check("gossip: кандидат подтверждён и добавлен",
+        check("gossip: the candidate is confirmed and added",
               added == ["http://good:8000"], added)
         main.CONFIG["peers"].extend(added)
-        check("gossip: список пиров пополнился",
+        check("gossip: the peer list was extended",
               "http://good:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
 
         # без подтверждения кандидат забывается
@@ -5822,7 +5822,7 @@ def gossip_tests():
             json.dump(["http://bad:8000"], f)
         main._promote_candidates()
         with open(main._candidates_file(), encoding="utf-8") as f:
-            check("gossip: неподтверждённый кандидат забыт",
+            check("gossip: an unconfirmed candidate is forgotten",
                   not json.load(f))
 
         # мало живых -> спрашиваем get_masters
@@ -5832,9 +5832,9 @@ def gossip_tests():
         main._peer_is_master = lambda url: True
         main._ask_get_masters = lambda sources: ["http://new:8000"]
         added = main._gossip_peers()
-        check("gossip: при нехватке живых добавляет из get_masters",
+        check("gossip: with too few alive, adds from get_masters",
               added == ["http://new:8000"], added)
-        check("gossip: новый мастер в списке",
+        check("gossip: a new master is in the list",
               "http://new:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
 
         # мастер: пинг живости
@@ -5856,7 +5856,7 @@ def gossip_tests():
         finally:
             main._peer_get = old_get
             main._BAD_PEERS.update(old_bad)
-        check("gossip: пинг отмечает живых",
+        check("gossip: the ping marks live peers",
               res["alive"] == 2
               and set(main._alive_peers()) == {"http://a:8000",
                                                "http://b:8000"},
