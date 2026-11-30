@@ -57,5 +57,8 @@
   "too many announcements: at most {n} per minute": "слишком много анонсов: не больше {n} в минуту",
   "changed via master-cli": "изменено через master-cli",
   "cannot change {key!r}; available: {keys}": "Нельзя менять {key!r}; доступно: {keys}",
-  "invalid value: {err}": "Неверное значение: {err}"
+  "invalid value: {err}": "Неверное значение: {err}",
+  "empty url": "пустой url",
+  "peer address is not allowed (http(s) only, no link-local/metadata)": "адрес пира недопустим (только http(s), без link-local/метаданных)",
+  "no master with a node key signature responds at the address": "по адресу не отвечает мастер с подписью ключа узла"
 }

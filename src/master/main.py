@@ -6009,27 +6009,27 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
     _check_admin(token)
     url = _normalize_peer(req.url)
     if not url:
-        raise HTTPException(status_code=400, detail="пустой url")
+        raise HTTPException(status_code=400, detail=tr("empty url"))
     import netpolicy
-    # URL приходит из панели/CLI, но мастер потом сам ходит по нему: фильтр
-    # схемы и адресов (link-local/метаданные) — обязателен, плюс просим
-    # доказать ключ узла, если он сейчас доступен (аудит-10, M6).
+    # The URL comes from the panel/CLI, but the master then fetches it itself:
+    # filtering the scheme and addresses (link-local/metadata) is mandatory, plus
+    # we ask it to prove the node key when that is available (audit-10, M6).
     if not netpolicy.url_allowed(url):
         raise HTTPException(status_code=400,
-                            detail="адрес пира недопустим (только http(s), "
-                                   "без link-local/метаданных)")
+                            detail=tr("peer address is not allowed (http(s) only, "
+                                      "no link-local/metadata)"))
     from urllib.parse import urlparse
     host = urlparse(url).hostname or ""
     if host not in ("127.0.0.1", "localhost", "::1") and not _peer_is_master(url):
         raise HTTPException(status_code=400,
-                            detail="по адресу не отвечает мастер с подписью "
-                                   "ключа узла")
+                            detail=tr("no master with a node key signature "
+                                      "responds at the address"))
     peers = list(CONFIG.get("peers") or [])
     if url not in peers:
         peers.append(url)
         CONFIG["peers"] = peers
         _persist_peers(peers)
-    print(f"[Master] + пир {url}")
+    print(f"[Master] + peer {url}")
     return {"status": "ok", "peers": peers}
 
 
@@ -6041,7 +6041,7 @@ def admin_peer_del(url: str, token: str | None = None):
              if _normalize_peer(p) != target]
     CONFIG["peers"] = peers
     _persist_peers(peers)
-    print(f"[Master] − пир {target}")
+    print(f"[Master] - peer {target}")
     return {"status": "ok", "peers": peers}
 
 
@@ -6065,7 +6065,7 @@ def admin_keys(token: str | None = None):
 def admin_keys_new(token: str | None = None):
     _check_admin(token)
     key = CONFIG["wallet"].add_key()
-    print(f"[Master] 🔑 новый ключ #{key['id']}: {key['address']}")
+    print(f"[Master] new key #{key['id']}: {key['address']}")
     return {"status": "ok", "key": key}
 
 
@@ -6081,7 +6081,7 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
         CONFIG["wallet"].change_password(req.old, req.new)
     except wallet_store.WalletError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    print("[Master] 🔐 пароль мастера изменён")
+    print("[Master] master password changed")
     return {"status": "ok"}
 
 
@@ -6105,10 +6105,10 @@ def run_fastapi_server(port: int):
 def main():
     install_tee_logger()
     if ADMIN_TOKEN:
-        # Админ-токен идёт по открытому HTTP: в LAN его можно перехватить.
-        # Полноценное решение — TLS или конверт (см. AUDIT §31/L-04).
-        print("[main] ! MASTER_ADMIN_TOKEN задан: /admin принимает X-Admin-Token "
-              "по открытому HTTP. Держите узел в доверенной сети или ставьте TLS.")
+        # The admin token goes over plain HTTP: it can be intercepted in a LAN.
+        # The full solution is TLS or an envelope (see AUDIT §31/L-04).
+        print("[main] ! MASTER_ADMIN_TOKEN is set: /admin accepts X-Admin-Token "
+              "over plain HTTP. Keep the node in a trusted network or enable TLS.")
     install_signal_handlers()
     write_pid()
     write_status("running")
@@ -6118,7 +6118,7 @@ def main():
     try:
         _main_impl()
     except _Terminated as e:
-        print(f"\n[main] Остановлено: {e}")
+        print(f"\n[main] stopped: {e}")
         exit_code = 130
         final_state = "stopped"
     except SystemExit as e:
@@ -6127,16 +6127,16 @@ def main():
         final_state = "failed" if code != 0 else "finished"
         raise
     except Exception as e:
-        print(f"\n[main] Ошибка: {e}")
+        print(f"\n[main] error: {e}")
         traceback.print_exc()
         exit_code = 1
         final_state = "failed"
     finally:
         try:
-            print("\n[main] Формирую архив артефактов...")
+            print("\n[main] Building the artifacts archive...")
             archive_maker.make_artifacts_archive(CONFIG)
         except Exception as e:
-            print(f"[main] Ошибка при упаковке: {e}")
+            print(f"[main] archive error: {e}")
         try:
             _save_mempool(force=True)
         except Exception:  # noqa: BLE001
@@ -6149,16 +6149,16 @@ def main():
 def _main_impl():
     global pending_tasks
 
-    # До всего остального: без шифрования не открываемся в сеть (аудит, H1).
+    # Before anything else: without encryption we do not open to the network (audit, H1).
     _check_secure_transport()
 
     args = get_args()
-    # Порт: --port важнее, иначе из config.json, иначе 8000
+    # Port: --port wins, then config.json, then 8000
     port = args.port
     _master_password.override = args.password
     if args.password:
-        print("[Master] ⚠ пароль передан в --password: он виден в ps и "
-              "/proc/<pid>/cmdline. Используйте MASTER_PASSWORD.")
+        print("[Master] ! password passed via --password: it is visible in ps and "
+              "/proc/<pid>/cmdline. Use MASTER_PASSWORD.")
 
     global CONFIG, pending_tasks, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")
@@ -6170,35 +6170,35 @@ def _main_impl():
         ARCHIVE_FILE = CONFIG["archive_file"]
     CONFIG["peers"] = _collect_peers(args)
 
-    # Лимиты узла: config.json -> "cluster" (env важнее). Авто-конкурентность
-    # проверок, если явно не задана (R2/R3).
+    # Node limits: config.json -> "cluster" (env wins). Automatic verification
+    # concurrency unless set explicitly (R2/R3).
     cluster_info = _apply_cluster_settings()
-    print(f"[Master] Кластер: одновременных проверок "
+    print(f"[Master] Cluster: concurrent verifications "
           f"{cluster_info['verify_max_concurrent']}"
-          f"{' (авто)' if cluster_info['auto'] else ''}, "
-          f"воркеров до {cluster_info['max_registered_workers']}, "
-          f"проверок/час на воркера {cluster_info['verify_quota_per_hour']}, "
-          f"на узел {cluster_info['ready_quota_total_per_hour']}")
+          f"{' (auto)' if cluster_info['auto'] else ''}, "
+          f"workers up to {cluster_info['max_registered_workers']}, "
+          f"verifications/hour per worker {cluster_info['verify_quota_per_hour']}, "
+          f"per node {cluster_info['ready_quota_total_per_hour']}")
 
     if port is None:
         port = int(CONFIG.get("port") or 8000)
 
     print("=" * 60)
-    print(f"ЗАПУСК В РЕЖИМЕ СЕРВЕРА (ПОРТ: {port})")
-    print(f"Элемент: {CONFIG['element']} | Псевдопотенциал: {CONFIG['potential']} (q={CONFIG['n_valence']})")
-    print(f"Мастер раздаёт ТОЛЬКО число атомов — структуру генерирует воркер")
-    print(f"Приёмка: один прогон CP2K от -RESTART.wfn, SCF за "
-          f"{cp2k_runner.RESTART_VERIFY_SCF} шагов; E/силы/gap/mag — от мастера")
-    print(f"Рабочий каталог: {CONFIG['output_dir']}")
+    print(f"STARTING IN SERVER MODE (PORT: {port})")
+    print(f"Element: {CONFIG['element']} | Potential: {CONFIG['potential']} (q={CONFIG['n_valence']})")
+    print(f"The master hands out ONLY the atom count - the worker generates the structure")
+    print(f"Acceptance: one CP2K run from -RESTART.wfn, SCF within "
+          f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the master")
+    print(f"Working directory: {CONFIG['output_dir']}")
     print("=" * 60)
 
     os.makedirs(CONFIG["output_dir"], exist_ok=True)
     _load_mempool()
 
-    # Кошелёк мастера: --wallet NAME + --password / MASTER_PASSWORD.
-    # Кошелёк — самостоятельная сущность и НЕ создаётся на лету: только явно
-    # (wallet.py create / кнопка «Создать» в панели). Опечатка в имени не должна
-    # молча заводить пустой кошелёк и уводить туда эмиссию.
+    # Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
+    # A wallet is a separate entity and is NOT created on the fly: only explicitly
+    # (wallet.py create / the "Create" button in the panel). A typo in the name must
+    # not silently create an empty wallet and divert the emission there.
     conn = wallet_store.open_db(CONFIG["wallet_store_db"])
     CONFIG["wallet_conn"] = conn
     wallet_name = args.wallet or os.environ.get("MASTER_WALLET")
@@ -6209,16 +6209,16 @@ def _main_impl():
         sys.exit(2)
     CONFIG["wallet"] = wallet
     mkey = wallet.latest_key()
-    print(f"[Master] Кошелёк «{wallet.name}»: адресов {len(wallet.keys())}, "
-          f"ключ #{mkey['id']}: {mkey['address']}")
-    print(f"[Master] Подтверждений до доступности баланса: "
+    print(f"[Master] Wallet \"{wallet.name}\": addresses {len(wallet.keys())}, "
+          f"key #{mkey['id']}: {mkey['address']}")
+    print(f"[Master] Confirmations before the balance is available: "
           f"{CONFIG.get('coinbase_confirmations')}")
 
-    # Проверка цепочки при старте — работаем только с целой цепочкой.
-    # Полная (deep) проверка с генерацией геометрии каждого блока на 100k
-    # блоков занимает часы; если маркер подтверждает, что цепочка уже
-    # проверялась и файлы не менялись, дорогие части пропускаем (аудит-19,
-    # M-08). MASTER_VERIFY_FULL=1 форсирует полную проверку.
+    # Chain check at startup - we work only with an intact chain.
+    # A full (deep) check that regenerates the geometry of every block takes hours
+    # at 100k blocks; if the marker confirms that the chain has already been
+    # verified and the files did not change, the expensive parts are skipped
+    # (audit-19, M-08). MASTER_VERIFY_FULL=1 forces a full check.
     force_full = os.environ.get("MASTER_VERIFY_FULL", "").strip().lower() in (
         "1", "true", "yes", "on")
     deep = force_full or not chain_mod.marker_matches(
@@ -6228,30 +6228,30 @@ def _main_impl():
         multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG),
         deep=deep)
     if not chk["ok"]:
-        print("[Master] ✗ цепочка блоков повреждена:")
+        print("[Master] FAIL chain is damaged:")
         for p in chk["problems"][:10]:
             print(f"  - {p}")
         sys.exit(3)
-    print(f"[Master] Цепочка блоков: {chk['blocks']} блок(ов), целая")
+    print(f"[Master] Chain: {chk['blocks']} block(s), intact")
     with _BLOB_LOCK:
         _BLOB_USED.update(chk.get("used_blobs") or ())
-    print(f"[Master] Blobs: используемых {len(_BLOB_USED)}, "
-          f"чистка мусора раз в 10 мин")
+    print(f"[Master] Blobs: in use {len(_BLOB_USED)}, "
+          f"garbage collection every 10 min")
     if _quarantine_sweep():
-        print("[Master] quarantine: старые карантинные блоки удалены")
-    # Индекс — производное: сверяем COUNT/SUM UTXO с файлами (O(n), только на
-    # старте). Расхождение — перестройка, а не молча неверные балансы.
+        print("[Master] quarantine: old quarantined blocks removed")
+    # The index is derived: compare COUNT/SUM of UTXO with the files (O(n), at
+    # startup only). A mismatch means a rebuild, not silently wrong balances.
     try:
         import chain_index as chain_index_mod
         parity = chain_index_mod.assert_parity(CONFIG["output_dir"])
         if parity["ok"]:
-            print(f"[Master] Индекс UTXO: {parity['index_count']} выходов — "
-                  f"совпадает с файлами (по множеству)")
+            print(f"[Master] UTXO index: {parity['index_count']} outputs - "
+                  f"matches the files (as a set)")
         else:
-            print(f"[Master] ⚠ индекс UTXO расходился с файлами "
-                  f"({parity['reason']}) — пересобран из блоков")
+            print(f"[Master] ! UTXO index diverged from the files "
+                  f"({parity['reason']}) - rebuilt from blocks")
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! сверка индекса не удалась: {e}")
+        print(f"[Master] ! index parity check failed: {e}")
 
     CONFIG["cp2k_version"] = cp2k_runner.cp2k_version(CONFIG)
     CONFIG["cp2k_build"] = cp2k_runner.cp2k_build(CONFIG)
@@ -6261,7 +6261,7 @@ def _main_impl():
     _check_chain_charge()
     _dry_run_cp2k_input()
     if CONFIG["peers"]:
-        print(f"[Master] Пиры: {', '.join(CONFIG['peers'])}")
+        print(f"[Master] Peers: {', '.join(CONFIG['peers'])}")
         threading.Thread(target=catch_up_chain, daemon=True).start()
 
     threading.Thread(target=_watchdog_loop, daemon=True).start()
@@ -6272,11 +6272,11 @@ def _main_impl():
     try:
         _export_frames_from_chain()
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! экспорт кадров из цепочки: {e}")
+        print(f"[Master] ! frame export from the chain: {e}")
 
-    # Энергия изолированного атома — один раз, для энергии связи в кадрах
+    # Isolated atom energy - once, for the binding energy in frames
     print("\n" + "=" * 60)
-    print("ЭНЕРГИЯ ИЗОЛИРОВАННОГО АТОМА (для энергии связи)")
+    print("ISOLATED ATOM ENERGY (for the binding energy)")
     print("=" * 60)
     CONFIG["e_isolated_atom"] = None
     per_element = {}
@@ -6289,37 +6289,38 @@ def _main_impl():
     if all(v is not None for v in per_element.values()):
         total = sum(per_element[s] * c for s, c in CONFIG["composition"].items())
         CONFIG["e_isolated_atom"] = total / CONFIG["formula_size"]
-        print(f"[Master] E_iso по элементам: {per_element}")
-        print(f"[Master] Средняя E_iso на атом: {CONFIG['e_isolated_atom']:.6f} eV")
+        print(f"[Master] E_iso per element: {per_element}")
+        print(f"[Master] Mean E_iso per atom: {CONFIG['e_isolated_atom']:.6f} eV")
     else:
-        print("[Master] E_iso не посчитана — E_binding в кадрах будет отсутствовать")
+        print("[Master] E_iso not computed - E_binding will be missing in the frames")
 
-    # 1) Постановка задач: мастер НЕ генерирует структуры, только число атомов
+    # 1) Task setup: the master does NOT generate structures, only the atom count
     print("\n" + "=" * 60)
-    print("ПОСТАНОВКА ЗАДАЧ (без генерации структур мастером)")
+    print("TASK SETUP (no structure generation by the master)")
     print("=" * 60)
 
     failed_ids = _load_id_set(CONFIG["failed_ids_file"])
     with task_queue_lock:
         failed_tasks.update(failed_ids)
 
-    _sync_stage("старт")
+    _sync_stage("start")
     stage = CONFIG["_stage_info"]
-    print(f"[Master] Расписание: этап {stage['stage']}, кластер n={stage['n_atoms']}, "
-          f"{stage['blocks']} блоков на этап (уже сделано {stage['done']})")
+    print(f"[Master] Schedule: stage {stage['stage']}, cluster n={stage['n_atoms']}, "
+          f"{stage['blocks']} blocks per stage ({stage['done']} done)")
     with task_queue_lock:
-        print(f"[Server] Очередь заполнена. Всего задач: {len(pending_tasks)}")
-    print(f"[Server] Поднимаю FastAPI сервер на http://0.0.0.0:{port} ...")
+        print(f"[Server] Queue filled. Total tasks: {len(pending_tasks)}")
+    print(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...")
 
     server_thread = threading.Thread(target=run_fastapi_server, args=(port,), daemon=True)
     server_thread.start()
 
-    print("\n[Шаг с воркерами] Сервер готов принимать регистрацию и выдавать задачи. Нажмите Ctrl+C для выхода.")
+    print("\n[Worker step] The server is ready to accept registrations and hand "
+          "out tasks. Press Ctrl+C to exit.")
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\n[Server] Остановка сервера.")
+        print("\n[Server] Stopping the server.")
 
 
 if __name__ == "__main__":
