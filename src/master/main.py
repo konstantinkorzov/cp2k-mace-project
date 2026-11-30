@@ -87,6 +87,7 @@ from dftnet.protocol import consensus
 from dftnet.core import reasons as rc
 from dftnet.master import peer_budget
 from dftnet.master import blobs
+from dftnet.master import geometry as master_geometry
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -596,42 +597,17 @@ stage_for_height = taskqueue.stage_for_height
 task_cfg_payload = taskqueue.task_cfg_payload
 
 
-GEOMETRY_RETRIES = 5          # how many different seeds to try when generation fails
-GEOMETRY_SHIFT = 7919         # seed shift when the same task is reissued
-GEOMETRY_MATCH_TOL = 1e-6     # Å: tolerance for submitted vs issued geometry
+# Geometry policy lives in master.geometry; the values are re-exported for the
+# master's own checks (tolerance) and for re-issued tasks (shift).
+GEOMETRY_RETRIES = master_geometry.GEOMETRY_RETRIES
+GEOMETRY_SHIFT = master_geometry.GEOMETRY_SHIFT
+GEOMETRY_MATCH_TOL = master_geometry.GEOMETRY_MATCH_TOL
 
 
 def _issue_geometry(task: dict) -> dict:
-    """Task geometry bound to the chain head (protocol v2).
-
-    seed = H(prev_id || nonce). So any edit of the previous block changes the
-    geometry of this one and requires a new DFT. Rewriting K blocks costs K runs.
-    """
-    n_atoms = int(task["n_atoms"])
-    dim = int(task["dim"])
-    element_dir = CONFIG["output_dir"]
-    prev_id = chain_mod.previous_hash(element_dir, chain_mod.next_seq(element_dir))
-
-    last_error = None
-    nonce = 0
-    fixed_nonce = task.get("nonce")
-    for _ in range(GEOMETRY_RETRIES):
-        nonce = int(fixed_nonce) if fixed_nonce is not None else secrets.randbits(64)
-        seed = chain_mod.geometry_seed(prev_id, nonce)
-        try:
-            coords = structure_generator.generate_for_seed(seed, n_atoms, dim, CONFIG)
-            species = structure_generator.assign_species(n_atoms, CONFIG, seed=seed)
-            return {
-                "coords": np.asarray(coords, dtype=float).tolist(),
-                "species": [str(x) for x in species],
-                "seed": seed,
-                "nonce": nonce,
-                "prev_id": prev_id,
-            }
-        except Exception as e:  # noqa: BLE001
-            last_error = e
-
-    raise RuntimeError(f"could not build geometry n={n_atoms}, dim={dim}: {last_error}")
+    """Task geometry bound to the chain head (see master.geometry)."""
+    return master_geometry.issue_geometry(task, CONFIG["output_dir"], CONFIG,
+                                          retries=GEOMETRY_RETRIES)
 
 
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
