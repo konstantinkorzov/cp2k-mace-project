@@ -9,9 +9,9 @@ exports.SSL_PORT = parseInt(process.env.WEBUI_SSL_PORT || '8443', 10);
 const KEY_PATH = path.join(__dirname, 'privkey.pem');
 const CERT_PATH = path.join(__dirname, 'fullchain.pem');
 
-// Имена, под которые выпускается сертификат. CN уже не смотрят современные
-// браузеры — нужен SAN. Дополнительные имена (домен, внешний IP) передаются
-// через WEBUI_TLS_SAN="example.com,203.0.113.7".
+// Names the certificate is issued for. Modern browsers no longer look at CN -
+// SAN is required. Extra names (domain, external IP) are passed via
+// WEBUI_TLS_SAN="example.com,203.0.113.7".
 const TLS_CN = process.env.WEBUI_TLS_CN || 'localhost';
 
 function sanEntries() {
@@ -24,7 +24,7 @@ function sanEntries() {
     return [...new Set(names)].join(',');
 }
 
-/** Есть ли в сертификате SAN (без него браузер ругается на имя, а не только на доверие). */
+/** Does the certificate have SAN (without it a browser complains about the name, not only about trust). */
 function certHasSan() {
     if (!fs.existsSync(CERT_PATH)) return false;
     try {
@@ -51,11 +51,11 @@ function generateCert() {
 }
 
 /**
- * Самоподписанный сертификат для HTTPS панели.
+ * Self-signed certificate for panel HTTPS.
  *
- * Ключ НЕ в репозитории (gitignore): если файлов нет или сертификат старый
- * (без SAN), он создаётся при запуске — openssl есть в образе. Без openssl
- * панель работает по HTTP.
+ * The key is NOT in the repository (gitignore): if the files are missing or the
+ * certificate is old (no SAN), it is created at startup - openssl is in the
+ * image. Without openssl the panel runs over HTTP.
  */
 function ensureCert() {
     try {
@@ -63,10 +63,10 @@ function ensureCert() {
             return { key: fs.readFileSync(KEY_PATH), cert: fs.readFileSync(CERT_PATH) };
         }
         generateCert();
-        console.log(`Создан самоподписанный сертификат (CN=${TLS_CN}, SAN=${sanEntries()})`);
+        console.log(`Created a self-signed certificate (CN=${TLS_CN}, SAN=${sanEntries()})`);
         return { key: fs.readFileSync(KEY_PATH), cert: fs.readFileSync(CERT_PATH) };
     } catch (e) {
-        console.warn('HTTPS отключён: сертификат не создан (' + e.message + ')');
+        console.warn('HTTPS disabled: certificate was not created (' + e.message + ')');
         return null;
     }
 }

@@ -1,9 +1,9 @@
 /**
- * Деньги в крупной единице DFT: 1 DFT = 1 000 000 базовых единиц.
+ * Money in the large DFT unit: 1 DFT = 1 000 000 base units.
  *
- * Один файл на две стороны: в браузере он даёт window.Money, на сервере —
- * module.exports (панель использует require). Консенсус по-прежнему считает
- * в целых базовых единицах; здесь только показ и разбор ввода.
+ * One file for both sides: in a browser it provides window.Money, on the server
+ * module.exports (the panel uses require). Consensus still counts in integer
+ * base units; here is only display and input parsing.
  */
 (function (root, factory) {
     if (typeof module === 'object' && module.exports) module.exports = factory();
@@ -15,10 +15,10 @@
 
     function fmt(value, opts) {
         opts = opts || {};
-        if (value === null || value === undefined || value === '') return '—';
+        if (value === null || value === undefined || value === '') return '-';
         var n = Math.trunc(Number(value));
-        if (!isFinite(n)) return '—';
-        var sign = n < 0 ? '−' : (opts.signed && n > 0 ? '+' : '');
+        if (!isFinite(n)) return '-';
+        var sign = n < 0 ? '-' : (opts.signed && n > 0 ? '+' : '');
         var abs = Math.abs(n);
         var whole = Math.floor(abs / BASE);
         var frac = String(abs % BASE).padStart(DECIMALS, '0').replace(/0+$/, '');
@@ -26,7 +26,7 @@
             + (opts.ticker ? ' ' + TICKER : '');
     }
 
-    /** Строка в DFT → базовые единицы (целое). null — ввод некорректный. */
+    /** DFT string -> base units (integer). null - invalid input. */
     function parse(text) {
         var s = String(text === null || text === undefined ? '' : text)
             .trim().replace(',', '.');

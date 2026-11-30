@@ -1,9 +1,9 @@
 'use strict';
 /**
- * Элементы для панели. Источник правды — src/elements.json: там символ,
- * русское имя, диаметр атома (металлическая длина связи), псевдопотенциал
- * GTH и валентность. Этот же файл читает cp2k_runner (потенциалы и базис),
- * поэтому панель и CP2K не могут разойтись.
+ * Elements for the panel. The source of truth is src/elements.json: symbol,
+ * English name, atom diameter (metallic bond length), GTH pseudopotential and
+ * valence. The same file is read by cp2k_runner (potentials and basis), so the
+ * panel and CP2K cannot diverge.
  */
 const fs = require('fs');
 const path = require('path');
@@ -35,7 +35,7 @@ const { basis: BASIS, list: ELEMENT_LIST, presets: ELEMENT_PRESETS } = loadEleme
 
 function applyElementPreset(configPath, element) {
     const preset = ELEMENT_PRESETS[element];
-    if (!preset) throw new Error(`неизвестный элемент: ${element}`);
+    if (!preset) throw new Error(`unknown element: ${element}`);
     const raw = fs.readFileSync(configPath, 'utf8');
     const cfg = JSON.parse(raw);
     let owner = null;
@@ -44,7 +44,8 @@ function applyElementPreset(configPath, element) {
     const help = (prev && typeof prev === 'object' && prev.help) ? prev.help : '';
     cfg.system = { value: preset, help };
     fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n');
-    // панель в контейнере работает root'ом, проект в bind-mount — чужой
+    // the panel runs as root in the container while the project is a bind
+    // mount owned by the user
     try { if (owner) fs.chownSync(configPath, owner.uid, owner.gid); } catch (e) { /* ignore */ }
     return preset;
 }

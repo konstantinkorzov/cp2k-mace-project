@@ -10,10 +10,10 @@ const auth = require('./auth');
 
 const app = express();
 
-// Заголовки безопасности (аудит-5, I4). Панель умеет запускать процессы,
-// открывать кошелёк и править config.json, поэтому clickjacking и подмену
-// MIME закрываем по умолчанию. CSP разрешает inline-скрипты/стили: страницы
-// (index.ejs) собраны с одним встроенным <script>, внешних CDN нет.
+// Security headers (audit 5, I4). The panel can launch processes, open a
+// wallet and edit config.json, so clickjacking and MIME substitution are
+// closed by default. CSP allows inline scripts/styles: the pages (index.ejs)
+// are built with one embedded <script>, there are no external CDNs.
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -25,7 +25,7 @@ app.use((req, res, next) => {
     next();
 });
 
-// --- Абсолютные пути проекта ---
+// --- Absolute project paths ---
 // __dirname    = .../src/webserver
 // PROJECT_ROOT = .../cp2k-mace-project
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
@@ -42,24 +42,24 @@ app.locals.paths = {
     LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE,
 };
 
-// urlencoded — только форма входа (16 КБ). JSON-парсер подключается ПОСЛЕ
-// аутентификации: иначе неаутентифицированный POST на любой путь разбирался
-// в 8 МБ (аудит-13, L-1).
+// urlencoded - only the login form (16 KB). The JSON parser is attached AFTER
+// authentication: otherwise an unauthenticated POST to any path was parsed
+// up to 8 MB (audit 13, L-1).
 app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
-// Аутентификация панели: без входа доступны только /login и /favicon.ico.
-// Пароль (scrypt-хэш) лежит в results/webui.db, см. src/webadmin.py.
+// Panel authentication: without sign-in only /login and /favicon.ico are available.
+// The password (scrypt hash) lives in results/webui.db, see src/webadmin.py.
 auth.init();
 auth.register(app);
 app.use(auth.middleware);
 
-// JSON API — уже после проверки сессии.
+// JSON API - already after the session check.
 app.use(express.json({ limit: '8mb' }));
 
-// статика — уже после проверки сессии
+// static files - already after the session check
 app.use(express.static(path.join(__dirname, 'static_pages')));
 
 app.use((err, req, res, next) => {
@@ -69,21 +69,21 @@ app.use((err, req, res, next) => {
 
 require('./reqHandler.js').handle(app);
 
-// --- HTTPS (если есть сертификат) и HTTP для простого входа ---
+// --- HTTPS (if a certificate exists) and HTTP for simple entry ---
 if (g_constants.SSL_options) {
     const httpsServer = https.createServer(g_constants.SSL_options, app);
     httpsServer.listen(g_constants.SSL_PORT, () => {
-        console.log(`Панель (HTTPS): https://127.0.0.1:${g_constants.SSL_PORT}`);
+        console.log(`Panel (HTTPS): https://127.0.0.1:${g_constants.SSL_PORT}`);
     });
 } else {
-    console.log('Панель (HTTPS) не запущена: нет сертификата');
+    console.log('Panel (HTTPS) is not running: no certificate');
 }
 
 const HTTP_PORT = parseInt(process.env.WEBUI_PORT || '8080', 10);
-// HTTP — только loopback: это вход без TLS, и пароль панели не должен идти
-// открытым текстом по LAN. Нужен доступ по сети — сознательно задайте
-// WEBUI_HTTP_BIND=0.0.0.0 (и помните: пароль пойдёт открытым текстом).
+// HTTP - loopback only: this is entry without TLS, and the panel password must
+// not travel in clear text over a LAN. Need network access - deliberately set
+// WEBUI_HTTP_BIND=0.0.0.0 (and remember: the password will go in clear text).
 const HTTP_BIND = process.env.WEBUI_HTTP_BIND || '127.0.0.1';
 http.createServer(app).listen(HTTP_PORT, HTTP_BIND, () => {
-    console.log(`Панель (HTTP):  http://${HTTP_BIND}:${HTTP_PORT}`);
+    console.log(`Panel (HTTP):  http://${HTTP_BIND}:${HTTP_PORT}`);
 });

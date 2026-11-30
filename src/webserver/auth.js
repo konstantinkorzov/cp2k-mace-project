@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Аутентификация панели: вход по паролю, scrypt-хэш в SQLite (results/webui.db).
- * Пароль передаётся в Python только через env (не в argv, иначе виден в `ps`).
+ * Panel authentication: password login, scrypt hash in SQLite (results/webui.db).
+ * The password is passed to Python only through env (not argv, otherwise visible in `ps`).
  */
 
 const crypto = require('crypto');
@@ -15,16 +15,16 @@ const RESULTS_DIR = path.join(PROJECT_ROOT, 'results');
 const SCRIPT = path.join(PROJECT_ROOT, 'src', 'webadmin.py');
 
 const COOKIE = 'webui_session';
-const TTL_MS = 12 * 60 * 60 * 1000;     // 12 часов
-const LOGIN_MAX = 5;                    // попыток
-const LOGIN_WINDOW_MS = 60 * 1000;      // за минуту
+const TTL_MS = 12 * 60 * 60 * 1000;     // 12 hours
+const LOGIN_MAX = 5;                    // attempts
+const LOGIN_WINDOW_MS = 60 * 1000;      // per minute
 
 const sessions = new Map();             // token -> {user, exp}
 const attempts = new Map();             // ip -> [timestamps]
-const ATTEMPTS_MAX = 10_000;            // потолок карты: IP приходят любые
+const ATTEMPTS_MAX = 10_000;            // map cap: IPs come and go
 
-// Без потолка карта росла с каждым новым IP (брутфорс из ботнета), а старые
-// записи не удалялись: утечка памяти панели (аудит-10, L7).
+// Without a cap the map grew with every new IP (botnet brute force) while old
+// records were never removed: a panel memory leak (audit 10, L7).
 function pruneAttempts(now) {
     if (attempts.size <= ATTEMPTS_MAX) return;
     for (const [ip, arr] of attempts) {
@@ -48,7 +48,7 @@ function runAdmin(args, env) {
             let out = null;
             try { out = JSON.parse(String(stdout || '').trim()); } catch (e) { out = null; }
             if (!out) {
-                out = { ok: false, error: (err && err.message) || 'webadmin.py: пустой ответ' };
+                out = { ok: false, error: (err && err.message) || 'webadmin.py: empty response' };
             }
             resolve(out);
         });
@@ -58,27 +58,27 @@ function runAdmin(args, env) {
 async function init() {
     const out = await runAdmin(['init', '--root', RESULTS_DIR, '--name', 'admin']);
     if (!out.ok) {
-        console.error('Панель: не удалось инициализировать администратора:', out.error);
+        console.error('Panel: failed to initialise the administrator:', out.error);
         return;
     }
     if (out.created && out.password) {
-        // Пароль НЕ печатаем в лог контейнера (аудит, L4): логи уезжают в
-        // journald/CI и копируются вместе с отчётами. Он пишется только в
-        // файл 0600, а если файл не пишется — просим задать пароль через env.
+        // Do NOT print the password into the container log (audit, L4): logs go
+        // to journald/CI and are copied with reports. It is written only to a
+        // 0600 file, and if the file cannot be written we ask for the password via env.
         const file = path.join(RESULTS_DIR, 'webui_admin_password.txt');
         try {
             fs.writeFileSync(file, out.password + '\n', { mode: 0o600 });
-            console.log(`Панель: создан admin, пароль записан в ${file} (0600)`);
+            console.log(`Panel: admin created, password written to ${file} (0600)`);
         } catch (e) {
-            console.error('Панель: создан admin, но файл с паролем записать не удалось ' +
-                `(${e.message}). Задайте WEBUI_ADMIN_PASSWORD и пересоздайте admin.`);
+            console.error('Panel: admin created, but the password file could not be written ' +
+                `(${e.message}). Set WEBUI_ADMIN_PASSWORD and recreate admin.`);
         }
     } else if (out.created) {
-        console.log('Панель: admin создан из WEBUI_ADMIN_PASSWORD');
+        console.log('Panel: admin created from WEBUI_ADMIN_PASSWORD');
     }
 }
 
-// ---------- сессии ----------
+// ---------- sessions ----------
 
 function setCookie(res, req, token, maxAgeSec) {
     const secure = req.secure ? '; Secure' : '';
@@ -117,7 +117,7 @@ function issue(req, res, user) {
     setCookie(res, req, token, Math.floor(TTL_MS / 1000));
 }
 
-// ---------- защита от перебора ----------
+// ---------- brute-force protection ----------
 
 function tooManyAttempts(ip) {
     const now = Date.now();
@@ -133,7 +133,7 @@ function noteAttempt(ip) {
     attempts.set(ip, arr);
 }
 
-// ---------- маршруты ----------
+// ---------- routes ----------
 
 function register(app) {
     app.get('/login', (req, res) => {
@@ -145,7 +145,7 @@ function register(app) {
         const ip = req.ip || 'unknown';
         if (tooManyAttempts(ip)) {
             return res.status(429).render('pages/login', {
-                lang: 'ru', error: 'слишком много попыток — подождите минуту',
+                lang: 'en', error: 'too many attempts - wait a minute',
             });
         }
         const password = String((req.body && req.body.password) || '');
@@ -154,16 +154,16 @@ function register(app) {
         if (!out.ok) {
             noteAttempt(ip);
             return res.status(401).render('pages/login', {
-                lang: 'ru', error: 'неверный пароль',
+                lang: 'en', error: 'wrong password',
             });
         }
         attempts.delete(ip);
         issue(req, res, 'admin');
-        // Пароль из файла больше не нужен: после первого входа он только
-        // лежит открытым текстом (аудит-12, L-03).
+        // The password from the file is no longer needed: after the first login it
+        // only lies in clear text (audit 12, L-03).
         try {
             fs.unlinkSync(path.join(RESULTS_DIR, 'webui_admin_password.txt'));
-        } catch (e) { /* файла нет — уже удалён */ }
+        } catch (e) { /* no file - already removed */ }
         res.redirect('/');
     });
 
@@ -185,17 +185,17 @@ function register(app) {
         const confirm = String(body.confirm_password || '');
         const render = (error, ok) => res.render('pages/password', { lang: 'ru', error, ok });
 
-        if (newP.length < 8) return render('новый пароль короче 8 символов', null);
-        if (newP !== confirm) return render('пароли не совпадают', null);
+        if (newP.length < 8) return render('new password is shorter than 8 characters', null);
+        if (newP !== confirm) return render('passwords do not match', null);
 
         const out = await runAdmin(['passwd', '--root', RESULTS_DIR, '--name', 'admin'],
                                    { WEBUI_OLD_PASSWORD: oldP, WEBUI_NEW_PASSWORD: newP });
-        if (!out.ok) return render(out.error || 'не удалось сменить пароль', null);
+        if (!out.ok) return render(out.error || 'could not change the password', null);
 
-        // после смены пароля старые сессии недействительны
+        // after a password change old sessions are invalid
         sessions.clear();
         issue(req, res, 'admin');
-        return render(null, 'пароль изменён');
+        return render(null, 'password changed');
     });
 }
 
@@ -203,7 +203,7 @@ function middleware(req, res, next) {
     if (req.path === '/login' || req.path === '/favicon.ico') return next();
     if (current(req)) return next();
     if (req.path.startsWith('/api/')) {
-        return res.status(401).json({ ok: false, error: 'нужен вход в панель' });
+        return res.status(401).json({ ok: false, error: 'sign-in required' });
     }
     return res.redirect('/login');
 }
