@@ -124,7 +124,8 @@ exports.handle = function (app) {
 };
 
 function onMain(req, res) {
-    res.render('pages/index', { lang: 'ru' });
+    // lang/T/i18n come from the i18n middleware (cookie `lang`, English default).
+    res.render('pages/index');
 }
 
 // ---------- Overview ----------

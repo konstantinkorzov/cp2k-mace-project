@@ -138,14 +138,14 @@ function noteAttempt(ip) {
 function register(app) {
     app.get('/login', (req, res) => {
         if (current(req)) return res.redirect('/');
-        res.render('pages/login', { lang: 'ru', error: null });
+        res.render('pages/login', { error: null });
     });
 
     app.post('/login', async (req, res) => {
         const ip = req.ip || 'unknown';
         if (tooManyAttempts(ip)) {
             return res.status(429).render('pages/login', {
-                lang: 'en', error: 'too many attempts - wait a minute',
+                error: 'too many attempts - wait a minute',
             });
         }
         const password = String((req.body && req.body.password) || '');
@@ -154,7 +154,7 @@ function register(app) {
         if (!out.ok) {
             noteAttempt(ip);
             return res.status(401).render('pages/login', {
-                lang: 'en', error: 'wrong password',
+                error: 'wrong password',
             });
         }
         attempts.delete(ip);
@@ -175,7 +175,7 @@ function register(app) {
     });
 
     app.get('/password', (req, res) => {
-        res.render('pages/password', { lang: 'ru', error: null, ok: null });
+        res.render('pages/password', { error: null, ok: null });
     });
 
     app.post('/password', async (req, res) => {
@@ -183,7 +183,7 @@ function register(app) {
         const oldP = String(body.old_password || '');
         const newP = String(body.new_password || '');
         const confirm = String(body.confirm_password || '');
-        const render = (error, ok) => res.render('pages/password', { lang: 'ru', error, ok });
+        const render = (error, ok) => res.render('pages/password', { error, ok });
 
         if (newP.length < 8) return render('new password is shorter than 8 characters', null);
         if (newP !== confirm) return render('passwords do not match', null);

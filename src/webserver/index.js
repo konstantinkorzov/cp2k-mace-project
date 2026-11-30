@@ -50,6 +50,10 @@ app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
+// Panel language: English by default, Russian from the `lang` cookie.
+// Must be installed before the routes so every view gets res.locals.T.
+require('./i18n').install(app);
+
 // Panel authentication: without sign-in only /login and /favicon.ico are available.
 // The password (scrypt hash) lives in results/webui.db, see src/webadmin.py.
 auth.init();

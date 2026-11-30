@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="<%= lang %>">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>CP2K + MACE — панель управления</title>
+<title><%= T("CP2K + MACE - control panel") %></title>
 <style>
   :root {
     --bg: #f4f6f9;
@@ -38,6 +38,7 @@
     border-color: rgba(99, 179, 237, .6);
   }
   header .auth a:focus-visible { outline: 2px solid #63b3ed; outline-offset: 2px; }
+  header .lang a.on { color: #fff; border-color: rgba(99, 179, 237, .9); }
   #statusline { margin-left: auto; font-size: 12px; color: #cbd7e3; display: flex; gap: 14px; }
   nav.tabs { display: flex; gap: 2px; padding: 0 20px; background: #1e2c3a; }
   nav.tabs button {
@@ -136,96 +137,94 @@
 
 <header>
   <h1>CP2K + MACE</h1>
-  <span class="hint">мастер · воркер · MACE · кошелёк — в одном окне</span>
+  <span class="hint"><%= T("master - worker - MACE - wallet, one window") %></span>
   <div id="statusline">
-    <span id="st-masters">мастеров: —</span>
-    <span id="st-workers">воркеров: —</span>
-    <span id="st-height">высота: —</span>
+    <span id="st-masters"><%= T("masters:") %> -</span>
+    <span id="st-workers"><%= T("workers:") %> -</span>
+    <span id="st-height"><%= T("height:") %> -</span>
   </div>
   <div class="auth">
-    <a href="/password">сменить пароль</a>
-    <a href="/logout">выйти</a>
+    <span class="lang">
+      <a href="/lang/en" class="<%= lang === 'en' ? 'on' : '' %>">EN</a>
+      <a href="/lang/ru" class="<%= lang === 'ru' ? 'on' : '' %>">RU</a>
+    </span>
+    <a href="/password"><%= T("change password") %></a>
+    <a href="/logout"><%= T("sign out") %></a>
   </div>
 </header>
 
 <nav class="tabs">
-  <button data-tab="master" class="active">Мастер</button>
-  <button data-tab="worker">Воркер</button>
+  <button data-tab="master" class="active"><%= T("Master") %></button>
+  <button data-tab="worker"><%= T("Worker") %></button>
   <button data-tab="mace">MACE</button>
-  <button data-tab="wallet">Кошелёк</button>
+  <button data-tab="wallet"><%= T("Wallet") %></button>
 </nav>
 
 <main>
 
-<!-- ==================== МАСТЕР ==================== -->
+<!-- ==================== MASTER ==================== -->
 <section class="tab active" id="tab-master">
   <div class="grid">
     <div>
       <div class="card">
-        <h2>Запустить мастера</h2>
+        <h2><%= T("Start the master") %></h2>
         <p class="muted" style="margin-top:-4px">
-          Пустой порт — «авто»: панель найдёт свободный (с 8000) и отдельный
-          каталог результатов (results, затем results-&lt;порт&gt;). Пиры и прочие
-          параметры — в «Настройках» ниже (src/config.json).
+          <%= T("Empty port means auto: the panel finds a free one (from 8000) and a separate results directory (results, then results-<port>). Peers and other parameters are in Settings below (src/config.json).") %>
         </p>
         <div class="row">
           <div>
-            <label>Элемент</label>
+            <label><%= T("Element") %></label>
             <select id="m-element">
-              <option value="Au">Золото (Au)</option>
-              <option value="Ag">Серебро (Ag)</option>
-              <option value="Cu" selected>Медь (Cu)</option>
-              <option value="Fe">Железо (Fe)</option>
-              <option value="Al">Алюминий (Al)</option>
-              <option value="__config__">Config.json — свой состав</option>
+              <option value="Au"><%= T("Gold (Au)") %></option>
+              <option value="Ag"><%= T("Silver (Ag)") %></option>
+              <option value="Cu" selected><%= T("Copper (Cu)") %></option>
+              <option value="Fe"><%= T("Iron (Fe)") %></option>
+              <option value="Al"><%= T("Aluminium (Al)") %></option>
+              <option value="__config__"><%= T("Config.json - custom composition") %></option>
             </select>
           </div>
           <div>
-            <label>Порт (пусто = авто)</label>
-            <input type="number" id="m-port" placeholder="авто" min="1" max="65535" />
+            <label><%= T("Port (empty = auto)") %></label>
+            <input type="number" id="m-port" placeholder="<%= T("auto") %>" min="1" max="65535" />
           </div>
         </div>
         <p class="muted" style="margin:2px 0 0">
-          Два клика: выбрать элемент → «Запустить». Составные системы (Al₂O₃,
-          NaCl) задаются в <code>src/config.json</code> вручную — пункт
-          «Config.json». Кошелёк мастер берёт тот, что открыт на вкладке
-          «Кошелёк» (ему нужен адрес для эмиссии).
+          <%= T("Two clicks: pick an element, then Start. Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item. The master uses the wallet opened on the Wallet tab (it needs an address for emission).") %>
         </p>
         <div class="actions">
-          <button class="btn" id="btn-master-start">Запустить мастера</button>
+          <button class="btn" id="btn-master-start"><%= T("Start the master") %></button>
           <span id="m-msg" class="muted"></span>
         </div>
       </div>
 
       <details class="card" id="cfg-master-box">
-        <summary><b>Настройки</b> <span class="muted">src/config.json — параметры мастера</span></summary>
+        <summary><b><%= T("Settings") %></b> <span class="muted"><%= T("src/config.json - master parameters") %></span></summary>
         <p class="muted" style="margin:8px 0 10px">
-          Файл общий для мастера и воркера. Изменения применяются к <b>следующему</b>
-          запуску; у уже работающего мастера — через <code>master-cli.py config set</code>.
+          <%= T("The file is shared by the master and the worker. Changes apply to the next run; for a running master use master-cli.py config set.") %>
         </p>
-        <div id="cfg-master" class="cfg-form"><span class="muted">откройте блок, чтобы прочитать</span></div>
+        <div id="cfg-master" class="cfg-form"><span class="muted"><%= T("open the block to read") %></span></div>
         <div class="actions">
-          <button class="btn" id="cfg-master-save">Сохранить</button>
-          <button class="btn secondary" id="cfg-master-reload">Перечитать</button>
+          <button class="btn" id="cfg-master-save"><%= T("Save") %></button>
+          <button class="btn secondary" id="cfg-master-reload"><%= T("Reload") %></button>
           <span class="muted" id="cfg-master-msg"></span>
         </div>
       </details>
 
       <div class="card">
-        <h2>Мастера</h2>
-        <div id="master-list" class="muted">пока никто не следит за очередью…</div>
+        <h2><%= T("Masters") %></h2>
+        <div id="master-list" class="muted"><%= T("nobody is watching the queue yet...") %></div>
       </div>
     </div>
 
     <div>
       <div class="card">
-        <h2>Лог мастера</h2>
+        <h2><%= T("Master log") %></h2>
         <div class="row" style="margin-bottom:8px">
           <div>
             <select id="master-log-select"></select>
           </div>
           <div style="flex:0 0 auto">
-            <button class="btn secondary" id="master-log-refresh">Обновить</button>
+            <button class="btn secondary" id="master-log-refresh"><%= T("Refresh") %></button>
           </div>
         </div>
         <pre class="log" id="master-log"></pre>
@@ -234,74 +233,72 @@
   </div>
 </section>
 
-<!-- ==================== ВОРКЕР ==================== -->
+<!-- ==================== WORKER ==================== -->
 <section class="tab" id="tab-worker">
   <div class="grid">
     <div>
       <div class="card">
-        <h2>Запустить воркера</h2>
+        <h2><%= T("Start the worker") %></h2>
         <div class="row">
           <div>
-            <label>Имя процесса</label>
-            <input type="text" id="w-name" placeholder="авто: worker1, worker2…" />
+            <label><%= T("Process name") %></label>
+            <input type="text" id="w-name" placeholder="<%= T("auto: worker1, worker2...") %>" />
           </div>
         </div>
         <p class="muted" style="margin:2px 0 0">
-          Кошелёк воркер берёт с вкладки «Кошелёк»: адрес нужен, чтобы получить
-          награду за блок, а подпись ключа — чтобы мастер выдал задачу.
+          <%= T("The worker uses the wallet from the Wallet tab: the address is needed to receive the block reward, and the key signature to get a task from the master.") %>
         </p>
 
-        <h3>Адреса мастеров в сети</h3>
+        <h3><%= T("Master addresses on the network") %></h3>
         <p class="muted" style="margin:2px 0 6px">
-          Список строится из мастеров этой панели и адресов, которые мастер
-          сообщает воркеру (его пиры). Отметьте нужные — они уйдут воркеру.
+          <%= T("The list is built from the masters of this panel and the addresses a master reports to the worker (its peers). Tick the ones you need - they go to the worker.") %>
         </p>
         <div class="checks" id="w-master-checks"></div>
         <div style="margin-top:8px">
-          <label>Добавить адрес вручную</label>
+          <label><%= T("Add an address manually") %></label>
           <div class="row">
             <div><input type="text" id="w-manual" placeholder="http://192.168.1.10:8000" /></div>
-            <div style="flex:0 0 auto"><button class="btn secondary" id="w-add-manual">Добавить</button></div>
+            <div style="flex:0 0 auto"><button class="btn secondary" id="w-add-manual"><%= T("Add") %></button></div>
           </div>
         </div>
 
         <div class="checks" style="margin-top:10px">
           <label class="cfg-bool" style="display:flex; gap:8px; align-items:center">
             <input type="checkbox" id="w-verbose" checked />
-            <span>Подробный лог CP2K (шаги SCF)</span>
+            <span><%= T("Verbose CP2K log (SCF steps)") %></span>
           </label>
-          <div class="muted" style="margin-left:24px">действует только для этого запуска</div>
+          <div class="muted" style="margin-left:24px"><%= T("applies to this run only") %></div>
         </div>
 
         <div class="actions">
-          <button class="btn" id="btn-worker-start">Запустить воркера</button>
+          <button class="btn" id="btn-worker-start"><%= T("Start the worker") %></button>
           <span id="w-msg" class="muted"></span>
         </div>
       </div>
 
       <div class="card">
-        <h2>Воркеры</h2>
-        <div id="worker-list" class="muted">ни одного воркера…</div>
+        <h2><%= T("Workers") %></h2>
+        <div id="worker-list" class="muted"><%= T("no workers yet...") %></div>
       </div>
     </div>
 
     <div>
       <div class="card">
-        <h2>Лог воркера</h2>
+        <h2><%= T("Worker log") %></h2>
         <div class="row" style="margin-bottom:8px">
           <div><select id="worker-log-select"></select></div>
-          <div style="flex:0 0 auto"><button class="btn secondary" id="worker-log-refresh">Обновить</button></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="worker-log-refresh"><%= T("Refresh") %></button></div>
         </div>
         <pre class="log" id="worker-log"></pre>
       </div>
 
       <div class="card">
-        <h2>Лог CP2K</h2>
+        <h2><%= T("CP2K log") %></h2>
         <div class="row" style="margin-bottom:8px">
           <div><select id="cp2k-dir"></select></div>
-          <div style="flex:0 0 auto"><button class="btn secondary" id="cp2k-refresh">Обновить</button></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="cp2k-refresh"><%= T("Refresh") %></button></div>
         </div>
-        <div class="muted" id="cp2k-file" style="margin-bottom:6px">файл не выбран</div>
+        <div class="muted" id="cp2k-file" style="margin-bottom:6px"><%= T("no file selected") %></div>
         <pre class="log short" id="cp2k-log"></pre>
       </div>
     </div>
@@ -313,50 +310,45 @@
   <div class="grid">
     <div>
       <div class="card">
-        <h2>MACE-пайплайн</h2>
+        <h2><%= T("MACE pipeline") %></h2>
         <p class="muted" style="margin-top:-4px">
-          Блокчейн → train.xyz → обучение MACE → поиск минимума → HTML-отчёт.
-          Без интернета обучение с foundation_model недоступно; используйте
-          <code>--skip-train</code> с готовой моделью.
+          <%= T("Chain -> train.xyz -> MACE training -> minimum search -> HTML report. Without the internet, training with a foundation_model is unavailable; use --skip-train with a ready model.") %>
         </p>
         <div class="row">
           <div>
-            <label>Элемент</label>
+            <label><%= T("Element") %></label>
             <select id="mace-element"></select>
           </div>
           <div>
-            <label>Каталог результатов</label>
+            <label><%= T("Results directory") %></label>
             <select id="mace-dir"></select>
           </div>
         </div>
         <div class="row" style="margin-top:10px">
           <div class="wide">
-            <label>Готовая модель (.model, необязательно)</label>
+            <label><%= T("Ready model (.model, optional)") %></label>
             <input type="text" id="mace-model" placeholder="/opt/mace-models/mace-mp-0-small.model" />
             <div class="muted" style="margin-top:4px">
-              Пусто — обучение идёт от предобученной <b>MACE-MP-0</b> (универсальная
-              модель на все элементы, уже лежит в образе). Если указать файл
-              <code>.model</code>, обучение пропускается и поиск минимума идёт на
-              этой модели. Поиск минимума выполняется всегда.
+              <%= T("Empty - training starts from the pretrained MACE-MP-0 (a universal model for all elements, already in the image). If you pass a .model file, training is skipped and the minimum search runs on that model. The minimum search always runs.") %>
             </div>
           </div>
           <div>
-            <label>Каталог вывода (необязательно)</label>
+            <label><%= T("Output directory (optional)") %></label>
             <input type="text" id="mace-out" placeholder="mace_pipeline/out" />
           </div>
         </div>
         <div class="actions">
-          <button class="btn" id="btn-mace-start">Запустить MACE</button>
+          <button class="btn" id="btn-mace-start"><%= T("Start MACE") %></button>
           <span id="mace-msg" class="muted"></span>
         </div>
       </div>
     </div>
     <div>
       <div class="card">
-        <h2>Лог MACE</h2>
+        <h2><%= T("MACE log") %></h2>
         <div class="row" style="margin-bottom:8px">
           <div><select id="mace-log-select"></select></div>
-          <div style="flex:0 0 auto"><button class="btn secondary" id="mace-log-refresh">Обновить</button></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" id="mace-log-refresh"><%= T("Refresh") %></button></div>
         </div>
         <pre class="log" id="mace-log"></pre>
       </div>
@@ -364,14 +356,22 @@
   </div>
 </section>
 
-<!-- ==================== КОШЕЛЬКИ ==================== -->
+<!-- ==================== WALLETS ==================== -->
 <section class="tab" id="tab-wallet"></section>
 
 </main>
 
 <script src="/money.js"></script>
 <script>
-/* ==================== общее ==================== */
+/* ==================== common ==================== */
+
+const LANG = '<%= lang %>';
+const I18N = <%- JSON.stringify(i18n) %>;
+function t(text, vars) {
+  let out = (LANG === 'ru' && I18N[text]) ? I18N[text] : text;
+  if (vars) out = out.replace(/\{(\w+)\}/g, (m, k) => (vars[k] == null ? m : vars[k]));
+  return out;
+}
 
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
@@ -382,13 +382,13 @@ function esc(s) {
     .replace(/"/g, '&quot;');
 }
 
-// Числовые поля с чужих адресов (пиры, «мастера вне панели») нельзя вставлять
-// в innerHTML как есть: чужой мастер отвечает {"height":"<img src=x onerror=…>"},
-// и CSP с 'unsafe-inline' это исполнит в origin панели — кража пароля кошелька
-// (аудит-9, H1). Всё, что не конечное число, показываем заглушкой.
+// Numeric fields from foreign addresses (peers, "masters outside the panel") must
+// not go into innerHTML as is: a foreign master answers {"height":"<img src=x onerror=...>"},
+// and CSP with 'unsafe-inline' would execute it in the panel origin - wallet password
+// theft (audit-9, H1). Everything that is not a finite number is shown as a dash.
 function numText(v, dash) {
   const n = Number(v);
-  return Number.isFinite(n) ? String(n) : (dash === undefined ? '—' : dash);
+  return Number.isFinite(n) ? String(n) : (dash === undefined ? '-' : dash);
 }
 
 async function api(url, body) {
@@ -410,7 +410,7 @@ let overview = { processes: [], masters: [], dirs: [] };
 let network = [];
 let activeTab = 'master';
 
-/* ==================== вкладки ==================== */
+/* ==================== tabs ==================== */
 
 $$('nav.tabs button').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -422,7 +422,7 @@ $$('nav.tabs button').forEach((btn) => {
   });
 });
 
-/* ==================== обзор ==================== */
+/* ==================== overview ==================== */
 
 async function refreshOverview() {
   const data = await api('/api/overview');
@@ -438,9 +438,9 @@ async function refreshOverview() {
   const topHeight = Math.max(
     data.masters.reduce((m, p) => Math.max(m, (p.info && p.info.height) || 0), 0),
     (data.external || []).reduce((m, p) => Math.max(m, p.height || 0), 0));
-  $('#st-masters').textContent = 'мастеров: ' + aliveMasters;
-  $('#st-workers').textContent = 'воркеров: ' + aliveWorkers;
-  $('#st-height').textContent = 'высота: ' + topHeight;
+  $('#st-masters').textContent = t('masters: ') + aliveMasters;
+  $('#st-workers').textContent = t('workers: ') + aliveWorkers;
+  $('#st-height').textContent = t('height: ') + topHeight;
 
   renderMasters(masters, data.masters, data.external || []);
   renderWorkers(workers);
@@ -454,7 +454,7 @@ function fillDirSelects(dirs) {
     const el = $(sel);
     if (!el) return;
     const cur = el.value;
-    el.innerHTML = (keepDefault ? '<option value="">по умолчанию (results)</option>' : '')
+    el.innerHTML = (keepDefault ? '<option value="">' + t('default (results)') + '</option>' : '')
       + dirs.map((d) => `<option value="${esc(d)}">${esc(String(d).replace((overview.root || '') + '/', ''))}</option>`).join('');
     if (cur) el.value = cur;
   };
@@ -469,65 +469,65 @@ function fillDirSelects(dirs) {
 function renderMasters(all, alive, external) {
   const box = $('#master-list');
   if (!all.length && !(external && external.length)) {
-    box.innerHTML = '<span class="muted">мастеров нет</span>';
+    box.innerHTML = '<span class="muted">' + t('no masters') + '</span>';
     return;
   }
   const externCards = (external || []).map((e) => `
     <div class="proc">
       <div class="head">
-        <b>мастер :${e.port}</b> <span class="pill warn">запущен вне панели</span>
+        <b>${t('master:')}${e.port}</b> <span class="pill warn">${t('started outside the panel')}</span>
         <span class="mono muted">${esc(e.url)}</span>
       </div>
       <div class="kv">
-        <span>элемент <code>${esc(e.element)}</code></span>
-        <span>высота <code>${numText(e.height)}</code></span>
-        <span>очередь <code>${numText(e.pending)}</code></span>
-        <span>в работе <code>${numText(e.active)}</code></span>
+        <span>${t('element')} <code>${esc(e.element)}</code></span>
+        <span>${t('height')} <code>${numText(e.height)}</code></span>
+        <span>${t('queue')} <code>${numText(e.pending)}</code></span>
+        <span>${t('active')} <code>${numText(e.active)}</code></span>
       </div>
       ${(e.peers || []).length ? `<div class="chips" style="margin-top:6px">
         ${e.peers.map((u) => `<span class="chip">${esc(u)}</span>`).join('')}</div>` : ''}
       <div class="actions">
-        <span class="muted">остановить можно только из терминала</span>
+        <span class="muted">${t('can be stopped only from the terminal')}</span>
       </div>
     </div>`).join('');
 
   box.innerHTML = externCards + all.map((p) => {
     const info = (alive.find((a) => a.id === p.id) || {}).info || null;
     const status = p.alive
-      ? (info && info.reachable ? '<span class="pill ok">работает</span>' : '<span class="pill warn">запускается…</span>')
-      : '<span class="pill off">остановлен</span>';
+      ? (info && info.reachable ? '<span class="pill ok">' + t('running') + '</span>' : '<span class="pill warn">' + t('starting...') + '</span>')
+      : '<span class="pill off">' + t('stopped') + '</span>';
     const peers = (info && info.peers) || p.peers || [];
-    const peerChips = peers.map((u) => `<span class="chip">${esc(u)}<button data-peer-del="${esc(u)}" data-port="${p.port}" title="удалить пир">×</button></span>`).join('')
-      || '<span class="muted">пиров нет</span>';
+    const peerChips = peers.map((u) => `<span class="chip">${esc(u)}<button data-peer-del="${esc(u)}" data-port="${p.port}" title="${t('remove peer')}">x</button></span>`).join('')
+      || '<span class="muted">' + t('no peers') + '</span>';
     return `
       <div class="proc">
         <div class="head">
           <b>${esc(p.name)}</b> ${status}
-          <span class="mono muted">pid ${p.pid || '—'}</span>
+          <span class="mono muted">pid ${p.pid || '-'}</span>
         </div>
         <div class="kv">
-          <span>порт <code>${p.port || '—'}</code></span>
-          <span>папка <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
-          ${info ? `<span>высота <code>${numText(info.height)}</code></span>
-          <span>очередь <code>${numText(info.pending)}</code></span>
-          <span>в работе <code>${numText(info.active)}</code></span>
-          <span>воркеров <code>${numText(info.workers)}</code></span>` : ''}
+          <span>${t('port')} <code>${p.port || '-'}</code></span>
+          <span>${t('folder')} <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
+          ${info ? `<span>${t('height')} <code>${numText(info.height)}</code></span>
+          <span>${t('queue')} <code>${numText(info.pending)}</code></span>
+          <span>${t('active')} <code>${numText(info.active)}</code></span>
+          <span>${t('workers')} <code>${numText(info.workers)}</code></span>` : ''}
         </div>
-        <h3>Пиры (их увидит воркер)</h3>
+        <h3>${t('Peers (the worker will see them)')}</h3>
         <div class="chips">${peerChips}</div>
         <div class="row" style="margin-top:8px">
           <div><input type="text" placeholder="http://192.168.1.10:8000" data-peer-input="${p.port}" /></div>
-          <div style="flex:0 0 auto"><button class="btn secondary" data-peer-add="${p.port}">Добавить</button></div>
+          <div style="flex:0 0 auto"><button class="btn secondary" data-peer-add="${p.port}">${t('Add')}</button></div>
         </div>
         <div class="actions">
-          <button class="btn secondary" data-show-log="${p.id}" data-kind="master">Лог</button>
-          ${p.alive ? `<button class="btn danger" data-stop="${p.id}">Остановить</button>` : ''}
+          <button class="btn secondary" data-show-log="${p.id}" data-kind="master">${t('Log')}</button>
+          ${p.alive ? `<button class="btn danger" data-stop="${p.id}">${t('Stop')}</button>` : ''}
         </div>
       </div>`;
   }).join('');
 
   $$('[data-stop]', box).forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Остановить процесс?')) return;
+    if (!confirm(t('Stop the process?'))) return;
     const r = await api('/api/process/stop', { id: b.dataset.stop });
     if (!r.ok) alert(r.error);
     refreshOverview();
@@ -553,24 +553,24 @@ function renderMasters(all, alive, external) {
 
 function renderWorkers(all) {
   const box = $('#worker-list');
-  if (!all.length) { box.innerHTML = '<span class="muted">воркеров нет</span>'; return; }
+  if (!all.length) { box.innerHTML = '<span class="muted">' + t('no workers') + '</span>'; return; }
   box.innerHTML = all.map((p) => `
     <div class="proc">
       <div class="head">
         <b>${esc(p.name)}</b>
-        ${p.alive ? '<span class="pill ok">работает</span>' : '<span class="pill off">остановлен</span>'}
-        <span class="mono muted">pid ${p.pid || '—'}</span>
+        ${p.alive ? '<span class="pill ok">' + t('running') + '</span>' : '<span class="pill off">' + t('stopped') + '</span>'}
+        <span class="mono muted">pid ${p.pid || '-'}</span>
       </div>
-      <div class="kv"><span>мастера: <code>${esc((p.masters || []).join(', ') || '—')}</code></span></div>
+      <div class="kv"><span>${t('masters: ')}<code>${esc((p.masters || []).join(', ') || '-')}</code></span></div>
       <div class="actions">
-        <button class="btn secondary" data-show-log="${p.id}" data-kind="worker">Лог</button>
-        <button class="btn secondary" data-cp2k="1">Лог CP2K</button>
-        ${p.alive ? `<button class="btn danger" data-stop="${p.id}">Остановить</button>` : ''}
+        <button class="btn secondary" data-show-log="${p.id}" data-kind="worker">${t('Log')}</button>
+        <button class="btn secondary" data-cp2k="1">${t('CP2K log')}</button>
+        ${p.alive ? `<button class="btn danger" data-stop="${p.id}">${t('Stop')}</button>` : ''}
       </div>
     </div>`).join('');
 
   $$('[data-stop]', box).forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Остановить воркера?')) return;
+    if (!confirm(t('Stop the worker?'))) return;
     const r = await api('/api/process/stop', { id: b.dataset.stop });
     if (!r.ok) alert(r.error);
     refreshOverview();
@@ -585,10 +585,10 @@ function renderWorkers(all) {
 function renderMace(all) {
   const box = $('#mace-log-select');
   if (!box) return;
-  // селектор лога MACE собирается в refreshLogSelects
+  // the MACE log selector is built in refreshLogSelects
 }
 
-/* ==================== логи ==================== */
+/* ==================== logs ==================== */
 
 const logs = {
   master: { id: null, offset: 0 },
@@ -602,8 +602,8 @@ function refreshLogSelects(masters, workers, mace) {
     if (!el) return;
     const cur = logs[kind].id;
     el.innerHTML = list.length
-      ? list.map((p) => `<option value="${p.id}">${esc(p.name)}${p.alive ? '' : ' (остановлен)'}</option>`).join('')
-      : '<option value="">—</option>';
+      ? list.map((p) => `<option value="${p.id}">${esc(p.name)}${p.alive ? '' : ' (' + t('stopped') + ')'}</option>`).join('')
+      : '<option value="">-</option>';
     if (cur && list.some((p) => p.id === cur)) el.value = cur;
     else if (list.length) logs[kind].id = list[0].id;
   };
@@ -657,22 +657,22 @@ $('#master-log-refresh').addEventListener('click', () => pollLog('master'));
 $('#worker-log-refresh').addEventListener('click', () => pollLog('worker'));
 $('#mace-log-refresh').addEventListener('click', () => pollLog('mace'));
 
-/* ==================== запуск мастера ==================== */
+/* ==================== starting the master ==================== */
 
 $('#btn-master-start').addEventListener('click', async () => {
   const btn = $('#btn-master-start');
   const msg = $('#m-msg');
   if (!openedWallet) {
-    msg.innerHTML = '<span class="err">сначала откройте кошелёк на вкладке «Кошелёк»</span>';
+    msg.innerHTML = '<span class="err">' + t('open a wallet on the Wallet tab first') + '</span>';
     return;
   }
   const element = $('#m-element').value;
   if (element === '__config__') {
-    // свой состав: панель ничего не перезаписывает, мастер прочтёт config.json
-    if (!confirm('Мастер будет запущен с составом из src/config.json. Продолжить?')) return;
+    // custom composition: the panel rewrites nothing, the master reads config.json
+    if (!confirm(t('The master will start with the composition from src/config.json. Continue?'))) return;
   }
   btn.disabled = true;
-  msg.textContent = 'запускаю…';
+  msg.textContent = t('starting...');
   const r = await api('/api/master/start', {
     port: $('#m-port').value || null,
     element: element === '__config__' ? null : element,
@@ -681,8 +681,8 @@ $('#btn-master-start').addEventListener('click', async () => {
   });
   btn.disabled = false;
   if (r.ok) {
-    msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} · порт ${r.process.port}, `
-      + `папка ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
+    msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
+      + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
     refreshOverview();
     loadConfigForm('master');
   } else {
@@ -690,7 +690,7 @@ $('#btn-master-start').addEventListener('click', async () => {
   }
 });
 
-/* ==================== сеть и воркеры ==================== */
+/* ==================== network and workers ==================== */
 
 async function refreshNetwork() {
   const data = await api('/api/network');
@@ -702,7 +702,7 @@ async function refreshNetwork() {
 function renderNetwork() {
   const box = $('#w-master-checks');
   if (!network.length) {
-    box.innerHTML = '<span class="muted">мастеров пока нет — запустите мастера на вкладке «Мастер»</span>';
+    box.innerHTML = '<span class="muted">' + t('no masters yet - start one on the Master tab') + '</span>';
     return;
   }
   const chosen = new Set(Array.from(box.querySelectorAll('input:checked')).map((i) => i.value));
@@ -711,11 +711,11 @@ function renderNetwork() {
       <label>
         <input type="checkbox" value="${esc(n.url)}" ${chosen.has(n.url) ? 'checked' : ''} />
         <span class="mono">${esc(n.url)}</span>
-        <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? 'высота ' + numText(n.height, '?') : 'недоступен'}</span>
+        <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
         <span class="muted">${esc(n.source || '')}</span>
       </label>
-      ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="изменить адрес">✎</button>
-      <button class="icon-btn" data-del="${esc(n.url)}" title="убрать из списка">×</button>` : ''}
+      ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>
+      <button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
     </div>`).join('');
 
   $$('[data-del]', box).forEach((b) => b.addEventListener('click', (ev) => {
@@ -725,7 +725,7 @@ function renderNetwork() {
   }));
   $$('[data-edit]', box).forEach((b) => b.addEventListener('click', (ev) => {
     ev.preventDefault();
-    const next = prompt('Новый адрес мастера', b.dataset.edit);
+    const next = prompt(t('New master address'), b.dataset.edit);
     if (!next) return;
     const url = next.trim();
     if (!url) return;
@@ -739,7 +739,7 @@ $('#w-add-manual').addEventListener('click', () => {
   const url = ($('#w-manual').value || '').trim();
   if (!url) return;
   if (!network.some((n) => n.url === url)) {
-    network.push({ url, ok: true, height: null, source: 'вручную', manual: true });
+    network.push({ url, ok: true, height: null, source: t('manual'), manual: true });
   }
   $('#w-manual').value = '';
   renderNetwork();
@@ -749,14 +749,14 @@ $('#btn-worker-start').addEventListener('click', async () => {
   const btn = $('#btn-worker-start');
   const masters = Array.from($('#w-master-checks').querySelectorAll('input:checked')).map((i) => i.value);
   if (!masters.length) {
-    $('#w-msg').innerHTML = '<span class="err">отметьте хотя бы одного мастера</span>';
+    $('#w-msg').innerHTML = '<span class="err">' + t('tick at least one master') + '</span>';
     return;
   }
   btn.disabled = true;
-  $('#w-msg').textContent = 'запускаю…';
+  $('#w-msg').textContent = t('starting...');
   if (!openedWallet) {
     btn.disabled = false;
-    $('#w-msg').innerHTML = '<span class="err">сначала откройте кошелёк на вкладке «Кошелёк»</span>';
+    $('#w-msg').innerHTML = '<span class="err">' + t('open a wallet on the Wallet tab first') + '</span>';
     return;
   }
   const r = await api('/api/worker/start', {
@@ -768,23 +768,23 @@ $('#btn-worker-start').addEventListener('click', async () => {
   });
   btn.disabled = false;
   if (r.ok) {
-    $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} запущен</span>`;
+    $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
     refreshOverview();
   } else {
     $('#w-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
   }
 });
 
-/* ==================== лог CP2K ==================== */
+/* ==================== CP2K log ==================== */
 
 async function refreshCp2k() {
   const dir = $('#cp2k-dir').value || '';
   const data = await api('/api/cp2k/log?dir=' + encodeURIComponent(dir) + '&tail=40000');
   const pre = $('#cp2k-log');
-  if (!data.ok) { $('#cp2k-file').textContent = data.error || 'нет данных'; return; }
-  if (!data.file) { $('#cp2k-file').textContent = 'в этом каталоге нет .out — расчёт ещё не начинался'; pre.textContent = ''; return; }
-  $('#cp2k-file').textContent = data.file + '  ·  ' + Math.round(data.size / 1024) + ' КБ'
-    + (data.truncated ? '  ·  показан конец файла' : '');
+  if (!data.ok) { $('#cp2k-file').textContent = data.error || t('no data'); return; }
+  if (!data.file) { $('#cp2k-file').textContent = t('no .out in this directory - the calculation has not started yet'); pre.textContent = ''; return; }
+  $('#cp2k-file').textContent = data.file + '  -  ' + Math.round(data.size / 1024) + ' KB'
+    + (data.truncated ? '  -  ' + t('showing the end of the file') : '');
   pre.textContent = data.content;
   pre.scrollTop = pre.scrollHeight;
 }
@@ -798,7 +798,7 @@ setInterval(() => { if (activeTab === 'worker') refreshCp2k(); }, 5000);
 $('#btn-mace-start').addEventListener('click', async () => {
   const btn = $('#btn-mace-start');
   btn.disabled = true;
-  $('#mace-msg').textContent = 'запускаю…';
+  $('#mace-msg').textContent = t('starting...');
   const r = await api('/api/mace/run', {
     element: $('#mace-element').value || null,
     resultsDir: $('#mace-dir').value || null,
@@ -807,14 +807,14 @@ $('#btn-mace-start').addEventListener('click', async () => {
   });
   btn.disabled = false;
   if (r.ok) {
-    $('#mace-msg').innerHTML = `<span class="ok">запущен (${esc(r.process.id)})</span>`;
+    $('#mace-msg').innerHTML = `<span class="ok">${t('started')} (${esc(r.process.id)})</span>`;
     refreshOverview();
   } else {
     $('#mace-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
   }
 });
 
-/* ==================== кошелёк ==================== */
+/* ==================== wallet ==================== */
 
 let walletState = null;
 
@@ -826,74 +826,69 @@ function buildWalletTab() {
     <div class="grid">
       <div>
         <div class="card">
-          <h2>Кошелёк <span class="muted" style="font-weight:400;font-size:12px">имя + пароль</span></h2>
+          <h2>${t('Wallet')} <span class="muted" style="font-weight:400;font-size:12px">${t('name + password')}</span></h2>
           <p class="muted" style="margin-top:-4px">
-            Кошелёк — самостоятельная сущность: им пользуется и мастер, и воркер,
-            роль ему не принадлежит. Кошелёк задаётся именем и паролем; пароль
-            может быть общим у нескольких кошельков. Сам по себе кошелёк не
-            появляется — только по кнопке «Создать».
+            ${t('A wallet is a separate entity: both the master and the worker use it, the role does not own it. A wallet is set by a name and a password; the password may be shared by several wallets. A wallet does not appear by itself - only via the Create button.')}
           </p>
           <div class="row">
             <div>
-              <label>Кошелёк</label>
+              <label>${t('Wallet')}</label>
               <select id="wal-name"></select>
             </div>
             <div>
-              <label>Пароль</label>
+              <label>${t('Password')}</label>
               <input type="password" id="wal-password" />
             </div>
           </div>
           <div class="row">
             <div>
-              <label>Каталог результатов</label>
+              <label>${t('Results directory')}</label>
               <select id="wal-root"></select>
             </div>
             <div>
-              <label>Система (элемент)</label>
+              <label>${t('System (element)')}</label>
               <select id="wal-chain"></select>
             </div>
           </div>
           <div class="actions">
-            <button class="btn" id="wal-open">Открыть</button>
+            <button class="btn" id="wal-open">${t('Open')}</button>
             <span class="muted" id="wal-msg"></span>
           </div>
           <details style="margin-top:10px">
-            <summary>Создать кошелёк</summary>
+            <summary>${t('Create a wallet')}</summary>
             <div class="row" style="margin-top:8px">
-              <div><label>Имя</label><input type="text" id="wal-new-name" placeholder="worker1" /></div>
-              <div><label>Пароль</label><input type="password" id="wal-new-pass" /></div>
-              <div style="flex:0 0 auto"><button class="btn" id="wal-create">Создать</button></div>
+              <div><label>${t('Name')}</label><input type="text" id="wal-new-name" placeholder="worker1" /></div>
+              <div><label>${t('Password')}</label><input type="password" id="wal-new-pass" /></div>
+              <div style="flex:0 0 auto"><button class="btn" id="wal-create">${t('Create')}</button></div>
             </div>
-            <p class="muted">Имя — идентификатор кошелька, пароль — ключ к нему.
-            Пароль может совпадать у разных кошельков: путаницы не будет, выбранное
-            имя всегда видно.</p>
+            <p class="muted">${t('The name identifies the wallet, the password unlocks it. The password may be the same for different wallets: no confusion, the selected name is always visible.')}</p>
             <div class="muted" id="wal-create-msg"></div>
           </details>
           <details style="margin-top:10px">
-            <summary>Сменить пароль</summary>
+            <summary>${t('Change the password')}</summary>
             <div class="row" style="margin-top:8px">
-              <div><label>Новый пароль</label><input type="password" id="wal-newpass" /></div>
-              <div style="flex:0 0 auto"><button class="btn secondary" id="wal-chpass">Сменить</button></div>
+              <div><label>${t('New password')}</label><input type="password" id="wal-newpass" /></div>
+              <div style="flex:0 0 auto"><button class="btn secondary" id="wal-chpass">${t('Change')}</button></div>
             </div>
-            <p class="muted">Меняется только у выбранного кошелька, остальные не затрагиваются.</p>
+            <p class="muted">${t('Only the selected wallet changes, others are unaffected.')}</p>
           </details>
         </div>
 
         <div class="card" id="wal-send-card" style="display:none">
-          <h2>Перевести монеты</h2>
+          <h2>${t('Send coins')}</h2>
           <div class="row">
-            <div><label>Адрес получателя</label><input type="text" id="wal-to" /></div>
-            <div><label>Сумма (DFT)</label><input type="text" id="wal-amount"
-                 inputmode="decimal" placeholder="например 12.5" /></div>
-            <div><label>Комиссия (DFT)</label><input type="text" id="wal-fee"
+            <div><label>${t('Recipient address')}</label><input type="text" id="wal-to" /></div>
+            <div><label>${t('Amount (DFT)')}</label><input type="text" id="wal-amount"
+                 inputmode="decimal" placeholder="${t('e.g. 12.5')}" /></div>
+            <div><label>${t('Fee (DFT)')}</label><input type="text" id="wal-fee"
                  inputmode="decimal" value="0.1" /></div>
           </div>
           <div style="margin-top:10px">
-            <label>Мастера (транзакция уйдёт всем известным)</label>
+            <label>${t('Masters (the transaction goes to all known ones)')}</label>
             <div id="wal-masters" class="chips"></div>
           </div>
           <div class="actions">
-            <button class="btn" id="wal-send">Отправить всем</button>
+            <button class="btn" id="wal-send">${t('Send to all')}</button>
             <span class="muted" id="wal-send-msg"></span>
           </div>
         </div>
@@ -901,12 +896,12 @@ function buildWalletTab() {
 
       <div>
         <div class="card">
-          <h2>Содержимое</h2>
-          <div id="wal-content" class="muted">нажмите «Открыть»</div>
+          <h2>${t('Contents')}</h2>
+          <div id="wal-content" class="muted">${t('press Open')}</div>
         </div>
 
         <div class="card" id="wal-tx-card" style="display:none">
-          <h2>Транзакция</h2>
+          <h2>${t('Transaction')}</h2>
           <div id="wal-tx"></div>
         </div>
       </div>
@@ -938,31 +933,31 @@ async function refreshWalletNames(ids, root) {
     if (!sel) continue;
     const cur = sel.value;
     sel.innerHTML = list.length
-      ? list.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} · ${w.keys} адр.</option>`).join('')
-      : '<option value="">кошельков нет</option>';
+      ? list.map((w) => `<option value="${esc(w.name)}">${esc(w.name)} - ${w.keys} ${t('addr.')}</option>`).join('')
+      : '<option value="">' + t('no wallets') + '</option>';
     if (cur && list.some((w) => w.name === cur)) sel.value = cur;
   }
   if (ids.includes('wal-name') && !walletState) {
     const box = document.getElementById('wal-content');
     if (box) {
       box.innerHTML = list.length
-        ? '<span class="muted">выберите кошелёк и нажмите «Открыть»</span>'
-        : '<span class="muted">кошельков пока нет — создайте первый в блоке «Создать кошелёк»</span>';
+        ? '<span class="muted">' + t('select a wallet and press Open') + '</span>'
+        : '<span class="muted">' + t('no wallets yet - create the first one in the Create a wallet block') + '</span>';
     }
   }
   return list;
 }
 
-// Кошелёк, открытый на вкладке «Кошелёк»: его используют мастер и воркер.
-// Пароль хранится только в памяти страницы, на диск не пишется.
+// The wallet opened on the Wallet tab: used by the master and the worker.
+// The password is kept only in page memory, never written to disk.
 let openedWallet = null;
 
 async function openWallet() {
   const name = document.getElementById('wal-name').value;
   const password = document.getElementById('wal-password').value;
   const msg = document.getElementById('wal-msg');
-  if (!name) { msg.innerHTML = '<span class="err">сначала создайте кошелёк</span>'; return; }
-  msg.textContent = 'читаю…';
+  if (!name) { msg.innerHTML = '<span class="err">' + t('create a wallet first') + '</span>'; return; }
+  msg.textContent = t('reading...');
   const data = await api('/api/wallet/info', {
     name, password,
     resultsRoot: document.getElementById('wal-root').value || null,
@@ -972,8 +967,8 @@ async function openWallet() {
   if (!data.ok) {
     walletState = null;
     document.getElementById('wal-send-card').style.display = 'none';
-    document.getElementById('wal-content').innerHTML = '<span class="muted">кошелёк не открыт</span>';
-    msg.innerHTML = `<span class="err">${esc(data.error || 'ошибка')}</span>`;
+    document.getElementById('wal-content').innerHTML = '<span class="muted">' + t('wallet is not open') + '</span>';
+    msg.innerHTML = `<span class="err">${esc(data.error || t('error'))}</span>`;
     return;
   }
   walletState = data;
@@ -988,18 +983,18 @@ async function createWallet() {
   const name = document.getElementById('wal-new-name').value.trim();
   const password = document.getElementById('wal-new-pass').value;
   const box = document.getElementById('wal-create-msg');
-  if (!name) { box.innerHTML = '<span class="err">нужно имя кошелька</span>'; return; }
-  if (password.length < 4) { box.innerHTML = '<span class="err">пароль короче 4 символов</span>'; return; }
-  box.textContent = 'создаю…';
+  if (!name) { box.innerHTML = '<span class="err">' + t('a wallet name is required') + '</span>'; return; }
+  if (password.length < 4) { box.innerHTML = '<span class="err">' + t('password shorter than 4 characters') + '</span>'; return; }
+  box.textContent = t('creating...');
   const r = await api('/api/wallet/create', {
     name, password,
     resultsRoot: document.getElementById('wal-root').value || null,
   });
   if (!r.ok) {
-    box.innerHTML = `<span class="err">${esc(r.error || 'не удалось создать')}</span>`;
+    box.innerHTML = `<span class="err">${esc(r.error || t('could not create'))}</span>`;
     return;
   }
-  box.innerHTML = `<span class="ok">кошелёк «${esc(r.name)}» создан, адрес ${esc(String(r.address).slice(0, 16))}…</span>`;
+  box.innerHTML = `<span class="ok">${t('wallet "{name}" created, address {addr}...', { name: esc(r.name), addr: esc(String(r.address).slice(0, 16)) })}</span>`;
   document.getElementById('wal-new-name').value = '';
   document.getElementById('wal-new-pass').value = '';
   await refreshWalletNames(['wal-name'],
@@ -1010,17 +1005,17 @@ async function createWallet() {
 }
 
 function walletStatus(data) {
-  return `<span class="ok">${esc(data.wallet.name)} · ${esc(data.element)} · высота ${numText(data.height)}</span>`
-    + ` <span class="muted">мастеров: ${(data.masters || []).length},`
-    + ` в мемпуле: ${data.mempool_count || 0},`
-    + ` адресов: ${data.wallet ? data.wallet.addresses.length : 0}</span>`;
+  return `<span class="ok">${esc(data.wallet.name)} - ${esc(data.element)} - ${t('height')} ${numText(data.height)}</span>`
+    + ` <span class="muted">${t('masters: ')}${(data.masters || []).length},`
+    + ` ${t('in mempool: ')}${data.mempool_count || 0},`
+    + ` ${t('addresses: ')}${data.wallet ? data.wallet.addresses.length : 0}</span>`;
 }
 
 function renderWallet(data) {
   const box = document.getElementById('wal-content');
   const w = data.wallet;
   if (!w) {
-    box.innerHTML = '<span class="muted">адресов нет</span>';
+    box.innerHTML = '<span class="muted">' + t('no addresses') + '</span>';
     return;
   }
   const addrs = (w.addresses || []).map((a) => `
@@ -1030,21 +1025,22 @@ function renderWallet(data) {
       if (Boolean(a.mempool) !== Boolean(b.mempool)) return a.mempool ? -1 : 1;
       return (b.block || 0) - (a.block || 0);
     })
-    .map((t) => {
-      const pending = Boolean(t.mempool);
-      const net = (t.received || 0) - (t.sent || 0);
+    .map((tx) => {
+      const pending = Boolean(tx.mempool);
+      const net = (tx.received || 0) - (tx.sent || 0);
       const amount = Money.fmt(net, { signed: true });
       const cls = net > 0 ? 'ok' : (net < 0 ? 'err' : '');
-      const hint = (t.received && t.sent)
-        ? `приход ${Money.fmt(t.received)}, расход ${Money.fmt(t.sent)} — нажмите для деталей`
-        : 'нажмите, чтобы посмотреть входы и выходы';
-      return `<tr class="tx-row" data-txid="${esc(t.txid)}" title="${esc(hint)}">
-        <td class="num">${pending ? '<span class="pill warn">мемпул</span>' : t.block}</td>
-        <td>${esc(t.type)}</td>
+      const hint = (tx.received && tx.sent)
+        ? t('received {in}, spent {out} - click for details',
+            { in: Money.fmt(tx.received), out: Money.fmt(tx.sent) })
+        : t('click to see inputs and outputs');
+      return `<tr class="tx-row" data-txid="${esc(tx.txid)}" title="${esc(hint)}">
+        <td class="num">${pending ? '<span class="pill warn">' + t('mempool') + '</span>' : tx.block}</td>
+        <td>${esc(tx.type)}</td>
         <td class="num ${cls}">${amount}</td>
-        <td class="num">${t.fee ? Money.fmt(t.fee) : '—'}</td>
-        <td class="num">${pending ? 0 : t.confirmations}</td>
-        <td class="mono" title="${esc(t.txid)}">${esc(t.txid.slice(0, 12))}…</td>
+        <td class="num">${tx.fee ? Money.fmt(tx.fee) : '-'}</td>
+        <td class="num">${pending ? 0 : tx.confirmations}</td>
+        <td class="mono" title="${esc(tx.txid)}">${esc(tx.txid.slice(0, 12))}...</td>
       </tr>`;
     }).join('');
 
@@ -1053,34 +1049,34 @@ function renderWallet(data) {
       <div class="head">
         <b>${esc(w.name)}</b>
         <span class="mono muted">${esc(data.element)}</span>
-        <span class="muted">адресов: ${w.addresses.length}</span>
+        <span class="muted">${t('addresses: ')}${w.addresses.length}</span>
         <button class="btn secondary" style="margin-left:auto;padding:4px 10px;font-size:12px"
-                data-newkey="1">＋ адрес</button>
-        <span class="pill ok">доступно ${Money.fmt(w.totals.available, { ticker: true })}</span>
+                data-newkey="1">+ ${t('address')}</button>
+        <span class="pill ok">${t('available ')}${Money.fmt(w.totals.available, { ticker: true })}</span>
         <span class="pill warn">pending ${Money.fmt(w.totals.pending)}</span>
-        <span class="pill off">всего ${Money.fmt(w.totals.total)}</span>
+        <span class="pill off">${t('total ')}${Money.fmt(w.totals.total)}</span>
       </div>
-      <h3>Адреса</h3>
-      ${addrs || '<span class="muted">нет</span>'}
-      <h3>Транзакции</h3>
+      <h3>${t('Addresses')}</h3>
+      ${addrs || '<span class="muted">' + t('none') + '</span>'}
+      <h3>${t('Transactions')}</h3>
       ${txs ? `<table class="tbl">
-        <thead><tr><th>Блок</th><th>Тип</th><th>Сумма</th><th>Комиссия</th>
-        <th>Подтв.</th><th>Txid</th></tr></thead>
+        <thead><tr><th>${t('Block')}</th><th>${t('Type')}</th><th>${t('Amount')}</th><th>${t('Fee')}</th>
+        <th>${t('Conf.')}</th><th>Txid</th></tr></thead>
         <tbody>${txs}</tbody></table>`
-      : '<span class="muted">транзакций пока нет</span>'}
+      : '<span class="muted">' + t('no transactions yet') + '</span>'}
     </div>`;
 }
 
 function shortAddr(a) {
-  if (!a) return '—';
-  return a.length > 20 ? a.slice(0, 10) + '…' + a.slice(-6) : a;
+  if (!a) return '-';
+  return a.length > 20 ? a.slice(0, 10) + '...' + a.slice(-6) : a;
 }
 
 async function showTxDetails(txid) {
   const card = document.getElementById('wal-tx-card');
   const box = document.getElementById('wal-tx');
   card.style.display = 'block';
-  box.innerHTML = '<span class="muted">читаю блок…</span>';
+  box.innerHTML = '<span class="muted">' + t('reading the block...') + '</span>';
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
   const data = await api('/api/wallet/tx', {
@@ -1089,36 +1085,36 @@ async function showTxDetails(txid) {
     masters: walletMasters(),
   });
   if (!data.ok) {
-    box.innerHTML = `<span class="err">${esc(data.error || 'не читается')}</span>`;
+    box.innerHTML = `<span class="err">${esc(data.error || t('cannot read'))}</span>`;
     return;
   }
 
   const ins = (data.inputs || []).map((i) => i.coinbase
-    ? '<div class="mono">− coinbase: новых монет (без источника)</div>'
-    : `<div class="mono">− ${i.value == null ? '?' : Money.fmt(i.value)}
-        с ${esc(shortAddr(i.address))}
-        ${i.txid ? `<span class="muted">(${esc(String(i.txid).slice(0, 10))}…#${i.vout})</span>` : ''}</div>`)
+    ? '<div class="mono">- ' + t('coinbase: new coins (no source)') + '</div>'
+    : `<div class="mono">- ${i.value == null ? '?' : Money.fmt(i.value)}
+        ${t('from')} ${esc(shortAddr(i.address))}
+        ${i.txid ? `<span class="muted">(${esc(String(i.txid).slice(0, 10))}...#${i.vout})</span>` : ''}</div>`)
     .join('');
 
   const outs = (data.outputs || []).map((o) =>
-    `<div class="mono">+ ${Money.fmt(o.value)} на ${esc(shortAddr(o.address))}</div>`).join('');
+    `<div class="mono">+ ${Money.fmt(o.value)} ${t('to')} ${esc(shortAddr(o.address))}</div>`).join('');
 
   box.innerHTML = `
     <div class="kv">
-      ${data.block != null ? `<span>блок <code>${data.block}</code></span>`
-        : '<span class="pill warn">в мемпуле</span>'}
-      <span>подтверждений <code>${data.confirmations}</code></span>
-      <span>тип <code>${esc(data.type)}</code></span>
-      ${data.fee != null ? `<span>комиссия <code>${Money.fmt(data.fee)} ${Money.TICKER}</code></span>` : ''}
+      ${data.block != null ? `<span>${t('block')} <code>${data.block}</code></span>`
+        : '<span class="pill warn">' + t('in the mempool') + '</span>'}
+      <span>${t('confirmations')} <code>${data.confirmations}</code></span>
+      <span>${t('type')} <code>${esc(data.type)}</code></span>
+      ${data.fee != null ? `<span>${t('fee')} <code>${Money.fmt(data.fee)} ${Money.TICKER}</code></span>` : ''}
     </div>
     <div class="mono muted" style="font-size:11px;margin:6px 0">${esc(data.txid)}</div>
-    <h3>Откуда — входы (${Money.fmt(data.total_in)})</h3>
-    ${ins || '<span class="muted">нет входов</span>'}
-    <h3>Куда — выходы (${Money.fmt(data.total_out)})</h3>
-    ${outs || '<span class="muted">нет выходов</span>'}
+    <h3>${t('From - inputs')} (${Money.fmt(data.total_in)})</h3>
+    ${ins || '<span class="muted">' + t('no inputs') + '</span>'}
+    <h3>${t('To - outputs')} (${Money.fmt(data.total_out)})</h3>
+    ${outs || '<span class="muted">' + t('no outputs') + '</span>'}
     <div class="actions">
-      <button class="btn secondary" id="wal-raw-btn">Полная транзакция из блока</button>
-      <button class="btn secondary" id="wal-close">Закрыть</button>
+      <button class="btn secondary" id="wal-raw-btn">${t('Full transaction from the block')}</button>
+      <button class="btn secondary" id="wal-close">${t('Close')}</button>
     </div>
     <pre class="log short" id="wal-raw" style="display:none">${esc(JSON.stringify(data.raw, null, 2))}</pre>`;
 
@@ -1142,11 +1138,11 @@ async function refreshWallet() {
   });
   const msg = document.getElementById('wal-msg');
   if (!data.ok) {
-    // Пароль сменили (или каталог другой) — прежний кошелёк больше не открыт.
+    // The password changed (or another directory): the old wallet is no longer open.
     walletState = null;
     document.getElementById('wal-send-card').style.display = 'none';
-    document.getElementById('wal-content').innerHTML = '<span class="muted">кошелёк не открыт</span>';
-    if (msg) msg.innerHTML = `<span class="err">${esc(data.error || 'ошибка')}</span>`;
+    document.getElementById('wal-content').innerHTML = '<span class="muted">' + t('wallet is not open') + '</span>';
+    if (msg) msg.innerHTML = `<span class="err">${esc(data.error || t('error'))}</span>`;
     return;
   }
   walletState = data;
@@ -1154,7 +1150,7 @@ async function refreshWallet() {
   renderWallet(data);
   if (msg) {
     msg.innerHTML = walletStatus(data)
-      + ` <span class="muted">· обновлено ${new Date().toLocaleTimeString('ru-RU')}</span>`;
+      + ` <span class="muted">- ${t('updated')} ${new Date().toLocaleTimeString(LANG === 'ru' ? 'ru-RU' : 'en-GB')}</span>`;
   }
 }
 
@@ -1162,17 +1158,17 @@ async function newAddress() {
   const name = document.getElementById('wal-name').value;
   const password = document.getElementById('wal-password').value;
   const msg = document.getElementById('wal-msg');
-  if (!name) { msg.innerHTML = '<span class="err">сначала создайте кошелёк</span>'; return; }
-  msg.textContent = 'генерирую адрес…';
+  if (!name) { msg.innerHTML = '<span class="err">' + t('create a wallet first') + '</span>'; return; }
+  msg.textContent = t('generating an address...');
   const r = await api('/api/wallet/newkey', {
     name, password,
     resultsRoot: document.getElementById('wal-root').value || null,
   });
   if (r.ok) {
-    msg.innerHTML = `<span class="ok">новый адрес: <span class="mono">${esc(r.address)}</span></span>`;
+    msg.innerHTML = `<span class="ok">${t('new address:')} <span class="mono">${esc(r.address)}</span></span>`;
     refreshWallet();
   } else {
-    msg.innerHTML = `<span class="err">${esc(r.error || 'не удалось создать адрес')}</span>`;
+    msg.innerHTML = `<span class="err">${esc(r.error || t('could not create an address'))}</span>`;
   }
 }
 
@@ -1181,14 +1177,14 @@ async function changePassword() {
   const password = document.getElementById('wal-password').value;
   const newPassword = document.getElementById('wal-newpass').value;
   const msg = document.getElementById('wal-msg');
-  if (!name) { msg.innerHTML = '<span class="err">сначала выберите кошелёк</span>'; return; }
+  if (!name) { msg.innerHTML = '<span class="err">' + t('select a wallet first') + '</span>'; return; }
   if (!newPassword) return;
   const r = await api('/api/wallet/passwd', {
     name, password, newPassword,
     resultsRoot: document.getElementById('wal-root').value || null,
   });
   msg.innerHTML = r.ok
-    ? `<span class="ok">пароль кошелька «${esc(r.name)}» изменён — обновите поле пароля</span>`
+    ? `<span class="ok">${t('wallet "{name}" password changed - update the password field', { name: esc(r.name) })}</span>`
     : `<span class="err">${esc(r.error)}</span>`;
 }
 
@@ -1201,14 +1197,14 @@ async function sendCoins() {
   const feeText = document.getElementById('wal-fee').value.trim();
   const amountUnits = Money.parse(amountText);
   const feeUnits = feeText ? Money.parse(feeText) : 0;
-  if (!name) { msg.innerHTML = '<span class="err">сначала выберите кошелёк</span>'; return; }
+  if (!name) { msg.innerHTML = '<span class="err">' + t('select a wallet first') + '</span>'; return; }
   if (!to || amountUnits === null || amountUnits <= 0) {
-    msg.innerHTML = `<span class="err">нужны адрес и положительная сумма в ${Money.TICKER} (до 6 знаков)</span>`; return;
+    msg.innerHTML = `<span class="err">${t('an address and a positive amount in {ticker} are required (up to 6 decimals)', { ticker: Money.TICKER })}</span>`; return;
   }
   if (feeUnits === null || feeUnits < 0) {
-    msg.innerHTML = `<span class="err">комиссия в ${Money.TICKER}: например 0.1</span>`; return;
+    msg.innerHTML = `<span class="err">${t('fee in {ticker}: e.g. 0.1', { ticker: Money.TICKER })}</span>`; return;
   }
-  msg.textContent = 'отправляю…';
+  msg.textContent = t('sending...');
   const r = await api('/api/wallet/send', {
     name, password, to, amount: amountText, fee: feeText,
     resultsRoot: document.getElementById('wal-root').value || null,
@@ -1216,17 +1212,18 @@ async function sendCoins() {
     masters: walletMasters(),
   });
   msg.innerHTML = r.ok
-    ? `<span class="ok">принята мастерами: ${esc((r.accepted_by || []).join(', '))}</span>`
-    : `<span class="err">${esc(r.error || 'не принята')}</span>`;
+    ? `<span class="ok">${t('accepted by masters:')} ${esc((r.accepted_by || []).join(', '))}</span>`
+    : `<span class="err">${esc(r.error || t('not accepted'))}</span>`;
   if (r.ok) refreshWallet();
 }
 
 function blocksWord(n) {
+  if (LANG !== 'ru') return Math.abs(n) === 1 ? 'block' : 'blocks';
   const a = Math.abs(n) % 100, b = a % 10;
-  if (a > 10 && a < 20) return 'блоков';
-  if (b === 1) return 'блок';
-  if (b >= 2 && b <= 4) return 'блока';
-  return 'блоков';
+  if (a > 10 && a < 20) return t('blocks');
+  if (b === 1) return t('block');
+  if (b >= 2 && b <= 4) return t('blocks (few)');
+  return t('blocks');
 }
 
 async function refreshChains() {
@@ -1236,15 +1233,15 @@ async function refreshChains() {
     resultsRoot: document.getElementById('wal-root').value || null,
   });
   if (!data.ok) {
-    sel.innerHTML = '<option value="">нет цепочек</option>';
+    sel.innerHTML = '<option value="">' + t('no chains') + '</option>';
     return;
   }
   applyChains(data.chains || [], data.element);
 }
 
 function applyChains(chains, current) {
-  // Тот же список, что у мастера, плюс уже существующие цепочки (включая
-  // составные системы из config.json).
+  // The same list as the master has, plus existing chains (including
+  // composite systems from config.json).
   const sel = document.getElementById('wal-chain');
   if (!sel) return;
   const keep = sel.value || current || '';
@@ -1254,13 +1251,14 @@ function applyChains(chains, current) {
     const c = byName.get(el.symbol);
     const label = `${el.name} (${el.symbol})`;
     rows.push(`<option value="${esc(el.symbol)}">${esc(label)}`
-      + (c ? ` — ${numText(c.height)} ${blocksWord(c.height)}` : ' — цепочки ещё нет') + '</option>');
+      + (c ? ` - ${numText(c.height)} ${blocksWord(c.height)}`
+           : ' - ' + t('no chain yet')) + '</option>');
     byName.delete(el.symbol);
   }
   for (const c of byName.values()) {
-    rows.push(`<option value="${esc(c.name)}">${esc(c.name)} — ${numText(c.height)} ${blocksWord(c.height)}</option>`);
+    rows.push(`<option value="${esc(c.name)}">${esc(c.name)} - ${numText(c.height)} ${blocksWord(c.height)}</option>`);
   }
-  sel.innerHTML = rows.join('') || '<option value="">нет цепочек</option>';
+  sel.innerHTML = rows.join('') || '<option value="">' + t('no chains') + '</option>';
   if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
 }
 
@@ -1281,24 +1279,24 @@ function fillWalletRoots(dirs) {
       `<option value="${esc(d)}">${esc(d.replace(overview.root + '/', ''))}</option>`).join('');
     if (cur) sel.value = cur;
   }
-  // список мастеров для отправки tx: свои + обнаруженные вне панели
+  // master list for sending tx: own ones + discovered outside the panel
   const box = document.getElementById('wal-masters');
   if (box) {
     const urls = walletMasters();
     box.innerHTML = urls.length
       ? urls.map((u) => `<span class="chip">${esc(u)}</span>`).join('')
-      : '<span class="muted">мастера не найдены — запустите мастера на вкладке «Мастер»</span>';
+      : '<span class="muted">' + t('no masters found - start one on the Master tab') + '</span>';
   }
 }
 
-/* ==================== настройки (src/config.json) ==================== */
+/* ==================== settings (src/config.json) ==================== */
 
-// Эти ключи в настройках мастера не показываем: либо задаются самим
-// мастером (порт, подтверждения), либо это тонкая настройка под конкретное
-// железо и конкретную систему — её место в src/config.json, а не в панели.
+// These keys are not shown in the master settings: they are either set by the
+// master itself (port, confirmations) or are fine tuning for specific hardware
+// and a specific system - their place is src/config.json, not the panel.
 const HIDDEN_IN_MASTER = ['port', 'coinbase_confirmations', 'charge',
   'multiplicity', 'restart_max_mb', 'cp2k_timeout_sec', 'task_timeout_sec',
-  'system'];   // элемент выбирается списком выше, а составные — в config.json
+  'system'];   // the element is picked from the list above, composites - in config.json
 
 function configField(key, entry) {
   const wrapped = entry && typeof entry === 'object' && 'value' in entry;
@@ -1323,17 +1321,17 @@ async function loadConfigForm(which) {
   const box = document.getElementById('cfg-' + which);
   const msg = document.getElementById('cfg-' + which + '-msg');
   if (!box) return;
-  box.innerHTML = '<span class="muted">читаю…</span>';
+  box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
   const data = await api('/api/config');
   if (!data.ok) {
-    box.innerHTML = `<span class="err">${esc(data.error || 'config.json не читается')}</span>`;
+    box.innerHTML = `<span class="err">${esc(data.error || t('config.json cannot be read'))}</span>`;
     return;
   }
   const cfg = data.config || {};
   box.dataset.json = JSON.stringify(cfg);
   const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k));
   box.innerHTML = keys.map((k) => configField(k, cfg[k])).join('')
-    || '<span class="muted">нет полей</span>';
+    || '<span class="muted">' + t('no fields') + '</span>';
   if (msg) msg.textContent = '';
 }
 
@@ -1350,14 +1348,14 @@ async function saveConfigForm(which) {
     } else if (type === 'number') {
       value = Number(el.value);
       if (!Number.isFinite(value)) {
-        msg.innerHTML = `<span class="err">${esc(key)}: нужно число</span>`;
+        msg.innerHTML = `<span class="err">${esc(key)}: ${t('a number is required')}</span>`;
         return;
       }
     } else if (type === 'json') {
       try {
         value = JSON.parse(el.value);
       } catch (e) {
-        msg.innerHTML = `<span class="err">${esc(key)}: некорректный JSON</span>`;
+        msg.innerHTML = `<span class="err">${esc(key)}: ${t('invalid JSON')}</span>`;
         return;
       }
     } else {
@@ -1365,13 +1363,13 @@ async function saveConfigForm(which) {
     }
     outgoing[key] = { value };
   }
-  msg.textContent = 'сохраняю…';
+  msg.textContent = t('saving...');
   const r = await api('/api/config', { config: outgoing });
   if (r.ok) {
-    msg.innerHTML = '<span class="ok">сохранено — применится при следующем запуске</span>';
+    msg.innerHTML = '<span class="ok">' + t('saved - it will apply on the next run') + '</span>';
     if (box.dataset.json) box.dataset.json = JSON.stringify(r.config || {});
   } else {
-    msg.innerHTML = `<span class="err">${esc(r.error || 'не сохранилось')}</span>`;
+    msg.innerHTML = `<span class="err">${esc(r.error || t('not saved'))}</span>`;
   }
 }
 
@@ -1387,7 +1385,7 @@ async function saveConfigForm(which) {
     .addEventListener('click', () => saveConfigForm(which));
 });
 
-/* ==================== инициализация ==================== */
+/* ==================== initialisation ==================== */
 
 buildWalletTab();
 
@@ -1404,7 +1402,7 @@ refreshOverview().then(() => {
   loadElements();
 });
 
-// Справочник элементов: один источник для мастера, MACE и кошелька.
+// Element catalogue: one source for the master, MACE and the wallet.
 let ELEMENT_LIST = [];
 async function loadElements() {
   const d = await api('/api/elements');
@@ -1414,7 +1412,7 @@ async function loadElements() {
   if (master) {
     master.innerHTML = ELEMENT_LIST.map((el) =>
       `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('')
-      + '<option value="__config__">Config.json — свой состав</option>';
+      + '<option value="__config__">' + t('Config.json - custom composition') + '</option>';
     master.value = ELEMENT_LIST.some((el) => el.symbol === 'Cu') ? 'Cu' : (ELEMENT_LIST[0] || {}).symbol;
   }
   const mace = $('#mace-element');
@@ -1425,27 +1423,27 @@ async function loadElements() {
   if (walletState && walletState.chains) {
     applyChains(walletState.chains, walletState.element);
   } else {
-    // до открытия кошелька показываем тот же список, что у мастера
+    // before a wallet is opened show the same list as the master has
     applyChains([], null);
   }
 }
 
-// подсказываем порт мастера из настроек (config.json → port)
+// suggest the master port from the settings (config.json -> port)
 api('/api/config').then((d) => {
   if (!d.ok) return;
   const p = d.config.port;
   const v = (p && typeof p === 'object' && 'value' in p) ? p.value : p;
-  if (v) $('#m-port').placeholder = `${v} (из настроек)`;
+  if (v) $('#m-port').placeholder = `${v} ${t('(from settings)')}`;
 });
 refreshNetwork();
 
-// Кошелёк — независимый клиент: пока вкладка открыта, он сам периодически
-// опрашивает известных мастеров (балансы, подтверждения, мемпул).
+// The wallet is an independent client: while the tab is open it periodically
+// polls known masters (balances, confirmations, mempool).
 setInterval(() => {
   if (activeTab === 'wallet' && walletState) refreshWallet();
 }, 5000);
 
-// список мастеров тоже обновляем — адреса могут появиться через gossip
+// the master list is refreshed too - addresses may appear via gossip
 setInterval(() => {
   if (activeTab === 'worker' || activeTab.startsWith('wallet')) refreshNetwork();
 }, 15000);
