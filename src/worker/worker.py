@@ -57,8 +57,13 @@ CLIENT = None
 def _http():
     """Клиент для запросов к мастеру: зашифрованный, если он настроен."""
     return CLIENT if CLIENT is not None else requests
-PEER_REFRESH_SEC = 60    # как часто спрашивать у мастеров адреса других мастеров
+PEER_REFRESH_SEC = 60    # как часто пинговать мастеров и обновлять список
 MAX_MASTERS = 32         # сколько адресов мастеров воркер готов держать
+# Ниже этого числа живых мастеров воркер просит у них ещё (get_masters):
+# воркер — клиент без порта, сам он новых мастеров не узнает.
+MIN_ALIVE_MASTERS = int(os.environ.get("WORKER_MIN_ALIVE_MASTERS") or 3)
+MASTER_ALIVE_SEC = int(os.environ.get("WORKER_MASTER_ALIVE_SEC") or 180)
+GOSSIP_PER_MASTER = 8    # сколько адресов просим у одного мастера
 HEARTBEAT_SEC = 30       # как часто сообщать мастеру «я жив» (в т.ч. во время расчёта)
 
 # src/worker/worker.py -> src/worker -> src -> корень репо
@@ -478,6 +483,93 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     return True, data
 
 
+_MASTER_STATE: dict[str, dict] = {}
+
+
+def _master_is_alive(url: str, now: float | None = None) -> bool:
+    now = time.time() if now is None else now
+    st = _MASTER_STATE.get(str(url)) or {}
+    last = float(st.get("last_ok") or 0.0)
+    return bool(last) and (now - last) <= MASTER_ALIVE_SEC
+
+
+def alive_masters(masters: list[str], limit: int = GOSSIP_PER_MASTER) -> list[str]:
+    """Живые мастера (свежие первыми) — для gossip-поля в сдаче."""
+    now = time.time()
+    alive = [u for u in masters if _master_is_alive(u, now)]
+    alive.sort(key=lambda u: -float(
+        (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
+    return alive[:limit]
+
+
+def refresh_masters(masters: list[str], logger) -> list[str]:
+    """Пингует мастеров, поднимает живых наверх и добирает новых через
+    get_masters, если живых мало.
+
+    Воркер не слушает порт: узнать о других мастерах он может только
+    спросив их у тех, кого уже знает.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    import netpolicy
+
+    now = time.time()
+
+    def ping(url):
+        try:
+            r = _http().get(url.rstrip("/") + "/chain/height", timeout=5)
+            ok = r.status_code == 200
+        except Exception:  # noqa: BLE001
+            ok = False
+        return url, ok
+
+    alive = []
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(masters)))) as ex:
+        for url, ok in ex.map(ping, masters):
+            st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
+            if ok:
+                st["last_ok"] = now
+                st["fails"] = 0
+                alive.append(url)
+            else:
+                st["fails"] = int(st.get("fails") or 0) + 1
+    alive.sort(key=lambda u: -float(
+        (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
+    dead = [u for u in masters if u not in alive]
+    ordered = alive + dead
+    if ordered != masters:
+        masters[:] = ordered
+    added = []
+    if len(alive) < MIN_ALIVE_MASTERS:
+        sources = alive or list(masters)[:2]
+        for src in sources:
+            urls = []
+            try:
+                r = _http().get(src.rstrip("/") + "/get_masters", timeout=5,
+                                params={"limit": GOSSIP_PER_MASTER})
+                if r.status_code == 200:
+                    urls = list((r.json() or {}).get("masters") or [])
+                else:
+                    r = _http().get(src.rstrip("/") + "/peers", timeout=5)
+                    urls = list((r.json() or {}).get("peers") or [])
+            except Exception:  # noqa: BLE001
+                continue
+            for raw in urls:
+                u = str(raw).strip().rstrip("/")
+                if (not u or u in masters or u in added
+                        or len(masters) + len(added) >= MAX_MASTERS):
+                    continue
+                if not netpolicy.url_allowed(u):
+                    logger.warning(f"Отвергнут адрес мастера из gossip: {u!r}")
+                    continue
+                added.append(u)
+    if added:
+        masters.extend(added)
+        logger.info(f"Узнал новых мастеров: {', '.join(added)}")
+    if dead:
+        logger.info(f"Мастера не ответили: {', '.join(dead)}")
+    return added
+
+
 def discover_peers(masters: list[str], logger) -> list[str]:
     """
     Обмен адресами с мастерами (как в p2p): спрашиваем у каждого известного
@@ -619,6 +711,7 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                     "success": True,
                     "data": ready_data,
                     "ready": True,
+                    "masters": alive_masters(masters),
                 }, timeout=180)
                 if sub.status_code != 200:
                     logger.warning(f"{url}: HTTP {sub.status_code}")
@@ -872,7 +965,7 @@ def main():
             try:
                 if time.time() - last_peer_refresh > PEER_REFRESH_SEC:
                     last_peer_refresh = time.time()
-                    discover_peers(masters, logger)
+                    refresh_masters(masters, logger)
 
                 url, rec, task, statuses = _fetch_task(
                     masters, worker_name, pubkey_hash, public_key, wallet,
@@ -935,6 +1028,9 @@ def main():
                         "struct_id": struct_id,
                         "success": success,
                         "data": send_data,
+                        # Воркер — клиент без порта: сеть узнаёт о живых
+                        # мастерах только через такие сдачи.
+                        "masters": alive_masters(masters),
                     }, timeout=180)
                     sub_resp.raise_for_status()
                     sub_data = sub_resp.json() or {}

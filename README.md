@@ -412,6 +412,10 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 
 **Квоты приёмок.** Готовый результат другого мастера (ready-путь) — это
 полный прогон CP2K за счёт принимающего узла, поэтому квота тройная:
+Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
+`MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
+`WORKER_MIN_ALIVE_MASTERS` (3), `WORKER_MASTER_ALIVE_SEC` (180).
+
 Новые лимиты узла: `MASTER_PEER_VERIFY_PER_HOUR` (60) и
 `MASTER_PEER_VERIFY_PER_PEER` (6) — пересчёт блока пира;
 `MASTER_REORG_DEADLINE_SEC` (900) — потолок реорга;
@@ -432,6 +436,24 @@ python3 src/wallet/wallet.py --wallet master --password root \
 
 Панель и API принимают произвольную policy: `POST /api/wallet/send` с полем
 `policy` (JSON того же вида) вместо `to`.
+
+### Как мастера и воркеры находят друг друга
+
+1. Мастер раз в `PEER_PING_INTERVAL` пингует каждого известного пира
+   (`GET /chain/height`). Живые (ответили за `PEER_ALIVE_SEC`) поднимаются
+   вверх списка и первыми идут в синк; мёртвые уходят вниз.
+2. Если живых меньше `PEER_MIN_ALIVE`, мастер спрашивает у них
+   `GET /get_masters?element=…&limit=…` — каждый отвечает списком своих
+   живых пиров. Адреса проверяются netpolicy и подписанным `/secure/hello`,
+   затем добавляются (до `MAX_PEERS`); не подтвердившиеся лежат в
+   `peers_candidates.json`.
+3. Воркер — клиент без порта: раз в минуту он пингует мастеров, поднимает
+   живых наверх и, если живых меньше `MIN_ALIVE_MASTERS`, спрашивает
+   `get_masters`.
+4. Со **каждой** сдачей результата воркер передаёт мастеру список известных
+   ему живых мастеров (поле `masters`). Мастер складывает их в кандидаты —
+   отдельного запроса к чужим адресам на каждую сдачу не делает (SSRF-проба
+   отложена до gossip-цикла).
 
 ### HTLC (атомарный своп)
 

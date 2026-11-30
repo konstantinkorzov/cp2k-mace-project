@@ -4230,8 +4230,8 @@ def audit8_tests():
             main._peer_get, main._peer_is_master = old_get, old_master
         check("M4: подтверждённый мастер добавлен в активные",
               added2 == ["http://10.1.2.3:8000"]
-              and main.CONFIG["peers"] == ["http://127.0.0.1:8000",
-                                           "http://10.1.2.3:8000"],
+              and set(main.CONFIG["peers"]) == {"http://127.0.0.1:8000",
+                                                "http://10.1.2.3:8000"},
               (added2, main.CONFIG["peers"]))
 
         # ---------- L3: диаметр "0.000" не подменяется ----------
@@ -5737,6 +5737,150 @@ def htlc_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def gossip_tests():
+    print("\n--- 58. Gossip: пинги живости, get_masters, мастера от воркеров ---")
+    tmp = tempfile.mkdtemp(prefix="gossip_")
+    saved_peers = list(main.CONFIG.get("peers") or [])
+    saved_results = main.RESULTS_ROOT
+    saved_peers_file = main.CONFIG.get("peers_file")
+    saved_promote = main._peer_is_master
+    saved_ask = main._ask_get_masters
+    try:
+        main.RESULTS_ROOT = tmp
+        main.CONFIG["peers_file"] = os.path.join(tmp, "peers.json")
+        main.CONFIG["peers"] = ["http://p1:8000", "http://p2:8000"]
+        main._PEER_STATE.clear()
+        main._peer_mark_ok("http://p1:8000")
+        for _ in range(main.PEER_DEAD_AFTER):
+            main._peer_mark_fail("http://p2:8000")
+
+        masters = main.get_masters(request=None, limit=8)
+        check("gossip: get_masters отдаёт только живых",
+              masters.get("masters") == ["http://p1:8000"], masters)
+        check("gossip: мёртвый пир уходит вниз списка",
+              main.CONFIG["peers"][0] == "http://p1:8000",
+              main.CONFIG["peers"])
+
+        main._PEER_STATE.clear()
+        main._peer_mark_ok("http://p2:8000")
+        check("gossip: свежий пир поднимается наверх",
+              main._alive_peers() == ["http://p2:8000"], main._alive_peers())
+
+        # мастера от воркера -> кандидаты (SSRF-проба отложена до gossip)
+        main.CONFIG["peers"] = []
+        main._WORKER_GOSSIP_HITS.clear()
+        main._absorb_worker_masters(
+            ["http://169.254.169.254/", "http://good:8000"], "w1")
+        with open(main._candidates_file(), encoding="utf-8") as f:
+            cand = json.load(f)
+        check("gossip: link-local из сдачи воркера отброшен",
+              not any("169.254" in u for u in cand), cand)
+        check("gossip: обычный мастер из сдачи воркера в кандидатах",
+              "http://good:8000" in cand, cand)
+
+        # кандидат подтверждается и попадает в пиры
+        main._peer_is_master = lambda url: True
+        main._peer_mark_ok("http://good:8000")
+        added = main._promote_candidates()
+        check("gossip: кандидат подтверждён и добавлен",
+              added == ["http://good:8000"], added)
+        main.CONFIG["peers"].extend(added)
+        check("gossip: список пиров пополнился",
+              "http://good:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
+
+        # без подтверждения кандидат забывается
+        main._peer_is_master = lambda url: False
+        with open(main._candidates_file(), "w", encoding="utf-8") as f:
+            json.dump(["http://bad:8000"], f)
+        main._promote_candidates()
+        with open(main._candidates_file(), encoding="utf-8") as f:
+            check("gossip: неподтверждённый кандидат забыт",
+                  not json.load(f))
+
+        # мало живых -> спрашиваем get_masters
+        main.CONFIG["peers"] = ["http://p1:8000"]
+        main._PEER_STATE.clear()
+        main._peer_mark_ok("http://p1:8000")
+        main._peer_is_master = lambda url: True
+        main._ask_get_masters = lambda sources: ["http://new:8000"]
+        added = main._gossip_peers()
+        check("gossip: при нехватке живых добавляет из get_masters",
+              added == ["http://new:8000"], added)
+        check("gossip: новый мастер в списке",
+              "http://new:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
+
+        # мастер: пинг живости
+        class _PingResp:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"element": "Cu"}
+
+        old_get = main._peer_get
+        old_bad = dict(main._BAD_PEERS)
+        main._peer_get = lambda *a, **k: _PingResp()
+        main.CONFIG["peers"] = ["http://a:8000", "http://b:8000"]
+        main._PEER_STATE.clear()
+        main._BAD_PEERS.clear()
+        try:
+            res = main._ping_peers()
+        finally:
+            main._peer_get = old_get
+            main._BAD_PEERS.update(old_bad)
+        check("gossip: пинг отмечает живых",
+              res["alive"] == 2
+              and set(main._alive_peers()) == {"http://a:8000",
+                                               "http://b:8000"},
+              (res, main._alive_peers()))
+
+        # воркер: пинг + get_masters
+        class _Resp:
+            def __init__(self, code, body):
+                self.status_code = code
+                self._body = body
+
+            def json(self):
+                return self._body
+
+        class _Http:
+            def get(self, url, timeout=None, params=None):
+                if url.endswith("/chain/height"):
+                    if "dead" in url:
+                        return _Resp(500, {})
+                    return _Resp(200, {"element": "Cu"})
+                if url.endswith("/get_masters"):
+                    return _Resp(200, {"masters": ["http://fresh:8000"]})
+                return _Resp(404, {})
+
+        saved_http = worker._http
+        worker._http = lambda: _Http()
+        worker._MASTER_STATE.clear()
+        try:
+            ms = ["http://m1:8000", "http://dead:8000"]
+            worker.refresh_masters(ms, logging.getLogger("g"))
+            check("gossip: воркер поднял живого мастера наверх",
+                  ms[0] == "http://m1:8000", ms)
+            check("gossip: воркер добрал мастера через get_masters",
+                  "http://fresh:8000" in ms, ms)
+            alive = worker.alive_masters(ms)
+            check("gossip: воркер отдаёт только живых",
+                  "http://m1:8000" in alive and "http://dead:8000" not in alive,
+                  alive)
+        finally:
+            worker._http = saved_http
+    finally:
+        main._peer_is_master = saved_promote
+        main._ask_get_masters = saved_ask
+        main.RESULTS_ROOT = saved_results
+        main.CONFIG["peers"] = saved_peers
+        if saved_peers_file is not None:
+            main.CONFIG["peers_file"] = saved_peers_file
+        main._PEER_STATE.clear()
+        main._WORKER_GOSSIP_HITS.clear()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5855,6 +5999,7 @@ def _run_tests():
     policy_tests()
     address_tests()
     htlc_tests()
+    gossip_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

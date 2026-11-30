@@ -3709,6 +3709,9 @@ class TaskResult(BaseModel):
     success: bool
     data: dict = None
     ready: bool = False     # результат готов, задача выдана другим мастером
+    # Воркер — клиент без порта: вместе со сдачей он отдаёт известных ему
+    # живых мастеров, чтобы сеть узнавала о них без отдельного gossip.
+    masters: list[str] | None = None
 
 
 @app.post("/submit-result")
@@ -3729,6 +3732,7 @@ def submit_result(result: TaskResult):
         return {"status": "rejected", "reason": "недопустимый struct_id"}
     _auth_worker(w_id, result.session)
     _rate_limit("submit", str(w_id))
+    _absorb_worker_masters(result.masters, str(w_id))
 
     # ---------- готовый результат от воркера (задание было у другого мастера) ----------
     if result.ready:
@@ -3987,6 +3991,16 @@ MAX_GOSSIP_ADD = 8             # сколько новых принимаем з
 # исходящий HTTP-проверка (blind SSRF + минуты занятости) — аудит-12, M-03.
 MAX_GOSSIP_CANDIDATES = 8
 PEER_GOSSIP_INTERVAL = 120     # как часто обмениваться адресами с пирами
+# Живость пиров: пинг раз в минуту, живой — если отвечал последние 3 минуты.
+# Мёртвые уходят вниз списка, вверх — те, кто отвечал недавно.
+PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
+PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
+PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
+PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
+# Сколько адресов мастеров принимаем из сдачи воркера и как часто (потолок
+# нужен: иначе сдача результата превращается в канал SSRF-проб).
+WORKER_GOSSIP_MAX = 8
+WORKER_GOSSIP_PER_HOUR = 60
 # Наблюдаемые в dft.json должны воспроизводиться пиром: пересчёт идёт от ТОЙ ЖЕ
 # плотности тем же CP2K, поэтому допуски на порядок жёстче, чем для энергии.
 PEER_TOL_GAP_EV = 0.01
@@ -4882,6 +4896,212 @@ def _peer_is_master(url: str) -> bool:
         return False
 
 
+# Живость пиров: адрес -> {last_ok, fails}. В памяти: после рестарта
+# живость неизвестна, и пинг-цикл наполняет её заново.
+_PEER_STATE: dict[str, dict] = {}
+_PEER_STATE_LOCK = threading.Lock()
+_WORKER_GOSSIP_HITS: list[float] = []
+
+
+def _peer_key(url: str) -> str:
+    return _normalize_peer(str(url))
+
+
+def _peer_mark_ok(url: str) -> None:
+    key = _peer_key(url)
+    with _PEER_STATE_LOCK:
+        st = _PEER_STATE.setdefault(key, {"last_ok": 0.0, "fails": 0})
+        st["last_ok"] = time.time()
+        st["fails"] = 0
+
+
+def _peer_mark_fail(url: str) -> None:
+    key = _peer_key(url)
+    with _PEER_STATE_LOCK:
+        st = _PEER_STATE.setdefault(key, {"last_ok": 0.0, "fails": 0})
+        st["fails"] = int(st.get("fails") or 0) + 1
+
+
+def _peer_is_alive(url: str, now: float | None = None) -> bool:
+    key = _peer_key(url)
+    now = time.time() if now is None else now
+    with _PEER_STATE_LOCK:
+        st = _PEER_STATE.get(key) or {}
+        last = float(st.get("last_ok") or 0.0)
+        fails = int(st.get("fails") or 0)
+    if fails >= PEER_DEAD_AFTER:
+        return False
+    return bool(last) and (now - last) <= PEER_ALIVE_SEC
+
+
+def _alive_peers(now: float | None = None) -> list[str]:
+    now = time.time() if now is None else now
+    return [p for p in (CONFIG.get("peers") or []) if _peer_is_alive(p, now)]
+
+
+def _order_peers() -> None:
+    """Живые — наверх (свежие первыми), мёртвые — в конец; и в peers.json."""
+    now = time.time()
+    peers = list(CONFIG.get("peers") or [])
+    if not peers:
+        return
+
+    def rank(url):
+        key = _peer_key(url)
+        with _PEER_STATE_LOCK:
+            st = _PEER_STATE.get(key) or {}
+            last = float(st.get("last_ok") or 0.0)
+            fails = int(st.get("fails") or 0)
+        alive = last and (now - last) <= PEER_ALIVE_SEC and fails < PEER_DEAD_AFTER
+        return (0 if alive else 1, -last)
+
+    ordered = sorted(peers, key=rank)
+    if ordered != peers:
+        CONFIG["peers"] = ordered
+        try:
+            _persist_peers(ordered)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _ping_peers() -> dict:
+    """Параллельно пингует известных мастеров и переставляет список."""
+    now = time.time()
+    peers = [p for p in (CONFIG.get("peers") or [])
+             if _BAD_PEERS.get(_normalize_peer(p), 0) <= now]
+    if not peers:
+        return {"alive": 0, "total": 0}
+
+    def one(peer):
+        try:
+            r = _peer_get(f"{peer}/chain/height", timeout=5)
+            if r.status_code == 200 and (r.json() or {}).get("element") == CONFIG["element"]:
+                return peer, True
+        except Exception:  # noqa: BLE001
+            pass
+        return peer, False
+
+    from concurrent.futures import ThreadPoolExecutor
+    ok = 0
+    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
+        for peer, alive in ex.map(one, peers):
+            if alive:
+                _peer_mark_ok(peer)
+                ok += 1
+            else:
+                _peer_mark_fail(peer)
+    _order_peers()
+    return {"alive": ok, "total": len(peers)}
+
+
+def _peer_ping_loop(interval: int = PEER_PING_INTERVAL):
+    while True:
+        time.sleep(interval)
+        try:
+            res = _ping_peers()
+            print(f"[Peer] пинг: живых {res['alive']}/{res['total']}",
+                  flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Peer] пинг ошибка: {e}")
+
+
+def _absorb_worker_masters(urls, worker_id: str) -> None:
+    """Сдача воркера может принести адреса мастеров (воркер — только клиент).
+
+    Не проверяем их здесь: запрос к чужому адресу — это SSRF-проба, и делать
+    её на каждый /submit-result нельзя. Складываем в кандидаты, а gossip-цикл
+    проверяет их подписанным /secure/hello не чаще, чем раз в цикл.
+    """
+    if not urls:
+        return
+    import netpolicy
+    now = time.time()
+    with _PEER_STATE_LOCK:
+        _WORKER_GOSSIP_HITS[:] = [t for t in _WORKER_GOSSIP_HITS
+                                  if now - t < 3600]
+        if len(_WORKER_GOSSIP_HITS) >= WORKER_GOSSIP_PER_HOUR:
+            return
+    known = {_normalize_peer(p) for p in (CONFIG.get("peers") or [])}
+    add = []
+    for raw in list(urls)[:WORKER_GOSSIP_MAX]:
+        url = _normalize_peer(str(raw))
+        if not url or url in known or url in add:
+            continue
+        if not netpolicy.url_allowed(url):
+            continue
+        add.append(url)
+    if not add:
+        return
+    _persist_candidates(add)
+    with _PEER_STATE_LOCK:
+        _WORKER_GOSSIP_HITS.extend([now] * len(add))
+    print(f"[Peer] воркер {worker_id}: кандидаты в мастера {', '.join(add)}")
+
+
+def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
+    """Проверяет кандидатов (от воркеров/прошлого gossip) и добавляет живых."""
+    import netpolicy
+    path = _candidates_file()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            urls = [str(u) for u in (json.load(f) or [])]
+    except (OSError, ValueError):
+        return []
+    known = {_normalize_peer(p) for p in (CONFIG.get("peers") or [])}
+    added, remaining = [], []
+    for url in urls:
+        normalized = _normalize_peer(url)
+        if not normalized or normalized in known:
+            continue
+        if len(added) >= limit or len(known) + len(added) >= MAX_PEERS:
+            remaining.append(url)
+            continue
+        if not netpolicy.url_allowed(normalized):
+            continue
+        if _peer_is_master(normalized):
+            added.append(normalized)
+            known.add(normalized)
+            _peer_mark_ok(normalized)
+        # не подтвердился — забываем: если он жив, его снова пришлют
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(remaining, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return added
+
+
+def _ask_get_masters(sources: list[str]) -> list[str]:
+    """get_masters у мастеров; /peers — запасной путь для старых версий."""
+    import netpolicy
+    out: list[str] = []
+    for peer in sources:
+        urls = []
+        try:
+            r = _peer_get(f"{peer}/get_masters", timeout=5,
+                          params={"element": CONFIG["element"],
+                                  "limit": MAX_GOSSIP_ADD})
+            body = (r.json() or {}) if r.status_code == 200 else {}
+            if "masters" in body:
+                urls = list(body.get("masters") or [])
+            else:
+                # старый мастер без get_masters — спрашиваем /peers
+                r = _peer_get(f"{peer}/peers", timeout=5)
+                urls = list((r.json() or {}).get("peers") or [])
+        except Exception:  # noqa: BLE001
+            continue
+        for raw in urls[:MAX_PEERS * 2]:
+            normalized = _normalize_peer(str(raw))
+            if not normalized or normalized in out:
+                continue
+            if not netpolicy.url_allowed(normalized):
+                continue
+            out.append(normalized)
+            if len(out) >= MAX_GOSSIP_CANDIDATES * 2:
+                return out
+    return out
+
+
 def _candidates_file() -> str:
     return os.path.join(RESULTS_ROOT, "peers_candidates.json")
 
@@ -4905,62 +5125,41 @@ def _persist_candidates(urls: list[str]) -> None:
 
 
 def _gossip_peers() -> list[str]:
-    """Обмен адресами с пирами: проверенный адрес добавляется в активные.
+    """Обмен адресами: кандидаты + get_masters, если живых мало.
 
-    Адрес приходит от чужого узла, поэтому две проверки:
-      1) netpolicy — только http(s), без link-local/облачных метаданных;
-      2) подписанный /secure/hello — это действительно наш мастер, а не
-         произвольный внутренний сервис (защита от слепого SSRF).
-    Не подтвердившиеся адреса складываются в candidates и не опрашиваются.
+    Адрес приходит от чужого узла, поэтому две проверки: netpolicy и
+    подписанный /secure/hello (это действительно наш мастер, а не
+    произвольный внутренний сервис). Не подтвердившиеся — отбрасываются.
     """
-    import netpolicy
-
     now = time.time()
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
-             if _BAD_PEERS.get(p, 0) <= now]
-    added: list[str] = []
+             if _BAD_PEERS.get(_normalize_peer(p), 0) <= now]
+    added = _promote_candidates()
     candidates: list[str] = []
-    # Ответ /peers — данные чужого узла: без лимита один пир добавлял 5000
-    # адресов, и мастер часами опрашивал их под BUSY (аудит-11, F-04).
-    max_add = MAX_GOSSIP_ADD
-    for peer in list(known):
-        if len(known) + len(added) >= MAX_PEERS:
-            break
-        try:
-            # /admin/* снаружи закрыт (401), поэтому спрашиваем публичный
-            # /peers; админский путь оставлен запасным для localhost.
-            r = _peer_get(f"{peer}/peers")
-            if r.status_code != 200:
-                continue
-            remote = list(r.json().get("peers") or [])[:MAX_PEERS * 2]
-        except Exception:  # noqa: BLE001
-            continue
-        if len(added) >= max_add:
-            break
-        for url in remote:
-            if len(added) >= max_add or len(known) + len(added) >= MAX_PEERS:
+    alive = [p for p in known if _peer_is_alive(p, now)]
+    if len(alive) < PEER_MIN_ALIVE:
+        # Мало живых — широковещательно просим список у тех, кто известен.
+        sources = alive or known[:MAX_GOSSIP_CANDIDATES]
+        for url in _ask_get_masters(sources):
+            if len(added) >= MAX_GOSSIP_ADD or len(known) + len(added) >= MAX_PEERS:
                 break
-            normalized = _normalize_peer(url)
-            if (not normalized or normalized in known
-                    or normalized in added or normalized in candidates):
+            if url in known or url in added or url in candidates:
                 continue
-            if not netpolicy.url_allowed(normalized):
-                print(f"[Peer] отвергнут адрес из gossip: {normalized!r}")
-                continue
-            if len(candidates) >= MAX_GOSSIP_CANDIDATES:
-                break
-            if not _peer_is_master(normalized):
-                candidates.append(normalized)
-                continue
-            added.append(normalized)
+            if _peer_is_master(url):
+                added.append(url)
+                _peer_mark_ok(url)
+            elif len(candidates) < MAX_GOSSIP_CANDIDATES:
+                # Не подтвердился подписью — в кандидаты, но не в активные:
+                # он может быть мастером, который сейчас недоступен.
+                candidates.append(url)
     if added:
-        CONFIG["peers"] = known + added
+        CONFIG["peers"] = list(CONFIG.get("peers") or []) + added
         _persist_peers(CONFIG["peers"])
-        print(f"[Peer] узнал новые адреса мастеров: {', '.join(added)}")
+        print(f"[Peer] узнал новые адреса мастеров: {', '.join(added)}",
+              flush=True)
     if candidates:
         _persist_candidates(candidates)
-        print(f"[Peer] не подтвердились как мастера (в кандидатах): "
-              f"{', '.join(candidates)}")
+    _order_peers()
     return added
 
 
@@ -5296,6 +5495,35 @@ def peers_public(request: Request = None):
     height, _sha = _local_head()
     peers = [str(p) for p in (CONFIG.get("peers") or []) if str(p).strip()]
     return {"element": CONFIG["element"], "height": height, "peers": peers}
+
+
+@app.get("/get_masters")
+def get_masters(request: Request = None, element: str | None = None,
+                limit: int = 8):
+    """Живые мастера для воркеров и пиров (gossip/Gnutella-подобный обмен).
+
+    Отдаём только тех, кто ответил на пинг не позже PEER_ALIVE_SEC, свежих —
+    первыми. Воркер — клиент без порта, поэтому узнавать мастеров ему больше
+    негде.
+    """
+    if request is not None and not _ip_rate_ok(
+            "get_masters", _client_ip(request), PEERS_PER_MIN):
+        raise HTTPException(status_code=429,
+                            detail=f"слишком много запросов: не больше "
+                                   f"{PEERS_PER_MIN} в минуту")
+    if element and element != CONFIG["element"]:
+        raise HTTPException(status_code=404,
+                            detail=f"элемент {element} не поддерживается")
+    now = time.time()
+    alive = [p for p in (CONFIG.get("peers") or [])
+             if _peer_is_alive(p, now)]
+    with _PEER_STATE_LOCK:
+        alive.sort(key=lambda p: -float(
+            (_PEER_STATE.get(_peer_key(p)) or {}).get("last_ok") or 0.0))
+    limit = max(1, min(int(limit or 8), 32))
+    h, _sha = _local_head()
+    return {"element": CONFIG["element"], "height": h,
+            "masters": alive[:limit]}
 
 
 @app.get("/chain/height")
@@ -5832,6 +6060,7 @@ def _main_impl():
     threading.Thread(target=_watchdog_loop, daemon=True).start()
     threading.Thread(target=_mempool_flush_loop, daemon=True).start()
     threading.Thread(target=_gossip_loop, daemon=True).start()
+    threading.Thread(target=_peer_ping_loop, daemon=True).start()
     threading.Thread(target=_blob_gc_loop, daemon=True).start()
     try:
         _export_frames_from_chain()
