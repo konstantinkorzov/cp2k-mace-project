@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
 """
-Индекс цепочки на SQLite (stdlib, без внешних зависимостей).
+SQLite chain index (stdlib, no external dependencies).
 
-Зачем: `chain.list_blocks()` раньше на КАЖДЫЙ вызов читал все zip-блоки и
-считал sha256 каждого файла — O(размер цепочки × размер блока). Теперь это
-SELECT, а файл читается один раз: когда блок появился или изменился
-(размер/mtime).
+Why: `chain.list_blocks()` used to read every zip block and compute the sha256
+of every file on EVERY call - O(chain size x block size). Now it is a SELECT,
+and a file is read once: when the block appears or changes (size/mtime).
 
-Источник правды — по-прежнему ФАЙЛЫ. Индекс производный: его можно удалить,
-он соберётся заново; при любой ошибке SQLite данные берутся из файлов
-напрямую (см. _from_files), так что недоступность индекса не ломает узел.
+The source of truth is still the FILES. The index is derived: it can be
+deleted and rebuilt, and on any SQLite error the data is taken from files
+directly (see _from_files), so an unavailable index does not break the node.
 
-Почему SQLite, а не LevelDB/LMDB (как в Bitcoin): у нас порядок сотни тысяч
-строк, а нужны транзакции, агрегаты (балансы по адресам) и выборка по seq —
-это ровно SQL. Нативная KV-библиотека потребовала бы сборки под каждую
-платформу и не дала бы ничего при нашем объёме.
+Why SQLite rather than LevelDB/LMDB (as in Bitcoin): we have hundreds of
+thousands of rows and need transactions, aggregates (balances per address) and
+selection by seq - exactly SQL. A native KV library would require building for
+every platform and would give nothing at our scale.
 """
 
 import hashlib
@@ -27,20 +26,21 @@ import time
 INDEX_NAME = "index.db"
 SCHEMA_VERSION = "2"
 
-# Один замок на все операции с индексом в процессе: SQLite сам сериализует
-# записи, но нам нужно ещё и «прочитать-сравнить-записать» делать атомарно.
+# One lock for all index operations in the process: SQLite serializes writes
+# itself, but we also need "read-compare-write" to be atomic.
 _LOCK = threading.RLock()
 
-# Кэш списка блоков: list_blocks вызывается на КАЖДЫЙ next_seq/previous_hash/
-# _local_head, а раньше каждый раз делал scandir всего каталога, BEGIN IMMEDIATE
-# и SELECT * под глобальным замком (аудит-19, H-02). Файлы меняются только
-# через наш же процесс (write_block/приём блока/реорг), поэтому кэш
-# инвалидируется явно; TTL — страховка на случай правок снаружи.
+# Block list cache: list_blocks is called on EVERY next_seq/previous_hash/
+# _local_head, and used to run a scandir of the whole directory, BEGIN
+# IMMEDIATE and SELECT * under the global lock (audit 19, H-02). Files change
+# only through our own process (write_block/block acceptance/reorg), so the
+# cache is invalidated explicitly; the TTL is a safeguard against outside
+# edits.
 _CACHE: dict[str, tuple[float, int | None, list[dict], dict[int, dict]]] = {}
 _CACHE_TTL = 2.0
-# Кэшируем только большие цепочки: маленькая и так читается за миллисекунды,
-# а тесты и админ-операции правят файлы блока напрямую (перезапись zip) — для
-# них поведение должно оставаться «файл = истина» без задержки.
+# Only large chains are cached: a small one is read in milliseconds anyway, and
+# tests and admin operations edit block files directly (rewriting a zip) - for
+# them the behaviour must stay "file is truth" without delay.
 _CACHE_MIN_BLOCKS = 200
 _CACHE_LOCK = threading.Lock()
 
@@ -54,7 +54,7 @@ def _dir_sig(element_dir: str) -> int | None:
 
 
 def invalidate(element_dir: str) -> None:
-    """Забыть кэш списка блоков (после записи/удаления/перемещения файла)."""
+    """Forget the block list cache (after writing/removing/moving a file)."""
     key = os.path.abspath(str(element_dir))
     with _CACHE_LOCK:
         _CACHE.pop(key, None)
@@ -64,7 +64,7 @@ def db_path(element_dir: str) -> str:
     return os.path.join(element_dir, INDEX_NAME)
 
 
-# ---------------------------------------------------------------- схема
+# ---------------------------------------------------------------- schema
 def _open_db(path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(path, timeout=5.0)
     conn.row_factory = sqlite3.Row
@@ -93,26 +93,26 @@ def _open_db(path: str) -> sqlite3.Connection:
             conn.execute("INSERT INTO meta(key, value) VALUES('schema', ?)",
                          (SCHEMA_VERSION,))
         elif str(row[0]) != SCHEMA_VERSION:
-            # Индекс производный: схема сменилась — пусть _connect пересоздаст.
+            # The index is derived: the schema changed - let _connect recreate.
             raise sqlite3.DatabaseError(
                 f"index schema {row[0]} != {SCHEMA_VERSION}")
     return conn
 
 
 def _connect(element_dir: str) -> sqlite3.Connection:
-    """Подключение к индексу; битый файл пересоздаётся.
+    """Connect to the index; a corrupt file is recreated.
 
-    Раньше fallback был только в list_blocks: испорченный index.db давал
-    DatabaseError в utxo_view/utxo_set/balances, узел стартовал, но не мог
-    ни принять tx, ни собрать блок (аудит-13, M-1). Индекс производный —
-    удалить и создать заново безопасно.
+    The fallback used to exist only in list_blocks: a corrupt index.db raised
+    DatabaseError in utxo_view/utxo_set/balances, the node started but could
+    neither accept a tx nor build a block (audit 13, M-1). The index is
+    derived - deleting and recreating it is safe.
     """
     path = db_path(element_dir)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     try:
         return _open_db(path)
     except (sqlite3.DatabaseError, RuntimeError) as e:
-        print(f"[Index] индекс повреждён ({e}) — пересоздаю")
+        print(f"[Index] index corrupted ({e}) - recreating")
         for suffix in ("", "-wal", "-shm"):
             try:
                 os.remove(path + suffix)
@@ -121,9 +121,9 @@ def _connect(element_dir: str) -> sqlite3.Connection:
         return _open_db(path)
 
 
-# ---------------------------------------------------------------- файлы
+# ---------------------------------------------------------------- files
 def _scan(directory: str) -> dict[str, tuple[int, int]]:
-    """name -> (size, mtime_ns) для файлов, похожих на блок."""
+    """name -> (size, mtime_ns) for files that look like blocks."""
     out = {}
     try:
         with os.scandir(directory) as it:
@@ -141,7 +141,7 @@ def _scan(directory: str) -> dict[str, tuple[int, int]]:
 
 
 def _signature(chain, path: str) -> tuple[str, int, str, str] | None:
-    """(system, n_atoms, block_id, sha256) блока; None — имя не по формату."""
+    """(system, n_atoms, block_id, sha256) of a block; None - bad file name."""
     name = os.path.basename(path)
     m = chain.BLOCK_NAME_RE.match(name)
     if not m or not chain.SYSTEM_RE.match(m.group(2)):
@@ -151,7 +151,7 @@ def _signature(chain, path: str) -> tuple[str, int, str, str] | None:
 
 
 def _from_files(element_dir: str) -> list[dict]:
-    """Резервный путь: читаем файлы как до появления индекса."""
+    """Fallback path: read files as before the index existed."""
     import chain
 
     d = chain.blocks_dir(element_dir)
@@ -171,10 +171,10 @@ def _from_files(element_dir: str) -> list[dict]:
     return out
 
 
-# ---------------------------------------------------------------- синхронизация
+# ---------------------------------------------------------------- sync
 def _sync(conn: sqlite3.Connection, element_dir: str,
           seen: dict[str, tuple[int, int]]) -> None:
-    """Приводит таблицу blocks в соответствие с файлами на диске."""
+    """Bring the blocks table in line with the files on disk."""
     import chain
 
     conn.execute("BEGIN IMMEDIATE")
@@ -202,8 +202,9 @@ def _sync(conn: sqlite3.Connection, element_dir: str,
                 (name, int(m.group(1)), system, n_atoms, block_id, sha,
                  seen[name][0], seen[name][1]))
         if add or gone or changed:
-            # Файлы менялись — только теперь имеет смысл сверять применённую
-            # часть UTXO: подмена блока в середине не меняет верхушку.
+            # Files changed - only now does it make sense to verify the applied
+            # part of UTXO: swapping a block in the middle does not change the
+            # head.
             _verify_applied_digest(conn)
         conn.execute("COMMIT")
     except Exception:
@@ -212,12 +213,11 @@ def _sync(conn: sqlite3.Connection, element_dir: str,
 
 
 def list_blocks(element_dir: str) -> list[dict]:
-    """Список блоков (по возрастанию seq) — как chain.list_blocks().
+    """Block list (ascending seq) - like chain.list_blocks().
 
-    Отдаёт кэшированный список, если он свежий: на 100k блоков прежний путь
-    (scandir + SELECT *) стоил ~1.3 с на запрос и держал write-lock
-    (аудит-19, H-02). Список неизменяемый: копию делает вызывающий, если
-    собирается править.
+    Returns the cached list when fresh: at 100k blocks the old path (scandir +
+    SELECT *) cost ~1.3 s per request and held the write lock (audit 19, H-02).
+    The list is immutable: the caller copies it if it is going to modify it.
     """
     key = os.path.abspath(str(element_dir))
     now = time.time()
@@ -235,7 +235,7 @@ def list_blocks(element_dir: str) -> list[dict]:
 
 
 def block_by_seq(element_dir: str, seq: int) -> dict | None:
-    """Блок по номеру за O(1) — без сканирования списка."""
+    """Block by number in O(1) - without scanning the list."""
     key = os.path.abspath(str(element_dir))
     now = time.time()
     sig = _dir_sig(key)
@@ -248,7 +248,7 @@ def block_by_seq(element_dir: str, seq: int) -> dict | None:
         hit = _CACHE.get(key)
         if hit:
             return hit[3].get(int(seq))
-    # Маленькая цепочка не кэшируется — ищем по списку (он уже прочитан).
+    # A small chain is not cached - search the list (already read).
     want = int(seq)
     for b in blocks:
         if b["seq"] == want:
@@ -257,13 +257,13 @@ def block_by_seq(element_dir: str, seq: int) -> dict | None:
 
 
 def head_block(element_dir: str) -> dict | None:
-    """Последний блок или None."""
+    """Last block or None."""
     blocks = list_blocks(element_dir)
     return blocks[-1] if blocks else None
 
 
 def _list_blocks_compute(element_dir: str) -> list[dict]:
-    """Полный путь: сверка индекса с файлами (scandir + SQLite)."""
+    """Full path: reconcile the index with files (scandir + SQLite)."""
     import chain
 
     d = chain.blocks_dir(element_dir)
@@ -285,13 +285,13 @@ def _list_blocks_compute(element_dir: str) -> list[dict]:
                for r in rows]
         return out
     except Exception as e:  # noqa: BLE001
-        print(f"[Index] ! индекс недоступен ({type(e).__name__}: {e}) — "
-              f"читаю блоки напрямую")
+        print(f"[Index] ! index unavailable ({type(e).__name__}: {e}) - "
+              f"reading blocks directly")
         return _from_files(element_dir)
 
 
 def rebuild(element_dir: str) -> dict:
-    """Сносит index.db и строит заново. Возвращает {blocks: N}."""
+    """Delete index.db and build it again. Returns {blocks: N}."""
     path = db_path(element_dir)
     for suffix in ("", "-wal", "-shm"):
         try:
@@ -312,11 +312,11 @@ def _meta(conn) -> dict:
 
 
 def _set_applied(conn, seq: int, block_id: str) -> None:
-    """Запоминает, до какой высоты применён UTXO, и цепной дайджест блоков.
+    """Remember up to which height UTXO is applied, plus a chained digest.
 
-    applied_digest = H(...H(H(0‖block_id_1)‖block_id_2)...) по применённым
-    блокам. Без него проверялась только верхушка: подмена среднего блока с
-    пересчётом его block_id давала неверные балансы до рестарта (аудит-9, L2).
+    applied_digest = H(...H(H(0||block_id_1)||block_id_2)...) over the applied
+    blocks. Without it only the head was checked: replacing a middle block and
+    recomputing its block_id gave wrong balances until a restart (audit 9, L2).
     """
     seq = int(seq)
     if seq <= 0:
@@ -354,11 +354,11 @@ def _utxo_totals(conn) -> tuple[int, int]:
 
 
 def _totals_bad(conn) -> bool:
-    """Логическая порча UTXO (строки удалены/подменены) — раз в 30 с.
+    """Logical UTXO corruption (rows deleted/replaced) - once per 30 s.
 
-    Применённые блоки не менялись, поэтому applied_digest молчит, а балансы
-    уже неверны (аудит-14, M-02). Инвариант count/sum дешёв в SQLite и ловит
-    это без чтения zip.
+    The applied blocks did not change, so applied_digest says nothing, while
+    balances are already wrong (audit 14, M-02). The count/sum invariant is
+    cheap in SQLite and catches this without reading zips.
     """
     now = time.time()
     meta = _meta(conn)
@@ -368,7 +368,7 @@ def _totals_bad(conn) -> bool:
     conn.execute("INSERT INTO meta(key, value) VALUES('utxo_checked_at', ?) "
                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                  (str(now),))
-    conn.commit()          # _ensure_synced дальше откроет BEGIN IMMEDIATE
+    conn.commit()          # _ensure_synced will open BEGIN IMMEDIATE next
     if "utxo_count" not in meta:
         n, s = _utxo_totals(conn)
         _set_totals(conn, n, s)
@@ -377,33 +377,33 @@ def _totals_bad(conn) -> bool:
     got = _utxo_totals(conn)
     want = (int(meta.get("utxo_count") or 0), int(meta.get("utxo_sum") or 0))
     if got != want:
-        print(f"[Index] UTXO: инвариант не сходится (индекс {want}, "
-              f"таблица {got}) — перестраиваю")
+        print(f"[Index] UTXO: invariant mismatch (index {want}, "
+              f"table {got}) - rebuilding")
         return True
     return False
 
 
 def _reset_utxo(conn) -> None:
-    """Сбрасывает UTXO-таблицу: следующий _ensure_synced перестроит её."""
+    """Reset the UTXO table: the next _ensure_synced rebuilds it."""
     conn.execute("DELETE FROM utxo")
     _set_totals(conn, 0, 0)
     _set_applied(conn, 0, ZERO_HASH)
 
 
 def _verify_applied_digest(conn) -> None:
-    """Ловит подмену ЛЮБОГО применённого блока, а не только верхушки.
+    """Catch replacement of ANY applied block, not only the head.
 
-    applied_id сверяет лишь последний блок: заменив блок в середине (и
-    пересчитав его block_id), можно получить неверные балансы до перезапуска
-    (аудит-9, L2). Цена — O(n) хэширования строк, и только когда файлы на
-    диске изменились (вызывается из _sync).
+    applied_id checks only the last block: replacing a block in the middle
+    (and recomputing its block_id) yields wrong balances until restart
+    (audit 9, L2). The cost is O(n) row hashing, and only when files on disk
+    changed (called from _sync).
     """
     applied = int(_meta(conn).get("applied_seq") or 0)
     if applied <= 0:
         return
     want = str(_meta(conn).get("applied_digest") or "")
     if not want:
-        _reset_utxo(conn)          # индекс старого формата: перестроим один раз
+        _reset_utxo(conn)          # old-format index: rebuild once
         return
     rows = conn.execute("SELECT seq, block_id FROM blocks WHERE seq <= ? "
                         "ORDER BY seq", (applied,)).fetchall()
@@ -415,7 +415,7 @@ def _verify_applied_digest(conn) -> None:
         digest = hashlib.sha256(bytes.fromhex(digest)
                                 + bytes.fromhex(str(r["block_id"]))).hexdigest()
     if digest != want:
-        print("[Index] UTXO: применённые блоки изменились — перестраиваю")
+        print("[Index] UTXO: applied blocks changed - rebuilding")
         _reset_utxo(conn)
 
 
@@ -423,7 +423,7 @@ _SQLITE_INT_MAX = 2 ** 63 - 1
 
 
 def _entry_of(row) -> dict:
-    """Строка индекса -> запись UTXO (policy/owners из JSON-колонок)."""
+    """Index row -> UTXO entry (policy/owners from JSON columns)."""
     try:
         policy = json.loads(row["policy"]) if row["policy"] else {}
     except (ValueError, TypeError):
@@ -446,8 +446,9 @@ def _row_of(out: dict) -> tuple[int, str, str, str] | None:
     if not isinstance(out, dict):
         return None
     value = out.get("value")
-    # Значение вне INT64 не должно ронять индекс исключением до консенсусной
-    # проверки (аудит-7, I2): кладём 0, блок всё равно отклонится по пределу.
+    # A value outside INT64 must not make the index raise before the consensus
+    # check (audit 7, I2): store 0, the block will be rejected by the limit
+    # anyway.
     value = value if (type(value) is int and 0 <= value <= _SQLITE_INT_MAX) else 0
     policy = out.get("policy")
     if not isinstance(policy, dict):
@@ -463,7 +464,7 @@ def _row_of(out: dict) -> tuple[int, str, str, str] | None:
 
 
 def _apply_tx(conn, tx: dict, height: int) -> tuple[int, int]:
-    """Применяет транзакцию к utxo и возвращает (Δcount, Δsum)."""
+    """Apply a transaction to utxo and return (dcount, dsum)."""
     import chain
 
     if not isinstance(tx, dict):
@@ -508,11 +509,11 @@ def _apply_block(conn, path: str, seq: int, block_id: str) -> None:
     try:
         txs = chain.read_block_txs(path)
     except Exception as e:  # noqa: BLE001
-        # Битый блок молча выпадать из UTXO не должен: мастер обязан
-        # отказаться собирать новые блоки на неверном взгляде.
+        # A broken block must not silently drop out of UTXO: the master must
+        # refuse to build new blocks on a wrong view.
         chain.BROKEN_BLOCKS.add(path)
-        print(f"[Index] ✗ блок {os.path.basename(path)} не читается ({e}) — "
-              f"новые блоки строить нельзя, нужен verify_chain/восстановление")
+        print(f"[Index] FAIL block {os.path.basename(path)} is unreadable ({e}) - "
+              f"new blocks cannot be built, verify_chain/recovery needed")
         txs = []
     dn = ds = 0
     for tx in txs:
@@ -524,11 +525,10 @@ def _apply_block(conn, path: str, seq: int, block_id: str) -> None:
 
 
 def _check_readable(blocks: list[dict]) -> None:
-    """Проверка целостности, когда нумерация блоков уже с дырками.
+    """Integrity check when block numbering already has holes.
 
-    В здоровой цепочке этот путь не выполняется (он O(n) по чтению zip):
-    вызывается только когда раскладка высот не 1..N, то есть UTXO всё равно
-    нельзя считать доверенным.
+    In a healthy chain this path never runs (it is O(n) in zip reads): it is
+    called only when heights are not 1..N, i.e. UTXO cannot be trusted anyway.
     """
     import chain
 
@@ -537,11 +537,11 @@ def _check_readable(blocks: list[dict]) -> None:
             chain.read_block_txs(b["path"])
         except Exception as e:  # noqa: BLE001
             chain.BROKEN_BLOCKS.add(b["path"])
-            print(f"[Index] ✗ блок {b['name']} не читается ({e})")
+            print(f"[Index] FAIL block {b['name']} is unreadable ({e})")
 
 
 def _rebuild_to(conn, blocks: list[dict], upto_seq: int) -> None:
-    """Полная перестройка UTXO до высоты upto_seq (редкий путь)."""
+    """Full UTXO rebuild up to upto_seq (rare path)."""
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("DELETE FROM utxo")
@@ -558,10 +558,10 @@ def _rebuild_to(conn, blocks: list[dict], upto_seq: int) -> None:
 
 
 def _ensure_synced(conn, blocks: list[dict]) -> None:
-    """Догоняет UTXO до цепочки или перестраивает при любом расхождении."""
+    """Catch UTXO up with the chain, or rebuild on any mismatch."""
     seqs = [b["seq"] for b in blocks]
     if seqs != list(range(1, len(blocks) + 1)):
-        # дырка/дубль высот: инкрементально применять нельзя
+        # hole/duplicate height: incremental application is impossible
         _check_readable(blocks)
         _rebuild_to(conn, blocks, len(blocks))
         return
@@ -575,8 +575,9 @@ def _ensure_synced(conn, blocks: list[dict]) -> None:
         if cur["block_id"] != applied_id:
             _rebuild_to(conn, blocks, len(blocks))
             return
-    # Логическая порча таблицы (строки удалены/подменены) не меняет ни
-    # applied_id, ни digest — ловим по инварианту count/sum (аудит-14, M-02).
+    # Logical table corruption (rows deleted/replaced) changes neither
+    # applied_id nor digest - caught by the count/sum invariant (audit 14,
+    # M-02).
     if _totals_bad(conn):
         _rebuild_to(conn, blocks, len(blocks))
         return
@@ -594,11 +595,11 @@ def _ensure_synced(conn, blocks: list[dict]) -> None:
 
 
 class UtxoView:
-    """Ленивый UTXO: чтение из индекса по ключу, изменения — в overlay.
+    """Lazy UTXO: read from the index by key, changes go to an overlay.
 
-    Заменяет словарь размером во всю цепочку там, где нужны единичные
-    обращения (проверка входов транзакции, сборка блока). Полная
-    материализация (items/len/iter) осталась для кошелька и балансов.
+    Replaces a whole-chain dictionary where individual lookups are needed
+    (transaction input checks, block assembly). Full materialization
+    (items/len/iter) remains for the wallet and balances.
     """
 
     def __init__(self, element_dir: str, conn, before_seq=None, parent=None,
@@ -606,15 +607,15 @@ class UtxoView:
         self.element_dir = element_dir
         self._conn = conn
         self._parent = parent
-        # base — готовый снимок (dict). Нужен для состояния «на прошлую
-        # высоту»: перестраивать общую таблицу индекса под открытым видом
-        # нельзя, иначе другой вид молча теряет выходы (аудит-6, F5).
+        # base is a ready snapshot (dict). Needed for the "previous height"
+        # state: rebuilding the shared index table under an open view drops
+        # outputs for other views silently (audit 6, F5).
         self._base = base
         self._overlay: dict[tuple, dict | None] = {}
         self.before_seq = before_seq
         self._owns = parent is None and conn is not None
 
-    # --- чтение
+    # --- reading
     def _row(self, key):
         key = (str(key[0]), int(key[1]))
         if key in self._overlay:
@@ -655,10 +656,10 @@ class UtxoView:
         self._overlay[(str(key[0]), int(key[1]))] = dict(row)
 
     def child(self) -> "UtxoView":
-        """Отдельный слой изменений поверх этого вида (снимок для расчёта)."""
+        """A separate change layer on top of this view (snapshot for a run)."""
         return UtxoView(self.element_dir, self._conn, self.before_seq, parent=self)
 
-    # --- полная материализация
+    # --- full materialization
     def _material(self) -> dict:
         if self._parent is not None:
             base = self._parent._material()
@@ -710,11 +711,11 @@ class UtxoView:
 
 
 def utxo_view(element_dir: str, before_seq: int | None = None) -> UtxoView:
-    """Вид на UTXO. before_seq — состояние ПЕРЕД блоком с этой высотой.
+    """A view of UTXO. before_seq - the state BEFORE the block at that height.
 
-    Состояние «на прошлую высоту» собирается из ФАЙЛОВ в отдельный снимок:
-    раньше здесь вызывался `_rebuild_to`, который удалял и пересобирал общую
-    таблицу, и любой уже открытый вид молча терял выходы (аудит-6, F5).
+    The "previous height" state is built from FILES into a separate snapshot:
+    this used to call `_rebuild_to`, which deleted and rebuilt the shared
+    table, so any already open view silently lost outputs (audit 6, F5).
     """
     blocks = list_blocks(element_dir)
     with _LOCK:
@@ -735,7 +736,7 @@ def utxo_view(element_dir: str, before_seq: int | None = None) -> UtxoView:
 
 
 def rebuild_utxo(element_dir: str) -> int:
-    """Полная перестройка таблицы UTXO из файлов блоков."""
+    """Full rebuild of the UTXO table from block files."""
     blocks = list_blocks(element_dir)
     with _LOCK:
         conn = _connect(element_dir)
@@ -747,12 +748,12 @@ def rebuild_utxo(element_dir: str) -> int:
 
 
 def assert_parity(element_dir: str, repair: bool = True) -> dict:
-    """Сверка индекса UTXO с пересчётом из файлов — ПО МНОЖЕСТВУ, не по сумме.
+    """Compare the UTXO index with a file recomputation - AS A SET, not a sum.
 
-    Сравнение COUNT/SUM не видит подмену адреса или перестановку значений:
-    агрегаты совпадают, а монеты числятся за чужим адресом (аудит-8, M2).
-    Сравниваем полный набор (txid, vout, value, address, height, coinbase).
-    Пересчёт O(n), поэтому вызывается на старте, а не на каждом запросе.
+    Comparing COUNT/SUM misses an address substitution or a value swap: the
+    aggregates match while coins belong to a foreign address (audit 8, M2).
+    We compare the full set (txid, vout, value, address, height, coinbase).
+    The recomputation is O(n), so it runs at startup, not per request.
     """
     import chain
 
@@ -776,9 +777,9 @@ def assert_parity(element_dir: str, repair: bool = True) -> dict:
     info = {"ok": got == want, "index_count": len(got), "files_count": len(want)}
     if not info["ok"]:
         diff = set(got) ^ set(want)
-        info["reason"] = (f"индекс {len(got)} записей != файлов {len(want)}"
-                          + (f", расходятся ключи: {len(diff)}" if diff else
-                             ", значения расходятся"))
+        info["reason"] = (f"index {len(got)} entries != files {len(want)}"
+                          + (f", keys differ: {len(diff)}" if diff else
+                             ", values differ"))
         if repair:
             rebuild_utxo(element_dir)
             info["rebuilt"] = True
@@ -786,14 +787,14 @@ def assert_parity(element_dir: str, repair: bool = True) -> dict:
 
 
 def balances_by_address(element_dir: str) -> dict[str, int]:
-    """Суммы по адресам одним SQL-агрегатом (для кошелька/панели)."""
+    """Sums per address in one SQL aggregate (for the wallet/panel)."""
     blocks = list_blocks(element_dir)
     with _LOCK:
         conn = _connect(element_dir)
         try:
             _ensure_synced(conn, blocks)
-            # Баланс принадлежит каждому владельцу policy (m_of_n/timelock
-            # перечисляют несколько адресов). JSON1 есть в stdlib-SQLite.
+            # A balance belongs to every owner of the policy (m_of_n/timelock
+            # list several addresses). JSON1 is available in stdlib SQLite.
             rows = conn.execute(
                 "SELECT owner.value AS address, SUM(u.value) AS total "
                 "FROM utxo u, json_each(u.owners) AS owner "
