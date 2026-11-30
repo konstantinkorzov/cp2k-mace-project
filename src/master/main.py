@@ -86,6 +86,7 @@ import cp2k_runner
 import consensus
 import reasons as rc
 from dftnet.master import peer_budget
+from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
 from dftnet.master import state_quota
@@ -112,6 +113,11 @@ from i18n import tr, trf
 # keep touching the live state (no hidden copy). A queue is replaced in place
 # (slice assignment), so aliases never go stale.
 _STATE = state.AppState()
+# Mempool: txid -> transaction waiting for inclusion in a block.
+# Bitcoin-like policy: bounded size, eviction by fee, conflict replacement only
+# by a more expensive transaction. Limits stay module globals: config/env and
+# tests override them, so they are passed on every call.
+_MEMPOOL = mempool.Mempool()
 
 
 # ---------- CONSTANTS ----------
@@ -1287,84 +1293,14 @@ _mark_completed = _STATE.mark_completed
 
 def _mempool_commit(txs: list[dict]) -> None:
     """Removes mempool transactions that made it into a WRITTEN block."""
-    ids = [t.get("txid") for t in txs if isinstance(t, dict) and t.get("txid")]
-    if not ids:
-        return
-    with MEMPOOL_LOCK:
-        for tid in ids:
-            _mempool_drop_locked(tid)
-    _save_mempool()
+    _MEMPOOL.commit(txs, _mempool_path())
 
 
 def _drain_mempool(utxo: dict, height: int, confirmations: int):
-    """
-    Selects transactions for a block: by descending fee (as in Bitcoin),
-    not more than MAX_TXS_PER_BLOCK. The rest wait for the next block.
-    Invalid/conflicting ones (input already spent) are dropped.
-    """
-    included, drop = [], []
-    fee_total = 0
-    with MEMPOOL_LOCK:
-        items = list(MEMPOOL.items())
-
-    def fee_of(item):
-        fee = chain_mod.tx_fee_safe(item[1], utxo)
-        return -1 if fee is None else fee
-
-    # Upper bound is the minimum of consensus and "what fits into the zip"
-    # (header + dft + coinbase). Otherwise the assembled block is unreadable by
-    # its own guard and the node stalls (audit 8, H1).
-    block_tx_limit = min(chain_mod.MAX_TXS_PER_BLOCK,
-                         chain_mod.MAX_BLOCK_ENTRIES - 3)
-    used_bytes = 0
-    for tid, tx in sorted(items, key=fee_of, reverse=True):
-        if len(included) >= block_tx_limit:
-            break                     # the rest waits for the next block
-        size = chain_mod.tx_wire_size(tx)
-        if size > chain_mod.MAX_TX_BYTES:
-            drop.append(tid)          # will not fit any block - garbage
-            continue
-        if used_bytes + size > BLOCK_BYTES_BUDGET:
-            continue                  # does not fit this block, waits for the next
-        ok, _problems = chain_mod.validate_tx(
-            tx, CONFIG["output_dir"], height, confirmations, utxo=utxo)
-        if not ok:
-            drop.append(tid)          # garbage: it cannot be included anyway
-            continue
-        # Do not include an input created in THIS block: a parent -> child chain
-        # inside a block breaks verify_chain (audit 7, H1). It stays in the
-        # mempool until the next block.
-        fresh = False
-        for i in tx.get("inputs") or []:
-            info = utxo.get((i["txid"], int(i["vout"])))
-            if info is not None and int(info.get("height") or 0) >= height:
-                fresh = True
-                break
-        if fresh:
-            continue
-        total_in = 0
-        for i in tx["inputs"]:
-            total_in += int(utxo.pop((i["txid"], int(i["vout"])))["value"])
-        for vout, o in enumerate(tx["outputs"]):
-            policy = o.get("policy") if isinstance(o, dict) else None
-            utxo[(tid, vout)] = {
-                "value": int(o["value"]),
-                "address": chain_mod.primary_address(policy),
-                "addresses": sorted(chain_mod.policy_addresses(policy)),
-                "policy": policy if isinstance(policy, dict) else {},
-                "height": height, "coinbase": False}
-        used_bytes += size
-        fee_total += total_in - sum(int(o["value"]) for o in tx["outputs"])
-        # Included ones are NOT deleted: the block may fail to be built (no wfn,
-        # failed check, reorg), and then the work would simply vanish from the mempool.
-        # _mempool_commit() deletes them - only after a successful block write.
-        included.append(tx)
-    if drop:
-        with MEMPOOL_LOCK:
-            for tid in drop:
-                _mempool_drop_locked(tid)
-        _save_mempool()
-    return included, int(fee_total)
+    """Selects transactions for the next block (selection lives in master.mempool)."""
+    return _MEMPOOL.drain(
+        utxo, CONFIG["output_dir"], height, confirmations, BLOCK_BYTES_BUDGET,
+        min(chain_mod.MAX_TXS_PER_BLOCK, chain_mod.MAX_BLOCK_ENTRIES - 3))
 
 
 def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
@@ -2409,30 +2345,17 @@ PAUSED = False
 # The master is building/catching up the chain: no new work is accepted
 BUSY = threading.Event()
 
-# Mempool: txid -> transaction waiting for inclusion in a block.
-# Bitcoin-like policy: bounded size, eviction by fee,
-# conflict replacement only by a more expensive transaction.
-MEMPOOL = _STATE.mempool                # txid -> tx
-MEMPOOL_LOCK = _STATE.mempool_lock
+# The containers are the mempool object's own; the names are the same objects.
+MEMPOOL = _MEMPOOL.txs                  # txid -> tx
+MEMPOOL_LOCK = _MEMPOOL.lock
+MEMPOOL_SIZES = _MEMPOOL.sizes          # txid -> wire size, for the byte cap
 MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
 # cap bounds both RAM and mempool.json (audit 13, M-2).
 MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
-MEMPOOL_SIZES = _STATE.mempool_sizes    # txid -> wire size, for the byte cap
-
-
-def _mempool_bytes_locked() -> int:
-    return sum(MEMPOOL_SIZES.values())
-
-
-def _mempool_put_locked(tid: str, tx: dict) -> None:
-    MEMPOOL[tid] = tx
-    MEMPOOL_SIZES[tid] = chain_mod.tx_wire_size(tx)
-
-
-def _mempool_drop_locked(tid: str) -> None:
-    MEMPOOL.pop(tid, None)
-    MEMPOOL_SIZES.pop(tid, None)
+_mempool_bytes_locked = _MEMPOOL.total_bytes
+_mempool_put_locked = _MEMPOOL.put
+_mempool_drop_locked = _MEMPOOL.drop
 # Byte budget for transactions of one block: from the unpacked block limit
 # subtract header, dft.json and coinbase headroom. Without it 2000 tx of 46 KB
 # gave a zip above the limit, the block was unreadable by its own guard, and the node
@@ -2539,153 +2462,47 @@ def _blob_gc_loop(interval: float = 120.0) -> None:
             print(f"[Blobs] gc: {e}")
 PEER_HEIGHTS_TIMEOUT = 2.0               # peer height poll: short and parallel
 MEMPOOL_SAVE_INTERVAL = 2.0      # write debounce (the file used to be written on every submit)
-_MEMPOOL_DIRTY = False
-_MEMPOOL_SAVED_AT = 0.0
 
 
 def _mempool_path() -> str:
     return os.path.join(CONFIG["output_dir"], "mempool.json")
 
 
-def _save_mempool(force: bool = False):
-    """Mempool persistence with debounce: no more O(n^2) writes under flood."""
-    global _MEMPOOL_DIRTY, _MEMPOOL_SAVED_AT
-    now = time.time()
-    with MEMPOOL_LOCK:
-        if not force and now - _MEMPOOL_SAVED_AT < MEMPOOL_SAVE_INTERVAL:
-            _MEMPOOL_DIRTY = True
-            return
-        data = list(MEMPOOL.values())
-        _MEMPOOL_DIRTY = False
-        _MEMPOOL_SAVED_AT = now
-    try:
-        tmp = _mempool_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, _mempool_path())
-    except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! could not save mempool: {e}")
+def _save_mempool(force: bool = False) -> None:
+    """Mempool persistence with debounce (the writer lives in master.mempool)."""
+    _MEMPOOL.save(_mempool_path(), force=force, interval=MEMPOOL_SAVE_INTERVAL)
 
 
 def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
     """Background writer of deferred mempool changes."""
-    while True:
-        time.sleep(interval)
-        if _MEMPOOL_DIRTY:
-            _save_mempool(force=True)
+    _MEMPOOL.flush_loop(_mempool_path, interval)
 
 
-def _tx_input_keys(tx: dict) -> set:
-    return {(i.get("txid"), int(i.get("vout", -1)))
-            for i in tx.get("inputs", []) if not i.get("coinbase")}
+_tx_input_keys = _MEMPOOL.input_keys
 
 
 def _conflicting_txs(tx: dict) -> list[str]:
     """Mempool txids spending the same inputs (mutually exclusive)."""
-    keys = _tx_input_keys(tx)
-    if not keys:
-        return []
-    with MEMPOOL_LOCK:
-        return [tid for tid, other in MEMPOOL.items()
-                if other is not tx and (_tx_input_keys(other) & keys)]
+    return _MEMPOOL.conflicts(tx, exclude=tx)
 
 
-def _drop_conflicts(tx: dict) -> list[str]:
-    """Removes conflicts without comparing fees (load/reorg)."""
-    clash = _conflicting_txs(tx)
-    if clash:
-        with MEMPOOL_LOCK:
-            for tid in clash:
-                _mempool_drop_locked(tid)
-    return clash
+_drop_conflicts = _MEMPOOL.drop_conflicts
 
 
-def _load_mempool():
+def _load_mempool() -> int:
     """Reads the mempool from disk; excess over the limit is cut by fee."""
-    path = _mempool_path()
-    if not os.path.exists(path):
-        return 0
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! mempool not read ({e}) - starting empty")
-        return 0
-    loaded = 0
-    skipped = 0
-    for tx in data if isinstance(data, list) else []:
-        # The file could be substituted/stale: the shape is checked the same way as on
-        # input, otherwise such a tx enters a candidate block and blocks it forever
-        # (audit 13, L-2).
-        if chain_mod.tx_shape_problems(tx) or chain_mod.invalid_outputs(tx):
-            skipped += 1
-            continue
-        if chain_mod.tx_wire_size(tx) > chain_mod.MAX_TX_BYTES:
-            skipped += 1
-            continue
-        tid = tx.get("txid") or chain_mod.txid_of(tx)
-        tx["txid"] = tid
-        _drop_conflicts(tx)
-        with MEMPOOL_LOCK:
-            _mempool_put_locked(tid, tx)
-        loaded += 1
-
-    if skipped:
-        print(f"[Master] mempool: skipped {skipped} broken/foreign tx")
-
-    if len(MEMPOOL) > MEMPOOL_MAX_TX or _mempool_bytes_locked() > MEMPOOL_MAX_BYTES:
-        utxo = chain_mod.utxo_set(CONFIG["output_dir"])
-        ranked = []
-        with MEMPOOL_LOCK:
-            items = list(MEMPOOL.items())
-        for tid, tx in items:
-            fee = chain_mod.tx_fee_safe(tx, utxo)
-            ranked.append(((-1 if fee is None else fee), tid))
-        ranked.sort()
-        with MEMPOOL_LOCK:
-            for _fee, tid in ranked:
-                if (len(MEMPOOL) <= MEMPOOL_MAX_TX
-                        and _mempool_bytes_locked() <= MEMPOOL_MAX_BYTES):
-                    break
-                _mempool_drop_locked(tid)
-        print(f"[Master] mempool trimmed to {MEMPOOL_MAX_TX} tx / "
-              f"{MEMPOOL_MAX_BYTES // (1024*1024)} MB")
-
-    if loaded:
-        print(f"[Master] Mempool restored: {loaded} tx")
-    return loaded
+    return _MEMPOOL.load(_mempool_path(), MEMPOOL_MAX_TX, MEMPOOL_MAX_BYTES,
+                         CONFIG["output_dir"])
 
 
 def _prune_mempool(reason: str = "") -> int:
-    """
-    Cleans the mempool after a new block appears (ours or from the network):
-    if an input is already spent (tx made it into a block) or conflicts - drop it.
-    """
-    with MEMPOOL_LOCK:
-        items = list(MEMPOOL.items())
-    if not items:
-        return 0
-
-    utxo = chain_mod.utxo_set(CONFIG["output_dir"])
-    height = chain_mod.next_seq(CONFIG["output_dir"])
-    conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
-    drop = []
-    for tid, tx in items:
-        ok, _problems = chain_mod.validate_tx(
-            tx, CONFIG["output_dir"], height, conf, utxo=utxo)
-        if not ok:
-            drop.append(tid)
-    if not drop:
-        return 0
-
-    with MEMPOOL_LOCK:
-        for tid in drop:
-            _mempool_drop_locked(tid)
-    _save_mempool()
-    suffix = f" ({reason})" if reason else ""
-    print(f"[Master] mempool updated{suffix}: removed {len(drop)} tx "
-          f"(included into a block or conflicting)")
-    return len(drop)
+    """Cleans the mempool after a new block: drop what is invalid at the new head."""
+    out_dir = CONFIG["output_dir"]
+    return _MEMPOOL.prune(
+        out_dir,
+        chain_mod.next_seq(out_dir),
+        int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS)),
+        _mempool_path(), reason)
 
 
 @app.get("/queue-status")

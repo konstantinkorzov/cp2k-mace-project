@@ -51,11 +51,6 @@ class AppState:
         # wait cycle.
         self.chain_lock = threading.RLock()
 
-        # ---- mempool containers (policy lives in master.mempool) ----
-        self.mempool: dict = {}            # txid -> tx
-        self.mempool_sizes: dict = {}      # txid -> wire size, for the byte cap
-        self.mempool_lock = threading.Lock()
-
         # ---- ready acceptance: dedup of (prev_id, nonce) ----
         self.ready_lock = threading.Lock()
         self.ready_seen: dict = {}         # key -> time accepted
