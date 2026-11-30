@@ -3615,7 +3615,7 @@ def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
             over = over or (len(new_total) >= NEW_KEY_TOTAL_PER_HOUR
                             or (bool(ip) and len(new_ip) >= NEW_KEY_IP_PER_HOUR))
         if over:
-            # чистим окна, но НЕ записываем попытку
+            # clean windows, but do NOT record an attempt
             _remember_quota(key, hits, ip, ip_hits, total, new_total, new_ip)
             return False
         hits.append(now)
@@ -3634,10 +3634,10 @@ def _remember_quota(key: str, hits: list[float], ip: str,
                     ip_hits: list[float], total: list[float],
                     new_total: list[float] | None = None,
                     new_ip: list[float] | None = None) -> None:
-    """Сохраняет окна квот, не давая словарям расти по числу воркеров/IP.
+    """Saves quota windows without letting dicts grow with worker/IP count.
 
-    Раньше запись создавалась на каждого воркера навсегда (аудит-7, L4):
-    пустые окна теперь удаляются, а при переполнении вытесняются давние.
+    Previously a record was created per worker forever (audit 7, L4):
+    empty windows are removed now, and old ones are evicted on overflow.
     """
     if hits:
         _READY_HITS[key] = hits
@@ -3656,9 +3656,9 @@ def _remember_quota(key: str, hits: list[float], ip: str,
             _NEW_KEY_HITS_IP[ip] = new_ip
         else:
             _NEW_KEY_HITS_IP.pop(ip, None)
-    # Просроченные окна убираем всегда: словарь не должен хранить запись на
-    # каждого воркера/IP вечно (аудит-7, L4). Стоимость — обход нескольких
-    # сотен ключей на одну приёмку (а приёмка стоит прогона CP2K).
+    # Expired windows are always pruned: the dict must not keep a record per
+    # worker/IP forever (audit 7, L4). The cost is walking a few hundred keys per
+    # acceptance (and an acceptance costs a CP2K run).
     now = time.time()
     for k, v in list(_READY_HITS.items()):
         if not v or now - max(v) >= QUOTA_WINDOW_SEC:
@@ -3672,7 +3672,7 @@ def _remember_quota(key: str, hits: list[float], ip: str,
 
 
 def _ready_quota_ok(worker_id: str) -> bool:
-    """Совместимость: ready-путь."""
+    """Compatibility: ready path."""
     return _verify_quota_ok(worker_id, "ready")
 
 
@@ -3689,11 +3689,11 @@ def _ready_key(prev_id: str, nonce: int) -> str:
 
 
 def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
-    """Ключ (prev_id, nonce) из ready-результата БЕЗ генерации геометрии.
+    """Key (prev_id, nonce) from a ready result WITHOUT generating geometry.
 
-    Дедуп обязан стоять до _issue_geometry: иначе три одинаковых запроса
-    дают три полных генерации (n=250 — 8 с, n=2000 — до минуты) с бесплатного
-    ключа (аудит-19, H-05).
+    Dedup must run before _issue_geometry: otherwise three identical requests
+    produce three full generations (n=250 - 8 s, n=2000 - up to a minute) from a
+    free key (audit 19, H-05).
     """
     prev_id = str(payload.get("prev_id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
@@ -3722,10 +3722,10 @@ def _ready_mark(key: str) -> None:
         _READY_SEEN[key] = time.time()
 
 
-# Отклонённые кадры помним отдельно: дедуп «уже принято» не должен врать, а
-# повторная присылка того же (prev_id, nonce) не должна заново генерировать
-# геометрию (n=250 — 8 с, n=2000 — до минуты с бесплатного ключа; аудит-19,
-# H-05). Кэш ограничен и чистится по возрасту, как _READY_SEEN.
+# Rejected frames are remembered separately: the already-accepted dedup
+# must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
+# geometry (n=250 - 8 s, n=2000 - up to a minute from a free key; audit 19,
+# H-05). The cache is bounded and pruned by age, like _READY_SEEN.
 _READY_REJECTED: dict[str, tuple[float, str]] = {}
 _READY_REJECTED_MAX = 2000
 
@@ -3747,22 +3747,22 @@ def _ready_reject(key: str, reason: str) -> None:
 
 
 def _ready_unmark(key: str) -> None:
-    """Неудачная приёмка не должна выглядеть принятой при повторе."""
+    """A failed acceptance must not look accepted on a retry."""
     with _READY_LOCK:
         _READY_SEEN.pop(key, None)
 
 
 def _ready_binding(payload: dict, sid: str):
     """
-    Привязка ready-результата к голове цепочки.
+    Binding a ready result to the chain head.
 
-    Работа в этой сети — пара (prev_id, nonce): она однозначно задаёт
-    геометрию через seed(prev_id, nonce). Поэтому готовый кадр проверяем
-    теми же правилами, что и свой блок: prev_id == голова мастера,
-    n_atoms по расписанию, geometry == Generate(seed(prev_id, nonce)).
+    Work in this network is the pair (prev_id, nonce): it uniquely defines
+    the geometry via seed(prev_id, nonce). So a ready frame is checked by the
+    same rules as our own block: prev_id == master head, n_atoms by schedule,
+    geometry == Generate(seed(prev_id, nonce)).
 
-    Возвращает (issued, task_data, причина). issued — эталон для
-    verify_state_payload: дальше проверка идёт тем же кодом, что у обычного пути.
+    Returns (issued, task_data, reason). issued is the reference for
+    verify_state_payload: further checks use the same code as the normal path.
     """
     prev_id = str(payload.get("prev_id") or "").strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
@@ -3779,8 +3779,8 @@ def _ready_binding(payload: dict, sid: str):
         return None, None, "n_atoms не число"
     if not 1 <= n_atoms <= MAX_TASK_ATOMS:
         return None, None, f"n_atoms {n_atoms} вне диапазона 1..{MAX_TASK_ATOMS}"
-    # Размерность — из высоты (консенсус v6), а не из тела запроса: воркер
-    # присылает геометрию, а какую именно ждёт сеть, решает высота.
+    # Dimension comes from height (consensus v6), not from the request body: the
+    # worker sends geometry, and which one the network expects is decided by height.
     dim = consensus.dim_for_height(
         chain_mod.next_seq(CONFIG["output_dir"]) - 1,
         CONFIG.get("atom_diameter"),
