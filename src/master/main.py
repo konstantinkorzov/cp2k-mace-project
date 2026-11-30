@@ -86,6 +86,7 @@ import cp2k_runner
 import consensus
 import reasons as rc
 from dftnet.master import peer_budget
+from dftnet.master import blobs
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -118,6 +119,8 @@ _STATE = state.AppState()
 # by a more expensive transaction. Limits stay module globals: config/env and
 # tests override them, so they are passed on every call.
 _MEMPOOL = mempool.Mempool()
+# Blob bookkeeping: which state files a block references, and the pending deletes.
+_BLOBS = blobs.Blobs()
 
 
 # ---------- CONSTANTS ----------
@@ -2365,101 +2368,32 @@ BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
 TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # a valid tx <= MAX_TX_BYTES (512 KB)
 # Blobs: used ones are referenced by blocks (the GC skips them); garbage from
 # rejected blocks lives a minute and is removed by the background sweeper. Without it
-# one peer burns the disk (audit 15, H-01).
+# one peer burns the disk (audit 15, H-01). The bookkeeping lives in master.blobs.
 BLOBS_MAX_BYTES = 64 * 1024 ** 3
 BLOB_PENDING_SEC = 60
 BLOB_ORPHAN_SEC = 1800
-_BLOB_USED: set[str] = set()
-_BLOB_PENDING: dict[str, float] = {}
-_BLOB_LOCK = threading.Lock()
-
-
-def _blob_mark_used(rel: str | None) -> None:
-    if rel:
-        with _BLOB_LOCK:
-            _BLOB_USED.add(str(rel))
-            _BLOB_PENDING.pop(str(rel), None)
-
-
-def _blob_mark_unused(rel: str | None) -> None:
-    if rel:
-        with _BLOB_LOCK:
-            _BLOB_USED.discard(str(rel))
-
-
-def _blob_schedule_delete(rel: str | None) -> None:
-    """Do not delete at once: the block may have been written by a parallel sync (M-04),
-    so we allow BLOB_PENDING_SEC and check _BLOB_USED in the GC."""
-    if rel:
-        with _BLOB_LOCK:
-            _BLOB_PENDING[str(rel)] = time.time()
+_BLOB_USED = _BLOBS.used            # same objects: poking them pokes the live state
+_BLOB_PENDING = _BLOBS.pending
+_BLOB_LOCK = _BLOBS.lock
+_blob_mark_used = _BLOBS.mark_used
+_blob_mark_unused = _BLOBS.mark_unused
+_blob_schedule_delete = _BLOBS.schedule_delete
 
 
 def _blob_gc() -> int:
-    d = chain_mod.blobs_dir(CONFIG["output_dir"])
-    now = time.time()
-    with _BLOB_LOCK:
-        used = set(_BLOB_USED)
-        pending = dict(_BLOB_PENDING)
-    removed = 0
-    total = 0
-    try:
-        names = os.listdir(d)
-    except OSError:
-        return 0
-    for name in names:
-        p = os.path.join(d, name)
-        try:
-            st = os.stat(p)
-        except OSError:
-            continue
-        rel = f"blobs/{name}"
-        total += st.st_size
-        if rel in used:
-            continue
-        ts = pending.get(rel)
-        if ts is not None:
-            if now - ts < BLOB_PENDING_SEC:
-                continue
-        elif now - st.st_mtime < BLOB_ORPHAN_SEC:
-            continue
-        try:
-            os.remove(p)
-            removed += 1
-            with _BLOB_LOCK:
-                _BLOB_PENDING.pop(rel, None)
-        except OSError:
-            pass
-    if total > BLOBS_MAX_BYTES:
-        print(f"[Blobs] WARN {total // (1024**2)} MB > {BLOBS_MAX_BYTES // (1024**2)} MB "
-              f"(used ones are not deleted)")
-    if removed:
-        print(f"[Blobs] gc: removed unused states: {removed}")
-    return removed
+    return _BLOBS.gc(chain_mod.blobs_dir(CONFIG["output_dir"]),
+                     BLOBS_MAX_BYTES, BLOB_PENDING_SEC, BLOB_ORPHAN_SEC)
 
 
 def _blobs_size() -> int:
-    d = chain_mod.blobs_dir(CONFIG["output_dir"])
-    total = 0
-    try:
-        with os.scandir(d) as it:
-            for e in it:
-                try:
-                    total += e.stat().st_size
-                except OSError:
-                    pass
-    except OSError:
-        return 0
-    return total
+    return _BLOBS.size(chain_mod.blobs_dir(CONFIG["output_dir"]))
 
 
 def _blob_gc_loop(interval: float = 120.0) -> None:
-    while True:
-        time.sleep(interval)
-        try:
-            _blob_gc()
-        except Exception as e:  # noqa: BLE001
-            print(f"[Blobs] gc: {e}")
+    _BLOBS.gc_loop(lambda: chain_mod.blobs_dir(CONFIG["output_dir"]),
+                   BLOBS_MAX_BYTES, BLOB_PENDING_SEC, BLOB_ORPHAN_SEC, interval)
+
+
 PEER_HEIGHTS_TIMEOUT = 2.0               # peer height poll: short and parallel
 MEMPOOL_SAVE_INTERVAL = 2.0      # write debounce (the file used to be written on every submit)
 
