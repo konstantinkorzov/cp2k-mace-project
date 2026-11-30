@@ -23,13 +23,14 @@ import requests
 
 from .. import chain
 from ..core import money
+from ..core.paths import project_root
 from . import store as wallet_store
 from .core import _element, _transactions
 
-# src/dftnet/wallet/<file>.py -> wallet -> dftnet -> src -> repo root;
-# in the test sandbox ENV/dftnet/wallet/<file>.py -> ENV (the project root).
+# Project root is found by a marker file, so the repo layout and the
+# flat test sandbox both work (see dftnet/core/paths.py).
 _HERE = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(_HERE)))
+PROJECT_ROOT = project_root(_HERE)
 DEFAULT_ROOT = os.path.join(PROJECT_ROOT, "results")
 
 

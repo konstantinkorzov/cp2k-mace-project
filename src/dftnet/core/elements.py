@@ -8,6 +8,8 @@ import json
 import os
 import re
 
+from .paths import data_file
+
 
 PSEUDOPOTENTIALS = {
     "H": "GTH-PBE-q1", "He": "GTH-PBE-q2",
@@ -27,9 +29,8 @@ PSEUDOPOTENTIALS = {
 }
 
 
-ELEMENTS_JSON = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-    "elements.json")
+ELEMENTS_JSON = data_file(os.path.dirname(os.path.abspath(__file__)),
+                         "elements.json")
 
 
 def load_elements() -> dict:
