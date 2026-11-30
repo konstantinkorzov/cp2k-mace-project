@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """
-HTTP-клиент узла: говорит с мастером зашифрованными конвертами.
+Node HTTP client: talks to a master using encrypted envelopes.
 
-API повторяет requests настолько, насколько нужно вызывающему коду:
+The API mirrors requests as far as the calling code needs:
 `.get(url, params=..., timeout=...)`, `.post(url, params=..., json=...,
-timeout=...)`, объект ответа с `.status_code`, `.json()`, `.text`,
+timeout=...)`, and a response object with `.status_code`, `.json()`, `.text`,
 `.raise_for_status()`.
 
-Ключ мастера запоминается при первом обращении (TOFU, как known_hosts):
-если он потом изменится — запрос не пойдёт, пока запись не удалят.
+The master key is remembered on first contact (TOFU, like known_hosts):
+if it changes later, the request will not go through until the record is
+removed.
 """
 
 import base64
@@ -58,8 +59,8 @@ class SecureClient:
         base = base.rstrip("/")
         if base in self._peers:
             return bytes.fromhex(self._peers[base])
-        # Таймаут вызывающего, а не жёсткие 10 с: иначе опрос недоступного
-        # пира растягивает догон/анонс (аудит-11, F-05).
+        # The caller's timeout, not a hard 10 s: otherwise polling an
+        # unreachable peer stretches catch-up/announce (audit 11, F-05).
         r = self._http.get(base + "/secure/hello",
                            timeout=timeout or getattr(self, "timeout", 10))
         r.raise_for_status()
@@ -96,7 +97,7 @@ class SecureClient:
         r = self._http.post(base + path, json=env, timeout=timeout or self.timeout,
                             headers={"X-Secure": "1"})
         if r.status_code != 200:
-            # 426/403 от мастера — это не конверт, а текст ошибки
+            # A 426/403 from the master is not an envelope but an error text
             return SecureResponse(r.status_code, r.content)
         return self._open(base, r.json(), path, env.get("ts"))
 
@@ -104,8 +105,8 @@ class SecureClient:
         from_hex = str(env.get("from") or "").lower()
         own_pub = secure.transport_public(self.seed)
         if from_hex != self._peers.get(base.rstrip("/")):
-            # ответ должен быть подписан тем же ключом, что мы запомнили
-            raise SecureError("ответ пришёл не от того узла")
+            # the response must be signed with the key we remembered
+            raise SecureError("response came from a different node")
         priv, _ = secure.transport_keypair(self.seed)
         key = secure.derive_key(priv, bytes.fromhex(from_hex),
                                 bytes.fromhex(from_hex), own_pub)
@@ -122,16 +123,16 @@ class SecureClient:
     def post(self, url: str, params=None, json=None, data=None, timeout=None,
              headers=None, **_kw):
         if data is not None and not isinstance(data, (bytes, bytearray)):
-            raise SecureError("потоковую загрузку делайте через upload_state()")
+            raise SecureError("use upload_state() for streaming uploads")
         return self.request("POST", url, params=params, json_body=json,
                             body=data, timeout=timeout)
 
     # ---------------------------------------------------------------- upload
     def upload_state(self, url: str, params: dict, fileobj, timeout: int = 1800):
         """
-        Загрузка -RESTART.wfn: шифруется только запрос тикета, сам файл идёт
-        открытым (он не секретен, целостность проверяется state_sha256), а
-        одноразовый тикет не даёт светить сессию в URL.
+        Upload -RESTART.wfn: only the ticket request is encrypted; the file
+        itself goes in the clear (it is not secret, integrity is checked by
+        state_sha256), and the one-time ticket keeps the session out of URLs.
         """
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
@@ -139,7 +140,7 @@ class SecureClient:
         ticket_r.raise_for_status()
         ticket = str((ticket_r.json() or {}).get("ticket") or "")
         if not ticket:
-            raise SecureError("мастер не выдал тикет")
+            raise SecureError("master did not issue a ticket")
         r = self._http.post(
             base + "/submit-state",
             params={"ticket": ticket, "worker_id": params.get("worker_id"),

@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Транспортное шифрование между узлами: мастер ↔ воркер, мастер ↔ мастер.
+Transport encryption between nodes: master <-> worker, master <-> master.
 
-HTTPS не используем (сертификаты, CA, продление — лишняя возня), а свой TLS не
-пишем. Вместо этого — прикладной слой поверх обычного HTTP:
+We do not use HTTPS (certificates, CAs, renewal - extra hassle), and we do not
+write our own TLS. Instead there is an application layer on top of plain HTTP:
 
-  ключи        X25519 (статический обмен), выведены из seed кошелька;
-  согласование X25519(свой приватный, ключ пира) → HKDF-SHA256 → ключ сессии;
-  шифр         AES-256-GCM (аутентифицированное шифрование, nonce на сообщение);
-  привязка     AAD = версия | от кого | кому | метод | путь | время;
-  защита       метка времени ±120 с + кэш nonce (повтор не пройдёт).
+  keys         X25519 (static exchange), derived from the wallet seed;
+  agreement    X25519(own private, peer key) -> HKDF-SHA256 -> session key;
+  cipher       AES-256-GCM (authenticated encryption, nonce per message);
+  binding      AAD = version | from | to | method | path | time;
+  protection   timestamp +/-120 s plus a nonce cache (a replay is rejected).
 
-Что шифруется: управляющие сообщения (регистрация/сессии, задания, приём
-результата, синхронизация высот/анонсы). Большие бинарные данные (блоки,
-файлы состояния) идут открыто: они не секретны, а целостность у них уже есть —
-`block_id`/`tx_root` и `state_sha256`. Сессия воркера при загрузке .wfn
-передаётся одноразовым тикетом, чтобы не светить её в URL.
+What is encrypted: control messages (registration/sessions, tasks, result
+submission, height sync/announcements). Large binary data (blocks, state files)
+travel in the clear: it is not secret and already has integrity
+(`block_id`/`tx_root` and `state_sha256`). The worker session is sent as a
+one-time ticket when uploading a .wfn, so it never appears in a URL.
 
-Доверие к ключу мастера — TOFU: при первом обращении ключ запоминается
-(как в SSH), при смене — отказ, пока не удалить запись вручную.
+Trust in a master key is TOFU: on first contact the key is remembered (as in
+SSH), and a later change is refused until the record is removed by hand.
 """
 
 import base64
@@ -45,11 +45,11 @@ REPLAY_TTL_SEC = 300
 PUB_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-# --------------------------------------------------------------- ключи
+# --------------------------------------------------------------- keys
 def transport_keypair(seed: bytes) -> tuple[bytes, bytes]:
-    """(приватный, публичный) X25519 из seed кошелька (32 байта)."""
+    """(private, public) X25519 from the wallet seed (32 bytes)."""
     if len(seed) != 32:
-        raise ValueError("seed должен быть 32 байта")
+        raise ValueError("seed must be 32 bytes")
     raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
                info=b"cp2k-transport-x25519-v1").derive(seed)
     priv = X25519PrivateKey.from_private_bytes(raw)
@@ -69,11 +69,11 @@ def _priv_obj(raw: bytes) -> X25519PrivateKey:
 
 def derive_key(priv: bytes, peer_pub: bytes,
                from_pub: bytes, to_pub: bytes) -> bytes:
-    """Общий ключ сессии, привязанный к паре участников."""
+    """Shared session key bound to the pair of participants."""
     if not PUB_RE.match(peer_pub.hex()):
-        raise ValueError("плохой публичный ключ пира")
+        raise ValueError("bad peer public key")
     ss = _priv_obj(priv).exchange(X25519PublicKey.from_public_bytes(peer_pub))
-    # порядок участников не должен влиять: соль симметрична (сортировка)
+    # the order of participants must not matter: the salt is symmetric (sorted)
     pair = sorted([from_pub.hex(), to_pub.hex()])
     salt = hashlib.sha256((pair[0] + pair[1]).encode("ascii")).digest()
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt,
@@ -85,7 +85,7 @@ def hello_message(pub: bytes) -> bytes:
 
 
 def hello_payload(seed: bytes) -> dict:
-    """Публичный пакет узла: X25519-ключ + Ed25519-подпись на него."""
+    """Public node package: X25519 key plus an Ed25519 signature over it."""
     _priv, pub = transport_keypair(seed)
     ed_pub = crypto.public_key_from_seed(seed)
     sig = crypto.sign(seed, hello_message(pub))
@@ -94,21 +94,21 @@ def hello_payload(seed: bytes) -> dict:
 
 
 def verify_hello(payload: dict) -> str | None:
-    """Проверяет самоподпись hello. Возвращает None или причину отказа."""
+    """Verify the self-signature of hello. Return None or the refusal reason."""
     try:
         pub = bytes.fromhex(str(payload.get("x") or ""))
         ed_pub = bytes.fromhex(str(payload.get("ed") or ""))
         sig = bytes.fromhex(str(payload.get("sig") or ""))
     except ValueError:
-        return "hello: не hex"
+        return "hello: not hex"
     if len(pub) != 32 or len(ed_pub) != 32 or len(sig) != 64:
-        return "hello: неверная длина"
+        return "hello: bad length"
     if not crypto.verify(ed_pub, hello_message(pub), sig):
-        return "hello: подпись неверна"
+        return "hello: bad signature"
     return None
 
 
-# --------------------------------------------------------------- конверт
+# --------------------------------------------------------------- envelope
 def _b64(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
 
@@ -133,7 +133,7 @@ def open_sealed(key: bytes, sealed: dict, aad: bytes) -> bytes:
     nonce = _unb64(sealed.get("n"))
     ct = _unb64(sealed.get("c"))
     if len(nonce) != 12 or not ct:
-        raise ValueError("конверт: неверная длина")
+        raise ValueError("envelope: bad length")
     return AESGCM(key).decrypt(nonce, ct, aad)
 
 
@@ -141,10 +141,11 @@ def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
                  query: dict | None = None, body: bytes | None = None,
                  ts: int | None = None) -> dict:
     """
-    Конверт запроса: всё (метод, путь, query, тело) внутри шифра.
+    Request envelope: everything (method, path, query, body) inside the cipher.
 
-    По проводу конверт всегда уходит POST-ом на тот же путь, поэтому AAD
-    привязан к "POST" и пути — их знают обе стороны до расшифровки.
+    On the wire the envelope always travels as a POST to the same path, so the
+    AAD is bound to "POST" and the path - both known to the parties before
+    decryption.
     """
     _priv, own_pub = transport_keypair(seed)
     ts = int(ts if ts is not None else time.time())
@@ -157,37 +158,38 @@ def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
     return {"v": SECURE_VERSION, "from": own_pub.hex(), "ts": ts, **sealed}
 
 
-# nonce конверта — 12 случайных байт в base64: ровно 16 символов без '='.
-# Раньше в кэш попадало ЛЮБОЕ значение поля "n" (вплоть до мегабайтной строки),
-# и запись жила, пока словарь не перевалит за 100k (аудит-10, H4).
+# envelope nonce - 12 random bytes in base64: exactly 16 characters without
+# '='. Previously ANY value of the "n" field (up to a megabyte string) went
+# into the cache, and the record lived until the dict exceeded 100k (audit 10,
+# H4).
 NONCE_RE = re.compile(r"^[A-Za-z0-9+/]{16}$")
 REPLAY_GUARD_MAX = 50_000
 
 
 class ReplayGuard:
-    """Кэш (от кого, nonce) на REPLAY_TTL_SEC: повторный конверт не пройдёт.
+    """Cache of (from, nonce) for REPLAY_TTL_SEC: a replayed envelope fails.
 
-    Жёсткий предел числа записей: без него поток уникальных nonce (до 12 МБ
-    конверт) раздувал процесс до OOM, а O(n) уборка на каждом конверте
-    превращалась в CPU-амплификацию.
+    A hard entry cap: without it a stream of unique nonces (up to a 12 MB
+    envelope) grew the process to OOM, while the O(n) sweep on every envelope
+    turned into CPU amplification.
     """
 
     def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX):
         self.ttl = ttl
         self.max_entries = max_entries
         self._seen: dict[tuple[str, str], float] = {}
-        self._lock = None  # ленивый threading.Lock
+        self._lock = None  # lazy threading.Lock
 
     def check(self, from_hex: str, nonce_b64: str, ts: int) -> str | None:
         import threading
         if not NONCE_RE.match(str(nonce_b64)):
-            return "конверт: некорректный nonce"
+            return "envelope: bad nonce"
         if self._lock is None:
             self._lock = threading.Lock()
         now = time.time()
         key = (from_hex, nonce_b64)
         with self._lock:
-            # Порядок вставки = порядок времени: истёкшие всегда в начале.
+            # insertion order = time order: expired entries are always first
             while self._seen:
                 k = next(iter(self._seen))
                 if now - self._seen[k] > self.ttl:
@@ -195,10 +197,10 @@ class ReplayGuard:
                 else:
                     break
             while len(self._seen) >= self.max_entries:
-                # Полно и просроченных нет — вытесняем самого старого (O(1)).
+                # full and nothing expired - evict the oldest (O(1))
                 del self._seen[next(iter(self._seen))]
             if key in self._seen:
-                return "конверт: повтор"
+                return "envelope: replay"
             self._seen[key] = now
         return None
 
@@ -206,18 +208,18 @@ class ReplayGuard:
 def open_request(priv: bytes, own_pub: bytes, env: dict, path: str,
                  guard: ReplayGuard | None = None):
     """
-    Расшифровывает конверт. Возвращает (from_hex, method, path, query, body).
-    Бросает ValueError с причиной — вызывающий отвечает 400/403.
+    Decrypt an envelope. Return (from_hex, method, path, query, body).
+    Raise ValueError with a reason - the caller answers 400/403.
     """
     from_hex = str(env.get("from") or "").lower()
     if not PUB_RE.match(from_hex):
-        raise ValueError("конверт: нет ключа отправителя")
+        raise ValueError("envelope: no sender key")
     try:
         ts = int(env.get("ts"))
     except (TypeError, ValueError):
-        raise ValueError("конверт: нет времени")
+        raise ValueError("envelope: no timestamp")
     if abs(time.time() - ts) > CLOCK_SKEW_SEC:
-        raise ValueError("конверт: время вне допуска")
+        raise ValueError("envelope: timestamp outside the tolerance")
     if guard is not None:
         why = guard.check(from_hex, str(env.get("n") or ""), ts)
         if why:
@@ -231,9 +233,9 @@ def open_request(priv: bytes, own_pub: bytes, env: dict, path: str,
                 "utf-8", "surrogateescape"))
 
 
-# --------------------------------------------------------------- доверие (TOFU)
+# --------------------------------------------------------------- trust (TOFU)
 class TrustStore:
-    """Запомненные ключи узлов: как known_hosts в SSH."""
+    """Remembered node keys: like known_hosts in SSH."""
 
     def __init__(self, path: str):
         self.path = path
@@ -250,11 +252,12 @@ class TrustStore:
         return self._cache.get(host)
 
     def pin(self, host: str, pub_hex: str, allow_change: bool = False) -> str | None:
-        """None — ок; иначе причина отказа (ключ сменился)."""
+        """None - ok; otherwise the refusal reason (the key changed)."""
         old = self._cache.get(host)
         if old and old != pub_hex and not allow_change:
-            return (f"ключ {host} изменился: был {old[:12]}…, стал {pub_hex[:12]}…; "
-                    f"если это правда, удалите строку из {self.path}")
+            return (f"key of {host} changed: was {old[:12]}..., "
+                    f"now {pub_hex[:12]}...; if this is expected, remove the "
+                    f"line from {self.path}")
         if old != pub_hex:
             self._cache[host] = pub_hex
             try:

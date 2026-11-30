@@ -55,7 +55,7 @@ def main():
         secure.open_request(priv_b, pub_b, env, "/get-task", guard)
         check("повтор отклонён", False)
     except ValueError as e:
-        check("повтор отклонён", "повтор" in str(e), str(e))
+        check("повтор отклонён", "replay" in str(e), str(e))
 
     # H4: nonce — строго 12 байт base64, кэш ограничен по числу
     import base64 as _b64
@@ -99,7 +99,7 @@ def main():
         secure.open_request(priv_b, pub_b, old, "/x")
         check("старый конверт отклонён", False)
     except ValueError as e:
-        check("старый конверт отклонён", "время" in str(e), str(e))
+        check("старый конверт отклонён", "timestamp" in str(e), str(e))
 
     # TOFU: ключ запоминается, смена — отказ
     trust = os.path.join(tempfile.mkdtemp(), "trust.json")

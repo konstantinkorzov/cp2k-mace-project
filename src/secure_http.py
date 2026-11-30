@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-ASGI-middleware: принимает зашифрованные конверты и отвечает ими же.
+ASGI middleware: accepts encrypted envelopes and answers with them too.
 
-Правило включения: запросы с `X-Secure: 1` расшифровываются всегда (любой
-путь). Незашифрованные запросы к API воркера извне loopback отклоняются —
-иначе шифрование было бы добровольным. Локальные клиенты (панель, кошелёк
-на той же машине) работают как раньше: они не в сети.
+Enablement rule: requests with `X-Secure: 1` are always decrypted (any path).
+Unencrypted requests to the worker API from outside loopback are refused -
+otherwise encryption would be voluntary. Local clients (the panel, the wallet
+on the same machine) work as before: they are not on the network.
 """
 
 import asyncio
@@ -14,28 +14,28 @@ import threading
 
 import secure
 
-# Потолок ответа приложения внутри конверта: блок до 32 МБ укладывается,
-# «гигабайты от пира» — нет (аудит-11, F-05).
+# Cap on the application response inside an envelope: a block of up to 32 MB
+# fits, "gigabytes from a peer" do not (audit 11, F-05).
 RESPONSE_MAX_BYTES = 48 * 1024 * 1024
 
-# Пути, которые обязаны быть зашифрованы при обращении не с loopback.
+# Paths that must be encrypted when called from outside loopback.
 #
-# /submit-state здесь НЕТ намеренно: это многогигабайтный поток
-# (-RESTART.wfn), конверт вокруг него невозможен без буферизации файла в
-# памяти. Вместо шифрования маршрут закрыт одноразовым тикетом, который
-# выдаёт /state-ticket — а он в списке, то есть тикет выдаётся ТОЛЬКО по
-# зашифрованному запросу. Сам wfn не секретен: целостность проверяется
-# state_sha256, а подделать содержимое бесполезно — мастер всё равно
-# пересчитывает SCF от этой плотности.
-# Бюджет байт конвертов на IP в минуту: конверты расшифровываются до
-# маршрутизации, поэтому обычные лимиты обработчиков тут не работают.
+# /submit-state is NOT here on purpose: it is a multi-gigabyte stream
+# (-RESTART.wfn), and an envelope around it is impossible without buffering the
+# file in memory. Instead of encryption the route is closed by a one-time
+# ticket issued by /state-ticket - and that path IS in the list, so the ticket
+# is issued ONLY on an encrypted request. The wfn itself is not secret:
+# integrity is checked by state_sha256, and forging the content is useless -
+# the master recomputes the SCF from that density anyway.
+# Envelope byte budget per IP per minute: envelopes are decrypted before
+# routing, so ordinary handler limits do not apply here.
 CONVERT_BYTES_PER_MIN = 64 * 1024 * 1024
 _CONVERT_BYTES: dict[str, tuple[float, float]] = {}
-_CONVERT_LOCK = None  # ленивый threading.Lock: импорт модуля не тянет потоков
+_CONVERT_LOCK = None  # lazy threading.Lock: importing the module spawns nothing
 
 
 def _convert_bytes_ok(client: str, size: int) -> bool:
-    """Токен-бакет по байтам конвертов для одного клиента."""
+    """Byte token bucket for envelopes of one client."""
     import threading
     global _CONVERT_LOCK
     if _CONVERT_LOCK is None:
@@ -61,18 +61,18 @@ SECURE_REQUIRED_PREFIXES = (
     "/register-challenge", "/register-worker", "/get-task", "/heartbeat",
     "/submit-result", "/state-ticket", "/work/height",
 )
-# Маршруты, где вместо конверта работает одноразовый тикет (см. выше).
-# Нужен, чтобы это решение было видно в одном месте, а не только в коде.
+# Routes where a one-time ticket works instead of an envelope (see above).
+# Kept here so the decision is visible in one place, not only in the code.
 TICKET_AUTHORIZED_PATHS = ("/submit-state",)
 LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
 
-# Конверт — это JSON небольшого размера. /submit-result может нести
-# устаревший base64-состояния, для него лимит выше.
+# An envelope is small JSON. /submit-result may carry a legacy base64 state,
+# so its limit is higher.
 CONVERT_MAX_BYTES = 8 * 1024 * 1024
-# /submit-result теперь несёт только JSON и (для совместимости) небольшой
-# base64-стейт: крупный wfn идёт потоком через /submit-state. 96 МБ конверта,
-# буферизованного до аутентификации, — это memory-DoS (аудит-6, F3).
+# /submit-result now carries only JSON and (for compatibility) a small base64
+# state: a large wfn goes as a stream through /submit-state. A 96 MB envelope
+# buffered before authentication is a memory DoS (audit 6, F3).
 CONVERT_MAX_BYTES_BIG = 12 * 1024 * 1024
 
 
@@ -109,32 +109,32 @@ class SecureASGIMiddleware:
             if self.require and client not in LOOPBACK and \
                     any(path.startswith(p) for p in SECURE_REQUIRED_PREFIXES):
                 return await _reply(send, 426,
-                                    {"detail": "нужен зашифрованный запрос "
-                                               "(X-Secure: 1); см. src/secure.py"})
+                                    {"detail": "encrypted request required "
+                                               "(X-Secure: 1); see src/secure.py"})
             return await self.app(scope, receive, send)
 
-        # ---- расшифровка запроса (с пределом до чтения всего тела)
+        # ---- request decryption (with a cap before reading the whole body)
         cap = (CONVERT_MAX_BYTES_BIG if path.rstrip("/").endswith("/submit-result")
                else CONVERT_MAX_BYTES)
         declared = headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
-            return await _reply(send, 413, {"detail": "конверт слишком большой"})
-        # Байты на IP считаем ДО расшифровки: иначе дешёвый флуд 8-МБ
-        # конвертами жёг CPU на ChaCha/Poly1305 без всякого лимита.
+            return await _reply(send, 413, {"detail": "envelope too large"})
+        # Count IP bytes BEFORE decryption: otherwise cheap flooding with 8 MB
+        # envelopes burned ChaCha/Poly1305 CPU with no limit at all.
         size = int(declared) if declared and declared.isdigit() else cap
         if not _convert_bytes_ok(client, size):
             return await _reply(send, 429,
-                                {"detail": "слишком много байт конвертов в минуту"})
+                                {"detail": "too many envelope bytes per minute"})
         try:
             body = await _read_body(receive, cap)
         except ValueError as e:
-            # Превышение лимита — это 413, а не 500/обрыв соединения
-            # (аудит-12, L-02).
+            # Exceeding the limit is a 413, not a 500/dropped connection
+            # (audit 12, L-02).
             return await _reply(send, 413, {"detail": str(e)})
         try:
             env = json.loads(body.decode("utf-8"))
         except Exception:
-            return await _reply(send, 400, {"detail": "битый конверт"})
+            return await _reply(send, 400, {"detail": "malformed envelope"})
 
         priv, own_pub = self._keys()
         try:
@@ -143,11 +143,11 @@ class SecureASGIMiddleware:
         except ValueError as e:
             return await _reply(send, 413, {"detail": str(e)})
         except Exception as e:  # noqa: BLE001
-            return await _reply(send, 403, {"detail": f"конверт: {e}"})
+            return await _reply(send, 403, {"detail": f"envelope: {e}"})
         if meta_path != path:
-            return await _reply(send, 400, {"detail": "конверт: путь не совпадает"})
+            return await _reply(send, 400, {"detail": "envelope: path mismatch"})
 
-        # ---- подзапрос к настоящему приложению
+        # ---- sub-request to the real application
         inner = dict(scope)
         inner["method"] = method.upper()
         inner["query_string"] = "&".join(
@@ -170,8 +170,9 @@ class SecureASGIMiddleware:
                 sent["headers"] = msg.get("headers") or []
             elif msg["type"] == "http.response.body":
                 chunk = msg.get("body", b"")
-                # Ответ уходит в память целиком и шифруется: без потолка
-                # пир мог вытянуть гигабайты в `sent["body"]` (аудит-11, F-05).
+                # The response is collected in memory and encrypted as a whole:
+                # without a cap a peer could pull gigabytes into `sent["body"]`
+                # (audit 11, F-05).
                 if len(sent["body"]) + len(chunk) > RESPONSE_MAX_BYTES:
                     sent["too_big"] = True
                     sent["body"] = b""
@@ -184,9 +185,9 @@ class SecureASGIMiddleware:
         if sent.get("too_big"):
             sent["status"] = 413
             sent["body"] = json.dumps(
-                {"detail": "ответ больше лимита конверта"}).encode("utf-8")
+                {"detail": "response exceeds the envelope limit"}).encode("utf-8")
 
-        # ---- шифрование ответа
+        # ---- response encryption
         peer_pub = bytes.fromhex(from_hex)
         key = secure.derive_key(priv, peer_pub, peer_pub, own_pub)
         import base64
@@ -208,23 +209,23 @@ def _q(value: str) -> str:
 
 async def _read_body(receive, max_bytes: int = 8 * 1024 * 1024,
                      timeout: float = 60.0) -> bytes:
-    """Читает тело конверта с таймаутом на каждый чанк.
+    """Read the envelope body with a timeout on every chunk.
 
-    Без таймаута медленный клиент держал соединение и задачу сервера
-    бесконечно (slowloris); в main._body_guard таймаут был, здесь — нет
-    (аудит-19, H-03).
+    Without a timeout a slow client held the connection and the server task
+    forever (slowloris); main._body_guard had a timeout, this place did not
+    (audit 19, H-03).
     """
     body = b""
     while True:
         try:
             msg = await asyncio.wait_for(receive(), timeout=timeout)
         except asyncio.TimeoutError:
-            raise ValueError("таймаут чтения тела")
+            raise ValueError("body read timeout")
         if msg["type"] != "http.request":
             break
         body += msg.get("body", b"")
         if len(body) > max_bytes:
-            raise ValueError("тело больше лимита")
+            raise ValueError("body exceeds the limit")
         if not msg.get("more_body"):
             break
     return body
