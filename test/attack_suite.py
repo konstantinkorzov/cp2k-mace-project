@@ -238,7 +238,7 @@ def test_wrong_key_signature():
                               [{"value": 40_000_000, "address": addr_a}]), seed_b, pub_b)
         write_block(d, [chain.make_coinbase(2, addr_a, 50.0), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("подпись чужим ключом", v, "ключ не соответствует адресу")
+        expect_problem("signature with a foreign key", v, "key does not match the address")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -255,7 +255,7 @@ def test_tampered_tx_after_signature():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
         expect_problem("подмена выхода после подписи (txid)", v,
-                       "неверная подпись")
+                       "bad signature")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 

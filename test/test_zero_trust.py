@@ -838,7 +838,7 @@ def chain_tests():
                           dft=block_dft(tmp2), **cp2k)
         v2 = chain.verify_chain(tmp2, "Cu")
         check("блок без подписи входа отклоняется",
-              (not v2["ok"]) and any("без подписи" in p for p in v2["problems"]),
+              (not v2["ok"]) and any("without signature" in p for p in v2["problems"]),
               v2["problems"][:2])
 
         # --- мемпул: сборка и проверка перевода ---
@@ -5573,7 +5573,7 @@ def policy_tests():
         one["txid"] = chain.txid_of(one)
         ok1, probs1 = chain.validate_tx(one, d, height=2, confirmations=0)
         check("2-of-3: одной подписи мало",
-              not ok1 and any("нужно 2" in p for p in probs1), probs1[:2])
+              not ok1 and any("signatures, 2" in p for p in probs1), probs1[:2])
 
         dup = json.loads(json.dumps(tx))
         w = dup["inputs"][0]["witness"]
@@ -5610,7 +5610,7 @@ def policy_tests():
         tx2["txid"] = chain.txid_of(tx2)
         early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
         check("таймлок: трата до высоты отклонена",
-              not early and any("таймлок" in p for p in why), why[:2])
+              not early and any("timelock" in p for p in why), why[:2])
         late, why2 = chain.validate_tx(tx2, d2, height=5, confirmations=0)
         check("таймлок: трата на высоте разрешена", late, why2[:2])
 

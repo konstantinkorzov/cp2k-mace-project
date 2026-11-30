@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
 """
-Блокчейн-блоки принятых результатов + UTXO-транзакции.
+Blockchain blocks of accepted results plus UTXO transactions.
 
-Блок: results/<system>/blocks/000001_cu_2.zip
-Имя: <номер>_<элемент>_<атомов>.zip
+Block: results/<system>/blocks/000001_cu_2.zip
+Name: <seq>_<element>_<atoms>.zip
 
-Внутри:
-  header.json                 — version, seq, system (слаг), composition,
+Inside:
+    header.json                 - version, seq, system (slug), composition,
                                 n_atoms, prev_sha256, created_at (ISO 8601 UTC),
                                 state_sha256, state_path
-  tx-0000-coinbase.json       — 50 монет на адрес мастера (последний ключ)
-  tx-0001-reward.json         — 25 монет воркеру (если у мастера есть
-                                подтверждённый баланс)
+    tx-0000-coinbase.json       - 50 coins to the master address (latest key)
+    tx-0001-reward.json         - 25 coins to the worker (if the master has a
+                                                                confirmed balance)
 
-Файл состояния (.wfn) в блок НЕ кладётся: он хранится один раз в
-results/<system>/blobs/<sha256>.wfn, а в заголовке — ссылка.
+The state file (.wfn) is NOT put into a block: it is stored once in
+results/<system>/blobs/<sha256>.wfn, and the header only references it.
 
-Транзакции — в духе Bitcoin UTXO: входы ссылаются на (txid, vout) предыдущих
-выходов, coinbase-вход специальный. Выход становится доступен спустя
-`confirmations` блоков (по умолчанию 1; меняется в master-cli).
+Transactions follow Bitcoin UTXO: inputs reference (txid, vout) of previous
+outputs, the coinbase input is special. An output becomes available after
+`confirmations` blocks (1 by default; changed in master-cli).
 """
 
 import gzip
@@ -40,39 +40,39 @@ import consensus
 import crypto
 import wire
 
-# Консенсусные константы живут в consensus.py (один источник правды для
-# мастера, воркера и проверки цепочки). Здесь — реэкспорт: остальной код
-# продолжает обращаться к chain.COINBASE_VALUE и т. п.
+# Consensus constants live in consensus.py (one source of truth for the
+# master, the worker and chain verification). Here is a re-export: the rest of
+# the code keeps using chain.COINBASE_VALUE etc.
 BLOCK_VERSION = consensus.BLOCK_VERSION
 ZERO_HASH = "0" * 64
 HEADER_NAME = "header.json"
 DFT_NAME = "dft.json"
 
-# Деньги — ТОЛЬКО ЦЕЛЫЕ. Единица = 1 монета, эмиссия 50 000 000 за блок.
-# Bitcoin-подобная схема (1 BTC = 1e8 сатоши), но без дробей вообще: float в
-# консенсусе даёт расхождения при суммировании и позволяет обходить проверки
-# (NaN/округление). Любая сумма обязана быть int.
+# Money is INTEGER ONLY. One unit = one coin, emission 50 000 000 per block.
+# A Bitcoin-like scheme (1 BTC = 1e8 satoshi) but with no fractions at all:
+# float in consensus diverges when summed and lets checks be bypassed
+# (NaN/rounding). Every amount must be int.
 COINBASE_VALUE = consensus.COINBASE_VALUE
 REWARD_VALUE = consensus.REWARD_VALUE
-# Комиссия по умолчанию для кошелька — ПОЛИТИКА, не консенсус.
-# Любая комиссия (включая 0) валидна, если входы ≥ выходов; консенсус
-# ограничивает только coinbase (≤ субсидии + комиссий блока).
+# The default wallet fee is POLICY, not consensus.
+# Any fee (including 0) is valid if inputs >= outputs; consensus limits only
+# the coinbase (<= subsidy + block fees).
 DEFAULT_FEE = 100_000
-# Консенсусный предел переводов в блоке: блок не должен расти безгранично,
-# иначе «дорогие первыми» в мемпуле не имеет смысла.
+# Consensus limit of transfers per block: a block must not grow without bound,
+# otherwise "expensive first" in the mempool makes no sense.
 MAX_TXS_PER_BLOCK = consensus.MAX_TXS_PER_BLOCK
 DEFAULT_CONFIRMATIONS = consensus.DEFAULT_CONFIRMATIONS
-# Зрелость coinbase — КОНСЕНСУС (не настройка): coinbase-выход блока N можно
-# тратить только в блоке N + COINBASE_MATURITY. Bitcoin держит 100; здесь 1 —
-# текущая совместимость, поднять = новая версия протокола (см. docs/AUDIT.md).
+# Coinbase maturity is CONSENSUS (not a setting): the coinbase output of block
+# N can be spent only in block N + COINBASE_MATURITY. Bitcoin keeps 100; here
+# 1 is the current compatibility, raising it = a new protocol version (see docs/AUDIT.md).
 COINBASE_MATURITY = consensus.COINBASE_MATURITY
-# Эмиссия: субсидия зависит от размера блока (полезная работа), делится в
-# coinbase между мастером и воркером. Реализация — в consensus.py.
+# Emission: the subsidy depends on block size (useful work) and is split in the
+# coinbase between the master and the worker. Implementation - in consensus.py.
 subsidy_for = consensus.subsidy_for
 coinbase_split = consensus.coinbase_split
 
 
-# ---------- общее ----------
+# ---------- common ----------
 def sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -82,7 +82,7 @@ def sha256_file(path: str) -> str:
 
 
 def now_iso() -> str:
-    """ISO 8601 UTC: '2026-11-25T10:45:00Z' — парсится JS/Python/C++ из коробки."""
+    """ISO 8601 UTC: '2026-11-25T10:45:00Z' - parsed by JS/Python/C++ out of the box."""
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
@@ -96,14 +96,14 @@ def blobs_dir(element_dir: str) -> str:
 
 def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[str, str]:
     """
-    Кладёт файл состояния в blobs/<sha256>.wfn (дедупликация по содержимому).
+    Stores the state file in blobs/<sha256>.wfn (deduplicated by content).
 
-    Имя и `state_sha256` относятся к НЕсжатому файлу: так хэш проверяем у
-    любого, кто скачал blob. На диске файл может лежать gzip-ом (magic 1f 8b) —
-    сжатие берём, только если экономит хотя бы 5%: wfn это плотные float,
-    выигрыш невелик, и ради 3% усложнять не стоит.
+    The name and `state_sha256` refer to the UNCOMPRESSED file: this way the hash
+    can be checked by anyone who downloaded the blob. On disk the file may be
+    gzip-compressed (magic 1f 8b) - compression is used only if it saves at least
+    5%: a wfn is dense floats, the gain is small, and 3% is not worth the complexity.
 
-    :return: (sha256 несжатого файла, относительный путь от каталога элемента)
+    :return: (sha256 of the uncompressed file, path relative to the element directory)
     """
     sha = sha256_file(wfn_path)
     rel = f"blobs/{sha}.wfn"
@@ -130,8 +130,8 @@ def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[
                 except OSError:
                     pass
 
-    # Копия через временный файл + os.replace: полузаписанный blob под именем
-    # sha256 нельзя показывать как готовый (аудит-10, L1).
+    # Copy via a temporary file + os.replace: a half-written blob under the sha256
+    # name must not be shown as ready (audit 10, L1).
     tmp = dst + f".{os.getpid()}.tmp"
     try:
         shutil.copyfile(wfn_path, tmp)
@@ -158,14 +158,14 @@ def blob_path(element_dir: str, rel: str) -> str:
 
 
 class BlobTooBig(ValueError):
-    """Blob распаковывается больше лимита состояния (gzip-бомба)."""
+    """The blob unpacks beyond the state limit (gzip bomb)."""
 
 
 def gzip_isize(path: str) -> int | None:
-    """Размер распакованного по ISIZE из gzip-трейлера (мод 2^32).
+    """Uncompressed size from the gzip ISIZE trailer (mod 2^32).
 
-    Позволяет отбить бомбу ДО распаковки: 64 МиБ сжатого могут дать десятки
-    ГиБ, и тогда `blob_sha256`/`materialize_blob` съедят CPU и диск.
+    Lets a bomb be rejected BEFORE unpacking: 64 MiB compressed can give tens of
+    GiB, and then `blob_sha256`/`materialize_blob` would eat CPU and disk.
     """
     try:
         if os.path.getsize(path) < 18:
@@ -182,15 +182,15 @@ def _blob_size_guard(path: str, rel: str, max_bytes: int | None) -> None:
         return
     hint = gzip_isize(path)
     if hint is not None and int(max_bytes) > 0 and hint > int(max_bytes):
-        raise BlobTooBig(f"blob {rel} распаковывается в {hint} байт, "
-                         f"а лимит состояния {int(max_bytes)}")
+        raise BlobTooBig(f"blob {rel} unpacks to {hint} bytes, "
+                         f"while the state limit is {int(max_bytes)}")
 
 
 def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str:
-    """sha256 НЕсжатого содержимого blob (потоково, без загрузки в память).
+    """sha256 of the UNCOMPRESSED blob content (streamed, not loaded into memory).
 
-    max_bytes — потолок распаковки (обычно `consensus.max_state_bytes(n)`):
-    без него blob от пира может быть gzip-бомбой.
+    max_bytes is the unpacking cap (usually `consensus.max_state_bytes(n)`):
+    without it a peer blob could be a gzip bomb.
     """
     path = blob_path(element_dir, rel)
     _blob_size_guard(path, rel, max_bytes)
@@ -201,8 +201,8 @@ def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str
         for chunk in iter(lambda: f.read(1 << 20), b""):
             total += len(chunk)
             if max_bytes is not None and total > int(max_bytes):
-                raise BlobTooBig(f"blob {rel} больше лимита состояния "
-                                 f"{int(max_bytes)} байт при подсчёте sha256")
+                raise BlobTooBig(f"blob {rel} exceeds the state limit "
+                                 f"{int(max_bytes)} bytes while hashing")
             h.update(chunk)
     return h.hexdigest()
 
@@ -210,11 +210,11 @@ def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str
 def materialize_blob(element_dir: str, rel: str, dst_path: str,
                      max_bytes: int | None = None) -> str:
     """
-    Распаковывает blob в обычный файл `dst_path` (для CP2K, которому нужен
-    путь к несжатому -RESTART.wfn). Возвращает dst_path.
+    Unpacks the blob into a plain file `dst_path` (for CP2K, which needs the path
+    to an uncompressed -RESTART.wfn). Returns dst_path.
 
-    max_bytes — потолок распаковки: недописанный файл удаляется, исключение
-    BlobTooBig сообщает, что blob не наш.
+    max_bytes is the unpacking cap: a partially written file is deleted, and the
+    BlobTooBig exception means the blob is not ours.
     """
     src = blob_path(element_dir, rel)
     if not _is_gzip(src):
@@ -226,8 +226,8 @@ def materialize_blob(element_dir: str, rel: str, dst_path: str,
             for chunk in iter(lambda: fi.read(1 << 20), b""):
                 total += len(chunk)
                 if max_bytes is not None and total > int(max_bytes):
-                    raise BlobTooBig(f"blob {rel} больше лимита состояния "
-                                     f"{int(max_bytes)} байт при распаковке")
+                    raise BlobTooBig(f"blob {rel} exceeds the state limit "
+                                     f"{int(max_bytes)} bytes while unpacking")
                 fo.write(chunk)
     except Exception:
         try:
@@ -238,22 +238,22 @@ def materialize_blob(element_dir: str, rel: str, dst_path: str,
     return dst_path
 
 
-# ---------- транзакции ----------
+# ---------- transactions ----------
 def txid_of(tx: dict) -> str:
-    """txid = sha256("cp2k-tx-v1\0" + wire(тело)) — как в Bitcoin.
+    """txid = sha256("cp2k-tx-v1\0" + wire(body)) - as in Bitcoin.
 
-    Хэшируется не JSON-текст, а строгий бинарный канон (src/wire.py): порядок
-    ключей, пробелы, -0.0 и 400/400.0 больше не дают разных txid. Подписи и
-    public_key входов в тело не входят (иначе подпись зависит от себя).
+    It hashes the strict binary canon (src/wire.py), not JSON text: key order,
+    whitespace, -0.0 and 400/400.0 no longer give different txids. Input
+    signatures and public_key of inputs are not part of the body (otherwise a signature would depend on itself).
     """
     body = {k: v for k, v in tx.items() if k not in ("txid", "_file")}
     if "inputs" in body:
         body = dict(body)
         body["inputs"] = [
             {k: v for k, v in i.items()
-             # witness-данные не входят в txid: подпись висит на теле, а
-             # branch/preimage проверяются policy (иначе добавление preimage
-             # после подписи ломало бы txid).
+             # witness data is not part of txid: the signature covers the body, while
+             # branch/preimage are checked by the policy (otherwise adding a preimage
+             # after signing would break txid).
              if k not in ("signature", "public_key", "witness",
                           "branch", "preimage")}
             for i in body["inputs"]
@@ -265,10 +265,10 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
                  height: int | None,
                  secrets: dict | None) -> tuple[list[dict], int | None,
                                                 str | None]:
-    """Подписи для policy: (entries, branch, preimage).
+    """Signatures for the policy: (entries, branch, preimage).
 
-    branch/preimage возвращаются, только если их требует выбранный путь:
-    так вход не несёт мусорных полей, а or/hashlock проверяются строго.
+    branch/preimage are returned only when the chosen path requires them: so an
+    input carries no garbage fields and or/hashlock are checked strictly.
     """
     kind = policy.get("type")
     if kind == "p2pkh":
@@ -278,14 +278,14 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
     if kind == "timelock":
         nb = int(policy.get("not_before") or 0)
         if height is not None and height < nb:
-            raise ValueError(f"таймлок: тратить можно с высоты {nb}")
+            raise ValueError(f"timelock: spendable from height {nb}")
         return _witness_for(policy.get("inner") or {}, signer, msg,
                             addresses, height, secrets)
     if kind == "hashlock":
         digest = str(policy.get("hash") or "").lower()
         pre = (secrets or {}).get(digest)
         if not pre:
-            raise ValueError("hashlock: нет preimage для этого hash")
+            raise ValueError("hashlock: no preimage for this hash")
         entries, _b, _p = _witness_for(policy.get("inner") or {}, signer, msg,
                                        addresses, height, secrets)
         return entries, None, pre
@@ -299,7 +299,7 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
             except ValueError:
                 continue
             return entries, idx, pre
-        raise ValueError("or: ни одна ветка не доступна")
+        raise ValueError("or: no branch is available")
     if kind == "m_of_n":
         out = []
         need = int(policy.get("m") or 0)
@@ -321,10 +321,10 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
 def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
                      secrets: dict | None = None) -> dict:
     """
-    Подписывает входы по policy их выходов.
+    Signs inputs according to the policy of their outputs.
 
-    height — высота блока, в котором поедет tx (нужна для timelock);
-    secrets — {sha256 preimage: preimage} для hashlock-веток.
+    height - the block height the tx will travel in (needed for timelock);
+    secrets - {sha256 preimage: preimage} for hashlock branches.
     """
     tid = txid_of(tx)
     msg = bytes.fromhex(tid)
@@ -347,11 +347,11 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
 
 
 def tx_fee(tx: dict, utxo: dict) -> int:
-    """Комиссия = сумма входов − сумма выходов (для не-coinbase).
+    """Fee = sum of inputs - sum of outputs (for non-coinbase).
 
-    Только целые: дробей в деньгах нет. float не представляет суммы выше 2^53
-    точно, поэтому комиссия, посчитанная во float, у одних узлов больше нуля,
-    у других — равна нулю (тот же вход, разные округления).
+    Integers only: there are no fractions in money. float does not represent
+    amounts above 2^53 exactly, so a fee computed in float is positive on some
+    nodes and zero on others (same input, different rounding).
     """
     if tx.get("type") == "coinbase":
         return 0
@@ -362,7 +362,7 @@ def tx_fee(tx: dict, utxo: dict) -> int:
 
 
 def tx_fee_safe(tx: dict, utxo: dict) -> int | None:
-    """Комиссия или None, если вход уже потрачен/некорректен (не падаем)."""
+    """Fee or None if the input is already spent/malformed (no exception)."""
     try:
         return tx_fee(tx, utxo)
     except (KeyError, TypeError, ValueError):
@@ -377,7 +377,7 @@ def make_coinbase(height: int, address: str, value: int = COINBASE_VALUE,
 
 def make_coinbase_outputs(height: int, outputs: list[dict],
                           chain: str | None = None) -> dict:
-    """Coinbase с произвольным набором выходов (мастер + воркер)."""
+    """Coinbase with an arbitrary set of outputs (master + worker)."""
     tx = {
         "version": consensus.TX_VERSION,
         "type": "coinbase",
@@ -397,17 +397,17 @@ _CHAIN_NAMES: dict[str, str] = {}
 
 
 def chain_name(element_dir: str) -> str:
-    """Имя цепочки — система, закреплённая первым блоком.
+    """Chain name - the system fixed by the first block.
 
-    Одна база ключей на узел, поэтому адрес один на всех цепочках. Без метки
-    цепочки в теле транзакции подписанный перевод, валидный на Cu, был валиден
-    и на Fe: coinbase одной высоты совпадает побайтово, UTXO с тем же txid
-    существует на обеих цепочках (аудит-19, C-01).
+    One key store per node, so the address is one across all chains. Without a
+    chain tag in the transaction body a signed transfer valid on Cu was also
+    valid on Fe: a coinbase of the same height matches byte for byte, and a UTXO
+    with the same txid exists on both chains (audit 19, C-01).
 
-    Имя берётся из имени блока (`NNNNNN_<system>_<n>.zip`), а не из каталога:
-    каталог — это хранилище, а система пишется в заголовок и в block_id.
-    Пока цепочка пуста — имя каталога (у мастера это results/<system>).
-    Результат кэшируется: система цепочки неизменна.
+    The name is taken from the block file name (`NNNNNN_<system>_<n>.zip`), not
+    from the directory: the directory is storage, while the system is written
+    into the header and block_id. While the chain is empty - the directory name
+    (for the master that is results/<system>). The result is cached: the chain system never changes.
     """
     key = os.path.abspath(str(element_dir))
     cached = _CHAIN_NAMES.get(key)
@@ -424,8 +424,8 @@ def chain_name(element_dir: str) -> str:
     except OSError:
         pass
     if not value:
-        # Пока цепочка пуста, имя временное: НЕ кэшируем, иначе первый блок с
-        # другим system оставит в кэше имя каталога навсегда.
+        # While the chain is empty the name is temporary: do NOT cache it, otherwise
+        # the first block with another system would leave the directory name in cache forever.
         return os.path.basename(os.path.normpath(str(element_dir)))
     _CHAIN_NAMES[key] = value
     return value
@@ -446,18 +446,18 @@ def make_transfer(inputs: list[dict], outputs: list[dict],
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-# Адрес — bech32 (dft1…) от sha256 открытого ключа: контрольная сумма ловит
-# опечатку до отправки. Раньше был «64 hex» — опечатка вела в сожжённые монеты.
-# Быстрая проверка формы: payload 32 байта -> 52 символа + 6 чексуммы.
+# Address - bech32 (dft1...) from sha256 of the public key: the checksum
+# catches a typo before sending. It used to be "64 hex" - a typo led to burned
+# coins. Quick shape check: 32-byte payload -> 52 characters + 6 checksum.
 ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{58}$")
-# Открытый ключ Ed25519 в hex — 32 байта.
+# Ed25519 public key in hex - 32 bytes.
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _input_key(item) -> tuple[str, int] | None:
-    """Ключ входа (txid, vout) либо None, если поля битые.
+    """Input key (txid, vout) or None if the fields are malformed.
 
-    `vout: null` в блоке раньше давал TypeError вместо вердикта (аудит-7, M1).
+    `vout: null` in a block used to raise TypeError instead of a verdict (audit 7, M1).
     """
     if not isinstance(item, dict):
         return None
@@ -469,16 +469,16 @@ def _input_key(item) -> tuple[str, int] | None:
     return (tid, vout)
 
 
-# ---------- policy выходов (v2) ----------
-# Выход — {value, policy}. policy — небольшой дескриптор с фиксированным
-# набором типов; это НЕ стековый интерпретатор, поэтому каждое условие
-# проверяется одной функцией и не имеет побочных эффектов.
-#   p2pkh     — подпись ключом, sha256 которого равен address;
-#   m_of_n    — m подписей из n перечисленных ключей;
-#   timelock  — не тратить раньше высоты not_before, внутри — другая policy.
+# ---------- output policy (v2) ----------
+# An output is {value, policy}. A policy is a small descriptor with a fixed
+# set of types; it is NOT a stack interpreter, so every condition is checked
+# by one function and has no side effects.
+#   p2pkh     - signature by the key whose sha256 equals address;
+#   m_of_n    - m signatures out of n listed keys;
+#   timelock  - do not spend before height not_before, inside - another policy.
 
 def output_owners(output: dict) -> set[str]:
-    """Кто может тратить этот выход (адреса из policy; legacy — address)."""
+    """Who can spend this output (addresses from the policy; legacy - address)."""
     if not isinstance(output, dict):
         return set()
     owners = policy_addresses(output.get("policy") or {})
@@ -488,10 +488,10 @@ def output_owners(output: dict) -> set[str]:
 
 
 def canonical_output(out):
-    """Выход в каноническом виде {value, policy}.
+    """Output in canonical form {value, policy}.
 
-    Legacy {value, address} (до v2) приводится к p2pkh — это делают только
-    конструкторы и write_block; в блоке и в txid ровно одна форма.
+    Legacy {value, address} (before v2) is converted to p2pkh - only
+    constructors and write_block do that; a block and txid have exactly one form.
     """
     if not isinstance(out, dict) or "policy" in out:
         return out
@@ -503,12 +503,12 @@ def canonical_output(out):
 
 
 def is_address(value) -> bool:
-    """Адрес с контрольной суммой (bech32, hrp=dft)."""
+    """Address with a checksum (bech32, hrp=dft)."""
     return crypto.address_is_valid(value)
 
 
 def policy_addresses(policy) -> set[str]:
-    """Адреса (sha256 ключей), которые могут тратить выход по этой policy."""
+    """Addresses (key sha256) that can spend an output under this policy."""
     if not isinstance(policy, dict):
         return set()
     kind = policy.get("type")
@@ -536,7 +536,7 @@ def policy_addresses(policy) -> set[str]:
 
 
 def primary_address(policy) -> str:
-    """Адрес для колонки/показа: у p2pkh он есть, у остальных пусто."""
+    """Address for the column/display: p2pkh has one, the others do not."""
     if isinstance(policy, dict) and policy.get("type") == "p2pkh":
         addr = policy.get("address")
         return addr if isinstance(addr, str) else ""
@@ -547,89 +547,89 @@ HTLC_DOMAIN = b"cp2k-htlc-v1\x00"
 
 
 def htlc_hash(preimage: bytes) -> str:
-    """Хэш секрета для hashlock: sha256 с доменом протокола."""
+    """Secret hash for hashlock: sha256 with the protocol domain."""
     return hashlib.sha256(HTLC_DOMAIN + preimage).hexdigest()
 
 
 def policy_problems(policy, depth: int = 0) -> list[str]:
-    """Схема policy. Всё неизвестное отвергается — «нестандартных» выходов нет."""
+    """Policy schema. Everything unknown is rejected - there are no "non-standard" outputs."""
     if not isinstance(policy, dict):
-        return ["выход без policy"]
+        return ["output without policy"]
     if depth > consensus.POLICY_MAX_DEPTH:
-        return ["policy: слишком глубокая вложенность"]
+        return ["policy: nesting too deep"]
     if depth == 0:
         try:
             if len(json.dumps(policy, sort_keys=True)) > consensus.POLICY_MAX_BYTES:
-                return ["policy: слишком большая"]
+                return ["policy: too large"]
         except (TypeError, ValueError):
-            return ["policy: не сериализуется"]
+            return ["policy: not serializable"]
     kind = policy.get("type")
     if kind == "p2pkh":
         extra = set(policy) - {"type", "address"}
         if extra:
-            return [f"policy p2pkh: лишние поля {sorted(extra)}"]
+            return [f"policy p2pkh: extra fields {sorted(extra)}"]
         addr = policy.get("address")
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
-            return ["policy p2pkh: address должен быть dft1… (bech32, 32 байта)"]
+            return ["policy p2pkh: address must be dft1... (bech32, 32 bytes)"]
         if not crypto.address_is_valid(addr):
-            return ["policy p2pkh: неверная контрольная сумма адреса"]
+            return ["policy p2pkh: bad address checksum"]
         return []
     if kind == "m_of_n":
         extra = set(policy) - {"type", "m", "keys"}
         if extra:
-            return [f"policy m_of_n: лишние поля {sorted(extra)}"]
+            return [f"policy m_of_n: extra fields {sorted(extra)}"]
         keys = policy.get("keys")
         m = policy.get("m")
         if not isinstance(keys, list) or not 1 <= len(keys) <= consensus.POLICY_MAX_KEYS:
-            return [f"policy m_of_n: ключей должно быть 1.."
+            return [f"policy m_of_n: number of keys must be 1.."
                     f"{consensus.POLICY_MAX_KEYS}"]
         if type(m) is not int or not 1 <= m <= len(keys):
-            return [f"policy m_of_n: m={m!r} вне 1..{len(keys)}"]
+            return [f"policy m_of_n: m={m!r} outside 1..{len(keys)}"]
         problems, seen = [], set()
         for key in keys:
             if not isinstance(key, str) or not KEY_RE.match(key.lower()):
-                problems.append("policy m_of_n: ключ — 64 hex открытого ключа")
+                problems.append("policy m_of_n: key must be 64 hex of a public key")
                 continue
             if key.lower() in seen:
-                problems.append("policy m_of_n: повтор ключа")
+                problems.append("policy m_of_n: duplicate key")
             seen.add(key.lower())
         return problems[:4]
     if kind == "timelock":
         extra = set(policy) - {"type", "not_before", "inner"}
         if extra:
-            return [f"policy timelock: лишние поля {sorted(extra)}"]
+            return [f"policy timelock: extra fields {sorted(extra)}"]
         nb = policy.get("not_before")
         if (type(nb) is not int or not 0 <= nb <= consensus.POLICY_MAX_NOT_BEFORE):
-            return [f"policy timelock: not_before {nb!r} вне "
+            return [f"policy timelock: not_before {nb!r} outside "
                     f"0..{consensus.POLICY_MAX_NOT_BEFORE}"]
         return policy_problems(policy.get("inner"), depth + 1)
     if kind == "hashlock":
         extra = set(policy) - {"type", "hash", "inner"}
         if extra:
-            return [f"policy hashlock: лишние поля {sorted(extra)}"]
+            return [f"policy hashlock: extra fields {sorted(extra)}"]
         digest = policy.get("hash")
         if not isinstance(digest, str) or not SHA_RE.match(digest.lower()):
-            return ["policy hashlock: hash должен быть sha256 (64 hex)"]
+            return ["policy hashlock: hash must be sha256 (64 hex)"]
         return policy_problems(policy.get("inner"), depth + 1)
     if kind == "or":
         extra = set(policy) - {"type", "branches"}
         if extra:
-            return [f"policy or: лишние поля {sorted(extra)}"]
+            return [f"policy or: extra fields {sorted(extra)}"]
         branches = policy.get("branches")
         if (not isinstance(branches, list) or not branches
                 or len(branches) > consensus.POLICY_MAX_BRANCHES):
-            return [f"policy or: ветвей должно быть 1.."
+            return [f"policy or: number of branches must be 1.."
                     f"{consensus.POLICY_MAX_BRANCHES}"]
         problems = []
         for idx, branch in enumerate(branches):
             for p in policy_problems(branch, depth + 1):
                 problems.append(f"policy or[{idx}]: {p}")
         return problems[:4]
-    return [f"policy: неизвестный тип {kind!r}"]
+    return [f"policy: unknown type {kind!r}"]
 
 
 def policy_label(policy) -> str:
-    """Короткое человеческое описание policy для логов и панели."""
+    """Short human-readable policy description for logs and the panel."""
     if not isinstance(policy, dict):
         return "?"
     kind = policy.get("type")
@@ -650,7 +650,7 @@ def policy_label(policy) -> str:
 
 
 def _policy_or_legacy(info: dict) -> dict:
-    """Policy из UTXO-записи; старые записи (без policy) — p2pkh по адресу."""
+    """Policy from a UTXO entry; old entries (no policy) - p2pkh by address."""
     policy = info.get("policy") if isinstance(info, dict) else None
     if isinstance(policy, dict):
         return policy
@@ -660,10 +660,10 @@ def _policy_or_legacy(info: dict) -> dict:
 
 def policy_spendable(policy, addresses: set[str], height: int,
                      secrets: dict | None = None) -> bool:
-    """Может ли набор адресов потратить выход на этой высоте.
+    """Can a set of addresses spend the output at this height.
 
-    secrets — {sha256 preimage (hex): preimage (hex)}: без секрета ветку
-    hashlock выбрать нельзя, но ветка возврата по таймлоку остаётся.
+    secrets - {sha256 preimage (hex): preimage (hex)}: without a secret the
+    hashlock branch cannot be chosen, but the timelock refund branch remains.
     """
     if not isinstance(policy, dict):
         return False
@@ -699,7 +699,7 @@ def policy_spendable(policy, addresses: set[str], height: int,
 
 
 def _witness_entries(inp: dict) -> list[dict]:
-    """Подписи входа: witness-список или legacy public_key/signature."""
+    """Input signatures: witness list or legacy public_key/signature."""
     witness = inp.get("witness")
     if isinstance(witness, list):
         return [w for w in witness if isinstance(w, dict)]
@@ -725,46 +725,46 @@ def _policy_uses_hashlock(policy) -> bool:
 
 def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
                      top: bool = True) -> tuple[list[str], int]:
-    """Проверяет подписи входа против policy. Возвращает (проблемы, ошибок)."""
+    """Checks input signatures against the policy. Returns (problems, errors)."""
     if not isinstance(policy, dict):
-        return ["вход: нет policy"], 0
+        return ["input: no policy"], 0
     kind = policy.get("type")
     if top:
-        # Лишние поля — признак путаницы (branch для не-or, preimage без
-        # hashlock): в блок такое пускать нельзя, иначе witness раздувается.
+        # Extra fields are a sign of confusion (branch for non-or, preimage without
+        # hashlock): such input must not enter a block, otherwise witness bloats.
         if "branch" in inp and kind != "or":
-            return ["branch указан, но policy не or"], 0
+            return ["branch given, but the policy is not or"], 0
         if "preimage" in inp and not _policy_uses_hashlock(policy):
-            return ["preimage указан, но hashlock в policy нет"], 0
+            return ["preimage given, but the policy has no hashlock"], 0
     if kind == "timelock":
         nb = int(policy.get("not_before") or 0)
         h = int(height or 0)
         if h < nb:
-            return [f"таймлок: тратить можно с высоты {nb} (сейчас {h})"], 0
+            return [f"timelock: spendable from height {nb} (now {h})"], 0
         return witness_problems(policy.get("inner"), inp, tid_hex, height,
                                 top=False)
     if kind == "hashlock":
         try:
             pre = bytes.fromhex(str(inp.get("preimage") or ""))
         except (ValueError, TypeError):
-            return ["hashlock: нужен preimage (32 байта hex)"], 0
+            return ["hashlock: preimage required (32 bytes hex)"], 0
         if len(pre) != consensus.POLICY_PREIMAGE_BYTES:
-            return ["hashlock: preimage должен быть 32 байта"], 0
+            return ["hashlock: preimage must be 32 bytes"], 0
         if htlc_hash(pre) != str(policy.get("hash") or "").lower():
-            return ["hashlock: preimage не соответствует hash"], 0
+            return ["hashlock: preimage does not match hash"], 0
         return witness_problems(policy.get("inner"), inp, tid_hex, height,
                                 top=False)
     if kind == "or":
         branches = policy.get("branches") or []
         branch = inp.get("branch")
         if type(branch) is not int or not 0 <= branch < len(branches):
-            return [f"or: нужен branch 0..{len(branches) - 1}"], 0
+            return [f"or: branch 0..{len(branches) - 1} required"], 0
         return witness_problems(branches[branch], inp, tid_hex, height,
                                 top=False)
 
     entries = _witness_entries(inp)
     if not entries:
-        return ["вход без подписи"], 0
+        return ["input without signature"], 0
     msg = bytes.fromhex(tid_hex)
     problems, bad = [], 0
 
@@ -774,27 +774,27 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
             key = bytes.fromhex(str(key_hex))
             sig = bytes.fromhex(str(sig_hex))
         except (ValueError, TypeError):
-            problems.append("вход: ключ/подпись не hex")
+            problems.append("input: key/signature is not hex")
             bad += 1
             return False
         if len(key) != 32 or len(sig) != 64:
-            problems.append("вход: неверная длина ключа/подписи")
+            problems.append("input: bad key/signature length")
             bad += 1
             return False
         if expected_address is not None:
             if crypto.address_from_public(key) != expected_address:
-                problems.append("вход: ключ не соответствует адресу")
+                problems.append("input: key does not match the address")
                 bad += 1
                 return False
         if not crypto.verify(key, msg, sig):
-            problems.append("вход: неверная подпись")
+            problems.append("input: bad signature")
             bad += 1
             return False
         return True
 
     if kind == "p2pkh":
         if len(entries) != 1:
-            return ["p2pkh: нужна ровно одна подпись"], bad
+            return ["p2pkh: exactly one signature required"], bad
         if not _check(entries[0].get("key"), entries[0].get("signature"),
                       policy.get("address")):
             return problems, bad
@@ -806,22 +806,22 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
         for entry in entries:
             key = str(entry.get("key") or "").lower()
             if key not in keys:
-                problems.append("m_of_n: подпись ключом, которого нет в policy")
+                problems.append("m_of_n: signed by a key not in the policy")
                 bad += 1
                 continue
             if key in seen:
-                problems.append("m_of_n: ключ подписал дважды")
+                problems.append("m_of_n: the key signed twice")
                 bad += 1
                 continue
             seen.add(key)
             if _check(key, entry.get("signature")):
                 valid += 1
         if valid < int(policy.get("m") or 0):
-            problems.append(f"m_of_n: подписей {valid}, нужно "
+            problems.append(f"m_of_n: {valid} signatures, "
                             f"{policy.get('m')}")
         return problems, bad
 
-    return [f"вход: неизвестный тип policy {kind!r}"], bad
+    return [f"input: unknown policy type {kind!r}"], bad
 
 
 def invalid_outputs(tx: dict) -> list[str]:
