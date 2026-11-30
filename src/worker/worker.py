@@ -802,8 +802,10 @@ def main():
     base_url = f"http://{args.server}:{args.port}"
     masters = _masters_list(base_url, args.master)
 
-    script_dir = os.path.dirname(os.path.abspath(__file__))
-    project_root = os.path.dirname(script_dir)
+    # PROJECT_ROOT вычислен выше с учётом раскладки src/<роль>/: после переноса
+    # воркера в src/worker/ локальный dirname(dirname(__file__)) указывал на
+    # src, и воркер искал бы кошелёк в src/results (поймано при ревизии).
+    project_root = PROJECT_ROOT
     results_root = os.path.join(project_root, "results")
     log_dir = os.path.join(results_root, "worker_logs")
 
