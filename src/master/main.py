@@ -3200,7 +3200,7 @@ def get_task(worker_id: str, session: str | None = None):
         _expire_tasks(now)
         limit = _task_timeout()
 
-        # Одна задача на воркера: пока не сдал/не истёк таймаут — новую не даём
+        # One task per worker: until it is submitted or times out, no new one
         for sid, info in active_tasks.items():
             if info["worker_id"] == worker_id:
                 age = round(time.time() - info["time_sent"], 1)
@@ -3212,13 +3212,13 @@ def get_task(worker_id: str, session: str | None = None):
                 }
 
         if not pending_tasks and schedule_enabled(CONFIG):
-            # Этап ещё не закончен (были отказы/таймауты) — добираем задания того же размера
+            # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
             stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
             if stage["done"] < stage["blocks"]:
                 start = int(CONFIG.get("_task_counter", 0))
-                # Избыток задач — буфер против отвалов воркеров, но не весь этап:
-                # на этапе n=55 это 3968 заданий, которые всё равно снимутся
-                # при смене размера.
+                # Task surplus is a buffer against worker loss, but not the whole stage:
+                # at stage n=55 that is 3968 tasks which are dropped anyway
+                # when the size changes.
                 buffer = max(TASK_REFILL_MIN, 2 * len(registered_workers))
                 pending_tasks.extend(
                     schedule_tasks_for_stage(stage, CONFIG, start, count=buffer))
@@ -3231,12 +3231,12 @@ def get_task(worker_id: str, session: str | None = None):
         task = pending_tasks.pop(0)
         struct_id = task["struct_id"]
 
-        # Геометрию делает МАСТЕР: воркеру уезжают готовые координаты и сорт
-        # атомов. Так близость к шаблону/seed проверяема (см. verify_state_payload),
-        # а не держится на доверии к воркеру.
-        # Размерность блока задаёт высота (v6): 3D, 2D, 3D, 2D…
-        # Раньше она зависела от локального счётчика заданий, и два мастера
-        # выдавали разные dim на одной высоте — проверить это было нельзя.
+        # The MASTER builds the geometry: the worker receives ready coordinates and
+        # atom species. So closeness to the template/seed is verifiable
+        # (see verify_state_payload) instead of trusting the worker.
+        # Block dimension is set by height (v6): 3D, 2D, 3D, 2D...
+        # It used to depend on a local task counter, and two masters issued
+        # different dims at one height - impossible to check.
         task["dim"] = consensus.dim_for_height(
             chain_mod.next_seq(CONFIG["output_dir"]) - 1,
             CONFIG.get("atom_diameter"),
@@ -3245,7 +3245,7 @@ def get_task(worker_id: str, session: str | None = None):
             issued = _issue_geometry(task)
         except Exception as e:  # noqa: BLE001
             pending_tasks.insert(0, task)
-            print(f"[Master] ✗ не удалось построить геометрию для {struct_id}: {e}")
+            print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
             raise HTTPException(status_code=503,
                                 detail=f"геометрия задания не построена: {e}")
 
@@ -3254,7 +3254,7 @@ def get_task(worker_id: str, session: str | None = None):
             "n_atoms": task["n_atoms"],
             "dim": task["dim"],
             "attempts": task.get("attempts", 0),
-            # seed, которым мастер построил геометрию (для воспроизводимости)
+            # seed the master used to build the geometry (for reproducibility)
             "seed": issued["seed"],
             "nonce": issued["nonce"],
             "prev_id": issued["prev_id"],
@@ -3267,7 +3267,7 @@ def get_task(worker_id: str, session: str | None = None):
             "task": task,
             "time_sent": now,
             "worker_id": worker_id,
-            # эталон для сверки: если вернут другое — это не наше задание
+            # reference for comparison: a different return means it is not our task
             "geometry": issued["coords"],
             "species": issued["species"],
             "seed": issued["seed"],
@@ -3275,19 +3275,19 @@ def get_task(worker_id: str, session: str | None = None):
             "prev_id": issued["prev_id"],
         }
 
-        print(f"Воркер [{worker_id}] получил задание {struct_id}: "
+        print(f"Worker [{worker_id}] got task {struct_id}: "
               f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
-              f"элемент {CONFIG['element']} ({CONFIG['potential']})"
-              + f" | В очереди: {len(pending_tasks)} | У воркеров: {len(active_tasks)}")
+              f"element {CONFIG['element']} ({CONFIG['potential']})"
+              + f" | Queued: {len(pending_tasks)} | At workers: {len(active_tasks)}")
         return {"status": "ok", "task": task_payload}
 
 @app.get("/heartbeat")
 def heartbeat(worker_id: str, session: str | None = None):
-    """Признак жизни воркера (раз в 30 с, в том числе во время расчёта CP2K).
+    """Worker sign of life (every 30 s, including during a CP2K run).
 
-    Без heartbeat мастер считает воркера пропавшим через WORKER_LEASE_SEC и
-    возвращает его задачу в очередь. Сессия обязательна: чужой heartbeat
-    продлевал бы удержание чужой задачи.
+    Without a heartbeat the master considers the worker lost after WORKER_LEASE_SEC
+    and returns its task to the queue. The session is mandatory: a foreign heartbeat
+    would extend the hold on someone else task.
     """
     with task_queue_lock:
         if worker_id not in registered_workers:
@@ -3304,9 +3304,9 @@ def heartbeat(worker_id: str, session: str | None = None):
         }
 
 
-# Rate limit: одну задачу воркеру и один результат от воркера — не чаще
-# раза в 5 секунд. Защищает от флуда без потери смысла (задача считается
-# минутами, поэтому честный воркер этот лимит не замечает).
+# Rate limit: one task to a worker and one result from a worker - at most
+# once per 5 seconds. Protects against flooding without losing meaning (a task
+# runs for minutes, so an honest worker never notices this limit).
 RATE_LIMIT_SEC = 5
 _RATE_LOCK = threading.Lock()
 _RATE: dict[tuple[str, str], float] = {}
@@ -3327,8 +3327,8 @@ def _rate_limit(kind: str, key: str, min_interval: float | None = None):
                 headers={"Retry-After": str(int(wait) + 1)})
         _RATE[(kind, key)] = now
         if len(_RATE) > 10_000:
-            # Воркеры забываются, а (kind, key) остаются: чистим старое,
-            # потом вытесняем самые давние (аудит-11, F-10).
+            # Workers are forgotten while (kind, key) remain: clean old entries,
+            # then evict the oldest (audit 11, F-10).
             for k, when in list(_RATE.items()):
                 if now - when > 600:
                     _RATE.pop(k, None)
@@ -3337,16 +3337,16 @@ def _rate_limit(kind: str, key: str, min_interval: float | None = None):
 
 
 def reset_rate_limits():
-    """Сбросить лимиты (тесты и ручная диагностика)."""
+    """Reset the limits (tests and manual diagnostics)."""
     with _RATE_LOCK:
         _RATE.clear()
 
 
 STRUCT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
-# ---------- proof-of-key при регистрации воркера ----------
-# Без него чужой адрес можно «занять»: мастер вернёт тот же worker_id и снимет
-# задачу жертвы (DoS), а также позволит валить её задачи. Nonce одноразовый.
+# ---------- proof-of-key on worker registration ----------
+# Without it a foreign address can be occupied: the master returns the same
+# worker_id and takes the victim task (DoS), and can also fail its tasks. The nonce is one-time.
 REG_NONCE_TTL = 120
 REG_NONCE_MAX = 5000
 _REG_NONCES: dict[str, float] = {}
@@ -3358,10 +3358,10 @@ def _issue_registration_nonce() -> str:
     nonce = os.urandom(32).hex()
     now = time.time()
     with _REG_LOCK:
-        # Порядок вставки = порядок времени: сначала снимаем истёкшие, затем
-        # вытесняем старейшие. Раньше при заполненном словаре новая запись
-        # добавлялась всё равно — лимит не соблюдался, а обход был O(n) на
-        # каждый вызов (аудит-10, M5).
+        # Insertion order = time order: first drop expired, then
+        # evict the oldest. Previously with a full dict a new record was added
+        # anyway - the limit was not enforced, and the walk was O(n) per call
+        # (audit 10, M5).
         while _REG_NONCES:
             key = next(iter(_REG_NONCES))
             if now - _REG_NONCES[key] > REG_NONCE_TTL:
@@ -3375,7 +3375,7 @@ def _issue_registration_nonce() -> str:
 
 
 def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | None:
-    """None — доказано; иначе причина отказа."""
+    """None - proven; otherwise the refusal reason."""
     if not nonce or not public_key or not signature:
         return "нет nonce/подписи"
     now = time.time()
