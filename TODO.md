@@ -132,7 +132,7 @@ src/entrypoints/     # тонкие запускалки
 ### 2.2. Этапы (каждый — отдельный коммит, тесты зелёные)
 - S0. `core/`: деньги, коды причин, порты, схема конфига; без переноса логики. **Сделано частично:** пакет `dftnet`, `pyproject.toml`, `pip install -e .`, `core/money.py`, `core/reasons.py`, тест границ импорта.
 - S1. `protocol/`: wire/consensus/crypto/tx/block/geometry как чистые функции. **Сделано:** все шесть модулей в `src/dftnet/protocol/`, `chain.py` сокращён с 2651 до ~1790 строк и реэкспортирует имена; шимы сохраняют старые импорты; границы слоёв и отсутствие циклов проверяет `test/test_imports.py`.
-- S2. `chain/`: store, index, verify, views.
+- S2. `chain/`: store, index, verify, views. **Сделано:** `dftnet/chain/` (paths, blobs, store, files_views, txbuild, index, queries, verify, blocks); `chain.py` — фасад ~408 строк, остался `write_block` (зависит от cp2k_runner, переедет после S4).
 - S3. `wallet/` (store, операции, CLI, веб-адаптер).
 - S4. `worker/` (client, runner, cp2k, wfn).
 - S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue.
