@@ -36,6 +36,8 @@ REWARD_VALUE = 25_000_000        # worker share at start_atoms
 # Consensus only checks "inputs >= outputs" and that coinbase does not exceed
 # subsidy + actual block fees. The value below is just the wallet default
 # (src/chain.py::DEFAULT_FEE), not a network rule.
+MAX_INPUTS_PER_TX = 512
+MAX_OUTPUTS_PER_TX = 512
 MAX_TXS_PER_BLOCK = 2_000
 DEFAULT_CONFIRMATIONS = 1
 # Coinbase maturity is consensus: an output of block N is spent no earlier
