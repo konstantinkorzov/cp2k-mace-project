@@ -2030,23 +2030,23 @@ def _consume_state_ticket(ticket: str) -> str | None:
 @app.post("/state-ticket")
 def state_ticket(worker_id: str, session: str | None = None,
                  struct_id: str | None = None):
-    """Тикет на одну загрузку .wfn (сессия проверяется, дальше её не светим)."""
+    """Ticket for one .wfn upload (the session is checked and never exposed again)."""
     _auth_worker(worker_id, session)
-    # Тикет — бесплатный ресурс: без лимита словарь рос как TTL × частота
-    # запросов (аудит-12, L-01).
+    # A ticket is a free resource: without a limit the dict grew as TTL x request
+    # rate (audit 12, L-01).
     _rate_limit("ticket", str(worker_id), 6.0)
     return {"ticket": _issue_state_ticket(worker_id), "ttl": STATE_TICKET_TTL}
 
 
-# ---------- настройки кластера (config.json -> "cluster") ----------
-# Всё, что узел отдаёт сети: сколько воркеров помнить, сколько проверок CP2K
-# пускать одновременно и сколько в час, сколько запросов в минуту с IP.
-# Это ПОЛИТИКА узла, а не консенсус: на кластере значения поднимаются, на
-# ноутбуке остаются по умолчанию. env важнее config.json (удобно для docker -e).
+# ---------- cluster settings (config.json -> "cluster") ----------
+# Everything the node offers the network: how many workers to remember, how many
+# CP2K checks to run at once and per hour, how many requests per minute per IP.
+# This is node POLICY, not consensus: a cluster raises the values, a laptop keeps
+# the defaults. env wins over config.json (convenient for docker -e).
 CLUSTER_LIMIT_DEFAULTS = {
     "max_registered_workers": 200,
     "reg_limit_per_ip": 60,
-    "verify_max_concurrent": 0,       # 0 — авто по CPU/RAM
+    "verify_max_concurrent": 0,       # 0 - auto by CPU/RAM
     "verify_quota_per_hour": 40,
     "ready_quota_per_hour": 12,
     "ready_quota_total_per_hour": 60,
@@ -2091,7 +2091,7 @@ def _cluster_section(name: str) -> dict:
 
 
 def _cluster_int(name: str) -> int:
-    """Значение лимита: env -> config.json -> умолчание."""
+    """Limit value: env -> config.json -> default."""
     env = CLUSTER_ENV.get(name)
     if env:
         raw = os.environ.get(env)
@@ -2099,7 +2099,7 @@ def _cluster_int(name: str) -> int:
             try:
                 return int(raw)
             except ValueError:
-                print(f"[Master] ! {env}={raw!r} — не число, беру из config.json")
+                print(f"[Master] ! {env}={raw!r} is not a number, taking config.json")
     value = _cluster_section("limits").get(name)
     try:
         return int(value) if value is not None else int(CLUSTER_LIMIT_DEFAULTS[name])
@@ -2108,11 +2108,11 @@ def _cluster_int(name: str) -> int:
 
 
 def _cgroup_memory_bytes() -> int | None:
-    """Лимит памяти контейнера (cgroup v2, затем v1), если он задан.
+    """Container memory limit (cgroup v2, then v1), if set.
 
-    /proc/meminfo в контейнере показывает RAM ХОСТА, поэтому авто-конкурентность
-    на узле с лимитом 4 ГБ запускала N прогонов по 6.5 ГБ и падала по OOM
-    (аудит-19, L-07).
+    /proc/meminfo in a container shows HOST RAM, so auto-concurrency on a node
+    with a 4 GB limit started N runs of 6.5 GB each and died on OOM
+    (audit 19, L-07).
     """
     for path in ("/sys/fs/cgroup/memory.max",
                  "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
@@ -2133,11 +2133,11 @@ def _cgroup_memory_bytes() -> int | None:
 
 
 def _auto_concurrency() -> int:
-    """Сколько проверок CP2K запускать одновременно, если не задано.
+    """How many CP2K checks to run at once when not set.
 
-    Одна проверка при n=2 занимает ~6.5 ГБ RSS и заметную часть ядер, поэтому
-    «сколько влезет по памяти» — плохая эвристика: берём минимум из запаса по
-    RAM (7 ГБ на прогон) и по CPU (8 ядер на прогон).
+    One check at n=2 takes ~6.5 GB RSS and a noticeable share of cores, so
+    "as many as fit into memory" is a bad heuristic: take the minimum of RAM
+    headroom (7 GB per run) and CPU (8 cores per run).
     """
     cores = os.cpu_count() or 1
     ram_gb = 0
@@ -2159,7 +2159,7 @@ def _auto_concurrency() -> int:
 
 
 def _apply_cluster_settings() -> dict:
-    """Раскладывает config.json -> cluster по глобальным лимитам узла."""
+    """Applies config.json -> cluster to the global node limits."""
     global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
     global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
     global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
@@ -2189,7 +2189,7 @@ def _apply_cluster_settings() -> dict:
     VERIFY_MAX_CONCURRENT = max(1, int(conc))
     _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
 
-    # Исполнение мастера (его собственный прогон проверки): локально.
+    # Master execution (its own verification run): local.
     exec_cfg = _cluster_section("execution")
     for key, env_name in CLUSTER_EXECUTION_ENV.items():
         raw = os.environ.get(env_name)
