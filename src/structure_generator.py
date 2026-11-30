@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Модуль генерации случайных кластеров Cu_n (n = 2..N) в 1D, 2D, 3D.
+Random cluster generator Cu_n (n = 2..N) in 1D, 2D, 3D.
 
-Публичные функции:
-  * generate_structures(config) -> str          — пакетная генерация (старая схема);
-  * generate_random_cluster(n_atoms, dim, cfg)  — ОДНА случайная структура заданного
-    размера. Её вызывает воркер (worker.py), когда мастер присылает только желаемое
-    число атомов в кластере.
+Public functions:
+  * generate_structures(config) -> str          - batch generation (old scheme);
+  * generate_random_cluster(n_atoms, dim, cfg)  - ONE random structure of the
+    given size. The worker (worker.py) calls it when the master sends only the
+    desired number of atoms in the cluster.
 
-Все константы берутся из cfg (dict), который передаёт главный модуль/мастер.
+All constants come from cfg (dict) passed by the main module/master.
 """
 
 import math
@@ -19,46 +19,47 @@ import numpy as np
 
 
 # ============================================================
-# Параметры генерации структур — константы (в config.json их нет).
+# Structure generation parameters - constants (not in config.json).
 # ============================================================
-BOX_MARGIN = 1.5               # куб генерации = max_dist * n^(1/3) * BOX_MARGIN
-# 2D: атомы занимают площадь, поэтому сторона квадрата растёт как sqrt(n), а не
-# n^(1/3). Множитель 1.6 даёт плотность ~1/(1.6·d)² ≈ 0.06 атом/Å² — ниже
-# предела случайной упаковки (≈0.09), поэтому атомы помещаются при любом n.
+BOX_MARGIN = 1.5               # generation cube = max_dist * n^(1/3) * BOX_MARGIN
+# 2D: atoms occupy area, so the square side grows as sqrt(n), not n^(1/3).
+# The 1.6 factor gives a density of ~1/(1.6*d)^2 ~ 0.06 atom/A^2 - below the
+# random packing limit (~0.09), so atoms fit for any n.
 DIM2_BOX_FACTOR = 1.6
-# Раньше было max_dist*sqrt(n)*4: для 55 атомов это ~118 Å — атомы разлетались
-# в облако, а ячейка CP2K упиралась в предел. Кластер растёт как n^(1/3).
-RANDOM_SEED = 42               # воспроизводимость
-MAX_ATTEMPTS_PER_ATOM = 10000  # попыток на размещение одного атома
+# It used to be max_dist*sqrt(n)*4: for 55 atoms that is ~118 A - atoms flew
+# away into a cloud, and the CP2K cell hit the limit. A cluster grows as n^(1/3).
+RANDOM_SEED = 42               # reproducibility
+MAX_ATTEMPTS_PER_ATOM = 10000  # attempts to place one atom
 
-# Расстояния задаются через диаметр атома (config.json: atom_diameter, Å):
-#   min_dist = diameter      — ближе друг к другу атомы не ставим;
-#   max_dist = diameter * 2  — у каждого атома должен быть ХОТЯ БЫ ОДИН сосед
-#                              не дальше этого расстояния. Это НЕ ограничение
-#                              на расстояния до всех остальных атомов: дальние
-#                              атомы могут быть дальше max_dist.
+# Distances are set through the atom diameter (config.json: atom_diameter, A):
+#   min_dist = diameter      - atoms are never placed closer than this;
+#   max_dist = diameter * 2  - every atom must have AT LEAST ONE neighbour no
+#                              further than this. This is NOT a limit on the
+#                              distances to all other atoms: distant atoms may
+#                              be further than max_dist.
 MIN_DIST_FACTOR = 1.0
 MAX_DIST_FACTOR = 2.0
 
 
 def atom_diameter(cfg: dict) -> float:
-    """Диаметр из cfg. Канонизируется так же, как в заголовке блока
-    (consensus: 3 знака, усечение), иначе локальный прогон с диаметром
-    «2.5689» дал бы другую геометрию, чем приёмка с «2.568»."""
+    """Diameter from cfg. Canonicalized exactly as in the block header
+    (consensus: 3 digits, truncation), otherwise a local run with diameter
+    "2.5689" would give a different geometry than acceptance with "2.568"."""
     raw = cfg.get("atom_diameter")
     if raw is None or raw == "":
         raw = 2.0
     try:
         import consensus
-    except ImportError:                      # запуск без src в sys.path
+    except ImportError:                      # run without src in sys.path
         return float(raw)
-    # ValueError (мусор, диаметр < минимума) намеренно не глотается:
-    # молча посчитать кластер с другим диаметром — это другой датасет.
+    # ValueError (garbage, diameter below the minimum) is deliberately not
+    # swallowed: silently computing a cluster with another diameter is another
+    # dataset.
     return consensus.canonical_diameter(raw)
 
 
 def composition(cfg: dict) -> dict:
-    """Формульная единица системы, например {'Al': 2, 'O': 3}."""
+    """Formula unit of the system, for example {'Al': 2, 'O': 3}."""
     comp = cfg.get("composition") or {}
     if comp:
         return {str(k): int(v) for k, v in comp.items()}
@@ -66,22 +67,23 @@ def composition(cfg: dict) -> dict:
 
 
 def formula_size(cfg: dict) -> int:
-    """Сколько атомов в одной формульной единице."""
+    """How many atoms are in one formula unit."""
     return sum(composition(cfg).values())
 
 
 def assign_species(n_atoms: int, cfg: dict, seed: int | None = None) -> list[str]:
     """
-    Раскладывает формулу по `n_atoms` атомам и перемешивает.
+    Spread the formula over `n_atoms` atoms and shuffle.
 
-    Например, Al2O3 при n_atoms=10 — это 4 Al и 6 O в случайном порядке:
-    координаты генерируются без учёта сорта, поэтому любая перестановка
-    даёт новую валидную структуру того же состава.
+    For example Al2O3 at n_atoms=10 means 4 Al and 6 O in random order:
+    coordinates are generated without regard to species, so any permutation
+    gives a new valid structure of the same composition.
     """
     comp = composition(cfg)
     unit = sum(comp.values())
     if n_atoms % unit != 0:
-        raise ValueError(f"n_atoms={n_atoms} не кратно формуле {comp} ({unit} атомов)")
+        raise ValueError(f"n_atoms={n_atoms} is not a multiple of {comp} "
+                         f"({unit} atoms)")
     mult = n_atoms // unit
     species = []
     for symbol, count in comp.items():
@@ -99,12 +101,13 @@ def max_dist(cfg: dict) -> float:
 
 
 def box_side(n_atoms: int, dim: int, cfg: dict) -> float:
-    """Сторона куба генерации (Å).
+    """Side of the generation cube (A).
 
-    3D — как радиус шара: max_dist · n^(1/3), чтобы кластер не разлетался.
-    2D — как sqrt(n): у плоского кластера «объём» — это площадь, и n^(1/3)
-    даёт её в степени 2/3. На этом и стояла цепочка: при n≈280 все seed'ы
-    падали «не удалось разместить атом» (аудит-19, H-04). 1D — как n.
+    3D - like the radius of a sphere: max_dist * n^(1/3), so the cluster does
+    not fly apart. 2D - like sqrt(n): for a flat cluster the "volume" is area,
+    and n^(1/3) gives it to the power 2/3. That is where the chain broke: at
+    n~280 every seed failed with "could not place atom" (audit 19, H-04).
+    1D - like n.
     """
     n = max(1, int(n_atoms))
     d = atom_diameter(cfg)
@@ -120,7 +123,8 @@ def _compute_box_size(n_atoms: int, cfg: dict, dim: int = 3) -> float:
 
 
 def _random_point(dim, box_size, rng=random):
-    """Случайная точка. rng — модуль random (legacy) или random.Random (потокобезопасно)."""
+    """Random point. rng - the random module (legacy) or random.Random
+    (thread-safe)."""
     if dim == 1:
         return np.array([rng.uniform(0, box_size), 0.0, 0.0])
     elif dim == 2:
@@ -130,19 +134,19 @@ def _random_point(dim, box_size, rng=random):
                          rng.uniform(0, box_size),
                          rng.uniform(0, box_size)])
     else:
-        raise ValueError("dim должен быть 1, 2 или 3")
+        raise ValueError("dim must be 1, 2 or 3")
 
 def generate_extra_structures(config: dict, n_atoms: int, count: int, start_index: int = 0) -> str:
     """
-    Генерирует `count` дополнительных структур для заданного n_atoms
-    и возвращает путь к отдельному XYZ-файлу с ними.
-    
+    Generate `count` additional structures for the given n_atoms and return the
+    path to a separate XYZ file with them.
+
     struct_id: f"{n_atoms}_{dim}_{start_index+i}_seed{seed}_d{d}_extra"
     """
     random_seed = RANDOM_SEED
     atom_diameter = config["atom_diameter"]
     dims = config["dimensions_per_n"].get(str(n_atoms), [3])
-    # config["dimensions_per_n"] может быть с int-ключами, если из JSON уже приведён
+    # config["dimensions_per_n"] may have int keys if already converted from JSON
     if isinstance(list(config["dimensions_per_n"].keys())[0], int):
         dims = config["dimensions_per_n"].get(n_atoms, [3])
 
@@ -166,41 +170,41 @@ def generate_extra_structures(config: dict, n_atoms: int, count: int, start_inde
                 s, _ = _generate_structure_sequential(n_atoms, dim, config)
                 structures_with_id.append((struct_id, s))
             except RuntimeError as e:
-                print(f"  ⚠ {e}")
+                print(f"  [warn] {e}")
                 continue
         _write_xyz(structures_with_id, n_atoms, dim, box_size, config["element"], output_xyz)
         total_written += len(structures_with_id)
 
-    print(f"[extra] Сгенерировано {total_written} структур для n={n_atoms} → {output_xyz}")
+    print(f"[extra] Generated {total_written} structures for n={n_atoms} -> {output_xyz}")
     return output_xyz
-    
-# ---------- канонизация координат (консенсус) ----------
-# Генератор считает координаты через float (sqrt/pow/сумм), и на разных
-# архитектурах (amd64/arm64, разные libm) последние биты могут отличаться.
-# dft_sha256 включает geometry, поэтому ULP-разница давала ДРУГОЙ block_id у
-# «той же» геометрии — то есть два узла с одним seed'ом считали разные
-# цепочки. Лечится так же, как atom_diameter: 3 знака после точки, усечение
-# (не округление). Хвостовые нули для чисел не нужны: 2.5 и 2.500 — один
-# double и одна запись в canonical JSON.
+
+# ---------- coordinate canonicalization (consensus) ----------
+# The generator computes coordinates through float (sqrt/pow/sums), and on
+# different architectures (amd64/arm64, different libm) the last bits may
+# differ. dft_sha256 includes geometry, so a ULP difference gave a DIFFERENT
+# block_id for the "same" geometry - i.e. two nodes with one seed computed
+# different chains. The cure is the same as for atom_diameter: 3 digits after
+# the point, truncation (not rounding). Trailing zeros are not needed for
+# numbers: 2.5 and 2.500 are one double and one canonical JSON spelling.
 COORD_DECIMALS = 3
 COORD_UNITS = 10 ** COORD_DECIMALS
 
 
 def canonical_coordinate(value) -> float:
-    """Координата в тысячных долях Å: усечение к нулю, без округления."""
+    """Coordinate in thousandths of an A: truncation toward zero, no rounding."""
     from decimal import Decimal
 
     if isinstance(value, bool):
-        raise ValueError(f"координата {value!r} — не число")
+        raise ValueError(f"coordinate {value!r} is not a number")
     d = value if isinstance(value, Decimal) else Decimal(str(float(value)))
     if not d.is_finite():
-        raise ValueError(f"координата {value!r} — не конечное число")
-    units = int(d * COORD_UNITS)      # int() усекает к нулю: 2.5689 -> 2568
+        raise ValueError(f"coordinate {value!r} is not a finite number")
+    units = int(d * COORD_UNITS)      # int() truncates toward zero: 2.5689 -> 2568
     return units / COORD_UNITS
 
 
 def canonical_points(points) -> np.ndarray:
-    """Матрица координат, усечённая до COORD_DECIMALS знаков."""
+    """Coordinate matrix truncated to COORD_DECIMALS digits."""
     arr = np.asarray(points, dtype=np.float64)
     return np.array([[canonical_coordinate(v) for v in row] for row in arr],
                     dtype=np.float64)
@@ -209,37 +213,40 @@ def canonical_points(points) -> np.ndarray:
 def generate_random_cluster(n_atoms: int, dim: int, cfg: dict, seed: int | None = None,
                             max_attempts: int = 1) -> np.ndarray:
     """
-    Генерирует ОДНУ случайную структуру из `n_atoms` атомов размерности `dim`
-    и возвращает np.ndarray формы (n_atoms, 3).
+    Generate ONE random structure of `n_atoms` atoms in dimension `dim` and
+    return an np.ndarray of shape (n_atoms, 3).
 
-    Использует те же параметры, что и пакетная генерация:
-      atom_diameter из cfg; min_dist = diameter, max_dist = 2*diameter (константы модуля)
+    Uses the same parameters as batch generation:
+      atom_diameter from cfg; min_dist = diameter, max_dist = 2*diameter
+      (module constants)
 
-    :param seed: если задан, фиксирует генератор (для воспроизводимости тестов).
-    :param max_attempts: сколько раз повторить генерацию при неудаче размещения атомов.
-    :raises RuntimeError: если структуру собрать не удалось.
+    :param seed: if set, fixes the generator (for reproducible tests).
+    :param max_attempts: how many times to retry generation when atoms cannot
+        be placed.
+    :raises RuntimeError: if the structure cannot be assembled.
     """
     if dim not in (1, 2, 3):
-        raise ValueError("dim должен быть 1, 2 или 3")
+        raise ValueError("dim must be 1, 2 or 3")
 
     last_error = None
     for attempt in range(max(1, max_attempts)):
-        # Локальный генератор, а не random.seed(): мастер вызывает генерацию из
-        # потоков FastAPI, и общий RNG давал бы гонку и невоспроизводимые кадры.
+        # A local generator, not random.seed(): the master calls generation from
+        # FastAPI threads, and a shared RNG would race and give irreproducible
+        # frames.
         rng = random.Random(seed + attempt if seed is not None else None)
         try:
             points, _box_size = _generate_structure_sequential(n_atoms, dim, cfg, rng=rng)
             return np.asarray(points, dtype=np.float64)
         except RuntimeError as e:
             last_error = e
-    raise RuntimeError(f"Не удалось сгенерировать кластер n={n_atoms}, dim={dim}: {last_error}")
+    raise RuntimeError(f"could not generate cluster n={n_atoms}, dim={dim}: {last_error}")
 
 
 def _generate_structure_sequential(n_atoms: int, dim: int, cfg: dict, rng=random):
     """
-    Размещает атомы последовательно. Правило: расстояние до БЛИЖАЙШЕГО соседа
-    должно лежать в [min_dist, max_dist]. Расстояния до дальних атомов не
-    ограничиваются и могут быть больше max_dist.
+    Place atoms sequentially. Rule: the distance to the NEAREST neighbour must
+    lie in [min_dist, max_dist]. Distances to distant atoms are not limited and
+    may exceed max_dist.
     """
     box_size = _compute_box_size(n_atoms, cfg, dim)
     d_min = min_dist(cfg)
@@ -258,15 +265,15 @@ def _generate_structure_sequential(n_atoms: int, dim: int, cfg: dict, rng=random
                 break
         if not placed:
             raise RuntimeError(
-                f"Не удалось разместить атом {atom_idx + 1} из {n_atoms} "
-                f"для dim={dim} за {MAX_ATTEMPTS_PER_ATOM} попыток. "
-                f"BOX_SIZE={box_size:.2f} Å, MIN_DIST={d_min:.2f}, MAX_DIST={d_max:.2f}."
+                f"could not place atom {atom_idx + 1} of {n_atoms} "
+                f"for dim={dim} in {MAX_ATTEMPTS_PER_ATOM} attempts. "
+                f"BOX_SIZE={box_size:.2f} A, MIN_DIST={d_min:.2f}, MAX_DIST={d_max:.2f}."
             )
 
     points = np.array(points)
     points = points - points.mean(axis=0) + box_size / 2.0
-    # Канонизация ПОСЛЕ центрирования: именно эти числа уходят в задание,
-    # в .inp и в dft.json → в dft_sha256 → в block_id.
+    # Canonicalization AFTER centering: these are the numbers that go into the
+    # task, into .inp and into dft.json -> dft_sha256 -> block_id.
     points = canonical_points(points)
     return points, box_size
 
@@ -292,10 +299,10 @@ def _write_xyz(structures_with_id, n_atoms, dim, box_size, element, path):
 
 def generate_structures(config: dict) -> str:
     """
-    Публичная точка входа. Генерирует структуры и пишет их в XYZ.
+    Public entry point. Generates structures and writes them to XYZ.
 
-    :param config: словарь с параметрами (см. config.json).
-    :return: путь к записанному XYZ-файлу.
+    :param config: dict with parameters (see config.json).
+    :return: path to the written XYZ file.
     """
     random_seed = RANDOM_SEED
     atom_diameter = config["atom_diameter"]
@@ -305,8 +312,8 @@ def generate_structures(config: dict) -> str:
     output_xyz = config["output_xyz"]
     random.seed(random_seed)
 
-    print("Параметры генерации:")
-    print(f"  ATOM_DIAMETER = {atom_diameter} Å")
+    print("Generation parameters:")
+    print(f"  ATOM_DIAMETER = {atom_diameter} A")
     print(f"  RANDOM_SEED = {random_seed}")
     print(f"  STRUCTURES_PER_N = {structures_per_n}")
     print(f"  DIMENSIONS_PER_N = {dimensions_per_n}")
@@ -321,7 +328,7 @@ def generate_structures(config: dict) -> str:
         dims = dimensions_per_n.get(n_atoms, [3])
         box_size = _compute_box_size(n_atoms, config, dims[0] if dims else 3)
         for dim in dims:
-            print(f"Генерация {n_structs} структур для n={n_atoms}, dim={dim}...")
+            print(f"Generating {n_structs} structures for n={n_atoms}, dim={dim}...")
             structures_with_id = []
             for i in range(n_structs):
                 struct_id = f"{n_atoms}_{dim}_{i}_seed{random_seed}_d{atom_diameter}"
@@ -329,27 +336,27 @@ def generate_structures(config: dict) -> str:
                     s, _ = _generate_structure_sequential(n_atoms, dim, config)
                     structures_with_id.append((struct_id, s))
                 except RuntimeError as e:
-                    print(f"  ⚠ {e}")
+                    print(f"  [warn] {e}")
                     continue
             _write_xyz(structures_with_id, n_atoms, dim, box_size, config["element"], output_xyz)
             total_written += len(structures_with_id)
-            print(f"  ✓ Записано {len(structures_with_id)} структур")
+            print(f"  OK: wrote {len(structures_with_id)} structures")
 
-    print(f"\nГотово. Всего записано {total_written} структур в {output_xyz}")
+    print(f"\nDone. {total_written} structures written to {output_xyz}")
     return output_xyz
 
 
-# Версия генератора геометрии: входит в заголовок блока (geom_version).
-# Пиры обязаны воспроизвести геометрию тем же алгоритмом.
-# v2: координаты канонизируются до 1e-3 Å (усечение) — стабильный block_id
-#     на разных архитектурах; блоки v1 этим правилом не пересчитываются.
+# Geometry generator version: part of the block header (geom_version).
+# Peers must reproduce the geometry with the same algorithm.
+# v2: coordinates are canonicalized to 1e-3 A (truncation) - stable block_id
+#     across architectures; v1 blocks are not recomputed by this rule.
 GEOM_VERSION = 3
 
 
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:
     """
-    ЕДИНСТВЕННЫЙ путь генерации: мастер, воркер (через выданное) и проверка
-    блока используют его же. Геометрия — только функция seed и параметров
-    системы: никаких шаблонов и внешних структур.
+    THE ONLY generation path: the master, the worker (through the issued seed)
+    and block verification all use it. Geometry is only a function of the seed
+    and the system parameters: no templates and no external structures.
     """
     return generate_random_cluster(n_atoms, dim, cfg, seed=int(seed), max_attempts=5)
