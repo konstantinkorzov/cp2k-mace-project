@@ -2977,10 +2977,10 @@ def worker_profile_tests():
     check("C: print_level из локального config.json, а не из задания",
           cfg.get("print_level") == local.get("print_level", "LOW")
           and cfg.get("print_level") != "DEBUG", cfg.get("print_level"))
-    check("C: omp_threads тоже локальный",
+    check("C: omp_threads is local too",
           cfg.get("omp_threads") == local.get("omp_threads", 0),
           cfg.get("omp_threads"))
-    check("C: физика профиля остаётся из задания",
+    check("C: the profile physics still comes from the task",
           cfg.get("cutoff") == cp2k_runner.CP2K_PARAMS["cutoff"]
           and cfg.get("eps_scf") == cp2k_runner.CP2K_PARAMS["eps_scf"],
           (cfg.get("cutoff"), cfg.get("eps_scf")))
@@ -2990,13 +2990,13 @@ def worker_profile_tests():
         {"struct_id": "n2_d3_0000", "n_atoms": 2, "dim": 3,
          "geometry": coords, "species": ["Cu"]}, cfg,
         logging.getLogger("worker_profile_test"))
-    check("C: несовпадение числа видов — задача падает с причиной",
+    check("C: a species count mismatch fails the task with a reason",
           (not ok) and "species" in str(data.get("message")),
           str(data.get("message"))[:90])
 
 
 def audit5_d_tests():
-    print("\n--- 43. D1/D3/D5: выходы по ходу, глубина форка, лимиты ---")
+    print("\n--- 43. D1/D3/D5: in-block outputs, fork depth, limits ---")
     tmp = tempfile.mkdtemp(prefix="audit5d_")
     saved_dir = main.CONFIG.get("output_dir")
     try:
@@ -3044,15 +3044,15 @@ def audit5_d_tests():
         utxo_before = chain.utxo_set(tmp)
         fee, problems = chain._check_txs([cb2, parent, child], utxo_before,
                                          "t", height=2, n_atoms=2)
-        check("D1: блок «родитель → ребёнок» проходит проверку",
+        check("D1: a parent -> child block passes verification",
               not problems, problems[:2])
-        check("D1: комиссии обоих переводов учтены",
+        check("D1: fees of both transfers are counted",
               fee == (chain.COINBASE_VALUE - 1_000) + (1_000 - 900), fee)
-        check("D1: чужой UTXO-снимок не испорчен",
+        check("D1: the foreign UTXO snapshot is not corrupted",
               utxo_before == chain.utxo_set(tmp))
         _, bad = chain._check_txs([parent, child], utxo_before, "t",
                                   height=2, n_atoms=2)
-        check("D1: без coinbase блок по-прежнему невалиден",
+        check("D1: without a coinbase the block is still invalid",
               any("coinbase" in p for p in bad), bad[:2])
 
         # ---------- D3: глубина поиска предка ----------
@@ -3064,38 +3064,38 @@ def audit5_d_tests():
         try:
             main.FORK_SEARCH_MAX_DEPTH = 3
             anc = main._find_fork_ancestor("http://fake:8000", 100)
-            check("D3: поиск предка ограничен глубиной", anc is None and calls["n"] <= 3,
+            check("D3: the ancestor search is bounded by depth", anc is None and calls["n"] <= 3,
                   f"anc={anc}, вызовов {calls['n']}")
         finally:
             main._fetch_block = real_fetch
             main.FORK_SEARCH_MAX_DEPTH = old_depth
 
         # ---------- D5: лимиты ----------
-        check("D5: /submit-state не буферизуется", not main._needs_body_guard("/submit-state"))
-        check("D5: /tx/submit буферизуется с лимитом", main._needs_body_guard("/tx/submit"))
-        check("D5: неизвестный путь не буферизуется", not main._needs_body_guard("/nope"))
+        check("D5: /submit-state is not buffered", not main._needs_body_guard("/submit-state"))
+        check("D5: /tx/submit is buffered with a limit", main._needs_body_guard("/tx/submit"))
+        check("D5: an unknown path is not buffered", not main._needs_body_guard("/nope"))
 
         main._reset_ip_rate()
-        check("D5: первый запрос с IP проходит",
+        check("D5: the first request from an IP passes",
               main._ip_rate_ok("t", "10.0.0.1", 1))
-        check("D5: второй сразу — отказ",
+        check("D5: the second immediately is a refusal",
               not main._ip_rate_ok("t", "10.0.0.1", 1))
-        check("D5: другой IP не задет", main._ip_rate_ok("t", "10.0.0.2", 1))
-        check("D5: лимит 0 выключает проверку",
+        check("D5: another IP is not affected", main._ip_rate_ok("t", "10.0.0.2", 1))
+        check("D5: a limit of 0 disables the check",
               main._ip_rate_ok("t", "10.0.0.1", 0) and main._ip_rate_ok("t", "10.0.0.1", 0))
         main._reset_ip_rate()
 
-        check("D5: мусорная tx отбивается формой, а не цепочкой",
+        check("D5: a garbage tx is rejected by shape, not by the chain",
               main._tx_shape_problem({"type": "transfer", "inputs": [
                   {"txid": "zz", "vout": 0}], "outputs": []}) is not None)
-        check("D5: правильная по форме tx проходит",
+        check("D5: a well-formed tx passes",
               main._tx_shape_problem({"version": chain.consensus.TX_VERSION,
                                       "type": "transfer", "chain": "Cu",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1, "policy": {
                                           "type": "p2pkh", "address": bech("1")}}]})
               is None)
-        check("D5: дробная сумма отвергается формой",
+        check("D5: a fractional amount is rejected by shape",
               main._tx_shape_problem({"type": "transfer",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1.5,
@@ -3107,7 +3107,7 @@ def audit5_d_tests():
 
 
 def ready_quota_v2_tests():
-    print("\n--- 44. D2: квота приёмок — воркер / IP / узел ---")
+    print("\n--- 44. D2: acceptance quota - worker / IP / node ---")
     saved = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
              main.READY_QUOTA_PER_IP_PER_HOUR)
     saved_workers = dict(main.registered_workers)
@@ -3123,13 +3123,13 @@ def ready_quota_v2_tests():
         w1 = reg("q1", "10.0.0.1")
         w2 = reg("q2", "10.0.0.2")
         w3 = reg("q3", "10.0.0.3")
-        check("D2: IP воркера запомнен при регистрации",
+        check("D2: the worker IP is remembered at registration",
               main.registered_workers[w1]["ip"] == "10.0.0.1")
-        check("D2: первые приёмки в пределах бюджета узла",
+        check("D2: the first acceptances are within the node budget",
               main._ready_quota_ok(w1) and main._ready_quota_ok(w2))
-        check("D2: бюджет узла исчерпан — третий воркер с другого IP отказ",
+        check("D2: the node budget is exhausted - a third worker from another IP is refused",
               not main._ready_quota_ok(w3))
-        check("D2: отказ не тратит бюджет (повтор тоже отказ)",
+        check("D2: a refusal does not spend the budget (a repeat is refused too)",
               not main._ready_quota_ok(w3))
 
         # --- квота на IP ---
@@ -3139,11 +3139,11 @@ def ready_quota_v2_tests():
         a = reg("q4", "10.1.0.1")
         b = reg("q5", "10.1.0.1")          # другой ключ, тот же IP
         c = reg("q6", "10.1.0.2")
-        check("D2: два воркера с одного IP в пределах квоты IP",
+        check("D2: two workers from one IP are within the IP quota",
               main._ready_quota_ok(a) and main._ready_quota_ok(b))
-        check("D2: третий с того же IP — отказ (пересоздание ключа не помогает)",
+        check("D2: a third from the same IP is refused (recreating the key does not help)",
               not main._ready_quota_ok(a))
-        check("D2: другой IP не задет", main._ready_quota_ok(c))
+        check("D2: another IP is not affected", main._ready_quota_ok(c))
 
         # --- пер-воркерная квота осталась ---
         main.READY_QUOTA_TOTAL_PER_HOUR = 100
@@ -3151,9 +3151,9 @@ def ready_quota_v2_tests():
         main.READY_QUOTA_PER_HOUR = 1
         main._reset_ready_quota()
         main.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
-        check("D2: пер-воркерная квота работает",
+        check("D2: the per-worker quota works",
               main._ready_quota_ok(a) and not main._ready_quota_ok(a))
-        check("D2: текст причины называет все три лимита",
+        check("D2: the reason text names all three limits",
               "на узел" in main._ready_quota_reason()
               and "на IP" in main._ready_quota_reason())
     finally:
@@ -3165,7 +3165,7 @@ def ready_quota_v2_tests():
 
 
 def chain_index_tests():
-    print("\n--- 45. D4a: индекс блоков (SQLite) ---")
+    print("\n--- 45. D4a: block index (SQLite) ---")
     import chain_index
 
     tmp = tempfile.mkdtemp(prefix="index_")
@@ -3196,7 +3196,7 @@ def chain_index_tests():
                 f.write(b"IDX" + bytes([seq]) * 2000)
             return path
 
-        check("D4a: пустая цепочка — пустой список",
+        check("D4a: an empty chain gives an empty list",
               chain.list_blocks(tmp) == [])
 
         p1 = add_block(1, 11)
@@ -3206,38 +3206,38 @@ def chain_index_tests():
 
         idx = chain.list_blocks(tmp)
         files = chain_index._from_files(tmp)
-        check("D4a: индекс видит блоки", [b["seq"] for b in idx] == [1, 2],
+        check("D4a: the index sees the blocks", [b["seq"] for b in idx] == [1, 2],
               [b["seq"] for b in idx])
-        check("D4a: индекс совпадает с чтением файлов",
+        check("D4a: the index matches reading the files",
               [(b["seq"], b["block_id"], b["sha256"], b["n_atoms"]) for b in idx]
               == [(b["seq"], b["block_id"], b["sha256"], b["n_atoms"]) for b in files])
-        check("D4a: index.db создан в каталоге системы",
+        check("D4a: index.db is created in the system directory",
               os.path.exists(chain_index.db_path(tmp)))
 
         # удалили блок — индекс это увидел
         os.remove(p2)
-        check("D4a: удалённый блок уходит из индекса",
+        check("D4a: a removed block leaves the index",
               [b["seq"] for b in chain.list_blocks(tmp)] == [1])
 
         # блок с тем же именем, но другим содержимым — переиндексация
         p2b = add_block(2, 13, nxt=b1["block_id"])
         b2b = chain.read_block(p2b)[0]
-        check("D4a: перезаписанный блок переиндексирован",
+        check("D4a: a rewritten block is reindexed",
               chain.list_blocks(tmp)[-1]["block_id"] == b2b["block_id"], b2b["block_id"])
 
         # битый индекс — резервный путь и восстановление
         with open(chain_index.db_path(tmp), "wb") as f:
             f.write(b"garbage" * 100)
         got = chain.list_blocks(tmp)
-        check("D4a: битый индекс не ломает чтение (резервный путь)",
+        check("D4a: a broken index does not break reading (fallback path)",
               [b["seq"] for b in got] == [1, 2], [b["seq"] for b in got])
-        check("D4a: rebuild строит индекс заново",
+        check("D4a: rebuild builds the index again",
               chain_index.rebuild(tmp) == {"blocks": 2}
               and [b["seq"] for b in chain.list_blocks(tmp)] == [1, 2])
 
         # next_seq/previous_hash работают через индекс
-        check("D4a: next_seq через индекс", chain.next_seq(tmp) == 3)
-        check("D4a: previous_hash через индекс",
+        check("D4a: next_seq through the index", chain.next_seq(tmp) == 3)
+        check("D4a: previous_hash through the index",
               chain.previous_hash(tmp, 3) == b2b["block_id"])
     finally:
         main.CONFIG["output_dir"] = old_dir
@@ -3245,7 +3245,7 @@ def chain_index_tests():
 
 
 def chain_utxo_index_tests():
-    print("\n--- 46. D4b: UTXO из индекса против файлов (паритет) ---")
+    print("\n--- 46. D4b: UTXO from the index vs files (parity) ---")
     import chain_index
 
     tmp = tempfile.mkdtemp(prefix="utxo_idx_")
@@ -3296,34 +3296,34 @@ def chain_utxo_index_tests():
 
         idx = chain.utxo_set(tmp)
         files = chain.utxo_set_files(tmp)
-        check("D4b: индекс UTXO совпадает с пересчётом из файлов", idx == files,
+        check("D4b: the UTXO index matches the recomputation from files", idx == files,
               (len(idx), len(files)))
-        check("D4b: потраченный вход исчез, новые выходы есть",
+        check("D4b: the spent input is gone, new outputs exist",
               (chain.txid_of(cb1), 0) not in idx
               and (chain.txid_of(cb2), 0) in idx)
 
         before = chain.utxo_set(tmp, before_seq=2)
         before_files = chain.utxo_set_files(tmp, before_seq=2)
-        check("D4b: before_seq даёт состояние до блока",
+        check("D4b: before_seq gives the state before the block",
               before == before_files and (chain.txid_of(cb1), 0) in before)
 
         # откат (реорг): блок 2 убран — индекс обязан перестроиться
         os.remove(p2)
         idx2 = chain.utxo_set(tmp)
-        check("D4b: после отката индекс совпадает с файлами",
+        check("D4b: after a rollback the index matches the files",
               idx2 == chain.utxo_set_files(tmp) and (chain.txid_of(cb1), 0) in idx2)
 
         # вид: ленивое чтение, pop не трогает индекс, child изолирован
         with chain.utxo_view(tmp) as view:
             key = (chain.txid_of(cb1), 0)
-            check("D4b: вид отдаёт выход по ключу", key in view and view[key]["value"]
+            check("D4b: the view returns an output by key", key in view and view[key]["value"]
                   == chain.COINBASE_VALUE)
             child = view.child()
             child.pop(key)
-            check("D4b: изменения в child не видны родителю", key in view)
+            check("D4b: changes in the child are not visible to the parent", key in view)
             view.pop(key)
-            check("D4b: pop в самом виде скрывает выход", key not in view)
-        check("D4b: индекс не пострадал от pop во видах",
+            check("D4b: pop in the view itself hides the output", key not in view)
+        check("D4b: the index was not affected by pop in views",
               (chain.txid_of(cb1), 0) in chain.utxo_set(tmp))
 
         # балансы через SQL-агрегат
@@ -3332,11 +3332,11 @@ def chain_utxo_index_tests():
         for info in chain.utxo_set_files(tmp).values():
             for owner in (info.get("addresses") or [info.get("address")]):
                 manual[owner] = manual.get(owner, 0) + int(info["value"])
-        check("D4b: SQL-агрегат балансов совпадает с ручным", agg == manual, agg)
+        check("D4b: the SQL balance aggregate matches the manual one", agg == manual, agg)
 
         # после «перезапуска» (свежий index.db) результат тот же
         chain_index.rebuild(tmp)
-        check("D4b: после перестройки индекса UTXO тот же",
+        check("D4b: after rebuilding the index UTXO is the same",
               chain.utxo_set(tmp) == chain.utxo_set_files(tmp))
 
         # ---------- L2: подмена блока в середине цепочки ----------
@@ -3367,14 +3367,14 @@ def chain_utxo_index_tests():
             q2 = mk2(2, 32, "d" * 64, q1id)
             chain.utxo_set(d2)              # прогрев: UTXO применён до seq 2
             shutil.copyfile(q2, q1)         # подменяем блок 1 (верхушка та же)
-            check("L2: подмена блока в середине ловится индексом",
+            check("L2: a block substitution in the middle is caught by the index",
                   chain.utxo_set(d2) == chain.utxo_set_files(d2))
             # ---------- L3: список блоков — из файлов, не из индекса ----------
             con = sqlite3.connect(chain_index.db_path(d2))
             con.execute("DELETE FROM blocks")
             con.commit()
             con.close()
-            check("L3: utxo_set_files не зависит от таблицы blocks",
+            check("L3: utxo_set_files does not depend on the blocks table",
                   len(chain.utxo_set_files(d2)) == 1,
                   len(chain.utxo_set_files(d2)))
         finally:
