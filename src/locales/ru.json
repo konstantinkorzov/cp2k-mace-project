@@ -1,0 +1,22 @@
+{
+  "State accepted": "Состояние принято",
+  "State rejected": "Состояние отклонено",
+  "Fee too low": "Слишком маленькая комиссия",
+  "Worker registered": "Воркер зарегистрирован",
+  "master is busy verifying (at most ": "Мастер занят проверкой (одновременно не больше ",
+  "Task returned to the queue": "Задача возвращена в очередь",
+  "Not enough confirmed funds": "Недостаточно подтверждённых средств",
+  "Wallet not found": "Кошелёк не найден",
+  "Wrong password": "Неверный пароль",
+  "Chain is intact": "Цепочка целая",
+  "Chain has problems": "В цепочке есть проблемы",
+  "Block accepted": "Блок принят",
+  "Block rejected": "Блок отклонён",
+  "Peer is unreachable": "Пир недоступен",
+  "Syncing with peers": "Синхронизация с пирами",
+  "Queue is empty": "Очередь пуста",
+  "Worker is offline": "Воркер не на связи",
+  "Verification slots are busy": "Слоты проверки заняты",
+  "Worker history recorded": "История воркера записана",
+  "Quota exhausted": "Квота исчерпана"
+}
