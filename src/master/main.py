@@ -99,7 +99,7 @@ import archive_maker
 import requests
 
 from config_loader import Config
-from i18n import tr
+from i18n import tr, trf
 
 
 # ---------- CONSTANTS ----------
@@ -154,6 +154,10 @@ _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
 
 class _VerifyBusy(RuntimeError):
     """All verification slots are busy - the result is not accepted right now."""
+
+
+class _PeerVerifyBudget(RuntimeError):
+    """Node-wide peer verification budget exhausted - the peer is not at fault."""
 
 
 @contextlib.contextmanager
@@ -4560,14 +4564,15 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     # должен занимать узел пересчётом без ограничения.
                     with _verify_slot():
                         if not _peer_verify_budget_ok(peer):
-                            print(f"[Master] ! бюджет пересчёта блоков пира "
-                                  f"исчерпан ({PEER_VERIFY_PER_HOUR}/час на "
-                                  f"узел, {PEER_VERIFY_PER_PEER}/час на пир) — "
-                                  f"блок {seq} у {peer} не проверяю")
-                            return False, [
-                                f"бюджет пересчёта блоков пира исчерпан "
-                                f"({PEER_VERIFY_PER_HOUR}/час на узел, "
-                                f"{PEER_VERIFY_PER_PEER}/час на пир)"]
+                            print(f"[Master] ! peer block recompute budget exhausted "
+                                  f"({PEER_VERIFY_PER_HOUR}/hour per node, "
+                                  f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
+                                  f"not verifying block {seq} from {peer}")
+                            raise _PeerVerifyBudget(trf(
+                                "peer block recompute budget exhausted "
+                                "({node}/hour per node, {peer}/hour per peer)",
+                                node=PEER_VERIFY_PER_HOUR,
+                                peer=PEER_VERIFY_PER_PEER))
                         res = cp2k_runner.verify_state_from_wfn(
                             coords, raw_wfn, run_cfg, project=f"peer_{seq}",
                             timeout=min(
@@ -5022,6 +5027,7 @@ def sync_from_peer(peer: str) -> dict:
 
     remote = int(info.get("height", 0))
     accepted, errors = 0, []
+    budget_exceeded = False
     while True:
         local, head = _local_head()
         if local >= remote:
@@ -5033,9 +5039,14 @@ def sync_from_peer(peer: str) -> dict:
             break
         try:
             ok, why = _accept_peer_block(peer, seq, head, data)
+        except _PeerVerifyBudget as e:
+            # Our own node-wide limit, not the peer's fault: no quarantine.
+            errors.append(str(e))
+            budget_exceeded = True
+            break
         except Exception as e:  # noqa: BLE001
-            # битый блок не должен ронять приём работы: исключение = вина пира
-            errors.append(f"блок {seq}: {type(e).__name__}: {e}")
+            # A broken block must not stop acceptance: an exception is the peer's fault
+            errors.append(f"block {seq}: {type(e).__name__}: {e}")
             _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
             break
         if not ok:
@@ -5060,7 +5071,8 @@ def sync_from_peer(peer: str) -> dict:
     if accepted:
         _prune_mempool("блок из сети")
         _sync_stage("блок из сети")
-    return {"ok": not errors, "accepted": accepted, "errors": errors}
+    return {"ok": not errors, "accepted": accepted, "errors": errors,
+            "budget_exceeded": budget_exceeded}
 
 
 def _peer_is_master(url: str) -> bool:
@@ -5151,7 +5163,7 @@ def _order_peers() -> None:
 
 
 def _ping_peers() -> dict:
-    """Параллельно пингует известных мастеров и переставляет список."""
+    """Pings known masters in parallel and reorders the list."""
     now = time.time()
     peers = [p for p in (CONFIG.get("peers") or [])
              if _BAD_PEERS.get(_normalize_peer(p), 0) <= now]
@@ -5185,18 +5197,19 @@ def _peer_ping_loop(interval: int = PEER_PING_INTERVAL):
         time.sleep(interval)
         try:
             res = _ping_peers()
-            print(f"[Peer] пинг: живых {res['alive']}/{res['total']}",
+            print(f"[Peer] ping: alive {res['alive']}/{res['total']}",
                   flush=True)
         except Exception as e:  # noqa: BLE001
-            print(f"[Peer] пинг ошибка: {e}")
+            print(f"[Peer] ping error: {e}")
 
 
 def _absorb_worker_masters(urls, worker_id: str) -> None:
-    """Сдача воркера может принести адреса мастеров (воркер — только клиент).
+    """A worker submission may bring master addresses (a worker is just a client).
 
-    Не проверяем их здесь: запрос к чужому адресу — это SSRF-проба, и делать
-    её на каждый /submit-result нельзя. Складываем в кандидаты, а gossip-цикл
-    проверяет их подписанным /secure/hello не чаще, чем раз в цикл.
+    They are not checked here: a request to a foreign address is an SSRF probe,
+    and doing it on every /submit-result is not acceptable. We keep them as
+    candidates, and the gossip loop checks them with a signed /secure/hello no
+    more than once per cycle.
     """
     if not urls:
         return
@@ -5221,11 +5234,11 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
     _persist_candidates(add)
     with _PEER_STATE_LOCK:
         _WORKER_GOSSIP_HITS.extend([now] * len(add))
-    print(f"[Peer] воркер {worker_id}: кандидаты в мастера {', '.join(add)}")
+    print(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}")
 
 
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
-    """Проверяет кандидатов (от воркеров/прошлого gossip) и добавляет живых."""
+    """Checks candidates (from workers/previous gossip) and adds the live ones."""
     import netpolicy
     path = _candidates_file()
     try:
@@ -5248,7 +5261,7 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
             added.append(normalized)
             known.add(normalized)
             _peer_mark_ok(normalized)
-        # не подтвердился — забываем: если он жив, его снова пришлют
+        # not confirmed - forget it: if it is alive, it will be sent again
     try:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(remaining, f, ensure_ascii=False)
@@ -5258,7 +5271,7 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
 
 
 def _ask_get_masters(sources: list[str]) -> list[str]:
-    """get_masters у мастеров; /peers — запасной путь для старых версий."""
+    """get_masters from masters; /peers is a fallback for older versions."""
     import netpolicy
     out: list[str] = []
     for peer in sources:
@@ -5271,7 +5284,7 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
             if "masters" in body:
                 urls = list(body.get("masters") or [])
             else:
-                # старый мастер без get_masters — спрашиваем /peers
+                # an old master without get_masters - ask /peers
                 r = _peer_get(f"{peer}/peers", timeout=5)
                 urls = list((r.json() or {}).get("peers") or [])
         except Exception:  # noqa: BLE001
@@ -5293,7 +5306,7 @@ def _candidates_file() -> str:
 
 
 def _persist_candidates(urls: list[str]) -> None:
-    """Кандидаты (адреса, не подтвердившиеся как мастера) — накопительно."""
+    """Candidates (addresses not confirmed as masters), accumulated."""
     if not urls:
         return
     existing: list[str] = []
@@ -5307,15 +5320,15 @@ def _persist_candidates(urls: list[str]) -> None:
         with open(_candidates_file(), "w", encoding="utf-8") as f:
             json.dump(merged, f, ensure_ascii=False, indent=2)
     except OSError as e:
-        print(f"[Peer] ! не сохранил кандидатов: {e}")
+        print(f"[Peer] ! failed to save candidates: {e}")
 
 
 def _gossip_peers() -> list[str]:
-    """Обмен адресами: кандидаты + get_masters, если живых мало.
+    """Address exchange: candidates + get_masters when too few are alive.
 
-    Адрес приходит от чужого узла, поэтому две проверки: netpolicy и
-    подписанный /secure/hello (это действительно наш мастер, а не
-    произвольный внутренний сервис). Не подтвердившиеся — отбрасываются.
+    An address comes from a foreign node, so there are two checks: netpolicy and
+    a signed /secure/hello (it really is our master, not an arbitrary internal
+    service). Unconfirmed ones are discarded.
     """
     now = time.time()
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
@@ -5324,7 +5337,7 @@ def _gossip_peers() -> list[str]:
     candidates: list[str] = []
     alive = [p for p in known if _peer_is_alive(p, now)]
     if len(alive) < PEER_MIN_ALIVE:
-        # Мало живых — широковещательно просим список у тех, кто известен.
+        # Few alive - broadcast a request for the list to the known peers.
         sources = alive or known[:MAX_GOSSIP_CANDIDATES]
         for url in _ask_get_masters(sources):
             if len(added) >= MAX_GOSSIP_ADD or len(known) + len(added) >= MAX_PEERS:
@@ -5335,13 +5348,13 @@ def _gossip_peers() -> list[str]:
                 added.append(url)
                 _peer_mark_ok(url)
             elif len(candidates) < MAX_GOSSIP_CANDIDATES:
-                # Не подтвердился подписью — в кандидаты, но не в активные:
-                # он может быть мастером, который сейчас недоступен.
+                # Not confirmed by signature - keep as a candidate, not active:
+                # it may be a master that is currently unreachable.
                 candidates.append(url)
     if added:
         CONFIG["peers"] = list(CONFIG.get("peers") or []) + added
         _persist_peers(CONFIG["peers"])
-        print(f"[Peer] узнал новые адреса мастеров: {', '.join(added)}",
+        print(f"[Peer] learned new master addresses: {', '.join(added)}",
               flush=True)
     if candidates:
         _persist_candidates(candidates)
@@ -5350,7 +5363,7 @@ def _gossip_peers() -> list[str]:
 
 
 def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
-    """Фон: обмен адресами + догон сети, даже если анонс потерялся."""
+    """Background: address exchange + catch-up, even if an announcement was lost."""
     while True:
         time.sleep(interval)
         try:
@@ -5358,14 +5371,14 @@ def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
             if CONFIG.get("peers"):
                 _start_sync("gossip")
         except Exception as e:  # noqa: BLE001
-            print(f"[Peer] gossip ошибка: {e}")
+            print(f"[Peer] gossip error: {e}")
 
 
 def sync_all_peers() -> list[dict]:
-    """Синк со всеми пирами с negative-cache.
+    """Sync with all peers, with a negative cache.
 
-    Мёртвый адрес в peers.json раньше опрашивался каждый цикл: 9 таймаутов
-    по 10 с и 9 строк лога — 17 МБ/сутки на пустом узле (аудит-14, M-01).
+    A dead address in peers.json used to be polled every cycle: 9 timeouts of
+    10 s and 9 log lines - 17 MB/day on an idle node (audit-14, M-01).
     """
     out = []
     now = time.time()
@@ -5375,19 +5388,19 @@ def sync_all_peers() -> list[dict]:
         res = sync_from_peer(peer)
         out.append({"peer": peer, **res})
         if res["accepted"]:
-            print(f"[Peer] {peer}: принято блоков {res['accepted']}")
+            print(f"[Peer] {peer}: accepted blocks {res['accepted']}")
             continue
-        # Неудача — в карантин, чтобы не долбить адрес каждый цикл и не
-        # забивать лог.
-        _bad_peer(peer, f"sync: {res.get('errors', ['нет блоков'])[0]}")
+        # Failure - quarantine, so as not to hammer the address every cycle and
+        # not to flood the log.
+        _bad_peer(peer, f"sync: {res.get('errors', ['no blocks'])[0]}")
     return out
 
 
 def _peer_heights() -> list[tuple[str, int]]:
-    """Высоты здоровых пиров: параллельно и с коротким таймаутом.
+    """Heights of healthy peers: in parallel and with a short timeout.
 
-    Последовательный опрос 60 пиров с таймаутом 10 с держал BUSY десять
-    минут (аудит-11, F-04).
+    A sequential poll of 60 peers with a 10 s timeout kept BUSY for ten
+    minutes (audit-11, F-04).
     """
     now = time.time()
     peers = [p for p in (CONFIG.get("peers") or [])
@@ -5417,15 +5430,15 @@ def _peer_heights() -> list[tuple[str, int]]:
 
 def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
     """
-    Догоняет самую длинную цепочку у пиров и повторяет опрос, пока кто-то
-    опережает. Пока идёт догон, мастер «занят» (BUSY): новые работы не
-    принимаются, воркеры уносят результаты другим мастерам.
+    Catches up with the longest chain among peers and repeats the poll while
+    someone is ahead. While catching up the master is "busy" (BUSY): new work
+    is not accepted, workers take results to other masters.
     """
     accepted = 0
     rounds = 0
     while rounds < max_rounds:
-        # Опрос высот — ДО BUSY: недоступные пиры не должны останавливать
-        # выдачу задач (аудит-11, F-04).
+        # Height poll - BEFORE BUSY: unreachable peers must not stop task
+        # issuance (audit-11, F-04).
         local, _ = _local_head()
         heights = _peer_heights()
         if not heights:
@@ -5436,7 +5449,7 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
             return {"ok": True, "height": local, "rounds": rounds,
                     "accepted": accepted}
 
-        print(f"[CatchUp] у {peer} высота {remote} > локальной {local} — догоняю")
+        print(f"[CatchUp] {peer} height {remote} > local {local} - catching up")
         BUSY.set()
         try:
             res = sync_from_peer(peer)
@@ -5444,17 +5457,16 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
             BUSY.clear()
         rounds += 1
         accepted += res.get("accepted", 0)
-        budget_hit = any("бюджет пересчёта" in str(e)
-                         for e in (res.get("errors") or []))
+        budget_hit = bool(res.get("budget_exceeded"))
         if budget_hit:
-            # Это наш лимит, а не вина пира: в карантин не отправляем.
-            print(f"[CatchUp] {peer}: бюджет пересчёта исчерпан — "
-                  f"догон отложен, пир не в карантине")
+            # This is our own limit, not the peer's fault: do not quarantine it.
+            print(f"[CatchUp] {peer}: recompute budget exhausted - "
+                  f"catch-up postponed, peer not quarantined")
             break
         if not res.get("ok") or res.get("accepted", 0) == 0:
             _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
-            print(f"[CatchUp] {peer} не догнан ({res.get('errors')}), "
-                  f"исключаю на {BAD_PEER_COOLDOWN} с")
+            print(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
+                  f"excluding for {BAD_PEER_COOLDOWN} s")
 
     local, _ = _local_head()
     return {"ok": False, "height": local, "rounds": rounds,
@@ -5476,52 +5488,53 @@ class TxSubmit(BaseModel):
 
 
 def _tx_shape_problem(tx: dict) -> str | None:
-    """Дешёвая проверка ФОРМЫ транзакции до чтения цепочки.
+    """Cheap check of transaction SHAPE before reading the chain.
 
-    validate_tx() требует UTXO, а его построение — самая дорогая часть
-    /tx/submit. Мусор (не тот тип, нет входов, сумма строкой) отбивается
-    здесь, не доходя до диска.
+    validate_tx() requires UTXO, and building it is the most expensive part of
+    /tx/submit. Garbage (wrong type, no inputs, string amount) is rejected
+    here, before it reaches the disk.
     """
     if not isinstance(tx, dict):
-        return "tx — не объект"
-    # Только известные поля: «pad» на 8 МБ меняет txid и раздувает блок
-    # (аудит-11, F-01).
+        return tr("tx is not an object")
+    # Known fields only: an 8 MB "pad" changes txid and inflates the block
+    # (audit-11, F-01).
     shape = chain_mod.tx_shape_problems(tx)
     if shape:
         return "; ".join(shape[:2])
     if tx.get("type") != "transfer":
-        return "транзакция не transfer"
+        return tr("transaction is not a transfer")
     inputs = tx.get("inputs")
     if not isinstance(inputs, list) or not inputs:
-        return "нет входов"
+        return tr("no inputs")
     if len(inputs) > chain_mod.MAX_INPUTS_PER_TX:
-        return f"входов больше разумного ({len(inputs)})"
+        return trf("too many inputs ({n})", n=len(inputs))
     for i in inputs:
         if not isinstance(i, dict):
-            return "вход — не объект"
+            return tr("input is not an object")
         tid = i.get("txid")
         if not isinstance(tid, str) or not re.fullmatch(r"[0-9a-f]{64}", tid):
-            return "txid входа — не 64 hex"
+            return tr("input txid is not 64 hex")
         if type(i.get("vout")) is not int or i["vout"] < 0:
-            return "vout входа — не целое >= 0"
-    # Тело tx уходит в мемпул и в блок как есть: произвольное поле-«padding»
-    # до 8 МБ раздувало память и mempool.json (аудит-10, M3).
+            return tr("input vout is not an integer >= 0")
+    # The tx body goes to the mempool and the block as is: an arbitrary "padding"
+    # field of up to 8 MB inflated memory and mempool.json (audit-10, M3).
     try:
         size = len(json.dumps(tx, separators=(",", ":")))
     except (TypeError, ValueError):
-        return "tx не сериализуется"
+        return tr("tx does not serialize")
     if size > chain_mod.MAX_TX_BYTES:
-        return f"tx больше {chain_mod.MAX_TX_BYTES} байт ({size})"
+        return trf("tx is larger than {max} bytes ({size})",
+                   max=chain_mod.MAX_TX_BYTES, size=size)
     outputs = tx.get("outputs")
     if not isinstance(outputs, list) or not outputs:
-        return "нет выходов"
+        return tr("no outputs")
     if len(outputs) > chain_mod.MAX_OUTPUTS_PER_TX:
-        return f"выходов больше разумного ({len(outputs)})"
+        return trf("too many outputs ({n})", n=len(outputs))
     for o in outputs:
         if not isinstance(o, dict):
-            return "выход — не объект"
+            return tr("output is not an object")
         if type(o.get("value")) is not int:
-            return "сумма выхода — не целое"
+            return tr("output value is not an integer")
         policy_problems = chain_mod.policy_problems(o.get("policy"))
         if policy_problems:
             return policy_problems[0]
@@ -5533,22 +5546,23 @@ def tx_submit(req: TxSubmit, request: Request = None):
     if request is not None and not _ip_rate_ok(
             "tx", _client_ip(request), TX_SUBMIT_PER_MIN):
         raise HTTPException(status_code=429,
-                            detail=f"слишком много транзакций: не больше "
-                                   f"{TX_SUBMIT_PER_MIN} в минуту с одного IP")
+                            detail=trf("too many transactions: at most {n} "
+                                       "per minute from one IP",
+                                       n=TX_SUBMIT_PER_MIN))
     if BUSY.is_set():
         return {"status": "busy", "reason": "master is syncing"}
     tx = dict(req.tx or {})
     shape = _tx_shape_problem(tx)
     if shape:
         return {"status": "rejected", "reason": shape}
-    # Реплей уже известной tx не должен заново проверять 512 подписей
-    # (аудит-17, M-1).
+    # A replay of a known tx must not re-verify 512 signatures
+    # (audit-17, M-1).
     known_tid = chain_mod.txid_of(tx)
     with MEMPOOL_LOCK:
         if known_tid in MEMPOOL and MEMPOOL[known_tid] == tx:
             return {"status": "accepted", "txid": known_tid}
     conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
-    # Вид, а не словарь: на /tx/submit нужны выходы только этой транзакции.
+    # A view, not a dict: /tx/submit needs outputs of this transaction only.
     utxo = chain_mod.utxo_view(CONFIG["output_dir"])
     ok, problems = chain_mod.validate_tx(tx, CONFIG["output_dir"],
                                          confirmations=conf, utxo=utxo)
@@ -5557,7 +5571,8 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
     canonical = chain_mod.txid_of(tx)
     if tx.get("txid") and tx["txid"] != canonical:
-        return {"status": "rejected", "reason": "txid не совпадает с телом"}
+        return {"status": "rejected",
+                "reason": tr("txid does not match the body")}
     tx["txid"] = canonical
     tid = canonical
     fee = chain_mod.tx_fee_safe(tx, utxo)

@@ -31,5 +31,21 @@
   "chain charge": "заряд цепочки",
   "configuration": "конфигурации",
   "charge is part of block_id and changes the electrons of the system.": "заряд входит в block_id и меняет электроны системы.",
-  "Charge matches the chain": "Заряд совпадает с цепочкой"
+  "Charge matches the chain": "Заряд совпадает с цепочкой",
+  "tx is not an object": "tx — не объект",
+  "transaction is not a transfer": "транзакция не transfer",
+  "no inputs": "нет входов",
+  "too many inputs ({n})": "входов больше разумного ({n})",
+  "input is not an object": "вход — не объект",
+  "input txid is not 64 hex": "txid входа — не 64 hex",
+  "input vout is not an integer >= 0": "vout входа — не целое >= 0",
+  "tx does not serialize": "tx не сериализуется",
+  "tx is larger than {max} bytes ({size})": "tx больше {max} байт ({size})",
+  "no outputs": "нет выходов",
+  "too many outputs ({n})": "выходов больше разумного ({n})",
+  "output is not an object": "выход — не объект",
+  "output value is not an integer": "сумма выхода — не целое",
+  "too many transactions: at most {n} per minute from one IP": "слишком много транзакций: не больше {n} в минуту с одного IP",
+  "txid does not match the body": "txid не совпадает с телом",
+  "peer block recompute budget exhausted ({node}/hour per node, {peer}/hour per peer)": "бюджет пересчёта блоков пира исчерпан ({node}/час на узел, {peer}/час на пир)"
 }

@@ -111,6 +111,16 @@ def tr(text: str, lang: str | None = None) -> str:
     return _load(lang).get(text, text)
 
 
+def trf(text: str, lang: str | None = None, **kw) -> str:
+    """Translate an English template and substitute `{name}` placeholders.
+
+    The catalogue keeps Russian templates with the same placeholders, so a
+    sentence stays a single key instead of being glued together from
+    fragments: trf("at most {n} per minute", n=60).
+    """
+    return tr(text, lang).format(**kw)
+
+
 def tr_plural(text: str, count: int, lang: str | None = None) -> str:
     """Translate a countable phrase and append the number.
 
