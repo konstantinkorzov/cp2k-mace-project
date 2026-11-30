@@ -248,7 +248,7 @@ def worker_tests():
         cp2k_runner.run_dft_for_single_structure = lambda **kw: dict(bad)
         ok3, data3 = worker.run_task(task, cfg, logger)
         check("несходящийся расчёт не отправляется мастеру",
-              (not ok3) and "сош" in data3.get("message", "").lower(), data3.get("message", ""))
+              (not ok3) and "converge" in data3.get("message", "").lower(), data3.get("message", ""))
 
         # --- провал CP2K ---
         cp2k_runner.run_dft_for_single_structure = lambda **kw: {"error": True, "rc": 1, "elapsed": 0.1}
@@ -2984,7 +2984,7 @@ def worker_profile_tests():
          "geometry": coords, "species": ["Cu"]}, cfg,
         logging.getLogger("worker_profile_test"))
     check("C: несовпадение числа видов — задача падает с причиной",
-          (not ok) and "видов" in str(data.get("message")),
+          (not ok) and "species" in str(data.get("message")),
           str(data.get("message"))[:90])
 
 
