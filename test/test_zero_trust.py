@@ -3877,7 +3877,7 @@ def audit7_tests():
         check("H1: мемпул не включает ребёнка в тот же блок",
               len(included) == 1 and included[0]["txid"] == parent["txid"],
               [t["txid"][:8] for t in included])
-        check("H1: ребёнок остался в мемпуле",
+        check("H1: the child stayed in the mempool",
               child["txid"] in main.MEMPOOL, sorted(main.MEMPOOL))
         main.MEMPOOL.clear()
 
@@ -3885,9 +3885,9 @@ def audit7_tests():
         p2 = block(2, 72, h1, [cb2, parent, child])
         vb = chain.verify_block(edir, p2)
         vc = chain.verify_chain(edir, "Cu")
-        check("H1: блок «родитель → ребёнок» проходит verify_block", vb["ok"],
+        check("H1: a parent -> child block passes verify_block", vb["ok"],
               vb["problems"][:2])
-        check("H1: и verify_chain согласен с ним", vc["ok"], vc["problems"][:2])
+        check("H1: and verify_chain agrees with it", vc["ok"], vc["problems"][:2])
 
         # ---------- L1: пустой transfer и дубли txid ----------
         empty = {"type": "transfer", "chain": "Cu", "inputs": [], "outputs": []}
@@ -3895,7 +3895,7 @@ def audit7_tests():
         p3 = block(3, 73, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), empty])
         v3 = chain.verify_block(edir, p3)
-        check("L1: пустой transfer отвергается",
+        check("L1: an empty transfer is rejected",
               (not v3["ok"]) and any("has no inputs" in p for p in v3["problems"]),
               v3["problems"][:2])
         os.remove(p3)
@@ -3905,15 +3905,15 @@ def audit7_tests():
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE),
                     dict(dupe), dict(dupe)])
         v4 = chain.verify_block(edir, p4)
-        check("L1: дубль txid в блоке отвергается",
+        check("L1: a duplicate txid in a block is rejected",
               any("repeats in the block" in p for p in v4["problems"]), v4["problems"][:2])
         os.remove(p4)
 
         # ---------- L2: лишние ключи профиля ----------
-        check("L2: лишний ключ в профиле — расхождение",
+        check("L2: an extra key in the profile is a mismatch",
               bool(chain.consensus.profile_mismatch(
                   dict(chain.consensus.CP2K_PROFILE, mpi_ranks=8))))
-        check("L2: ровно профиль — совпадает",
+        check("L2: exactly the profile matches",
               not chain.consensus.profile_mismatch(
                   dict(chain.consensus.CP2K_PROFILE)))
 
@@ -3924,20 +3924,20 @@ def audit7_tests():
         p5 = block(3, 75, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
                    build="gcc -O0")
-        check("L3: чтение блока не зависит от сборки",
+        check("L3: reading a block does not depend on the build",
               chain.verify_block(edir, p5)["ok"],
               chain.verify_block(edir, p5)["problems"][:2])
         h5, _d5, _t5, _n5 = chain.read_block(p5)
-        check("L3: сборка входит в block_id (побайтовая воспроизводимость)",
+        check("L3: the build is part of block_id (byte reproducibility)",
               chain.block_id_of(dict(h5, cp2k_build="other")) != h5["block_id"])
         vc5 = chain.verify_chain(edir, "Cu")
-        check("L3: сборка не пинится на цепочку",
+        check("L3: the build is not pinned to the chain",
               vc5["ok"], vc5["problems"][:2])
         os.remove(p5)
         p6 = block(3, 76, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE)],
                    build="")
-        check("L3: пустая сборка («build не указан») допускается",
+        check("L3: an empty build (\"build not specified\") is allowed",
               chain.verify_block(edir, p6)["ok"])
         os.remove(p6)
 
@@ -3953,9 +3953,9 @@ def audit7_tests():
             raised = False
         except Exception as e:  # noqa: BLE001
             vc1, raised = {"problems": [str(e)]}, True
-        check("M1: verify_chain не падает на vout=null",
+        check("M1: verify_chain does not crash on vout=null",
               not raised, vc1["problems"][:2])
-        check("M1: проблема попала в список",
+        check("M1: the problem is in the list",
               any("malformed" in p or "unknown" in p
                   for p in vc1["problems"]), vc1["problems"][:3])
         os.remove(p7)
@@ -3968,7 +3968,7 @@ def audit7_tests():
             raised = False
         except Exception as e:  # noqa: BLE001
             v8, raised = {"problems": [str(e)]}, True
-        check("I2: сумма 10^30 отклоняется без исключения",
+        check("I2: the amount 10^30 is rejected without an exception",
               (not raised) and (not v8["ok"])
               and any("above the limit" in p for p in v8["problems"]), v8["problems"][:2])
         os.remove(p8)
@@ -3980,7 +3980,7 @@ def audit7_tests():
             ok = "system" in keys
         except Exception as e:  # noqa: BLE001
             ok, keys = False, [f"{type(e).__name__}: {e}"]
-        check("L5: /admin/chain работает на непустой цепочке", ok, keys)
+        check("L5: /admin/chain works on a non-empty chain", ok, keys)
 
         # ---------- L4: словари квот не растут ----------
         main._reset_ready_quota()
@@ -3992,7 +3992,7 @@ def audit7_tests():
         with main._READY_LOCK:
             stale_worker = "normal:old" in main._READY_HITS
             stale_ip = "10.9.9.9" in main._READY_HITS_IP
-        check("L4: просроченные окна квот удаляются",
+        check("L4: expired quota windows are removed",
               not stale_worker and not stale_ip, (stale_worker, stale_ip))
         main._reset_ready_quota()
 
@@ -4003,9 +4003,9 @@ def audit7_tests():
             conn.execute("UPDATE utxo SET value=999999999")
         conn.close()
         par = chain_index.assert_parity(edir)
-        check("I1: правка index.db замечена", not par["ok"], par)
-        check("I1: индекс пересобран из файлов", par.get("rebuilt") is True)
-        check("I1: после пересборки балансы совпадают с файлами",
+        check("I1: an index.db edit is noticed", not par["ok"], par)
+        check("I1: the index is rebuilt from files", par.get("rebuilt") is True)
+        check("I1: after the rebuild balances match the files",
               chain.utxo_set(edir) == chain.utxo_set_files(edir))
     finally:
         main.CONFIG["output_dir"] = saved_dir
@@ -4015,7 +4015,7 @@ def audit7_tests():
 
 
 def audit8_tests():
-    print("\n--- 52. Аудит 8: лимиты блока, verify_chain, паритет, квоты ---")
+    print("\n--- 52. Audit 8: block limits, verify_chain, parity, quotas ---")
     import hashlib
     import sqlite3
 
@@ -4069,7 +4069,7 @@ def audit8_tests():
             return tx
 
         # ---------- H1: лимиты блока согласованы ----------
-        check("H1: MAX_BLOCK_ENTRIES выведен из MAX_TXS_PER_BLOCK",
+        check("H1: MAX_BLOCK_ENTRIES is derived from MAX_TXS_PER_BLOCK",
               chain.MAX_BLOCK_ENTRIES == chain.MAX_TXS_PER_BLOCK + 3,
               (chain.MAX_BLOCK_ENTRIES, chain.MAX_TXS_PER_BLOCK))
 
@@ -4086,9 +4086,9 @@ def audit8_tests():
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 64 * 1000)
         p2 = block(d1, 2, 102, h1, [cb2] + txs)
         v2 = chain.verify_block(d1, p2)
-        check("H1: блок с 64 переводами читается и валиден", v2["ok"],
+        check("H1: a block with 64 transfers is readable and valid", v2["ok"],
               v2["problems"][:2])
-        check("H1: и verify_chain согласен",
+        check("H1: and verify_chain agrees",
               chain.verify_chain(d1, "Cu")["ok"])
 
         # ---------- L1: комиссия грязной tx не раздувает coinbase ----------
@@ -4103,7 +4103,7 @@ def audit8_tests():
         cb_big = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 1_001)
         p_big = block(d2, 2, 112, hb, [cb_big, dirty])
         v_big = chain.verify_block(d2, p_big)
-        check("L1: комиссия tx с битой подписью не идёт в потолок coinbase",
+        check("L1: the fee of a tx with a broken signature does not enter the coinbase cap",
               any("coinbase" in p for p in v_big["problems"]),
               v_big["problems"][:3])
         os.remove(p_big)
@@ -4113,7 +4113,7 @@ def audit8_tests():
         os.makedirs(q, exist_ok=True)
         old = time.time() - (main.QUARANTINE_TTL_DAYS + 1) * 86400
         os.utime(q, (old, old))
-        check("L2: старый quarantine удаляется",
+        check("L2: old quarantine is deleted",
               main._quarantine_sweep() >= 1 and not os.path.exists(q))
 
         # ---------- M1: не-hex txid не роняет verify_chain ----------
@@ -4146,9 +4146,9 @@ def audit8_tests():
             raised = False
         except Exception as e:  # noqa: BLE001
             vc, raised = {"problems": [str(e)]}, True
-        check("M1: verify_chain не падает на не-hex txid", not raised,
+        check("M1: verify_chain does not crash on a non-hex txid", not raised,
               vc["problems"][:2])
-        check("M1: проблема попала в список",
+        check("M1: the problem is in the list",
               any("tx_root" in p or "txid" in p for p in vc["problems"]),
               vc["problems"][:3])
 
@@ -4159,9 +4159,9 @@ def audit8_tests():
             conn.execute("UPDATE utxo SET address=?", ("0" * 64,))
         conn.close()
         par = chain_index.assert_parity(d1)
-        check("M2: подмена адреса замечена", not par["ok"], par)
-        check("M2: индекс пересобран", par.get("rebuilt") is True)
-        check("M2: после пересборки множества совпадают",
+        check("M2: an address substitution is noticed", not par["ok"], par)
+        check("M2: the index is rebuilt", par.get("rebuilt") is True)
+        check("M2: after the rebuild the sets match",
               chain.utxo_set(d1) == chain.utxo_set_files(d1))
 
         # ---------- M3: бюджеты /submit-state ----------
@@ -4174,17 +4174,17 @@ def audit8_tests():
             main.STATE_QUOTA_BYTES_HOUR = 10 ** 9
             main.STATE_QUOTA_PER_IP_HOUR = 100
             main.STATE_QUOTA_TOTAL_HOUR = 10 ** 9
-            check("M3: квота на IP работает",
+            check("M3: the per-IP quota works",
                   main._state_quota_ok("w1", 60, ip="10.0.0.1")
                   and not main._state_quota_ok("w2", 60, ip="10.0.0.1"))
-            check("M3: другой IP не задет",
+            check("M3: another IP is not affected",
                   main._state_quota_ok("w3", 60, ip="10.0.0.2"))
             main._STATE_HITS.clear()
             main._STATE_HITS_IP.clear()
             main._STATE_HITS_ALL[:] = []
             main.STATE_QUOTA_PER_IP_HOUR = 10 ** 9
             main.STATE_QUOTA_TOTAL_HOUR = 100
-            check("M3: бюджет узла работает",
+            check("M3: the node budget works",
                   main._state_quota_ok("w4", 60)
                   and not main._state_quota_ok("w5", 60))
         finally:
@@ -4199,17 +4199,17 @@ def audit8_tests():
         with open(fresh, "wb") as f:
             f.write(b"x" * 1000)
         main._incoming_trim(max_bytes=1)
-        check("M3: свежая загрузка не вытесняется", os.path.exists(fresh))
+        check("M3: a fresh upload is not evicted", os.path.exists(fresh))
         os.remove(fresh)
 
         # ---------- M4: политика адресов ----------
-        check("M4: http с портом разрешён", netpolicy.url_allowed("http://10.0.0.5:8000"))
-        check("M4: LAN разрешён", netpolicy.url_allowed("http://192.168.1.10:8443"))
-        check("M4: метаданные облака запрещены",
+        check("M4: http with a port is allowed", netpolicy.url_allowed("http://10.0.0.5:8000"))
+        check("M4: LAN is allowed", netpolicy.url_allowed("http://192.168.1.10:8443"))
+        check("M4: cloud metadata is forbidden",
               not netpolicy.url_allowed("http://169.254.169.254/latest"))
-        check("M4: file:// запрещён", not netpolicy.url_allowed("file:///etc/passwd"))
-        check("M4: ftp:// запрещён", not netpolicy.url_allowed("ftp://host/x"))
-        check("M4: userinfo запрещён", not netpolicy.url_allowed("http://u:p@host:80"))
+        check("M4: file:// is forbidden", not netpolicy.url_allowed("file:///etc/passwd"))
+        check("M4: ftp:// is forbidden", not netpolicy.url_allowed("ftp://host/x"))
+        check("M4: userinfo is forbidden", not netpolicy.url_allowed("http://u:p@host:80"))
 
         main.RESULTS_ROOT = tmp
         main.CONFIG["peers"] = ["http://127.0.0.1:8000"]
@@ -4231,12 +4231,12 @@ def audit8_tests():
             main._peer_get, main._peer_is_master = old_get, old_master
         with open(main._candidates_file(), encoding="utf-8") as f:
             file_cands = json.load(f)
-        check("M4: неподтверждённый адрес не попадает в активные пиры",
+        check("M4: an unconfirmed address does not become an active peer",
               main.CONFIG["peers"] == ["http://127.0.0.1:8000"] and added == [],
               (main.CONFIG["peers"], added))
-        check("M4: он остаётся кандидатом",
+        check("M4: it remains a candidate",
               "http://10.1.2.3:8000" in file_cands, file_cands)
-        check("M4: link-local/метаданные отбиты netpolicy",
+        check("M4: link-local/metadata are rejected by netpolicy",
               "http://169.254.169.254:80" not in file_cands, file_cands)
 
         # подтверждённый мастер (валидный /secure/hello) — добавляется сам
@@ -4247,7 +4247,7 @@ def audit8_tests():
             added2 = main._gossip_peers()
         finally:
             main._peer_get, main._peer_is_master = old_get, old_master
-        check("M4: подтверждённый мастер добавлен в активные",
+        check("M4: a confirmed master is added to active peers",
               added2 == ["http://10.1.2.3:8000"]
               and set(main.CONFIG["peers"]) == {"http://127.0.0.1:8000",
                                                 "http://10.1.2.3:8000"},
@@ -4262,7 +4262,7 @@ def audit8_tests():
             raised = False
         except ValueError:
             raised = True
-        check("L3: диаметр \"0.000\" не подменяется 2.0", raised)
+        check("L3: diameter \"0.000\" is not replaced by 2.0", raised)
 
         # ---------- I1: golden-вектор геометрии ----------
         golden = {
@@ -4282,14 +4282,14 @@ def audit8_tests():
         c5 = structure_generator.generate_for_seed(
             42, 5, 3, {"atom_diameter": 2.56, "composition": {"Cu": 1}})
         scaled = np.asarray(c5) * 1000.0
-        check("I2: все координаты кратны 0.001",
+        check("I2: all coordinates are multiples of 0.001",
               bool(np.all(np.abs(scaled - np.round(scaled)) < 1e-9)),
               scaled[:3])
         c5b = structure_generator.generate_for_seed(
             42, 5, 3, {"atom_diameter": 2.56, "composition": {"Cu": 1}})
-        check("I2: повторная генерация бит-в-бит",
+        check("I2: repeated generation is bit-for-bit",
               np.asarray(c5).tobytes() == np.asarray(c5b).tobytes())
-        check("I2: усечение, а не округление",
+        check("I2: truncation, not rounding",
               structure_generator.canonical_coordinate(2.5689) == 2.568
               and structure_generator.canonical_coordinate(-2.5689) == -2.568
               and structure_generator.canonical_coordinate(2.5) == 2.5,
@@ -4303,19 +4303,19 @@ def audit8_tests():
 
 
 def worker_multi_master_tests():
-    print("\n--- 53. Воркер: любой мастер, базис из справочника ---")
+    print("\n--- 53. Worker: any master, basis from the catalogue ---")
     import threading
 
     # ---------- базис по элементу ----------
-    check("базис: у каждого элемента справочника есть basis",
+    check("basis: every catalogue element has a basis",
           all(d.get("basis") for d in cp2k_runner.ELEMENT_DEFAULTS.values()),
           [(s, d.get("basis")) for s, d in cp2k_runner.ELEMENT_DEFAULTS.items()])
     saved = dict(cp2k_runner.BASIS_BY_ELEMENT)
     try:
         cp2k_runner.BASIS_BY_ELEMENT["Cu"] = "SZV-MOLOPT-SR-GTH"
         block = cp2k_runner.build_kinds_block(["Cu", "O"])
-        check("базис: &KIND берёт базис элемента", "SZV-MOLOPT-SR-GTH" in block)
-        check("базис: элемент вне справочника — общий DEFAULT_BASIS",
+        check("basis: &KIND takes the element basis", "SZV-MOLOPT-SR-GTH" in block)
+        check("basis: an element outside the catalogue uses DEFAULT_BASIS",
               "DZVP-MOLOPT-SR-GTH" in block and block.count("BASIS_SET") == 2,
               block[:120].replace("\n", " "))
     finally:
@@ -4353,11 +4353,11 @@ def worker_multi_master_tests():
             None, sessions, lock, logging.getLogger("mm"))
     finally:
         worker._http, worker._register_once = old_http, old_reg
-    check("воркер: задачу берёт у второго мастера, если первый пуст",
+    check("worker: takes a task from the second master if the first is empty",
           url == "http://m2:8000" and got is task, (url, statuses))
-    check("воркер: сессии заведены у обоих мастеров",
+    check("worker: sessions are opened with both masters",
           set(sessions) == {"http://m1:8000", "http://m2:8000"}, sessions)
-    check("воркер: пустой первый мастер зафиксирован в статусах",
+    check("worker: the empty first master is recorded in statuses",
           any("http://m1:8000" in s for s in statuses), statuses)
 
     # все пусты → задачи нет, но мастера опрошены
