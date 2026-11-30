@@ -21,7 +21,7 @@ discrepancy is a bug.
 | Publishing | [en/PUBLISHING.md](en/PUBLISHING.md) | [ru/PUBLISHING.md](ru/PUBLISHING.md) | **done** |
 | Whitepaper | [en/WHITEPAPER.md](en/WHITEPAPER.md) | [ru/WHITEPAPER.md](ru/WHITEPAPER.md) | **done** (protocol v16, tx v3) |
 | Audit prompt | [en/AUDIT_PROMPT.md](en/AUDIT_PROMPT.md) | [ru/AUDIT_PROMPT.md](ru/AUDIT_PROMPT.md) | **done** (report must be in Russian) |
-| Audit log (history) | — | [docs/AUDIT.md](../docs/AUDIT.md) | pending (en summary + ru history) |
+| Audit log (history) | [en/AUDIT.md](en/AUDIT.md) | [ru/AUDIT.md](ru/AUDIT.md) | **done** (en summary, ru full history) |
 | Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
 | Web panel (`ejs`/`js`) | — | — | **done**: English default, `EN \| RU` switch, `lang` cookie |
 | Tests (`test/**`) | — | — | pending: English labels + `reason_code` instead of text matching |

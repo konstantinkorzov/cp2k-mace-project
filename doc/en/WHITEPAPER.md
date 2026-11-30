@@ -2,7 +2,7 @@
 
 **Whitepaper · protocol v16 · November 2026**
 
-> [README](../../README.md) · [Audit](../../docs/AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
+> [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
 ---
 

@@ -2,7 +2,7 @@
 
 **Whitepaper · протокол v16 · ноябрь 2026**
 
-> [README](../../README_RU.md) · [Аудит](../../docs/AUDIT.md) · [Измерения](MEASUREMENTS.md) · [Публикация](PUBLISHING.md)
+> [README](../../README_RU.md) · [Аудит](AUDIT.md) · [Измерения](MEASUREMENTS.md) · [Публикация](PUBLISHING.md)
 
 ---
 
