@@ -634,14 +634,14 @@ def policy_label(policy) -> str:
         return "?"
     kind = policy.get("type")
     if kind == "p2pkh":
-        return f"p2pkh {str(policy.get('address'))[:16]}…"
+        return f"p2pkh {str(policy.get('address'))[:16]}..."
     if kind == "m_of_n":
         return f"{policy.get('m')}-of-{len(policy.get('keys') or [])}"
     if kind == "timelock":
-        return (f"timelock ≥{policy.get('not_before')} → "
+        return (f"timelock >={policy.get('not_before')} -> "
                 f"{policy_label(policy.get('inner'))}")
     if kind == "hashlock":
-        return f"hashlock {str(policy.get('hash'))[:12]}… → " \
+        return f"hashlock {str(policy.get('hash'))[:12]}... -> " \
                f"{policy_label(policy.get('inner'))}"
     if kind == "or":
         return "or(" + " | ".join(policy_label(b)
@@ -1030,7 +1030,7 @@ def list_blocks(element_dir: str) -> list[dict]:
     read every zip and hash every file, i.e. O(chain size x block size) on any
     UTXO request. The index is derived: desync with files is caught by size/mtime,
     and on an SQLite error the list is built directly from files.
-    собирается напрямую из файлов.
+    assembled directly from files.
     """
     return chain_index.list_blocks(element_dir)
 
@@ -1707,7 +1707,7 @@ def chemistry_problems(chem, composition=None) -> list[str]:
             continue
         for key in ("basis", "potential"):
             if not isinstance(rec[key], str) or not _CHEM_STR_RE.match(rec[key]):
-                problems.append(f"chemistry.{sym}.{key} {rec[key]!r} — "
+                problems.append(f"chemistry.{sym}.{key} {rec[key]!r} - "
                                 f"invalid name (^[A-Za-z0-9_.+/-]{{1,64}}$)")
         val = rec["valence"]
         if type(val) is not int or not 1 <= val <= 120:
@@ -1793,8 +1793,8 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                     problems.append(
                         f"n_atoms {n_atoms} != schedule {want} for height {seq}")
 
-    # Химия системы — в заголовке (v9) и, значит, в block_id: тот же элемент
-    # с другим базисом или потенциалом — другая цепочка, а не «тот же блок».
+    # System chemistry is in the header (v9), hence in block_id: the same
+    # element with another basis or potential is another chain, not "the same block".
     problems.extend(chemistry_problems(header.get("chemistry"), comp))
 
     # Charge is a chain property, multiplicity is a block property (it depends
@@ -1840,7 +1840,7 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         value = float(diam)
         if value < consensus.MIN_DIAMETER_ANG:
             problems.append(f"atom_diameter {diam} A is below the physical minimum "
-                            f"{consensus.MIN_DIAMETER_ANG} Å")
+                            f"{consensus.MIN_DIAMETER_ANG} A")
 
     prev = header.get("prev_id")
     if not isinstance(prev, str) or not SHA_RE.match(prev):
@@ -2015,7 +2015,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     if len(transfers) > MAX_TXS_PER_BLOCK:
         problems.append(f"{label}: {len(transfers)} transfers > {MAX_TXS_PER_BLOCK}")
 
-    # Выходы применяются ПО ХОДУ цикла: транзакция может тратить выход
+    # Outputs are applied DURING the loop: a transaction may spend an output
     # of the previous transaction of THIS block (normal in Bitcoin). They used
     # to be added after the loop, so such a block failed its own check and went
     # to .bad even though the mempool assembled it.
@@ -2058,7 +2058,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         if tx.get("type") == "coinbase":
             # Coinbase input shape: exactly one {"coinbase": "block-NNNNNN"} and exactly
             # this height. 30k stubs bloated a block for nothing (audit 14, L-02).
-            # (аудит-14, L-02).
+            # (audit 14, L-02).
             cb_inputs = tx.get("inputs")
             want = f"block-{int(height):06d}" if height is not None else None
             if (not isinstance(cb_inputs, list) or len(cb_inputs) != 1
@@ -2105,51 +2105,51 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
 
             policy = _policy_or_legacy(info)
             w_problems, w_bad = witness_problems(policy, i, tid, height)
-            problems.extend(f"{label}: вход {key}: {p}" for p in w_problems)
+            problems.extend(f"{label}: input {key}: {p}" for p in w_problems)
             bad_sigs += w_bad
 
         total_out = sum_outputs(tx)
         if total_in < total_out:
-            problems.append(f"{label}: сумма входов {total_in} < суммы выходов {total_out}")
-        # Комиссия «мусорной» транзакции (битая подпись и т.п.) не должна
-        # раздувать потолок coinbase: потолок — от чистых входов (аудит-8, L1).
+            problems.append(f"{label}: sum of inputs {total_in} < sum of outputs {total_out}")
+        # The fee of a "garbage" transaction (bad signature etc.) must not inflate
+        # the coinbase cap: the cap comes from clean inputs (audit 8, L1).
         if len(problems) == problems_before:
             block_fee += max(0, total_in - total_out)
         _utxo_apply(work, tx, tid, height)
 
     if coinbases and height is not None:
-        # coinbase.height обязан совпадать с высотой блока: иначе два блока
-        # дают ОДИН txid (его считают из body, а height в него не входит) и
-        # делят один UTXO-ключ — история и атрибуция монет теряются.
+        # coinbase.height must equal the block height: otherwise two blocks give ONE
+        # txid (it is computed from the body, height is not in it) and share one
+        # UTXO key - history and coin attribution are lost.
         cb_height = coinbases[0].get("height")
         if type(cb_height) is not int or cb_height != int(height):
             problems.append(
-                f"{label}: coinbase.height {cb_height!r} != высоты блока {height} "
-                f"(txid coinbase перестал бы быть уникальным)")
+                f"{label}: coinbase.height {cb_height!r} != block height {height} "
+                f"(the coinbase txid would stop being unique)")
 
     if coinbases:
-        # sum_outputs не падает на мусоре: блок всё равно отклонится
-        # invalid_outputs, но исключения из проверки быть не должно.
+        # sum_outputs does not raise on garbage: the block is rejected by
+        # invalid_outputs anyway, but the check must not throw.
         cb_value = sum_outputs(coinbases[0])
-        # Эмиссия фиксирована за блок (50 000 000), от числа атомов не зависит.
+        # Emission is fixed per block (50 000 000), independent of atom count.
         cap = coinbase_cap(n_atoms, block_fee)
         if cb_value > cap:
             problems.append(
-                f"{label}: coinbase {cb_value} > субсидии {cap} "
-                f"(n={n_atoms}, комиссии {block_fee})")
+                f"{label}: coinbase {cb_value} > subsidy {cap} "
+                f"(n={n_atoms}, fees {block_fee})")
 
     if len(problems) > MAX_TX_PROBLEMS:
         problems = problems[:MAX_TX_PROBLEMS] + [
-            f"{label}: проблем больше {MAX_TX_PROBLEMS} — список обрезан"]
+            f"{label}: more than {MAX_TX_PROBLEMS} problems - list truncated"]
     return block_fee, problems
 
 
 def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
-    """Проверки dft.json — ОДНА функция на приём блока и на проверку истории.
+    """dft.json checks - ONE function for block acceptance and history verification.
 
-    Раньше их делал только verify_block: подменённые виды атомов или
-    отсутствующие силы в локально изменённом блоке проходили verify_chain,
-    то есть инструмент ремонта был слабее приёмки (аудит-9, M1).
+    They used to be done only by verify_block: substituted atom species or missing
+    forces in a locally edited block passed verify_chain, i.e. the repair tool was
+    weaker than acceptance (audit 9, M1).
     """
     problems: list[str] = []
     try:
@@ -2159,16 +2159,16 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     geom = dft.get("geometry")
     forces = dft.get("forces_ev_ang")
     if not isinstance(geom, list) or len(geom) != n_atoms:
-        problems.append("dft.json: geometry не соответствует n_atoms")
+        problems.append("dft.json: geometry does not match n_atoms")
     if not isinstance(forces, list) or len(forces) != n_atoms:
-        problems.append("dft.json: forces не соответствуют n_atoms")
+        problems.append("dft.json: forces do not match n_atoms")
     if dft.get("energy_ev") is None:
-        problems.append("dft.json: нет energy_ev")
+        problems.append("dft.json: no energy_ev")
     problems.extend(dft_number_problems(dft))
-    # Параметры расчёта в dft.json обязаны совпадать с заголовком: иначе в
-    # блоке лежат два разных описания одного расчёта, и метаданные датасета
-    # (заряд, мультиплетность, диаметр) можно подменить, не тронув консенсусные
-    # числа (аудит-19, L-09).
+    # Calculation parameters in dft.json must match the header: otherwise a
+    # block holds two different descriptions of one run, and dataset metadata
+    # (charge, multiplicity, diameter) can be substituted without touching the
+    # consensus numbers (audit 19, L-09).
     for key in ("charge", "multiplicity"):
         if key in dft and dft.get(key) is not None:
             try:
@@ -2177,7 +2177,7 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
                 same = False
             if not same:
                 problems.append(f"dft.json: {key} {dft.get(key)!r} != "
-                                f"заголовка {header.get(key)!r}")
+                                f"header {header.get(key)!r}")
     if dft.get("atom_diameter") is not None:
         try:
             want_d = consensus.canonical_diameter_text(header.get("atom_diameter"))
@@ -2186,25 +2186,25 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             want_d, got_d = None, None
         if want_d is not None and got_d != want_d:
             problems.append(f"dft.json: atom_diameter {got_d} != "
-                            f"заголовка {want_d}")
+                            f"header {want_d}")
     if dft_sha256(dft) != header.get("dft_sha256"):
-        problems.append("dft_sha256 не совпадает с dft.json")
+        problems.append("dft_sha256 does not match dft.json")
     if deep:
         try:
             expect = expected_geometry(header)
             got = np.asarray(geom, dtype=float)
             if got.shape != expect.shape or not np.allclose(got, expect,
                                                             atol=1e-6, rtol=0.0):
-                problems.append("геометрия не следует из seed(prev_id, nonce)")
+                problems.append("geometry does not follow from seed(prev_id, nonce)")
         except Exception as e:  # noqa: BLE001
-            problems.append(f"геометрию нельзя воспроизвести: {e}")
+            problems.append(f"geometry cannot be reproduced: {e}")
 
-    # Виды атомов тоже выводятся из seed и состава: иначе можно объявить
-    # любую раскладку элементов и «считать» не ту систему.
+    # Atom species are also derived from the seed and composition: otherwise any
+    # element arrangement could be declared and the "wrong" system computed.
     species = dft.get("species")
     comp = header.get("composition")
     if isinstance(comp, dict) and len(comp) > 1 and not species:
-        problems.append("dft.json: нет species для многокомпонентной системы")
+        problems.append("dft.json: no species for a multi-component system")
     elif species is not None:
         try:
             import structure_generator
@@ -2212,9 +2212,9 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
                 n_atoms, {"composition": comp},
                 seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
             if [str(s) for s in species] != want:
-                problems.append("виды атомов не следуют из seed(prev_id, nonce)")
+                problems.append("atom species do not follow from seed(prev_id, nonce)")
         except Exception as e:  # noqa: BLE001
-            problems.append(f"виды атомов нельзя воспроизвести: {e}")
+            problems.append(f"atom species cannot be reproduced: {e}")
     return problems
 
 
@@ -2224,10 +2224,10 @@ def verify_block(element_dir: str, block_path: str,
                  utxo: dict | None = None,
                  parsed: tuple | None = None,
                  expected_n_atoms: int | None = None) -> dict:
-    """Обёртка: невалидный/битый блок возвращает ok=False, а не исключение.
+    """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
-    parsed=(header, dft, txs, names) — уже прочитанный блок: приём чужого
-    блока не должен распаковывать zip дважды (пик памяти ×2, аудит-10, H1).
+    parsed=(header, dft, txs, names) - an already read block: accepting a
+    foreign block must not unpack the zip twice (2x memory peak, audit 10, H1).
     """
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
@@ -2235,7 +2235,7 @@ def verify_block(element_dir: str, block_path: str,
                              parsed=parsed, expected_n_atoms=expected_n_atoms)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
-                "problems": [f"блок не проверяется: {type(e).__name__}: {e}"],
+                "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
                 "header": {}, "dft": {}, "txs": []}
 
 
@@ -2246,9 +2246,9 @@ def _verify_block(element_dir: str, block_path: str,
                   parsed: tuple | None = None,
                   expected_n_atoms: int | None = None) -> dict:
     """
-    Проверяет ОДИН скачанный блок, ничего не записывая:
-    схема/block_id, prev_id, tx_root, dft_sha, воспроизводимость геометрии,
-    blob, транзакции.
+    Checks ONE downloaded block without writing anything:
+    schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
+    blob, transactions.
     """
     problems = []
     if parsed is not None:
@@ -2257,7 +2257,7 @@ def _verify_block(element_dir: str, block_path: str,
         try:
             header, dft, txs, names = read_block(block_path)
         except Exception as e:  # noqa: BLE001
-            return {"ok": False, "problems": [f"блок не читается: {e}"],
+            return {"ok": False, "problems": [f"block is unreadable: {e}"],
                     "header": {}, "dft": {}, "txs": []}
 
     system = os.path.basename(os.path.normpath(element_dir))
@@ -2265,7 +2265,7 @@ def _verify_block(element_dir: str, block_path: str,
                                     expected_system=system,
                                     expected_n_atoms=expected_n_atoms))
     if expected_prev is not None and header.get("prev_id") != expected_prev:
-        problems.append("prev_id не совпадает с головой локальной цепочки")
+        problems.append("prev_id does not match the local chain head")
     seq = header.get("seq") if type(header.get("seq")) is int else -1
 
     n_atoms = int(header.get("n_atoms", -1))
@@ -2273,49 +2273,49 @@ def _verify_block(element_dir: str, block_path: str,
     rel = header.get("state_path")
     blob = ""
     if not sha or not rel:
-        problems.append("нет state_sha256/state_path")
+        problems.append("no state_sha256/state_path")
     elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-        problems.append("state_sha256/state_path имеют недопустимый формат")
+        problems.append("state_sha256/state_path have an invalid format")
     elif str(rel) != f"blobs/{sha}.wfn":
-        # Иначе блок ссылается на один файл, а скачивается/удаляется другой
-        # (аудит-19, H-01/L-02).
-        problems.append(f"state_path {rel!r} не соответствует state_sha256 "
-                        f"(нужно blobs/{sha}.wfn)")
+        # Otherwise the block references one file while another is downloaded/removed
+        # (audit 19, H-01/L-02).
+        problems.append(f"state_path {rel!r} does not match state_sha256 "
+                        f"(blobs/{sha}.wfn required)")
     else:
         blob = blob_path(element_dir, str(rel))
         if not os.path.exists(blob):
-            problems.append(f"нет файла состояния {rel} (нужен blob с пира)")
+            problems.append(f"no state file {rel} (a blob from a peer is needed)")
         else:
             limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
             try:
                 if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
-                    problems.append("sha256 файла состояния не совпадает")
+                    problems.append("state file sha256 does not match")
             except BlobTooBig as e:
-                problems.append(f"файл состояния {e}")
+                problems.append(f"state file {e}")
             except Exception as e:  # noqa: BLE001
-                problems.append(f"файл состояния не читается: {e}")
+                problems.append(f"state file is unreadable: {e}")
 
     if tx_root_of(txs) != header.get("tx_root"):
-        problems.append("tx_root не совпадает с транзакциями блока")
+        problems.append("tx_root does not match the block transactions")
 
     if not dft:
-        problems.append("нет dft.json — блок нельзя пересчитать")
+        problems.append("no dft.json - the block cannot be recomputed")
     else:
         problems.extend(_dft_problems(header, dft))
 
     if utxo is None:
-        # UTXO на высоте seq-1: без проверяемого блока и всего, что выше
+        # UTXO at height seq-1: without a verifiable block and everything above
         utxo = chain_index.utxo_view(element_dir, before_seq=seq if seq > 0 else 0)
         owns_utxo = True
     elif isinstance(utxo, chain_index.UtxoView):
         owns_utxo = False
     else:
-        # Снимок словарём (utxo_set) приходит от реорга (_precheck_branch) и
-        # обязан сохранить policy/addresses. Раньше записи пересобирались из
-        # четырёх полей, policy терялась, и каждая ветка реорга с тратой
-        # m_of_n/hashlock отвергалась как «ключ не соответствует адресу»
-        # (аудит-20, H-01). Поверхностной копии достаточно: _check_txs при
-        # add_outputs=False сам копирует словарь в work и не мутирует наш.
+        # A dict snapshot (utxo_set) comes from reorg (_precheck_branch) and must
+        # keep policy/addresses. Records used to be rebuilt from four fields, policy
+        # was lost, and every reorg branch spending m_of_n/hashlock was rejected as
+        # "key does not match the address" (audit 20, H-01). A shallow copy is enough:
+        # with add_outputs=False _check_txs copies the dict into work itself and does
+        # not mutate ours.
         utxo = dict(utxo)
         owns_utxo = False
     try:
@@ -2335,7 +2335,7 @@ _DIAMETER_CACHE: dict[tuple, object] = {}
 
 
 def chain_diameter(element_dir: str):
-    """atom_diameter первого блока цепочки (None — цепочка пуста)."""
+    """atom_diameter of the first chain block (None - the chain is empty)."""
     blocks = list_blocks(element_dir)
     if not blocks:
         return None
@@ -2360,11 +2360,11 @@ _HEADER_CACHE: dict[tuple, dict] = {}
 
 
 def chain_header(element_dir: str) -> dict:
-    """Заголовок ПЕРВОГО блока цепочки (пустая цепочка — {}).
+    """Header of the FIRST chain block ({} for an empty chain).
 
-    Первый блок задаёт свойства всей цепочки: диаметр, химию (базис,
-    потенциал) и сборку CP2K. Смена любого из них на середине — уже другая
-    цепочка, а не продолжение этой.
+    The first block defines the properties of the whole chain: diameter, chemistry
+    (basis, potential) and the CP2K build. Changing any of them mid-chain means
+    another chain, not a continuation of this one.
     """
     blocks = list_blocks(element_dir)
     if not blocks:
@@ -2386,16 +2386,16 @@ def chain_header(element_dir: str) -> dict:
 
 
 def chain_build(element_dir: str):
-    """cp2k_build первого блока (None — цепочка пуста).
+    """cp2k_build of the first block (None - the chain is empty).
 
-    Информационно: чем посчитана цепочка. Консенсусом не является (см.
-    verify_chain) — в одной цепочке допустимы блоки разных сборок.
+    Informational: which build computed the chain. Not consensus (see
+    verify_chain) - blocks of different builds are allowed in one chain.
     """
     return chain_header(element_dir).get("cp2k_build")
 
 
 def chain_chemistry(element_dir: str):
-    """chemistry первого блока (None — цепочка пуста)."""
+    """chemistry of the first block (None - the chain is empty)."""
     return chain_header(element_dir).get("chemistry")
 
 
@@ -2404,12 +2404,12 @@ _VERIFIED_SCHEMA = 1
 
 
 def _chain_digest(blocks: list[dict]) -> str:
-    """Дайджест файлов цепочки: имя, размер, mtime и block_id заголовка.
+    """Chain file digest: name, size, mtime and the header block_id.
 
-    blocks_on_disk() не читает содержимое (только имена), поэтому брать
-    block_id/sha256 из него нельзя — поля пустые и дайджест зависел бы только
-    от числа блоков (поймано тестом). block_id читается из заголовка zip,
-    это дёшево; размер и mtime ловят правку файла.
+    blocks_on_disk() does not read contents (names only), so block_id/sha256
+    cannot be taken from it - the fields are empty and the digest would depend
+    only on the block count (caught by a test). block_id is read from the zip
+    header, which is cheap; size and mtime catch a file edit.
     """
     h = hashlib.sha256()
     for b in blocks:
@@ -2424,12 +2424,12 @@ def _chain_digest(blocks: list[dict]) -> str:
 
 
 def marker_matches(element_dir: str, system: str | None = None) -> bool:
-    """Цепочка уже проверена целиком и с тех пор не менялась?
+    """Was the chain already verified in full and unchanged since?
 
-    Маркер пишется после успешной ПОЛНОЙ проверки и содержит число блоков и
-    дайджест (block_id, sha256 файла). На 100k блоков полная проверка с
-    генерацией геометрии занимает часы, поэтому старт иначе не входит
-    (аудит-19, M-08).
+    The marker is written after a successful FULL check and holds the block count
+    and a digest (block_id, file sha256). At 100k blocks a full check with geometry
+    generation takes hours, so startup cannot do it otherwise (audit 19, M-08).
+    (audit 19, M-08).
     """
     try:
         with open(os.path.join(element_dir, VERIFIED_MARKER),
@@ -2463,18 +2463,18 @@ def _write_marker(element_dir: str, blocks: list[dict], system) -> None:
 def verify_chain(element_dir: str, system: str | None = None,
                  multiplicity_check=None, deep: bool = True) -> dict:
     """
-    Полная проверка цепочки v2:
-      схема/block_id, prev_id, tx_root, dft_sha256, воспроизводимость геометрии,
-      blob по state_sha256, транзакции (coinbase, UTXO, подписи, комиссии,
-      зрелость, лимит переводов).
+    Full chain verification v2:
+        schema/block_id, prev_id, tx_root, dft_sha256, geometry reproducibility,
+        blob by state_sha256, transactions (coinbase, UTXO, signatures, fees,
+        maturity, transfer limit).
 
-    deep=False — пропустить дорогие части (генерация геометрии и хэш blob'а),
-    когда маркер подтверждает, что цепочка уже проверялась целиком и не
-    менялась. Дешёвые проверки (заголовок, tx, UTXO) остаются всегда.
+    deep=False - skip the expensive parts (geometry generation and the blob hash)
+    when the marker confirms the chain was fully verified and is unchanged.
+    Cheap checks (header, tx, UTXO) always run.
     """
-    # Список блоков — по файлам каталога, а не из SQLite-индекса: verify_chain
-    # заявлен независимым инструментом, и порча индекса не должна менять
-    # набор проверяемых блоков (аудит-10, L3).
+    # The block list comes from the directory files, not the SQLite index:
+    # verify_chain is declared an independent tool, and index corruption must not
+    # change the set of blocks checked (audit 10, L3).
     blocks = blocks_on_disk(element_dir)
     problems = []
     utxo: dict = {}
@@ -2488,20 +2488,20 @@ def verify_chain(element_dir: str, system: str | None = None,
 
     for b in blocks:
         if b["seq"] != expected_seq:
-            problems.append(f"пропуск в нумерации: ожидался {expected_seq}, найден {b['seq']}")
+            problems.append(f"gap in numbering: expected {expected_seq}, found {b['seq']}")
         if system and b["system"] != system:
-            problems.append(f"{b['name']}: система {b['system']} != {system}")
+            problems.append(f"{b['name']}: system {b['system']} != {system}")
 
         try:
             header, dft, txs, names = read_block(b["path"])
         except Exception as e:  # noqa: BLE001
-            problems.append(f"{b['name']}: не читается как zip ({e})")
+            problems.append(f"{b['name']}: not readable as a zip ({e})")
             expected_seq += 1
             continue
 
-        # Любой мусор в блоке — запись в problems, а не исключение:
-        # verify_chain — единственный инструмент ремонта после порчи диска
-        # (аудит-8, M1).
+        # Any garbage in a block is a problems entry, not an exception:
+        # verify_chain is the only repair tool after disk corruption
+        # (audit 8, M1).
         try:
             problems.extend(f"{b['name']}: {p}" for p in validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
@@ -2514,50 +2514,50 @@ def verify_chain(element_dir: str, system: str | None = None,
                 if want_mult is not None and header.get("multiplicity") != want_mult:
                     problems.append(
                         f"{b['name']}: multiplicity {header.get('multiplicity')} "
-                        f"!= ожидаемой {want_mult} (инструмент ремонта не должен "
-                        f"быть слабее приёмки)")
+                        f"!= expected {want_mult} (the repair tool must not "
+                        f"be weaker than acceptance)")
 
-            # Химия — свойство ЦЕПОЧКИ (v9): один справочник элементов на всю
-            # цепочку. Сборка CP2K в block_id есть (по ней блок воспроизводим
-            # побайтово), но цепочку она НЕ пинит: блок проверяется
-            # собственным прогоном от его .wfn, и решают числа в допусках,
-            # а не версия бинарника. Поэтому блоки разных сборок в одной
-            # цепочке допустимы.
+            # Chemistry is a CHAIN property (v9): one element catalogue per chain.
+            # The CP2K build is in block_id (it makes the block byte-reproducible), but
+            # it does NOT pin the chain: a block is verified by its own run from its
+            # .wfn, and the numbers within tolerances decide, not the binary version.
+            # Therefore blocks of different builds in one chain are allowed.
+            # blocks of different builds are allowed in one chain.
             if chain_charge is None:
                 chain_charge = header.get("charge")
             elif header.get("charge") != chain_charge:
                 problems.append(f"{b['name']}: charge {header.get('charge')} "
-                                f"!= {chain_charge} (как в первом блоке)")
+                                f"!= {chain_charge} (as in the first block)")
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:
-                problems.append(f"{b['name']}: chemistry не совпадает с первым "
-                                f"блоком цепочки (другой базис/потенциал = "
-                                f"другая цепочка)")
+                problems.append(f"{b['name']}: chemistry does not match the first "
+                                f"block of the chain (another basis/potential = "
+                                f"another chain)")
 
-            # atom_diameter задаёт распределение геометрий: в одной цепочке он
-            # должен быть один, иначе в датасете смешаны разные генераторы.
+            # atom_diameter defines the geometry distribution: it must be one per chain,
+            # otherwise the dataset mixes different generators.
             if chain_diameter is None:
                 chain_diameter = header.get("atom_diameter")
             elif header.get("atom_diameter") != chain_diameter:
                 problems.append(f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
-                                f"!= {chain_diameter} (как в первом блоке)")
+                                f"!= {chain_diameter} (as in the first block)")
             if chain_composition is None:
                 chain_composition = header.get("composition")
             elif header.get("composition") != chain_composition:
-                problems.append(f"{b['name']}: состав {header.get('composition')} "
-                                f"!= состава цепочки {chain_composition}")
+                problems.append(f"{b['name']}: composition {header.get('composition')} "
+                                f"!= chain composition {chain_composition}")
             if header.get("prev_id") != expected_prev:
-                problems.append(f"{b['name']}: prev_id не совпадает с предыдущим блоком")
+                problems.append(f"{b['name']}: prev_id does not match the previous block")
 
             if tx_root_of(txs) != header.get("tx_root"):
-                problems.append(f"{b['name']}: tx_root не совпадает с транзакциями")
+                problems.append(f"{b['name']}: tx_root does not match the transactions")
 
             if not dft:
-                problems.append(f"{b['name']}: нет dft.json — блок нельзя пересчитать")
+                problems.append(f"{b['name']}: no dft.json - the block cannot be recomputed")
             else:
-                # Те же проверки, что у приёмки: инструмент ремонта истории
-                # не должен быть слабее приёма (аудит-9, M1).
+                # The same checks as at acceptance: the history repair tool must not be
+                # weaker than acceptance (audit 9, M1).
                 problems.extend(f"{b['name']}: {p}"
                                 for p in _dft_problems(header, dft, deep=deep))
 
@@ -2566,38 +2566,38 @@ def verify_chain(element_dir: str, system: str | None = None,
             if isinstance(rel, str) and rel:
                 used_blobs.add(rel)
             if not sha or not rel:
-                problems.append(f"{b['name']}: нет state_sha256/state_path")
+                problems.append(f"{b['name']}: no state_sha256/state_path")
             elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-                problems.append(f"{b['name']}: state_sha256/state_path недопустимого формата")
+                problems.append(f"{b['name']}: state_sha256/state_path have an invalid format")
             else:
                 blob = blob_path(element_dir, str(rel))
                 if not os.path.exists(blob):
-                    problems.append(f"{b['name']}: нет файла состояния {rel}")
+                    problems.append(f"{b['name']}: no state file {rel}")
                 else:
                     limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
                     try:
-                        # Хэш wfn — гигабайты чтения на крупных блоках: при
-                        # deep=False файл уже проверялся (маркер), проверяем
-                        # только наличие.
+                        # The wfn hash means gigabytes of reads on large blocks: with deep=False the
+                        # file was already checked (marker), so only its presence is verified.
+                        # only the presence.
                         if deep and blob_sha256(element_dir, str(rel),
                                                 max_bytes=limit) != sha:
-                            problems.append(f"{b['name']}: sha256 файла состояния не совпадает")
+                            problems.append(f"{b['name']}: state file sha256 does not match")
                     except BlobTooBig as e:
-                        problems.append(f"{b['name']}: файл состояния {e}")
+                        problems.append(f"{b['name']}: state file {e}")
                     except Exception as e:  # noqa: BLE001
-                        problems.append(f"{b['name']}: файл состояния не читается ({e})")
+                        problems.append(f"{b['name']}: state file is unreadable ({e})")
 
-            # Правила блока — ОДНА функция на приём и на проверку истории.
-            # Раньше здесь был свой цикл (выходы добавлялись после всех tx), и
-            # блок с тратой выхода того же блока проходил verify_block, но валил
-            # verify_chain — узел потом не стартовал (аудит-7, H1).
+            # Block rules - ONE function for acceptance and history verification.
+            # It used to be a separate loop here (outputs added after all txs), so a
+            # block spending an output of the same block passed verify_block but broke
+            # verify_chain - the node then would not start (audit 7, H1).
             _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
                                         height=b["seq"], n_atoms=b["n_atoms"],
                                         system=b.get("system"))
             problems.extend(tx_problems)
 
         except Exception as e:  # noqa: BLE001
-            problems.append(f"{b['name']}: проверка блока упала: "
+            problems.append(f"{b['name']}: block check failed: "
                             f"{type(e).__name__}: {e}")
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
@@ -2605,14 +2605,14 @@ def verify_chain(element_dir: str, system: str | None = None,
     if not problems and deep:
         _write_marker(element_dir, blocks, system)
     return {"ok": not problems, "blocks": len(blocks), "problems": problems,
-            # state_path всех блоков: на них ссылаются blobs, которые нельзя
-            # удалять GC (аудит-15, H-01).
+            # state_path of all blocks: blobs referenced by them must not be deleted by
+            # the GC (audit 15, H-01).
             "used_blobs": used_blobs}
 
 
 def balances(element_dir: str, addresses: set[str] | None = None,
              confirmations: int = DEFAULT_CONFIRMATIONS) -> dict:
-    """Балансы по адресам: неподтверждённые и доступные (>= confirmations)."""
+    """Balances by address: unconfirmed and available (>= confirmations)."""
     height = next_seq(element_dir)
     result: dict[str, dict] = {}
     for info in utxo_set(element_dir).values():
@@ -2623,15 +2623,15 @@ def balances(element_dir: str, addresses: set[str] | None = None,
             continue
         if addresses is not None and not (owners & addresses):
             continue
-        # У m_of_n/timelock выход принадлежит НЕСКОЛЬКИМ адресам: он виден в
-        # балансе каждого (потратить можно только по правилу policy).
+        # For m_of_n/timelock an output belongs to SEVERAL addresses: it is visible in
+        # the balance of each (only the policy rule can spend it).
         for addr in owners:
             rec = result.setdefault(addr, {"available": 0, "pending": 0,
                                            "total": 0})
             rec["total"] += int(info["value"])
-            # coinbase зреет по COINBASE_MATURITY, а не только по confirmations:
-            # иначе при confirmations: 0 панель показывала монеты доступными, а
-            # build_transfer отказывался их тратить (аудит-13, L-3).
+            # coinbase matures by COINBASE_MATURITY, not only by confirmations: otherwise
+            # with confirmations: 0 the panel showed coins as available while
+            # build_transfer refused to spend them (audit 13, L-3).
             need = (COINBASE_MATURITY if info.get("coinbase")
                     else max(0, confirmations))
             if info["height"] + need <= height:
@@ -2644,8 +2644,8 @@ def balances(element_dir: str, addresses: set[str] | None = None,
 if __name__ == "__main__":
     import argparse
 
-    ap = argparse.ArgumentParser(description="Проверка цепочки блоков элемента")
-    ap.add_argument("element_dir", help="каталог элемента, напр. results/Cu")
+    ap = argparse.ArgumentParser(description="Verify the block chain of an element")
+    ap.add_argument("element_dir", help="element directory, e.g. results/Cu")
     args = ap.parse_args()
     element = os.path.basename(os.path.normpath(args.element_dir))
     print(json.dumps(verify_chain(args.element_dir, element), ensure_ascii=False, indent=2))

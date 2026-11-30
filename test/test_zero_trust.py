@@ -2372,7 +2372,7 @@ def audit4_tests():
               (not vbad["ok"]) and any("forces" in p for p in vbad["problems"]),
               vbad["problems"][:2])
         check("M1: verify_chain ловит чужие виды атомов",
-              any("виды атомов" in p for p in vbad["problems"]),
+              any("atom species" in p for p in vbad["problems"]),
               vbad["problems"][:3])
         os.remove(p_bad)
 

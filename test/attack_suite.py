@@ -147,7 +147,7 @@ def test_coinbase_overpay():
         cb = chain.make_coinbase(1, addr, 10 ** 9)
         write_block(d, [cb])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("coinbase 1 000 000 вместо 50+комиссии", v, "субсидии")
+        expect_problem("coinbase 1 000 000 вместо 50+комиссии", v, "> subsidy")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -307,7 +307,7 @@ def test_rewrite_history_needs_work():
 
         v = chain.verify_chain(d, "Cu")
         check("переписаны хэши, но не DFT → геометрия не сходится",
-              (not v["ok"]) and any("геометрия не следует" in p for p in v["problems"]),
+              (not v["ok"]) and any("does not follow from seed" in p for p in v["problems"]),
               v["problems"][:3])
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
