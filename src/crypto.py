@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Криптопримитивы без внешних зависимостей.
+Cryptographic primitives with no external dependencies.
 
-  * Ed25519 (RFC 8032) — подпись и проверка. Реализация эталонная, медленная,
-    но для нескольких транзакций на блок её достаточно.
-  * Шифрование приватных ключей: scrypt (hashlib) для KDF + HMAC-SHA256
-    в режиме счётчика (encrypt-then-MAC). Формат: nonce(16) | tag(32) | ciphertext.
-  * Хэш пароля: scrypt(password, salt).
+  * Ed25519 (RFC 8032) - signing and verification. The implementation is the
+    reference one, slow but sufficient for a few transactions per block.
+  * Private key encryption: scrypt (hashlib) as KDF + HMAC-SHA256 in counter
+    mode (encrypt-then-MAC). Format: nonce(16) | tag(32) | ciphertext.
+  * Password hash: scrypt(password, salt).
 
-Только stdlib: hashlib, hmac, os, secrets.
+Stdlib only: hashlib, hmac, os, secrets.
 """
 
 import hashlib
@@ -131,8 +131,8 @@ def sign(seed: bytes, msg: bytes) -> bytes:
 
 
 def _is_small_order(encoded: bytes) -> bool:
-    """Точка малого порядка (в т.ч. единица) — источник подделок в наивных
-    реализациях Ed25519. Проверяем [8]P == identity."""
+    """A small-order point (including the identity) is the source of forgeries
+    in naive Ed25519 implementations. Check [8]P == identity."""
     try:
         P = _decode_point(encoded)
     except Exception:  # noqa: BLE001
@@ -140,9 +140,9 @@ def _is_small_order(encoded: bytes) -> bool:
     Q = P
     for _ in range(3):            # 2P, 4P, 8P
         Q = _edwards_add(Q, Q)
-    # Точки в расширенных координатах (X : Y : Z : T), identity — это
-    # X == 0 и Y == Z (а не только (0, 1)): без нормировки по Z проверка
-    # не срабатывала, и identity проходила как валидный публичный ключ.
+    # Points in extended coordinates (X : Y : Z : T); the identity is
+    # X == 0 and Y == Z (not only (0, 1)): without normalizing by Z the check
+    # did not fire and the identity passed as a valid public key.
     return Q[0] % _p == 0 and (Q[1] - Q[2]) % _p == 0
 
 
@@ -150,8 +150,8 @@ def verify(public_key: bytes, msg: bytes, signature: bytes) -> bool:
     if len(signature) != 64 or len(public_key) != 32:
         return False
     try:
-        # R и A малого порядка отбрасываем до арифметики: иначе возможны
-        # подписи, валидные для нескольких сообщений (классическая ошибка).
+        # Drop small-order R and A before the arithmetic: otherwise signatures
+        # valid for several messages are possible (the classic mistake).
         if _is_small_order(signature[:32]) or _is_small_order(public_key):
             return False
         R = _decode_point(signature[:32])
@@ -167,7 +167,7 @@ def verify(public_key: bytes, msg: bytes, signature: bytes) -> bool:
 
 
 # ============================================================
-# KDF и шифрование приватных ключей
+# KDF and private key encryption
 # ============================================================
 SCRYPT_N = 2 ** 14
 SCRYPT_R = 8
@@ -178,13 +178,13 @@ TAG_LEN = 32
 
 
 def kdf(password: str, salt: bytes, length: int = KEY_LEN) -> bytes:
-    """scrypt(password, salt) — для хэша пароля и ключа шифрования."""
+    """scrypt(password, salt) - for the password hash and the encryption key."""
     return hashlib.scrypt(password.encode("utf-8"), salt=salt,
                           n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=length)
 
 
 def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, bytes]:
-    """Возвращает (salt, hash). Соль случайная — при одинаковом пароле хэши разные."""
+    """Return (salt, hash). The salt is random, so equal passwords differ."""
     salt = salt or os.urandom(16)
     return salt, kdf(password, salt)
 
@@ -218,10 +218,10 @@ def decrypt(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
     return bytes(a ^ b for a, b in zip(ct, stream))
 
 
-# ---------- адрес: bech32 (BIP173) с контрольной суммой ----------
-# Payload — sha256("cp2k-addr-v1|" + pubkey), 32 байта в 5-битных группах,
-# 6 символов контрольной суммы. Опечатка в 1-2 символах отвергается до
-# отправки: раньше адрес был «64 hex», и ошибка вела в сожжённые монеты.
+# ---------- address: bech32 (BIP173) with checksum ----------
+# Payload is sha256("cp2k-addr-v1|" + pubkey), 32 bytes in 5-bit groups plus
+# 6 checksum characters. A typo in 1-2 characters is rejected before sending:
+# the address used to be "64 hex", and a mistake led to burned coins.
 ADDRESS_HRP = "dft"
 _CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 _GEN = (0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3)
@@ -255,7 +255,7 @@ def _convertbits(data, frombits: int, tobits: int, pad: bool = True):
     maxv = (1 << tobits) - 1
     for value in data:
         if value < 0 or value >> frombits:
-            raise ValueError("convertbits: значение вне диапазона")
+            raise ValueError("convertbits: value out of range")
         acc = (acc << frombits) | value
         bits += frombits
         while bits >= tobits:
@@ -265,7 +265,7 @@ def _convertbits(data, frombits: int, tobits: int, pad: bool = True):
         if bits:
             out.append((acc << (tobits - bits)) & maxv)
     elif bits >= frombits or ((acc << (tobits - bits)) & maxv):
-        raise ValueError("convertbits: лишний хвост")
+        raise ValueError("convertbits: non-zero padding")
     return out
 
 
@@ -277,7 +277,7 @@ def _bech32_encode(hrp: str, data) -> str:
 def _bech32_decode(addr: str):
     if not isinstance(addr, str) or not addr or len(addr) > 90:
         return None
-    if addr.lower() != addr:          # регистр фиксирован: только нижний
+    if addr.lower() != addr:          # case is fixed: lower case only
         return None
     pos = addr.rfind("1")
     if pos < 1 or pos + 7 > len(addr):
@@ -293,7 +293,7 @@ def _bech32_decode(addr: str):
 
 
 def address_payload(address: str) -> bytes | None:
-    """32-байтный хэш ключа из адреса или None, если адрес невалиден."""
+    """32-byte key hash from an address, or None if the address is invalid."""
     decoded = _bech32_decode(address)
     if not decoded or decoded[0] != ADDRESS_HRP:
         return None
@@ -309,7 +309,7 @@ def address_is_valid(address) -> bool:
 
 
 def legacy_address_from_public(public_key: bytes) -> str:
-    """Прежний адрес (64 hex) — только для миграции старых keys.db."""
+    """Old address (64 hex) - only for migrating old keys.db files."""
     return hashlib.sha256(b"cp2k-addr-v1|" + public_key).hexdigest()
 
 
@@ -319,7 +319,7 @@ def address_from_public(public_key: bytes) -> str:
 
 
 if __name__ == "__main__":
-    # Тестовый вектор RFC 8032, TEST 1
+    # RFC 8032 test vector, TEST 1
     seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
     pub = bytes.fromhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
     sig = bytes.fromhex(
