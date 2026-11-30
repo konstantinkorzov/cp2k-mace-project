@@ -1,0 +1,139 @@
+# Hash format (protocol v16, tx v3)
+
+Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
+a **strict binary canon** (`src/wire.py`), never as JSON text. JSON remains the
+storage format only (human-readable, convenient for debugging); it is not
+hashed.
+
+Reference implementation: `src/wire.py`. Russian version: `doc/ru/FORMAT.md`.
+
+## Why
+
+JSON is lenient: key order, whitespace, line breaks, `400` vs `400.0`,
+`-0.0` vs `0.0`, Unicode normalisation. Hashing text gives different hashes for
+the same data, and nodes diverge. The canon removes all of it: keys are sorted,
+floats become integers in nano-units, `-0.0` becomes zero, NaN/±Inf have their
+own tags.
+
+## Types
+
+| Tag | Type | Encoding |
+|---|---|---|
+| `0x00` | null | — |
+| `0x01` | false | — |
+| `0x02` | true | — |
+| `0x03` | int | zigzag, then varint (LEB128). Integers are unbounded (garbage sums such as 10³⁰ still hash instead of raising) |
+| `0x04` | float | int64 little-endian = `trunc(x · 10⁹)`; a value outside int64 is a `WireError` |
+| `0x05` | str | varint(length) + UTF-8 |
+| `0x06` | bytes | varint(length) + data |
+| `0x07` | list | varint(count) + items in order |
+| `0x08` | map | varint(count) + (key, value); keys are str, sorted by UTF-8 bytes |
+| `0x09` | NaN | canonical NaN (the value carries no information) |
+| `0x0a` | +Inf | — |
+| `0x0b` | −Inf | — |
+
+Rules:
+
+- **float** — fixed point `10⁻⁹` (nano-units), **truncated toward zero**
+  (`2.5689 → 2568900000`), no rounding. Conversion uses the decimal
+  representation (`Decimal(str(x))`), not double multiplication: `0.1 · 10⁹`
+  as a double is `100000000.00000001`, and truncation would occasionally eat a
+  unit.
+- `-0.0` yields the same bytes as `0.0` (`int(-0.0 · 10⁹) = 0`).
+- **NaN/±Infinity** are encoded with tags `0x09/0x0a/0x0b` instead of being
+  rejected: otherwise `txid_of`/`dft_sha256` would raise on garbage input.
+  Consensus rejects such numbers separately (`dft_number_problems`).
+- **map** — keys must be strings and are sorted by UTF-8 bytes. Strings are not
+  normalised (NFC/NFD are different values); protocol fields are ASCII.
+- ints are not limited to 64 bits; the varint for 10³⁰ is 14 bytes, which is
+  safe.
+
+## Domains (hash-space separation)
+
+Every hash is computed from its own prefix, so bytes of different entities can
+never collide:
+
+```
+block_id   = sha256( "cp2k-block-v3\0" + Wire(header without block_id) )
+txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, witness, branch,
+                                               preimage, signatures and keys) )
+dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
+tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
+```
+
+The transaction body carries `version` (=`TX_VERSION` = 3) and `chain` (the
+system name). Both are part of `txid` and of the signature: a transfer signed
+for Cu is invalid on Fe (otherwise one signed transfer was valid on any chain
+with the same UTXO — audit 19, C-01); a transaction with an older version is
+rejected.
+
+Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
+`m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
+the block invalid (there are no "non-standard" outputs). An input is
+`{txid, vout, witness, branch?, preimage?}`; witness data is not part of `txid`
+(the signature covers the body, while `branch`/`preimage` are checked by the
+policy).
+
+`state_sha256` is the sha256 of the **bytes** of the `.wfn` file (not JSON).
+
+## Address
+
+```
+address = bech32( hrp="dft", data = sha256("cp2k-addr-v1|" + ed25519_public) )
+```
+
+32 hash bytes → 52 characters + 6 checksum characters, lower case only, total
+length 62:
+`dft1xjnvkynqtq49ycrch622llvkeyqz09nk5w308fru3gkcmm440y9q8v6wls`.
+A typo in one or two characters breaks the checksum and is rejected before
+sending; the old "64 hex" format is invalid (`keys.db` migrates
+automatically).
+
+## Examples (reference vectors)
+
+```
+null            00
+false           01
+true            02
+0               0300
+-1              0301
+1               0302
+2               0304
+1.0             0400ca9a3b00000000      # 1e9 in LE
+-0.0            040000000000000000
+0.1             0400e1f50500000000      # 100000000
+2.5689          04a04d1e9900000000      # 2568900000 (truncated)
+NaN             09
+"Cu"            05024375
+["Cu",1]        0702050243750302
+{"a":1}         08010501610302
+{"b":1,"a":2}   080205016103040501620302   # keys a,b; 2 encodes as 0304
+```
+
+An implementation by another team is compatible if these vectors match. The
+`{"b":1,"a":2}` vector was wrong in the previous revision of this document
+(`…016103020501620302`, i.e. 2 encoded as 1) — fixed; implementations that
+checked against it must update.
+
+## Why 10⁻⁹ and not 10⁻³
+
+Milli-units are enough for coordinates (`GEOM_VERSION = 3` canonicalises them
+to 1e-3 Å), but forces are of order `10⁻³` eV/Å and the gap is `10⁻²` eV: at a
+10⁻³ scale the values `0.0004` and `0.0006` would both become `0`, while the
+force tolerance is `0.02` eV/Å. Nano-units keep every significant digit (an
+energy of 10³ eV → 10¹², far inside int64) and remove ULP noise at the same
+time.
+
+## Compatibility
+
+- `BLOCK_VERSION = 16`, `TX_VERSION = 3`. Blocks and transactions of older
+  versions are invalid under these rules. The chain was empty at the time of
+  the switch, so no migration is required.
+- `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
+  before serialisation (otherwise the hash would depend on intermediate
+  arithmetic). Version 2 collided on 2D geometries.
+- `cp2k_build` is part of `block_id` (a reproducibility label), but
+  `verify_chain` does not require a single build: physical tolerances decide.
+- A new JSON field automatically enters the hash: `Wire` walks the whole
+  object, so a field cannot be forgotten in the schema. That is why the header
+  is checked for unknown fields.
