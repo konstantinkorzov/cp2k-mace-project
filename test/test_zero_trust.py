@@ -1408,7 +1408,7 @@ def master_geometry_tests():
             main.ADMIN_TOKEN = saved_token
         check("форк: распознаётся сообщение v5",
               main._is_fork_conflict(
-                  "prev_id не совпадает с головой локальной цепочки"))
+                  "prev_id does not match the local chain head"))
         check("форк: распознаётся старое сообщение v1",
               main._is_fork_conflict("prev_sha256 не совпадает"))
         check("публичный /peers отдаёт список",

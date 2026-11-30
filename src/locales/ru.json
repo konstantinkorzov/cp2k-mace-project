@@ -149,5 +149,12 @@
   "worker reported a calculation error": "воркер сообщил об ошибке расчета",
   "master is busy verifying": "мастер занят проверкой",
   "the head changed during verification": "голова изменилась во время проверки",
-  "block not assembled: {reason}": "блок не собран: {reason}"
+  "block not assembled: {reason}": "блок не собран: {reason}",
+  "the branch is not longer than the local one": "ветка не длиннее локальной",
+  "branch {span} blocks > {max}": "ветка {span} блоков > {max}",
+  "block {seq} was not downloaded": "блок {seq} не скачан",
+  "the branch exceeds the reorg budget": "ветка больше бюджета реорга",
+  "the branch failed precheck: {err}": "ветка не прошла предпроверку: {err}",
+  "reorg deadline {sec} s exceeded": "дедлайн реорга {sec} с превышен",
+  "no common ancestor found within the search budget": "не нашёл общего предка за бюджет поиска"
 }

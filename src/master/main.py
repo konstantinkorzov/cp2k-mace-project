@@ -505,7 +505,7 @@ def _check_cp2k_build() -> None:
     print("          reproducibility, and blocks are verified by recomputation.")
     print("          Add the build to the network list with: CP2K_ALLOW_BUILD=<digest>")
     for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
-        print(f"  • {allowed}")
+        print(f"  - {allowed}")
 
 
 
@@ -727,7 +727,7 @@ def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
     if not np.isfinite(coords).all():
         return False, "non-finite coordinates"
     if n_atoms >= 2:
-        # Blockwise: an N×N×3 matrix for n=10^4 is gigabytes, while only the minimum
+        # Blockwise: an N x N x 3 matrix for n=10^4 is gigabytes, while only the minimum
         # is needed. Memory O(block^2), time the same O(N^2).
         step = 512
         d_min = float("inf")
@@ -1131,7 +1131,7 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     def fail(reason, **extra):
         res = {"valid": False, "reason": reason, "elapsed": time.perf_counter() - t0}
         res.update(extra)
-        print(f"  [Master] ✗ {struct_id}: {reason}")
+        print(f"  [Master] FAIL {struct_id}: {reason}")
         return res
 
     # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
@@ -3927,7 +3927,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
     if removed:
         print(f"[Master] incoming: removed {removed} old uploads (directory limit)")
     print(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
-          f"sha {sha[:12]}…")
+          f"sha {sha[:12]}...")
     return {"status": "ok", "sha256": sha, "size": total}
 
 
@@ -4254,7 +4254,7 @@ PEER_TOL_PROP = {
     "ea_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
     "homo_ev": (PEER_TOL_GAP_EV, "eV"),
     "lumo_ev": (PEER_TOL_GAP_EV, "eV"),
-    "s2": (PEER_TOL_MAG_UB, "S²"),
+    "s2": (PEER_TOL_MAG_UB, "S2"),
     "max_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
     "rms_force_ev_ang": (PEER_TOL_FORCE_EV_ANG, "eV/Å"),
     "dipole_total_debye": (PEER_TOL_DIPOLE_DEBYE, "D"),
@@ -4348,7 +4348,7 @@ def _peer_url_ok(url: str) -> bool:
 
 def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
     if not _peer_url_ok(url):
-        raise ValueError("админ-путь запрещён для пира")
+        raise ValueError("admin path is forbidden for a peer")
     client = _peer_client()
     if client is None:
         return requests.get(url, params=params, timeout=timeout)
@@ -4357,7 +4357,7 @@ def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
 
 def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
     if not _peer_url_ok(url):
-        raise ValueError("админ-путь запрещён для пира")
+        raise ValueError("admin path is forbidden for a peer")
     client = _peer_client()
     if client is None:
         return requests.post(url, json=json_body, timeout=timeout)
@@ -4403,19 +4403,19 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
         return None
     limit = consensus.max_state_bytes(n_atoms or 2)
     # Hard directory quota: BLOBS_MAX_BYTES used to be only logged
-    # (аудит-16, L-04). При исчерпании честный блок будет отвергнут — но
-    # диск не выжигается; GC освобождает непривязанные.
+    # (audit-16, L-04). When it runs out an honest block will be rejected - but
+    # the disk is not burned; the GC frees unreferenced blobs.
     if _blobs_size() >= BLOBS_MAX_BYTES:
-        print(f"[Blobs] бюджет {BLOBS_MAX_BYTES // (1024**2)} МБ исчерпан — "
-              f"blob не качаю")
+        print(f"[Blobs] budget {BLOBS_MAX_BYTES // (1024**2)} MB exhausted - "
+              f"not downloading the blob")
         return None
     dst = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     part = dst + ".part"
     try:
-        # allow_redirects=False: иначе пир уводит узел на любой внутренний
-        # адрес (метаданные облака, /admin), ответ ложится в blobs/ и
-        # отдаётся наружу через /chain/blob (аудит-19, H-01).
+        # allow_redirects=False: otherwise a peer redirects the node to any internal
+        # address (cloud metadata, /admin), the response lands in blobs/ and is
+        # served outside via /chain/blob (audit-19, H-01).
         with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True,
                           allow_redirects=False) as r:
             if r.status_code != 200:
@@ -4429,13 +4429,13 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
                 for chunk in r.iter_content(1 << 20):
                     total += len(chunk)
                     if total > limit:
-                        raise ValueError("blob больше лимита")
+                        raise ValueError("blob is larger than the limit")
                     digest.update(chunk)
                     f.write(chunk)
-        # Публикуем ТОЛЬКО после сверки содержимого: до этого файла нет под
-        # именем, которое раздаёт /chain/blob.
+        # Publish ONLY after the content check: before that there is no file
+        # under the name /chain/blob serves.
         if digest.hexdigest() != sha:
-            raise ValueError("sha256 скачанного состояния не совпал")
+            raise ValueError("downloaded state sha256 does not match")
         os.replace(part, dst)
         return dst
     except Exception:  # noqa: BLE001
@@ -4496,21 +4496,22 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         try:
             header, dft, _txs, _names = chain_mod.read_block(path)
         except Exception as e:  # noqa: BLE001
-            return False, [f"блок не читается: {e}"]
+            return False, [f"block is unreadable: {e}"]
 
         sha = header.get("state_sha256")
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
-            return False, ["нет/некорректный state_sha256"]
+            return False, ["missing/invalid state_sha256"]
 
         # The block name is built only from the CONSENSUS n_atoms for this height:
         # a foreign n_atoms gave a second name with the same seq and broke the chain.
         expected_n = _expected_n_atoms(seq)
         if int(header.get("n_atoms", -1)) != expected_n:
             return False, [f"n_atoms {header.get('n_atoms')} != {expected_n} "
-                           f"(этап для высоты {seq})"]
+                           f"(stage for height {seq})"]
         local_comp = CONFIG.get("composition") or {str(CONFIG.get("element")): 1}
         if header.get("composition") != local_comp:
-            return False, [f"состав блока {header.get('composition')} != {local_comp}"]
+            return False, [f"block composition {header.get('composition')} "
+                           f"!= {local_comp}"]
         # Diameter is a chain property (src/chain.py::verify_chain). It used to be
         # checked ONLY there: a peer sent a block with another diameter (its own,
         # seed-legal geometry), the block was accepted, and then history verification
@@ -4524,7 +4525,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 CONFIG.get("atom_diameter") or 2.0)
         if header.get("atom_diameter") != pinned_diameter:
             return False, [f"atom_diameter {header.get('atom_diameter')} != "
-                           f"{pinned_diameter} (как в цепочке/конфиге)"]
+                           f"{pinned_diameter} (as in the chain/config)"]
         # Chemistry is a chain property (v9): a block with another basis/potential
         # is another chain. On an empty chain compare with the node config.
         # charge is a chain property, multiplicity is a block property (depends on n).
@@ -4533,16 +4534,16 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if pinned_charge is None:
             pinned_charge = local_charge
         if int(header.get("charge", -999)) != int(pinned_charge):
-            return False, [f"charge блока {header.get('charge')} != {pinned_charge} "
-                           f"(цепочка/конфиг)"]
+            return False, [f"block charge {header.get('charge')} != {pinned_charge} "
+                           f"(chain/config)"]
         want_mult = _effective_multiplicity(expected_n, CONFIG)
         if int(header.get("multiplicity", -1)) != want_mult:
             return False, [f"multiplicity {header.get('multiplicity')} != {want_mult} "
-                           f"для n={expected_n} (вход расчёта, не настройка узла)"]
+                           f"for n={expected_n} (calculation input, not a node setting)"]
         pinned_chem = chain_mod.chain_chemistry(element_dir) or CONFIG.get("chemistry")
         if pinned_chem and header.get("chemistry") != pinned_chem:
-            return False, ["химия блока (базис/потенциал/валентность) не "
-                           "совпадает с цепочкой — это другая цепочка"]
+            return False, ["block chemistry (basis/potential/valence) does not "
+                           "match the chain - this is another chain"]
         # Build is NOT a gate: cp2k_build is in block_id (byte reproducibility),
         # but a block is verified by recomputation from its .wfn.
         # Different builds in one chain are allowed if the numbers agree.
@@ -4559,7 +4560,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             _bad_peer(peer, bad_numbers[0])
             return False, bad_numbers[:3]
         if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
-            return False, [f"блок с seq {seq} уже есть"]
+            return False, [f"a block with seq {seq} already exists"]
 
         blob_path = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
         created_blob = False
@@ -4567,7 +4568,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         try:
             if not os.path.exists(blob_path):
                 if _fetch_blob(peer, sha, expected_n) is None:
-                    return False, [f"пир не отдал blob {sha[:12]}…"]
+                    return False, [f"peer did not give blob {sha[:12]}..."]
                 created_blob = True
 
             v = chain_mod.verify_block(element_dir, path,
@@ -4581,7 +4582,6 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does not
             # converge and ANY peer block is rejected - a two-master network never syncs.
             # materialize_blob returns the path to the uncompressed file (or the same one).
-            # отдаёт путь к несжатому файлу (или тот же, если он не сжат).
             with tempfile.TemporaryDirectory(prefix="peer_wfn_") as wd:
                 try:
                     raw_wfn = chain_mod.materialize_blob(
@@ -4589,14 +4589,13 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                         os.path.join(wd, "state.wfn"),
                         max_bytes=consensus.max_state_bytes(expected_n))
                 except chain_mod.BlobTooBig as e:
-                    _bad_peer(peer, f"blob состояния: {e}")
-                    return False, [f"blob состояния: {e}"]
+                    _bad_peer(peer, f"state blob: {e}")
+                    return False, [f"state blob: {e}"]
                 # Atom species come from the block (verify_block already checked them against
                 # seed(prev_id, nonce)). Without this CP2K got CONFIG element - a system
                 # slug like al2o3 - as the element name for ALL atoms, failed on
                 # multi-component systems, and the network could not sync such a chain,
                 # while an honest peer went to quarantine (audit 9, H2).
-                # а честный пир уходил в карантин (аудит-9, H2).
                 run_cfg = dict(CONFIG)
                 block_species = dft.get("species")
                 if isinstance(block_species, list) and len(block_species) == expected_n:
@@ -4605,7 +4604,6 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     # The same verification slot as worker acceptance: otherwise two CP2K runs of
                     # 6.5 GB work at once and kill the node on memory (audits 10/19). Inside the slot
                     # the budget is checked: a peer must not bypass it.
-                    # должен занимать узел пересчётом без ограничения.
                     with _verify_slot():
                         if not _peer_verify_budget_ok(peer):
                             print(f"[Master] ! peer block recompute budget exhausted "
@@ -4624,31 +4622,30 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                                     or cp2k_runner.CP2K_TIMEOUT),
                                 PEER_VERIFY_TIMEOUT))
                 except _VerifyBusy as busy:
-                    return False, [f"занято: {busy}"]
+                    return False, [f"busy: {busy}"]
             if not res.get("ok"):
-                _bad_peer(peer, f"DFT-проверка: {res.get('reason')}")
-                return False, [f"DFT-проверка: {res.get('reason')}"]
+                _bad_peer(peer, f"DFT check: {res.get('reason')}")
+                return False, [f"DFT check: {res.get('reason')}"]
 
             e_block = dft.get("energy_ev")
             mine_e = res.get("energy_ev")
             if not (isinstance(e_block, (int, float)) and isinstance(mine_e, (int, float))):
-                return False, ["энергия блока/пересчёта — не число"]
+                return False, ["block/recompute energy is not a number"]
             e_block, mine_e = float(e_block), float(mine_e)
             if not (math.isfinite(e_block) and math.isfinite(mine_e)):
-                return False, ["энергия блока/пересчёта — не конечное число"]
+                return False, ["block/recompute energy is not finite"]
             tol_e = consensus.peer_tol_energy_ev(expected_n)
             if not (abs(mine_e - e_block) <= tol_e):
-                _bad_peer(peer, f"энергия: блок {e_block:.4f} != "
-                                f"пересчёт {res['energy_ev']:.4f}")
-                return False, [f"энергия блока {e_block:.6f} != "
-                               f"пересчёт {res['energy_ev']:.6f} eV"]
+                _bad_peer(peer, f"energy: block {e_block:.4f} != "
+                                f"recompute {res['energy_ev']:.4f}")
+                return False, [f"block energy {e_block:.6f} != "
+                               f"recompute {res['energy_ev']:.6f} eV"]
 
-            # Наблюдаемые: блок обязан совпасть с пересчётом. Иначе блок
-            # «подкрашен»: wfn настоящий, а числа в dft.json — нет.
-            # ВСЕ наблюдаемые, которые мастер умеет пересчитать, обязаны
-            # совпасть с пересчётом. Раньше сверялись только пять, и
-            # tinting of ip/ea/charges/energy decomposition/energy in Ha
-            # went into history (audit 14, H-03).
+            # Observables: the block must match the recomputation. Otherwise the block
+            # is "tinted": the wfn is genuine, but the numbers in dft.json are not.
+            # ALL observables the master can recompute must match the recomputation;
+            # only five used to be compared, and tinting of ip/ea/charges/energy
+            # decomposition/energy in Ha went into history (audit 14, H-03).
             props = res.get("props") or {}
             mine_props = dict(props)
             mine_props.setdefault("homo_lumo_gap_ev", res.get("gap"))
@@ -4660,9 +4657,9 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     continue  # old blocks without these fields are no reason to reject
                 ok_cmp, why = _compare_numbers(claimed, mine, tol)
                 if not ok_cmp:
-                    _bad_peer(peer, f"{key}: блок не совпал с пересчётом ({why})")
-                    return False, [f"{key}: в блоке {claimed!r}, "
-                                   f"пересчёт {mine!r} ({unit})"]
+                    _bad_peer(peer, f"{key}: block does not match recompute ({why})")
+                    return False, [f"{key}: block has {claimed!r}, "
+                                   f"recompute {mine!r} ({unit})"]
 
             # Isolated atom energy and binding energy are derived,
             # but also observables: tinting E_binding corrupts the dataset.
@@ -4670,16 +4667,16 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             claimed_iso = dft.get("e_isolated_atom_ev")
             if claimed_iso is not None and e_iso_cfg is not None:
                 if abs(float(claimed_iso) - float(e_iso_cfg)) > PEER_TOL_ENERGY_EV:
-                    _bad_peer(peer, "e_isolated_atom_ev не совпал")
-                    return False, [f"e_isolated_atom_ev: в блоке {claimed_iso}, "
-                                   f"у мастера {float(e_iso_cfg):.6f} эВ"]
+                    _bad_peer(peer, "e_isolated_atom_ev does not match")
+                    return False, [f"e_isolated_atom_ev: block has {claimed_iso}, "
+                                   f"master has {float(e_iso_cfg):.6f} eV"]
                 claimed_bind = dft.get("e_binding_per_atom_ev")
                 if claimed_bind is not None:
                     mine_bind = (float(e_iso_cfg) * expected_n - mine_e) / expected_n
                     if abs(float(claimed_bind) - mine_bind) > PEER_TOL_ENERGY_EV:
-                        _bad_peer(peer, "e_binding_per_atom_ev не совпал")
-                        return False, [f"e_binding_per_atom_ev: в блоке "
-                                       f"{claimed_bind}, пересчёт {mine_bind:.6f} эВ"]
+                        _bad_peer(peer, "e_binding_per_atom_ev does not match")
+                        return False, [f"e_binding_per_atom_ev: block has "
+                                       f"{claimed_bind}, recompute {mine_bind:.6f} eV"]
 
             # Forces: the MACE dataset is built from this dft.json, so force
             # substitution with "honest" E/gap used to pass and spoil training.
@@ -4687,32 +4684,32 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             mine_f = res.get("forces_ev_ang")
             if claimed_f is not None and mine_f:
                 if not isinstance(claimed_f, list) or len(claimed_f) != len(mine_f):
-                    _bad_peer(peer, "forces: число атомов не совпадает")
-                    return False, ["forces: число атомов не совпадает"]
+                    _bad_peer(peer, "forces: atom count does not match")
+                    return False, ["forces: atom count does not match"]
                 worst, where = 0.0, 0
                 for idx, (a, b) in enumerate(zip(claimed_f, mine_f)):
                     try:
                         delta = max(abs(float(x) - float(y))
                                     for x, y in zip(a, b))
                     except (TypeError, ValueError):
-                        _bad_peer(peer, "forces: не числа")
-                        return False, [f"forces: атом {idx} — не числа"]
+                        _bad_peer(peer, "forces: not numbers")
+                        return False, [f"forces: atom {idx} is not numbers"]
                     if not math.isfinite(delta):
                         # NaN in forces used to pass: nan > tol is False
-                        _bad_peer(peer, f"forces: атом {idx} — не конечное число")
-                        return False, [f"forces: атом {idx} — не конечное число"]
+                        _bad_peer(peer, f"forces: atom {idx} is not finite")
+                        return False, [f"forces: atom {idx} is not finite"]
                     if delta > worst:
                         worst, where = delta, idx
                 if not (worst <= PEER_TOL_FORCE_EV_ANG):
-                    _bad_peer(peer, f"forces: расхождение {worst:.4f} эВ/Å")
-                    return False, [f"forces: расхождение до {worst:.4f} эВ/Å "
-                                   f"(атом {where}, допуск {PEER_TOL_FORCE_EV_ANG})"]
+                    _bad_peer(peer, f"forces: deviation {worst:.4f} eV/Å")
+                    return False, [f"forces: deviation up to {worst:.4f} eV/Å "
+                                   f"(atom {where}, tolerance {PEER_TOL_FORCE_EV_ANG})"]
 
             with CHAIN_LOCK:
                 # Check and write atomically: otherwise a block assembled in
                 # parallel gets the same seq and is overwritten.
                 if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
-                    return False, [f"блок с seq {seq} уже есть"]
+                    return False, [f"a block with seq {seq} already exists"]
                 dst = os.path.join(
                     blocks_dir, chain_mod.block_name(seq, CONFIG["element"], expected_n))
                 shutil.move(path, dst)
@@ -4802,21 +4799,22 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
             # schedule BEFORE blob and verify_block.
             expected_n = _expected_n_atoms(seq)
             if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
-                raise RuntimeError(f"блок {seq}: n_atoms {n_atoms} вне "
+                raise RuntimeError(f"block {seq}: n_atoms {n_atoms} outside "
                                    f"1..{consensus.MAX_N_ATOMS}")
             if n_atoms != expected_n:
-                raise RuntimeError(f"блок {seq}: n_atoms {n_atoms} != расписания "
+                raise RuntimeError(f"block {seq}: n_atoms {n_atoms} != schedule "
                                    f"{expected_n}")
             blob_abs = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if _fetch_blob(peer, sha, n_atoms) is None:
-                    raise RuntimeError(f"блок {seq}: пир не отдал blob {sha[:12]}…")
+                    raise RuntimeError(f"block {seq}: peer did not give blob "
+                                       f"{sha[:12]}...")
                 fetched.append(f"blobs/{sha}.wfn")
             v = chain_mod.verify_block(element_dir, path, expected_seq=seq,
                                        expected_prev=prev, utxo=utxo,
                                        expected_n_atoms=expected_n)
             if not v["ok"]:
-                raise RuntimeError(f"блок {seq}: {'; '.join(v['problems'][:2])}")
+                raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
             # Outputs are needed by the next branch block (UTXO is built along the way).
             chain_mod._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                                  height=seq, n_atoms=n_atoms)
@@ -4847,32 +4845,38 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     # both own block writing and submit-result.
     span = int(remote) - int(ancestor)
     if span <= 0:
-        return {"accepted": 0, "errors": ["ветка не длиннее локальной"]}
-    if span > REORG_MAX_BLOCKS:
-        _bad_peer(peer, f"ветка {span} блоков > {REORG_MAX_BLOCKS}")
         return {"accepted": 0,
-                "errors": [f"ветка {span} блоков > {REORG_MAX_BLOCKS}"]}
+                "errors": [tr("the branch is not longer than the local one")]}
+    if span > REORG_MAX_BLOCKS:
+        _bad_peer(peer, trf("branch {span} blocks > {max}",
+                            span=span, max=REORG_MAX_BLOCKS))
+        return {"accepted": 0,
+                "errors": [trf("branch {span} blocks > {max}",
+                               span=span, max=REORG_MAX_BLOCKS)]}
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
         data = _fetch_block(peer, seq)
         if data is None:
-            _bad_peer(peer, f"блок {seq} не скачан")
-            return {"accepted": 0, "errors": [f"блок {seq} не скачан"]}
+            _bad_peer(peer, trf("block {seq} was not downloaded", seq=seq))
+            return {"accepted": 0,
+                    "errors": [trf("block {seq} was not downloaded", seq=seq)]}
         total_bytes += len(data)
         if total_bytes > REORG_MAX_BYTES:
-            _bad_peer(peer, "ветка больше бюджета реорга")
-            return {"accepted": 0, "errors": ["ветка больше бюджета реорга"]}
+            _bad_peer(peer, tr("the branch exceeds the reorg budget"))
+            return {"accepted": 0,
+                    "errors": [tr("the branch exceeds the reorg budget")]}
         branch.append((seq, data))
 
-    # Фаза 1: проверка ветки до отката. Не прошла — свою цепочку не трогаем.
+    # Phase 1: branch check before rollback. If it fails, our chain is untouched.
     try:
         _precheck_branch(peer, ancestor, branch)
     except Exception as e:  # noqa: BLE001
-        _bad_peer(peer, f"ветка не прошла предпроверку: {e}")
-        print(f"[Reorg] ✗ {peer}: ветка не прошла предпроверку ({e}) — "
-              f"своя цепочка не тронута")
-        return {"accepted": 0, "errors": [f"ветка не прошла предпроверку: {e}"]}
+        _bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
+        print(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
+              f"own chain untouched")
+        return {"accepted": 0,
+                "errors": [trf("the branch failed precheck: {err}", err=e)]}
 
     BUSY.set()
     try:
@@ -5003,13 +5007,14 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         for seq, data in (branch or []):
             if time.time() > deadline:
                 raise RuntimeError(
-                    f"дедлайн реорга {REORG_DEADLINE_SEC} с превышен")
+                    trf("reorg deadline {sec} s exceeded",
+                        sec=REORG_DEADLINE_SEC))
             local, head = _local_head()
             if local >= seq:
                 continue
             ok, why = _accept_peer_block(peer, seq, head, data)
             if not ok:
-                raise RuntimeError(f"блок {seq}: {'; '.join(why)}")
+                raise RuntimeError(f"block {seq}: {'; '.join(why)}")
             accepted += 1
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
@@ -5053,7 +5058,7 @@ def _bad_peer(peer: str, why: str) -> None:
 
 def _is_fork_conflict(text: str) -> bool:
     """An error means diverged branches (v5: prev_id; old: prev_sha256)."""
-    return ("prev_id does not match" in text or "prev_id не совпадает" in text or "prev_sha256" in text)
+    return ("prev_id does not match" in text or "prev_sha256" in text)
 
 
 def sync_from_peer(peer: str) -> dict:
@@ -5067,7 +5072,8 @@ def sync_from_peer(peer: str) -> dict:
 
     if info.get("element") != CONFIG["element"]:
         return {"ok": False, "accepted": 0,
-                "errors": [f"{peer}: элемент {info.get('element')} != {CONFIG['element']}"]}
+                "errors": [f"{peer}: element {info.get('element')} != "
+                           f"{CONFIG['element']}"]}
 
     remote = int(info.get("height", 0))
     accepted, errors = 0, []
@@ -5079,7 +5085,7 @@ def sync_from_peer(peer: str) -> dict:
         seq = local + 1
         data = _fetch_block(peer, seq)
         if data is None:
-            errors.append(f"блок {seq}: не скачан (HTTP или размер)")
+            errors.append(f"block {seq}: not downloaded (HTTP or size)")
             break
         try:
             ok, why = _accept_peer_block(peer, seq, head, data)
@@ -5105,16 +5111,17 @@ def sync_from_peer(peer: str) -> dict:
                     break
                 # No common ancestor found within the budget: this is not another
                 # branch but a peer feeding incompatible blocks.
-                _bad_peer(peer, "не нашёл общего предка за бюджет поиска")
+                _bad_peer(peer, tr("no common ancestor found within the "
+                                   "search budget"))
                 print(f"[Fork] {peer}: no common ancestor within "
                       f"{FORK_SEARCH_MAX_DEPTH} blocks - peer quarantined")
-            errors.append(f"блок {seq}: {text}")
+            errors.append(f"block {seq}: {text}")
             break
         accepted += 1
 
     if accepted:
-        _prune_mempool("блок из сети")
-        _sync_stage("блок из сети")
+        _prune_mempool("block from the network")
+        _sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
             "budget_exceeded": budget_exceeded}
 
@@ -5128,7 +5135,7 @@ def _peer_is_master(url: str) -> bool:
     http(s) and not link-local/metadata (see netpolicy).
     """
     if secure is None:
-        return False                 # без транспорта проверить нельзя
+        return False                 # cannot verify without transport
     try:
         r = _peer_get(f"{url}/secure/hello", timeout=5)
         if r.status_code != 200:
@@ -6150,7 +6157,7 @@ def main():
     install_tee_logger()
     if ADMIN_TOKEN:
         # The admin token goes over plain HTTP: it can be intercepted in a LAN.
-        # The full solution is TLS or an envelope (see AUDIT §31/L-04).
+        # The full solution is TLS or an envelope (see AUDIT section 31/L-04).
         print("[main] ! MASTER_ADMIN_TOKEN is set: /admin accepts X-Admin-Token "
               "over plain HTTP. Keep the node in a trusted network or enable TLS.")
     install_signal_handlers()
@@ -6249,7 +6256,7 @@ def _main_impl():
     try:
         wallet = wallet_store.open_wallet(conn, wallet_name, _master_password())
     except wallet_store.WalletError as e:
-        print(f"[Master] ✗ {e}")
+        print(f"[Master] FAIL {e}")
         sys.exit(2)
     CONFIG["wallet"] = wallet
     mkey = wallet.latest_key()
