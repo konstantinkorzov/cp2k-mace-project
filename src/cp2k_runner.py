@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
 """
-Модуль для работы с CP2K.
+Module for working with CP2K.
 
-Две роли:
+Two roles:
 
-  * ВОРКЕР — генерирует .inp, запускает CP2K до сходимости SCF, парсит E/силы/gap/mag
-             и отдаёт файл состояния (<project>-RESTART.wfn) для мастера.
-  * МАСТЕР — пишет свой вход (элемент/базис/потенциал/ячейка/функционал/геометрия),
-             стартует от присланной плотности и сам считает E/силы/gap/mag
-             (verify_state_from_wfn). Числам воркера мастер не верит.
+    * WORKER - generates .inp, runs CP2K until the SCF converges, parses
+                          E/forces/gap/mag and hands the state file
+               (<project>-RESTART.wfn) to the master.
+               * MASTER - writes its own input (element/basis/potential/cell/functional/
+                          geometry), starts from the submitted density and computes
 
-Шаблон входа CP2K у мастера и воркера ОДИН И ТОТ ЖЕ (render_cp2k_input),
-поэтому состояние воркера применимо к задаче мастера без преобразований.
-шаблон входа CP2K у мастера и у воркера ОДИН И ТОТ ЖЕ (render_cp2k_input).
-Мастер лишь понижает MAX_SCF до 1 и печатает только OVERLAP — при этом ячейка,
-PERIODIC, базис, псевдопотенциал, CUTOFF и REL_CUTOFF идентичны, иначе матрица
-S_master перестала бы соответствовать матрицам воркера и честный расчёт
-отвергался бы.
+             trust worker numbers.
+The CP2K input template is the SAME for the master and the worker
+(render_cp2k_input), so worker state applies to a master task unchanged.
+The master only lowers MAX_SCF to 1 and prints only OVERLAP; the cell,
+PERIODIC, basis, pseudopotential, CUTOFF and REL_CUTOFF stay identical,
+otherwise the S_master matrix would stop matching the worker matrices and
+an honest calculation would be rejected.
 """
 
 import os
@@ -39,12 +39,12 @@ import numpy as np
 import consensus
 
 
-# Словарь псевдопотенциалов для элементов (qN = число валентных электронов)
-# Словарь псевдопотенциалов (GTH-PBE-qN = N валентных электронов).
-# Добавить элемент — одна строка; база DZVP-MOLOPT-SR-GTH есть для H–Kr и части тяжёлых.
-# Полная таблица нужна для составных систем (Al2O3: O, NaCl: Na/Cl).
-# Для элементов из src/elements.json значения берутся из справочника: там же
-# диаметр, валентность и базис, и панель строит из него списки.
+# Pseudopotential table for the elements (qN = number of valence electrons)
+# Pseudopotential table (GTH-PBE-qN = N valence electrons).
+# Adding an element is one line; the DZVP-MOLOPT-SR-GTH basis exists for H-Kr and part of the heavy ones.
+# The full table is needed for composite systems (Al2O3: O, NaCl: Na/Cl).
+# For elements from src/elements.json the values come from the catalogue:
+# diameter, valence and basis are there too, and the panel builds lists from it.
 PSEUDOPOTENTIALS = {
     "H": "GTH-PBE-q1", "He": "GTH-PBE-q2",
     "Li": "GTH-PBE-q3", "Be": "GTH-PBE-q4", "B": "GTH-PBE-q3",
@@ -66,7 +66,7 @@ ELEMENTS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "elemen
 
 
 def load_elements() -> dict:
-    """Справочник элементов (панель + CP2K). Пустой файл — ошибка конфигурации."""
+    """Element catalogue (panel + CP2K). An empty file is a configuration error."""
     with open(ELEMENTS_JSON, "r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -74,22 +74,22 @@ def load_elements() -> dict:
 ELEMENTS = load_elements()
 ELEMENT_DEFAULTS = ELEMENTS.get("elements") or {}
 DEFAULT_BASIS = ELEMENTS.get("basis") or "DZVP-MOLOPT-SR-GTH"
-# Справочник главнее таблицы: одна правка — и CP2K, и панель видят одно и то же
+# The catalogue wins over the table: one edit and both CP2K and the panel see the same.
 PSEUDOPOTENTIALS.update({sym: data["pseudopotential"]
                          for sym, data in ELEMENT_DEFAULTS.items()})
-# Базис — тоже свойство элемента: DZVP-MOLOPT-SR-GTH есть не для всех
-# элементов, и «один базис на всё» ломал бы такие системы на входе CP2K.
+# The basis is a property of the element too: DZVP-MOLOPT-SR-GTH does not exist for all
+# elements, and "one basis for everything" would break such systems in CP2K input.
 BASIS_BY_ELEMENT = {sym: (data.get("basis") or DEFAULT_BASIS)
                     for sym, data in ELEMENT_DEFAULTS.items()}
 
 
 def get_basis(element: str) -> str:
-    """Базис элемента: из справочника, иначе общий DEFAULT_BASIS."""
+    """Element basis: from the catalogue, otherwise the shared DEFAULT_BASIS."""
     return BASIS_BY_ELEMENT.get(str(element)) or DEFAULT_BASIS
 
 
 def get_valence(element: str) -> int:
-    """Число валентных электронов: valence из справочника, иначе q-число имени."""
+    """Valence electron count: valence from the catalogue, otherwise the q number."""
     data = ELEMENT_DEFAULTS.get(str(element)) or {}
     value = data.get("valence")
     if type(value) is int and value > 0:
@@ -99,14 +99,14 @@ def get_valence(element: str) -> int:
 
 
 def chemistry_for(composition) -> dict:
-    """Профиль химии системы: {элемент: базис, потенциал, валентность}.
+    """Chemistry profile of the system: {element: basis, potential, valence}.
 
-    Идёт в заголовок блока (протокол v9) и входит в block_id. Поэтому два
-    узла с разными elements.json не могут «случайно» посчитать разную химию
-    под одним block_id: у них разойдётся сам block_id.
+    It goes into the block header (protocol v9) and is part of block_id. So two
+    nodes with different elements.json cannot "accidentally" compute different
+    chemistry under one block_id: block_id itself diverges.
 
-    Неизвестный элемент — ошибка ЗДЕСЬ, на входе (на старте мастера или на
-    формировании задания), а не через час внутри CP2K.
+    An unknown element is an error HERE, at input time (master start or task
+    creation), not an hour later inside CP2K.
     """
     out = {}
     for sym in sorted(composition):
@@ -118,7 +118,7 @@ def chemistry_for(composition) -> dict:
     return out
 
 
-# ---------- Шаблон CP2K (общий для воркера и мастера) ----------
+# ---------- CP2K template (shared by the worker and the master) ----------
 TEMPLATE = """&GLOBAL
   PROJECT {project}
   RUN_TYPE {run_type}
@@ -175,42 +175,42 @@ TEMPLATE = """&GLOBAL
 """
 
 # ============================================================
-# Вычислительные параметры CP2K — ЕДИНСТВЕННОЕ место, где их меняют.
-# В config.json их специально нет: это редкие «железные» настройки,
-# и они обязаны совпадать у воркера и мастера.
-# При необходимости ключ можно переопределить в cfg (тесты/эксперименты).
+# CP2K computational parameters - the ONLY place to change them.
+# They are deliberately not in config.json: these are rare "hardware" settings
+# and they must match between the worker and the master.
+# A key can be overridden in cfg when needed (tests/experiments).
 # ============================================================
-# Численные параметры, от которых зависят сами числа блока (сетка, функционал,
-# допуски, решатель, число рангов), живут в consensus.py — это профиль сети,
-# его проверяет каждый пир. Если параметр нужен для воспроизводимости, он
-# обязан быть там, а не здесь.
+# Numerical parameters the block numbers depend on (grid, functional,
+# tolerances, solver, rank count) live in consensus.py - that is the network
+# profile, checked by every peer. A parameter needed for reproducibility must
+# be there, not here.
 #
-# Здесь — остальные, «железные» настройки: их можно менять локально, на числа
-# блока они не влияют (печать, таймаут, уборка cube-файлов, число потоков).
+# Here are the other "hardware" settings: they can be changed locally and do
+# not affect the block numbers (printing, timeout, cube cleanup, thread count).
 #
-# box_padding: вакуум вокруг кластера, box = диаметр + 2*box_padding (Å).
-#   20 Å для Cu2 даёт dE = 0; 14 Å — уже +8.6 мэВ (периодические образы).
-# cell_padding_frac / cell_max_factor: ячейка = диаметр + 2·padding, где
-#   padding ≥ frac·диаметр (ячейка «много больше» кластера, чтобы волновая
-#   функция на краях затухала), а верхняя граница — фактор от требуемого
-#   размера (защита от мусора, не физический предел).
+# box_padding: vacuum around the cluster, box = diameter + 2*box_padding (A).
+#   20 A for Cu2 gives dE = 0; 14 A already gives +8.6 meV (periodic images).
+# cell_padding_frac / cell_max_factor: cell = diameter + 2*padding, where
+#   padding >= frac*diameter (the cell is "much larger" than the cluster so
+#   the wavefunction decays at the edges), and the upper bound is a factor of
+#   the required size (garbage guard, not a physical limit).
 CP2K_PARAMS = {
     **consensus.CP2K_PROFILE,
     "print_level": "LOW",
     "cp2k_timeout_sec": 86400,
-    # Исполнение (не консенсус, в заголовок не пишется): сколько рангов и
-    # потоков, детальность лога. Значения приходят из config.json -> cluster ->
-    # execution (или env), см. worker._local_cfg / main._apply_cluster_settings.
+    # Execution (not consensus, not in the header): how many ranks and threads,
+    # log verbosity. Values come from config.json -> cluster -> execution (or
+    # env), see worker._local_cfg / main._apply_cluster_settings.
     "mpi_ranks": int(consensus.EXECUTION_DEFAULTS["mpi_ranks"]),
-    "ot_energy_gap": 0.0,      # 0 — не печатать (дефолт CP2K 0.08 Ha)
-    "ot_linesearch": "",       # пусто — не печатать (например, 3POINT)
-    "print_mo_cubes": True,    # нужны, чтобы CP2K напечатал HOMO-LUMO gap
-    "cleanup_cubes": True,     # удалять *.cube после разбора (экономия диска)
-    "omp_threads": 0,          # 0 — авто (локальная настройка, не консенсус)
+    "ot_energy_gap": 0.0,      # 0 - do not print (CP2K default 0.08 Ha)
+    "ot_linesearch": "",       # empty - do not print (for example 3POINT)
+    "print_mo_cubes": True,    # needed so CP2K prints the HOMO-LUMO gap
+    "cleanup_cubes": True,     # delete *.cube after parsing (saves disk)
+    "omp_threads": 0,          # 0 - auto (local setting, not consensus)
 }
 
 
-# Блоки печати, специфичные для роли
+# Print blocks specific to the role
 MO_CUBES_BLOCK = """      &MO_CUBES
         NHOMO 1
         NLUMO 1
@@ -224,32 +224,32 @@ MULLIKEN_BLOCK = """      &MULLIKEN ON
 """
 
 
-# ---------- Политика приёмки состояния (-RESTART.wfn) ----------
-RESTART_VERIFY_SCF = 3                 # SCF от присланного состояния обязан сойтись за 3 шага
+# ---------- State acceptance policy (-RESTART.wfn) ----------
+RESTART_VERIFY_SCF = 3                 # the SCF from the submitted state must converge in 3 steps
 REQUIRE_RESTART_READ_CONFIRMATION = True
-TOL_GRAD = 1e-4                        # только для метаданных кадра, решение не принимает
-CP2K_TIMEOUT = 3600                    # таймаут одного прогона CP2K, секунды
-# Кэш детерминированного сбоя: сколько помним «эта геометрия не считается».
-# Нужен, чтобы убитый прогон не повторялся на той же машине (большие системы —
-# десятки минут). Таймаут и OOM сюда не пишутся: они зависят от машины.
+TOL_GRAD = 1e-4                        # frame metadata only, does not decide acceptance
+CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
+# Deterministic failure cache: how long we remember "this geometry does not compute".
+# Needed so a killed run is not repeated on the same machine (large systems take
+# tens of minutes). Timeout and OOM are not written here: they depend on the machine.
 FAIL_CACHE_TTL = 3600
 
 
-# Значения профиля (cutoff, eps, ot_minimizer…) приходят из задания и
-# подставляются в .inp через TEMPLATE.format. Пока они шли строками как есть,
-# значение вида "400\n&END MGRID\n &MGRID …" добавляло в файл произвольные
-# секции CP2K — то есть мастер получал выполнение своих директив на машине
-# воркера (аудит 5, M2). Теперь значение обязано быть числом (или ключевым
-# словом из [A-Za-z0-9_]) и рендерится в текст уже самим воркером.
+# Profile values (cutoff, eps, ot_minimizer...) come from the task and are
+# substituted into .inp via TEMPLATE.format. While they travelled as raw
+# strings, a value like "400\n&END MGRID\n &MGRID ..." added arbitrary CP2K
+# sections - i.e. the master got its directives executed on the worker machine
+# (audit 5, M2). Now a value must be a number (or a keyword from
+# [A-Za-z0-9_]) and is rendered by the worker itself.
 _NUMBER_RE = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
 _KEYWORD_RE = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 _SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 
 def _as_number(key, value):
-    """Число из задания. Любой нечисловой текст — ошибка задачи."""
+    """Number from the task. Any non-numeric text is a task error."""
     if isinstance(value, bool):
-        raise ValueError(f"{key}: ожидалось число, получено {value!r}")
+        raise ValueError(f"{key}: expected a number, got {value!r}")
     if isinstance(value, (int, float)):
         number = value
     elif isinstance(value, str) and _NUMBER_RE.match(value.strip()):
@@ -258,41 +258,41 @@ def _as_number(key, value):
         if number.is_integer() and "." not in text and "e" not in text.lower():
             number = int(text)
     else:
-        raise ValueError(f"{key}: ожидалось число, получено {value!r}")
+        raise ValueError(f"{key}: expected a number, got {value!r}")
     if isinstance(number, float) and not math.isfinite(number):
-        raise ValueError(f"{key}: не конечное число")
+        raise ValueError(f"{key}: not a finite number")
     return number
 
 
 def _num(cfg, key):
-    """Числовой параметр CP2K: из cfg, иначе константа из CP2K_PARAMS."""
+    """Numeric CP2K parameter: from cfg, otherwise the constant from CP2K_PARAMS."""
     value = cfg.get(key)
     return _as_number(key, CP2K_PARAMS[key] if value is None else value)
 
 
 def _keyword(cfg, key):
-    """Ключевое слово CP2K (DIIS, FULL_SINGLE_INVERSE, LOW…).
+    """CP2K keyword (DIIS, FULL_SINGLE_INVERSE, LOW...).
 
-    Только буквы/цифры/подчёркивание: перевод строки и пробел невозможны,
-    поэтому «напечатать лишнюю секцию» через ot_minimizer не получится.
+    Letters/digits/underscore only: a newline and a space are impossible, so
+    "printing an extra section" via ot_minimizer cannot work.
     """
     value = cfg.get(key)
     if value is None:
         value = CP2K_PARAMS[key]
     text = str(value).strip()
     if text and not _KEYWORD_RE.match(text):
-        raise ValueError(f"{key}: недопустимое значение {value!r} "
-                         f"(ожидалось ключевое слово CP2K)")
+        raise ValueError(f"{key}: invalid value {value!r} "
+                         f"(a CP2K keyword was expected)")
     return text
 
 
 def force_print_block(project: str) -> str:
     """
-    Секция &PRINT &FORCES.
+    &PRINT &FORCES section.
 
-    FILENAME не задаём: CP2K всё равно добавляет префикс проекта и суффикс
-    шага, а с FILENAME получается мусор вида '<project>-<FILENAME>-1_0.xyz'.
-    Файл потом ищется по шаблону в locate_forces_file().
+    No FILENAME: CP2K adds the project prefix and the step suffix anyway, and
+    with FILENAME we get garbage like '<project>-<FILENAME>-1_0.xyz'.
+    The file is later located by pattern in locate_forces_file().
     """
     return """  &PRINT
     &FORCES ON
@@ -304,9 +304,9 @@ def force_print_block(project: str) -> str:
 
 def build_print_blocks(cfg: dict) -> str:
     """
-    Собирает секцию &PRINT под задачу.
+    Builds the &PRINT section for the task.
 
-    Кубы МО нужны только ради строки HOMO-LUMO gap в логе (файлы удаляются).
+    MO cubes are needed only for the HOMO-LUMO gap line in the log (files are deleted).
     """
     parts = []
     if cfg.get("print_mo_cubes", CP2K_PARAMS["print_mo_cubes"]):
@@ -316,31 +316,31 @@ def build_print_blocks(cfg: dict) -> str:
 
 
 # ============================================================
-# Псевдопотенциалы / число электронов
+# Pseudopotentials / electron count
 # ============================================================
 def get_potential(element: str) -> str:
     potential = PSEUDOPOTENTIALS.get(element)
     if potential is None:
         raise KeyError(
-            f"Для элемента {element} не задан псевдопотенциал. "
-            f"Доступные: {list(PSEUDOPOTENTIALS.keys())}"
+            f"Element {element} has no pseudopotential. "
+            f"Available: {list(PSEUDOPOTENTIALS.keys())}"
         )
     return potential
 
 
 def valence_electrons(potential: str) -> int:
-    """Число валентных электронов на атом из имени псевдопотенциала, напр. GTH-PBE-q11 -> 11."""
+    """Valence electron count per atom from the potential name, e.g. GTH-PBE-q11 -> 11."""
     m = re.search(r"-q(\d+)", potential or "")
     if not m:
-        raise ValueError(f"Не удалось определить число валентных электронов из '{potential}'")
+        raise ValueError(f"Could not determine the valence electron count from '{potential}'")
     return int(m.group(1))
 
 
-# ---------- Хэш геометрии ----------
+# ---------- Geometry hash ----------
 def _geometry_hash(coords, cfg):
     """
-    Хэш от координат (с точностью 1e-4 Å) + ключевых параметров расчёта.
-    Одинаковая геометрия + одинаковые параметры → одинаковый хэш → кэш валиден.
+    Hash of coordinates (to 1e-4 A) plus key calculation parameters.
+    Same geometry + same parameters -> same hash -> the cache is valid.
     """
     coords_rounded = [[round(float(x), 4) for x in atom] for atom in coords]
     payload = {
@@ -353,25 +353,25 @@ def _geometry_hash(coords, cfg):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()[:16]
 
 
-# ---------- Генерация .inp ----------
+# ---------- .inp generation ----------
 def _sci(value) -> str:
-    """1e-06 -> '1.0E-06' (формат, который CP2K точно разберёт)."""
+    """1e-06 -> '1.0E-06' (a format CP2K definitely parses)."""
     return f"{float(value):.1E}"
 
 
 def resolve_cell_size(coords, cfg: dict) -> float:
     """
-    Размер кубической ячейки: диаметр кластера + вакуум вокруг (Å).
+    Cubic cell size: cluster diameter plus vacuum around it (A).
 
-    Вакуум растёт вместе с кластером: `padding = max(box_padding,
-    cell_padding_frac · diameter)`. CP2K требует, чтобы ячейка была заметно
-    больше кластера — иначе волновая функция на краях не затухает. Статический
-    потолок 100 Å этого не давал: в 3D он обрезал кластеры от n≈1100, и атомы
-    оказывались за границей ячейки (аудит-19, H-04b). Верхняя граница теперь —
-    `cell_max_factor` от требуемого размера, то есть защита от мусора.
+    Vacuum grows with the cluster: `padding = max(box_padding,
+    cell_padding_frac * diameter)`. CP2K requires the cell to be noticeably
+    larger than the cluster, otherwise the wavefunction does not decay at the
+    edges. The static 100 A cap did not provide that: in 3D it truncated clusters
+    from n~1100, and atoms ended up outside the cell (audit 19, H-04b). The upper
+    bound is now `cell_max_factor` of the required size - a garbage guard.
 
-    Размер зависит ТОЛЬКО от геометрии и профиля сети, поэтому воркер, мастер
-    и пир вычисляют его одинаково.
+    The size depends ONLY on the geometry and the network profile, so the worker,
+    the master and a peer compute it identically.
     """
     arr = np.asarray(coords, dtype=np.float64)
     min_cell = float(_num(cfg, "min_cell_size"))
@@ -384,17 +384,17 @@ def resolve_cell_size(coords, cfg: dict) -> float:
     need = diameter + 2.0 * pad
     size = max(need, min_cell)
     size = min(size, float(_num(cfg, "cell_max_factor")) * need)
-    return float(np.ceil(size * 2.0) / 2.0)   # шаг 0.5 Å
+    return float(np.ceil(size * 2.0) / 2.0)   # step 0.5 A
 
 
 def _species_list(n_atoms, cfg) -> list[str]:
-    """Список символов по атомам: cfg['species'] или один элемент на всех.
+    """Per-atom symbol list: cfg['species'] or one element for all.
 
-    Символы попадают в &KIND и &COORD как текст, поэтому проверяются по
-    справочнику потенциалов: неизвестный вид — ошибка задания, а не повод
-    посчитать «что-нибудь». Молчаливая подстановка элемента вместо
-    присланного состава давала бы другой расчёт, который мастер всё равно
-    отклонит.
+    Symbols go into &KIND and &COORD as text, so they are checked against the
+    potential catalogue: an unknown species is a task error, not a reason to
+    compute "something". Silently substituting the element for the submitted
+    composition would give a different calculation that the master would reject
+    anyway.
     """
     species = cfg.get("species")
     if species and len(species) == n_atoms:
@@ -402,14 +402,14 @@ def _species_list(n_atoms, cfg) -> list[str]:
         for sym in species:
             if not isinstance(sym, str) or not _SYMBOL_RE.match(sym) \
                     or sym not in PSEUDOPOTENTIALS:
-                raise ValueError(f"вид атома {sym!r} не из справочника потенциалов")
+                raise ValueError(f"atom species {sym!r} is not in the potential catalogue")
             checked.append(sym)
         return checked
     return [cfg["element"]] * n_atoms
 
 
 def build_kinds_block(species: list[str]) -> str:
-    """По одному &KIND на каждый химический элемент в системе."""
+    """One &KIND per chemical element in the system."""
     seen, blocks = [], []
     for sym in species:
         if sym in seen:
@@ -425,7 +425,7 @@ def build_kinds_block(species: list[str]) -> str:
 
 
 def _coords_block(coords, cfg, cell_size: float | None = None) -> str:
-    """Текстовый блок &COORD с центрированием координат в ячейке."""
+    """Text block &COORD with coordinates centred in the cell."""
     element = cfg["element"]
     cell_size = float(cell_size if cell_size is not None else resolve_cell_size(coords, cfg))
     coords_arr = np.array(coords, dtype=np.float64)
@@ -451,10 +451,10 @@ def render_cp2k_input(
     print_blocks: str | None = None,
 ) -> str:
     """
-    Единый шаблон входа CP2K (воркер и мастер).
+    Single CP2K input template (worker and master).
 
-    scf_guess/wfn_restart_file — стартовать с присланного состояния
-                                 (SCF_GUESS RESTART + WFN_RESTART_FILE_NAME в &DFT).
+    scf_guess/wfn_restart_file - start from the submitted state
+                                 (SCF_GUESS RESTART + WFN_RESTART_FILE_NAME in &DFT).
     """
     element = cfg["element"]
     potential = cfg.get("potential") or get_potential(element)
@@ -471,7 +471,7 @@ def render_cp2k_input(
 
     wfn_line = ""
     if wfn_restart_file:
-        # В CP2K 2024.3 это ключ &DFT, а не &SCF (в &SCF -> ABORT unknown keyword).
+        # In CP2K 2024.3 this is a &DFT key, not &SCF (in &SCF -> ABORT unknown keyword).
         wfn_line = f"    WFN_RESTART_FILE_NAME {wfn_restart_file}\n"
 
     ignore_kw = "IGNORE_CONVERGENCE_FAILURE T" if ignore_convergence else ""
@@ -516,13 +516,13 @@ def render_cp2k_input(
 
 
 def write_cp2k_input(inp_path: str, project: str, coords, cfg: dict):
-    """Пишет .inp для расчёта воркера (ENERGY_FORCE + силы)."""
+    """Writes .inp for a worker run (ENERGY_FORCE + forces)."""
     with open(inp_path, "w", encoding="utf-8") as f:
         f.write(render_cp2k_input(project, coords, cfg))
 
 
 def data_dir() -> str:
-    """Каталог данных CP2K (BASIS_MOLOPT, GTH_POTENTIALS) или пустая строка."""
+    """CP2K data directory (BASIS_MOLOPT, GTH_POTENTIALS) or an empty string."""
     for cand in (os.environ.get("CP2K_DATA_DIR"),
                  os.environ.get("CP2K_DATA"),
                  "/opt/cp2k/data", "/usr/share/cp2k/data"):
@@ -532,11 +532,11 @@ def data_dir() -> str:
 
 
 def check_data_files(chemistry: dict) -> list[str]:
-    """Сверяет имена базисов/потенциалов с файлами данных CP2K.
+    """Checks basis/potential names against the CP2K data files.
 
-    Справочник элементов может опережать образ: базис, которого нет в
-    BASIS_MOLOPT, роняет CP2K уже на первом задании. Если файлы данных не
-    видны (запуск не в контейнере) — проверка просто пропускается.
+    The element catalogue may be ahead of the image: a basis missing from
+    BASIS_MOLOPT crashes CP2K on the very first task. If the data files are not
+    visible (not running in the container) the check is simply skipped.
     """
     root = data_dir()
     if not root:
@@ -557,33 +557,33 @@ def check_data_files(chemistry: dict) -> list[str]:
         basis = str(rec.get("basis") or "")
         if basis and not re.search(rf"^\s*{re.escape(sym)}\s+{re.escape(basis)}\s",
                                    basis_text, re.M):
-            problems.append(f"{sym}: базиса {basis} нет в BASIS_MOLOPT")
+            problems.append(f"{sym}: basis {basis} is not in BASIS_MOLOPT")
         pot = str(rec.get("potential") or "")
         if pot and not re.search(rf"^\s*{re.escape(sym)}\s+{re.escape(pot)}\s",
                                  pot_text, re.M):
-            problems.append(f"{sym}: потенциала {pot} нет в GTH_POTENTIALS")
+            problems.append(f"{sym}: potential {pot} is not in GTH_POTENTIALS")
     return problems
 
 
 def dry_run_input(cfg: dict, composition: dict, out_path: str) -> str:
-    """Собирает .inp для текущей системы БЕЗ запуска CP2K.
+    """Builds .inp for the current system WITHOUT running CP2K.
 
-    Ловит на старте то, что иначе всплывает через час работы: отсутствующий
-    базис/потенциал, неизвестный элемент, кривой шаблон. Геометрия —
-    формульная единица, поставленная в ряд с шагом atom_diameter: для
-    проверки входа этого достаточно, энергия и силы не считаются.
+    Catches at start what would otherwise surface an hour later: a missing
+    basis/potential, an unknown element, a broken template. The geometry is the
+    formula unit laid out in a row with atom_diameter spacing: enough to check
+    the input, no energy or forces are computed.
     """
     syms = []
     for sym, cnt in composition.items():
         syms += [str(sym)] * int(cnt)
     if not syms:
-        raise ValueError("dry_run_input: пустой состав системы")
+        raise ValueError("dry_run_input: empty system composition")
     step = float(cfg.get("atom_diameter") or 2.0)
     coords = [[i * step, 0.0, 0.0] for i in range(len(syms))]
     piece = dict(cfg)
     piece["species"] = syms
-    # element у мастера — слаг системы (al2o3), а get_potential ждёт символ;
-    # явный potential первого вида снимает эту неоднозначность.
+    # master element is the system slug (al2o3), while get_potential expects a
+    # symbol; the explicit potential of the first species removes the ambiguity.
     piece["potential"] = get_potential(syms[0])
     text = render_cp2k_input(f"{cfg.get('element') or 'system'}_dry",
                              coords, piece)
@@ -596,7 +596,7 @@ def dry_run_input(cfg: dict, composition: dict, out_path: str) -> str:
 
 
 # ============================================================
-# Парсинг
+# Parsing
 # ============================================================
 def parse_energy(outfile: str) -> float:
     pattern = re.compile(
@@ -607,7 +607,7 @@ def parse_energy(outfile: str) -> float:
             m = pattern.search(line)
             if m:
                 return float(m.group(1))
-    raise ValueError(f"Энергия не найдена в {outfile}")
+    raise ValueError(f"Energy not found in {outfile}")
 
 
 def parse_forces(forcefile: str):
@@ -620,7 +620,7 @@ def parse_forces(forcefile: str):
             start = i + 1
             break
     if start is None:
-        raise ValueError(f"Секция ATOMIC FORCES не найдена в {forcefile}")
+        raise ValueError(f"ATOMIC FORCES section not found in {forcefile}")
     j = start
     while j < len(lines):
         s = lines[j].strip()
@@ -645,10 +645,10 @@ def parse_forces(forcefile: str):
 
 def locate_forces_file(workdir: str, project: str) -> str:
     """
-    Ищет файл сил CP2K.
+    Locates the CP2K forces file.
 
-    Без FILENAME CP2K пишет '<project>-1_0_1.forces' (и иногда .xyz).
-    Со старым FILENAME мог остаться буквальный '{project}.forces'.
+    Without FILENAME CP2K writes '<project>-1_0_1.forces' (and sometimes .xyz).
+    With the old FILENAME the literal '{project}.forces' may remain.
     """
     direct = os.path.join(workdir, f"{project}.forces")
     if os.path.exists(direct) and os.path.getsize(direct) > 0:
@@ -668,10 +668,10 @@ def locate_forces_file(workdir: str, project: str) -> str:
 
 def read_forces(workdir: str, project: str, out_path: str):
     """
-    Силы из файла, а если CP2K его не создал — из блока 'ATOMIC FORCES' в .out.
+    Forces from the file, and if CP2K did not create it - from the 'ATOMIC FORCES' block in .out.
 
-    CP2K при ENERGY_FORCE всегда печатает силы в лог, а отдельный файл
-    &FORCES пишет непредсказуемо (добавляет префикс проекта и суффикс шага).
+    With ENERGY_FORCE CP2K always prints forces into the log, while a separate
+    &FORCES file is written unpredictably (it adds the project prefix and step suffix).
     """
     path = locate_forces_file(workdir, project)
     if os.path.exists(path) and os.path.getsize(path) > 0:
@@ -685,7 +685,7 @@ def read_forces(workdir: str, project: str, out_path: str):
 
 
 def cleanup_cube_files(workdir: str, project: str | None = None):
-    """Удаляет *.cube после разбора (CP2K пишет по 24 МБ на орбиталь)."""
+    """Deletes *.cube after parsing (CP2K writes 24 MB per orbital)."""
     pattern = f"{project}*.cube" if project else "*.cube"
     for path in glob.glob(os.path.join(workdir, pattern)):
         try:
@@ -703,10 +703,10 @@ def _cpu_count() -> int:
 
 def cp2k_argv(cfg: dict) -> list:
     """
-    Команда запуска CP2K с учётом mpi_ranks.
+    CP2K launch command taking mpi_ranks into account.
 
-    cp2k.psmp — MPI-бинарник: 1 ранг × N потоков плохо масштабируется на FFT,
-    но mpirun в контейнере иногда не завершается после CP2K, поэтому по умолчанию 1.
+    cp2k.psmp is an MPI binary: 1 rank x N threads scales poorly on FFT,
+    but mpirun in the container sometimes does not exit after CP2K, so 1 by default.
     """
     cmd = str(cfg.get("cp2k_cmd") or "cp2k").split()
     if not cmd:
@@ -715,7 +715,7 @@ def cp2k_argv(cfg: dict) -> list:
     if ranks <= 0:
         ranks = 1
     exe = os.path.basename(cmd[0])
-    # На кластере запуск идёт через SLURM/MPI-лаунчер: свой префикс не нужен.
+    # On a cluster the launch goes through SLURM/an MPI launcher: no prefix needed.
     launchers = ("mpirun", "mpiexec", "srun", "aprun", "jsrun")
     if ranks > 1 and not exe.startswith(launchers):
         cmd = ["mpirun", "-np", str(ranks)] + cmd
@@ -735,7 +735,7 @@ def cp2k_env(cfg: dict) -> dict:
 
 
 def cp2k_version(cfg: dict) -> str:
-    """Версия CP2K (для заголовка блока). Запускается один раз при старте."""
+    """CP2K version (for the block header). Started once at startup."""
     base = str(cfg.get("cp2k_cmd") or "cp2k").split()
     if not base:
         return "unknown"
@@ -751,11 +751,11 @@ def cp2k_version(cfg: dict) -> str:
     return "unknown"
 
 
-# ---------- Отпечаток сборки CP2K (консенсус) ----------
-# Строка вида "cp2k/cp2k:<tag>@sha256:<digest>" — та сборка, которой считает
-# сеть. Другой билд (MPI/флаги/ядра) — другая арифметика и другой формат лога,
-# поэтому отпечаток пишется в header.json и проверяется при старте.
-# Менять этот список = менять версию протокола (старые блоки без поля читаются).
+# ---------- CP2K build fingerprint (consensus) ----------
+# A string like "cp2k/cp2k:<tag>@sha256:<digest>" - the build the network
+# computes with. Another build (MPI/flags/cores) means different arithmetic and
+# a different log format, so the fingerprint is written to header.json and checked
+# at startup. Changing this list means changing the protocol version (old blocks
 CP2K_BUILD_CPU = ("cp2k/cp2k:2024.3_mpich_generic_psmp"
                   "@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443")
 CP2K_BUILD_GPU = ("cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp"
@@ -764,32 +764,32 @@ CP2K_BUILD_EXPECTED = (CP2K_BUILD_CPU, CP2K_BUILD_GPU)
 
 
 def cp2k_build(cfg: dict | None = None) -> str:
-    """Отпечаток сборки CP2K: CP2K_BUILD из образа (см. Dockerfile).
+    """CP2K build fingerprint: CP2K_BUILD from the image (see Dockerfile).
 
-    Если переменной нет (запуск мимо образа или старый образ) — возвращаем
-    версию с пометкой: блок запишет её как есть, а мастер предупредит.
+    If the variable is missing (run outside the image or an old image) we return
+    the version with a marker: the block writes it as is, and the master warns.
     """
     env = os.environ.get("CP2K_BUILD", "").strip()
     if env:
         return env
-    return f"{cp2k_version(cfg or {})} (build не указан)"
+    return f"{cp2k_version(cfg or {})} (build not specified)"
 
 
 def cp2k_build_identified(build: str) -> bool:
-    """Сборка опознана: в образе был задан CP2K_BUILD с digest."""
+    """The build is identified: CP2K_BUILD with a digest was set in the image."""
     return "@sha256:" in str(build or "")
 
 
-# Сборки, которым узел разрешает считать «своей» сетью. Штатный список —
-# два образа проекта (CPU/GPU), но приватный кластер обычно собран из своего
-# Dockerfile: его digest никому не известен, пока его не впишут сюда.
-# CP2K_ALLOW_BUILD=a@sha256:...,b@sha256:...   (через запятую/точку с запятой)
-# CP2K_ALLOW_BUILD=*                          (любая опознанная сборка)
+# Builds the node accepts as "its own" network. The standard list is the two
+# project images (CPU/GPU), but a private cluster is usually built from its own
+# Dockerfile: its digest is unknown to anyone until it is listed here.
+# CP2K_ALLOW_BUILD=a@sha256:...,b@sha256:...   (comma/semicolon separated)
+# CP2K_ALLOW_BUILD=*                          (any identified build)
 BUILD_ALLOW_ENV = ("CP2K_ALLOW_BUILD", "MASTER_ALLOW_BUILD", "WORKER_ALLOW_BUILD")
 
 
 def allowed_builds_extra() -> tuple:
-    """Дополнительные сборки из окружения (CP2K_ALLOW_BUILD и синонимы)."""
+    """Additional builds from the environment (CP2K_ALLOW_BUILD and synonyms)."""
     extra = []
     for name in BUILD_ALLOW_ENV:
         raw = os.environ.get(name, "")
@@ -798,11 +798,11 @@ def allowed_builds_extra() -> tuple:
 
 
 def cp2k_build_allowed(build: str) -> bool:
-    """Узел считает сборку своей: штатная, из CP2K_ALLOW_BUILD или «любая».
+    """The node considers the build its own: standard, from CP2K_ALLOW_BUILD or "any".
 
-    Это решение УЗЛА, а не консенсус: блоки одной цепочки всё равно обязаны
-    быть посчитаны одной сборкой (chain.verify_chain), а сравнивать разные
-    цепочки между собой незачем — у каждой свой датасет.
+    This is the NODE's decision, not consensus: blocks of one chain must still be
+    computed by one build (chain.verify_chain), and comparing different chains is
+    pointless - each has its own dataset.
     """
     text = str(build or "")
     if text in CP2K_BUILD_EXPECTED:
@@ -810,15 +810,15 @@ def cp2k_build_allowed(build: str) -> bool:
     extra = allowed_builds_extra()
     if "*" in extra or "any" in extra:
         return bool(text) and (cp2k_build_identified(text)
-                               or "build не указан" in text)
+                               or "build not specified" in text)
     return text in extra
 
 
 def parse_homo_lumo(outfile: str, hartree_to_ev: float):
     """
-    Ищет строки вида:
+    Looks for lines like:
       HOMO - LUMO gap [eV] :    1.384688
-    Возвращает минимальное значение в eV или None.
+    Returns the minimum value in eV or None.
     """
     pattern = re.compile(
         r"HOMO\s*-\s*LUMO\s+gap\s*\[eV\]\s*:\s*(-?\d+\.\d+)",
@@ -835,10 +835,10 @@ def parse_homo_lumo(outfile: str, hartree_to_ev: float):
 
 def parse_magnetic_moment(outfile: str):
     """
-    Ищет магнитный момент в выводе CP2K.
-    Основной источник — строка:
+    Looks for the magnetic moment in CP2K output.
+    The main source is the line:
       # Total charge and spin       11.000000    11.000000    -0.000000     0.000000
-    Последнее число — суммарный спиновый момент в μB.
+    The last number is the total spin moment in uB.
     """
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -850,7 +850,7 @@ def parse_magnetic_moment(outfile: str):
                 except (ValueError, IndexError):
                     continue
 
-    # Fallback: старые паттерны
+    # Fallback: older patterns
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
         content = f.read()
     for pat in [
@@ -865,32 +865,32 @@ def parse_magnetic_moment(outfile: str):
 
 
 # ============================================================
-# Физические наблюдаемые из лога CP2K
+# Physical observables from the CP2K log
 # ============================================================
-# Всё ниже уже печатается штатным прогоном (PRINT_LEVEL LOW): нужны только
-# &MO_CUBES (диагонализация занятого подпространства + OT-эйгенсолвер для LUMO),
-# &MULLIKEN и &MOMENTS — они и так стоят в шаблоне.
+# Everything below is already printed by a standard run (PRINT_LEVEL LOW):
+# only &MO_CUBES (occupied subspace diagonalization + OT eigensolver for LUMO),
+# &MULLIKEN and &MOMENTS are needed - they are in the template anyway.
 #
-# Отбор величин: (а) занимают десятки-сотни байт в блоке,
-# (б) имеют экспериментальные аналоги в литературе:
-#     * диполь — СВЧ/ИК-спектроскопия,
-#     * IP/EA (по Купмансу) — фотоэлектронная спектроскопия (UPS/XPS),
-#     * локальные спиновые моменты — магнетометрия, нейтронография, Мёссбауэр,
-#     * заряд на атоме — сдвиги остова в XPS,
-#     * разложение энергии — проверка целостности самого лога.
-# Всё это НЕ добавляет ни одного шага SCF: числа берутся из того же прогона,
-# которым мастер и так сертифицирует присланную плотность.
+# Selection of quantities: (a) they take tens-hundreds of bytes in a block,
+# (b) they have experimental counterparts in the literature:
+#     * dipole - microwave/IR spectroscopy,
+#     * IP/EA (Koopmans) - photoelectron spectroscopy (UPS/XPS),
+#     * local spin moments - magnetometry, neutron diffraction, Mossbauer,
+#     * atomic charge - core-level shifts in XPS,
+#     * energy decomposition - an integrity check of the log itself.
+# None of this adds an SCF step: the numbers come from the same run the master
+# already uses to certify the submitted density.
 
 PROPS_VERSION = 1
 
 
 def _clean(value: float) -> float:
-    """−0.0 и 1e-17 → 0.0: в JSON не должно быть мнимых «отрицательных нулей»."""
+    """-0.0 and 1e-17 -> 0.0: JSON must not contain imaginary "negative zeros"."""
     return 0.0 if abs(value) < 1e-12 else value
 
 
 def _numbers(line: str) -> list:
-    """Все токены строки, которые являются числами (экспонента E или D)."""
+    """All tokens of a line that are numbers (E or D exponent)."""
     out = []
     for token in line.replace("D", "E").split():
         try:
@@ -913,7 +913,7 @@ _ENERGY_COMPONENTS = (
 
 def parse_energy_decomposition(outfile: str) -> dict:
     """
-    Разложение полной энергии (Hartree) из блока после сходимости SCF:
+    Full energy decomposition (Hartree) from the block after SCF convergence:
 
       Self energy of the core charge distribution:   -128.80554643260098
       Core Hamiltonian energy:                         43.95346139776483
@@ -921,7 +921,7 @@ def parse_energy_decomposition(outfile: str) -> dict:
       Exchange-correlation energy:                    -15.42364192648134
       Total energy:                                   -96.00891104543712
 
-    Берётся последнее вхождение (для GEO_OPT/MD — финальная геометрия).
+    The last occurrence is taken (for GEO_OPT/MD - the final geometry).
     """
     found = {}
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
@@ -940,7 +940,7 @@ def parse_energy_decomposition(outfile: str) -> dict:
 
 
 def energy_decomposition_residual_hartree(parts: dict) -> float | None:
-    """|Σ компонент − Total energy| в Hartree; None, если данных не хватает."""
+    """|sum of components - Total energy| in Hartree; None if data is missing."""
     if not parts or "total" not in parts:
         return None
     total = 0.0
@@ -953,14 +953,14 @@ def energy_decomposition_residual_hartree(parts: dict) -> float | None:
 
 def parse_mulliken(outfile: str) -> dict | None:
     """
-    Mulliken Population Analysis в LSD-постановке:
+    Mulliken Population Analysis in the LSD setup:
 
      #  Atom  Element  Kind  Atomic population (alpha,beta) Net charge  Spin moment
            1     Cu       1         5.500000     5.500000     0.000000     0.000000
      # Total charge and spin       11.000000    11.000000    -0.000000    -0.000000
 
-    Возвращает {'charges': [...], 'spins': [...], 'total_charge', 'total_spin'}.
-    Берётся последний блок (финальная геометрия).
+    Returns {'charges': [...], 'spins': [...], 'total_charge', 'total_spin'}.
+    The last block is taken (final geometry).
     """
     charges, spins = [], []
     total_charge = total_spin = None
@@ -1016,13 +1016,13 @@ _DIPOLE_RE = re.compile(r"X=\s*(\S+)\s+Y=\s*(\S+)\s+Z=\s*(\S+)\s+Total=\s*(\S+)"
 
 def parse_dipole(outfile: str) -> dict | None:
     """
-    Дипольный момент из секции ELECTRIC/MAGNETIC MOMENTS:
+    Dipole moment from the ELECTRIC/MAGNETIC MOMENTS section:
 
       Dipole moment [Debye]
         X= -0.5660638E-06 Y= -0.6494626E-05 Z= -0.5209988E-05  Total=      0.0000083
 
-    При PERIODIC NONE и вакуумной ячейке диполь изолированного кластера
-    определён корректно и сравним с СВЧ-спектроскопией и другими кодами.
+    With PERIODIC NONE and a vacuum cell the dipole of an isolated cluster is
+    well defined and comparable with microwave spectroscopy and other codes.
     """
     last = None
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
@@ -1048,16 +1048,16 @@ _FERMI_RE = re.compile(r"Fermi Energy \[eV\]\s*:\s*(-?\d+\.\d+)")
 
 def parse_eigenvalues(outfile: str, hartree_to_ev: float) -> dict | None:
     """
-    Собственные значения занятого подпространства (Ha) и низшая вакантная
-    орбиталь от OT-эйгенсолвера; Fermi Energy CP2K печатает сразу в eV.
+    Occupied subspace eigenvalues (Ha) and the lowest vacant orbital from the
+    OT eigensolver; CP2K prints Fermi Energy in eV directly.
 
-    Даёт ε_HOMO/ε_LUMO → купмансовские оценки IP = −ε_HOMO и EA = −ε_LUMO
-    (сопоставимы с фотоэлектронной спектроскопией) и компактный занятый
-    спектр: 11 чисел на Cu₂, ~5·n на кластер.
+    Gives eps_HOMO/eps_LUMO -> Koopmans estimates IP = -eps_HOMO and EA = -eps_LUMO
+    (comparable with photoelectron spectroscopy) and a compact occupied
+    spectrum: 11 numbers per Cu2, ~5*n per cluster.
     """
     occupied, unoccupied = {}, {}
     fermi = None
-    mode = None  # ("occ"|"unocc", спин)
+    mode = None  # ("occ"|"unocc", spin)
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             m = _OCC_EIG_RE.search(line)
@@ -1116,8 +1116,8 @@ def parse_spin_diagnostics(outfile: str) -> dict:
       Integrated absolute spin density  :   0.0000000000
       Ideal and single determinant S**2 :   0.000000      -0.000000
 
-    Отклонение <S²> от идеала — спиновое загрязнение (для Fe-кластеров это
-    признак нефизического решения); интегральная |m| — доля дробного спина.
+    Deviation of <S^2> from the ideal value - spin contamination (for Fe clusters
+    a sign of an unphysical solution); the integral |m| is the fractional spin share.
     """
     s2 = ideal = abs_spin = None
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
@@ -1140,7 +1140,7 @@ def parse_spin_diagnostics(outfile: str) -> dict:
 
 
 def force_stats(forces_ev_ang) -> dict:
-    """max и RMS по атомам: насколько структура ещё не в минимуме."""
+    """Max and RMS over atoms: how far the structure still is from a minimum."""
     if not forces_ev_ang:
         return {}
     norms = [float(np.linalg.norm(f)) for f in forces_ev_ang]
@@ -1151,9 +1151,9 @@ def force_stats(forces_ev_ang) -> dict:
 def collect_physical_props(outfile: str, forces_ev_ang=None,
                            hartree_to_ev: float = 27.211386245988) -> dict:
     """
-    Компактный набор физических наблюдаемых из ОДНОГО лога (тот же прогон,
-    которым мастер сертифицирует плотность). Ключи, которых CP2K не напечатал,
-    в результат не попадают.
+    Compact set of physical observables from ONE log (the same run the master
+    uses to certify the density). Keys CP2K did not print are not in the result.
+        are not included in the result.
     """
     props = {}
     components = parse_energy_decomposition(outfile)
@@ -1175,39 +1175,39 @@ def collect_physical_props(outfile: str, forces_ev_ang=None,
     return props
 
 
-# ---------- Парсинг AO-матриц (перенесено из master-worker.py) ----------
+# ---------- AO matrix parsing (moved from master-worker.py) ----------
 # ============================================================
-# Разбор файла волновой функции CP2K (-RESTART.wfn)
+# Parsing the CP2K wavefunction file (-RESTART.wfn)
 # ============================================================
-# Формат установлен зондом test/probe_wfn.py на CP2K 2024.3:
-#   * Fortran unformatted, маркеры длины 4 байта;
-#   * запись 20 байт (5 int32): nspin, ?, nao, ?, ?
-#   * блоки 8*nao байт — столбцы матрицы коэффициентов, всего nspin*n_occ штук;
-#   * запись 8*nspin*n_occ байт — собственные значения;
-#   * координат, имени элемента, базиса и функционала в файле НЕТ.
-# Сколько записей готовы разобрать. Легитимный wfn: nspin*n_occ блоков
-# матрицы (для Cu при n=2000 это 22 000) плюс десяток служебных. Потолок нужен
-# против мусорного файла из 8-байтовых записей: 64 МиБ такого файла — 8 млн
-# записей, и разбор стал бы дороже самого CP2K.
+# The format was established by the probe test/probe_wfn.py on CP2K 2024.3:
+#   * Fortran unformatted, 4-byte length markers;
+#   * a 20-byte record (5 int32): nspin, ?, nao, ?, ?
+#   * 8*nao-byte blocks - columns of the coefficient matrix, nspin*n_occ of them;
+#   * an 8*nspin*n_occ-byte record - eigenvalues;
+#   * there is NO geometry, element name, basis or functional in the file.
+# How many records we are ready to parse. A legitimate wfn has nspin*n_occ matrix
+# blocks (for Cu at n=2000 that is 22 000) plus a dozen service ones. The cap is
+# needed against a garbage file of 8-byte records: 64 MiB of that is 8M records,
+# and parsing would cost more than CP2K itself.
 WFN_MAX_RECORDS = 200_000
 
 
 class WfnError(Exception):
-    """Состояние (wfn) не принято: файл не той структуры или не от этой задачи."""
+    """State (wfn) not accepted: the file has a wrong structure or is from another task."""
 
 
 def read_fortran_records(path: str, max_records: int = WFN_MAX_RECORDS) -> list:
     """
-    Разбирает структуру Fortran unformatted записей, НЕ читая их тела.
+    Parses the structure of Fortran unformatted records WITHOUT reading their bodies.
 
-    Раньше файл читался целиком, но не более 64 МиБ, и число блоков матрицы
-    считалось по этому срезу: для Cu приёмка ломалась на n≈174, для Fe — ≈142,
-    причём уже после полного прогона CP2K (аудит-19, F-01). Тела записей здесь
-    не нужны вообще — только маркеры длины, поэтому файл проходится через seek:
-    память O(1), время O(число записей).
+    The file used to be read whole, but not more than 64 MiB, and the matrix block
+    count was derived from that slice: for Cu acceptance broke at n~174, for Fe at
+    ~142, and only after a full CP2K run (audit 19, F-01). Record bodies are not
+    needed at all here - only length markers, so the file is traversed via seek:
+    memory O(1), time O(record count).
 
-    Возвращает [(offset, length), ...]; [] — файл не такой структуры или
-    записей больше max_records.
+    Returns [(offset, length), ...]; [] - wrong structure or more records than max_records.
+        more records than max_records.
     """
     try:
         size = os.path.getsize(path)
@@ -1238,35 +1238,35 @@ def read_fortran_records(path: str, max_records: int = WFN_MAX_RECORDS) -> list:
 
 def parse_wfn_header(path: str) -> dict:
     """
-    Синтаксический разбор присланного -RESTART.wfn БЕЗ запуска CP2K.
+    Syntactic parse of the submitted -RESTART.wfn WITHOUT running CP2K.
 
-    Даёт: nspin, nao (число AO-функций) и число столбцов матрицы коэффициентов
-    (= nspin * n_occ). Смена элемента, базиса, псевдопотенциала с другим q или
-    числа атомов меняет nao, а значит и размер со структурой файла.
+    Gives: nspin, nao (number of AO functions) and the matrix column count
+    (= nspin * n_occ). Changing element, basis, potential with another q or the
+    atom count changes nao, hence the file size and structure.
 
-    nao берётся из заголовка записи (сверяется с nao из лога CP2K мастера),
-    столбцы считаются по ВСЕМУ файлу — обрезки на 64 МиБ больше нет.
+    nao comes from the record header (checked against nao from the master CP2K log),
+    columns are counted over the WHOLE file - the 64 MiB cut is gone.
 
     :return: {ok, reason, size, nspin, nao, nao_header, columns, header_ints, records}
     """
     info = {"ok": False, "reason": "", "size": 0, "nspin": None, "nao": None,
             "nao_header": None, "columns": 0, "header_ints": None, "records": []}
     if not path or not os.path.exists(path):
-        info["reason"] = "файл состояния не найден"
+        info["reason"] = "state file not found"
         return info
 
     size = os.path.getsize(path)
     info["size"] = size
     if size < 32 or size % 4 != 0:
-        info["reason"] = f"размер {size} не похож на wfn"
+        info["reason"] = f"size {size} does not look like a wfn"
         return info
 
     records = read_fortran_records(path)
     lengths = [ln for _off, ln in records]
     info["records"] = lengths
     if not records:
-        info["reason"] = ("не Fortran unformatted (нет валидных записей) "
-                          f"или записей больше {WFN_MAX_RECORDS}")
+        info["reason"] = ("not Fortran unformatted (no valid records) "
+                          f"or more records than {WFN_MAX_RECORDS}")
         return info
 
     if lengths[0] == 20:
@@ -1281,21 +1281,21 @@ def parse_wfn_header(path: str) -> dict:
             if 0 < ints[2] <= 100000:
                 info["nao_header"] = ints[2]
 
-    # nao — из заголовка: его же сверяет мастер с nao своего прогона CP2K.
-    # Если заголовка нет — по самой длинной записи, как раньше.
+    # nao from the header: the master checks it against nao of its own CP2K run.
+    # If there is no header - use the longest record, as before.
     if info["nao_header"]:
         nao = int(info["nao_header"])
         col_len = 8 * nao
     else:
         col_len = max(lengths)
         if col_len % 8 != 0:
-            info["reason"] = f"длина блоков {col_len} не кратна 8"
+            info["reason"] = f"block length {col_len} is not a multiple of 8"
             return info
         nao = col_len // 8
     info["nao"] = nao
     info["columns"] = lengths.count(col_len) if col_len > 8 else 0
     if nao <= 0 or info["columns"] <= 0:
-        info["reason"] = "не нашёл матрицу коэффициентов"
+        info["reason"] = "coefficient matrix not found"
         return info
 
     info["ok"] = True
@@ -1303,7 +1303,7 @@ def parse_wfn_header(path: str) -> dict:
 
 
 def parse_cp2k_system_info(log_path: str) -> dict:
-    """Авторитетные ожидания из лога CP2K: nao, nMО, занятые орбитали, электроны."""
+    """Authoritative expectations from the CP2K log: nao, nMO, occupied orbitals, electrons."""
     pats = {
         "nao": r"Number of orbital functions\s*:?\s*(\d+)",
         "nmo": r"Number of molecular orbitals\s*:?\s*(\d+)",
@@ -1327,9 +1327,9 @@ def parse_cp2k_system_info(log_path: str) -> dict:
 
 def parse_scf_status(log_path: str) -> dict:
     """
-    Сертификат сходимости из лога: «*** SCF run converged in N steps ***»
-    (в противовес «*** SCF run NOT converged ***»), плюс последняя невязка OT
-    (для диагностики: если она чуть выше EPS_SCF, виден хвост сходимости).
+    Convergence certificate from the log: "*** SCF run converged in N steps ***"
+    (as opposed to "*** SCF run NOT converged ***"), plus the last OT residual
+    (for diagnostics: if it is slightly above EPS_SCF, the convergence tail is visible).
     """
     out = {"converged": False, "steps": None, "not_converged": False, "last_conv": None}
     if not os.path.exists(log_path):
@@ -1347,7 +1347,7 @@ def parse_scf_status(log_path: str) -> dict:
                 out["not_converged"] = True
             m = ot_row_re.match(line)
             if m:
-                # невязка — число перед энергией (< -1 Ha), как в parse_first_ot_step
+                # residual - the number before the energy (< -1 Ha), as in parse_first_ot_step
                 vals = [float(v) for v in float_re.findall(m.group(1))]
                 neg = [i for i, v in enumerate(vals) if v < -1.0]
                 if neg and neg[0] > 0:
@@ -1357,31 +1357,31 @@ def parse_scf_status(log_path: str) -> dict:
 
 def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     """
-    Проверяет, что CP2K РЕАЛЬНО прочитал присланный restart, а не откатился
-    на ATOMIC-гад. Иначе мастер «проверял» бы не состояние воркера.
+    Checks that CP2K REALLY read the submitted restart and did not fall back
+    to the ATOMIC guess. Otherwise the master would "verify" not the worker state.
 
-    Что печатает CP2K 2024.3 (проверено живым прогоном):
-      * при удачном чтении QS-состояния — НИЧЕГО (даже на PRINT_LEVEL DEBUG);
-      * при отказе — `WARNING ... wavefunction from the file named: X ...
+    What CP2K 2024.3 prints (verified by a live run):
+        * on a successful QS state read - NOTHING (even at PRINT_LEVEL DEBUG);
+        * on failure - `WARNING ... wavefunction from the file named: X ...
         does not exist ... continues using ATOMIC GUESS`.
 
-    Поэтому "mentioned" — только положительная строка из лога (если сборка
-    её даёт; в текущей нет), а действительное доказательство чтения — пара
-    `configured and not fallback`: CP2K настроен стартовать с файла И не
-    сообщил об отказе (единственный путь отказа он логирует). Эхо входа
-    (`WFN_RESTART_FILE_NAME`, `Density guess: RESTART`) доказательством
-    больше не считается — раньше именно оно давало mentioned=True и
-    «распечатал вход» не отличалось от «прочитал файл» (аудит-20, L-01).
-    Окончательно закрепляет чтение сертификат сходимости
-    (RESTART_VERIFY_SCF шагов), невозможный после отката на ATOMIC-гад.
+    So "mentioned" is only a positive line from the log (if the build emits
+    one; the current one does not), while the actual proof of reading is
+    `configured and not fallback`: CP2K is set to start from the file AND did
+    not report a failure (the only failure path is logged). Input echo
+    (`WFN_RESTART_FILE_NAME`, `Density guess: RESTART`) is no longer proof -
+    it used to give mentioned=True and "printed the input" was indistinguishable
+    from "read the file" (audit 20, L-01). The convergence certificate
+    (RESTART_VERIFY_SCF steps), impossible after an ATOMIC guess fallback,
+    finally seals the reading.
     """
     res = {"mentioned": False, "configured": False, "fallback": False,
            "read_ok": False, "warnings": [], "lines": []}
     if not os.path.exists(log_path):
         return res
-    # Реальный CP2K пишет "READ RESTART : WARNING : DIFFERENT natom,
-    # returning 2 ..." — раньше ни один из шаблонов под это не подходил,
-    # и несовместимый restart проходил как «прочитан без предупреждений».
+    # Real CP2K prints "READ RESTART : WARNING : DIFFERENT natom,
+    # returning 2 ..." - none of the patterns matched it before,
+    # and an incompatible restart passed as "read without warnings".
     warn_keys = ("NOT COMPATIBLE", "INCOMPATIBLE", "DIFFERENT NUMBER",
                  "DIFFERENT NATOM", "ATOMIC GUESS", "COULD NOT READ",
                  "CANNOT READ", "NOT FOUND", "IGNORED", "RETURNING")
@@ -1389,9 +1389,9 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
                     "RESTART FILE HAS BEEN READ",
                     "READ RESTART FILE",
                     "RESTARTING FROM FILE")
-    # Старт с файла — только параметры SCF, которые CP2K печатает сам.
-    # `WFN_RESTART_FILE_NAME` из эха входа сюда НЕ входит: именно оно давало
-    # ложное подтверждение (аудит-20, L-01).
+    # Starting from a file - only SCF parameters CP2K prints itself.
+    # `WFN_RESTART_FILE_NAME` from the input echo is NOT included: it gave
+    # a false confirmation (audit 20, L-01).
     setup_markers = ("DENSITY GUESS:",)
     fallback_markers = ("CONTINUES USING ATOMIC GUESS", "DOES NOT EXIST",
                         "COULD NOT BE READ", "CANNOT BE READ")
@@ -1412,7 +1412,7 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
             if any(k in up for k in warn_keys) and (restartish or "GUESS" in up):
                 res["warnings"].append(line.strip())
             elif "WARNING" in up and "READ RESTART" in up:
-                # "READ RESTART : WARNING : ..." — предупреждение без наших ключей
+                # "READ RESTART : WARNING : ..." - a warning without our keys
                 res["warnings"].append(line.strip())
     res["read_ok"] = bool(res["mentioned"] or
                           (res["configured"] and not res["fallback"]))
@@ -1421,9 +1421,9 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
 
 def parse_first_ot_step(log_path: str) -> dict:
     """
-    Лучшая попытка прочесть первую строку таблицы OT: невязка (градиент) и энергия
-    ПРИСЛАННОГО состояния. Используется как информационная метрика; решение об
-    приёмке принимается по parse_scf_status (+ энергия/силы собственного прогона).
+    Best effort to read the first OT table row: the residual (gradient) and the
+    energy of the SUBMITTED state. Used as an informational metric; acceptance
+    is decided by parse_scf_status (plus energy/forces of the master run).
     """
     out = {"grad": None, "energy_hartree": None, "line": None}
     if not os.path.exists(log_path):
@@ -1450,13 +1450,13 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                           max_scf: int | None = None, timeout: int | None = None,
                           verbose: bool = False) -> dict:
     """
-    ОДИН прогон CP2K ОТ присланного состояния (SCF_GUESS RESTART +
-    WFN_RESTART_FILE_NAME): проверяет, что состояние стационарно для МОЕЙ задачи
-    (элемент, базис, псевдопотенциал, ячейка, функционал, геометрия), и возвращает
-    посчитанные мастером энергию, силы, gap, mag.
+    ONE CP2K run FROM the submitted state (SCF_GUESS RESTART +
+    WFN_RESTART_FILE_NAME): checks that the state is stationary for MY task
+    (element, basis, potential, cell, functional, geometry) and returns the
+    energy, forces, gap, mag computed by the master.
 
-    :param max_scf: сколько шагов OT разрешено (по умолчанию RESTART_VERIFY_SCF = 3)
-    :return: dict с ключами ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
+    :param max_scf: how many OT steps are allowed (default RESTART_VERIFY_SCF = 3)
+    :return: dict with keys ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
     """
     workdir = tempfile.mkdtemp(prefix="master_state_")
     try:
@@ -1494,10 +1494,10 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                                       env=cp2k_env(cfg))
                 rc = int(proc.returncode)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "reason": f"таймаут {timeout} с при проверке состояния",
+            return {"ok": False, "reason": f"timeout {timeout} s while verifying the state",
                     "submitted": submitted, "elapsed": time.time() - t0}
         except FileNotFoundError:
-            return {"ok": False, "reason": f"команда CP2K '{cmd}' не найдена",
+            return {"ok": False, "reason": f"CP2K command '{cmd}' not found",
                     "submitted": submitted}
         elapsed = time.time() - t0
 
@@ -1506,9 +1506,9 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
 
         res = {
             "ok": False, "reason": "",
-            # Код возврата нужен, чтобы отличить «SCF не сошёлся» от
-            # «CP2K упал» — иначе при ABORT в вердикте была причина про
-            # несходимость, хотя SCF даже не начинался (аудит-9, I3).
+            # The return code is needed to distinguish "SCF did not converge" from
+            # "CP2K crashed" - otherwise an ABORT verdict blamed non-convergence
+            # while the SCF had not even started (audit 9, I3).
             "returncode": rc,
             "submitted": submitted,
             "sysinfo": parse_cp2k_system_info(out),
@@ -1522,49 +1522,49 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         if verbose:
             print(f"    | [state] log: {out}")
 
-        # 1) состояние реально прочитано, без предупреждений о несовместимости
+        # 1) the state was really read, without incompatibility warnings
         if res["restart"]["warnings"]:
-            res["reason"] = ("CP2K предупредил о несовместимом restart: "
+            res["reason"] = ("CP2K warned about an incompatible restart: "
                              + " | ".join(res["restart"]["warnings"][:2]))
             return res
         if REQUIRE_RESTART_READ_CONFIRMATION and not res["restart"].get("read_ok"):
-            res["reason"] = ("в логе нет подтверждения чтения restart "
-                             "(ATOMIC-гад или эхо входа вместо чтения)")
+            res["reason"] = ("no confirmation of restart reading in the log "
+                             "(ATOMIC guess or input echo instead of reading)")
             return res
 
-        # 2) сертификат сходимости — ДО парсинга энергии: у несходящегося
-        #    прогона энергии может не быть вовсе, и тогда причина «CP2K не выдал
-        #    энергию» вводит в заблуждение (аудит-6, F11).
+        # 2) convergence certificate - BEFORE parsing energy: a non-converged run may
+        #    have no energy at all, and then the reason "CP2K did not produce energy"
+        #    is misleading (audit 6, F11).
         if not res["scf"]["converged"]:
             conv = res["scf"].get("last_conv")
             eps = _num(cfg, "eps_scf")
             if res.get("returncode"):
-                res["reason"] = (f"CP2K завершился с кодом {res['returncode']} до "
-                                 f"сходимости SCF — состояние не проверено "
-                                 f"(см. лог {os.path.basename(out)})")
+                res["reason"] = (f"CP2K exited with code {res['returncode']} before "
+                                 f"SCF convergence - the state was not verified "
+                                 f"(see log {os.path.basename(out)})")
             else:
-                res["reason"] = (f"состояние не доводится до сходимости за {max_scf} шагов "
-                                 f"(последняя невязка {conv}, eps_scf={eps}); "
-                                 "не стационарно для этой геометрии/метода")
+                res["reason"] = (f"the state does not converge in {max_scf} steps "
+                                 f"(last residual {conv}, eps_scf={eps}); "
+                                 "not stationary for this geometry/method")
             return res
 
-        # 3) энергия собственного прогона
+        # 3) energy of our own run
         try:
             energy_h = parse_energy(out)
         except Exception as e:
-            res["reason"] = f"CP2K не выдал энергию: {e}"
+            res["reason"] = f"CP2K produced no energy: {e}"
             return res
         res["energy_hartree"] = energy_h
         res["energy_ev"] = energy_h * cfg["hartree_to_ev"]
 
-        # 4) силы и метаданные — считается мастером из того же состояния
+        # 4) forces and metadata - computed by the master from the same state
         try:
             forces = read_forces(workdir, project, out)
         except Exception as e:
-            res["reason"] = f"не удалось прочитать силы: {e}"
+            res["reason"] = f"could not read forces: {e}"
             return res
         if len(forces) != len(coords):
-            res["reason"] = f"сил {len(forces)}, а атомов {len(coords)}"
+            res["reason"] = f"{len(forces)} force rows, but {len(coords)} atoms"
             return res
 
         res["forces_ev_ang"] = [[fx * cfg["hartree_bohr_to_ev_ang"],
@@ -1572,11 +1572,11 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                                  fz * cfg["hartree_bohr_to_ev_ang"]] for fx, fy, fz in forces]
         res["gap"] = parse_homo_lumo(out, cfg["hartree_to_ev"])
         res["mag"] = parse_magnetic_moment(out)
-        # Физические наблюдаемые — из этого же прогона мастера (не из чисел воркера).
+        # Physical observables - from this master run (not from worker numbers).
         res["props"] = collect_physical_props(out, res["forces_ev_ang"],
                                               cfg["hartree_to_ev"])
 
-        # 5) канонический wfn, который CP2K записал сам для этой задачи
+        # 5) canonical wfn that CP2K wrote itself for this task
         canon = local_wfn
         if os.path.exists(canon):
             res["canonical"] = parse_wfn_header(canon)
@@ -1587,9 +1587,9 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-# ---------- Запуск CP2K (воркер) ----------
+# ---------- CP2K launch (worker) ----------
 def _emit(cfg: dict, text: str):
-    """Прогресс CP2K: в callback (лог воркера) или в stdout."""
+    """CP2K progress: to a callback (worker log) or stdout."""
     cb = cfg.get("progress")
     if callable(cb):
         cb(text)
@@ -1600,15 +1600,15 @@ def _emit(cfg: dict, text: str):
 def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
                            kill_info: dict | None = None):
     """
-    Возвращает (is_cp2k_error, returncode).
-    - returncode > 0: внутренняя ошибка CP2K (структуру надо пометить как сбойную).
-    - returncode < 0: системная ошибка (SIGKILL/OOM), структуру помечать НЕЛЬЗЯ.
-    - Таймаут/расхождение SCF: возвращаем (True, -1).
-    - Успех: (False, 0).
+    Returns (is_cp2k_error, returncode).
+    - returncode > 0: CP2K internal error (mark the structure as failed).
+    - returncode < 0: system error (SIGKILL/OOM), the structure must NOT be marked.
+    - Timeout/SCF divergence: return (True, -1).
+    - Success: (False, 0).
 
-    kill_info (необязательный dict) заполняется причиной kill: "timeout" или
-    "diverged". Таймаут — свойство машины и настроек воркера, расхождение —
-    свойство самого расчёта; воркер передаёт это мастеру (аудит-18, A18-H1).
+    An optional kill_info dict is filled with the kill reason: "timeout" or
+    "diverged". Timeout is a property of the machine and worker settings,
+    divergence is a property of the run; the worker passes this to the master (audit 18, A18-H1).
     """
     interesting = re.compile(
         r"(SCF run converged|ENERGY\||ABORT|WARNING|error|Error|"
@@ -1629,7 +1629,7 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
                 encoding="utf-8", errors="replace",
             )
         except FileNotFoundError:
-            _emit(cfg, f"    ! ОШИБКА: Команда '{cfg['cp2k_cmd']}' не найдена в PATH.")
+            _emit(cfg, f"    ! ERROR: command '{cfg['cp2k_cmd']}' not found in PATH.")
             return (False, -2)
 
         start_time = time.time()
@@ -1649,7 +1649,7 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
                 if len(last_lines) > 15:
                     last_lines.pop(0)
 
-                # сырую шапку таблицы CP2K не печатаем — свою выдаём ниже
+                # do not print the raw CP2K table header - ours is printed below
                 noisy = "Update method" in line or line.strip().startswith("-----")
                 if cfg.get("verbose_cp2k") and interesting.search(line) and not noisy:
                     _emit(cfg, f"    | {line.rstrip()}")
@@ -1665,10 +1665,10 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
                     scf_convergence_history.append(conv)
                     if cfg.get("verbose_cp2k"):
                         if not scf_header_shown:
-                            _emit(cfg, "    | SCF (OT): шаг / сходимость / энергия")
-                            _emit(cfg, f"    | {'шаг':>4} {'conv':>10} {'E, Ha':>16} "
-                                       f"{'dE, Ha':>10} {'t, с':>6}")
-                            _emit(cfg, "    | " + "─" * 52)
+                            _emit(cfg, "    | SCF (OT): step / convergence / energy")
+                            _emit(cfg, f"    | {'step':>4} {'conv':>10} {'E, Ha':>16} "
+                                       f"{'dE, Ha':>10} {'t, s':>6}")
+                            _emit(cfg, "    | " + "-" * 52)
                             scf_header_shown = True
                         _emit(cfg, f"    | {step:4d} {conv:10.2e} {energy:16.8f} "
                                    f"{change:+10.2e} {time_s:6.1f}")
@@ -1677,7 +1677,7 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
                     if len(scf_convergence_history) > MAX_STALLED_STEPS:
                         recent = scf_convergence_history[-MAX_STALLED_STEPS:]
                         if min(recent) >= scf_convergence_history[-MAX_STALLED_STEPS - 1]:
-                            _emit(cfg, f"    ! ОБНАРУЖЕНО РАСХОЖДЕНИЕ SCF на шаге {step}. Убиваю CP2K.")
+                            _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step}. Killing CP2K.")
                             if kill_info is not None:
                                 kill_info["diverged"] = True
                             proc.kill()
@@ -1685,11 +1685,11 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
 
                 if time.time() - last_print > 60:
                     elapsed = int(time.time() - start_time)
-                    _emit(cfg, f"    | ... (тишина {elapsed} с, CP2K работает)")
+                    _emit(cfg, f"    | ... (silent for {elapsed} s, CP2K is running)")
                     last_print = time.time()
 
                 if timeout is not None and (time.time() - start_time) > timeout:
-                    _emit(cfg, f"    ! ТАЙМАУТ ({timeout} с) — убиваю CP2K")
+                    _emit(cfg, f"    ! TIMEOUT ({timeout} s) - killing CP2K")
                     if kill_info is not None:
                         kill_info["timeout"] = True
                     proc.kill()
@@ -1705,29 +1705,29 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
         rc = proc.returncode
 
         if rc > 0:
-            _emit(cfg, f"    ! CP2K завершился с кодом возврата {rc} (внутренняя ошибка).")
-            _emit(cfg, "    ! Последние строки вывода:")
+            _emit(cfg, f"    ! CP2K exited with code {rc} (internal error).")
+            _emit(cfg, "    ! Last output lines:")
             for l in last_lines:
                 _emit(cfg, f"      > {l}")
-            _emit(cfg, f"    ! Полный лог сохранен в: {out_file}")
+            _emit(cfg, f"    ! Full log saved to: {out_file}")
             return (True, rc)
 
         if rc < 0:
-            _emit(cfg, f"    ! CP2K убит сигналом {-rc} (системная ошибка, вероятно OOM).")
-            _emit(cfg, "    ! Структура НЕ будет помечена как сбойная.")
+            _emit(cfg, f"    ! CP2K was killed by signal {-rc} (system error, likely OOM).")
+            _emit(cfg, "    ! The structure will NOT be marked as failed.")
             for l in last_lines:
                 _emit(cfg, f"      > {l}")
-            _emit(cfg, f"    ! Полный лог сохранен в: {out_file}")
+            _emit(cfg, f"    ! Full log saved to: {out_file}")
             return (False, rc)
 
         return (False, 0)
 
 
-# ---------- Энергия изолированного атома ----------
+# ---------- Isolated atom energy ----------
 def calculate_isolated_atom_energy(cfg: dict):
-    """Считает (или берёт из кэша) энергию изолированного атома, eV."""
+    """Computes (or takes from cache) the isolated atom energy, eV."""
     _emit(cfg, "\n" + "=" * 60)
-    _emit(cfg, f"ЭНЕРГИЯ ИЗОЛИРОВАННОГО АТОМА {cfg['element']}")
+    _emit(cfg, f"ISOLATED ATOM ENERGY {cfg['element']}")
     _emit(cfg, "=" * 60)
 
     cache = cfg["isolated_atom_energy_file"]
@@ -1735,10 +1735,10 @@ def calculate_isolated_atom_energy(cfg: dict):
         try:
             with open(cache, "r") as f:
                 energy_ev = float(f.read().strip())
-            _emit(cfg, f"✓ из кэша: {energy_ev:.6f} eV")
+            _emit(cfg, f"OK from cache: {energy_ev:.6f} eV")
             return energy_ev
         except Exception as e:
-            _emit(cfg, f"⚠ ошибка кэша: {e}; пересчитываю")
+            _emit(cfg, f"WARN cache error: {e}; recomputing")
             try:
                 os.remove(cache)
             except OSError:
@@ -1759,22 +1759,22 @@ def calculate_isolated_atom_energy(cfg: dict):
     if cfg.get("cleanup_cubes", CP2K_PARAMS["cleanup_cubes"]):
         cleanup_cube_files(cfg["output_dir"], project)
     if is_cp2k_error or rc != 0:
-        _emit(cfg, "✗ не удалось посчитать изолированный атом — энергия связи не будет рассчитана")
+        _emit(cfg, "FAIL could not compute the isolated atom - binding energy will be missing")
         return None
 
     try:
         energy_hartree = parse_energy(out_path)
         energy_ev = energy_hartree * cfg["hartree_to_ev"]
-        _emit(cfg, f"✓ E_iso = {energy_ev:.6f} eV ({energy_hartree:.8f} Ha)")
+        _emit(cfg, f"OK E_iso = {energy_ev:.6f} eV ({energy_hartree:.8f} Ha)")
         with open(cache, "w") as f:
             f.write(f"{energy_ev:.8f}\n")
         return energy_ev
     except Exception as e:
-        _emit(cfg, f"✗ ошибка разбора E_iso: {e}")
+        _emit(cfg, f"FAIL E_iso parse error: {e}")
         return None
 
 
-# ---------- Высокоуровневый API ----------
+# ---------- High-level API ----------
 def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,
                      cfg: dict, gap_ev=None, mag_moment=None,
                      e_binding_per_atom=None, e_isolated_atom=None,
@@ -1790,8 +1790,8 @@ def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,
         extra += f"binding_energy_per_atom={e_binding_per_atom:.8f} "
     extra += extra_comment
 
-    # struct_id приходит из задачи (ready-путь — от воркера): без очистки
-    # перевод строки добавил бы в датасет лишние «кадры».
+    # struct_id comes from the task (ready path - from the worker): without
+    # cleaning, a newline would add extra "frames" to the dataset.
     safe_id = re.sub(r"[^A-Za-z0-9_.:-]", "_", str(struct_id))[:80]
     comment = (
         f'Lattice="{cfg["lattice_str"]}" '
@@ -1811,12 +1811,12 @@ def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,
     return "\n".join(lines) + "\n"
 
 
-# ---------- Кэш детерминированного сбоя геометрии ----------
+# ---------- Deterministic geometry failure cache ----------
 def _write_fail_cache(path: str, rc) -> None:
-    """Помечает геометрию как «не считается» (только детерминированный сбой).
+    """Marks the geometry as "does not compute" (deterministic failure only).
 
-    Ключ — имя проекта, в нём уже есть element/n_atoms/struct_id/ghash, так что
-    метка относится ровно к этой геометрии и этим параметрам расчёта.
+    The key is the project name; it already contains element/n_atoms/struct_id/ghash,
+    so the mark refers exactly to this geometry and these calculation parameters.
     """
     try:
         with open(path, "w", encoding="utf-8") as f:
@@ -1826,7 +1826,7 @@ def _write_fail_cache(path: str, rc) -> None:
 
 
 def _fail_cache_read(path: str):
-    """Свежая метка сбоя или None (нет файла / битый / просроченный)."""
+    """Fresh failure mark or None (no file / corrupt / expired)."""
     try:
         with open(path, "r", encoding="utf-8") as f:
             rec = json.load(f)
@@ -1848,15 +1848,15 @@ def _drop_fail_cache(path: str) -> None:
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                                  force_recompute=False, save_wfn=True):
     """
-    Считает DFT для одной структуры с кэшированием.
+    Computes DFT for one structure with caching.
 
-    save_wfn=True — в результат кладётся путь к <project>-RESTART.wfn, который
-    CP2K пишет сам; его воркер и отправляет мастеру.
+    save_wfn=True - the result carries the path to <project>-RESTART.wfn, which
+    CP2K writes itself; the worker sends it to the master.
 
-    Возвращает dict
+    Returns a dict
         {energy_ev, energy_hartree, forces_ev_ang, gap, mag, cached, elapsed, hash,
          scf_converged, scf_steps, wfn_path}
-    или dict с ключом "error": True при ошибке.
+    or a dict with "error": True on failure.
     """
     safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(struct_id))
     ghash = _geometry_hash(coords, cfg)
@@ -1867,7 +1867,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     result_json = os.path.join(cfg["output_dir"], f"{project}.json")
     fail_json = os.path.join(cfg["output_dir"], f"{project}.failed.json")
 
-    # --- 1) Проверка кэша ---
+    # --- 1) cache check ---
     if not force_recompute and os.path.exists(result_json):
         try:
             with open(result_json, "r", encoding="utf-8") as f:
@@ -1875,27 +1875,27 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             need_wfn = save_wfn and not cached.get("wfn_path")
             need_props = cached.get("props_version") != PROPS_VERSION
             if need_wfn or need_props:
-                # кэш от старой версии/без нужных данных — пересчитываем
-                print(f"  ⚠ {struct_id}: в кэше не хватает данных, пересчитываю...")
+                # cache from an old version/without the needed data - recomputing
+                print(f"  WARN {struct_id}: cache lacks data, recomputing...")
             else:
-                print(f"  ✓ {struct_id}: взято из кэша (hash={ghash})")
+                print(f"  OK {struct_id}: taken from cache (hash={ghash})")
                 return cached
         except Exception as e:
-            print(f"  ⚠ Ошибка чтения кэша {result_json}: {e}. Пересчитываю...")
+            print(f"  WARN cache read error {result_json}: {e}. Recomputing...")
 
-    # --- 1b) Кэш неудачи ---
-    # Если эта же геометрия уже убила CP2K (расхождение/внутренняя ошибка),
-    # повторный запуск на этой машине потратит те же минуты и даст тот же
-    # результат. Таймаут и OOM сюда не попадают: они зависят от машины.
+    # --- 1b) failure cache ---
+    # If this very geometry already killed CP2K (divergence/internal error),
+    # a rerun on this machine would spend the same minutes and give the same
+    # result. Timeout and OOM are not here: they depend on the machine.
     if not force_recompute:
         fail = _fail_cache_read(fail_json)
         if fail is not None:
-            print(f"  ⚠ {struct_id}: эта геометрия уже не считалась "
-                  f"(rc={fail.get('rc')}) — CP2K не запускаю")
+            print(f"  WARN {struct_id}: this geometry already failed "
+                  f"(rc={fail.get('rc')}) - not starting CP2K")
             return {"error": True, "rc": fail.get("rc"), "is_cp2k_error": True,
                     "cached": True, "elapsed": 0.0}
 
-    # --- 2) Запуск CP2K ---
+    # --- 2) CP2K launch ---
     write_cp2k_input(inp_path, project, coords, cfg)
     t0 = time.time()
     kill: dict = {}
@@ -1911,7 +1911,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     if rc != 0:
         timed_out = bool(kill.get("timeout"))
         if is_cp2k_error and not timed_out:
-            # Расхождение/внутренняя ошибка детерминированы для этой геометрии.
+            # Divergence/internal error are deterministic for this geometry.
             _write_fail_cache(fail_json, rc)
         return {
             "error": True,
@@ -1922,19 +1922,19 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             "elapsed": elapsed,
         }
 
-    # --- 3) Парсинг ---
+    # --- 3) parsing ---
     try:
         energy = parse_energy(out_path)
         forces = read_forces(cfg["output_dir"], project, out_path)
         gap = parse_homo_lumo(out_path, cfg["hartree_to_ev"])
         mag = parse_magnetic_moment(out_path)
     except Exception as e:
-        print(f"  ✗ Ошибка парсинга {struct_id}: {e}")
+        print(f"  FAIL parse error {struct_id}: {e}")
         _write_fail_cache(fail_json, 0)
         return {"error": True, "rc": 0, "is_cp2k_error": True, "elapsed": elapsed}
 
     if len(forces) != n_atoms:
-        print(f"  ✗ {struct_id}: ожидалось {n_atoms} атомов, получено {len(forces)}")
+        print(f"  FAIL {struct_id}: expected {n_atoms} atoms, got {len(forces)}")
         _write_fail_cache(fail_json, 0)
         return {"error": True, "rc": 0, "is_cp2k_error": True, "elapsed": elapsed}
 
@@ -1961,25 +1961,25 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         "scf_converged": bool(scf["converged"]),
         "scf_steps": scf["steps"],
     }
-    # Физические наблюдаемые из того же прогона: диполь, заряды/спины,
-    # разложение энергии, занятый спектр, IP/EA по Купмансу.
+    # Physical observables from the same run: dipole, charges/spins,
+    # energy decomposition, occupied spectrum, Koopmans IP/EA.
     result.update(collect_physical_props(out_path, forces_ev_ang, cfg["hartree_to_ev"]))
     result["props_version"] = PROPS_VERSION
 
-    # --- 3a) файл состояния, который CP2K пишет сам (режим restart-состояния) ---
+    # --- 3a) the state file CP2K writes itself (restart-state mode) ---
     if save_wfn:
         wfn_path = os.path.join(cfg["output_dir"], f"{project}-RESTART.wfn")
         result["wfn_path"] = wfn_path if os.path.exists(wfn_path) else None
 
-    # Прогон удался — старая метка сбоя больше не актуальна.
+    # The run succeeded - the old failure mark is no longer relevant.
     _drop_fail_cache(fail_json)
 
-    # --- 4) Сохраняем кэш ---
+    # --- 4) save the cache ---
     try:
         with open(result_json, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"  ⚠ Не удалось сохранить кэш {result_json}: {e}")
+        print(f"  WARN could not save cache {result_json}: {e}")
 
     return result
 
@@ -1992,11 +1992,11 @@ def run_dft_for_structures(structures, xyz_path, done_ids, failed_ids, cfg: dict
             struct_id = s["struct_id"]
 
             if struct_id in done_ids:
-                print(f"\n[{idx+1}/{len(structures)}] {struct_id} — уже посчитано, пропускаю")
+                print(f"\n[{idx+1}/{len(structures)}] {struct_id} - already computed, skipping")
                 continue
 
             if struct_id in failed_ids:
-                print(f"\n[{idx+1}/{len(structures)}] {struct_id} — ранее признано сбойным, пропускаю")
+                print(f"\n[{idx+1}/{len(structures)}] {struct_id} - previously marked failed, skipping")
                 continue
 
             coords = s["coords"]
@@ -2008,13 +2008,13 @@ def run_dft_for_structures(structures, xyz_path, done_ids, failed_ids, cfg: dict
                 rc = res.get("rc", 0)
                 elapsed = res.get("elapsed", 0)
                 if rc > 0 or res.get("is_cp2k_error"):
-                    print(f"  ✗ Внутренняя ошибка CP2K (код {rc}) за {elapsed:.1f} с")
-                    print(f"  ! Помечаю {struct_id} как сбойную")
+                    print(f"  FAIL CP2K internal error (code {rc}) after {elapsed:.1f} s")
+                    print(f"  ! Marking {struct_id} as failed")
                     _mark_as_failed(struct_id, cfg["failed_ids_file"])
                     failed_ids.add(struct_id)
                 else:
-                    print(f"  ⚠ Системная ошибка (код {rc}) за {elapsed:.1f} с")
-                    print(f"  ! Структура {struct_id} НЕ помечена как сбойная.")
+                    print(f"  WARN system error (code {rc}) after {elapsed:.1f} s")
+                    print(f"  ! Structure {struct_id} is NOT marked as failed.")
                 continue
 
             energy_ev = res["energy_ev"]
@@ -2023,17 +2023,17 @@ def run_dft_for_structures(structures, xyz_path, done_ids, failed_ids, cfg: dict
             mag = res["mag"]
             e_per_atom = energy_ev / n_atoms
 
-            # Энергия связи на атом
+            # Binding energy per atom
             e_iso = cfg.get("e_isolated_atom")
             be_per_atom = None
             if e_iso is not None:
                 be_per_atom = (e_iso * n_atoms - energy_ev) / n_atoms
 
-            msg = f"  ✓ OK: E = {energy_ev:.6f} eV"
+            msg = f"  OK: E = {energy_ev:.6f} eV"
             if res.get("cached"):
-                msg += " (из кэша)"
+                msg += " (from cache)"
             else:
-                msg += f" за {res['elapsed']:.1f} с"
+                msg += f" in {res['elapsed']:.1f} s"
             if be_per_atom is not None:
                 msg += f", E_binding/atom = {be_per_atom:.6f} eV"
             else:
@@ -2041,7 +2041,7 @@ def run_dft_for_structures(structures, xyz_path, done_ids, failed_ids, cfg: dict
             if gap is not None:
                 msg += f", Gap = {gap:.4f} eV"
             if mag is not None:
-                msg += f", MagMom = {mag:.4f} μB"
+                msg += f", MagMom = {mag:.4f} uB"
             print(msg)
 
             xyz.write(build_xyz_record(

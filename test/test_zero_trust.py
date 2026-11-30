@@ -607,7 +607,7 @@ def master_state_tests():
         os.environ["FAKE_CP2K_MODE"] = "notconverged"
         res2 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
         check("несходящееся состояние отклонено",
-              (not res2["ok"]) and "сходим" in res2.get("reason", ""), res2.get("reason", ""))
+              (not res2["ok"]) and "converge" in res2.get("reason", ""), res2.get("reason", ""))
 
         os.environ["FAKE_CP2K_MODE"] = "warning"
         res3 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
