@@ -17,8 +17,10 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     && rm -rf /var/lib/apt/lists/*
 	
-# Обновляем pip
-RUN pip3 install --upgrade pip
+# Обновляем pip и setuptools: editable install (PEP 660) требует новый
+# setuptools. PYTHONPATH — офлайн-запасной путь для пакета dftnet.
+RUN pip3 install --upgrade pip setuptools wheel
+ENV PYTHONPATH=/workspace/src
 
 # Устанавливаем PyTorch (тяжелый слой, кэшируется)
 RUN --mount=type=cache,target=/root/.cache/pip \

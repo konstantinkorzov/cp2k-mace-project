@@ -13,6 +13,9 @@ src/webserver/fullchain.pem
 # --- Python ---
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+dist/
 
 # генерируется тестами заново при каждом запуске
 test/_test_env/
@@ -35,3 +38,6 @@ node_modules/
 # --- ОС ---
 .DS_Store
 Thumbs.db
+
+# --- локальные аудит-артефакты ---
+.audit-*/

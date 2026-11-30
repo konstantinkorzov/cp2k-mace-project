@@ -224,18 +224,23 @@ else
     DOCKER_FLAGS="-d"
 fi
 
+# Editable install of the layered dftnet package. The image has no copy of the
+# code (/workspace is mounted), so this runs on the first start of a container.
+# PYTHONPATH=/workspace/src in the image is the offline fallback.
+PKG_INSTALL="pip3 install -e /workspace --no-deps -q >/dev/null 2>&1 || true; "
+
 # Формируем команду старта внутри контейнера
 if [[ "$RUN_MODE" == "detached" ]]; then
     if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="npm install && exec python3 ./src/worker/worker.py"
+        CONTAINER_CMD="${PKG_INSTALL}npm install && exec python3 ./src/worker/worker.py"
     else
-        CONTAINER_CMD="npm install && exec sleep infinity"
+        CONTAINER_CMD="${PKG_INSTALL}npm install && exec sleep infinity"
     fi
 else
     if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="npm install && python3 ./src/worker/worker.py"
+        CONTAINER_CMD="${PKG_INSTALL}npm install && python3 ./src/worker/worker.py"
     else
-        CONTAINER_CMD="npm install && bash"
+        CONTAINER_CMD="${PKG_INSTALL}npm install && bash"
     fi
 fi
 

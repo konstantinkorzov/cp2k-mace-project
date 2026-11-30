@@ -849,8 +849,12 @@ cp2k-mace-project/
 ├── run.sh                     # container launcher (Docker)
 ├── README.md                  # this file (English)
 ├── README_RU.md               # Russian version
+├── pyproject.toml             # package metadata (pip install -e .)
 ├── src/
-│   ├── consensus.py           # protocol constants and schedules
+│   ├── dftnet/                # layered package: core / protocol
+│   │   ├── core/              # money, reason codes
+│   │   └── protocol/          # wire canon, consensus, crypto (pure)
+│   ├── consensus.py           # compatibility shim -> dftnet.protocol
 │   ├── chain.py               # blocks (zip), UTXO, transactions
 │   ├── chain_index.py         # SQLite index of blocks and UTXO
 │   ├── wire.py                # canonical binary encoding

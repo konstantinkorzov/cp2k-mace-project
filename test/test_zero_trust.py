@@ -104,6 +104,10 @@ def prepare_env():
         shutil.rmtree(ENV)
     os.makedirs(ENV)
 
+    # Layered package: flat modules below are compatibility shims that import
+    # dftnet, so the package tree must be present in the sandbox.
+    shutil.copytree(os.path.join(SRC, "dftnet"), os.path.join(ENV, "dftnet"))
+
     # real project modules: in src they are laid out by role (master/, worker/,
     # wallet/), but they are copied into the sandbox flat - the tests import them
     # by their previous bare names (import main, import worker, import wallet).

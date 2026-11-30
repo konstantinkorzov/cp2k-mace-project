@@ -860,8 +860,12 @@ cp2k-mace-project/
 ├── Dockerfile                 # CP2K 2024.3 + Python + Node + MACE
 ├── Makefile                   # сборка/публикация образов в GHCR
 ├── run.sh                     # запуск контейнеров (Docker)
+├── pyproject.toml             # метаданные пакета (pip install -e .)
 ├── src/
-│   ├── consensus.py           # константы и расписания протокола
+│   ├── dftnet/                # слоистый пакет: core / protocol
+│   │   ├── core/              # деньги, коды причин
+│   │   └── protocol/          # канон wire, консенсус, криптография (чистые)
+│   ├── consensus.py           # шим -> dftnet.protocol
 │   ├── chain.py               # блоки (zip), UTXO, транзакции
 │   ├── chain_index.py         # SQLite-индекс блоков и UTXO
 │   ├── wire.py                # каноническое бинарное кодирование
