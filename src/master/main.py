@@ -2607,10 +2607,10 @@ def _blob_gc() -> int:
         except OSError:
             pass
     if total > BLOBS_MAX_BYTES:
-        print(f"[Blobs] ⚠ {total // (1024**2)} МБ > {BLOBS_MAX_BYTES // (1024**2)} МБ "
-              f"(используемые не удаляю)")
+        print(f"[Blobs] WARN {total // (1024**2)} MB > {BLOBS_MAX_BYTES // (1024**2)} MB "
+              f"(used ones are not deleted)")
     if removed:
-        print(f"[Blobs] gc: удалено неиспользуемых состояний: {removed}")
+        print(f"[Blobs] gc: removed unused states: {removed}")
     return removed
 
 
@@ -2636,8 +2636,8 @@ def _blob_gc_loop(interval: float = 120.0) -> None:
             _blob_gc()
         except Exception as e:  # noqa: BLE001
             print(f"[Blobs] gc: {e}")
-PEER_HEIGHTS_TIMEOUT = 2.0               # опрос высот пира: короткий и параллельный
-MEMPOOL_SAVE_INTERVAL = 2.0      # дебаунс записи (раньше файл писался на каждый submit)
+PEER_HEIGHTS_TIMEOUT = 2.0               # peer height poll: short and parallel
+MEMPOOL_SAVE_INTERVAL = 2.0      # write debounce (the file used to be written on every submit)
 _MEMPOOL_DIRTY = False
 _MEMPOOL_SAVED_AT = 0.0
 
@@ -2647,7 +2647,7 @@ def _mempool_path() -> str:
 
 
 def _save_mempool(force: bool = False):
-    """Персист мемпула с дебаунсом: O(n²) записи на флуд больше нет."""
+    """Mempool persistence with debounce: no more O(n^2) writes under flood."""
     global _MEMPOOL_DIRTY, _MEMPOOL_SAVED_AT
     now = time.time()
     with MEMPOOL_LOCK:
@@ -2663,11 +2663,11 @@ def _save_mempool(force: bool = False):
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
         os.replace(tmp, _mempool_path())
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! не удалось сохранить мемпул: {e}")
+        print(f"[Master] ! could not save mempool: {e}")
 
 
 def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
-    """Фоновая запись отложенных изменений мемпула."""
+    """Background writer of deferred mempool changes."""
     while True:
         time.sleep(interval)
         if _MEMPOOL_DIRTY:
@@ -2680,7 +2680,7 @@ def _tx_input_keys(tx: dict) -> set:
 
 
 def _conflicting_txs(tx: dict) -> list[str]:
-    """txid-ы мемпула, тратящие те же входы (взаимоисключающие)."""
+    """Mempool txids spending the same inputs (mutually exclusive)."""
     keys = _tx_input_keys(tx)
     if not keys:
         return []
@@ -2690,7 +2690,7 @@ def _conflicting_txs(tx: dict) -> list[str]:
 
 
 def _drop_conflicts(tx: dict) -> list[str]:
-    """Убирает конфликты без сравнения комиссий (загрузка/реорг)."""
+    """Removes conflicts without comparing fees (load/reorg)."""
     clash = _conflicting_txs(tx)
     if clash:
         with MEMPOOL_LOCK:
@@ -2700,7 +2700,7 @@ def _drop_conflicts(tx: dict) -> list[str]:
 
 
 def _load_mempool():
-    """Читает мемпул с диска; лишнее сверх лимита отсекается по комиссии."""
+    """Reads the mempool from disk; excess over the limit is cut by fee."""
     path = _mempool_path()
     if not os.path.exists(path):
         return 0
@@ -2708,14 +2708,14 @@ def _load_mempool():
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! мемпул не прочитан ({e}) — начинаю с пустого")
+        print(f"[Master] ! mempool not read ({e}) - starting empty")
         return 0
     loaded = 0
     skipped = 0
     for tx in data if isinstance(data, list) else []:
-        # Файл мог быть подменён/устареть: форма проверяется так же, как на
-        # входе, иначе такая tx попадёт в блок-кандидат и навсегда его
-        # заблокирует (аудит-13, L-2).
+        # The file could be substituted/stale: the shape is checked the same way as on
+        # input, otherwise such a tx enters a candidate block and blocks it forever
+        # (audit 13, L-2).
         if chain_mod.tx_shape_problems(tx) or chain_mod.invalid_outputs(tx):
             skipped += 1
             continue
@@ -2730,7 +2730,7 @@ def _load_mempool():
         loaded += 1
 
     if skipped:
-        print(f"[Master] мемпул: пропущено {skipped} битых/чужих tx")
+        print(f"[Master] mempool: skipped {skipped} broken/foreign tx")
 
     if len(MEMPOOL) > MEMPOOL_MAX_TX or _mempool_bytes_locked() > MEMPOOL_MAX_BYTES:
         utxo = chain_mod.utxo_set(CONFIG["output_dir"])
@@ -2747,18 +2747,18 @@ def _load_mempool():
                         and _mempool_bytes_locked() <= MEMPOOL_MAX_BYTES):
                     break
                 _mempool_drop_locked(tid)
-        print(f"[Master] мемпул усечён до {MEMPOOL_MAX_TX} tx / "
-              f"{MEMPOOL_MAX_BYTES // (1024*1024)} МБ")
+        print(f"[Master] mempool trimmed to {MEMPOOL_MAX_TX} tx / "
+              f"{MEMPOOL_MAX_BYTES // (1024*1024)} MB")
 
     if loaded:
-        print(f"[Master] Мемпул восстановлен: {loaded} tx")
+        print(f"[Master] Mempool restored: {loaded} tx")
     return loaded
 
 
 def _prune_mempool(reason: str = "") -> int:
     """
-    Чистит мемпул после появления нового блока (своего или из сети):
-    если вход уже потрачен (tx попала в блок) или конфликтует — убираем.
+    Cleans the mempool after a new block appears (ours or from the network):
+    if an input is already spent (tx made it into a block) or conflicts - drop it.
     """
     with MEMPOOL_LOCK:
         items = list(MEMPOOL.items())
@@ -2782,17 +2782,17 @@ def _prune_mempool(reason: str = "") -> int:
             _mempool_drop_locked(tid)
     _save_mempool()
     suffix = f" ({reason})" if reason else ""
-    print(f"[Master] мемпул обновлён{suffix}: убрано {len(drop)} tx "
-          f"(попали в блок или конфликтуют)")
+    print(f"[Master] mempool updated{suffix}: removed {len(drop)} tx "
+          f"(included into a block or conflicting)")
     return len(drop)
 
 
 @app.get("/queue-status")
 def queue_status(request: Request = None):
-    """Сводка очереди. `active_details` — только локально.
+    """Queue summary. `active_details` - locally only.
 
-    Снаружи это адресная карта задач и воркеров: struct_id + возраст
-    (аудит-12, I-01).
+    Externally this is an address map of tasks and workers: struct_id + age
+    (audit 12, I-01).
     """
     local = True if request is None else _is_loopback_client(request)
     with task_queue_lock:
