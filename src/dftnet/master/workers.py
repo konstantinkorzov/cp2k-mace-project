@@ -1,0 +1,218 @@
+"""Worker registry: registration, sessions, capacity and forgetting.
+
+A worker_id is a public number (it appears in /queue-status and in blocks), so
+speaking for it requires a session issued at signed registration. Only session
+hashes are kept in memory - a master memory dump must not let anyone act as a
+worker.
+
+Everything the registry limits (how many workers, how many sessions, how long
+before a silent worker is forgotten) is passed on every call: the master keeps
+the env/config overrides.
+
+The object works on the containers of `AppState` and assumes the caller holds
+`task_queue_lock` for mutating operations.
+"""
+
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+
+
+class Overloaded(Exception):
+    """No room for a new worker even after eviction."""
+
+    def __init__(self, count: int, limit: int) -> None:
+        super().__init__(f"{count} workers, limit {limit}")
+        self.count = count
+        self.limit = limit
+
+
+class Workers:
+    """Registrations, sessions and the capacity policy."""
+
+    def __init__(self, state) -> None:
+        self.state = state
+        self.next_id = 1
+        # Per-IP registration window: keys are free, IPs are not.
+        self.reg_lock = threading.Lock()
+        self.reg_hits: dict = {}
+        self.reg_max_keys = 4096
+
+    # ---------------- registration rate ----------------
+
+    def reg_rate_ok(self, ip: str, limit: int, window: float) -> bool:
+        """Sliding window: at most `limit` registration requests per `window` from one IP."""
+        now = time.time()
+        key = str(ip or "?")
+        with self.reg_lock:
+            if len(self.reg_hits) > self.reg_max_keys:
+                for k, v in list(self.reg_hits.items()):
+                    if not v or now - v[-1] > window:
+                        self.reg_hits.pop(k, None)
+                while len(self.reg_hits) > self.reg_max_keys:
+                    self.reg_hits.pop(next(iter(self.reg_hits)), None)
+            hits = [t for t in self.reg_hits.get(key, []) if now - t < window]
+            if len(hits) >= limit:
+                self.reg_hits[key] = hits
+                return False
+            hits.append(now)
+            self.reg_hits[key] = hits
+        return True
+
+    def reset_reg_rate(self) -> None:
+        with self.reg_lock:
+            self.reg_hits.clear()
+
+    # ---------------- sessions ----------------
+
+    def session(self, worker_id: str, keep: int) -> str:
+        """
+        New session token. Only its sha256 is kept: a worker talks to several
+        masters at once, so old sessions live until new ones evict them.
+        """
+        token = secrets.token_urlsafe(32)
+        rec = self.state.registered_workers[worker_id]
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        sessions = rec.setdefault("sessions", [])
+        sessions.append(digest)
+        del sessions[:-keep]
+        return token
+
+    def check(self, worker_id: str, session: str | None,
+              now: float | None = None):
+        """(record, "") or (None, why), where why is unknown/no_session/bad_session."""
+        rec = self.state.registered_workers.get(worker_id)
+        if not rec:
+            return None, "unknown"
+        given = (session or "").strip()
+        if not given:
+            return None, "no_session"
+        digest = hashlib.sha256(given.encode("utf-8", "ignore")).hexdigest()
+        if not any(hmac.compare_digest(digest, s) for s in rec.get("sessions") or []):
+            # Brute-forcing a 256-bit token is pointless: the check compares two
+            # hashes, and the refusal must be clear rather than throttled.
+            return None, "bad_session"
+        rec["last_seen"] = now if now is not None else time.time()
+        return rec, ""
+
+    # ---------------- capacity ----------------
+
+    def evict(self, now: float, max_workers: int, forget_sec: float,
+              busy: set, drop, reasons) -> int:
+        """
+        Free room for new workers: first those silent longer than forget_sec,
+        then the oldest keyless ones, then the longest idle without a task
+        (a heartbeat keeps last_seen fresh, so signed idle workers used to fill
+        the table forever - audit 12, M-01). `drop(worker_id, reason)` unregisters
+        a worker and returns its tasks to the queue.
+        """
+        reason_silent, reason_keyless, reason_idle = reasons
+        reg = self.state.registered_workers
+        dropped = 0
+        for wid, rec in list(reg.items()):
+            if len(reg) < max_workers:
+                break
+            if now - float(rec.get("last_seen") or 0.0) > forget_sec:
+                drop(wid, reason_silent)
+                dropped += 1
+        if len(reg) >= max_workers:
+            for wid, rec in sorted(reg.items(),
+                                   key=lambda kv: float(kv[1].get("registered_at") or 0.0)):
+                if len(reg) < max_workers:
+                    break
+                if not rec.get("pubkey_hash"):
+                    drop(wid, reason_keyless)
+                    dropped += 1
+        if len(reg) >= max_workers:
+            for wid, _rec in sorted(reg.items(),
+                                    key=lambda kv: float(kv[1].get("last_seen") or 0.0)):
+                if len(reg) < max_workers:
+                    break
+                if wid in busy:
+                    continue
+                drop(wid, reason_idle)
+                dropped += 1
+        return dropped
+
+    def forget(self, worker_id: str):
+        """Unregister a worker and unlink its public key; returns the record."""
+        state = self.state
+        rec = state.registered_workers.pop(worker_id, None)
+        if not rec:
+            return None
+        pk = rec.get("pubkey_hash")
+        if pk and state.worker_by_pubkey.get(pk) == worker_id:
+            state.worker_by_pubkey.pop(pk, None)
+        return rec
+
+    def forget_dead(self, now: float, forget_sec: float) -> list:
+        """[(worker_id, silent_seconds)] for workers silent longer than forget_sec."""
+        reg = self.state.registered_workers
+        forgotten = []
+        for wid, rec in list(reg.items()):
+            last_seen = float(rec.get("last_seen") or 0.0)
+            if now - last_seen <= forget_sec:
+                continue
+            self.forget(wid)
+            forgotten.append((wid, int(now - last_seen)))
+        return forgotten
+
+    # ---------------- registration ----------------
+
+    def register(self, name, pubkey_hash, public_key, *, verified: bool,
+                 ip, now: float, max_workers: int, session_max: int,
+                 forget_sec: float, requeue, drop, reasons):
+        """
+        Register or reconnect a worker; returns the response body.
+
+        verified=True - the worker signed a one-time nonce. The HTTP layer accepts
+        only such registrations: without a signature worker_id would be free,
+        and with it - the right to DFT runs paid by the master.
+        """
+        reg = self.state.registered_workers
+        if verified and pubkey_hash and pubkey_hash in self.state.worker_by_pubkey:
+            worker_id = self.state.worker_by_pubkey[pubkey_hash]
+            rec = reg[worker_id]
+            rec.update({"last_seen": now,
+                        "name": name or rec.get("name"),
+                        "public_key": public_key or rec.get("public_key")})
+            if ip:
+                rec["ip"] = str(ip)
+            session = self.session(worker_id, session_max)
+            print(f"[Master] Worker {worker_id} reconnected "
+                  f"(pubkey {pubkey_hash[:12]}...)")
+            # The worker restarted: the task it held will never be computed.
+            moved = requeue(worker_id, reasons["restarted"]) if requeue else []
+            return {"status": "ok", "worker_id": worker_id, "known": True,
+                    "requeued": moved, "session": session}
+
+        if len(reg) >= max_workers:
+            busy = {info.get("worker_id") for info in self.state.active_tasks.values()}
+            self.evict(now, max_workers, forget_sec, busy, drop,
+                       (reasons["silent"], reasons["keyless"], reasons["idle"]))
+            if len(reg) >= max_workers:
+                raise Overloaded(len(reg), max_workers)
+
+        worker_id = f"worker_{self.next_id}"
+        self.next_id += 1
+        reg[worker_id] = {
+            "name": name,
+            "pubkey_hash": pubkey_hash,
+            "public_key": public_key,
+            "registered_at": now,
+            "last_seen": now,
+            "sessions": [],
+            # IP is needed by the acceptance quota: re-creating a key (new
+            # worker_id) must not bypass the limit from one machine.
+            "ip": str(ip or ""),
+        }
+        if verified and pubkey_hash:
+            self.state.worker_by_pubkey[pubkey_hash] = worker_id
+        session = self.session(worker_id, session_max)
+        print(f"[Master] Worker {worker_id} registered"
+              + (f" (name={name}, pubkey={pubkey_hash[:12]}...)"
+                 if pubkey_hash else " (no key)"))
+        return {"status": "ok", "worker_id": worker_id, "known": False,
+                "session": session}

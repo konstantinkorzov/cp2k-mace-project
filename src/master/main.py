@@ -91,6 +91,7 @@ from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
 from dftnet.master import state_quota
+from dftnet.master import workers
 
 try:                     # transport encryption requires cryptography
     import secure
@@ -121,6 +122,8 @@ _STATE = state.AppState()
 _MEMPOOL = mempool.Mempool()
 # Blob bookkeeping: which state files a block references, and the pending deletes.
 _BLOBS = blobs.Blobs()
+# Worker registry: sessions, capacity, forgetting (works on the state containers).
+_WORKERS = workers.Workers(_STATE)
 
 
 # ---------- CONSTANTS ----------
@@ -2340,7 +2343,6 @@ verifying_tasks = _STATE.verifying_tasks    # results being verified right now
 completed_tasks = _STATE.completed_tasks    # completed struct_ids
 failed_tasks = _STATE.failed_tasks          # finally rejected struct_ids
 
-next_worker_id = 1
 registered_workers = _STATE.registered_workers  # worker_id -> worker record
 worker_by_pubkey = _STATE.worker_by_pubkey      # pubkey_hash -> worker_id
 # Task issuing pause (controlled by master-cli.py)
@@ -2544,15 +2546,9 @@ class WorkerRegistration(BaseModel):
 
 
 # ---------- worker session: the right to speak for worker_id ----------
-_REG_IP_LOCK = threading.Lock()
-_REG_IP_HITS: dict[str, list[float]] = {}
-_REG_IP_MAX_KEYS = 4096
-
-
 def _reset_reg_rate():
     """Reset per-IP registration counters (tests, diagnostics)."""
-    with _REG_IP_LOCK:
-        _REG_IP_HITS.clear()
+    _WORKERS.reset_reg_rate()
 
 
 def _reg_rate_ok(ip: str) -> bool:
@@ -2560,37 +2556,12 @@ def _reg_rate_ok(ip: str) -> bool:
     Sliding window: at most REG_LIMIT_PER_IP registration requests per minute
     from one IP. Counted per IP, not per key: keys are free, IPs are not.
     """
-    now = time.time()
-    key = str(ip or "?")
-    with _REG_IP_LOCK:
-        if len(_REG_IP_HITS) > _REG_IP_MAX_KEYS:
-            for k, v in list(_REG_IP_HITS.items()):
-                if not v or now - v[-1] > REG_WINDOW_SEC:
-                    _REG_IP_HITS.pop(k, None)
-            while len(_REG_IP_HITS) > _REG_IP_MAX_KEYS:
-                _REG_IP_HITS.pop(next(iter(_REG_IP_HITS)), None)
-        hits = [t for t in _REG_IP_HITS.get(key, []) if now - t < REG_WINDOW_SEC]
-        if len(hits) >= REG_LIMIT_PER_IP:
-            _REG_IP_HITS[key] = hits
-            return False
-        hits.append(now)
-        _REG_IP_HITS[key] = hits
-    return True
+    return _WORKERS.reg_rate_ok(ip, REG_LIMIT_PER_IP, REG_WINDOW_SEC)
 
 
 def _session_add_locked(worker_id: str) -> str:
-    """
-    New worker session token. Only sha256 is kept in memory: a master memory
-    dump must not allow acting as the worker. Old sessions live until new ones
-    evict them - a worker talks to several masters at once.
-    """
-    token = secrets.token_urlsafe(32)
-    rec = registered_workers[worker_id]
-    digest = hashlib.sha256(token.encode("ascii")).hexdigest()
-    sessions = rec.setdefault("sessions", [])
-    sessions.append(digest)
-    del sessions[:-WORKER_SESSION_MAX]
-    return token
+    """New worker session token (only sha256 is remembered, see master.workers)."""
+    return _WORKERS.session(worker_id, WORKER_SESSION_MAX)
 
 
 def _auth_worker(worker_id: str, session: str | None) -> dict:
@@ -2601,72 +2572,35 @@ def _auth_worker(worker_id: str, session: str | None) -> dict:
     issued and no result accepted: otherwise anyone knowing the number could take
     the victim tasks, hold them with a heartbeat and stall the queue.
     """
-    rec = registered_workers.get(worker_id)
-    if not rec:
+    rec, why = _WORKERS.check(worker_id, session)
+    if rec is not None:
+        return rec
+    if why == "unknown":
         raise HTTPException(status_code=400,
                             detail=tr("Unknown worker. Register first."))
-    given = (session or "").strip()
-    if not given:
+    if why == "no_session":
         raise HTTPException(
             status_code=403,
             detail=tr("session is required: it is issued at signed registration "
                       "(GET /register-challenge -> POST /register-worker)"))
-    digest = hashlib.sha256(given.encode("utf-8", "ignore")).hexdigest()
-    if not any(hmac.compare_digest(digest, s) for s in rec.get("sessions") or []):
-        # Brute-forcing a 256-bit token is pointless, so throttling is not needed:
-        # the check compares two hashes, and the refusal must be clear.
-        raise HTTPException(status_code=403, detail=tr("invalid session"))
-    rec["last_seen"] = time.time()
-    return rec
+    raise HTTPException(status_code=403, detail=tr("invalid session"))
 
 
 def _drop_worker_locked(worker_id: str, reason: str) -> None:
     """Unregisters the worker; its tasks return to the queue."""
-    rec = registered_workers.pop(worker_id, None)
-    if not rec:
+    if _WORKERS.forget(worker_id) is None:
         return
-    pk = rec.get("pubkey_hash")
-    if pk and worker_by_pubkey.get(pk) == worker_id:
-        worker_by_pubkey.pop(pk, None)
     _requeue_worker_tasks(worker_id, trf("worker removed from the registry: "
                                         "{reason}", reason=reason))
 
 
 def _evict_workers_locked(now: float) -> int:
-    """
-    Frees room for new workers: first those silent longer than
-    WORKER_FORGET_SEC, then the oldest keyless ones.
-    """
-    dropped = 0
-    for wid, rec in list(registered_workers.items()):
-        if len(registered_workers) < MAX_REGISTERED_WORKERS:
-            break
-        if now - float(rec.get("last_seen") or 0.0) > WORKER_FORGET_SEC:
-            _drop_worker_locked(wid, tr("no connection"))
-            dropped += 1
-    if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-        for wid, rec in sorted(registered_workers.items(),
-                               key=lambda kv: float(kv[1].get("registered_at") or 0.0)):
-            if len(registered_workers) < MAX_REGISTERED_WORKERS:
-                break
-            if not rec.get("pubkey_hash"):
-                _drop_worker_locked(wid, tr("no key, master overloaded"))
-                dropped += 1
-    if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-        # 200 signed but idle workers filled the table forever
-        # (heartbeat refreshed last_seen). Evict those idle longest
-        # without active tasks - they re-register on the next heartbeat
-        # (audit 12, M-01).
-        busy = {info.get("worker_id") for info in active_tasks.values()}
-        for wid, rec in sorted(registered_workers.items(),
-                               key=lambda kv: float(kv[1].get("last_seen") or 0.0)):
-            if len(registered_workers) < MAX_REGISTERED_WORKERS:
-                break
-            if wid in busy:
-                continue
-            _drop_worker_locked(wid, tr("idle, master overloaded"))
-            dropped += 1
-    return dropped
+    """Frees room for new workers (see master.workers.evict)."""
+    busy = {info.get("worker_id") for info in active_tasks.values()}
+    return _WORKERS.evict(now, MAX_REGISTERED_WORKERS, WORKER_FORGET_SEC, busy,
+                          _drop_worker_locked,
+                          (tr("no connection"), tr("no key, master overloaded"),
+                           tr("idle, master overloaded")))
 
 
 def _register_worker(name: str | None, pubkey_hash: str | None,
@@ -2677,57 +2611,26 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
 
     verified=True - the worker signed a one-time nonce. The HTTP layer accepts
     only such registrations: without a signature worker_id would be free,
-    and with it - the right to DFT runs paid by the master.
+    and with it - the right to DFT runs paid by the master. The registry itself
+    lives in master.workers; the env/config limits are passed on every call.
     """
-    global next_worker_id
     with task_queue_lock:
-        now = time.time()
-        if verified and pubkey_hash and pubkey_hash in worker_by_pubkey:
-            worker_id = worker_by_pubkey[pubkey_hash]
-            rec = registered_workers[worker_id]
-            rec.update({"last_seen": now,
-                        "name": name or rec.get("name"),
-                        "public_key": public_key or rec.get("public_key")})
-            if ip:
-                rec["ip"] = str(ip)
-            session = _session_add_locked(worker_id)
-            print(f"[Master] Worker {worker_id} reconnected (pubkey {pubkey_hash[:12]}...)")
-            # The worker restarted: the task it held will never be computed
-            moved = (_requeue_worker_tasks(worker_id, tr("worker restarted"))
-                     if requeue else [])
-            return {"status": "ok", "worker_id": worker_id, "known": True,
-                    "requeued": moved, "session": session}
-
-        if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-            _evict_workers_locked(now)
-            if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-                print(f"[Master] FAIL registration refused: {len(registered_workers)} "
-                      f"workers, limit {MAX_REGISTERED_WORKERS}")
-                raise HTTPException(
-                    status_code=503,
-                    detail=tr("master is overloaded with workers: retry later"))
-
-        worker_id = f"worker_{next_worker_id}"
-        next_worker_id += 1
-        registered_workers[worker_id] = {
-            "name": name,
-            "pubkey_hash": pubkey_hash,
-            "public_key": public_key,
-            "registered_at": now,
-            "last_seen": now,
-            "sessions": [],
-            # IP is needed by the acceptance quota: re-creating a key (new worker_id)
-            # must not bypass the limit from one machine.
-            "ip": str(ip or ""),
-        }
-        if verified and pubkey_hash:
-            worker_by_pubkey[pubkey_hash] = worker_id
-        session = _session_add_locked(worker_id)
-
-        print(f"[Master] Worker {worker_id} registered"
-                            + (f" (name={name}, pubkey={pubkey_hash[:12]}...)" if pubkey_hash else " (no key)"))
-        return {"status": "ok", "worker_id": worker_id, "known": False,
-                "session": session}
+        try:
+            return _WORKERS.register(
+                name, pubkey_hash, public_key, verified=verified, ip=ip,
+                now=time.time(), max_workers=MAX_REGISTERED_WORKERS,
+                session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
+                requeue=_requeue_worker_tasks, drop=_drop_worker_locked,
+                reasons={"restarted": tr("worker restarted"),
+                         "silent": tr("no connection"),
+                         "keyless": tr("no key, master overloaded"),
+                         "idle": tr("idle, master overloaded")})
+        except workers.Overloaded as e:
+            print(f"[Master] FAIL registration refused: {e.count} workers, "
+                  f"limit {e.limit}")
+            raise HTTPException(
+                status_code=503,
+                detail=tr("master is overloaded with workers: retry later"))
 
 
 @app.get("/register-challenge")
@@ -2812,19 +2715,11 @@ def _expire_tasks(now: float | None = None) -> list[str]:
 def _forget_dead_workers(now: float | None = None) -> list[str]:
     """Forgets workers silent longer than WORKER_FORGET_SEC (the list is freed)."""
     now = now if now is not None else time.time()
-    forgotten: list[str] = []
     with task_queue_lock:
-        for wid, rec in list(registered_workers.items()):
-            last_seen = float(rec.get("last_seen") or 0.0)
-            if now - last_seen <= WORKER_FORGET_SEC:
-                continue
-            registered_workers.pop(wid, None)
-            for pk, mapped in list(worker_by_pubkey.items()):
-                if mapped == wid:
-                    worker_by_pubkey.pop(pk, None)
-            forgotten.append(wid)
-            print(f"[Master] Worker {wid} forgotten: no contact for {int(now - last_seen)} s")
-    return forgotten
+        gone = _WORKERS.forget_dead(now, WORKER_FORGET_SEC)
+    for wid, silent in gone:
+        print(f"[Master] Worker {wid} forgotten: no contact for {silent} s")
+    return [wid for wid, _silent in gone]
 
 
 def _watchdog_loop(interval: int = 30):
