@@ -1,0 +1,143 @@
+"""Acceptance quotas: per worker, per IP and per node, plus the Sybil pool.
+
+The state lives in an object; limits are passed on every call, so the master's
+environment/config overrides keep working without hidden globals here.
+"""
+
+from dataclasses import dataclass
+import threading
+import time
+
+
+@dataclass(frozen=True)
+class Limits:
+    verify_hour: int          # own tasks, per worker
+    ready_hour: int           # foreign frames, per worker
+    total_hour: int           # whole node, both paths
+    per_ip_hour: int          # one address, both paths
+    new_ready: int            # keys without history: ready path
+    new_verify: int           # keys without history: own tasks
+    new_total: int            # keys without history: whole node
+    new_ip: int               # keys without history: one address
+
+
+class QuotaState:
+    """Sliding one-hour windows for acceptance attempts."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._hits: dict[str, list[float]] = {}
+        self._ip_hits: dict[str, list[float]] = {}
+        self._total: list[float] = []
+        self._new_total: list[float] = []
+        self._new_ip: dict[str, list[float]] = {}
+
+    # Read-only aliases for diagnostics and tests: the very same objects,
+    # so poking them pokes the live state (no hidden copy).
+    @property
+    def hits(self) -> dict[str, list[float]]:
+        return self._hits
+
+    @property
+    def ip_hits(self) -> dict[str, list[float]]:
+        return self._ip_hits
+
+    @property
+    def total(self) -> list[float]:
+        return self._total
+
+    @property
+    def new_total(self) -> list[float]:
+        return self._new_total
+
+    @property
+    def new_ip(self) -> dict[str, list[float]]:
+        return self._new_ip
+
+    def reset(self) -> None:
+        with self._lock:
+            self._hits.clear()
+            self._ip_hits.clear()
+            self._total.clear()
+            self._new_total.clear()
+            self._new_ip.clear()
+
+    @staticmethod
+    def _window(hits: list[float], now: float) -> list[float]:
+        return [t for t in hits if now - t < 3600]
+
+    def allow(self, worker_id: str, kind: str, *, trusted: bool, ip: str,
+              limits: Limits, now: float | None = None) -> bool:
+        per_hour = limits.ready_hour if kind == "ready" else limits.verify_hour
+        if not trusted:
+            per_hour = min(per_hour,
+                           limits.new_ready if kind == "ready" else limits.new_verify)
+        key = f"{kind}:{worker_id}"
+        now = time.time() if now is None else now
+        ip = str(ip or "")
+        with self._lock:
+            hits = self._window(self._hits.get(key, []), now)
+            total = self._window(self._total, now)
+            ip_hits = self._window(self._ip_hits.get(ip, []), now) if ip else []
+            new_total = self._window(self._new_total, now)
+            new_ip = self._window(self._new_ip.get(ip, []), now) if ip else []
+            over = (len(hits) >= per_hour
+                    or len(total) >= limits.total_hour
+                    or (bool(ip) and len(ip_hits) >= limits.per_ip_hour))
+            if not trusted:
+                over = over or (len(new_total) >= limits.new_total
+                                or (bool(ip) and len(new_ip) >= limits.new_ip))
+            if over:
+                # clean the windows, but do NOT record an attempt
+                self._remember(key, hits, ip, ip_hits, total, new_total, new_ip, now)
+                return False
+            hits.append(now)
+            total.append(now)
+            if ip:
+                ip_hits.append(now)
+            if not trusted:
+                new_total.append(now)
+                if ip:
+                    new_ip.append(now)
+            self._remember(key, hits, ip, ip_hits, total, new_total, new_ip, now)
+            return True
+
+    def _remember(self, key: str, hits: list[float], ip: str,
+                  ip_hits: list[float], total: list[float],
+                  new_total: list[float], new_ip: list[float],
+                  now: float) -> None:
+        """Save the windows without letting dicts grow with worker/IP count."""
+        if hits:
+            self._hits[key] = hits
+        else:
+            self._hits.pop(key, None)
+        self._total[:] = total
+        if ip:
+            if ip_hits:
+                self._ip_hits[ip] = ip_hits
+            else:
+                self._ip_hits.pop(ip, None)
+        self._new_total[:] = new_total
+        if ip:
+            if new_ip:
+                self._new_ip[ip] = new_ip
+            else:
+                self._new_ip.pop(ip, None)
+        for k, v in list(self._hits.items()):
+            if not v or now - max(v) >= 3600:
+                self._hits.pop(k, None)
+        for k, v in list(self._ip_hits.items()):
+            if not v or now - max(v) >= 3600:
+                self._ip_hits.pop(k, None)
+        for k, v in list(self._new_ip.items()):
+            if not v or now - max(v) >= 3600:
+                self._new_ip.pop(k, None)
+        # Hard cap: an attacker must not grow the dictionaries without bound.
+        if len(self._hits) > 4096:
+            for k, _v in sorted(self._hits.items(),
+                                key=lambda kv: max(kv[1]) if kv[1] else 0)[:1024]:
+                self._hits.pop(k, None)
+        if len(self._ip_hits) > 4096:
+            for k, _v in sorted(self._ip_hits.items(),
+                                key=lambda kv: max(kv[1]) if kv[1] else 0)[:1024]:
+                self._ip_hits.pop(k, None)

@@ -86,6 +86,7 @@ import cp2k_runner
 import consensus
 import reasons as rc
 from dftnet.master import peer_budget
+from dftnet.master import quotas
 
 try:                     # transport encryption requires cryptography
     import secure
@@ -3395,12 +3396,7 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
 
 # ---------- ready acceptance: quota, dedup, head binding ----------
 _READY_LOCK = threading.Lock()
-_READY_HITS: dict[str, list[float]] = {}
-_READY_HITS_IP: dict[str, list[float]] = {}
-_READY_HITS_ALL: list[float] = []
 # Attempts of keys without history get separate windows (Sybil budget, M-01).
-_NEW_KEY_HITS_ALL: list[float] = []
-_NEW_KEY_HITS_IP: dict[str, list[float]] = {}
 _READY_SEEN: dict[str, float] = {}
 _READY_SEEN_MAX = 20000
 QUOTA_WINDOW_SEC = 3600
@@ -3409,17 +3405,11 @@ QUOTA_MAX_KEYS = 4096
 
 def _reset_ready_quota():
     """Reset quotas and ready dedup (tests, diagnostics)."""
+    _QUOTA.reset()
     with _READY_LOCK:
-        _READY_HITS.clear()
-        _READY_HITS_IP.clear()
-        _READY_HITS_ALL[:] = []
-        _NEW_KEY_HITS_ALL[:] = []
-        _NEW_KEY_HITS_IP.clear()
         _READY_SEEN.clear()
 
 
-def _quota_window(hits: list[float], now: float) -> list[float]:
-    return [t for t in hits if now - t < QUOTA_WINDOW_SEC]
 
 
 # Peer block recomputation is the most expensive node check: a peer is self-
@@ -3544,95 +3534,37 @@ def _note_worker_accepted(worker_id: str) -> None:
         _save_worker_history(data)
 
 
+_QUOTA = quotas.QuotaState()
+# Compatibility aliases: the same objects as the quota state (tests and
+# diagnostics used to reach into the module globals).
+_READY_HITS = _QUOTA.hits
+_READY_HITS_IP = _QUOTA.ip_hits
+_READY_HITS_ALL = _QUOTA.total
+_NEW_KEY_HITS_ALL = _QUOTA.new_total
+_NEW_KEY_HITS_IP = _QUOTA.new_ip
+
+
+def _quota_limits() -> quotas.Limits:
+    return quotas.Limits(
+        verify_hour=VERIFY_QUOTA_PER_HOUR,
+        ready_hour=READY_QUOTA_PER_HOUR,
+        total_hour=READY_QUOTA_TOTAL_PER_HOUR,
+        per_ip_hour=READY_QUOTA_PER_IP_PER_HOUR,
+        new_ready=NEW_KEY_READY_PER_HOUR,
+        new_verify=NEW_KEY_VERIFY_PER_HOUR,
+        new_total=NEW_KEY_TOTAL_PER_HOUR,
+        new_ip=NEW_KEY_IP_PER_HOUR,
+    )
+
+
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
-    """Acceptance quota: worker (by path kind), IP and the whole node.
-
-    Every acceptance is a CP2K run, so the node and IP budgets are shared by both
-    paths (ready and normal): otherwise the normal path would bypass any limit.
-    The per-worker window is its own: ready (foreign frames) and normal (own tasks)
-    cost the master differently.
-
-    A key without history (no accepted block) gets a small window and a small
-    shared pool - the Sybil budget (audit 20, M-01). The rest of the hourly
-    budget is reserved for keys with history: no matter how many free keys are
-    created, they can burn no more than NEW_KEY_*.
-    """
-    trusted = _worker_has_history(worker_id)
-    per_hour = READY_QUOTA_PER_HOUR if kind == "ready" else VERIFY_QUOTA_PER_HOUR
-    if not trusted:
-        per_hour = min(per_hour, NEW_KEY_READY_PER_HOUR if kind == "ready"
-                       else NEW_KEY_VERIFY_PER_HOUR)
-    key = f"{kind}:{worker_id}"
-    now = time.time()
+    """Acceptance quota: worker (by path kind), IP and the whole node."""
     wid = str(worker_id)
     ip = str((registered_workers.get(wid) or {}).get("ip") or "")
-    with _READY_LOCK:
-        hits = _quota_window(_READY_HITS.get(key, []), now)
-        total = _quota_window(_READY_HITS_ALL, now)
-        ip_hits = _quota_window(_READY_HITS_IP.get(ip, []), now) if ip else []
-        new_total = _quota_window(_NEW_KEY_HITS_ALL, now)
-        new_ip = _quota_window(_NEW_KEY_HITS_IP.get(ip, []), now) if ip else []
-        over = (len(hits) >= per_hour
-                or len(total) >= READY_QUOTA_TOTAL_PER_HOUR
-                or (bool(ip) and len(ip_hits) >= READY_QUOTA_PER_IP_PER_HOUR))
-        if not trusted:
-            over = over or (len(new_total) >= NEW_KEY_TOTAL_PER_HOUR
-                            or (bool(ip) and len(new_ip) >= NEW_KEY_IP_PER_HOUR))
-        if over:
-            # clean windows, but do NOT record an attempt
-            _remember_quota(key, hits, ip, ip_hits, total, new_total, new_ip)
-            return False
-        hits.append(now)
-        total.append(now)
-        if ip:
-            ip_hits.append(now)
-        if not trusted:
-            new_total.append(now)
-            if ip:
-                new_ip.append(now)
-        _remember_quota(key, hits, ip, ip_hits, total, new_total, new_ip)
-    return True
+    return _QUOTA.allow(wid, kind, trusted=_worker_has_history(wid),
+                        ip=ip, limits=_quota_limits())
 
 
-def _remember_quota(key: str, hits: list[float], ip: str,
-                    ip_hits: list[float], total: list[float],
-                    new_total: list[float] | None = None,
-                    new_ip: list[float] | None = None) -> None:
-    """Saves quota windows without letting dicts grow with worker/IP count.
-
-    Previously a record was created per worker forever (audit 7, L4):
-    empty windows are removed now, and old ones are evicted on overflow.
-    """
-    if hits:
-        _READY_HITS[key] = hits
-    else:
-        _READY_HITS.pop(key, None)
-    _READY_HITS_ALL[:] = total
-    if ip:
-        if ip_hits:
-            _READY_HITS_IP[ip] = ip_hits
-        else:
-            _READY_HITS_IP.pop(ip, None)
-    if new_total is not None:
-        _NEW_KEY_HITS_ALL[:] = new_total
-    if ip and new_ip is not None:
-        if new_ip:
-            _NEW_KEY_HITS_IP[ip] = new_ip
-        else:
-            _NEW_KEY_HITS_IP.pop(ip, None)
-    # Expired windows are always pruned: the dict must not keep a record per
-    # worker/IP forever (audit 7, L4). The cost is walking a few hundred keys per
-    # acceptance (and an acceptance costs a CP2K run).
-    now = time.time()
-    for k, v in list(_READY_HITS.items()):
-        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
-            _READY_HITS.pop(k, None)
-    for k, v in list(_READY_HITS_IP.items()):
-        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
-            _READY_HITS_IP.pop(k, None)
-    for k, v in list(_NEW_KEY_HITS_IP.items()):
-        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
-            _NEW_KEY_HITS_IP.pop(k, None)
 
 
 def _ready_quota_ok(worker_id: str) -> bool:
