@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-webwallet.py — JSON-обёртка над кошельком для веб-панели.
+webwallet.py - JSON wrapper over the wallet for the web panel.
 
-Повторяет логику wallet.py (find_by_password → адреса → балансы → транзакции
-с числом подтверждений), но отдаёт результат в JSON, чтобы страница могла
-рисовать таблицы сама.
+Repeats the logic of wallet.py (find_by_password -> addresses -> balances ->
+transactions with confirmations) but returns JSON so the page can draw tables
+itself.
 
-Примеры:
+Examples:
     python3 src/wallet/webwallet.py info --password master --results-root results
     python3 src/wallet/webwallet.py info --password-env WEBUI_WALLET_PASSWORD
     python3 src/wallet/webwallet.py send --password master --to <addr> --amount 5 \
@@ -21,10 +21,10 @@ import sys
 
 import requests
 
-# Раскладка: файл лежит в src/<роль>/, общие модули (chain, consensus,
-# cp2k_runner, crypto…) — в корне src. Точка входа добавляет корень src и
-# соседние пакеты, чтобы bare-импорты работали и при запуске файла напрямую,
-# и при импорте из другого пакета.
+# Layout: this file lives in src/<role>/, the shared modules (chain, consensus,
+# cp2k_runner, crypto...) are in the src root. The entry point adds the src root
+# and the sibling packages so that bare imports work both when running the file
+# directly and when importing from another package.
 _SRC_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
            os.path.join(_SRC_DIR, "worker"), os.path.join(_SRC_DIR, "wallet")):
@@ -36,9 +36,9 @@ import money
 import wallet_store
 from wallet import _element, _transactions
 
-# src/wallet/webwallet.py -> src/wallet -> src -> корень репо
+# src/wallet/webwallet.py -> src/wallet -> src -> repo root
 _HERE = os.path.dirname(os.path.abspath(__file__))
-# src/<роль>/<файл>.py или плоская копия в песочнице тестов
+# src/<role>/<file>.py or a flat copy in the test sandbox
 _SRC_DIR = (_HERE if os.path.basename(_HERE) not in
             ("master", "worker", "wallet") else os.path.dirname(_HERE))
 PROJECT_ROOT = os.path.dirname(_SRC_DIR)
@@ -69,7 +69,7 @@ def _password(args) -> str:
 
 
 def _master_chain(url: str) -> str | None:
-    """Имя цепочки (элемента) мастера или None, если он не ответил."""
+    """Chain (element) name of the master, or None if it did not answer."""
     try:
         r = requests.get(url + "/chain/height", timeout=3)
         if r.status_code != 200:
@@ -81,11 +81,11 @@ def _master_chain(url: str) -> str | None:
 
 def _mempool(masters: list[str] | None, element: str | None = None) -> dict:
     """
-    Объединённый мемпул мастеров ОДНОЙ цепочки: txid -> tx.
+    Merged mempool of masters of ONE chain: txid -> tx.
 
-    Один адрес живёт во всех цепочках (Cu, Fe, Al2O3), поэтому без фильтра по
-    элементу в кошелёк меди попадали бы неподтверждённые переводы из цепочки
-    железа — как будто медь можно тратить железом.
+    One address lives in every chain (Cu, Fe, Al2O3), so without the element
+    filter unconfirmed transfers from the iron chain would land in the copper
+    wallet - as if copper could be spent as iron.
     """
     out = {}
     for url in masters or []:
@@ -97,8 +97,9 @@ def _mempool(masters: list[str] | None, element: str | None = None) -> dict:
             if remote is not None and remote != element:
                 continue
         try:
-            # full=1: клиент локальный (панель на том же узле), а мастер
-            # отдаёт тела только loopback-клиенту (аудит-19, M-06).
+            # full=1: the client is local (the panel on the same node), and
+            # the master serves bodies only to a loopback client (audit 19,
+            # M-06).
             r = requests.get(url + "/tx/mempool?full=1", timeout=5)
             if r.status_code != 200:
                 continue
@@ -111,7 +112,7 @@ def _mempool(masters: list[str] | None, element: str | None = None) -> dict:
 
 
 def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
-    """Неподтверждённые транзакции, затрагивающие адреса кошелька."""
+    """Unconfirmed transactions touching wallet addresses."""
     rows = []
     for tid, tx in txs.items():
         received = sum(int(o.get("value") or 0)
@@ -143,7 +144,7 @@ def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
 
 def _masters_info(masters: list[str] | None,
                   element: str | None = None) -> list[dict]:
-    """Живые мастера выбранной цепочки (мастера других элементов не считаем)."""
+    """Live masters of the selected chain (masters of other elements ignored)."""
     out = []
     for url in masters or []:
         url = str(url).rstrip("/")
@@ -162,25 +163,25 @@ def _masters_info(masters: list[str] | None,
 
 
 ELEMENT_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
-# Чем каталог отличается от служебного (worker_logs и т.п.): это цепочка.
+# What distinguishes a chain directory from a service one (worker_logs etc.):
 CHAIN_MARKERS = ("blocks", "blobs", "frames", "checkup", "mempool.json")
 
 
 def _chain_dir(root: str, element: str | None) -> tuple[str, str]:
     """
-    Каталог цепочки выбранного элемента: results/<element>.
+    Chain directory of the selected element: results/<element>.
 
-    Один элемент (система) — одна цепочка со своим генезисом, UTXO и высотой.
-    Пусто — берём систему из config.json (system.name).
+    One element (system) is one chain with its own genesis, UTXO and height.
+    Empty - take the system from config.json (system.name).
     """
     name = str(element or _element()).strip()
     if not ELEMENT_RE.match(name) or name in (".", ".."):
-        raise ValueError(f"недопустимое имя элемента: {name!r}")
+        raise ValueError(f"invalid element name: {name!r}")
     return name, os.path.join(_root(root), name)
 
 
 def list_chains(root: str) -> dict:
-    """Доступные цепочки (элементы) в каталоге результатов и их высота."""
+    """Available chains (elements) in the results directory and their height."""
     root = _root(root)
     current = _element()
     out = []
@@ -204,7 +205,7 @@ def list_chains(root: str) -> dict:
 
 
 def list_wallets(root: str) -> dict:
-    """Имена кошельков для панели (без секретов: имя — не тайна)."""
+    """Wallet names for the panel (no secrets: a name is not a secret)."""
     root = _root(root)
     db_path = os.path.join(root, "keys.db")
     if not os.path.exists(db_path):
@@ -214,7 +215,7 @@ def list_wallets(root: str) -> dict:
 
 
 def create_wallet(root: str, name: str, password: str) -> dict:
-    """Явное создание кошелька из панели. Автосоздания нигде нет."""
+    """Explicit wallet creation from the panel. There is no auto-creation."""
     root = _root(root)
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     try:
@@ -230,15 +231,16 @@ def collect(root: str, name: str, password: str, confirmations: int,
             masters: list[str] | None = None,
             element: str | None = None) -> dict:
     """
-    Кошелёк по имени и паролю в выбранной цепочке.
+    Wallet by name and password in the selected chain.
 
-    Кошелёк — самостоятельная сущность: роли у него нет. Имя — идентификатор
-    (можно иметь несколько кошельков с одним паролем), пароль — ключ.
+    A wallet is a self-contained entity: it has no role. The name is the
+    identifier (several wallets may share one password), the password is the
+    key.
     """
     root = _root(root)
     db_path = os.path.join(root, "keys.db")
     if not os.path.exists(db_path):
-        return {"ok": False, "error": f"нет базы кошельков: {db_path}",
+        return {"ok": False, "error": f"no wallet database: {db_path}",
                 "root": root, "wallet": None}
 
     try:
@@ -272,7 +274,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
             txs = _transactions(element_dir, addresses)
         except Exception:  # noqa: BLE001
             txs = []
-        # неподтверждённые — сверху
+        # unconfirmed on top
         txs = _mempool_rows(mempool, index, addresses) + txs
 
     totals = {"available": 0.0, "pending": 0.0, "total": 0.0}
@@ -280,7 +282,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
         for key in totals:
             totals[key] += int(b.get(key) or 0)
 
-    # Мемпул блокирует потраченные выходы и добавляет будущие поступления.
+    # The mempool locks spent outputs and adds future inflows.
     locked = sum(t["sent"] for t in txs if t.get("mempool"))
     incoming = sum(t["received"] for t in txs if t.get("mempool"))
     if locked or incoming:
@@ -303,7 +305,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
 
 
 def _outputs_index(element_dir: str) -> dict:
-    """(txid, vout) -> (адрес, сумма) по всем блокам — чтобы показать, откуда пришли входы."""
+    """(txid, vout) -> (address, value) over all blocks - to show input sources."""
     index = {}
     for b in chain.list_blocks(element_dir):
         try:
@@ -361,14 +363,14 @@ def _tx_payload(tx: dict, index: dict, block: int | None,
 
 def tx_details(root: str, txid: str, masters: list[str] | None = None,
                element: str | None = None) -> dict:
-    """Полная информация о транзакции из блока: входы с адресами, выходы, комиссия."""
+    """Full transaction info from a block: inputs with addresses, outputs, fee."""
     root = _root(root)
     try:
         element, element_dir = _chain_dir(root, element)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     if not os.path.isdir(element_dir):
-        return {"ok": False, "error": f"нет каталога {element_dir}"}
+        return {"ok": False, "error": f"no directory {element_dir}"}
 
     tip = chain.next_seq(element_dir) - 1
     index = _outputs_index(element_dir)
@@ -412,7 +414,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
 
             return _tx_payload(tx, index, b["seq"], max(0, tip - b["seq"] + 1))
 
-    # не нашли в блоках — ищем в мемпулах известных мастеров
+    # not found in blocks - look in the mempools of known masters
     for tid, tx in _mempool(masters, element).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
@@ -420,12 +422,13 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             return payload
 
     return {"ok": False,
-            "error": "транзакция не найдена ни в блоках, ни в мемпуле известных мастеров"}
+            "error": "transaction not found in blocks or in the mempool of "
+                     "known masters"}
 
 
 def locked_utxos(masters: list[str] | None,
                  element: str | None = None) -> set[tuple[str, int]]:
-    """Выходы, уже потраченные в мемпулах: их нельзя тратить второй раз."""
+    """Outputs already spent in mempools: they must not be spent again."""
     locked = set()
     for tx in _mempool(masters, element).values():
         for i in tx.get("inputs", []):
@@ -447,13 +450,13 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
     except ValueError as e:
         return {"ok": False, "error": str(e)}
     if not os.path.isdir(element_dir):
-        return {"ok": False, "error": f"нет цепочки {element}: {element_dir}"}
+        return {"ok": False, "error": f"no chain {element}: {element_dir}"}
 
     if policy is None:
         if not chain.is_address(str(to or "")):
             return {"ok": False,
-                    "error": "адрес получателя должен быть dft1… (bech32 "
-                             "с контрольной суммой), либо задайте policy"}
+                    "error": "recipient address must be dft1... (bech32 with "
+                             "a checksum), or pass a policy"}
         policy = {"type": "p2pkh", "address": str(to)}
     problems = chain.policy_problems(policy)
     if problems:
@@ -469,9 +472,9 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         try:
             raw = bytes.fromhex(str(preimage).strip().lower())
         except ValueError:
-            return {"ok": False, "error": "preimage должен быть 32 байта hex"}
+            return {"ok": False, "error": "preimage must be 32 bytes of hex"}
         if len(raw) != 32:
-            return {"ok": False, "error": "preimage должен быть 32 байта hex"}
+            return {"ok": False, "error": "preimage must be 32 bytes of hex"}
         secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
     tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
@@ -480,8 +483,8 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
                                      include=spend)
     if tx is None:
         return {"ok": False,
-                "error": "недостаточно подтверждённых средств (часть может быть "
-                         "заблокирована неподтверждёнными транзакциями)"}
+                "error": "not enough confirmed funds (part may be locked by "
+                         "unconfirmed transactions)"}
 
     accepted_by = []
     attempts = []
@@ -507,7 +510,7 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
 
 
 def change_password(root: str, name: str, old: str, new: str) -> dict:
-    """Смена пароля одного кошелька (другие кошельки не затрагиваются)."""
+    """Change the password of one wallet (other wallets are unaffected)."""
     root = _root(root)
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     try:
@@ -519,7 +522,7 @@ def change_password(root: str, name: str, old: str, new: str) -> dict:
 
 
 def new_address(root: str, name: str, password: str) -> dict:
-    """Новый адрес (ключ) в указанном кошельке."""
+    """A new address (key) inside the given wallet."""
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     try:
         wallet = wallet_store.open_wallet(conn, name, password)
@@ -536,7 +539,7 @@ def new_address(root: str, name: str, password: str) -> dict:
 
 
 def _parse_spend(text) -> list[tuple[str, int]] | None:
-    """TXID:VOUT[,TXID:VOUT] -> список ключей UTXO (None — без ограничения)."""
+    """TXID:VOUT[,TXID:VOUT] -> list of UTXO keys (None - no restriction)."""
     if not text:
         return None
     out = []
@@ -553,32 +556,32 @@ def _parse_spend(text) -> list[tuple[str, int]] | None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="JSON-кошелёк для веб-панели")
+    ap = argparse.ArgumentParser(description="JSON wallet for the web panel")
     ap.add_argument("action",
                     choices=["list", "create", "info", "send", "passwd",
                              "tx", "newkey", "chains"])
     ap.add_argument("--name", default=None,
-                    help="имя кошелька (нужно для info/send/passwd/newkey)")
+                    help="wallet name (required for info/send/passwd/newkey)")
     ap.add_argument("--password", default=None,
-                    help="виден в ps/истории оболочки; лучше --password-env")
+                    help="visible in ps/shell history; prefer --password-env")
     ap.add_argument("--password-env", default="WEBUI_WALLET_PASSWORD")
     ap.add_argument("--results-root", default=DEFAULT_ROOT)
     ap.add_argument("--element", "--system", dest="element", default=None,
-                    help="элемент/система: цепочка results/<element> "
-                         "(по умолчанию system.name из config.json)")
+                    help="element/system: chain results/<element> "
+                         "(default: system.name from config.json)")
     ap.add_argument("--confirmations", type=int, default=None)
     ap.add_argument("--to", default=None)
     ap.add_argument("--policy", default=None,
-                    help="JSON policy получателя (p2pkh/m_of_n/timelock/"
+                    help="recipient policy JSON (p2pkh/m_of_n/timelock/"
                          "hashlock/or)")
     ap.add_argument("--preimage", default=None,
-                    help="секрет для траты hashlock-выхода (32 байта hex)")
+                    help="secret for spending a hashlock output (32 bytes hex)")
     ap.add_argument("--spend", default=None,
-                    help="TXID:VOUT[,TXID:VOUT] — обязательные входы")
+                    help="TXID:VOUT[,TXID:VOUT] - mandatory inputs")
     ap.add_argument("--amount", default="0",
-                    help=f"сумма в {money.TICKER} (например 12.5)")
+                    help=f"amount in {money.TICKER} (for example 12.5)")
     ap.add_argument("--fee", default=None,
-                    help=f"комиссия в {money.TICKER} (по умолчанию "
+                    help=f"fee in {money.TICKER} (default "
                          f"{money.fmt(chain.DEFAULT_FEE)})")
     ap.add_argument("--change-to", default=None)
     ap.add_argument("--txid", default=None)
@@ -596,7 +599,8 @@ def main() -> int:
 
     if args.action == "create":
         if not args.name:
-            print(json.dumps({"ok": False, "error": "нужен --name"}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": "--name is required"},
+                             ensure_ascii=False))
             return 2
         result = create_wallet(args.results_root, args.name, password)
         print(json.dumps(result, ensure_ascii=False))
@@ -613,7 +617,8 @@ def main() -> int:
                          masters=masters, element=args.element)
     elif args.action == "tx":
         if not args.txid:
-            print(json.dumps({"ok": False, "error": "нужен --txid"}, ensure_ascii=False))
+            print(json.dumps({"ok": False, "error": "--txid is required"},
+                             ensure_ascii=False))
             return 2
         result = tx_details(args.results_root, args.txid,
                             masters=[m for m in (args.master or []) if m],
@@ -631,12 +636,12 @@ def main() -> int:
         policy = json.loads(args.policy) if args.policy else None
         if (not args.to and not policy) or amount_units <= 0:
             print(json.dumps({"ok": False,
-                              "error": f"нужны --to и --amount > 0 (в {money.TICKER})"},
+                              "error": f"--to and --amount > 0 are required "
+                                       f"(in {money.TICKER})"},
                              ensure_ascii=False))
             return 2
         if fee_units < 0:
-            print(json.dumps({"ok": False, "error": "комиссия не может быть "
-                                                    "отрицательной"},
+            print(json.dumps({"ok": False, "error": "fee cannot be negative"},
                              ensure_ascii=False))
             return 2
         masters = [m for m in (args.master or [os.environ.get(
@@ -648,7 +653,7 @@ def main() -> int:
                       spend=_parse_spend(args.spend))
     else:
         if not args.change_to:
-            print(json.dumps({"ok": False, "error": "нужен --change-to"},
+            print(json.dumps({"ok": False, "error": "--change-to is required"},
                              ensure_ascii=False))
             return 2
         result = change_password(args.results_root, args.name, password,
