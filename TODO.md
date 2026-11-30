@@ -23,7 +23,7 @@
 |---|---|---|
 | `src/master/main.py` | 0 | готово |
 | `test/test_zero_trust.py` | 1 124 | метки проверок и фикстуры — английский; сравнения текста заменить кодами причин |
-| `index.ejs` | 274 | i18n панели: `EN | RU` в шапке, cookie `lang`, строки из `locales/ru.json` |
+| `index.ejs` | 0 | готово: английские ключи, `T()`/`t()`, `src/webserver/i18n.js`, cookie `lang` |
 | `test/check_project.py` | 160 | сообщения и шаги — английский |
 | `test/attack_suite.py` | 60 | метки атак — английский (needle'ы уже английские) |
 | `doc/*` | — | `doc/en` + `doc/ru`: README, WHITEPAPER, AUDIT_PROMPT, AUDIT, MEASUREMENTS, PUBLISHING |
@@ -38,8 +38,12 @@
 
 ### 1.4. Переключение языка
 - Python: `CP2K_LANG`/`config.json → language` (уже).
-- Панель: cookie `lang`, переключатель в шапке, серверный рендер по cookie; русские
-  строки — из того же `locales/ru.json`.
+- Панель: `src/webserver/i18n.js` — английский по умолчанию, переключатель
+  `EN | RU` в шапке, выбор в cookie `lang` (HttpOnly, SameSite=Lax, год), на
+  сервере — `res.locals.T`, в браузере — `t()` и встроенный каталог;
+  строки динамики строятся через `t('...', {vars})`.
+- Осталось: строки `login.ejs`/`password.ejs` пока английские (html lang уже
+  следует cookie); добавить их в каталог при следующем проходе.
 - CLI: `--lang` и `CP2K_LANG`.
 - Обозначения (`Å`, `μB`, `eV`) не переводим.
 
