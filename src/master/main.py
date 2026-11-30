@@ -3000,10 +3000,10 @@ def _evict_workers_locked(now: float) -> int:
                 _drop_worker_locked(wid, "нет ключа, мастер перегружен")
                 dropped += 1
     if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-        # 200 подписанных, но простаивающих воркеров забивали таблицу навсегда
-        # (heartbeat обновлял last_seen). Вытесняем самых давно не работавших
-        # без активных задач — они перерегистрируются при следующем heartbeat
-        # (аудит-12, M-01).
+        # 200 signed but idle workers filled the table forever
+        # (heartbeat refreshed last_seen). Evict those idle longest
+        # without active tasks - they re-register on the next heartbeat
+        # (audit 12, M-01).
         busy = {info.get("worker_id") for info in active_tasks.values()}
         for wid, rec in sorted(registered_workers.items(),
                                key=lambda kv: float(kv[1].get("last_seen") or 0.0)):
@@ -3020,11 +3020,11 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                      public_key: str | None, verified: bool = False,
                      requeue: bool = True, ip: str | None = None) -> dict:
     """
-    Регистрация воркера. Возвращает worker_id и session.
+    Worker registration. Returns worker_id and session.
 
-    verified=True — воркер подписал одноразовый nonce. HTTP-слой принимает
-    только такие регистрации: без подписи worker_id выдавался бы бесплатно,
-    а с ним — право на DFT-прогоны за счёт мастера.
+    verified=True - the worker signed a one-time nonce. The HTTP layer accepts
+    only such registrations: without a signature worker_id would be free,
+    and with it - the right to DFT runs paid by the master.
     """
     global next_worker_id
     with task_queue_lock:
@@ -3038,8 +3038,8 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
             if ip:
                 rec["ip"] = str(ip)
             session = _session_add_locked(worker_id)
-            print(f"[Master] Воркер {worker_id} переподключился (pubkey {pubkey_hash[:12]}…)")
-            # Воркер перезапустился: задачу, которую он держал, он уже не посчитает
+            print(f"[Master] Worker {worker_id} reconnected (pubkey {pubkey_hash[:12]}...)")
+            # The worker restarted: the task it held will never be computed
             moved = (_requeue_worker_tasks(worker_id, "воркер перезапустился")
                      if requeue else [])
             return {"status": "ok", "worker_id": worker_id, "known": True,
@@ -3048,8 +3048,8 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
         if len(registered_workers) >= MAX_REGISTERED_WORKERS:
             _evict_workers_locked(now)
             if len(registered_workers) >= MAX_REGISTERED_WORKERS:
-                print(f"[Master] ✗ отказ в регистрации: {len(registered_workers)} "
-                      f"воркеров, лимит {MAX_REGISTERED_WORKERS}")
+                print(f"[Master] FAIL registration refused: {len(registered_workers)} "
+                      f"workers, limit {MAX_REGISTERED_WORKERS}")
                 raise HTTPException(
                     status_code=503,
                     detail="мастер перегружен воркерами: повторите позже")
@@ -3063,16 +3063,16 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
             "registered_at": now,
             "last_seen": now,
             "sessions": [],
-            # IP нужен квоте приёмок: пересоздание ключа (новый worker_id)
-            # не должно обходить лимит с одной машины.
+            # IP is needed by the acceptance quota: re-creating a key (new worker_id)
+            # must not bypass the limit from one machine.
             "ip": str(ip or ""),
         }
         if verified and pubkey_hash:
             worker_by_pubkey[pubkey_hash] = worker_id
         session = _session_add_locked(worker_id)
 
-        print(f"[Master] Зарегистрирован воркер {worker_id}"
-              + (f" (name={name}, pubkey={pubkey_hash[:12]}…)" if pubkey_hash else " (без ключа)"))
+        print(f"[Master] Worker {worker_id} registered"
+                            + (f" (name={name}, pubkey={pubkey_hash[:12]}...)" if pubkey_hash else " (no key)"))
         return {"status": "ok", "worker_id": worker_id, "known": False,
                 "session": session}
 
@@ -3080,12 +3080,12 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
 @app.get("/register-challenge")
 @app.post("/register-challenge")
 def register_challenge():
-    """Одноразовый nonce для регистрации.
+    """One-time nonce for registration.
 
-    Два метода: незашифрованный клиент (loopback) спрашивает GET-ом, а
-    зашифрованный шлёт конверт POST-ом — внутри конверта метод тоже POST, и
-    раньше маршрут отвечал 405, то есть регистрация с шифрованием не
-    проходила вообще.
+    Two methods: an unencrypted client (loopback) asks with GET, while
+    an encrypted one sends a POST envelope - inside the envelope the method is also POST,
+    and the route used to answer 405, so encrypted registration did not
+    work at all.
     """
     return {"nonce": _issue_registration_nonce(), "ttl": REG_NONCE_TTL,
             "sign_prefix": REG_SIGN_PREFIX.decode("ascii")}
@@ -3094,11 +3094,11 @@ def register_challenge():
 @app.post("/register-worker")
 def register_worker(reg: WorkerRegistration, request: Request = None):
     """
-    Регистрация только с доказательством ключа: nonce с /register-challenge,
-    подписанный приватным ключом адреса pubkey_hash.
+    Registration only with proof of key: a nonce from /register-challenge,
+    signed by the private key of the address pubkey_hash.
 
-    Без подписи регистрация бесплатна: скрипт набивает тысячи воркеров
-    (память мастера), занимает задачи и не считает их. Поэтому 403.
+    Without a signature registration is free: a script fills thousands of workers
+    (master memory), takes tasks and never computes them. Hence 403.
     """
     if not (reg.nonce and reg.signature and reg.public_key and reg.pubkey_hash):
         raise HTTPException(
@@ -3117,7 +3117,7 @@ def register_worker(reg: WorkerRegistration, request: Request = None):
 
 @app.get("/register-worker")
 def register_worker_get():
-    """Старый путь протокола v1 (worker_id без ключа) закрыт."""
+    """The legacy v1 path (worker_id without a key) is closed."""
     raise HTTPException(
         status_code=410,
         detail="GET /register-worker больше не выдаёт worker_id: используйте "
@@ -3126,13 +3126,13 @@ def register_worker_get():
 
 def _expire_tasks(now: float | None = None) -> list[str]:
     """
-    Возвращает в очередь задачи, за которые больше некому отвечать:
+    Returns to the queue tasks nobody can answer for any more:
 
-      * воркер молчит дольше WORKER_LEASE_SEC (нет heartbeat) — обычный путь;
-        задача возвращается через ~3 минуты, а не через сутки;
-      * задача висит дольше _task_timeout() — резервный предохранитель.
+        * the worker is silent longer than WORKER_LEASE_SEC (no heartbeat) - normal path;
+            the task returns in ~3 minutes, not in a day;
+        * a task hangs longer than _task_timeout() - fallback safeguard.
 
-    Заодно забывает мёртвых воркеров, чтобы не копились worker_1…worker_N.
+    Also forgets dead workers so worker_1...worker_N do not pile up.
     """
     expired: list[str] = []
     now = now if now is not None else time.time()
@@ -3146,15 +3146,15 @@ def _expire_tasks(now: float | None = None) -> list[str]:
             active_tasks.pop(sid, None)
             reason = (f"таймаут {limit} с" if hard
                       else f"воркер {info['worker_id']} молчит {int(silent)} с")
-            print(f"[Master Watchdog] Задача {sid} (воркер {info['worker_id']}): "
-                  f"{reason} — возвращаю в очередь")
+            print(f"[Master Watchdog] Task {sid} (worker {info['worker_id']}): "
+                  f"{reason} - returning to the queue")
             _requeue_or_fail(info["task"], reason, requeue_always=hard)
             expired.append(sid)
     return expired
 
 
 def _forget_dead_workers(now: float | None = None) -> list[str]:
-    """Забывает воркеров, молчащих дольше WORKER_FORGET_SEC (список освобождается)."""
+    """Forgets workers silent longer than WORKER_FORGET_SEC (the list is freed)."""
     now = now if now is not None else time.time()
     forgotten: list[str] = []
     with task_queue_lock:
@@ -3167,26 +3167,26 @@ def _forget_dead_workers(now: float | None = None) -> list[str]:
                 if mapped == wid:
                     worker_by_pubkey.pop(pk, None)
             forgotten.append(wid)
-            print(f"[Master] Воркер {wid} забыт: нет связи {int(now - last_seen)} с")
+            print(f"[Master] Worker {wid} forgotten: no contact for {int(now - last_seen)} s")
     return forgotten
 
 
 def _watchdog_loop(interval: int = 30):
-    """Фоновый watchdog: снимает задачи с пропавших воркеров каждые 30 с."""
+    """Background watchdog: takes tasks from lost workers every 30 s."""
     while True:
         time.sleep(interval)
         try:
             _expire_tasks()
             _forget_dead_workers()
         except Exception as e:  # noqa: BLE001
-            print(f"[Master Watchdog] ошибка: {e}")
+            print(f"[Master Watchdog] error: {e}")
 
 
 @app.get("/get-task")
 def get_task(worker_id: str, session: str | None = None):
     global pending_tasks, active_tasks, PAUSED
     with task_queue_lock:
-        # Знать worker_id недостаточно: номер публичен, сессия — нет
+        # Knowing worker_id is not enough: the number is public, the session is not
         _auth_worker(worker_id, session)
 
         if PAUSED:
@@ -3195,7 +3195,7 @@ def get_task(worker_id: str, session: str | None = None):
             return {"status": "busy", "retry_after_sec": 5,
                     "message": "Мастер собирает цепочку — задачи не выдаются"}
 
-        # Проверка зависших задач (Watchdog): пропавшие воркеры и жёсткий таймаут
+        # Stuck-task check (Watchdog): lost workers and the hard timeout
         now = time.time()
         _expire_tasks(now)
         limit = _task_timeout()
