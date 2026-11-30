@@ -748,7 +748,7 @@ def chain_tests():
         p_rank = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
         check("v8: лишний ключ профиля (mpi_ranks) отвергается",
-              any("лишние ключи" in p for p in p_rank), p_rank[:2])
+              any("extra profile keys" in p for p in p_rank), p_rank[:2])
         check("расписание: высота 10 → n=3, высота 0 → n=2",
               main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
               and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
@@ -5043,33 +5043,42 @@ def wfn_limits_tests():
 
 
 def format_vector_tests():
-    print("\n--- 49. docs/FORMAT.md: эталонные векторы против wire.encode ---")
+    print("\n--- 49. doc/{en,ru}/FORMAT.md: reference vectors vs wire.encode ---")
     import re as _re
     import wire
 
-    path = os.path.join(PROJECT_ROOT, "docs", "FORMAT.md")
-    with open(path, encoding="utf-8") as f:
-        text = f.read()
-    block = text.split("## Примеры (эталонные векторы)", 1)[1].split("```", 2)[1]
-    total, bad = 0, []
-    for line in block.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        m = _re.match(r"^(?P<val>.+?)\s{2,}(?P<hex>[0-9a-f]{2,})(?:\s*#.*)?$", line)
-        if not m:
-            continue
-        try:
-            value = json.loads(m.group("val"))
-        except Exception:
-            continue
-        total += 1
-        got = wire.encode(value).hex()
-        if got != m.group("hex"):
-            bad.append(f"{m.group('val')}: код {got}, док {m.group('hex')}")
-    check("format: векторы дока совпадают с wire.encode",
-          total >= 13 and not bad,
-          f"векторов {total}" + (f"; {bad}" if bad else ""))
+    sources = [
+        (os.path.join(PROJECT_ROOT, "doc", "ru", "FORMAT.md"),
+         "## Примеры (эталонные векторы)"),
+        (os.path.join(PROJECT_ROOT, "doc", "en", "FORMAT.md"),
+         "## Examples (reference vectors)"),
+    ]
+    total, bad, docs = 0, [], 0
+    for path, heading in sources:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        block = text.split(heading, 1)[1].split("```", 2)[1]
+        docs += 1
+        for line in block.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            m = _re.match(
+                r"^(?P<val>.+?)\s{2,}(?P<hex>[0-9a-f]{2,})(?:\s*#.*)?$", line)
+            if not m:
+                continue
+            try:
+                value = json.loads(m.group("val"))
+            except Exception:
+                continue
+            total += 1
+            got = wire.encode(value).hex()
+            if got != m.group("hex"):
+                bad.append(f"{os.path.basename(path)}: {m.group('val')}: "
+                           f"code {got}, doc {m.group('hex')}")
+    check("format: vectors in both docs match wire.encode",
+          docs == 2 and total >= 26 and not bad,
+          f"vectors {total}" + (f"; {bad}" if bad else ""))
 
 
 def peer_budget_tests():
