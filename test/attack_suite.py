@@ -165,7 +165,7 @@ def test_negative_output_inflation():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
         expect_problem("отрицательный выход (эмиссия 1 000 000)", v,
-                       "должна быть > 0")
+                       "must be > 0")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -181,7 +181,7 @@ def test_nan_output():
                                {"value": chain.COINBASE_VALUE, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("NaN в сумме выхода", v, "не целое число")
+        expect_problem("NaN в сумме выхода", v, "is not an integer")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -199,7 +199,7 @@ def test_coinbase_maturity_policy():
         # У coinbase нужда = COINBASE_MATURITY (сообщение «не подтверждён»);
         # при confirmations=0 для обычного входа такого сообщения не будет.
         check("трата coinbase в том же блоке (height=1)",
-              (not ok) and any("не подтверждён (нужно 1" in str(p) for p in probs),
+              (not ok) and any("is not confirmed (1" in str(p) for p in probs),
               str(probs[:2]), attack=True)
         # зрелость — консенсус-константа, а не настройка конфига
         check("зрелость coinbase зафиксирована в протоколе",

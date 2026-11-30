@@ -956,7 +956,7 @@ def chain_tests():
                   "txid": "c" * 64}
         ok_bad, probs = chain.validate_tx(tx_bad, tmp, utxo={})
         check("txid, не совпадающий с телом, отклоняется",
-              not ok_bad and any("txid не совпадает" in x for x in probs), probs[:2])
+              not ok_bad and any("txid does not match" in x for x in probs), probs[:2])
 
         # --- аудит: мусор в coinbase не роняет проверку блока ---
         tmpv = tempfile.mkdtemp(prefix="chain_txid_")
@@ -973,7 +973,7 @@ def chain_tests():
             vb = chain.verify_block(tmpv, pv)
             check("coinbase с нечисловой суммой не роняет проверку",
                   vb["ok"] is False
-                  and any("не целое" in x for x in vb["problems"]),
+                  and any("is not an integer" in x for x in vb["problems"]),
                   vb["problems"][:2])
             # записанный txid канонический, а tx_root считается по нему же.
             # write_block правит переданный dict на месте (метка цепочки),
@@ -1562,17 +1562,17 @@ def money_int_tests():
         ok, problems = chain.validate_tx(make(huge + 1), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
         check("вход 10^30 < выход 10^30+1 отклонён (без эпсилона)",
-              not ok and any("сумма входов" in p for p in problems), problems)
+              not ok and any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(huge), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
         check("равные огромные суммы не ловятся как расхождение",
-              not any("сумма входов" in p for p in problems), problems)
+              not any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(1.5), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo))
         check("дробная сумма в выходе отклонена",
-              not ok and any("не целое" in p for p in problems), problems)
+              not ok and any("is not an integer" in p for p in problems), problems)
 
         fee_cb = chain.tx_fee(chain.make_coinbase(1, owner), {})
         check("tx_fee(coinbase) — int 0", type(fee_cb) is int and fee_cb == 0, repr(fee_cb))
@@ -1901,7 +1901,7 @@ def audit12_tests():
         tx["txid"] = chain.txid_of(tx)
         ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u)
         check("H-02: после 16 неверных подписей проверка прекращается",
-              (not ok) and any("проверка прекращена" in p for p in pr),
+              (not ok) and any("verification stopped" in p for p in pr),
               pr[:2])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2418,7 +2418,7 @@ def audit4_tests():
         ok_many, pr_many = chain.validate_tx(many_in, edir, height=2,
                                              confirmations=0, utxo={})
         check("H2: слишком много входов отвергается",
-              (not ok_many) and any("входов" in p for p in pr_many), pr_many[:2])
+              (not ok_many) and any("inputs >" in p for p in pr_many), pr_many[:2])
 
         # ---------- M3: тело tx ограничено ----------
         big_tx = {"type": "transfer",
@@ -2684,10 +2684,10 @@ def audit5_tests():
         nan = float("nan")
         check("H5: NaN в энергии ловится",
               chain.dft_number_problems({"energy_ev": nan}) ==
-              ["dft.json: energy_ev — не конечное число"],
+              ["dft.json: energy_ev is not a finite number"],
               chain.dft_number_problems({"energy_ev": nan}))
         check("H5: NaN в силах ловится",
-              any("силы" in p for p in chain.dft_number_problems(
+              any("forces of atom" in p for p in chain.dft_number_problems(
                   {"energy_ev": -1.0,
                    "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]})))
         check("H5: NaN/Inf в gap и магнитном моменте ловятся",
@@ -2761,7 +2761,7 @@ def audit5_tests():
             "http://nan2:8000", 2, head1,
             block2(2.56, {"forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}, 12))
         check("H5: блок пира с NaN в силах не принят",
-              (not ok) and any("силы" in w for w in why), why[:2])
+              (not ok) and any("forces of atom" in w for w in why), why[:2])
 
         main._BAD_PEERS.clear()
         ok, why = main._accept_peer_block(
@@ -3963,7 +3963,7 @@ def audit7_tests():
             v8, raised = {"problems": [str(e)]}, True
         check("I2: сумма 10^30 отклоняется без исключения",
               (not raised) and (not v8["ok"])
-              and any("предела" in p for p in v8["problems"]), v8["problems"][:2])
+              and any("above the limit" in p for p in v8["problems"]), v8["problems"][:2])
         os.remove(p8)
 
         # ---------- L5: админка на непустой цепочке ----------
@@ -5140,7 +5140,7 @@ def audit19_tests():
         ok_fe, pr_fe = chain.validate_tx(tx, fe, height=2, confirmations=0)
         check("C-01: перевод Cu проходит на Cu", ok_cu, pr_cu[:2])
         check("C-01: тот же подписанный перевод на Fe отклонён",
-              not ok_fe and any("другой цепочки" in x for x in pr_fe), pr_fe[:2])
+              not ok_fe and any("from another chain" in x for x in pr_fe), pr_fe[:2])
 
         no_tag = {k: v for k, v in tx.items() if k != "chain"}
         no_tag["txid"] = chain.txid_of(no_tag)

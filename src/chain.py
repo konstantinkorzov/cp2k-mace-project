@@ -825,50 +825,50 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
 
 
 def invalid_outputs(tx: dict) -> list[str]:
-    """Выходы: конечное положительное число и непустой адрес (как в Bitcoin).
+    """Outputs: a finite positive number and a non-empty address (as in Bitcoin).
 
-    Без этого отрицательная сумма в одном выходе компенсируется большой
-    положительной в другом: сумма входов == сумма выходов, а денег становится
-    больше. NaN/Infinity проходят любые сравнения и отравляют балансы.
+    Without this a negative value in one output is offset by a large positive one
+    in another: inputs == outputs while money is created. NaN/Infinity pass any
+    comparison and poison balances.
     """
     outputs = tx.get("outputs")
     if not isinstance(outputs, list):
-        return ["выходы — не список"]
+        return ["outputs is not a list"]
     if len(outputs) > MAX_OUTPUTS_PER_TX:
-        return [f"выходов {len(outputs)} > {MAX_OUTPUTS_PER_TX}"]
+        return [f"{len(outputs)} outputs > {MAX_OUTPUTS_PER_TX}"]
     problems = []
     for vout, out in enumerate(outputs):
         if not isinstance(out, dict):
-            problems.append(f"выход {vout}: не объект")
+            problems.append(f"output {vout}: not an object")
             continue
         value = out.get("value")
         if type(value) is not int:
-            problems.append(f"выход {vout}: сумма {value!r} — не целое число")
+            problems.append(f"output {vout}: value {value!r} is not an integer")
         elif value <= 0:
-            problems.append(f"выход {vout}: сумма {value} должна быть > 0")
+            problems.append(f"output {vout}: value {value} must be > 0")
         elif value > consensus.MAX_OUTPUT_VALUE:
-            problems.append(f"выход {vout}: сумма {value} больше предела "
+            problems.append(f"output {vout}: value {value} is above the limit "
                             f"{consensus.MAX_OUTPUT_VALUE}")
-        problems.extend(f"выход {vout}: {p}"
+        problems.extend(f"output {vout}: {p}"
                         for p in policy_problems(out.get("policy")))
     return problems
 
 
 def coinbase_cap(n_atoms: int | None, block_fee: int) -> int:
-    """Потолок coinbase блока: субсидия + фактические комиссии блока.
+    """Block coinbase cap: subsidy + actual block fees.
 
-    Одна функция на все проверки: раньше `_check_txs` считал через
-    `subsidy_for(n_atoms)`, а `verify_chain` — через константу `COINBASE_VALUE`.
-    Сейчас числа совпадают, но при смене эмиссии правила разошлись бы и сеть
-    раскололась (аудит-6, F10).
+    One function for all checks: `_check_txs` used `subsidy_for(n_atoms)` while
+    `verify_chain` used the constant `COINBASE_VALUE`. The numbers match now, but
+    a change of emission would split the rules and the network would fork
+    (audit 6, F10).
     """
     subsidy = subsidy_for(n_atoms) if n_atoms else COINBASE_VALUE
     return int(subsidy) + int(block_fee)
 
 
 def sum_outputs(tx: dict) -> int:
-    """Сумма выходов, устойчивая к мусору: не-int считается 0 (блок всё равно
-    будет отклонён invalid_outputs, но здесь нельзя падать на NaN)."""
+    """Sum of outputs, robust to garbage: a non-int counts as 0 (the block is
+    rejected by invalid_outputs anyway, but a NaN must not raise here)."""
     total = 0
     for out in tx.get("outputs") or []:
         if isinstance(out, dict) and type(out.get("value")) is int:
@@ -876,10 +876,10 @@ def sum_outputs(tx: dict) -> int:
     return total
 
 
-# Числовые поля dft.json, которые обязаны быть КОНЕЧНЫМИ. NaN/Inf проходят
-# любое сравнение (abs(nan - x) > tol → False), поэтому подкрашенный блок с
-# NaN «сходится» с любым пересчётом, попадает в цепочку и портит датасет
-# MACE (NaN-loss). money-путь от такого закрыт целыми числами, а физика — нет.
+# Numeric fields of dft.json that must be FINITE. NaN/Inf pass any comparison
+# (abs(nan - x) > tol -> False), so a tinted block with NaN "agrees" with any
+# recomputation, enters the chain and corrupts the MACE dataset (NaN loss). The
+# money path is sealed by integers; physics is not.
 DFT_FINITE_FIELDS = (
     "energy_ev", "homo_lumo_gap_ev", "magnetic_moment",
     "dipole_total_debye", "e_binding_per_atom_ev", "e_isolated_atom_ev",
@@ -892,42 +892,42 @@ def _is_finite_number(value) -> bool:
 
 
 def dft_number_problems(dft: dict) -> list[str]:
-    """Нечисловые/не-конечные величины в dft.json: энергия, наблюдаемые, силы."""
+    """Non-numeric/non-finite values in dft.json: energy, observables, forces."""
     if not isinstance(dft, dict):
-        return ["dft.json: не объект"]
+        return ["dft.json is not an object"]
     problems = []
     for key in DFT_FINITE_FIELDS:
         value = dft.get(key)
         if value is None:
-            continue                     # необязательное поле
+            continue                     # optional field
         if not _is_finite_number(value):
-            problems.append(f"dft.json: {key} — не конечное число")
-    # Энергия в двух единицах обязана сходиться: иначе «энергия» в блоке
-    # — набор несогласованных чисел (аудит-14, H-03).
+            problems.append(f"dft.json: {key} is not a finite number")
+    # Energy in two units must agree: otherwise the block "energy" is a set of
+    # inconsistent numbers (audit 14, H-03).
     eh, ev = dft.get("energy_hartree"), dft.get("energy_ev")
     if _is_finite_number(eh) and _is_finite_number(ev):
         if abs(float(eh) * consensus.HARTREE_TO_EV - float(ev)) > 0.02:
-            problems.append("dft.json: energy_hartree не согласован с energy_ev")
+            problems.append("dft.json: energy_hartree does not agree with energy_ev")
     dipole = dft.get("dipole_debye")
     if dipole is not None:
         if not isinstance(dipole, list) or len(dipole) != 3 \
                 or not all(_is_finite_number(x) for x in dipole):
-            problems.append("dft.json: dipole_debye — не 3 конечных числа")
+            problems.append("dft.json: dipole_debye is not 3 finite numbers")
     forces = dft.get("forces_ev_ang")
     if forces is not None:
         if not isinstance(forces, list):
-            problems.append("dft.json: forces_ev_ang — не список")
+            problems.append("dft.json: forces_ev_ang is not a list")
         else:
             for idx, row in enumerate(forces):
                 if not isinstance(row, list) or len(row) != 3 \
                         or not all(_is_finite_number(x) for x in row):
-                    problems.append(f"dft.json: силы атома {idx} — не 3 конечных числа")
+                    problems.append(f"dft.json: forces of atom {idx} are not 3 finite numbers")
                     break
     return problems
 
 
 def merkle_root(leaves: list[bytes]) -> str:
-    """Merkle-корень с доменным разделением листьев и узлов."""
+    """Merkle root with domain separation of leaves and nodes."""
     if not leaves:
         return hashlib.sha256(b"cp2k-merkle-empty").hexdigest()
     level = [hashlib.sha256(b"\x00" + leaf).digest() for leaf in leaves]
@@ -940,10 +940,10 @@ def merkle_root(leaves: list[bytes]) -> str:
 
 
 def tx_root_of(txs: list[dict]) -> str:
-    """Merkle-корень txid. Битый txid не роняет проверку, а даёт несовпадение.
+    """Merkle root of txids. A malformed txid does not crash the check but gives a mismatch.
 
-    Раньше bytes.fromhex("zz") бросал ValueError прямо из verify_chain —
-    исключение вместо вердикта (аудит-8, M1).
+    bytes.fromhex("zz") used to raise ValueError straight out of verify_chain -
+    an exception instead of a verdict (audit 8, M1).
     """
     leaves = []
     for tx in txs:
@@ -951,22 +951,22 @@ def tx_root_of(txs: list[dict]) -> str:
         try:
             leaves.append(bytes.fromhex(tid))
         except (TypeError, ValueError):
-            leaves.append(b"\x00" * 32)     # заведомо не совпадёт с tx_root
+            leaves.append(b"\x00" * 32)     # certainly not equal to tx_root
     return merkle_root(leaves)
 
 
 def dft_sha256(dft: dict) -> str:
-    """Обязательство на dft.json: строгий бинарный канон, не JSON-текст."""
+    """Commitment to dft.json: the strict binary canon, not JSON text."""
     return hashlib.sha256(b"cp2k-dft-v2\x00"
                           + wire.encode(dft or {})).hexdigest()
 
 
 def geometry_seed(prev_id: str, nonce: int) -> int:
-    """Seed геометрии: зависит от содержимого предыдущего блока и nonce.
+    """Geometry seed: depends on the previous block content and the nonce.
 
-    Правка любого поля блока N меняет block_id(N), а значит и seed(N+1):
-    старый wfn для N+1 перестаёт соответствовать геометрии, и его нужно
-    пересчитывать. Переписать K блоков = K прогонов DFT.
+    Editing any field of block N changes block_id(N), hence seed(N+1): the old
+    wfn for N+1 no longer matches the geometry and must be recomputed.
+    Rewriting K blocks costs K DFT runs.
     """
     h = hashlib.sha256(b"cp2k-geom-v1\x00"
                        + bytes.fromhex(prev_id or ZERO_HASH)
@@ -975,26 +975,26 @@ def geometry_seed(prev_id: str, nonce: int) -> int:
 
 
 def block_id_of(header: dict) -> str:
-    """block_id = sha256("cp2k-block-v3\0" + wire(заголовок без block_id)).
+    """block_id = sha256("cp2k-block-v3\0" + wire(header without block_id)).
 
-    Бинарный канон (src/wire.py, docs/FORMAT.md): float в нано-единицах
-    усечением, -0.0 = 0, ключи map отсортированы, NaN/Inf запрещены. Один и
-    тот же заголовок даёт один block_id в любой реализации и на любой машине.
+    Binary canon (src/wire.py, docs/FORMAT.md): float in nano-units truncated,
+    -0.0 = 0, map keys sorted, NaN/Inf forbidden. The same header gives one
+    block_id in any implementation on any machine.
     """
     body = {k: v for k, v in header.items() if k != "block_id"}
     return hashlib.sha256(b"cp2k-block-v3\x00" + wire.encode(body)).hexdigest()
 
 
 def expected_geometry(header: dict) -> np.ndarray:
-    """Какая геометрия обязана быть у блока при его prev_id/nonce/параметрах."""
+    """Which geometry a block must have for its prev_id/nonce/parameters."""
     import structure_generator
 
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
         comp = {str(header.get("system") or "X"): 1}
     comp = {str(k): int(v) for k, v in comp.items()}
-    # Не `or 2.0`: пустая строка/None — это отсутствие поля, а явный ноль —
-    # ошибка заголовка, и подменять его дефолтом нельзя (аудит-8, L3).
+    # Not `or 2.0`: an empty string/None means the field is absent, while an
+    # explicit zero is a header error and must not be replaced by a default (audit 8, L3).
     raw_diameter = header.get("atom_diameter")
     cfg = {"atom_diameter": 2.0 if raw_diameter in (None, "")
            else float(raw_diameter),
@@ -1024,12 +1024,12 @@ def _block_id_of_file(path: str) -> str:
 
 
 def list_blocks(element_dir: str) -> list[dict]:
-    """Блоки цепочки по возрастанию seq.
+    """Chain blocks in ascending seq.
 
-    Данные — из SQLite-индекса (src/chain_index.py): раньше здесь на каждый
-    вызов читался каждый zip и считался sha256 каждого файла, то есть
-    O(размер цепочки × размер блока) на любой запрос UTXO. Индекс производный:
-    рассинхрон с файлами ловится по размеру/mtime, при ошибке SQLite список
+    Data comes from the SQLite index (src/chain_index.py): every call used to
+    read every zip and hash every file, i.e. O(chain size x block size) on any
+    UTXO request. The index is derived: desync with files is caught by size/mtime,
+    and on an SQLite error the list is built directly from files.
     собирается напрямую из файлов.
     """
     return chain_index.list_blocks(element_dir)
@@ -1041,15 +1041,15 @@ def next_seq(element_dir: str) -> int:
 
 
 def previous_hash(element_dir: str, seq: int) -> str:
-    """block_id предыдущего блока (для seq=1 — нули)."""
+    """block_id of the previous block (zeros for seq=1)."""
     if seq <= 1:
         return ZERO_HASH
-    # O(1) по кэшу индекса: раньше это был линейный проход по всем блокам —
-    # на 100k блоков он вызывался на каждое задание и каждый блок пира.
+    # O(1) via the index cache: it used to be a linear pass over all blocks,
+    # called on every task and every peer block at 100k blocks.
     found = chain_index.block_by_seq(element_dir, seq - 1)
     if found is not None:
         return found["block_id"]
-    raise ValueError(f"Нет блока {seq - 1} — цепочка разорвана")
+    raise ValueError(f"no block {seq - 1} - the chain is broken")
 
 
 def block_name(seq: int, element: str, n_atoms: int) -> str:
@@ -1068,27 +1068,27 @@ def read_block_txs(path: str) -> list[dict]:
     return txs
 
 
-# Блоки, которые не читаются (битый zip, обрыв записи). Молча выпадать из
-# UTXO-множества они не должны: мастер собрал бы блок на неверном взгляде.
+# Blocks that cannot be read (broken zip, truncated write) must not silently
+# drop out of the UTXO set: the master would build on a wrong view.
 BROKEN_BLOCKS: set[str] = set()
 
 
 def utxo_view(element_dir: str, before_seq: int | None = None):
-    """Ленивый UTXO из индекса: единичные обращения без словаря на всю цепочку."""
+    """Lazy UTXO from the index: individual lookups without a whole-chain dict."""
     return chain_index.utxo_view(element_dir, before_seq=before_seq)
 
 
 def utxo_set(element_dir: str, before_seq: int | None = None) -> dict:
     """
-    Множество непотраченных выходов: (txid, vout) -> {value, address, height, coinbase}.
+    Unspent output set: (txid, vout) -> {value, address, height, coinbase}.
 
-    before_seq — учесть только блоки ВЫШЕ этой высоты меньше: нужно, чтобы
-    проверить блок N на его собственном UTXO (иначе входы, потраченные самим
-    блоком N, уже вычтены, и блок ложно отвергается).
+    before_seq - only blocks BELOW this height are counted: needed to verify
+    block N against its own UTXO (otherwise inputs spent by block N itself are
+    already deducted and the block is falsely rejected).
 
-    Данные — из SQLite-индекса (src/chain_index.py), без чтения zip-файлов.
-    Полный dict нужен кошельку/балансам/тестам; на горячем пути (проверка
-    блока, приём транзакции) используется utxo_view().
+    Data comes from the SQLite index (src/chain_index.py), without reading zips.
+    The full dict is for the wallet/balances/tests; the hot path (block check,
+    tx acceptance) uses utxo_view().
     """
     view = chain_index.utxo_view(element_dir, before_seq=before_seq)
     try:
@@ -1098,11 +1098,11 @@ def utxo_set(element_dir: str, before_seq: int | None = None) -> dict:
 
 
 def blocks_on_disk(element_dir: str) -> list[dict]:
-    """Блоки по САМИМ ФАЙЛАМ каталога blocks/, без SQLite-индекса.
+    """Blocks from the FILES in blocks/, without the SQLite index.
 
-    Нужен независимой проверке: раньше ``utxo_set_files`` брал список блоков
-    из индекса, и при его порче «независимый» пересчёт шёл по тому же
-    неверному списку (аудит-9, L3).
+    Needed for independent verification: `utxo_set_files` used to take the block
+    list from the index, so a corrupted index made the "independent" recomputation
+    walk the same wrong list (audit 9, L3).
     """
     out: list[dict] = []
     try:
@@ -1128,11 +1128,11 @@ def blocks_on_disk(element_dir: str) -> list[dict]:
 
 
 def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
-    """Тот же UTXO, но пересчитанный ТОЛЬКО из файлов блоков.
+    """The same UTXO, recomputed ONLY from block files.
 
-    Нужен независимой проверке и паритет-режиму: индекс производный, и
-    ошибку в нём должен ловить кто-то, кто индексом не пользуется. Поэтому
-    список блоков здесь — из каталога (blocks_on_disk), а не из индекса.
+    Needed for independent verification and parity mode: the index is derived,
+    and an error in it must be caught by someone who does not use it. Therefore
+    the block list here comes from the directory (blocks_on_disk), not the index.
     """
     utxo = {}
     for b in blocks_on_disk(element_dir):
@@ -1142,8 +1142,8 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
             txs = read_block_txs(b["path"])
         except Exception as e:  # noqa: BLE001
             BROKEN_BLOCKS.add(b["path"])
-            print(f"[Chain] ✗ блок {b['name']} не читается ({e}) — "
-                  f"новые блоки строить нельзя, нужен verify_chain/восстановление")
+            print(f"[Chain] FAIL block {b['name']} is unreadable ({e}) - "
+                  f"new blocks cannot be built, verify_chain/recovery needed")
             continue
         for tx in txs:
             txid = tx.get("txid") or txid_of(tx)
@@ -1171,9 +1171,9 @@ def available_utxos(element_dir: str, addresses: set[str],
                     confirmations: int = DEFAULT_CONFIRMATIONS,
                     height: int | None = None,
                     secrets: dict | None = None) -> list[dict]:
-    """Выходы, доступные на высоте `height` (height + confirmations <= высота нового блока).
+    """Outputs available at `height` (height + confirmations <= the new block height).
 
-    secrets — preimage-ы: без них ветка hashlock не считается доступной.
+    secrets - preimages: without them a hashlock branch is not considered available.
     """
     height = height if height is not None else next_seq(element_dir)
     out = []
@@ -1199,15 +1199,15 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
                    include: list[tuple[str, int]] | None = None
                    ) -> dict | None:
     """
-    Собирает перевод `value` монет на `to_address` с подтверждённых выходов
-    мастера. Комиссия `fee` уходит майнеру (в coinbase этого же блока),
-    сдача возвращается на `change_address`. Если средств мало — None.
+    Builds a transfer of `value` coins to `to_address` from the master confirmed
+    outputs. The `fee` goes to the miner (in the coinbase of this block), change
+    returns to `change_address`. If funds are short - None.
     """
     height = height if height is not None else next_seq(element_dir)
     available = available_utxos(element_dir, from_addresses, confirmations,
                                 height, secrets)
     if exclude:
-        # не тратим то, что уже заблокировано в мемпуле (иначе заменим свою же tx)
+        # do not spend what is already locked in the mempool (otherwise we replace our own tx)
         available = [u for u in available
                      if (u["txid"], int(u["vout"])) not in exclude]
     if not available:
@@ -1216,8 +1216,8 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     chosen, total = [], 0
     include_set = {(str(t), int(v)) for t, v in (include or [])}
     if include_set:
-        # HTLC-claim обязан потратить ИМЕННО этот выход: иначе preimage не
-        # попадёт в блок, а своп не завершится.
+        # an HTLC claim MUST spend exactly this output: otherwise the preimage never
+        # enters a block and the swap does not complete.
         chosen = [u for u in available
                   if (u["txid"], int(u["vout"])) in include_set]
         if len(chosen) != len(include_set):
@@ -1234,8 +1234,8 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     if total < value + fee:
         return None
 
-    # Получатель может быть не адресом, а policy (мультисиг/таймлок):
-    # сдача всегда простая p2pkh на свой адрес.
+    # The recipient may be a policy rather than an address (multisig/timelock):
+    # change is always a simple p2pkh to our own address.
     if to_policy is not None:
         outputs = [{"value": int(value), "policy": to_policy}]
     else:
@@ -1246,88 +1246,88 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     return make_transfer(chosen, outputs, chain=chain_name(element_dir))
 
 
-# ---------- запись блока ----------
+# ---------- block writing ----------
 def validate_tx(tx: dict, element_dir: str, height: int | None = None,
                 confirmations: int = DEFAULT_CONFIRMATIONS,
                 utxo: dict | None = None) -> tuple[bool, list[str]]:
-    """Проверяет перевод: UTXO, подтверждения, подписи, суммы."""
+    """Checks a transfer: UTXO, confirmations, signatures, sums."""
     problems = []
     if tx.get("type") != "transfer":
-        return False, ["транзакция не transfer"]
+        return False, ["transaction is not a transfer"]
     expected_chain = chain_name(element_dir)
     if tx.get("chain") != expected_chain:
-        # Подпись висит на txid, а txid — на теле; без метки цепочки тот же
-        # подписанный перевод проходит на любой цепочке, где есть такой UTXO.
-        return False, [f"транзакция из другой цепочки: chain={tx.get('chain')!r}, "
-                       f"ожидалось {expected_chain!r}"]
+        # The signature hangs on txid, and txid on the body; without a chain tag the
+        # same signed transfer passes on any chain that has such a UTXO.
+        return False, [f"transaction from another chain: chain={tx.get('chain')!r}, "
+                       f"expected {expected_chain!r}"]
     height = height if height is not None else next_seq(element_dir)
     if utxo is None:
-        # Вид живёт только на время проверки; закрывается при выходе.
+        # The view lives only during the check; closed on exit.
         with chain_index.utxo_view(element_dir) as view:
             return validate_tx(tx, element_dir, height, confirmations, utxo=view)
 
-    # txid — обязательство на тело: подпись проверяется по нему, поэтому
-    # присланное значение обязано совпадать с каноническим хэшем.
+    # txid is a commitment to the body: the signature is checked against it, so
+    # the submitted value must equal the canonical hash.
     canonical = txid_of(tx)
     if tx.get("txid") is not None and tx["txid"] != canonical:
-        return False, ["txid не совпадает с телом транзакции"]
+        return False, ["txid does not match the transaction body"]
     tid = canonical
     inputs = tx.get("inputs") or []
     if not inputs:
-        problems.append("нет входов")
+        problems.append("no inputs")
     elif len(inputs) > MAX_INPUTS_PER_TX:
-        return False, [f"входов {len(inputs)} > {MAX_INPUTS_PER_TX}"]
+        return False, [f"{len(inputs)} inputs > {MAX_INPUTS_PER_TX}"]
 
     total_in = 0
     seen = set()
     bad_sigs = 0
     for i in inputs:
         if bad_sigs >= MAX_BAD_SIGNATURES:
-            problems.append(f"неверных подписей больше {MAX_BAD_SIGNATURES} — "
-                            f"проверка прекращена")
+            problems.append(f"more than {MAX_BAD_SIGNATURES} bad signatures - "
+                            f"verification stopped")
             break
-        # Тот же ключ, что у блока (_input_key). Раньше здесь стоял
-        # int(i.get("vout", -1)), и tx с "vout": "0" проходила мемпул, но
-        # делала блок невалидным: мастер собирал блок, тот уезжал в карантин,
-        # а tx оставалась в мемпуле — производство блоков залипало навсегда
-        # (аудит-9, L1).
+        # The same key as the block (_input_key). It used to be
+        # int(i.get("vout", -1)), so a tx with "vout": "0" passed the mempool but
+        # made the block invalid: the master built a block, it went to quarantine,
+        # and the tx stayed in the mempool - block production stuck forever
+        # (audit 9, L1).
         key = _input_key(i)
         if key is None:
-            problems.append(f"вход {i!r} некорректен (нужен txid 64 hex и "
-                            f"целый vout >= 0)")
+            problems.append(f"input {i!r} is malformed (txid must be 64 hex and "
+                            f"vout an integer >= 0)")
             continue
         if key in seen:
-            # Без continue повторный вход всё равно уходил в проверку подписи:
-            # 8000 дубликатов = десятки секунд CPU на один /tx/submit
-            # (аудит-10, H2).
-            problems.append(f"повторный вход {key}")
+            # Without continue a duplicate input still went to signature checks:
+            # 8000 duplicates = tens of seconds of CPU per /tx/submit
+            # (audit 10, H2).
+            problems.append(f"duplicate input {key}")
             continue
         seen.add(key)
         info = utxo.get(key)
         if info is None:
-            problems.append(f"вход {key} не найден или уже потрачен")
+            problems.append(f"input {key} is unknown or already spent")
             continue
         need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         if info["height"] + need > height:
-            problems.append(f"вход {key} не подтверждён (нужно {need} блок(ов))")
+            problems.append(f"input {key} is not confirmed ({need} block(s) needed)")
         total_in += info["value"]
 
         policy = _policy_or_legacy(info)
         w_problems, w_bad = witness_problems(policy, i, tid, height)
-        problems.extend(f"вход {key}: {p}" for p in w_problems)
+        problems.extend(f"input {key}: {p}" for p in w_problems)
         bad_sigs += w_bad
 
     outputs = tx.get("outputs") or []
     if not outputs:
-        problems.append("нет выходов")
+        problems.append("no outputs")
     problems.extend(invalid_outputs(tx))
     total_out = sum_outputs(tx)
     if total_out <= 0:
-        problems.append("нулевая сумма выходов")
-    # Строго, без эпсилона: суммы целые, допуска на округление быть не может.
-    # Раньше здесь стояло 1e-8 — и мемпул принимал вход 10^30 при выходе 10^30+1.
+        problems.append("zero output sum")
+    # Strict, no epsilon: sums are integers, no rounding allowance is possible.
+    # It used to be 1e-8 - and the mempool accepted an input of 10^30 for an output of 10^30+1.
     if total_in < total_out:
-        problems.append(f"сумма входов {total_in} < суммы выходов {total_out}")
+        problems.append(f"sum of inputs {total_in} < sum of outputs {total_out}")
     return (not problems), problems
 
 
@@ -1340,7 +1340,7 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
                           secrets: dict | None = None,
                           include: list[tuple[str, int]] | None = None
                           ) -> dict | None:
-    """Собирает и подписывает перевод с адресов кошелька (wallet.addresses())."""
+    """Builds and signs a transfer from the wallet addresses (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
     change = wallet.latest_key()["address"]
     tx = build_transfer(element_dir, wallet.addresses(), to_address, change,
@@ -1357,7 +1357,7 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
 
 
 def height_of_hash(element_dir: str, sha: str) -> int | None:
-    """Высота блока с данным sha256 ФАЙЛА (не block_id)."""
+    """Height of the block with this FILE sha256 (not block_id)."""
     for b in list_blocks(element_dir):
         if b["sha256"] == sha:
             return b["seq"]
@@ -1365,14 +1365,14 @@ def height_of_hash(element_dir: str, sha: str) -> int | None:
 
 
 def reset_chain_name(element_dir: str) -> None:
-    """Забыть закэшированное имя цепочки (после очистки каталога)."""
+    """Forget the cached chain name (after clearing the directory)."""
     _CHAIN_NAMES.pop(os.path.abspath(str(element_dir)), None)
 
 
 def truncate_chain(element_dir: str, keep_height: int) -> tuple[list[dict], list[dict]]:
     """
-    Откатывает цепочку до keep_height: блоки выше уносятся в orphan/<ts>/.
-    Возвращает (удалённые блоки, их transfer-транзакции для мемпула).
+    Rolls the chain back to keep_height: blocks above go to orphan/<ts>/.
+    Returns (removed blocks, their transfer transactions for the mempool).
     """
     d = blocks_dir(element_dir)
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
@@ -1396,7 +1396,7 @@ def truncate_chain(element_dir: str, keep_height: int) -> tuple[list[dict], list
 
 
 def restore_blocks(removed: list[dict]):
-    """Возвращает блоки из orphan обратно в blocks/ (откат неудачного reorg)."""
+    """Returns blocks from orphan back to blocks/ (undo of a failed reorg)."""
     for b in removed:
         path = b["orphan_path"]
         if not os.path.exists(path):
@@ -1423,10 +1423,10 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 chemistry: dict | None = None,
                 charge: int = 0,
                 multiplicity: int = 1) -> str:
-    """Создаёт следующий блок цепочки элемента (протокол v2).
+    """Creates the next block of the element chain (protocol v2).
 
-    block_id — канонический хэш заголовка (включая tx_root, wfn_sha, dft_sha,
-    prev_id). Геометрия блока обязана быть функцией (prev_id, nonce).
+    block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
+    prev_id). Block geometry must be a function of (prev_id, nonce).
     """
     import structure_generator
 
@@ -1435,26 +1435,26 @@ def write_block(element_dir: str, system: str, n_atoms: int,
 
     if composition is None:
         if not SYMBOL_RE.match(str(system)):
-            raise ValueError("для системы без символьного имени нужен composition")
+            raise ValueError("composition is required for a system without a symbolic name")
         composition = {str(system): 1}
     composition = {str(k): int(v) for k, v in composition.items()}
     if chemistry is None:
-        # Химия по умолчанию — из справочника элементов (базис, потенциал,
-        # валентность). Мастер передаёт её явно (CONFIG["chemistry"]), тесты и
-        # утилиты получают согласованный набор без лишних аргументов.
+        # Default chemistry comes from the element catalogue (basis, potential,
+        # valence). The master passes it explicitly (CONFIG["chemistry"]), tests and
+        # utilities get a consistent set without extra arguments.
         import cp2k_runner
         chemistry = cp2k_runner.chemistry_for(composition)
     chemistry = {str(sym): dict(rec) for sym, rec in chemistry.items()}
 
-    # Канонизируем txid ДО расчёта tx_root: иначе корень считался бы по
-    # присланному полю, а в архив попадал пересчитанный — блок терял валидность.
+    # Canonicalize txid BEFORE computing tx_root: otherwise the root would be
+    # computed from the submitted field while the archive got the recomputed one - the block lost validity.
     txs = []
     for tx in transactions:
-        # Метка ставится в ТОТ ЖЕ dict, что пришёл от вызывающего: иначе txid,
-        # посчитанный снаружи (тесты, кошелёк), расходится с записанным.
+        # The tag is set on the SAME dict that came from the caller: otherwise the
+        # txid computed outside (tests, wallet) diverges from the written one.
         if tx.get("type") == "coinbase" and "chain" not in tx:
             tx["chain"] = str(system)
-        # В блоке ровно одна форма выхода ({value, policy}) и ровно одна версия.
+        # A block has exactly one output form ({value, policy}) and exactly one version.
         tx["version"] = consensus.TX_VERSION
         if isinstance(tx.get("outputs"), list):
             tx["outputs"] = [canonical_output(o) for o in tx["outputs"]]
@@ -1496,18 +1496,18 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     }
     header["block_id"] = block_id_of(header)
 
-    # Дешёвая проверка на месте: геометрия должна следовать из prev_id+nonce.
+    # Cheap check in place: geometry must follow from prev_id+nonce.
     if dft is not None:
         expect = expected_geometry(header)
         got = np.asarray(dft.get("geometry"), dtype=float)
         if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-            raise ValueError("geometry не соответствует seed(prev_id, nonce)")
+            raise ValueError("geometry does not match seed(prev_id, nonce)")
 
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:
-        # Компактно: размер файла обязан совпадать с тем, что проверяли при
-        # приёме tx. С indent=2 та же tx была на 2.5% больше и не проходила
-        # MAX_TX_BYTES уже в собственном блоке (аудит-11, F-01).
+        # Compact: the file size must match what was checked at tx acceptance.
+        # With indent=2 the same tx was 2.5% larger and failed MAX_TX_BYTES inside
+        # its own block (audit 11, F-01).
         z.writestr(HEADER_NAME, json.dumps(header, ensure_ascii=False,
                                            separators=(",", ":")))
         if dft is not None:
@@ -1523,7 +1523,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     return path
 
 
-# ---------- проверка цепочки ----------
+# ---------- chain verification ----------
 def _parse_iso(value: str) -> bool:
     try:
         datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
@@ -1532,7 +1532,7 @@ def _parse_iso(value: str) -> bool:
         return False
 
 
-# ---------- Схема заголовка блока v2 (консенсус) ----------
+# ---------- Block header schema v2 (consensus) ----------
 HEADER_FIELDS = frozenset({
     "version", "seq", "system", "composition", "chemistry", "charge",
     "multiplicity", "n_atoms", "dim", "atom_diameter",
@@ -1543,46 +1543,46 @@ HEADER_FIELDS = frozenset({
 REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
                         "max_scf", "min_cell_size", "cell_padding_frac",
                         "cell_max_factor", "box_padding")
-# system — слаг цепочки (каталог результатов), а не химический символ:
-# cu, cu3, al2o3, cu10-tpl. Формула для показа выводится из composition.
+# system is the chain slug (results directory), not a chemical symbol:
+# cu, cu3, al2o3, cu10-tpl. The display formula is derived from composition.
 SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
-# 000001_cu_2.zip / 000001_al2o3_10.zip: слаг может содержать . _ -, поэтому
-# берём его жадно, а n_atoms — последний _<число>.zip.
-# Шесть цифр — минимум, а не максимум: на 1 000 000-м блоке имя
-# становилось 7-значным и переставало находиться (аудит-19, M-02).
+# 000001_cu_2.zip / 000001_al2o3_10.zip: the slug may contain . _ -, so it is
+# taken greedily and n_atoms is the last _<number>.zip.
+# Six digits are a minimum, not a maximum: at block 1 000 000 the name became
+# 7 digits and stopped being found (audit 19, M-02).
 BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
 MAX_NONCE = 2 ** 64 - 1
 
-# Ограничения на содержимое блока: легитимный блок — единицы-десятки КБ.
-# Записей в zip = header + dft + coinbase + переводы. Число переводов задаёт
-# консенсус (MAX_TXS_PER_BLOCK), поэтому лимит записей выводится ИЗ НЕГО:
-# раньше стояло 64 при 2000 разрешённых — блок с 62+ переводами писался, но
-# не читался собственным guard'ом, уходил в .bad и навсегда останавливал
-# цепочку (аудит-8, H1).
+# Content limits: a legitimate block is units to tens of KB.
+# Records in a zip = header + dft + coinbase + transfers. The transfer count
+# is set by consensus (MAX_TXS_PER_BLOCK), so the record limit is DERIVED
+# from it: it used to be 64 with 2000 allowed - a block with 62+ transfers was
+# written but not readable by its own guard, went to .bad and stopped the chain
+# forever (audit 8, H1).
 MAX_BLOCK_ENTRIES = MAX_TXS_PER_BLOCK + 3
-# Байтовый лимит zip сам по себе не спасает от JSON-бомбы: 4 КБ zip с
-# миллионом {} в outputs раздувается в сотни МБ объектов Python (аудит-10, H1).
-# Поэтому ограничиваем и каждый файл, и число элементов в транзакции.
-MAX_BLOCK_UNPACKED = 32 * 1024 * 1024    # суммарный распакованный размер
+# The zip byte limit alone does not stop a JSON bomb: a 4 KB zip with a
+# million {} in outputs expands into hundreds of MB of Python objects (audit 10, H1).
+# So both each file and the element count per transaction are limited.
+MAX_BLOCK_UNPACKED = 32 * 1024 * 1024    # total unpacked size
 MAX_HEADER_BYTES = 64 * 1024             # header.json
-MAX_DFT_BYTES = 4 * 1024 * 1024          # dft.json (n=2000: геометрия+силы ~1 МБ)
-MAX_TX_BYTES = 512 * 1024                # одна tx-*.json
-# Консенсус: сколько входов/выходов может быть в одной транзакции. Без этого
-# tx с 10^6 входов заставляла перебирать их и (в мемпуле) проверять подписи
-# (аудит-10, H2).
+MAX_DFT_BYTES = 4 * 1024 * 1024          # dft.json (n=2000: geometry+forces ~1 MB)
+MAX_TX_BYTES = 512 * 1024                # one tx-*.json
+# Consensus: how many inputs/outputs one transaction may have. Without it a
+# tx with 10^6 inputs forced iterating them and (in the mempool) checking
+# signatures (audit 10, H2).
 MAX_INPUTS_PER_TX = 512
 MAX_OUTPUTS_PER_TX = 512
-# Предел списка проблем: один мусорный блок не должен генерировать миллионы
-# строк (память и лог).
+# Problem list cap: one garbage block must not generate millions of lines
+# (memory and log).
 MAX_TX_PROBLEMS = 200
-# Ранний выход: валидная tx не имеет ни одной неверной подписи, поэтому после
-# нескольких неудач проверять остальные входы бессмысленно. Без этого 512
-# входов = 512 полных Ed25519 (~2.4 с CPU) на один /tx/submit (аудит-12, H-02).
+# Early exit: a valid tx has no bad signatures, so after several failures
+# checking the remaining inputs is pointless. Without it 512 inputs = 512 full
+# Ed25519 checks (~2.4 s CPU) per /tx/submit (audit 12, H-02).
 MAX_BAD_SIGNATURES = 16
-# Разрешённые поля транзакции. Любое «своё» поле (например, padding на 8 МБ)
-# меняет txid и раздувает блок: такая tx должна отвергаться, а не занимать
-# место в мемпуле и в zip (аудит-11, F-01/M3).
+# Allowed transaction fields. Any "own" field (for example 8 MB of padding)
+# changes txid and bloats the block: such a tx must be rejected, not take
+# space in the mempool and in the zip (audit 11, F-01/M3).
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
                              "height", "chain"})
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
@@ -1592,11 +1592,11 @@ TX_OUTPUT_KEYS = frozenset({"value", "policy"})
 
 
 def tx_shape_problems(tx) -> list[str]:
-    """Форма транзакции: только известные поля верхнего уровня."""
+    """Transaction shape: only known top-level fields."""
     if not isinstance(tx, dict):
-        return ["tx — не объект"]
+        return ["tx is not an object"]
     if tx.get("type") not in ("transfer", "coinbase"):
-        return [f"неизвестный тип транзакции {tx.get('type')!r}"]
+        return [f"unknown transaction type {tx.get('type')!r}"]
     problems = []
     if tx.get("version") != consensus.TX_VERSION:
         problems.append(f"version {tx.get('version')!r} != "
