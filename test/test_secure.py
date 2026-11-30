@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Тесты транспортного шифрования (offline, без сети).
+Tests of transport encryption (offline, no network).
 
     python3 test/test_secure.py
 """
@@ -30,57 +30,57 @@ def main():
     priv_a, pub_a = secure.transport_keypair(a)
     priv_b, pub_b = secure.transport_keypair(b)
 
-    # ключи детерминированы и различны
-    check("ключ узла детерминирован", secure.transport_public(a) == pub_a)
-    check("ключи разных узлов различаются", pub_a != pub_b)
+    # keys are deterministic and different
+    check("node key is deterministic", secure.transport_public(a) == pub_a)
+    check("keys of different nodes differ", pub_a != pub_b)
 
-    # hello: самоподпись проверяется
+    # hello: the self-signature is verified
     hello = secure.hello_payload(a)
-    check("hello проходит проверку подписи", secure.verify_hello(hello) is None)
+    check("hello passes signature verification", secure.verify_hello(hello) is None)
     bad = dict(hello, x=pub_b.hex())
-    check("подмена ключа в hello ловится", secure.verify_hello(bad) is not None)
+    check("key substitution in hello is caught", secure.verify_hello(bad) is not None)
 
-    # запрос: расшифровывается сервером
+    # request: decrypted by the server
     env = secure.seal_request(a, pub_b, "GET", "/get-task",
                               query={"worker_id": "w1", "session": "s3cret"})
     guard = secure.ReplayGuard()
     from_hex, method, path, query, body = secure.open_request(
         priv_b, pub_b, env, "/get-task", guard)
-    check("конверт расшифрован", (method, path) == ("GET", "/get-task"))
-    check("query (включая session) внутри шифра", query.get("session") == "s3cret")
-    check("отправитель определён по ключу", from_hex == pub_a.hex())
+    check("envelope decrypted", (method, path) == ("GET", "/get-task"))
+    check("query (including session) is inside the cipher", query.get("session") == "s3cret")
+    check("sender identified by key", from_hex == pub_a.hex())
 
-    # повтор не проходит
+    # a replay does not pass
     try:
         secure.open_request(priv_b, pub_b, env, "/get-task", guard)
-        check("повтор отклонён", False)
+        check("replay rejected", False)
     except ValueError as e:
-        check("повтор отклонён", "replay" in str(e), str(e))
+        check("replay rejected", "replay" in str(e), str(e))
 
-    # H4: nonce — строго 12 байт base64, кэш ограничен по числу
+    # H4: nonce is exactly 12 bytes of base64, the cache is bounded by count
     import base64 as _b64
     try:
         secure.open_request(priv_b, pub_b, dict(env, n="x" * 1000),
                             "/get-task", guard)
-        check("H4: длинный nonce отвергается", False)
+        check("H4: a long nonce is rejected", False)
     except ValueError as e:
-        check("H4: длинный nonce отвергается", "nonce" in str(e), str(e))
+        check("H4: a long nonce is rejected", "nonce" in str(e), str(e))
     g2 = secure.ReplayGuard(max_entries=100)
     for i in range(200):
         g2.check("a" * 64, _b64.b64encode(i.to_bytes(12, "big")).decode(), 0)
-    check("H4: кэш nonce ограничен по числу", len(g2._seen) <= 100,
+    check("H4: the nonce cache is bounded by count", len(g2._seen) <= 100,
           len(g2._seen))
 
-    # чужой ключ не расшифрует
+    # a foreign key cannot decrypt
     env2 = secure.seal_request(a, pub_b, "POST", "/submit-result", body=b'{"x":1}')
     try:
         secure.open_request(secure.transport_keypair(os.urandom(32))[0],
                             pub_a, env2, "/submit-result")
-        check("чужой узел не расшифровывает", False)
+        check("a foreign node cannot decrypt", False)
     except Exception:
-        check("чужой узел не расшифровывает", True)
+        check("a foreign node cannot decrypt", True)
 
-    # подмена шифртекста
+    # ciphertext substitution
     env3 = json.loads(json.dumps(env2))
     raw = bytearray(bytes.fromhex("00") if False else b"")
     import base64
@@ -89,29 +89,29 @@ def main():
     env3["c"] = base64.b64encode(bytes(ct)).decode()
     try:
         secure.open_request(priv_b, pub_b, env3, "/submit-result")
-        check("подмена ciphertext ловится", False)
+        check("ciphertext substitution is caught", False)
     except Exception:
-        check("подмена ciphertext ловится", True)
+        check("ciphertext substitution is caught", True)
 
-    # метка времени вне допуска
+    # timestamp outside the tolerance
     old = secure.seal_request(a, pub_b, "GET", "/x", ts=int(time.time()) - 3600)
     try:
         secure.open_request(priv_b, pub_b, old, "/x")
-        check("старый конверт отклонён", False)
+        check("old envelope rejected", False)
     except ValueError as e:
-        check("старый конверт отклонён", "timestamp" in str(e), str(e))
+        check("old envelope rejected", "timestamp" in str(e), str(e))
 
-    # TOFU: ключ запоминается, смена — отказ
+    # TOFU: the key is remembered, a change is refused
     trust = os.path.join(tempfile.mkdtemp(), "trust.json")
     store = secure.TrustStore(trust)
-    check("первое знакомство пинует ключ",
+    check("first contact pins the key",
           store.pin("http://m1:8000", pub_a.hex()) is None
           and secure.TrustStore(trust).get("http://m1:8000") == pub_a.hex())
-    check("смена ключа ловится",
+    check("key change is caught",
           secure.TrustStore(trust).pin("http://m1:8000", pub_b.hex()) is not None)
 
     ok = sum(1 for _n, passed in RESULTS if passed)
-    print(f"\nИТОГО: {ok}/{len(RESULTS)}")
+    print(f"\nTOTAL: {ok}/{len(RESULTS)}")
     return 0 if ok == len(RESULTS) else 1
 
 
