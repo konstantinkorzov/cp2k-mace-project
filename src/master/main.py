@@ -2931,18 +2931,18 @@ def _auth_worker(worker_id: str, session: str | None) -> dict:
     rec = registered_workers.get(worker_id)
     if not rec:
         raise HTTPException(status_code=400,
-                            detail="Неизвестный воркер. Сначала пройдите регистрацию.")
+                            detail=tr("Unknown worker. Register first."))
     given = (session or "").strip()
     if not given:
         raise HTTPException(
             status_code=403,
-            detail="нужен session: он выдаётся при регистрации с подписью "
-                   "(GET /register-challenge → POST /register-worker)")
+            detail=tr("session is required: it is issued at signed registration "
+                      "(GET /register-challenge -> POST /register-worker)"))
     digest = hashlib.sha256(given.encode("utf-8", "ignore")).hexdigest()
     if not any(hmac.compare_digest(digest, s) for s in rec.get("sessions") or []):
         # Brute-forcing a 256-bit token is pointless, so throttling is not needed:
         # the check compares two hashes, and the refusal must be clear.
-        raise HTTPException(status_code=403, detail="неверный session")
+        raise HTTPException(status_code=403, detail=tr("invalid session"))
     rec["last_seen"] = time.time()
     return rec
 
@@ -2955,7 +2955,8 @@ def _drop_worker_locked(worker_id: str, reason: str) -> None:
     pk = rec.get("pubkey_hash")
     if pk and worker_by_pubkey.get(pk) == worker_id:
         worker_by_pubkey.pop(pk, None)
-    _requeue_worker_tasks(worker_id, f"воркер снят с учёта: {reason}")
+    _requeue_worker_tasks(worker_id, trf("worker removed from the registry: "
+                                        "{reason}", reason=reason))
 
 
 def _evict_workers_locked(now: float) -> int:
@@ -2968,7 +2969,7 @@ def _evict_workers_locked(now: float) -> int:
         if len(registered_workers) < MAX_REGISTERED_WORKERS:
             break
         if now - float(rec.get("last_seen") or 0.0) > WORKER_FORGET_SEC:
-            _drop_worker_locked(wid, "нет связи")
+            _drop_worker_locked(wid, tr("no connection"))
             dropped += 1
     if len(registered_workers) >= MAX_REGISTERED_WORKERS:
         for wid, rec in sorted(registered_workers.items(),
@@ -2976,7 +2977,7 @@ def _evict_workers_locked(now: float) -> int:
             if len(registered_workers) < MAX_REGISTERED_WORKERS:
                 break
             if not rec.get("pubkey_hash"):
-                _drop_worker_locked(wid, "нет ключа, мастер перегружен")
+                _drop_worker_locked(wid, tr("no key, master overloaded"))
                 dropped += 1
     if len(registered_workers) >= MAX_REGISTERED_WORKERS:
         # 200 signed but idle workers filled the table forever
@@ -2990,7 +2991,7 @@ def _evict_workers_locked(now: float) -> int:
                 break
             if wid in busy:
                 continue
-            _drop_worker_locked(wid, "простаивает, мастер перегружен")
+            _drop_worker_locked(wid, tr("idle, master overloaded"))
             dropped += 1
     return dropped
 
@@ -3019,7 +3020,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
             session = _session_add_locked(worker_id)
             print(f"[Master] Worker {worker_id} reconnected (pubkey {pubkey_hash[:12]}...)")
             # The worker restarted: the task it held will never be computed
-            moved = (_requeue_worker_tasks(worker_id, "воркер перезапустился")
+            moved = (_requeue_worker_tasks(worker_id, tr("worker restarted"))
                      if requeue else [])
             return {"status": "ok", "worker_id": worker_id, "known": True,
                     "requeued": moved, "session": session}
@@ -3031,7 +3032,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                       f"workers, limit {MAX_REGISTERED_WORKERS}")
                 raise HTTPException(
                     status_code=503,
-                    detail="мастер перегружен воркерами: повторите позже")
+                    detail=tr("master is overloaded with workers: retry later"))
 
         worker_id = f"worker_{next_worker_id}"
         next_worker_id += 1
@@ -3082,13 +3083,15 @@ def register_worker(reg: WorkerRegistration, request: Request = None):
     if not (reg.nonce and reg.signature and reg.public_key and reg.pubkey_hash):
         raise HTTPException(
             status_code=403,
-            detail="регистрация требует подписи nonce: GET /register-challenge → "
-                   "подписать «cp2k-mace-register:»+nonce → POST сюда")
+            detail=tr("registration requires a nonce signature: GET "
+                      "/register-challenge -> sign 'cp2k-mace-register:'+nonce "
+                      "-> POST here"))
     reason = _verify_registration(reg.nonce, reg.public_key,
                                   reg.pubkey_hash, reg.signature)
     if reason:
         raise HTTPException(status_code=403,
-                            detail=f"регистрация не подтверждена: {reason}")
+                            detail=trf("registration not confirmed: {reason}",
+                                       reason=reason))
     return _register_worker(reg.name, reg.pubkey_hash, reg.public_key,
                             verified=True,
                             ip=_client_ip(request) if request is not None else None)
@@ -3099,8 +3102,8 @@ def register_worker_get():
     """The legacy v1 path (worker_id without a key) is closed."""
     raise HTTPException(
         status_code=410,
-        detail="GET /register-worker больше не выдаёт worker_id: используйте "
-               "POST с подписью nonce (GET /register-challenge)")
+        detail=tr("GET /register-worker no longer issues a worker_id: use "
+                  "POST with a nonce signature (GET /register-challenge)"))
 
 
 def _expire_tasks(now: float | None = None) -> list[str]:
@@ -3123,8 +3126,9 @@ def _expire_tasks(now: float | None = None) -> list[str]:
             if not hard and silent <= WORKER_LEASE_SEC:
                 continue
             active_tasks.pop(sid, None)
-            reason = (f"таймаут {limit} с" if hard
-                      else f"воркер {info['worker_id']} молчит {int(silent)} с")
+            reason = (trf("timeout {limit} s", limit=limit) if hard
+                      else trf("worker {wid} is silent for {silent} s",
+                               wid=info["worker_id"], silent=int(silent)))
             print(f"[Master Watchdog] Task {sid} (worker {info['worker_id']}): "
                   f"{reason} - returning to the queue")
             _requeue_or_fail(info["task"], reason, requeue_always=hard)
@@ -3169,10 +3173,12 @@ def get_task(worker_id: str, session: str | None = None):
         _auth_worker(worker_id, session)
 
         if PAUSED:
-            return {"status": "paused", "message": "Мастер на паузе: задачи не выдаются"}
+            return {"status": "paused",
+                    "message": tr("master is paused: no tasks are issued")}
         if BUSY.is_set():
             return {"status": "busy", "retry_after_sec": 5,
-                    "message": "Мастер собирает цепочку — задачи не выдаются"}
+                    "message": tr("master is assembling the chain - no tasks "
+                                  "are issued")}
 
         # Stuck-task check (Watchdog): lost workers and the hard timeout
         now = time.time()
@@ -3204,7 +3210,7 @@ def get_task(worker_id: str, session: str | None = None):
                 CONFIG["_task_counter"] = start + buffer
 
         if not pending_tasks:
-            return {"status": "empty", "message": "Нет доступных задач"}
+            return {"status": "empty", "message": tr("no tasks available")}
 
         _rate_limit("task", worker_id)
         task = pending_tasks.pop(0)
@@ -3226,7 +3232,8 @@ def get_task(worker_id: str, session: str | None = None):
             pending_tasks.insert(0, task)
             print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
             raise HTTPException(status_code=503,
-                                detail=f"геометрия задания не построена: {e}")
+                                detail=trf("task geometry was not built: {err}",
+                                           err=e))
 
         task_payload = {
             "struct_id": struct_id,
@@ -3270,7 +3277,8 @@ def heartbeat(worker_id: str, session: str | None = None):
     """
     with task_queue_lock:
         if worker_id not in registered_workers:
-            return {"status": "unknown", "message": "воркер не зарегистрирован"}
+            return {"status": "unknown",
+                    "message": tr("worker is not registered")}
         try:
             _auth_worker(worker_id, session)
         except HTTPException as e:  # noqa: PERF203
@@ -3302,7 +3310,8 @@ def _rate_limit(kind: str, key: str, min_interval: float | None = None):
         if wait > 0:
             raise HTTPException(
                 status_code=429,
-                detail=f"{kind}: не чаще раза в {min_interval:g} с",
+                detail=trf("{kind}: at most once per {interval:g} s",
+                           kind=kind, interval=min_interval),
                 headers={"Retry-After": str(int(wait) + 1)})
         _RATE[(kind, key)] = now
         if len(_RATE) > 10_000:
@@ -3356,26 +3365,26 @@ def _issue_registration_nonce() -> str:
 def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | None:
     """None - proven; otherwise the refusal reason."""
     if not nonce or not public_key or not signature:
-        return "нет nonce/подписи"
+        return tr("no nonce/signature")
     now = time.time()
     with _REG_LOCK:
         issued = _REG_NONCES.pop(str(nonce), None)   # одноразовый
     if issued is None:
-        return "nonce неизвестен или уже использован"
+        return tr("nonce is unknown or already used")
     if now - issued > REG_NONCE_TTL:
-        return "nonce истёк"
+        return tr("nonce has expired")
     try:
         pub = bytes.fromhex(public_key)
         sig = bytes.fromhex(signature)
         nonce_bytes = bytes.fromhex(str(nonce))
     except ValueError:
-        return "ключ/подпись/nonce не hex"
+        return tr("key/signature/nonce is not hex")
     if len(pub) != 32 or len(sig) != 64 or len(nonce_bytes) != 32:
-        return "неверная длина ключа/подписи/nonce"
+        return tr("wrong key/signature/nonce length")
     if crypto.address_from_public(pub) != str(pubkey_hash):
-        return "ключ не соответствует адресу"
+        return tr("key does not match the address")
     if not crypto.verify(pub, REG_SIGN_PREFIX + nonce_bytes, sig):
-        return "неверная подпись nonce"
+        return tr("invalid nonce signature")
     return None
 
 
