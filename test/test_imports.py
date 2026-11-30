@@ -27,6 +27,7 @@ LAYER = {
     "dftnet.transport": 2,
     "dftnet.wallet": 3,
     "dftnet.worker": 4,
+    "dftnet.master": 4,
 }
 LEGACY = {
     "chain", "chain_index", "consensus", "crypto", "wire", "reasons", "money",

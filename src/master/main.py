@@ -85,6 +85,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
 import cp2k_runner
 import consensus
 import reasons as rc
+from dftnet.master import peer_budget
 
 try:                     # transport encryption requires cryptography
     import secure
@@ -3433,46 +3434,17 @@ def _quota_window(hits: list[float], now: float) -> list[float]:
 PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
 PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
 PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
-_PEER_VERIFY_LOCK = threading.Lock()
-_PEER_VERIFY_HITS: list[float] = []
-_PEER_VERIFY_BY_PEER: dict[str, list[float]] = {}
+_PEER_BUDGET = peer_budget.PeerBudget()
 
 
 def _peer_verify_budget_ok(peer: str = "") -> bool:
-    """Is there budget left for peer block recomputation.
-
-    Both the node budget and the per-peer budget are counted: one peer must not
-    burn the node, and the node must not refuse everyone because of one address.
-    The attempt is charged on issue: the cost is paid even if recomputation does
-    not match, otherwise refusal is cheaper than success and the limit is bypassed.
-    """
-    now = time.time()
-    key = str(peer or "")
-    with _PEER_VERIFY_LOCK:
-        hits = [t for t in _PEER_VERIFY_HITS if now - t < 3600]
-        per_peer = [t for t in _PEER_VERIFY_BY_PEER.get(key, []) if now - t < 3600]
-        over_node = len(hits) >= PEER_VERIFY_PER_HOUR
-        over_peer = bool(key) and len(per_peer) >= PEER_VERIFY_PER_PEER
-        if over_node or over_peer:
-            _PEER_VERIFY_HITS[:] = hits
-            _PEER_VERIFY_BY_PEER[key] = per_peer
-            return False
-        hits.append(now)
-        per_peer.append(now)
-        _PEER_VERIFY_HITS[:] = hits
-        _PEER_VERIFY_BY_PEER[key] = per_peer
-        if len(_PEER_VERIFY_BY_PEER) > 1024:
-            for k, v in list(_PEER_VERIFY_BY_PEER.items()):
-                if not v or now - max(v) >= 3600:
-                    _PEER_VERIFY_BY_PEER.pop(k, None)
-        return True
+    """Is there budget left for peer block recomputation (node and per peer)."""
+    return _PEER_BUDGET.allow(peer, PEER_VERIFY_PER_HOUR, PEER_VERIFY_PER_PEER)
 
 
 def _reset_peer_verify_budget() -> None:
     """Reset the budget (tests, diagnostics)."""
-    with _PEER_VERIFY_LOCK:
-        _PEER_VERIFY_HITS.clear()
-        _PEER_VERIFY_BY_PEER.clear()
+    _PEER_BUDGET.reset()
 
 
 # ---------- key history: Sybil budget (audit 20, M-01) ----------
