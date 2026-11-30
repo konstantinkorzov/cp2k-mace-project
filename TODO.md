@@ -1,0 +1,89 @@
+# TODO
+
+## 1. Перевод и локализация
+
+### 1.1. Сделано
+- `tr(text, lang=None)` в `src/i18n.py`: английский по умолчанию, русский по словарю.
+  Порядок выбора: аргумент → `CP2K_LANG` → `config.json → language.value` → `en`.
+  Нет ключа — возвращается английский (перевод не обязателен для запуска).
+- Русские строки — данные: `src/locales/ru.json` (исходники и панель используют один каталог).
+- `tr_plural()` для «N блок(ов)».
+- Тесты кладут `i18n.py` и `locales/` в песочницу и работают с `CP2K_LANG=ru`,
+  поэтому старые проверки текста пока живы.
+- Переведены на английский: весь `src/`, кроме `main.py`; README ролей; `test_secure`, `probe_wfn`.
+- Пользовательские сообщения `main.py` до строки 4400 частично обёрнуты в `tr()`; причины
+  отказов (`fail`, HTTP `detail`) пока русские намеренно — их проверяют тесты.
+
+### 1.2. Осталось перевести (замер на текущем коммите)
+| Файл | RU-строк | План |
+|---|---|---|
+| `src/master/main.py` | 575 | блоки 4401–4800, 4801–5600, 5601–6347; комментарии/логи — английский, пользовательский текст — `tr()` + `ru.json` |
+| `test/test_zero_trust.py` | 1 124 | метки проверок и фикстуры — английский; сравнения текста заменить кодами причин |
+| `index.ejs` | 274 | i18n панели: `EN | RU` в шапке, cookie `lang`, строки из `locales/ru.json` |
+| `test/check_project.py` | 160 | сообщения и шаги — английский |
+| `test/attack_suite.py` | 60 | метки атак — английский (needle'ы уже английские) |
+| `doc/*` | — | `doc/en` + `doc/ru`: README, WHITEPAPER, AUDIT_PROMPT, AUDIT, MEASUREMENTS, PUBLISHING |
+
+### 1.3. Коды причин вместо сравнения текста (главное ускорение)
+- Ввести `reason_code: int` в:
+  - `chain._check_txs` / `verify_block` / `verify_chain` (проблемы — пары `(code, text)`);
+  - `main.verify_state_payload` (вердикт мастера);
+  - HTTP-ответы `submit_result`/`submit_state` (поле `code`).
+- Тесты проверяют код, а не подстроку. Текст рисуется через `tr()`.
+- До перехода тесты остаются на `CP2K_LANG=ru`.
+
+### 1.4. Переключение языка
+- Python: `CP2K_LANG`/`config.json → language` (уже).
+- Панель: cookie `lang`, переключатель в шапке, серверный рендер по cookie; русские
+  строки — из того же `locales/ru.json`.
+- CLI: `--lang` и `CP2K_LANG`.
+- Обозначения (`Å`, `μB`, `eV`) не переводим.
+
+## 2. Рефакторинг `src/master/main.py` (6 348 строк → модули)
+
+Цель: ни один модуль не больше ~400–500 строк, никаких «теневых» глобалов,
+явное состояние приложения, зависимости в одну сторону.
+
+### 2.1. Целевая раскладка
+```
+src/master/
+  app.py           # FastAPI, middleware, startup/shutdown
+  state.py         # AppState: config, locks, queues, registries, caches
+  logging.py       # Tee, status/pid, signals
+  config.py        # load_config, cluster settings
+  geometry.py      # seed, issue geometry, checks, same_geometry, multiplicity
+  taskqueue.py     # schedule, issue, stage sync, requeue/attempts
+  workers.py       # registration, sessions, auth, lease/watchdog
+  quotas.py        # verify/ready quotas, state quotas, history
+  mempool.py       # persistence, conflicts, drain, prune
+  blobs.py         # incoming, GC, marks
+  blocks.py        # write block, persist frame, MACE export, quarantine
+  acceptance.py    # verify_state_payload, submit_result, submit_state
+  sync.py          # catch-up, precheck, reorg, fork search
+  peers.py         # peers, gossip, netpolicy, peer client
+  transport.py     # secure transport, tickets, hello
+  routes/          # HTTP layer: tasks.py, workers.py, submit.py, state.py,
+                   # admin.py, chain.py, peers.py, gossip.py
+  cli.py           # argparse, main()
+```
+
+### 2.2. Этапы (каждый — отдельный коммит, тесты зелёные)
+- S0. Инвентаризация и швы: вынести `AppState` с конфигом и глобалами; без переноса кода.
+- S1. Чистые помощники: `logging.py`, `geometry.py` (без `CONFIG` — параметры явно).
+- S2. `quotas.py` (включая историю ключей) — самая изолированная часть.
+- S3. `mempool.py`.
+- S4. `blobs.py` + `incoming`.
+- S5. `workers.py` (регистрация, сессии, watchdog).
+- S6. `taskqueue.py`.
+- S7. `blocks.py`, `acceptance.py`.
+- S8. `sync.py`, `peers.py`, `transport.py`.
+- S9. `routes/*` — только HTTP-обвязка, логика уже снаружи.
+- S10. `cli.py`, `app.py`, удаление остатков.
+
+### 2.3. Правила
+- Никаких изменений поведения в рефакторинге; только перенос + явные зависимости.
+- После каждого этапа: `py_compile`, `test_zero_trust`, `attack_suite`, `test_secure`,
+  `check_project --no-cp2k`, `grep` на отсутствие дубликатов и мёртвых глобалов.
+- Пока идёт перевод, сообщения не переписываются — переносятся как есть.
+- Сначала рефакторинг, потом массовый `tr()` для `main`? Нет: `tr()` уже применяется в
+  новых правках, код переносится вместе с обёртками.
