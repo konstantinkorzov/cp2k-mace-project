@@ -1094,22 +1094,22 @@ def wallet_tests():
               not webwallet.create_wallet(tmp, "panelw", "pass1234").get("ok"))
 
         info = webwallet.collect(tmp, "worker1", "root", 1, element="Cu")
-        check("кошелёк открывается по имени и паролю",
+        check("the wallet opens by name and password",
               info.get("ok") and info["wallet"]["name"] == "worker1")
-        check("неверное имя — ошибка, без автосоздания",
+        check("a wrong name is an error, no auto-creation",
               not webwallet.collect(tmp, "nosuch", "root", 1, element="Cu").get("ok")
               and "nosuch" not in {w["name"] for w in webwallet.list_wallets(tmp)["wallets"]})
-        check("панель читает выбранную цепочку (элемент)",
+        check("the panel reads the selected chain (element)",
               info.get("element") == "Cu")
-        check("в каталоге видны обе цепочки (Cu и Fe)",
+        check("both chains are visible in the directory (Cu and Fe)",
               {c["name"] for c in info["chains"]} >= {"Cu", "Fe"})
-        check("чужой элемент (выход из каталога) отвергается",
+        check("a foreign element (path traversal) is rejected",
               not webwallet.collect(tmp, "worker1", "root", 1, element="../etc").get("ok"))
         got = webwallet.new_address(tmp, "worker1", "root")
-        check("новый адрес добавляется в выбранный кошелёк",
+        check("a new address is added to the selected wallet",
               got.get("ok") and len(got.get("addresses") or []) == 2)
         changed = webwallet.change_password(tmp, "worker2", "root", "new2")
-        check("смена пароля из панели меняет только свой кошелёк",
+        check("a password change from the panel changes only its wallet",
               changed.get("ok")
               and wallet_store.unlock(conn, "worker2", "new2") is not None
               and wallet_store.unlock(conn, "worker1", "root") is not None)
@@ -1118,38 +1118,38 @@ def wallet_tests():
         w2x = wallet_store.unlock(conn, "worker2", "new2")
         n_before = len(w2x.keys())
         key = w2x.add_key()
-        check("--new-address добавляет адрес",
+        check("--new-address adds an address",
               bool(key["address"]) and len(w2x.keys()) == n_before + 1)
         renamed = wallet_store.rename_wallet(conn, "worker2", "worker2x")
-        check("--rename меняет только имя",
+        check("--rename changes only the name",
               renamed["name"] == "worker2x"
               and wallet_store.unlock(conn, "worker2x", "new2") is not None
               and wallet_store.unlock(conn, "worker2", "new2") is None)
-        check("--rename в занятое имя — ошибка",
+        check("--rename to a taken name is an error",
               err(lambda: wallet_store.rename_wallet(conn, "worker2x", "master")) is not None)
 
         dest = os.path.join(tmp, "backup.db")
         made_copy = wallet.backup_db(os.path.join(tmp, "keys.db"), dest)
         conn2 = wallet_store.open_db(made_copy)
-        check("--backup: копия открывается и содержит те же кошельки",
+        check("--backup: the copy opens and contains the same wallets",
               {w["name"] for w in wallet_store.list_wallets(conn2)}
               == {w["name"] for w in wallet_store.list_wallets(conn)})
-        check("--backup не перезаписывает существующий файл",
+        check("--backup does not overwrite an existing file",
               err(lambda: wallet.backup_db(os.path.join(tmp, "keys.db"), dest)) is not None)
 
         w2y = wallet_store.unlock(conn, "worker2x", "new2")
         addr2 = w2y.latest_key()["address"]
         sig = wallet.sign_text(w2y, addr2, "cp2k-mace")
-        check("--sign-message/--verify-message: верная подпись",
+        check("--sign-message/--verify-message: a correct signature",
               wallet.verify_text(w2y, addr2, "cp2k-mace", sig))
-        check("--verify-message: другой текст не проходит",
+        check("--verify-message: another text does not pass",
               not wallet.verify_text(w2y, addr2, "cp2k-mace!", sig))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def busy_tests():
-    print("\n--- 24. Занятый мастер и передача работы другому ---")
+    print("\n--- 24. A busy master and handing work to another ---")
     import logging
 
     tmp = tempfile.mkdtemp(prefix="busy_")
@@ -1165,14 +1165,14 @@ def busy_tests():
         wid, sess = r["worker_id"], r["session"]
 
         main.BUSY.set()
-        check("busy: задача не выдаётся",
+        check("busy: no task is issued",
               main.get_task(wid, session=sess).get("status") == "busy")
 
         main.BUSY.clear()
         main.pending_tasks.append({"struct_id": "b1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         got = main.get_task(wid, session=sess)
-        check("задача выдана до занятости", got.get("status") == "ok")
+        check("the task is issued before the busy state", got.get("status") == "ok")
         sid = got["task"]["struct_id"]
 
         main.BUSY.set()
@@ -1181,14 +1181,14 @@ def busy_tests():
         busy = main.submit_result(main.TaskResult(worker_id=wid, session=sess,
                                                   struct_id=sid,
                                                   success=True, data=payload))
-        check("submit на занятом мастере → busy", busy.get("status") == "busy", busy)
-        check("задача НЕ вернулась в очередь сразу",
+        check("submit on a busy master -> busy", busy.get("status") == "busy", busy)
+        check("the task did NOT return to the queue immediately",
               all(t["struct_id"] != sid for t in main.pending_tasks))
-        check("задача остаётся за воркером до таймаута",
+        check("the task stays with the worker until the timeout",
               sid in main.active_tasks)
         main._expire_tasks(now=main.active_tasks[sid]["time_sent"]
                                + main._task_timeout() + 1)
-        check("по таймауту задача вернулась в очередь",
+        check("on timeout the task returned to the queue",
               any(t["struct_id"] == sid for t in main.pending_tasks))
 
         main.verify_state_payload = lambda cfg, task, payload, issued=None, \
@@ -1212,28 +1212,28 @@ def busy_tests():
         # Задача мастером не выдавалась, и блок в тестовом окружении не
         # собирается: честный ответ — noblock (кадр не записан, награды нет),
         # а не «accepted» (аудит-10, M2).
-        check("ready без собранного блока → noblock, не accepted",
+        check("ready without an assembled block -> noblock, not accepted",
               ready.get("status") == "noblock", ready)
-        check("ready-noblock не помечает задачу принятой",
+        check("ready-noblock does not mark the task accepted",
               "b_ready" not in main.completed_tasks)
 
         main.BUSY.set()
         ready_busy = main.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready2", success=True,
             data=ready_payload, ready=True))
-        check("ready на занятом мастере → busy",
+        check("ready on a busy master -> busy",
               ready_busy.get("status") == "busy", ready_busy)
         main.BUSY.clear()
         main._reset_ready_quota()
 
         try:
             main.work_height(element="Fe")
-            check("work/height: чужой элемент отклонён", False)
+            check("work/height: a foreign element is rejected", False)
         except Exception:
-            check("work/height: чужой элемент отклонён", True)
+            check("work/height: a foreign element is rejected", True)
         before = len(main.registered_workers)
         wh = main.work_height(element="Cu")
-        check("work/height — справка, воркера не регистрирует",
+        check("work/height is status, does not register a worker",
               wh.get("status") == "ok" and "worker_id" not in wh
               and len(main.registered_workers) == before, wh)
 
@@ -1274,7 +1274,7 @@ def busy_tests():
         target, res = worker.deliver_result(
             ["http://p1", "http://p2"], "http://p1", "Cu", "w", "h", "sid", {},
             logging.getLogger("busy_test"), attempts=1)
-        check("воркер уносит работу другому мастеру",
+        check("the worker carries the work to another master",
               target == "http://p2" and res.get("status") == "accepted", target)
     finally:
         main.verify_state_payload, main._persist_verified_state = old_verify, old_persist
@@ -1288,7 +1288,7 @@ def busy_tests():
 
 
 def lease_tests():
-    print("\n--- 26. Lease: пропавший воркер не держит задачу ---")
+    print("\n--- 26. Lease: a lost worker does not hold the task ---")
     tmp = tempfile.mkdtemp(prefix="lease_")
     saved = {k: main.CONFIG.get(k)
              for k in ("output_dir", "element", "failed_ids_file")}
@@ -1310,11 +1310,11 @@ def lease_tests():
         # воркер шлёт heartbeat → задача не снимается
         main.registered_workers[wid]["last_seen"] = t0 + 100
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC - 1)
-        check("lease: живой воркер держит задачу", "L1" in main.active_tasks)
+        check("lease: a live worker holds the task", "L1" in main.active_tasks)
 
         # воркер замолчал → задача вернулась в очередь через 3 минуты, а не через task_timeout
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC + 1)
-        check("lease: задача пропавшего воркера вернулась в очередь",
+        check("lease: the lost worker task returned to the queue",
               "L1" not in main.active_tasks
               and any(t["struct_id"] == "L1" for t in main.pending_tasks))
 
@@ -1327,7 +1327,7 @@ def lease_tests():
         late = t1 + main._task_timeout() + 1
         main.registered_workers[wid]["last_seen"] = late
         main._expire_tasks(now=late)
-        check("lease: жёсткий таймаут тоже возвращает задачу", "L2" not in main.active_tasks)
+        check("lease: the hard timeout also returns the task", "L2" not in main.active_tasks)
 
         # перезапуск воркера (тот же pubkey) возвращает его текущую задачу
         main.pending_tasks.clear()
@@ -1335,14 +1335,14 @@ def lease_tests():
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         main.get_task(wid, session=sess)
         main._register_worker("lease_t", "hash_lease", None, verified=True)
-        check("lease: перерегистрация воркера возвращает его задачу",
+        check("lease: re-registration returns the worker task",
               "L3" not in main.active_tasks
               and any(t["struct_id"] == "L3" for t in main.pending_tasks))
 
         # забывание мёртвого воркера не трогает живого
         main.registered_workers[wid]["last_seen"] = time.time() - main.WORKER_FORGET_SEC - 1
         forgotten = main._forget_dead_workers()
-        check("lease: мёртвый воркер забыт", wid in forgotten
+        check("lease: the dead worker is forgotten", wid in forgotten
               and wid not in main.registered_workers)
     finally:
         main.pending_tasks.clear()
@@ -1354,7 +1354,7 @@ def lease_tests():
 
 
 def master_geometry_tests():
-    print("\n--- 27. Мастер — источник геометрии ---")
+    print("\n--- 27. The master is the geometry source ---")
     import tempfile as _tempfile
 
     tmp = _tempfile.mkdtemp(prefix="geom_")
@@ -1373,10 +1373,10 @@ def master_geometry_tests():
         main.pending_tasks.append(dict(task))
         got = main.get_task(wid, session=sess)
         payload = got.get("task") or {}
-        check("задание содержит готовую геометрию и сорт атомов",
+        check("the task contains ready geometry and atom species",
               len(payload.get("geometry") or []) == 2
               and len(payload.get("species") or []) == 2, str(payload.get("struct_id")))
-        check("мастер хранит эталон выданной геометрии",
+        check("the master keeps the reference of the issued geometry",
               payload.get("struct_id") in main.active_tasks
               and len(main.active_tasks[payload["struct_id"]]["geometry"]) == 2)
 
@@ -1384,32 +1384,32 @@ def master_geometry_tests():
         fixed = dict(task, nonce=12345)
         a = main._issue_geometry(dict(fixed))
         b = main._issue_geometry(dict(fixed))
-        check("геометрия детерминирована по (prev_id, nonce)",
+        check("geometry is deterministic by (prev_id, nonce)",
               a["coords"] == b["coords"] and a["species"] == b["species"])
 
         g0 = main._issue_geometry(dict(task, nonce=4242))
-        check("геометрия задания без шаблонов",
+        check("task geometry without templates",
               "template_sha" not in g0 and "template_obj" not in g0)
 
         # --- админ-API: локально или по токену ---
         saved_token = main.ADMIN_TOKEN
         try:
             main.ADMIN_TOKEN = ""
-            check("админка: локально без токена",
+            check("admin: local without a token",
                   main._admin_allowed("127.0.0.1"))
-            check("админка: снаружи без токена закрыта",
+            check("admin: external without a token is closed",
                   not main._admin_allowed("203.0.113.5"))
             main.ADMIN_TOKEN = "s3cret-token"
-            check("админка: снаружи по верному токену",
+            check("admin: external with the right token",
                   main._admin_allowed("203.0.113.5", "s3cret-token"))
-            check("админка: неверный токен отклонён",
+            check("admin: a wrong token is rejected",
                   not main._admin_allowed("203.0.113.5", "bad"))
         finally:
             main.ADMIN_TOKEN = saved_token
-        check("форк: распознаётся сообщение v5",
+        check("fork: the v5 message is recognised",
               main._is_fork_conflict(
                   "prev_id does not match the local chain head"))
-        check("форк: распознаётся старое сообщение v1",
+        check("fork: the old v1 message is recognised",
               main._is_fork_conflict("prev_sha256 does not match"))
         check("public /peers returns a list",
               isinstance(main.peers_public().get("peers"), list))
@@ -1797,7 +1797,7 @@ def wire_tests():
           wire.encode(2.5689) == b"\x04" + struct.pack("<q", 2_568_900_000))
     check("wire: key order does not matter",
           wire.encode({"b": 1, "a": 2}) == wire.encode({"a": 2, "b": 1}))
-    check("wire: вложенные структуры детерминированы",
+    check("wire: nested structures are deterministic",
           wire.encode({"x": [1, {"y": 2.5}]}) ==
           wire.encode({"x": [1, {"y": 2.5}]}))
     check("wire: строка — UTF-8 с длиной",
