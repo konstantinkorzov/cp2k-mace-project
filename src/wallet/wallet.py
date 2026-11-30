@@ -125,10 +125,11 @@ def _scan(element_dir: str):
             tid = tx.get("txid") or chain.txid_of(tx)
             for vout, o in enumerate(tx.get("outputs", [])):
                 try:
-                    addr_map[(tid, vout)] = o["address"]
+                    owners = chain.output_owners(o)
                     values[(tid, vout)] = int(o["value"])
                 except (KeyError, TypeError, ValueError):
                     continue
+                addr_map[(tid, vout)] = owners
             entries.append((b["seq"], tx, tid))
     cached = (tip, head, addr_map, values, entries)
     _scan_cache[key] = cached
@@ -151,13 +152,14 @@ def _transactions(element_dir: str, addresses: set[str]) -> list[dict]:
     tip, _head, addr_map, values, entries = _scan(element_dir)
     rows = []
     for seq, tx, tid in entries:
-        received = sum(o["value"] for o in tx.get("outputs", [])
-                       if o.get("address") in addresses)
+        received = sum(
+            o["value"] for o in tx.get("outputs", [])
+            if chain.output_owners(o) & addresses)
         sent = 0
         for i in tx.get("inputs", []):
             if i.get("coinbase"):
                 continue
-            if addr_map.get((i["txid"], int(i["vout"]))) in addresses:
+            if (addr_map.get((i["txid"], int(i["vout"]))) or set()) & addresses:
                 sent += values.get((i["txid"], int(i["vout"])), 0)
         fee = 0
         if tx.get("type") != "coinbase":
@@ -301,7 +303,8 @@ def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
 
 
 def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
-               masters: list[str], confirmations: int) -> int:
+               masters: list[str], confirmations: int,
+               to_policy: dict | None = None) -> int:
     """
     Перевод из CLI: собрать, подписать и отправить на мастеров.
 
@@ -309,9 +312,13 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
     падал с NameError. Суммы приходят уже в базовых единицах (их разобрал
     `money.parse` в main()).
     """
+    problems = chain.policy_problems(to_policy) if to_policy else []
+    if problems:
+        print("✗ policy выхода: " + "; ".join(problems), file=sys.stderr)
+        return 1
     tx = chain.build_wallet_transfer(
-        wallet, element_dir, to, amount, fee=fee,
-        confirmations=confirmations)
+        wallet, element_dir, to or "", amount, fee=fee,
+        confirmations=confirmations, to_policy=to_policy)
     if tx is None:
         print("✗ недостаточно подтверждённых средств", file=sys.stderr)
         return 1
@@ -330,7 +337,8 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
         else:
             errors.append(f"{url}: {body.get('reason') or body.get('status')}")
 
-    print(f"Перевод {money.fmt(amount, ticker=True)} на {to[:16]}…, "
+    target = (chain.policy_label(to_policy) if to_policy else f"{to[:16]}…")
+    print(f"Перевод {money.fmt(amount, ticker=True)} на {target}, "
           f"комиссия {money.fmt(fee)} {money.TICKER}")
     print(f"  txid: {tx.get('txid')}")
     print(f"  принят мастерами: {accepted}/{len(masters)}")
@@ -360,15 +368,19 @@ def show_tx(element_dir: str, wallet, txid: str) -> int:
                     print("  ← coinbase (новые монеты)")
                     continue
                 value = _output_value(element_dir, i["txid"], int(i["vout"]))
-                owner = owners.get((i["txid"], int(i["vout"])))
+                owners_of = owners.get((i["txid"], int(i["vout"]))) or set()
                 total_in += value
-                mark = " (наш)" if owner in addrs else ""
-                print(f"  ← {money.fmt(value):>14}  {str(owner)[:16]}…{mark}")
+                mark = " (наш)" if owners_of & addrs else ""
+                shown = ", ".join(sorted(owners_of))[:32] or "—"
+                print(f"  ← {money.fmt(value):>14}  {shown}…{mark}")
             total_out = 0
             for n, o in enumerate(tx.get("outputs", [])):
                 total_out += int(o["value"])
-                mark = " (наш)" if o["address"] in addrs else ""
-                print(f"  → #{n:<2} {money.fmt(o['value']):>12}  {o['address'][:16]}…{mark}")
+                policy = o.get("policy") or {}
+                owners_of = chain.policy_addresses(policy)
+                mark = " (наш)" if owners_of & addrs else ""
+                print(f"  → #{n:<2} {money.fmt(o['value']):>12}  "
+                      f"{chain.policy_label(policy)}{mark}")
             if tx.get("type") != "coinbase" and total_in:
                 print(f"  комиссия: {money.fmt(total_in - total_out)} {money.TICKER}")
             return 0
@@ -419,6 +431,10 @@ def main():
                     help="сохранить число подтверждений в config.json "
                          "(для мастеров применится при следующем запуске)")
     ap.add_argument("--send-to", default=None, help="адрес получателя")
+    ap.add_argument("--multisig", metavar="M:KEY1,KEY2,...", default=None,
+                    help="получатель — m-of-n мультисиг из открытых ключей (hex)")
+    ap.add_argument("--lock-until", type=int, default=None, metavar="HEIGHT",
+                    help="получатель сможет потратить не раньше этой высоты")
     ap.add_argument("--amount", default=None,
                     help=f"сумма перевода в {money.TICKER} (например 12.5)")
     ap.add_argument("--fee", default=None,
@@ -591,8 +607,30 @@ def main():
             sys.exit(2)
         masters = [m.rstrip("/") for m in (args.master or
                    [os.environ.get("MASTER_URL", "http://127.0.0.1:8000")]) if m]
-        sys.exit(send_coins(wallet, element_dir, args.send_to, amount_units,
-                            fee_units, masters, confirmations))
+        policy = None
+        if args.multisig:
+            try:
+                m_text, keys_text = args.multisig.split(":", 1)
+                policy = {"type": "m_of_n", "m": int(m_text),
+                          "keys": [k.strip().lower()
+                                   for k in keys_text.split(",") if k.strip()]}
+            except ValueError:
+                print("✗ --multisig ждёт M:KEY1,KEY2,...", file=sys.stderr)
+                sys.exit(2)
+        elif args.send_to:
+            policy = {"type": "p2pkh", "address": args.send_to}
+        if args.lock_until is not None:
+            if policy is None:
+                print("✗ --lock-until нужен получатель (--send-to или --multisig)",
+                      file=sys.stderr)
+                sys.exit(2)
+            policy = {"type": "timelock", "not_before": int(args.lock_until),
+                      "inner": policy}
+        if policy is None:
+            print("✗ нужен --send-to или --multisig", file=sys.stderr)
+            sys.exit(2)
+        sys.exit(send_coins(wallet, element_dir, args.send_to or "", amount_units,
+                            fee_units, masters, confirmations, to_policy=policy))
 
     sys.exit(show(wallet, element_dir, confirmations, element))
 

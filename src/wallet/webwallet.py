@@ -116,7 +116,7 @@ def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
     for tid, tx in txs.items():
         received = sum(int(o.get("value") or 0)
                        for o in tx.get("outputs", [])
-                       if o.get("address") in addresses)
+                       if chain.output_owners(o) & addresses)
         sent = 0.0
         total_in = 0.0
         for i in tx.get("inputs", []):
@@ -313,7 +313,8 @@ def _outputs_index(element_dir: str) -> dict:
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
             for n, out in enumerate(tx.get("outputs", [])):
-                index[(tid, n)] = (out.get("address"), int(out.get("value") or 0))
+                owners = sorted(chain.output_owners(out))
+                index[(tid, n)] = (owners, int(out.get("value") or 0))
     return index
 
 
@@ -326,14 +327,19 @@ def _tx_payload(tx: dict, index: dict, block: int | None,
                            "value": None, "txid": None, "vout": None})
             continue
         key = (i.get("txid"), int(i.get("vout", -1)))
-        address, value = index.get(key, (None, None))
+        owners, value = index.get(key, ([], None))
         if value:
             total_in += value
-        inputs.append({"coinbase": False, "address": address,
-                       "value": value, "txid": i.get("txid"),
-                       "vout": i.get("vout")})
+        inputs.append({"coinbase": False,
+                       "address": ", ".join(owners) if owners else None,
+                       "owners": owners, "value": value,
+                       "txid": i.get("txid"), "vout": i.get("vout")})
 
-    outputs = [{"vout": n, "address": o.get("address"),
+    outputs = [{"vout": n,
+                "address": (chain.primary_address(o.get("policy"))
+                            or chain.policy_label(o.get("policy"))),
+                "policy": chain.policy_label(o.get("policy")),
+                "owners": sorted(chain.output_owners(o)),
                 "value": int(o.get("value") or 0)}
                for n, o in enumerate(tx.get("outputs", []))]
     total_out = sum(o["value"] for o in outputs)
@@ -391,7 +397,11 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
                                "value": value, "txid": i.get("txid"),
                                "vout": i.get("vout")})
 
-            outputs = [{"vout": n, "address": o.get("address"),
+            outputs = [{"vout": n,
+                        "address": (chain.primary_address(o.get("policy"))
+                                    or chain.policy_label(o.get("policy"))),
+                        "policy": chain.policy_label(o.get("policy")),
+                        "owners": sorted(chain.output_owners(o)),
                         "value": int(o.get("value") or 0)}
                        for n, o in enumerate(tx.get("outputs", []))]
             total_out = sum(o["value"] for o in outputs)
@@ -427,7 +437,7 @@ def locked_utxos(masters: list[str] | None,
 
 def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
          masters: list[str], confirmations: int,
-         element: str | None = None) -> dict:
+         element: str | None = None, policy: dict | None = None) -> dict:
     root = _root(root)
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     try:
@@ -437,18 +447,25 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
     if not os.path.isdir(element_dir):
         return {"ok": False, "error": f"нет цепочки {element}: {element_dir}"}
 
-    if not chain.ADDRESS_RE.match(str(to or "")):
-        return {"ok": False,
-                "error": "адрес получателя должен быть 64 hex (sha256 открытого ключа)"}
+    if policy is None:
+        if not chain.ADDRESS_RE.match(str(to or "")):
+            return {"ok": False,
+                    "error": "адрес получателя должен быть 64 hex "
+                             "(sha256 открытого ключа), либо задайте policy"}
+        policy = {"type": "p2pkh", "address": str(to)}
+    problems = chain.policy_problems(policy)
+    if problems:
+        return {"ok": False, "error": "policy: " + "; ".join(problems[:3])}
 
     try:
         wallet = wallet_store.open_wallet(conn, name, password)
     except wallet_store.WalletError as e:
         return {"ok": False, "error": str(e)}
 
-    tx = chain.build_wallet_transfer(wallet, element_dir, to, amount, fee=fee,
-                                     confirmations=confirmations,
-                                     exclude=locked_utxos(masters, element))
+    tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
+                                     fee=fee, confirmations=confirmations,
+                                     exclude=locked_utxos(masters, element),
+                                     to_policy=policy)
     if tx is None:
         return {"ok": False,
                 "error": "недостаточно подтверждённых средств (часть может быть "
@@ -522,6 +539,8 @@ def main() -> int:
                          "(по умолчанию system.name из config.json)")
     ap.add_argument("--confirmations", type=int, default=None)
     ap.add_argument("--to", default=None)
+    ap.add_argument("--policy", default=None,
+                    help="JSON policy получателя (p2pkh / m_of_n / timelock)")
     ap.add_argument("--amount", default="0",
                     help=f"сумма в {money.TICKER} (например 12.5)")
     ap.add_argument("--fee", default=None,
@@ -575,7 +594,8 @@ def main() -> int:
         except ValueError as e:
             print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
             return 2
-        if not args.to or amount_units <= 0:
+        policy = json.loads(args.policy) if args.policy else None
+        if (not args.to and not policy) or amount_units <= 0:
             print(json.dumps({"ok": False,
                               "error": f"нужны --to и --amount > 0 (в {money.TICKER})"},
                              ensure_ascii=False))
@@ -587,8 +607,9 @@ def main() -> int:
             return 2
         masters = [m for m in (args.master or [os.environ.get(
             "MASTER_URL", "http://127.0.0.1:8000")]) if m]
-        result = send(args.results_root, args.name, password, args.to, amount_units,
-                      fee_units, masters, confirmations, element=args.element)
+        result = send(args.results_root, args.name, password, args.to,
+                      amount_units, fee_units, masters, confirmations,
+                      element=args.element, policy=policy)
     else:
         if not args.change_to:
             print(json.dumps({"ok": False, "error": "нужен --change-to"},

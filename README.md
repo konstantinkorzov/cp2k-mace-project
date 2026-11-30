@@ -417,6 +417,22 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 `MASTER_REORG_DEADLINE_SEC` (900) — потолок реорга;
 `MASTER_VERIFY_FULL=1` — форсировать полную проверку цепочки при старте.
 
+### Получатель-мультисиг и таймлок
+
+```bash
+# 2 из 3: платёж на общий счёт (ключи — открытые, hex, по 32 байта)
+python3 src/wallet/wallet.py --wallet master --password root \
+  --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
+
+# вестинг: получатель сможет потратить не раньше высоты 100000
+python3 src/wallet/wallet.py --wallet master --password root \
+  --send-to <адрес> --lock-until 100000 --amount 5 \
+  --master http://127.0.0.1:8000
+```
+
+Панель и API принимают произвольную policy: `POST /api/wallet/send` с полем
+`policy` (JSON того же вида) вместо `to`.
+
 `READY_QUOTA_PER_HOUR = 12` на воркера, `READY_QUOTA_TOTAL_PER_HOUR = 60` на
 узел и `READY_QUOTA_PER_IP_PER_HOUR = 24` на IP. Пересоздание ключа
 (`worker_id`) не помогает: IP запоминается при регистрации.

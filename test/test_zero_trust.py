@@ -768,7 +768,8 @@ def chain_tests():
                                       chain.REWARD_VALUE, 1, height=2,
                                       fee=chain.DEFAULT_FEE)
         check("перевод 25 воркеру собирается", reward is not None
-              and any(o["address"] == worker and o["value"] == chain.REWARD_VALUE
+              and any(worker in chain.output_owners(o)
+                      and o["value"] == chain.REWARD_VALUE
                       for o in reward["outputs"]))
 
         utxo = chain.utxo_set(tmp)
@@ -776,7 +777,8 @@ def chain_tests():
         check("комиссия = входы − выходы", fee == chain.DEFAULT_FEE, fee)
         chain.sign_transaction(reward, wallet, utxo)
         check("входы подписаны Ed25519",
-              all(i.get("signature") and i.get("public_key") for i in reward["inputs"]))
+              all(i.get("witness") and i["witness"][0].get("signature")
+                  for i in reward["inputs"]))
 
         cb2 = chain.make_coinbase(2, master, chain.COINBASE_VALUE + fee)
         p2 = chain.write_block(tmp, "Cu", 2, sha1, rel1, [cb2, reward],
@@ -821,12 +823,13 @@ def chain_tests():
         tx = chain.build_wallet_transfer(wallet, tmp, to_addr, 10.0,
                                          fee=chain.DEFAULT_FEE, confirmations=1, height=3)
         check("кошелёк собрал перевод",
-              tx is not None and any(o["address"] == to_addr for o in tx["outputs"]))
+              tx is not None and any(to_addr in chain.output_owners(o)
+                                     for o in tx["outputs"]))
         ok_tx, probs = chain.validate_tx(tx, tmp, height=3, confirmations=1)
         check("валидная tx проходит проверку", ok_tx, probs)
 
         bad_tx = json.loads(json.dumps(tx))
-        bad_tx["inputs"][0]["signature"] = "00" * 64
+        bad_tx["inputs"][0]["witness"][0]["signature"] = "00" * 64
         check("подпись входа проверяется",
               not chain.validate_tx(bad_tx, tmp, height=3, confirmations=1)[0])
 
@@ -913,11 +916,14 @@ def chain_tests():
 
         # --- адрес получателя: 64 hex, иначе перевод в никуда ---
         check("адрес-опечатка отклоняется",
-              bool(chain.invalid_outputs({"outputs": [{"value": 1, "address": "abc"}]})))
+              bool(chain.invalid_outputs({"outputs": [
+                  {"value": 1, "policy": {"type": "p2pkh", "address": "abc"}}]})))
         check("адрес в верхнем регистре отклоняется",
-              bool(chain.invalid_outputs({"outputs": [{"value": 1, "address": "A" * 64}]})))
+              bool(chain.invalid_outputs({"outputs": [
+                  {"value": 1, "policy": {"type": "p2pkh", "address": "A" * 64}}]})))
         check("корректный адрес принимается",
-              not chain.invalid_outputs({"outputs": [{"value": 1, "address": "a" * 64}]}))
+              not chain.invalid_outputs({"outputs": [
+                  {"value": 1, "policy": {"type": "p2pkh", "address": "a" * 64}}]}))
 
         # --- аудит: txid — обязательство на тело транзакции ---
         tx_bad = {"version": 1, "type": "transfer",
@@ -2158,11 +2164,12 @@ def audit17_tests():
           and main._is_loopback_client(_ReqLocal()))
 
     # M-1: реплей известной tx не идёт в проверку заново
-    tx = {"version": 1, "type": "transfer",
+    tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
           "chain": chain.chain_name(main.CONFIG["output_dir"]),
           "inputs": [{"txid": "ab" * 32, "vout": 0,
-                      "public_key": "11" * 32, "signature": "22" * 64}],
-          "outputs": [{"value": 1, "address": "cd" * 32}]}
+                      "witness": [{"key": "11" * 32, "signature": "22" * 64}]}],
+          "outputs": [{"value": 1,
+                       "policy": {"type": "p2pkh", "address": "cd" * 32}}]}
     tx["txid"] = chain.txid_of(tx)
     main.MEMPOOL.clear()
     main.MEMPOOL[tx["txid"]] = tx
@@ -3052,9 +3059,11 @@ def audit5_d_tests():
               main._tx_shape_problem({"type": "transfer", "inputs": [
                   {"txid": "zz", "vout": 0}], "outputs": []}) is not None)
         check("D5: правильная по форме tx проходит",
-              main._tx_shape_problem({"type": "transfer", "chain": "Cu",
+              main._tx_shape_problem({"version": chain.consensus.TX_VERSION,
+                                      "type": "transfer", "chain": "Cu",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
-                                      "outputs": [{"value": 1, "address": "1" * 64}]})
+                                      "outputs": [{"value": 1, "policy": {
+                                          "type": "p2pkh", "address": "1" * 64}}]})
               is None)
         check("D5: дробная сумма отвергается формой",
               main._tx_shape_problem({"type": "transfer",
@@ -3291,7 +3300,8 @@ def chain_utxo_index_tests():
         agg = chain_index.balances_by_address(tmp)
         manual: dict[str, int] = {}
         for info in chain.utxo_set_files(tmp).values():
-            manual[info["address"]] = manual.get(info["address"], 0) + int(info["value"])
+            for owner in (info.get("addresses") or [info.get("address")]):
+                manual[owner] = manual.get(owner, 0) + int(info["value"])
         check("D4b: SQL-агрегат балансов совпадает с ручным", agg == manual, agg)
 
         # после «перезапуска» (свежий index.db) результат тот же
@@ -3462,8 +3472,8 @@ def audit6_tests():
         check("F4: verify_chain не падает на выходе без адреса",
               not raised, probs[:2])
         check("F4: проблема попала в список",
-              any("адрес должен быть 64 hex" in p or "без адреса" in p
-                  for p in probs), probs[:3])
+              any("policy" in p or "адрес должен быть 64 hex" in p
+                  or "без адреса" in p for p in probs), probs[:3])
         try:
             chain.utxo_set_files(edir)
             ok = True
@@ -5405,6 +5415,143 @@ def wave_c_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def policy_tests():
+    print("\n--- 55. Транзакции v2: policy, мультисиг, таймлок ---")
+    tmp = tempfile.mkdtemp(prefix="policy_")
+    saved_dir = main.CONFIG.get("output_dir")
+    try:
+        # три ключа в одном кошельке — для 2-of-3
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        wallet = wallet_store.create_wallet(conn, "p3", "root")
+        wallet.add_key()
+        wallet.add_key()
+        keys = wallet.keys()
+        pubs = [k["public_key"] for k in keys]
+        owners = [k["address"] for k in keys]
+
+        # схема policy
+        check("policy: p2pkh валидна",
+              not chain.policy_problems({"type": "p2pkh", "address": "a" * 64}))
+        check("policy: 2-of-3 валидна",
+              not chain.policy_problems({"type": "m_of_n", "m": 2, "keys": pubs}))
+        check("policy: m > n отвергается",
+              bool(chain.policy_problems({"type": "m_of_n", "m": 4, "keys": pubs})))
+        check("policy: неизвестный тип отвергается",
+              bool(chain.policy_problems({"type": "script", "code": "x"})))
+        check("policy: лишнее поле отвергается",
+              bool(chain.policy_problems({"type": "p2pkh", "address": "a" * 64,
+                                          "memo": "x"})))
+        check("policy: timelock с неверной высотой отвергается",
+              bool(chain.policy_problems({"type": "timelock", "not_before": -1,
+                                          "inner": {"type": "p2pkh",
+                                                    "address": "a" * 64}})))
+
+        def make_chain(name, policy):
+            d = os.path.join(tmp, name)
+            os.makedirs(d, exist_ok=True)
+            wfn = os.path.join(d, "s.wfn")
+            with open(wfn, "wb") as f:
+                f.write(b"P" * 1200)
+            sha, rel = chain.store_blob(d, wfn)
+            hdr = {"prev_id": chain.ZERO_HASH, "nonce": 5, "n_atoms": 2,
+                   "dim": chain.consensus.dim_for_height(0),
+                   "atom_diameter": 2.56, "system": name,
+                   "composition": {"Cu": 1}}
+            chain.write_block(
+                d, name, 2, sha, rel,
+                [chain.make_coinbase_outputs(
+                    1, [{"value": chain.COINBASE_VALUE, "policy": policy}])],
+                cp2k_version="x", cp2k_build="",
+                cp2k_params=dict(chain.consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=5, atom_diameter=2.56, composition={"Cu": 1})
+            return d
+
+        # ---- 2-of-3 ----
+        ms = {"type": "m_of_n", "m": 2, "keys": pubs}
+        d = make_chain("Ms", ms)
+        utxo = chain.utxo_set(d)
+        key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
+        info = utxo[key]
+        check("UTXO: владельцы multisig — все три адреса",
+              set(info.get("addresses") or []) == set(owners),
+              info.get("addresses"))
+        check("балансы: multisig виден по каждому адресу",
+              all(chain.balances(d).get(a, {}).get("total") == chain.COINBASE_VALUE
+                  for a in owners))
+
+        tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
+                                 [{"value": 1000, "address": owners[0]}],
+                                 chain="Ms")
+        chain.sign_transaction(tx, wallet, utxo)
+        tx["txid"] = chain.txid_of(tx)
+        check("2-of-3: кошелёк собрал 2 подписи",
+              len(tx["inputs"][0].get("witness") or []) == 2,
+              len(tx["inputs"][0].get("witness") or []))
+        ok, probs = chain.validate_tx(tx, d, height=2, confirmations=0)
+        check("2-of-3: 2 подписи проходят", ok, probs[:2])
+
+        one = json.loads(json.dumps(tx))
+        one["inputs"][0]["witness"] = one["inputs"][0]["witness"][:1]
+        one["txid"] = chain.txid_of(one)
+        ok1, probs1 = chain.validate_tx(one, d, height=2, confirmations=0)
+        check("2-of-3: одной подписи мало",
+              not ok1 and any("нужно 2" in p for p in probs1), probs1[:2])
+
+        dup = json.loads(json.dumps(tx))
+        w = dup["inputs"][0]["witness"]
+        w[1] = dict(w[0])
+        dup["txid"] = chain.txid_of(dup)
+        okd, probsd = chain.validate_tx(dup, d, height=2, confirmations=0)
+        check("2-of-3: повтор ключа не считается второй подписью",
+              not okd, probsd[:2])
+
+        # ---- трата multisig-выхода кошельком (создание нового платежа) ----
+        tx_new = chain.build_wallet_transfer(
+            wallet, d, "", 1000, confirmations=0,
+            to_policy={"type": "p2pkh", "address": owners[1]})
+        check("кошелёк тратит 2-of-3 выход и создаёт платёж",
+              tx_new is not None)
+        if tx_new is not None:
+            ok_new, pr_new = chain.validate_tx(tx_new, d, height=2,
+                                               confirmations=0)
+            check("платёж из multisig проходит проверку", ok_new, pr_new[:2])
+
+        # ---- timelock ----
+        tl = {"type": "timelock", "not_before": 5,
+              "inner": {"type": "p2pkh", "address": owners[0]}}
+        d2 = make_chain("Tl", tl)
+        u2 = chain.utxo_set(d2)
+        k2 = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d2)[0]["path"])[0]), 0)
+        check("таймлок: выход не доступен раньше высоты",
+              not chain.available_utxos(d2, {owners[0]}, confirmations=0, height=3))
+
+        tx2 = chain.make_transfer([{"txid": k2[0], "vout": 0}],
+                                  [{"value": 1000, "address": owners[0]}],
+                                  chain="Tl")
+        chain.sign_transaction(tx2, wallet, u2)
+        tx2["txid"] = chain.txid_of(tx2)
+        early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
+        check("таймлок: трата до высоты отклонена",
+              not early and any("таймлок" in p for p in why), why[:2])
+        late, why2 = chain.validate_tx(tx2, d2, height=5, confirmations=0)
+        check("таймлок: трата на высоте разрешена", late, why2[:2])
+
+        # версия транзакции
+        old = json.loads(json.dumps(tx))
+        old["version"] = 1
+        old["txid"] = chain.txid_of(old)
+        check("tx: версия 1 отвергается",
+              bool(chain.tx_shape_problems(old)),
+              chain.tx_shape_problems(old)[:2])
+    finally:
+        main.CONFIG["output_dir"] = saved_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def run():
     prepare_env()
     sys.path.insert(0, ENV)
@@ -5520,6 +5667,7 @@ def _run_tests():
     wave_a_tests()
     wave_b_tests()
     wave_c_tests()
+    policy_tests()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)

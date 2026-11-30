@@ -250,26 +250,57 @@ def txid_of(tx: dict) -> str:
     if "inputs" in body:
         body = dict(body)
         body["inputs"] = [
-            {k: v for k, v in i.items() if k not in ("signature", "public_key")}
+            {k: v for k, v in i.items()
+             if k not in ("signature", "public_key", "witness")}
             for i in body["inputs"]
         ]
     return hashlib.sha256(b"cp2k-tx-v1\x00" + wire.encode(body)).hexdigest()
 
 
+def _witness_for(policy: dict, signer, msg: bytes,
+                 addresses: set[str]) -> list[dict]:
+    """Подписи, которые может дать кошелёк для этой policy."""
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        addr = policy.get("address")
+        return [{"key": signer.public_for(addr).hex(),
+                 "signature": signer.sign(addr, msg).hex()}]
+    if kind == "timelock":
+        return _witness_for(policy.get("inner") or {}, signer, msg, addresses)
+    if kind == "m_of_n":
+        out = []
+        need = int(policy.get("m") or 0)
+        for key in policy.get("keys") or []:
+            try:
+                key = str(key).lower()
+                addr = crypto.address_from_public(bytes.fromhex(key))
+            except (ValueError, TypeError):
+                continue
+            if addr in addresses:
+                out.append({"key": key,
+                            "signature": signer.sign(addr, msg).hex()})
+                if len(out) >= need:
+                    break
+        return out
+    return []
+
+
 def sign_transaction(tx: dict, signer, utxo: dict) -> dict:
     """
-    Подписывает входы Ed25519. `signer` — объект с методами
-    public_for(address) и sign(address, message).
+    Подписывает входы по policy их выходов. `signer` — объект с методами
+    public_for(address), sign(address, message) и addresses().
     """
     tid = txid_of(tx)
     msg = bytes.fromhex(tid)
+    have = signer.addresses() if hasattr(signer, "addresses") else set()
     for i in tx.get("inputs", []):
         if "coinbase" in i:
             continue
         info = utxo[(i["txid"], int(i["vout"]))]
-        pub = signer.public_for(info["address"])
-        i["public_key"] = pub.hex()
-        i["signature"] = signer.sign(info["address"], msg).hex()
+        policy = _policy_or_legacy(info)
+        i.pop("public_key", None)
+        i.pop("signature", None)
+        i["witness"] = _witness_for(policy, signer, msg, have)
     return tx
 
 
@@ -306,12 +337,14 @@ def make_coinbase_outputs(height: int, outputs: list[dict],
                           chain: str | None = None) -> dict:
     """Coinbase с произвольным набором выходов (мастер + воркер)."""
     tx = {
-        "version": 1,
+        "version": consensus.TX_VERSION,
         "type": "coinbase",
         "height": int(height),
         "inputs": [{"coinbase": f"block-{int(height):06d}"}],
-        "outputs": [{"value": int(o["value"]), "address": o["address"]}
-                    for o in outputs],
+        "outputs": [canonical_output(
+            dict(o) if "policy" in o else
+            {"value": int(o["value"]), "address": o["address"]})
+            for o in outputs],
     }
     if chain is not None:
         tx["chain"] = str(chain)
@@ -359,10 +392,10 @@ def chain_name(element_dir: str) -> str:
 def make_transfer(inputs: list[dict], outputs: list[dict],
                   chain: str | None = None) -> dict:
     tx = {
-        "version": 1,
+        "version": consensus.TX_VERSION,
         "type": "transfer",
         "inputs": [{"txid": i["txid"], "vout": int(i["vout"])} for i in inputs],
-        "outputs": [{"value": int(o["value"]), "address": o["address"]} for o in outputs],
+        "outputs": [canonical_output(o) for o in outputs],
     }
     if chain is not None:
         tx["chain"] = str(chain)
@@ -374,6 +407,8 @@ SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 # Адрес — sha256 открытого ключа. Мягкая проверка («непустая строка») пропускала
 # опечатки и перевод в никуда; в Bitcoin такой перевод не собрать из-за чексуммы.
 ADDRESS_RE = re.compile(r"^[0-9a-f]{64}$")
+# Открытый ключ Ed25519 в hex — 32 байта.
+KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def _input_key(item) -> tuple[str, int] | None:
@@ -389,6 +424,251 @@ def _input_key(item) -> tuple[str, int] | None:
     if type(vout) is not int or vout < 0:
         return None
     return (tid, vout)
+
+
+# ---------- policy выходов (v2) ----------
+# Выход — {value, policy}. policy — небольшой дескриптор с фиксированным
+# набором типов; это НЕ стековый интерпретатор, поэтому каждое условие
+# проверяется одной функцией и не имеет побочных эффектов.
+#   p2pkh     — подпись ключом, sha256 которого равен address;
+#   m_of_n    — m подписей из n перечисленных ключей;
+#   timelock  — не тратить раньше высоты not_before, внутри — другая policy.
+
+def output_owners(output: dict) -> set[str]:
+    """Кто может тратить этот выход (адреса из policy; legacy — address)."""
+    if not isinstance(output, dict):
+        return set()
+    owners = policy_addresses(output.get("policy") or {})
+    if not owners and isinstance(output.get("address"), str):
+        owners = {output["address"]}
+    return owners
+
+
+def canonical_output(out):
+    """Выход в каноническом виде {value, policy}.
+
+    Legacy {value, address} (до v2) приводится к p2pkh — это делают только
+    конструкторы и write_block; в блоке и в txid ровно одна форма.
+    """
+    if not isinstance(out, dict) or "policy" in out:
+        return out
+    addr = out.get("address")
+    if isinstance(addr, str) and "value" in out:
+        return {"value": out.get("value"),
+                "policy": {"type": "p2pkh", "address": addr}}
+    return out
+
+
+def policy_addresses(policy) -> set[str]:
+    """Адреса (sha256 ключей), которые могут тратить выход по этой policy."""
+    if not isinstance(policy, dict):
+        return set()
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        addr = policy.get("address")
+        return {addr} if isinstance(addr, str) else set()
+    if kind == "m_of_n":
+        out = set()
+        for key in policy.get("keys") or []:
+            try:
+                out.add(crypto.address_from_public(bytes.fromhex(str(key))))
+            except (ValueError, TypeError):
+                continue
+        return out
+    if kind == "timelock":
+        return policy_addresses(policy.get("inner"))
+    return set()
+
+
+def primary_address(policy) -> str:
+    """Адрес для колонки/показа: у p2pkh он есть, у остальных пусто."""
+    if isinstance(policy, dict) and policy.get("type") == "p2pkh":
+        addr = policy.get("address")
+        return addr if isinstance(addr, str) else ""
+    return ""
+
+
+def policy_problems(policy, depth: int = 0) -> list[str]:
+    """Схема policy. Всё неизвестное отвергается — «нестандартных» выходов нет."""
+    if not isinstance(policy, dict):
+        return ["выход без policy"]
+    if depth > consensus.POLICY_MAX_DEPTH:
+        return ["policy: слишком глубокая вложенность"]
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        extra = set(policy) - {"type", "address"}
+        if extra:
+            return [f"policy p2pkh: лишние поля {sorted(extra)}"]
+        addr = policy.get("address")
+        if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
+            return ["policy p2pkh: address должен быть 64 hex (sha256 ключа)"]
+        return []
+    if kind == "m_of_n":
+        extra = set(policy) - {"type", "m", "keys"}
+        if extra:
+            return [f"policy m_of_n: лишние поля {sorted(extra)}"]
+        keys = policy.get("keys")
+        m = policy.get("m")
+        if not isinstance(keys, list) or not 1 <= len(keys) <= consensus.POLICY_MAX_KEYS:
+            return [f"policy m_of_n: ключей должно быть 1.."
+                    f"{consensus.POLICY_MAX_KEYS}"]
+        if type(m) is not int or not 1 <= m <= len(keys):
+            return [f"policy m_of_n: m={m!r} вне 1..{len(keys)}"]
+        problems, seen = [], set()
+        for key in keys:
+            if not isinstance(key, str) or not KEY_RE.match(key.lower()):
+                problems.append("policy m_of_n: ключ — 64 hex открытого ключа")
+                continue
+            if key.lower() in seen:
+                problems.append("policy m_of_n: повтор ключа")
+            seen.add(key.lower())
+        return problems[:4]
+    if kind == "timelock":
+        extra = set(policy) - {"type", "not_before", "inner"}
+        if extra:
+            return [f"policy timelock: лишние поля {sorted(extra)}"]
+        nb = policy.get("not_before")
+        if (type(nb) is not int or not 0 <= nb <= consensus.POLICY_MAX_NOT_BEFORE):
+            return [f"policy timelock: not_before {nb!r} вне "
+                    f"0..{consensus.POLICY_MAX_NOT_BEFORE}"]
+        return policy_problems(policy.get("inner"), depth + 1)
+    return [f"policy: неизвестный тип {kind!r}"]
+
+
+def policy_label(policy) -> str:
+    """Короткое человеческое описание policy для логов и панели."""
+    if not isinstance(policy, dict):
+        return "?"
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        return f"p2pkh {str(policy.get('address'))[:16]}…"
+    if kind == "m_of_n":
+        return f"{policy.get('m')}-of-{len(policy.get('keys') or [])}"
+    if kind == "timelock":
+        return (f"timelock ≥{policy.get('not_before')} → "
+                f"{policy_label(policy.get('inner'))}")
+    return str(kind)
+
+
+def _policy_or_legacy(info: dict) -> dict:
+    """Policy из UTXO-записи; старые записи (без policy) — p2pkh по адресу."""
+    policy = info.get("policy") if isinstance(info, dict) else None
+    if isinstance(policy, dict):
+        return policy
+    addr = info.get("address") if isinstance(info, dict) else ""
+    return {"type": "p2pkh", "address": addr if isinstance(addr, str) else ""}
+
+
+def policy_spendable(policy, addresses: set[str], height: int) -> bool:
+    """Может ли набор адресов потратить выход на этой высоте."""
+    if not isinstance(policy, dict):
+        return False
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        return policy.get("address") in addresses
+    if kind == "m_of_n":
+        have = 0
+        for key in policy.get("keys") or []:
+            try:
+                if crypto.address_from_public(bytes.fromhex(str(key))) in addresses:
+                    have += 1
+            except (ValueError, TypeError):
+                continue
+        return have >= int(policy.get("m") or 0)
+    if kind == "timelock":
+        try:
+            nb = int(policy.get("not_before"))
+        except (TypeError, ValueError):
+            return False
+        return height >= nb and policy_spendable(policy.get("inner"), addresses,
+                                                 height)
+    return False
+
+
+def _witness_entries(inp: dict) -> list[dict]:
+    """Подписи входа: witness-список или legacy public_key/signature."""
+    witness = inp.get("witness")
+    if isinstance(witness, list):
+        return [w for w in witness if isinstance(w, dict)]
+    if inp.get("public_key") and inp.get("signature"):
+        return [{"key": inp.get("public_key"),
+                 "signature": inp.get("signature")}]
+    return []
+
+
+def witness_problems(policy, inp: dict, tid_hex: str, height: int | None
+                     ) -> tuple[list[str], int]:
+    """Проверяет подписи входа против policy. Возвращает (проблемы, ошибок)."""
+    if not isinstance(policy, dict):
+        return ["вход: нет policy"], 0
+    kind = policy.get("type")
+    if kind == "timelock":
+        nb = int(policy.get("not_before") or 0)
+        h = int(height or 0)
+        if h < nb:
+            return [f"таймлок: тратить можно с высоты {nb} (сейчас {h})"], 0
+        return witness_problems(policy.get("inner"), inp, tid_hex, height)
+
+    entries = _witness_entries(inp)
+    if not entries:
+        return ["вход без подписи"], 0
+    msg = bytes.fromhex(tid_hex)
+    problems, bad = [], 0
+
+    def _check(key_hex, sig_hex, expected_address: str | None = None):
+        nonlocal bad
+        try:
+            key = bytes.fromhex(str(key_hex))
+            sig = bytes.fromhex(str(sig_hex))
+        except (ValueError, TypeError):
+            problems.append("вход: ключ/подпись не hex")
+            bad += 1
+            return False
+        if len(key) != 32 or len(sig) != 64:
+            problems.append("вход: неверная длина ключа/подписи")
+            bad += 1
+            return False
+        if expected_address is not None:
+            if crypto.address_from_public(key) != expected_address:
+                problems.append("вход: ключ не соответствует адресу")
+                bad += 1
+                return False
+        if not crypto.verify(key, msg, sig):
+            problems.append("вход: неверная подпись")
+            bad += 1
+            return False
+        return True
+
+    if kind == "p2pkh":
+        if len(entries) != 1:
+            return ["p2pkh: нужна ровно одна подпись"], bad
+        if not _check(entries[0].get("key"), entries[0].get("signature"),
+                      policy.get("address")):
+            return problems, bad
+        return [], 0
+
+    if kind == "m_of_n":
+        keys = {str(k).lower() for k in policy.get("keys") or []}
+        seen, valid = set(), 0
+        for entry in entries:
+            key = str(entry.get("key") or "").lower()
+            if key not in keys:
+                problems.append("m_of_n: подпись ключом, которого нет в policy")
+                bad += 1
+                continue
+            if key in seen:
+                problems.append("m_of_n: ключ подписал дважды")
+                bad += 1
+                continue
+            seen.add(key)
+            if _check(key, entry.get("signature")):
+                valid += 1
+        if valid < int(policy.get("m") or 0):
+            problems.append(f"m_of_n: подписей {valid}, нужно "
+                            f"{policy.get('m')}")
+        return problems, bad
+
+    return [f"вход: неизвестный тип policy {kind!r}"], bad
 
 
 def invalid_outputs(tx: dict) -> list[str]:
@@ -416,9 +696,8 @@ def invalid_outputs(tx: dict) -> list[str]:
         elif value > consensus.MAX_OUTPUT_VALUE:
             problems.append(f"выход {vout}: сумма {value} больше предела "
                             f"{consensus.MAX_OUTPUT_VALUE}")
-        addr = out.get("address")
-        if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
-            problems.append(f"выход {vout}: адрес должен быть 64 hex (sha256 ключа)")
+        problems.extend(f"выход {vout}: {p}"
+                        for p in policy_problems(out.get("policy")))
     return problems
 
 
@@ -723,9 +1002,12 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
             for vout, out in enumerate(tx.get("outputs") or []):
                 if not isinstance(out, dict):
                     continue
+                policy = out.get("policy")
                 utxo[(txid, vout)] = {
                     "value": out.get("value") if type(out.get("value")) is int else 0,
-                    "address": out.get("address") if isinstance(out.get("address"), str) else "",
+                    "address": primary_address(policy),
+                    "addresses": sorted(policy_addresses(policy)),
+                    "policy": policy if isinstance(policy, dict) else {},
                     "height": b["seq"],
                     "coinbase": tx.get("type") == "coinbase",
                 }
@@ -739,7 +1021,8 @@ def available_utxos(element_dir: str, addresses: set[str],
     height = height if height is not None else next_seq(element_dir)
     out = []
     for (txid, vout), info in utxo_set(element_dir).items():
-        if info["address"] not in addresses:
+        policy = _policy_or_legacy(info)
+        if not policy_spendable(policy, addresses, height):
             continue
         need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         if info["height"] + need > height:
@@ -753,7 +1036,8 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
                    confirmations: int = DEFAULT_CONFIRMATIONS,
                    height: int | None = None,
                    fee: int = DEFAULT_FEE,
-                   exclude: set[tuple[str, int]] | None = None) -> dict | None:
+                   exclude: set[tuple[str, int]] | None = None,
+                   to_policy: dict | None = None) -> dict | None:
     """
     Собирает перевод `value` монет на `to_address` с подтверждённых выходов
     мастера. Комиссия `fee` уходит майнеру (в coinbase этого же блока),
@@ -777,7 +1061,12 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     if total < value + fee:
         return None
 
-    outputs = [{"value": int(value), "address": to_address}]
+    # Получатель может быть не адресом, а policy (мультисиг/таймлок):
+    # сдача всегда простая p2pkh на свой адрес.
+    if to_policy is not None:
+        outputs = [{"value": int(value), "policy": to_policy}]
+    else:
+        outputs = [{"value": int(value), "address": to_address}]
     change = int(total - value - fee)
     if change > 0:
         outputs.append({"value": change, "address": change_address})
@@ -850,22 +1139,10 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
             problems.append(f"вход {key} не подтверждён (нужно {need} блок(ов))")
         total_in += info["value"]
 
-        pub_hex, sig_hex = i.get("public_key"), i.get("signature")
-        if not pub_hex or not sig_hex:
-            problems.append(f"вход {key} без подписи")
-            continue
-        try:
-            pub = bytes.fromhex(pub_hex)
-            sig = bytes.fromhex(sig_hex)
-        except ValueError:
-            problems.append(f"вход {key}: ключ/подпись не hex")
-            continue
-        if crypto.address_from_public(pub) != info["address"]:
-            problems.append(f"вход {key}: ключ не соответствует адресу")
-            bad_sigs += 1
-        elif not crypto.verify(pub, bytes.fromhex(tid), sig):
-            problems.append(f"вход {key}: неверная подпись")
-            bad_sigs += 1
+        policy = _policy_or_legacy(info)
+        w_problems, w_bad = witness_problems(policy, i, tid, height)
+        problems.extend(f"вход {key}: {p}" for p in w_problems)
+        bad_sigs += w_bad
 
     outputs = tx.get("outputs") or []
     if not outputs:
@@ -885,13 +1162,15 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
                           value: int, fee: int = DEFAULT_FEE,
                           confirmations: int = DEFAULT_CONFIRMATIONS,
                           height: int | None = None,
-                          exclude: set[tuple[str, int]] | None = None) -> dict | None:
+                          exclude: set[tuple[str, int]] | None = None,
+                          to_policy: dict | None = None) -> dict | None:
     """Собирает и подписывает перевод с адресов кошелька (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
     change = wallet.latest_key()["address"]
     tx = build_transfer(element_dir, wallet.addresses(), to_address, change,
                         value=value, confirmations=confirmations,
-                        height=height, fee=fee, exclude=exclude)
+                        height=height, fee=fee, exclude=exclude,
+                        to_policy=to_policy)
     if tx is None:
         return None
     sign_transaction(tx, wallet, utxo_set(element_dir))
@@ -996,10 +1275,11 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         # Метка ставится в ТОТ ЖЕ dict, что пришёл от вызывающего: иначе txid,
         # посчитанный снаружи (тесты, кошелёк), расходится с записанным.
         if tx.get("type") == "coinbase" and "chain" not in tx:
-            # Coinbase не подписан: его метка цепочки — свойство самого блока
-            # (transfer метку не получает — подпись висит на txid, и добавление
-            # поля задним числом её бы сломало).
             tx["chain"] = str(system)
+        # В блоке ровно одна форма выхода ({value, policy}) и ровно одна версия.
+        tx["version"] = consensus.TX_VERSION
+        if isinstance(tx.get("outputs"), list):
+            tx["outputs"] = [canonical_output(o) for o in tx["outputs"]]
         tx["txid"] = txid_of(tx)
         txs.append(tx)
     transactions = txs
@@ -1127,8 +1407,10 @@ MAX_BAD_SIGNATURES = 16
 # место в мемпуле и в zip (аудит-11, F-01/M3).
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
                              "height", "chain"})
-TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature", "coinbase"})
-TX_OUTPUT_KEYS = frozenset({"value", "address"})
+TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
+                           "witness", "coinbase"})
+TX_WITNESS_KEYS = frozenset({"key", "signature"})
+TX_OUTPUT_KEYS = frozenset({"value", "policy"})
 
 
 def tx_shape_problems(tx) -> list[str]:
@@ -1138,6 +1420,9 @@ def tx_shape_problems(tx) -> list[str]:
     if tx.get("type") not in ("transfer", "coinbase"):
         return [f"неизвестный тип транзакции {tx.get('type')!r}"]
     problems = []
+    if tx.get("version") != consensus.TX_VERSION:
+        problems.append(f"version {tx.get('version')!r} != "
+                        f"{consensus.TX_VERSION}")
     allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
         (TX_ALLOWED_KEYS - {"height"})
     extra = set(tx) - allowed - {"_file"}
@@ -1148,6 +1433,19 @@ def tx_shape_problems(tx) -> list[str]:
             extra_i = set(i) - TX_INPUT_KEYS
             if extra_i:
                 problems.append(f"неизвестные поля входа: {sorted(extra_i)}")
+            witness = i.get("witness")
+            if witness is not None:
+                if not isinstance(witness, list) or len(witness) > consensus.POLICY_MAX_KEYS:
+                    problems.append("witness: нужен список подписей")
+                else:
+                    for w in witness:
+                        if not isinstance(w, dict):
+                            problems.append("witness: элемент не объект")
+                            continue
+                        extra_w = set(w) - TX_WITNESS_KEYS
+                        if extra_w:
+                            problems.append(
+                                f"неизвестные поля witness: {sorted(extra_w)}")
     for o in tx.get("outputs") or []:
         if isinstance(o, dict):
             extra_o = set(o) - TX_OUTPUT_KEYS
@@ -1508,9 +1806,12 @@ def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
     for vout, out in enumerate(tx.get("outputs") or []):
         if not isinstance(out, dict):
             continue
+        policy = out.get("policy")
         utxo[(tid, vout)] = {
             "value": out["value"] if type(out.get("value")) is int else 0,
-            "address": out.get("address") if isinstance(out.get("address"), str) else "",
+            "address": primary_address(policy),
+            "addresses": sorted(policy_addresses(policy)),
+            "policy": policy if isinstance(policy, dict) else {},
             "height": int(height or 0),
             "coinbase": tx.get("type") == "coinbase"}
 
@@ -1616,22 +1917,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 problems.append(f"{label}: вход {key} — незрелый coinbase "
                                 f"({height} - {info.get('height')} < {COINBASE_MATURITY})")
 
-            pub_hex, sig_hex = i.get("public_key"), i.get("signature")
-            if not pub_hex or not sig_hex:
-                problems.append(f"{label}: вход {key} без подписи")
-                continue
-            try:
-                pub = bytes.fromhex(pub_hex)
-                sig = bytes.fromhex(sig_hex)
-            except ValueError:
-                problems.append(f"{label}: вход {key}: публичный ключ/подпись не hex")
-                continue
-            if crypto.address_from_public(pub) != info["address"]:
-                problems.append(f"{label}: вход {key}: ключ не соответствует адресу")
-                bad_sigs += 1
-            elif not crypto.verify(pub, bytes.fromhex(tid), sig):
-                problems.append(f"{label}: вход {key}: неверная подпись")
-                bad_sigs += 1
+            policy = _policy_or_legacy(info)
+            w_problems, w_bad = witness_problems(policy, i, tid, height)
+            problems.extend(f"{label}: вход {key}: {p}" for p in w_problems)
+            bad_sigs += w_bad
 
         total_out = sum_outputs(tx)
         if total_in < total_out:
@@ -2139,19 +2428,28 @@ def balances(element_dir: str, addresses: set[str] | None = None,
     height = next_seq(element_dir)
     result: dict[str, dict] = {}
     for info in utxo_set(element_dir).values():
-        addr = info["address"]
-        if addresses is not None and addr not in addresses:
+        owners = set(info.get("addresses") or [])
+        if not owners and info.get("address"):
+            owners = {info["address"]}
+        if not owners:
             continue
-        rec = result.setdefault(addr, {"available": 0, "pending": 0, "total": 0})
-        rec["total"] += int(info["value"])
-        # coinbase зреет по COINBASE_MATURITY, а не только по confirmations:
-        # иначе при confirmations: 0 панель показывала монеты доступными, а
-        # build_transfer отказывался их тратить (аудит-13, L-3).
-        need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
-        if info["height"] + need <= height:
-            rec["available"] += int(info["value"])
-        else:
-            rec["pending"] += int(info["value"])
+        if addresses is not None and not (owners & addresses):
+            continue
+        # У m_of_n/timelock выход принадлежит НЕСКОЛЬКИМ адресам: он виден в
+        # балансе каждого (потратить можно только по правилу policy).
+        for addr in owners:
+            rec = result.setdefault(addr, {"available": 0, "pending": 0,
+                                           "total": 0})
+            rec["total"] += int(info["value"])
+            # coinbase зреет по COINBASE_MATURITY, а не только по confirmations:
+            # иначе при confirmations: 0 панель показывала монеты доступными, а
+            # build_transfer отказывался их тратить (аудит-13, L-3).
+            need = (COINBASE_MATURITY if info.get("coinbase")
+                    else max(0, confirmations))
+            if info["height"] + need <= height:
+                rec["available"] += int(info["value"])
+            else:
+                rec["pending"] += int(info["value"])
     return result
 
 

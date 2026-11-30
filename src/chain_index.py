@@ -18,13 +18,14 @@ SELECT, а файл читается один раз: когда блок поя
 """
 
 import hashlib
+import json
 import os
 import sqlite3
 import threading
 import time
 
 INDEX_NAME = "index.db"
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 # Один замок на все операции с индексом в процессе: SQLite сам сериализует
 # записи, но нам нужно ещё и «прочитать-сравнить-записать» делать атомарно.
@@ -82,6 +83,8 @@ def _open_db(path: str) -> sqlite3.Connection:
         conn.execute("CREATE TABLE IF NOT EXISTS utxo("
                      "txid TEXT NOT NULL, vout INTEGER NOT NULL, "
                      "value INTEGER NOT NULL, address TEXT NOT NULL, "
+                     "policy TEXT NOT NULL DEFAULT '{}', "
+                     "owners TEXT NOT NULL DEFAULT '[]', "
                      "height INTEGER NOT NULL, coinbase INTEGER NOT NULL DEFAULT 0, "
                      "PRIMARY KEY(txid, vout)) WITHOUT ROWID")
         conn.execute("CREATE INDEX IF NOT EXISTS utxo_address ON utxo(address)")
@@ -90,7 +93,9 @@ def _open_db(path: str) -> sqlite3.Connection:
             conn.execute("INSERT INTO meta(key, value) VALUES('schema', ?)",
                          (SCHEMA_VERSION,))
         elif str(row[0]) != SCHEMA_VERSION:
-            raise RuntimeError(f"index schema {row[0]} != {SCHEMA_VERSION}")
+            # Индекс производный: схема сменилась — пусть _connect пересоздаст.
+            raise sqlite3.DatabaseError(
+                f"index schema {row[0]} != {SCHEMA_VERSION}")
     return conn
 
 
@@ -106,7 +111,7 @@ def _connect(element_dir: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     try:
         return _open_db(path)
-    except sqlite3.DatabaseError as e:
+    except (sqlite3.DatabaseError, RuntimeError) as e:
         print(f"[Index] индекс повреждён ({e}) — пересоздаю")
         for suffix in ("", "-wal", "-shm"):
             try:
@@ -417,15 +422,44 @@ def _verify_applied_digest(conn) -> None:
 _SQLITE_INT_MAX = 2 ** 63 - 1
 
 
-def _row_of(out: dict) -> tuple[int, str, int, int] | None:
+def _entry_of(row) -> dict:
+    """Строка индекса -> запись UTXO (policy/owners из JSON-колонок)."""
+    try:
+        policy = json.loads(row["policy"]) if row["policy"] else {}
+    except (ValueError, TypeError):
+        policy = {}
+    try:
+        owners = json.loads(row["owners"]) if row["owners"] else []
+    except (ValueError, TypeError):
+        owners = []
+    return {
+        "value": int(row["value"]),
+        "address": str(row["address"] or ""),
+        "addresses": [str(a) for a in owners] if isinstance(owners, list) else [],
+        "policy": policy if isinstance(policy, dict) else {},
+        "height": int(row["height"]),
+        "coinbase": bool(row["coinbase"]),
+    }
+
+
+def _row_of(out: dict) -> tuple[int, str, str, str] | None:
     if not isinstance(out, dict):
         return None
     value = out.get("value")
     # Значение вне INT64 не должно ронять индекс исключением до консенсусной
     # проверки (аудит-7, I2): кладём 0, блок всё равно отклонится по пределу.
     value = value if (type(value) is int and 0 <= value <= _SQLITE_INT_MAX) else 0
-    addr = out.get("address") if isinstance(out.get("address"), str) else ""
-    return value, addr, 0, 0
+    policy = out.get("policy")
+    if not isinstance(policy, dict):
+        policy = {}
+    try:
+        from chain import policy_addresses, primary_address
+        addr = primary_address(policy)
+        owners = sorted(policy_addresses(policy))
+    except Exception:  # noqa: BLE001
+        addr, owners = "", []
+    return (value, addr, json.dumps(policy, sort_keys=True),
+            json.dumps(owners, sort_keys=True))
 
 
 def _apply_tx(conn, tx: dict, height: int) -> tuple[int, int]:
@@ -454,16 +488,17 @@ def _apply_tx(conn, tx: dict, height: int) -> tuple[int, int]:
         row = _row_of(out)
         if row is None:
             continue
-        value, addr, _h, _cb = row
+        value, addr, policy_json, owners_json = row
         exists = conn.execute("SELECT 1 FROM utxo WHERE txid=? AND vout=?",
                               (tid, vout)).fetchone()
         if exists is None:
             dn += 1
         ds += value
         conn.execute("INSERT OR REPLACE INTO utxo"
-                     "(txid, vout, value, address, height, coinbase) "
-                     "VALUES(?,?,?,?,?,?)",
-                     (tid, vout, value, addr, int(height), is_cb))
+                     "(txid, vout, value, address, policy, owners, height, coinbase) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (tid, vout, value, addr, policy_json, owners_json,
+                      int(height), is_cb))
     return dn, ds
 
 
@@ -589,10 +624,10 @@ class UtxoView:
         if self._base is not None:
             return self._base.get(key)
         cur = self._conn.execute(
-            "SELECT value, address, height, coinbase FROM utxo "
+            "SELECT value, address, policy, owners, height, coinbase FROM utxo "
             "WHERE txid=? AND vout=?", key)
         row = cur.fetchone()
-        return dict(row) if row else None
+        return _entry_of(row) if row else None
 
     def get(self, key, default=None):
         row = self._row(key)
@@ -633,10 +668,8 @@ class UtxoView:
             base = {}
         if self._parent is None and self._base is None:
             for r in self._conn.execute("SELECT txid, vout, value, address, "
-                                        "height, coinbase FROM utxo"):
-                base[(r["txid"], int(r["vout"]))] = {
-                    "value": int(r["value"]), "address": r["address"],
-                    "height": int(r["height"]), "coinbase": bool(r["coinbase"])}
+                                        "policy, owners, height, coinbase FROM utxo"):
+                base[(r["txid"], int(r["vout"]))] = _entry_of(r)
         for key, row in self._overlay.items():
             if row is None:
                 base.pop(key, None)
@@ -759,7 +792,12 @@ def balances_by_address(element_dir: str) -> dict[str, int]:
         conn = _connect(element_dir)
         try:
             _ensure_synced(conn, blocks)
-            return {r["address"]: int(r["total"]) for r in conn.execute(
-                "SELECT address, SUM(value) AS total FROM utxo GROUP BY address")}
+            # Баланс принадлежит каждому владельцу policy (m_of_n/timelock
+            # перечисляют несколько адресов). JSON1 есть в stdlib-SQLite.
+            rows = conn.execute(
+                "SELECT owner.value AS address, SUM(u.value) AS total "
+                "FROM utxo u, json_each(u.owners) AS owner "
+                "GROUP BY owner.value").fetchall()
+            return {r["address"]: int(r["total"]) for r in rows}
         finally:
             conn.close()

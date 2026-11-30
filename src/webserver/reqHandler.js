@@ -433,7 +433,8 @@ async function onWalletSend(req, res) {
 
         const root = walletRoot(body);
         const args = ['src/wallet/webwallet.py', 'send', '--results-root', root,
-            '--to', String(body.to), '--amount', amountText];
+            '--to', String(body.to || ''), '--amount', amountText];
+        if (body.policy) args.push('--policy', JSON.stringify(body.policy));
         if (feeText) args.push('--fee', feeText);
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));

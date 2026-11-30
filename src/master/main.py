@@ -1374,9 +1374,13 @@ def _drain_mempool(utxo: dict, height: int, confirmations: int):
         for i in tx["inputs"]:
             total_in += int(utxo.pop((i["txid"], int(i["vout"])))["value"])
         for vout, o in enumerate(tx["outputs"]):
-            utxo[(tid, vout)] = {"value": int(o["value"]),
-                                 "address": o["address"], "height": height,
-                                 "coinbase": False}
+            policy = o.get("policy") if isinstance(o, dict) else None
+            utxo[(tid, vout)] = {
+                "value": int(o["value"]),
+                "address": chain_mod.primary_address(policy),
+                "addresses": sorted(chain_mod.policy_addresses(policy)),
+                "policy": policy if isinstance(policy, dict) else {},
+                "height": height, "coinbase": False}
         used_bytes += size
         fee_total += total_in - sum(int(o["value"]) for o in tx["outputs"])
         # Включённые НЕ удаляем: блок может не собраться (нет wfn, провал
@@ -5132,9 +5136,9 @@ def _tx_shape_problem(tx: dict) -> str | None:
             return "выход — не объект"
         if type(o.get("value")) is not int:
             return "сумма выхода — не целое"
-        addr = o.get("address")
-        if not isinstance(addr, str) or not re.fullmatch(r"[0-9a-f]{64}", addr):
-            return "адрес выхода — не 64 hex"
+        policy_problems = chain_mod.policy_problems(o.get("policy"))
+        if policy_problems:
+            return policy_problems[0]
     return None
 
 
