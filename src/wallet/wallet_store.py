@@ -1,28 +1,30 @@
 #!/usr/bin/env python3
 """
-Единое хранилище кошельков мастера и воркеров (SQLite).
+Single wallet store for the master and workers (SQLite).
 
-Одна база (по умолчанию results/keys.db) хранит кошельки:
+One database (results/keys.db by default) holds wallets:
 
     wallets(id, name UNIQUE, password_salt, password_hash, enc_salt, created_at)
     wallet_keys(id, wallet_id, created_at, public_key, address UNIQUE, enc_private)
 
-Кошелёк — самостоятельная сущность: мастер это или воркер, решает процесс,
-который им пользуется, а не деньги. Кошелёк задаётся парой «имя + пароль»:
-имена разные, а пароль может быть общим — один пароль на несколько кошельков.
+A wallet is a self-contained entity: whether it is used by a master or a
+worker is decided by the process that uses it, not by the money. A wallet is
+identified by "name + password": names are distinct while the password may be
+shared - one password for several wallets.
 
-По умолчанию в базе НЕТ ни одного кошелька: он появляется только по явной
-команде `wallet.py create` (или кнопкой «Создать» в панели). Ни мастер, ни
-воркер кошельки не создают.
+By default the database has NO wallet at all: one appears only on an explicit
+`wallet.py create` command (or the "Create" button in the panel). Neither the
+master nor the worker creates wallets on their own.
 
-* Пароль проверяется по scrypt(password, password_salt).
-* Приватные ключи (Ed25519 seed) шифруются ключом scrypt(password, enc_salt)
-  (encrypt-then-MAC, см. src/crypto.py) — в базе открытого ключа нет.
-* Соли случайные: один и тот же пароль в двух разных кошельках (или базах)
-  даёт разные ключи шифрования и разные адреса.
-* Пароль меняется командой wallet.py --change-to (в панели — «Сменить пароль»).
+* The password is checked against scrypt(password, password_salt).
+* Private keys (Ed25519 seed) are encrypted with scrypt(password, enc_salt)
+  (encrypt-then-MAC, see src/crypto.py) - no clear key is in the database.
+* Salts are random: the same password in two different wallets (or databases)
+  gives different encryption keys and different addresses.
+* The password is changed with wallet.py --change-to (in the panel - "Change
+  password").
 
-Криптография только stdlib (scrypt/HMAC/SHA-256/Ed25519 из crypto.py).
+Cryptography is stdlib only (scrypt/HMAC/SHA-256/Ed25519 from crypto.py).
 """
 
 import hmac
@@ -62,7 +64,7 @@ class WalletError(Exception):
 
 
 class Wallet:
-    """Разблокированный кошелёк: умеет создавать ключи и подписывать."""
+    """An unlocked wallet: creates keys and signs."""
 
     def __init__(self, conn: sqlite3.Connection, row: sqlite3.Row, password: str):
         self.conn = conn
@@ -70,7 +72,7 @@ class Wallet:
         self.name = row["name"]
         self._enc_key = crypto.kdf(password, row["enc_salt"])
 
-    # ---- ключи ----
+    # ---- keys ----
     def keys(self) -> list[dict]:
         rows = self.conn.execute(
             "SELECT id, created_at, public_key, address FROM wallet_keys "
@@ -93,8 +95,8 @@ class Wallet:
         seed = secrets.token_bytes(32)
         public = crypto.public_key_from_seed(seed)
         address = crypto.address_from_public(public)
-        # AAD шифрования НЕ зависит от формата адреса: иначе миграция адреса
-        # (bech32) сломала бы расшифровку приватного ключа.
+        # Encryption AAD does NOT depend on the address format: otherwise the
+        # address migration (bech32) would break private key decryption.
         enc = crypto.encrypt(self._enc_key, seed,
                              crypto.legacy_address_from_public(public).encode("ascii"))
         created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -120,16 +122,16 @@ class Wallet:
             except Exception:  # noqa: BLE001
                 pass
         if row is None:
-            raise WalletError(f"адрес {address} не принадлежит кошельку")
+            raise WalletError(f"address {address} does not belong to the wallet")
         return crypto.decrypt(self._enc_key, row["enc_private"], address.encode("ascii"))
 
     def migrate_addresses(self) -> int:
-        """Переписывает старые адреса (64 hex) в bech32 с чексуммой.
+        """Rewrite old addresses (64 hex) as bech32 with a checksum.
 
-        Цепочка пуста, UTXO на старых адресах нет; адрес выводится из
-        открытого ключа, поэтому миграция однозначна. UNIQUE(address) может
-        конфликтовать только с уже исправленной записью — тогда строка
-        удаляется как дубль.
+        The chain is empty and there is no UTXO on old addresses; the address
+        is derived from the public key, so the migration is unambiguous.
+        UNIQUE(address) can only clash with an already fixed record - then the
+        row is deleted as a duplicate.
         """
         fixed = 0
         for row in self.conn.execute(
@@ -159,7 +161,7 @@ class Wallet:
             "SELECT public_key FROM wallet_keys WHERE wallet_id = ? AND address = ?",
             (self.id, address)).fetchone()
         if row is None:
-            raise WalletError(f"адрес {address} не принадлежит кошельку")
+            raise WalletError(f"address {address} does not belong to the wallet")
         return bytes.fromhex(row["public_key"])
 
     def sign(self, address: str, message: bytes) -> bytes:
@@ -167,11 +169,11 @@ class Wallet:
 
     def change_password(self, old: str, new: str):
         if len(new) < MIN_PASSWORD:
-            raise WalletError(f"пароль кошелька короче {MIN_PASSWORD} символов")
+            raise WalletError(f"wallet password is shorter than {MIN_PASSWORD} characters")
         row = self.conn.execute("SELECT * FROM wallets WHERE id = ?", (self.id,)).fetchone()
         if not _check_password(row, old):
-            raise WalletError("старый пароль неверен")
-        # перешифровываем все приватные ключи новым ключом
+            raise WalletError("wrong old password")
+        # re-encrypt all private keys with the new key
         new_enc_salt = os.urandom(16)
         new_enc_key = crypto.kdf(new, new_enc_salt)
         pw_salt, pw_hash = crypto.hash_password(new)
@@ -195,12 +197,12 @@ class Wallet:
         self._enc_key = new_enc_key
 
 
-# ---------- база ----------
+# ---------- database ----------
 def migrate_all_addresses(conn: sqlite3.Connection) -> int:
-    """Переписывает все адреса в bech32 (пароль не нужен).
+    """Rewrite all addresses as bech32 (no password needed).
 
-    Адрес выводится из открытого ключа, поэтому миграция не зависит от
-    разблокировки кошелька и работает сразу для панели и CLI.
+    The address is derived from the public key, so the migration does not
+    depend on unlocking a wallet and works for the panel and the CLI at once.
     """
     fixed = 0
     for row in conn.execute("SELECT id, public_key, address FROM wallet_keys"):
@@ -225,8 +227,9 @@ def open_db(path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     conn = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
     conn.row_factory = sqlite3.Row
-    # Мастер и панель пишут в keys.db одновременно: без busy_timeout второй
-    # получает «database is locked», а WAL убирает блокировку читателей.
+    # The master and the panel write to keys.db at the same time: without
+    # busy_timeout the second one gets "database is locked", and WAL removes
+    # reader blocking.
     try:
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA journal_mode = WAL")
@@ -234,13 +237,13 @@ def open_db(path: str) -> sqlite3.Connection:
     except sqlite3.DatabaseError:
         pass
     conn.executescript(SCHEMA)
-    # ключи не должны читаться другими пользователями машины (было 0644)
+    # keys must not be readable by other users of the machine (used to be 0644)
     try:
         os.chmod(path, 0o600)
     except OSError:
         pass
     _migrate(conn)
-    # Адреса с чексуммой: переписываем старые 64-hex из открытого ключа.
+    # Addresses with a checksum: rewrite old 64-hex from the public key.
     migrate_all_addresses(conn)
     conn.commit()
     return conn
@@ -248,13 +251,13 @@ def open_db(path: str) -> sqlite3.Connection:
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """
-    Приводим старые базы к текущей схеме. Ключи, пароли и id не трогаем:
-    записи wallet_keys продолжают ссылаться на те же кошельки.
+    Bring old databases to the current schema. Keys, passwords and ids are
+    untouched: wallet_keys rows still reference the same wallets.
 
-      * v1 (role + name): роль — свойство процесса, а не денег; убираем её,
-        имя оставляем (оно и есть идентификатор кошелька);
-      * v2 (без имени): имя потерялось при миграции — подставляем техническое
-        «wallet-<id>», пользователь может задать своё командой rename.
+      * v1 (role + name): role is a property of the process, not of money; drop
+        it, keep the name (it is the wallet identifier);
+      * v2 (no name): the name was lost during migration - substitute a
+        technical "wallet-<id>", the user can set their own with rename.
     """
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(wallets)")}
     if "role" in cols:
@@ -295,7 +298,8 @@ NAME_RE = re.compile(r"^[\w.+-]{1,64}$")
 def _check_name(name: str) -> str:
     name = str(name or "").strip()
     if not NAME_RE.match(name):
-        raise WalletError("имя кошелька: 1–64 символа, буквы/цифры/точка/дефис/подчёркивание, без пробелов")
+        raise WalletError("wallet name: 1-64 characters, letters/digits/dot/"
+                          "dash/underscore, no spaces")
     return name
 
 
@@ -310,27 +314,27 @@ def _create(conn, name: str, password: str) -> Wallet:
             "VALUES (?, ?, ?, ?, ?)", (name, pw_salt, pw_hash, enc_salt, created_at))
         conn.commit()
     except sqlite3.IntegrityError:
-        raise WalletError(f"кошелёк «{name}» уже существует")
+        raise WalletError(f"wallet '{name}' already exists")
     row = conn.execute("SELECT * FROM wallets WHERE id = ?", (cur.lastrowid,)).fetchone()
     wallet = Wallet(conn, row, password)
-    wallet.add_key()  # первый ключ создаётся сразу
+    wallet.add_key()  # the first key is created right away
     return wallet
 
 
 def create_wallet(conn, name: str, password: str) -> Wallet:
     """
-    Явное создание кошелька. Автосоздания нет нигде: ни в мастере, ни в
-    воркере, ни в панели — только по команде пользователя.
+    Explicit wallet creation. There is no auto-creation anywhere: not in the
+    master, not in the worker, not in the panel - only on a user command.
     """
     name = _check_name(name)
     password = str(password or "")
     if len(password) < MIN_PASSWORD:
-        raise WalletError(f"пароль кошелька короче {MIN_PASSWORD} символов")
+        raise WalletError(f"wallet password is shorter than {MIN_PASSWORD} characters")
     return _create(conn, name, password)
 
 
 def unlock(conn, name: str, password: str) -> Wallet | None:
-    """Кошелёк по имени и паролю (имя — идентификатор, пароль — ключ)."""
+    """Wallet by name and password (name is the identifier, password the key)."""
     row = conn.execute("SELECT * FROM wallets WHERE name = ?",
                        (str(name or "").strip(),)).fetchone()
     if row is None or not _check_password(row, password):
@@ -339,7 +343,7 @@ def unlock(conn, name: str, password: str) -> Wallet | None:
 
 
 def list_wallets(conn) -> list[dict]:
-    """Имена кошельков для панели (секретов здесь нет)."""
+    """Wallet names for the panel (no secrets here)."""
     rows = conn.execute(
         "SELECT w.id, w.name, w.created_at, "
         "(SELECT COUNT(*) FROM wallet_keys k WHERE k.wallet_id = w.id) AS keys "
@@ -349,38 +353,39 @@ def list_wallets(conn) -> list[dict]:
 
 def open_wallet(conn, name: str, password: str) -> Wallet:
     """
-    Открыть существующий кошелёк. Если его нет — понятная ошибка, а не
-    создание пустого: опечатка в имени не должна стоить потерянных монет.
+    Open an existing wallet. If it is missing - a clear error, not creation of
+    an empty one: a typo in the name must not cost lost coins.
     """
     name = str(name or "").strip()
     if not name:
-        raise WalletError("нужно имя кошелька (--wallet NAME); список: wallet.py list")
+        raise WalletError("wallet name is required (--wallet NAME); list: wallet.py list")
     row = conn.execute("SELECT * FROM wallets WHERE name = ?", (name,)).fetchone()
     if row is None:
         names = [w["name"] for w in list_wallets(conn)]
-        hint = ("кошельков пока нет — создайте: "
+        hint = ("no wallets yet - create one: "
                 f"python3 src/wallet/wallet.py create --name {name}")
         if names:
-            hint = "есть: " + ", ".join(names)
-        raise WalletError(f"кошелёк «{name}» не найден ({hint})")
+            hint = "available: " + ", ".join(names)
+        raise WalletError(f"wallet '{name}' not found ({hint})")
     if not _check_password(row, password):
-        raise WalletError(f"неверный пароль кошелька «{name}»")
+        raise WalletError(f"wrong password for wallet '{name}'")
     wallet = Wallet(conn, row, password)
-    # Старые keys.db хранили адрес как 64 hex: переводим в bech32 с чексуммой
-    # (адрес выводится из ключа, цепочка пуста — потерь нет).
+    # Old keys.db stored the address as 64 hex: convert to bech32 with a
+    # checksum (the address is derived from the key, the chain is empty - no
+    # losses).
     wallet.migrate_addresses()
     return wallet
 
 
 def rename_wallet(conn, name: str, new_name: str) -> dict:
-    """Переименовать кошелёк: id, ключи и пароль не меняются."""
+    """Rename a wallet: id, keys and password are unchanged."""
     name = str(name or "").strip()
     new_name = _check_name(new_name)
     row = conn.execute("SELECT * FROM wallets WHERE name = ?", (name,)).fetchone()
     if row is None:
-        raise WalletError(f"кошелёк «{name}» не найден")
+        raise WalletError(f"wallet '{name}' not found")
     if conn.execute("SELECT 1 FROM wallets WHERE name = ?", (new_name,)).fetchone():
-        raise WalletError(f"кошелёк «{new_name}» уже существует")
+        raise WalletError(f"wallet '{new_name}' already exists")
     conn.execute("UPDATE wallets SET name = ? WHERE id = ?", (new_name, row["id"]))
     conn.commit()
     return {"id": row["id"], "name": new_name}

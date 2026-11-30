@@ -1043,7 +1043,7 @@ def wallet_tests():
               wallet_store.unlock(conn, "worker1", "nope") is None)
         e = err(lambda: wallet_store.open_wallet(conn, "worker1", "nope"))
         check("ошибка пароля говорит, что пароль неверный",
-              e is not None and "неверный пароль" in str(e))
+              e is not None and "wrong password" in str(e))
 
         addr = m.latest_key()["address"]
         sig = m.sign(addr, b"hello")
