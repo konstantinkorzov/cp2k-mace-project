@@ -1230,8 +1230,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
             with open(wfn_path, "wb") as f:
                 f.write(raw)
         else:
-            # Основной путь: воркер залил состояние потоком в /submit-state,
-            # в payload — только sha256. Ни base64, ни копии в памяти.
+            # Main path: the worker uploaded the state as a stream to /submit-state,
+            # the payload holds only sha256. Neither base64 nor copies in memory.
             wfn_path = _incoming_state_path(payload.get("state_sha256"))
             if not wfn_path:
                 return fail("нет файла состояния (state_sha256 или wfn_b64)")
@@ -1239,24 +1239,24 @@ def verify_state_payload(cfg, task: dict, payload: dict,
             if size > max_bytes:
                 return fail(f"файл состояния {size} байт > лимита {max_bytes}")
 
-        # Обязательство на ИМЕННО проверяемое состояние: блок обязан
-        # записать этот файл, а не то, что лежит в payload (аудит-12, H-01).
+        # Commitment to EXACTLY the state being checked: the block must write
+        # this file, not whatever is in the payload (audit 12, H-01).
         checked_sha256 = chain_mod.sha256_file(wfn_path)
 
         head = cp2k_runner.parse_wfn_header(wfn_path)
         if not head["ok"]:
             return fail(f"синтаксис состояния: {head['reason']}")
 
-        # Обученное ожидание nao системы — ловит другой элемент/размер до запуска CP2K
+        # Trained nao expectation of the system - catches another element/size before CP2K
         expected_nao = _NAO_TOTAL.get((cfg["element"], n_atoms))
         if expected_nao and head["nao"] != expected_nao:
             return fail(f"nao={head['nao']} не соответствует {cfg['element']}×{n_atoms}"
                         f" (ожидалось {expected_nao})")
 
-        # Квота приёмки списывается ЗДЕСЬ — после всех дешёвых проверок и
-        # перед прогоном CP2K. Раньше она сгорала на мусорной геометрии:
-        # 60 бесплатных отказов с трёх IP выжигали общий бюджет узла, и
-        # честные сдачи час получали «квота исчерпана» (аудит-13, H-1).
+        # The acceptance quota is charged HERE - after all cheap checks and
+        # before the CP2K run. It used to burn on garbage geometry:
+        # 60 free refusals from three IPs burned the node budget, and
+        # honest submissions got "quota exhausted" for an hour (audit 13, H-1).
         if quota_kind:
             w_id = str(payload.get("worker_id") or "")
             if not _verify_quota_ok(w_id, quota_kind):
@@ -1281,8 +1281,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
 
         canon = res.get("canonical") or {}
         if canon.get("ok") and canon.get("size") and canon["size"] != head["size"]:
-            print(f"  [Master] ! размер канонического wfn мастера ({canon['size']}) "
-                  f"!= присланного ({head['size']})")
+            print(f"  [Master] ! master canonical wfn size ({canon['size']}) "
+                  f"!= submitted ({head['size']})")
 
         if n_atoms:
             _NAO_TOTAL[(cfg["element"], n_atoms)] = head["nao"]
@@ -1292,35 +1292,35 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         if e_claim is not None:
             try:
                 d = abs(float(e_claim) - float(res["energy_ev"]))
-                print(f"  [Master] телеметрия: E_воркера - E_мастера = {d:.6f} eV")
+                print(f"  [Master] telemetry: E_worker - E_master = {d:.6f} eV")
                 if d > TOL_ENERGY_EV:
-                    print(f"  [Master] ! воркер заявил другую энергию, но данные берём от мастера")
+                    print(f"  [Master] ! the worker claimed another energy, but data comes from the master")
             except (TypeError, ValueError):
                 pass
 
-        print(f"  [Master] 1. состояние прочитано: nao={head['nao']}, столбцов={head['columns']}, "
-              f"размер={head['size']}")
-        print(f"  [Master] 2. SCF сошёлся за {res['scf'].get('steps')} шагов "
-              f"(лимит {cp2k_runner.RESTART_VERIFY_SCF}), градиент первой строки={first.get('grad')}")
-        print(f"  [Master] 3. E = {res['energy_ev']:.6f} eV (посчитал мастер), n_elec={info.get('nelec')}")
+        print(f"  [Master] 1. state read: nao={head['nao']}, columns={head['columns']}, "
+              f"size={head['size']}")
+        print(f"  [Master] 2. SCF converged in {res['scf'].get('steps')} steps "
+              f"(limit {cp2k_runner.RESTART_VERIFY_SCF}), first row gradient={first.get('grad')}")
+        print(f"  [Master] 3. E = {res['energy_ev']:.6f} eV (computed by the master), n_elec={info.get('nelec')}")
         e_iso = CONFIG.get("e_isolated_atom")
         e_bind = ((e_iso * n_atoms - float(res["energy_ev"])) / n_atoms
                   if e_iso is not None else None)
         gap = res.get("gap")
         mag = res.get("mag")
-        gap_s = f"{gap:.4f}" if gap is not None else "н/д"
-        mag_s = f"{mag:.4f}" if mag is not None else "н/д"
-        bind_s = f"{e_bind:.6f}" if e_bind is not None else "н/д"
+        gap_s = f"{gap:.4f}" if gap is not None else "n/a"
+        mag_s = f"{mag:.4f}" if mag is not None else "n/a"
+        bind_s = f"{e_bind:.6f}" if e_bind is not None else "n/a"
         print(f"  [Master] 4. gap = {gap_s} eV | MagMom = {mag_s} μB | "
               f"E_binding/atom = {bind_s} eV")
-        print(f"  [Master] Вердикт: ✅ PASS")
+        print(f"  [Master] Verdict: PASS")
 
         return {
             "valid": True,
             "reason": "",
             "elapsed": time.perf_counter() - t0,
-            # true — геометрия сверена с выданной мастером;
-            # geometry_policy: seed (выдал мастер) | worker (ready-путь)
+            # true - geometry was checked against the master issue;
+            # geometry_policy: seed (issued by the master) | worker (ready path)
             "geometry_verified": bool(issued),
             "geometry_policy": ("worker" if not issued else "seed"),
             "energy_ev": float(res["energy_ev"]),
@@ -1347,8 +1347,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
             },
             "s_master": None,
             "deep_checked": True,
-            # sha файла, от которого считались E/силы: запись блока берёт
-            # только его (аудит-12, H-01).
+            # sha of the file E/forces were computed from: the block record takes
+            # only it (audit 12, H-01).
             "state_sha256": checked_sha256,
         }
     finally:
@@ -1359,10 +1359,10 @@ QUARANTINE_TTL_DAYS = 7
 
 
 def _quarantine_sweep() -> int:
-    """Удаляет quarantine/<дата>/ старше QUARANTINE_TTL_DAYS суток.
+    """Deletes quarantine/<date>/ older than QUARANTINE_TTL_DAYS days.
 
-    Кривые блоки нужны только для разбора «что пошло не так»; вечно держать
-    их на диске незачем (аудит-8, L2).
+    Broken blocks are only needed to understand what went wrong; keeping
+    them on disk forever is pointless (audit 8, L2).
     """
     root = os.path.join(CONFIG.get("output_dir") or "", "quarantine")
     if not root or not os.path.isdir(root):
@@ -1381,14 +1381,14 @@ def _quarantine_sweep() -> int:
 
 
 def _mark_completed(sid: str) -> None:
-    """Дедуп принятых задач; старые вытесняем, чтобы set не рос без предела."""
+    """Dedup of accepted tasks; old entries are evicted so the set does not grow unbounded."""
     completed_tasks.add(sid)
     if len(completed_tasks) > 20_000:
         completed_tasks.pop()
 
 
 def _mempool_commit(txs: list[dict]) -> None:
-    """Убирает из мемпула транзакции, попавшие в ЗАПИСАННЫЙ блок."""
+    """Removes mempool transactions that made it into a WRITTEN block."""
     ids = [t.get("txid") for t in txs if isinstance(t, dict) and t.get("txid")]
     if not ids:
         return
