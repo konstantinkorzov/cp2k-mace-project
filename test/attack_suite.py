@@ -97,9 +97,33 @@ def sign_tx(tx, seed, pub):
 
 
 def transfer(inputs, outputs):
-    return {"version": 1, "type": "transfer",
+    """Перевод с КАНОНИЧЕСКИМИ выходами и меткой цепочки.
+
+    Раньше не было ни `chain`, ни канонической формы выхода: блок отбивался
+    «транзакция из другой цепочки»/«не имя системы» ДО денежных правил, и
+    регрессия самих правил не ловилась (аудит-20, L-02).
+    """
+    outs = []
+    for o in outputs:
+        outs.append(chain.canonical_output(
+            dict(o) if "policy" in o else
+            {"value": o["value"], "address": o["address"]}))
+    return {"version": chain.consensus.TX_VERSION, "type": "transfer",
+            "chain": "Cu",
             "inputs": [{"txid": t, "vout": v} for t, v in inputs],
-            "outputs": outputs}
+            "outputs": outs}
+
+
+def expect_problem(name, v, needle):
+    """Атака отбита именно ожидаемым правилом, а не побочным отказом.
+
+    Без проверки причины тест «проходил» на чужом отказе: деньги не
+    проверялись вовсе (аудит-20, L-02).
+    """
+    probs = v.get("problems") if isinstance(v, dict) else None
+    probs = [str(p) for p in (probs or [])]
+    found = any(needle in p for p in probs)
+    check(name, found, "" if found else f"нет {needle!r} в {probs[:3]}", attack=True)
 
 
 # ---------------------------------------------------------------- атаки
@@ -123,7 +147,7 @@ def test_coinbase_overpay():
         cb = chain.make_coinbase(1, addr, 10 ** 9)
         write_block(d, [cb])
         v = chain.verify_chain(d, "Cu")
-        check("coinbase 1 000 000 вместо 50+комиссии", not v["ok"], attack=True)
+        expect_problem("coinbase 1 000 000 вместо 50+комиссии", v, "субсидии")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -140,8 +164,8 @@ def test_negative_output_inflation():
                                {"value": chain.COINBASE_VALUE + 1_000_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        check("отрицательный выход (эмиссия 1 000 000)", not v["ok"],
-              str(v["problems"][:2]), attack=True)
+        expect_problem("отрицательный выход (эмиссия 1 000 000)", v,
+                       "должна быть > 0")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -157,7 +181,7 @@ def test_nan_output():
                                {"value": chain.COINBASE_VALUE, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        check("NaN в сумме выхода", not v["ok"], str(v["problems"][:2]), attack=True)
+        expect_problem("NaN в сумме выхода", v, "не целое число")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -171,8 +195,11 @@ def test_coinbase_maturity_policy():
         write_block(d, [cb])
         tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr}]), seed, pub)
-        ok, probs = chain.validate_tx(tx, d, height=1, confirmations=1)
-        check("трата coinbase в том же блоке (height=1)", not ok,
+        ok, probs = chain.validate_tx(tx, d, height=1, confirmations=0)
+        # У coinbase нужда = COINBASE_MATURITY (сообщение «не подтверждён»);
+        # при confirmations=0 для обычного входа такого сообщения не будет.
+        check("трата coinbase в том же блоке (height=1)",
+              (not ok) and any("не подтверждён (нужно 1" in str(p) for p in probs),
               str(probs[:2]), attack=True)
         # зрелость — консенсус-константа, а не настройка конфига
         check("зрелость coinbase зафиксирована в протоколе",
@@ -194,8 +221,8 @@ def test_double_spend_same_block():
                               [{"value": 49_800_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), t1, t2])
         v = chain.verify_chain(d, "Cu")
-        check("двойная трата одного входа в блоке", not v["ok"],
-              str(v["problems"][:2]), attack=True)
+        expect_problem("двойная трата одного входа в блоке", v,
+                       "неизвестный/потраченный")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -211,7 +238,7 @@ def test_wrong_key_signature():
                               [{"value": 40_000_000, "address": addr_a}]), seed_b, pub_b)
         write_block(d, [chain.make_coinbase(2, addr_a, 50.0), tx])
         v = chain.verify_chain(d, "Cu")
-        check("подпись чужим ключом", not v["ok"], str(v["problems"][:2]), attack=True)
+        expect_problem("подпись чужим ключом", v, "ключ не соответствует адресу")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -227,8 +254,8 @@ def test_tampered_tx_after_signature():
         tx["outputs"][0]["value"] = 49_900_000        # подменили сумму после подписи
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        check("подмена выхода после подписи (txid)", not v["ok"],
-              str(v["problems"][:2]), attack=True)
+        expect_problem("подмена выхода после подписи (txid)", v,
+                       "неверная подпись")
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 

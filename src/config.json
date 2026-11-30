@@ -55,6 +55,10 @@
         "ready_quota_per_hour": 12,
         "ready_quota_total_per_hour": 60,
         "ready_quota_per_ip_per_hour": 24,
+        "new_key_ready_per_hour": 2,
+        "new_key_verify_per_hour": 2,
+        "new_key_total_per_hour": 15,
+        "new_key_ip_per_hour": 4,
         "tx_submit_per_min": 60,
         "chain_read_per_min": 120,
         "peers_per_min": 30
@@ -73,6 +77,10 @@
           "ready_quota_per_hour": "Квота ready-приёмок на воркера в час (кадры, посчитанные для другого мастера).",
           "ready_quota_total_per_hour": "Общий бюджет приёмок узла в час (оба пути вместе) — главный ограничитель CPU. Поднимать вместе с железом.",
           "ready_quota_per_ip_per_hour": "Квота приёмок на один IP в час. 0 — не ограничивать (доверенная сеть или кластер за одним NAT).",
+          "new_key_ready_per_hour": "Ready-приёмок в час ключу без истории (ни одного принятого блока). Sybil-бюджет: регистрация бесплатна.",
+          "new_key_verify_per_hour": "Обычных приёмок в час ключу без истории.",
+          "new_key_total_per_hour": "Суммарный бюджет новых ключей на узел в час — резерв остального бюджета ключам с историей.",
+          "new_key_ip_per_hour": "Приёмок новых ключей с одного IP в час.",
           "tx_submit_per_min": "Сколько транзакций в минуту принимается с одного IP.",
           "chain_read_per_min": "Сколько запросов к /chain/block и /chain/blob в минуту с одного IP.",
           "peers_per_min": "Сколько запросов к /peers в минуту с одного IP."

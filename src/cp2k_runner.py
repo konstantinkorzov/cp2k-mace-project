@@ -1359,8 +1359,24 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     """
     Проверяет, что CP2K РЕАЛЬНО прочитал присланный restart, а не откатился
     на ATOMIC-гад. Иначе мастер «проверял» бы не состояние воркера.
+
+    Что печатает CP2K 2024.3 (проверено живым прогоном):
+      * при удачном чтении QS-состояния — НИЧЕГО (даже на PRINT_LEVEL DEBUG);
+      * при отказе — `WARNING ... wavefunction from the file named: X ...
+        does not exist ... continues using ATOMIC GUESS`.
+
+    Поэтому "mentioned" — только положительная строка из лога (если сборка
+    её даёт; в текущей нет), а действительное доказательство чтения — пара
+    `configured and not fallback`: CP2K настроен стартовать с файла И не
+    сообщил об отказе (единственный путь отказа он логирует). Эхо входа
+    (`WFN_RESTART_FILE_NAME`, `Density guess: RESTART`) доказательством
+    больше не считается — раньше именно оно давало mentioned=True и
+    «распечатал вход» не отличалось от «прочитал файл» (аудит-20, L-01).
+    Окончательно закрепляет чтение сертификат сходимости
+    (RESTART_VERIFY_SCF шагов), невозможный после отката на ATOMIC-гад.
     """
-    res = {"mentioned": False, "warnings": [], "lines": []}
+    res = {"mentioned": False, "configured": False, "fallback": False,
+           "read_ok": False, "warnings": [], "lines": []}
     if not os.path.exists(log_path):
         return res
     # Реальный CP2K пишет "READ RESTART : WARNING : DIFFERENT natom,
@@ -1369,19 +1385,37 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     warn_keys = ("NOT COMPATIBLE", "INCOMPATIBLE", "DIFFERENT NUMBER",
                  "DIFFERENT NATOM", "ATOMIC GUESS", "COULD NOT READ",
                  "CANNOT READ", "NOT FOUND", "IGNORED", "RETURNING")
+    read_markers = ("RESTART HAS BEEN READ SUCCESSFULLY",
+                    "RESTART FILE HAS BEEN READ",
+                    "READ RESTART FILE",
+                    "RESTARTING FROM FILE")
+    # Старт с файла — только параметры SCF, которые CP2K печатает сам.
+    # `WFN_RESTART_FILE_NAME` из эха входа сюда НЕ входит: именно оно давало
+    # ложное подтверждение (аудит-20, L-01).
+    setup_markers = ("DENSITY GUESS:",)
+    fallback_markers = ("CONTINUES USING ATOMIC GUESS", "DOES NOT EXIST",
+                        "COULD NOT BE READ", "CANNOT BE READ")
     with open(log_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             up = line.upper()
-            if ("RESTART" in up or "WFN" in up or "WAVEFUNCTION" in up) and \
-                    ("READ" in up or "GUESS" in up or (wfn_name and wfn_name.upper() in up)):
+            restartish = ("RESTART" in up or "WFN" in up
+                          or "WAVEFUNCTION" in up)
+            if restartish:
                 res["lines"].append(line.strip())
+            if any(m in up for m in setup_markers):
+                res["configured"] = True
+            if any(m in up for m in read_markers):
                 res["mentioned"] = True
-            if any(k in up for k in warn_keys) and ("RESTART" in up or "WFN" in up or
-                                                   "WAVEFUNCTION" in up or "GUESS" in up):
+            if ("CONTINUES USING ATOMIC GUESS" in up
+                    or (restartish and any(m in up for m in fallback_markers))):
+                res["fallback"] = True
+            if any(k in up for k in warn_keys) and (restartish or "GUESS" in up):
                 res["warnings"].append(line.strip())
             elif "WARNING" in up and "READ RESTART" in up:
                 # "READ RESTART : WARNING : ..." — предупреждение без наших ключей
                 res["warnings"].append(line.strip())
+    res["read_ok"] = bool(res["mentioned"] or
+                          (res["configured"] and not res["fallback"]))
     return res
 
 
@@ -1493,9 +1527,9 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
             res["reason"] = ("CP2K предупредил о несовместимом restart: "
                              + " | ".join(res["restart"]["warnings"][:2]))
             return res
-        if REQUIRE_RESTART_READ_CONFIRMATION and not res["restart"]["mentioned"]:
+        if REQUIRE_RESTART_READ_CONFIRMATION and not res["restart"].get("read_ok"):
             res["reason"] = ("в логе нет подтверждения чтения restart "
-                             "(возможен откат на ATOMIC-гад)")
+                             "(ATOMIC-гад или эхо входа вместо чтения)")
             return res
 
         # 2) сертификат сходимости — ДО парсинга энергии: у несходящегося

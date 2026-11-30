@@ -133,6 +133,17 @@ READY_QUOTA_TOTAL_PER_HOUR = 60    # на узел целиком (все вор
 READY_QUOTA_PER_IP_PER_HOUR = 24   # на один адрес (окно /24 считается как есть)
 # Обычный путь приёмки: каждый результат — прогон CP2K (n=2: ~75 с, ~6.5 ГБ).
 VERIFY_QUOTA_PER_HOUR = 40         # на воркера (общий бюджет узла — READY_QUOTA_TOTAL)
+# --- Sybil-бюджет (аудит-20, M-01) ---
+# Регистрация бесплатна, поэтому «квота на воркера» без истории ключа — не
+# квота: 60 ключей с трёх IP выжигали часовой бюджет узла (24 слота с одного
+# IP = 40 % узла). Ключ без истории получает маленькое окно и маленький общий
+# пул — остальное остаётся ключам с историей. История — принятая работа
+# (workers_history.json, +1 за каждый записанный в цепочку блок).
+NEW_KEY_READY_PER_HOUR = 2         # новому ключу: ready-путь (чужие кадры)
+NEW_KEY_VERIFY_PER_HOUR = 2        # новому ключу: свои задания
+NEW_KEY_TOTAL_PER_HOUR = 15        # все новые ключи вместе (~25 % бюджета узла)
+NEW_KEY_IP_PER_HOUR = 4            # новым ключам с одного IP
+WORKER_HISTORY_MIN = 1             # принятых работ до полной квоты
 # Сколько проверок CP2K идёт одновременно. На узле с 2-4 ГБ RAM и одном
 # бесплатном ключе десять одновременных проверок — это OOM, а не только CPU
 # (аудит-6, F2). Настраивается через MASTER_VERIFY_CONCURRENCY.
@@ -1325,6 +1336,9 @@ def verify_state_payload(cfg, task: dict, payload: dict,
                 "scf": res.get("scf"),
                 "props": res.get("props") or {},
                 "restart": {"mentioned": (res.get("restart") or {}).get("mentioned"),
+                            "read_ok": (res.get("restart") or {}).get("read_ok"),
+                            "fallback": (res.get("restart") or {}).get("fallback"),
+                            "configured": (res.get("restart") or {}).get("configured"),
                             "warnings": (res.get("restart") or {}).get("warnings", [])},
                 "first_step": first,
                 "canonical": {k: v for k, v in (res.get("canonical") or {}).items()
@@ -1844,7 +1858,8 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
             "columns": (state.get("submitted") or {}).get("columns"),
             "sysinfo": state.get("sysinfo"),
             "scf": state.get("scf"),
-            "restart_read_confirmed": (state.get("restart") or {}).get("mentioned"),
+            "restart_read_confirmed": (state.get("restart") or {}).get(
+                "read_ok", (state.get("restart") or {}).get("mentioned")),
             "first_step_grad": (state.get("first_step") or {}).get("grad"),
             "restart_verify_scf_limit": cp2k_runner.RESTART_VERIFY_SCF,
             "energy_verified": True,
@@ -1870,6 +1885,10 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
     n_frames = _rebuild_aggregate_xyz()
     with open(CONFIG["verified_ids_file"], "a", encoding="utf-8") as f:
         f.write(f"{struct_id}\n")
+
+    # Блок записан — это и есть история ключа: с этого момента он получает
+    # полную квоту приёмок, а не Sybil-пул новых ключей (аудит-20, M-01).
+    _note_worker_accepted(str(payload.get("worker_id") or ""))
 
     print(f"[Master] ✓ {struct_id}: кадр принят для MACE (E={energy_ev:.6f} eV, "
           f"кадров всего {n_frames})")
@@ -2031,6 +2050,10 @@ CLUSTER_LIMIT_DEFAULTS = {
     "ready_quota_per_hour": 12,
     "ready_quota_total_per_hour": 60,
     "ready_quota_per_ip_per_hour": 24,
+    "new_key_ready_per_hour": NEW_KEY_READY_PER_HOUR,
+    "new_key_verify_per_hour": NEW_KEY_VERIFY_PER_HOUR,
+    "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR,
+    "new_key_ip_per_hour": NEW_KEY_IP_PER_HOUR,
     "tx_submit_per_min": 60,
     "chain_read_per_min": 120,
     "peers_per_min": 30,
@@ -2043,6 +2066,10 @@ CLUSTER_ENV = {
     "ready_quota_per_hour": "MASTER_READY_QUOTA_PER_HOUR",
     "ready_quota_total_per_hour": "MASTER_READY_QUOTA_TOTAL_PER_HOUR",
     "ready_quota_per_ip_per_hour": "MASTER_READY_QUOTA_PER_IP",
+    "new_key_ready_per_hour": "MASTER_NEW_KEY_READY_PER_HOUR",
+    "new_key_verify_per_hour": "MASTER_NEW_KEY_VERIFY_PER_HOUR",
+    "new_key_total_per_hour": "MASTER_NEW_KEY_TOTAL_PER_HOUR",
+    "new_key_ip_per_hour": "MASTER_NEW_KEY_IP_PER_HOUR",
     "tx_submit_per_min": "MASTER_TX_PER_MIN",
     "chain_read_per_min": "MASTER_CHAIN_PER_MIN",
     "peers_per_min": "MASTER_PEERS_PER_MIN",
@@ -2135,6 +2162,8 @@ def _apply_cluster_settings() -> dict:
     global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
     global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
     global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
+    global NEW_KEY_READY_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR
+    global NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_IP_PER_HOUR
     global TX_SUBMIT_PER_MIN, CHAIN_READ_PER_MIN, PEERS_PER_MIN
     global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
 
@@ -2144,6 +2173,10 @@ def _apply_cluster_settings() -> dict:
     READY_QUOTA_PER_HOUR = _cluster_int("ready_quota_per_hour")
     READY_QUOTA_TOTAL_PER_HOUR = _cluster_int("ready_quota_total_per_hour")
     READY_QUOTA_PER_IP_PER_HOUR = _cluster_int("ready_quota_per_ip_per_hour")
+    NEW_KEY_READY_PER_HOUR = _cluster_int("new_key_ready_per_hour")
+    NEW_KEY_VERIFY_PER_HOUR = _cluster_int("new_key_verify_per_hour")
+    NEW_KEY_TOTAL_PER_HOUR = _cluster_int("new_key_total_per_hour")
+    NEW_KEY_IP_PER_HOUR = _cluster_int("new_key_ip_per_hour")
     TX_SUBMIT_PER_MIN = _cluster_int("tx_submit_per_min")
     CHAIN_READ_PER_MIN = _cluster_int("chain_read_per_min")
     PEERS_PER_MIN = _cluster_int("peers_per_min")
@@ -2170,7 +2203,8 @@ def _apply_cluster_settings() -> dict:
     return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT, "auto": auto,
             "max_registered_workers": MAX_REGISTERED_WORKERS,
             "verify_quota_per_hour": VERIFY_QUOTA_PER_HOUR,
-            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR}
+            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR,
+            "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR}
 
 
 # ---------- лимиты публичных маршрутов (по IP) ----------
@@ -3370,6 +3404,9 @@ _READY_LOCK = threading.Lock()
 _READY_HITS: dict[str, list[float]] = {}
 _READY_HITS_IP: dict[str, list[float]] = {}
 _READY_HITS_ALL: list[float] = []
+# Попытки ключей без истории — отдельные окна (Sybil-бюджет, M-01).
+_NEW_KEY_HITS_ALL: list[float] = []
+_NEW_KEY_HITS_IP: dict[str, list[float]] = {}
 _READY_SEEN: dict[str, float] = {}
 _READY_SEEN_MAX = 20000
 QUOTA_WINDOW_SEC = 3600
@@ -3382,6 +3419,8 @@ def _reset_ready_quota():
         _READY_HITS.clear()
         _READY_HITS_IP.clear()
         _READY_HITS_ALL[:] = []
+        _NEW_KEY_HITS_ALL[:] = []
+        _NEW_KEY_HITS_IP.clear()
         _READY_SEEN.clear()
 
 
@@ -3443,6 +3482,103 @@ def _reset_peer_verify_budget() -> None:
         _PEER_VERIFY_BY_PEER.clear()
 
 
+# ---------- история ключей: Sybil-бюджет (аудит-20, M-01) ----------
+# Принятая работа — единственная валюта, которой Sybil не запасается бесплатно.
+# Файл узла: RESULTS_ROOT/workers_history.json, ключ — pubkey_hash (стабилен
+# после рестарта и перерегистрации), иначе worker_id.
+_WORKER_HISTORY_LOCK = threading.Lock()
+_WORKER_HISTORY: dict[str, dict] = {}
+_WORKER_HISTORY_STAMP: tuple = ()
+_WORKER_HISTORY_MAX = 5000          # потолок памяти и файла
+
+
+def _worker_history_path() -> str:
+    return os.path.join(RESULTS_ROOT, "workers_history.json")
+
+
+def _worker_history_key(worker_id: str) -> str:
+    """Стабильный ключ истории: хэш публичного ключа, иначе worker_id."""
+    rec = registered_workers.get(str(worker_id)) or {}
+    return str(rec.get("pubkey_hash") or worker_id or "")
+
+
+def _history_stamp() -> tuple:
+    path = _worker_history_path()
+    try:
+        st = os.stat(path)
+        return (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path, None, None)
+
+
+def _load_worker_history() -> dict[str, dict]:
+    """История работ с кэшем по (путь, mtime, размер). Вызывать под локом."""
+    global _WORKER_HISTORY, _WORKER_HISTORY_STAMP
+    stamp = _history_stamp()
+    if stamp == _WORKER_HISTORY_STAMP:
+        return _WORKER_HISTORY
+    data: dict[str, dict] = {}
+    if stamp[1] is not None:
+        try:
+            with open(stamp[0], "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, dict) and type(v.get("accepted")) is int:
+                        data[str(k)] = {"accepted": int(v["accepted"]),
+                                        "last": v.get("last")}
+        except Exception:  # noqa: BLE001
+            data = {}
+    _WORKER_HISTORY = data
+    _WORKER_HISTORY_STAMP = stamp
+    return data
+
+
+def _save_worker_history(data: dict[str, dict]) -> None:
+    """Атомарная запись; ошибка диска не должна ломать приёмку."""
+    path = _worker_history_path()
+    tmp = path + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"[Master] ! история воркеров не сохраняется: {e}")
+        return
+    global _WORKER_HISTORY_STAMP
+    _WORKER_HISTORY_STAMP = _history_stamp()
+
+
+def _worker_has_history(worker_id: str) -> bool:
+    key = _worker_history_key(worker_id)
+    if not key:
+        return False
+    with _WORKER_HISTORY_LOCK:
+        rec = _load_worker_history().get(key) or {}
+    return int(rec.get("accepted") or 0) >= WORKER_HISTORY_MIN
+
+
+def _note_worker_accepted(worker_id: str) -> None:
+    """+1 принятая работа: ключ переходит на полную квоту."""
+    key = _worker_history_key(worker_id)
+    if not key:
+        return
+    with _WORKER_HISTORY_LOCK:
+        data = _load_worker_history()
+        rec = dict(data.get(key) or {"accepted": 0, "last": None})
+        rec["accepted"] = int(rec.get("accepted") or 0) + 1
+        rec["last"] = time.time()
+        data[key] = rec
+        if len(data) > _WORKER_HISTORY_MAX:
+            for k, _v in sorted(data.items(),
+                               key=lambda kv: kv[1].get("last") or 0)[
+                    :len(data) - _WORKER_HISTORY_MAX]:
+                if k != key:
+                    data.pop(k, None)
+        _save_worker_history(data)
+
+
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
     """Квота приёмок: воркер (по типу пути), IP и узел целиком.
 
@@ -3450,8 +3586,17 @@ def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
     путей (ready и обычного): иначе обычный путь обходил бы любые лимиты.
     Пер-воркерное окно своё: ready (чужие кадры) и normal (свои задания)
     имеют разную цену для мастера.
+
+    Ключ без истории (ни одного принятого блока) получает маленькое окно и
+    маленький общий пул — Sybil-бюджет (аудит-20, M-01). Остаток часового
+    бюджета зарезервирован за ключами с историей: сколько бы бесплатных
+    ключей ни наплодили, выжечь можно не больше NEW_KEY_*.
     """
+    trusted = _worker_has_history(worker_id)
     per_hour = READY_QUOTA_PER_HOUR if kind == "ready" else VERIFY_QUOTA_PER_HOUR
+    if not trusted:
+        per_hour = min(per_hour, NEW_KEY_READY_PER_HOUR if kind == "ready"
+                       else NEW_KEY_VERIFY_PER_HOUR)
     key = f"{kind}:{worker_id}"
     now = time.time()
     wid = str(worker_id)
@@ -3460,23 +3605,34 @@ def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
         hits = _quota_window(_READY_HITS.get(key, []), now)
         total = _quota_window(_READY_HITS_ALL, now)
         ip_hits = _quota_window(_READY_HITS_IP.get(ip, []), now) if ip else []
+        new_total = _quota_window(_NEW_KEY_HITS_ALL, now)
+        new_ip = _quota_window(_NEW_KEY_HITS_IP.get(ip, []), now) if ip else []
         over = (len(hits) >= per_hour
                 or len(total) >= READY_QUOTA_TOTAL_PER_HOUR
                 or (bool(ip) and len(ip_hits) >= READY_QUOTA_PER_IP_PER_HOUR))
+        if not trusted:
+            over = over or (len(new_total) >= NEW_KEY_TOTAL_PER_HOUR
+                            or (bool(ip) and len(new_ip) >= NEW_KEY_IP_PER_HOUR))
         if over:
             # чистим окна, но НЕ записываем попытку
-            _remember_quota(key, hits, ip, ip_hits, total)
+            _remember_quota(key, hits, ip, ip_hits, total, new_total, new_ip)
             return False
         hits.append(now)
         total.append(now)
         if ip:
             ip_hits.append(now)
-        _remember_quota(key, hits, ip, ip_hits, total)
+        if not trusted:
+            new_total.append(now)
+            if ip:
+                new_ip.append(now)
+        _remember_quota(key, hits, ip, ip_hits, total, new_total, new_ip)
     return True
 
 
 def _remember_quota(key: str, hits: list[float], ip: str,
-                    ip_hits: list[float], total: list[float]) -> None:
+                    ip_hits: list[float], total: list[float],
+                    new_total: list[float] | None = None,
+                    new_ip: list[float] | None = None) -> None:
     """Сохраняет окна квот, не давая словарям расти по числу воркеров/IP.
 
     Раньше запись создавалась на каждого воркера навсегда (аудит-7, L4):
@@ -3492,6 +3648,13 @@ def _remember_quota(key: str, hits: list[float], ip: str,
             _READY_HITS_IP[ip] = ip_hits
         else:
             _READY_HITS_IP.pop(ip, None)
+    if new_total is not None:
+        _NEW_KEY_HITS_ALL[:] = new_total
+    if ip and new_ip is not None:
+        if new_ip:
+            _NEW_KEY_HITS_IP[ip] = new_ip
+        else:
+            _NEW_KEY_HITS_IP.pop(ip, None)
     # Просроченные окна убираем всегда: словарь не должен хранить запись на
     # каждого воркера/IP вечно (аудит-7, L4). Стоимость — обход нескольких
     # сотен ключей на одну приёмку (а приёмка стоит прогона CP2K).
@@ -3502,6 +3665,9 @@ def _remember_quota(key: str, hits: list[float], ip: str,
     for k, v in list(_READY_HITS_IP.items()):
         if not v or now - max(v) >= QUOTA_WINDOW_SEC:
             _READY_HITS_IP.pop(k, None)
+    for k, v in list(_NEW_KEY_HITS_IP.items()):
+        if not v or now - max(v) >= QUOTA_WINDOW_SEC:
+            _NEW_KEY_HITS_IP.pop(k, None)
 
 
 def _ready_quota_ok(worker_id: str) -> bool:
@@ -3513,7 +3679,8 @@ def _ready_quota_reason() -> str:
     return (f"квота приёмок исчерпана: {VERIFY_QUOTA_PER_HOUR}/час на воркера "
             f"(свои задания), {READY_QUOTA_PER_HOUR}/час (чужие кадры), "
             f"{READY_QUOTA_TOTAL_PER_HOUR}/час на узел, "
-            f"{READY_QUOTA_PER_IP_PER_HOUR}/час на IP")
+            f"{READY_QUOTA_PER_IP_PER_HOUR}/час на IP; новым ключам — "
+            f"до {NEW_KEY_READY_PER_HOUR}/час и {NEW_KEY_TOTAL_PER_HOUR}/час на узел")
 
 
 def _ready_key(prev_id: str, nonce: int) -> str:

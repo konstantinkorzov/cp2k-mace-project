@@ -536,8 +536,14 @@ try:
 except Exception:
     pass
 print(" CP2K| version 2024.3 (fake)")
-print(" SCF_GUESS RESTART")
-print(" Reading wavefunction from file %s-RESTART.wfn" % project)
+print(" SCF PARAMETERS         Density guess:                                   RESTART")
+print(" Extrapolation method: initial_guess")
+if mode == "fallback":
+    print(" *** WARNING in qs_initial_guess.F:306 :: User requested to restart the   ***")
+    print(" *** wavefunction from the file named: submitted-RESTART.wfn. This file   ***")
+    print(" *** does not exist. Please check the existence of the file or change     ***")
+    print(" *** properly the value of the keyword WFN_RESTART_FILE_NAME. Calculation ***")
+    print(" *** continues using ATOMIC GUESS.                                        ***")
 if mode == "warning":
     print(" *** WARNING *** restart file is not compatible: different number of basis functions")
 print(" Number of orbital functions: 50")
@@ -588,7 +594,7 @@ def master_state_tests():
               f"E={res.get('energy_ev')}")
         check("силы разобраны (2 атома)", len(res.get("forces_ev_ang") or []) == 2)
         check("сходимость: 2 шага", res["scf"]["converged"] and res["scf"]["steps"] == 2)
-        check("чтение restart подтверждено логом", res["restart"]["mentioned"])
+        check("чтение restart подтверждено логом", res["restart"]["read_ok"])
         check("system info: nao/занятые/электроны",
               res["sysinfo"].get("nao") == 50 and res["sysinfo"].get("n_occ") == 11
               and res["sysinfo"].get("nelec") == 22)
@@ -608,6 +614,12 @@ def master_state_tests():
         check("предупреждение о несовместимом restart = отказ",
               (not res3["ok"]) and "restart" in res3.get("reason", "").lower(),
               res3.get("reason", ""))
+
+        os.environ["FAKE_CP2K_MODE"] = "fallback"
+        res4 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")
+        check("L-01: откат на ATOMIC-гад = отказ (даже если вход распечатан)",
+              (not res4["ok"]) and "restart" in res4.get("reason", "").lower(),
+              res4.get("reason", ""))
         os.environ.pop("FAKE_CP2K_MODE", None)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -5998,6 +6010,94 @@ def audit20_tests():
             main._STATE_HITS.clear()
             main._STATE_HITS_IP.clear()
             main._STATE_HITS_ALL[:] = []
+
+        # ---------- M-01: Sybil-бюджет и резерв для ключей с историей ----------
+        saved_caps = (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
+                      main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
+                      main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
+                      main.READY_QUOTA_PER_IP_PER_HOUR)
+        saved_root = main.RESULTS_ROOT
+        saved_workers = dict(main.registered_workers)
+        try:
+            main.RESULTS_ROOT = os.path.join(tmp, "hist_root")
+            os.makedirs(main.RESULTS_ROOT, exist_ok=True)
+            main.NEW_KEY_READY_PER_HOUR = 2
+            main.NEW_KEY_VERIFY_PER_HOUR = 2
+            main.NEW_KEY_TOTAL_PER_HOUR = 3
+            main.NEW_KEY_IP_PER_HOUR = 2
+            main.READY_QUOTA_PER_HOUR = 12
+            main.READY_QUOTA_TOTAL_PER_HOUR = 60
+            main.READY_QUOTA_PER_IP_PER_HOUR = 24
+            main._reset_ready_quota()
+
+            def reg(name, ip):
+                return main._register_worker(name, None, None, ip=ip)["worker_id"]
+
+            w1 = reg("sybil1", "10.5.0.1")
+            w2 = reg("sybil2", "10.5.0.2")
+            w3 = reg("sybil3", "10.5.0.3")
+            check("M-01: новый ключ — без истории",
+                  not main._worker_has_history(w1))
+            check("M-01: новому ключу — только 2 приёмки",
+                  main._ready_quota_ok(w1) and main._ready_quota_ok(w1)
+                  and not main._ready_quota_ok(w1))
+            check("M-01: общий пул новых ключей добивает второй ключ",
+                  main._ready_quota_ok(w2))
+            check("M-01: третий новый ключ упирается в пул, а не в узел",
+                  not main._ready_quota_ok(w3)
+                  and len(main._READY_HITS_ALL) < main.READY_QUOTA_TOTAL_PER_HOUR,
+                  len(main._READY_HITS_ALL))
+
+            main._note_worker_accepted(w1)
+            check("M-01: принятая работа даёт историю",
+                  main._worker_has_history(w1))
+            check("M-01: ключ с историей тратит бюджет сверх пула новых",
+                  main._ready_quota_ok(w1))
+            hp = main._worker_history_path()
+            try:
+                with open(hp, encoding="utf-8") as f:
+                    hist = json.load(f)
+            except Exception:  # noqa: BLE001
+                hist = {}
+            check("M-01: история лежит в файле узла",
+                  int((hist.get(w1) or {}).get("accepted") or 0) >= 1, hist)
+        finally:
+            (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
+             main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
+             main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
+             main.READY_QUOTA_PER_IP_PER_HOUR) = saved_caps
+            main.RESULTS_ROOT = saved_root
+            main.registered_workers.clear()
+            main.registered_workers.update(saved_workers)
+            main._reset_ready_quota()
+
+        # ---------- L-01: «распечатал вход» != «прочитал restart» ----------
+        def _log(text):
+            p = os.path.join(tmp, f"cp2k_{os.urandom(4).hex()}.log")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(text)
+            return p
+
+        r1 = cp2k_runner.check_restart_reading(_log(
+            " WFN_RESTART_FILE_NAME submitted-RESTART.wfn\n"
+            " Reading wavefunction from file submitted-RESTART.wfn\n"))
+        check("L-01: эхо входа не считается чтением",
+              not r1["mentioned"] and not r1["read_ok"], r1)
+        r2 = cp2k_runner.check_restart_reading(_log(
+            " SCF PARAMETERS         Density guess:                                   RESTART\n"
+            " Extrapolation method: initial_guess\n"))
+        check("L-01: старт с файла без отказа — чтение подтверждено",
+              r2["configured"] and not r2["fallback"] and r2["read_ok"], r2)
+        r3 = cp2k_runner.check_restart_reading(_log(
+            " SCF PARAMETERS         Density guess:                                   RESTART\n"
+            " *** does not exist. ... keyword WFN_RESTART_FILE_NAME ...\n"
+            " *** continues using ATOMIC GUESS.\n"))
+        check("L-01: откат на ATOMIC-гад пойман",
+              r3["configured"] and r3["fallback"] and not r3["read_ok"], r3)
+        r4 = cp2k_runner.check_restart_reading(_log(
+            " *** RESTART has been read successfully ***\n"))
+        check("L-01: положительная строка сборки тоже принимается",
+              r4["mentioned"] and r4["read_ok"], r4)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -6043,12 +6143,20 @@ def run():
     # они не должны упираться в потолок узла.
     main.READY_QUOTA_TOTAL_PER_HOUR = 10 ** 6
     main.READY_QUOTA_PER_IP_PER_HOUR = 10 ** 6
+    # Sybil-пул новых ключей (M-01) проверяется отдельно: остальные тесты
+    # регистрируют свежие ключи десятками и не должны упираться в его потолок.
+    main.NEW_KEY_READY_PER_HOUR = 10 ** 6
+    main.NEW_KEY_VERIFY_PER_HOUR = 10 ** 6
+    main.NEW_KEY_TOTAL_PER_HOUR = 10 ** 6
+    main.NEW_KEY_IP_PER_HOUR = 10 ** 6
 
     # Все файловые артефакты тестов — во временном каталоге, боевые results/ не трогаем
     scratch = tempfile.mkdtemp(prefix="test_results_")
     saved = {k: main.CONFIG.get(k) for k in (
         "output_dir", "frames_dir", "verified_ids_file",
         "failed_ids_file", "output_all_xyz_name")}
+    saved_root = main.RESULTS_ROOT
+    main.RESULTS_ROOT = scratch
     main.CONFIG.update({
         "output_dir": scratch,
         "frames_dir": os.path.join(scratch, "frames"),
@@ -6060,6 +6168,7 @@ def run():
         _run_tests()
     finally:
         main.CONFIG.update(saved)
+        main.RESULTS_ROOT = saved_root
         shutil.rmtree(scratch, ignore_errors=True)
 
 
