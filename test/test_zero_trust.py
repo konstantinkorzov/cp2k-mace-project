@@ -2234,27 +2234,27 @@ def audit17_tests():
         main.CONFIG["frames_dir"] = os.path.join(tmp, "frames")
         n1 = main._export_frames_from_chain()
         n2 = main._export_frames_from_chain()
-        check("M-4: кадр из блока создан", n1 == 1 and n2 == 0, (n1, n2))
+        check("M-4: frame from the block created", n1 == 1 and n2 == 0, (n1, n2))
     finally:
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def dft_units_tests():
-    print("\n--- 38. Деньги: показ в DFT (1 DFT = 10^6 базовых) ---")
-    check("1 DFT = 1 000 000 базовых", money.BASE == 1_000_000)
-    check("fmt: 25 монет", money.fmt(25_000_000) == "25", money.fmt(25_000_000))
+    print("\n--- 38. Money: display in DFT (1 DFT = 10^6 base units) ---")
+    check("1 DFT = 1 000 000 base units", money.BASE == 1_000_000)
+    check("fmt: 25 coins", money.fmt(25_000_000) == "25", money.fmt(25_000_000))
     check("fmt: 0.1", money.fmt(100_000) == "0.1", money.fmt(100_000))
-    check("fmt: одна базовая единица", money.fmt(1) == "0.000001", money.fmt(1))
-    check("fmt: хвостовые нули убираются", money.fmt(12_340_000) == "12.34",
+    check("fmt: one base unit", money.fmt(1) == "0.000001", money.fmt(1))
+    check("fmt: trailing zeros removed", money.fmt(12_340_000) == "12.34",
           money.fmt(12_340_000))
-    check("fmt: знак", money.fmt(-100_000, signed=True) == "-0.1",
+    check("fmt: sign", money.fmt(-100_000, signed=True) == "-0.1",
           money.fmt(-100_000, signed=True))
-    check("fmt: тикер", money.fmt(50_000_000, ticker=True) == "50 DFT")
+    check("fmt: ticker", money.fmt(50_000_000, ticker=True) == "50 DFT")
     check("parse: 12.5", money.parse("12.5") == 12_500_000)
-    check("parse: целое", money.parse("25") == 25_000_000)
-    check("parse: 6 знаков", money.parse("0.000001") == 1)
-    check("parse: запятая", money.parse("12,5") == 12_500_000)
+    check("parse: integer", money.parse("25") == 25_000_000)
+    check("parse: 6 decimals", money.parse("0.000001") == 1)
+    check("parse: comma", money.parse("12,5") == 12_500_000)
     check("round-trip", all(money.parse(money.fmt(v)) == v
                             for v in (0, 1, 999_999, 1_000_000, 12_345_678)))
     for bad in ("1.2345678", "abc", "", "1.2.3", "-1", "5 DFT"):
@@ -2267,7 +2267,7 @@ def dft_units_tests():
 
 
 def audit4_tests():
-    print("\n--- 39. Аудит 4: силы, backoff, UTXO, sqlite, диаметр ---")
+    print("\n--- 39. Audit 4: forces, backoff, UTXO, sqlite, diameter ---")
     tmp = tempfile.mkdtemp(prefix="audit4_")
     saved = {k: main.CONFIG.get(k) for k in
              ("output_dir", "element", "composition", "formula_size",
@@ -2313,15 +2313,15 @@ def audit4_tests():
         cp2k_runner.verify_state_from_wfn = forces(0.10)
         ok, why = main._accept_peer_block("http://peer1:8000", 1,
                                           chain.ZERO_HASH, data1)
-        check("M1: подкрашенные силы отвергнуты",
+        check("M1: tinted forces rejected",
               not ok and any("forces" in w for w in why), why[:2])
-        check("M3: пир с подделкой сил — в карантине",
+        check("M3: a peer with forged forces is quarantined",
               "http://peer1:8000" in main._BAD_PEERS, list(main._BAD_PEERS))
 
         cp2k_runner.verify_state_from_wfn = forces(0.0)
         ok, why = main._accept_peer_block("http://peer2:8000", 1,
                                           chain.ZERO_HASH, data1)
-        check("силы, совпавшие с пересчётом, принимаются", ok, why[:2])
+        check("forces matching the recompute are accepted", ok, why[:2])
         for b in chain.list_blocks(edir):
             if b["seq"] == 1:
                 os.remove(b["path"])
@@ -2341,7 +2341,7 @@ def audit4_tests():
         cp2k_runner.verify_state_from_wfn = forces(0.0)
         ok, why = main._accept_peer_block("http://peer9:8000", 1,
                                           chain.ZERO_HASH, data1b)
-        check("v9: блок другой сборки принимается по числам", ok, why[:2])
+        check("v9: a block of another build is accepted by numbers", ok, why[:2])
         for b in chain.list_blocks(edir):
             if b["seq"] == 1:
                 os.remove(b["path"])
@@ -2358,7 +2358,7 @@ def audit4_tests():
         cp2k_runner.verify_state_from_wfn = capture
         ok, why = main._accept_peer_block("http://peer7:8000", 1,
                                           chain.ZERO_HASH, data1)
-        check("H2: species блока переданы в CP2K при приёме",
+        check("H2: block species passed to CP2K on acceptance",
               ok and seen_cfg.get("species") == ["Cu", "Cu"],
               (ok, seen_cfg.get("species"), why[:1]))
         for b in chain.list_blocks(edir):
@@ -2375,10 +2375,10 @@ def audit4_tests():
                                   dft=bad_dft, nonce=3, atom_diameter=2.56,
                                   composition={"Cu": 1})
         vbad = chain.verify_chain(edir, "Cu")
-        check("M1: verify_chain ловит блок без сил",
+        check("M1: verify_chain catches a block without forces",
               (not vbad["ok"]) and any("forces" in p for p in vbad["problems"]),
               vbad["problems"][:2])
-        check("M1: verify_chain ловит чужие виды атомов",
+        check("M1: verify_chain catches foreign atom species",
               any("atom species" in p for p in vbad["problems"]),
               vbad["problems"][:3])
         os.remove(p_bad)
@@ -2394,14 +2394,14 @@ def audit4_tests():
                                             "coinbase": True}}
         ok_tx, pr_tx = chain.validate_tx(tx_str, edir, height=2,
                                          confirmations=0, utxo=dict(u_str))
-        check("L1: vout строкой отвергается мемпулом",
+        check("L1: vout as a string is rejected by the mempool",
               (not ok_tx) and pr_tx, pr_tx[:2])
 
         # ---------- H1: JSON-бомба блока ----------
         bomb_tx = {"type": "transfer", "inputs": [],
                    "outputs": [{} for _ in range(chain.MAX_OUTPUTS_PER_TX + 10)]}
         probs_b = chain.invalid_outputs(bomb_tx)
-        check("H1: число выходов ограничено одной проблемой",
+        check("H1: the output count is limited by one problem",
               len(probs_b) == 1 and ">" in probs_b[0], probs_b[:2])
         import io as _io
         import zipfile as _zip
@@ -2414,7 +2414,7 @@ def audit4_tests():
             heavy = True
         except ValueError:
             heavy = False
-        check("H1: dft.json больше лимита отвергается", not heavy)
+        check("H1: dft.json above the limit is rejected", not heavy)
 
         # ---------- H2: лимит входов до криптографии ----------
         many_in = {"type": "transfer", "chain": chain.chain_name(edir),
@@ -2424,7 +2424,7 @@ def audit4_tests():
         many_in["txid"] = chain.txid_of(many_in)
         ok_many, pr_many = chain.validate_tx(many_in, edir, height=2,
                                              confirmations=0, utxo={})
-        check("H2: слишком много входов отвергается",
+        check("H2: too many inputs are rejected",
               (not ok_many) and any("inputs >" in p for p in pr_many), pr_many[:2])
 
         # ---------- M3: тело tx ограничено ----------
@@ -2432,14 +2432,14 @@ def audit4_tests():
                   "inputs": [{"txid": "ab" * 32, "vout": 0}],
                   "outputs": [{"value": 1, "address": master}],
                   "padding": "x" * (chain.MAX_TX_BYTES + 1024)}
-        check("M3: тело tx больше лимита отвергается",
+        check("M3: a tx body above the limit is rejected",
               main._tx_shape_problem(big_tx) is not None)
 
         # ---------- M5: REG_NONCES соблюдает лимит ----------
         main._REG_NONCES.clear()
         for _ in range(main.REG_NONCE_MAX + 500):
             main._issue_registration_nonce()
-        check("M5: REG_NONCES не превышает лимит",
+        check("M5: REG_NONCES does not exceed the limit",
               len(main._REG_NONCES) <= main.REG_NONCE_MAX,
               len(main._REG_NONCES))
 
@@ -2447,7 +2447,7 @@ def audit4_tests():
         main._BAD_PEERS.clear()
         res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
                                          main.REORG_MAX_BLOCKS + 5)
-        check("H3: слишком длинная ветка реорга отвергается",
+        check("H3: an overlong reorg branch is rejected",
               res_reorg.get("accepted") == 0
               and any("ветка" in e for e in res_reorg.get("errors") or []),
               res_reorg)
@@ -2459,7 +2459,7 @@ def audit4_tests():
                                                              "reason": "SCF"}
         ok, why = main._accept_peer_block("http://peer3:8000", 1,
                                           chain.ZERO_HASH, data1)
-        check("M3: отказ DFT ставит пира в карантин",
+        check("M3: a DFT refusal quarantines the peer",
               (not ok) and "http://peer3:8000" in main._BAD_PEERS, why[:2])
 
         # ---------- L4: verify_block без utxo на блоке с переводом ----------
@@ -2485,7 +2485,7 @@ def audit4_tests():
                                dft=dft2, nonce=4, atom_diameter=2.56,
                                composition={"Cu": 1})
         v = chain.verify_block(edir, p2)          # без utxo= — как в API/CLI
-        check("L4: verify_block без utxo не отвергает свой же перевод",
+        check("L4: verify_block without utxo does not reject its own transfer",
               v["ok"], v["problems"][:2])
 
         # ---------- L1: диаметр один на цепочку ----------
@@ -2510,29 +2510,29 @@ def audit4_tests():
                                nonce=5, atom_diameter=2.9,
                                composition={"Cu": 1})
         problems = chain.verify_chain(edir, "Cu")["problems"]
-        check("L1: другой atom_diameter в цепочке отвергается",
+        check("L1: another atom_diameter in the chain is rejected",
               any("atom_diameter" in p for p in problems), problems[:2])
         os.remove(p3)
 
         # ---------- v9: химия (базис/потенциал) — часть консенсуса ----------
         hdr0, _dd0, _tt0, _nn0 = chain.read_block(p1)
-        check("v9: химия (базис/потенциал/валентность) в заголовке",
+        check("v9: chemistry (basis/potential/valence) in the header",
               hdr0.get("chemistry") == {
                   "Cu": {"basis": "DZVP-MOLOPT-SR-GTH",
                          "potential": "GTH-PBE-q11", "valence": 11}},
               hdr0.get("chemistry"))
         no_chem = {k: v for k, v in hdr0.items() if k != "chemistry"}
-        check("v9: заголовок без chemistry невалиден",
+        check("v9: a header without chemistry is invalid",
               any("chemistry" in x for x in chain.validate_header(no_chem)))
         other_chem = {"Cu": {"basis": "SZV-MOLOPT-SR-GTH",
                              "potential": "GTH-PBE-q11", "valence": 11}}
-        check("v9: другой базис — другой block_id",
+        check("v9: another basis means another block_id",
               chain.block_id_of(dict(hdr0, chemistry=other_chem))
               != chain.block_id_of(hdr0))
-        check("v9: chemistry не про те элементы — ошибка",
+        check("v9: chemistry not for these elements is an error",
               any("chemistry describes" in x for x in chain.validate_header(
                   dict(hdr0, chemistry={"Fe": other_chem["Cu"]}))))
-        check("v9: valence расходится с q-числом потенциала — ошибка",
+        check("v9: valence disagrees with the potential q-number - error",
               any("расходится" in x or "-q" in x or "q9" in x
                   for x in chain.validate_header(
                       dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
@@ -2558,7 +2558,7 @@ def audit4_tests():
                                 composition={"Cu": 1},
                                 chemistry=other_chem)
         problems = chain.verify_chain(edir, "Cu")["problems"]
-        check("v9: другой базис в цепочке отвергается",
+        check("v9: another basis in the chain is rejected",
               any("chemistry" in p for p in problems), problems[:2])
         os.remove(p4b)
 
@@ -2566,68 +2566,68 @@ def audit4_tests():
         conn2 = wallet_store.open_db(os.path.join(tmp, "w2.db"))
         mode = conn2.execute("PRAGMA journal_mode").fetchone()[0]
         busy = conn2.execute("PRAGMA busy_timeout").fetchone()[0]
-        check("L2: keys.db в WAL", str(mode).lower() == "wal", mode)
-        check("L2: busy_timeout выставлен", int(busy) == 5000, busy)
+        check("L2: keys.db in WAL", str(mode).lower() == "wal", mode)
+        check("L2: busy_timeout is set", int(busy) == 5000, busy)
 
         # ---------- канонизация: один и тот же блок — один block_id ----------
         header1, _d1, _t1, _n1 = chain.read_block(p1)
-        check("канонизация: диаметр блока — строка с 3 знаками",
+        check("canonicalisation: the block diameter is a string with 3 decimals",
               header1.get("atom_diameter") == "2.560",
               repr(header1.get("atom_diameter")))
         probs = chain.validate_header(dict(header1, atom_diameter=2))
-        check("канонизация: atom_diameter 2 (число) отвергается",
+        check("canonicalisation: atom_diameter 2 (number) is rejected",
               any("is not a string" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter=2.56))
-        check("канонизация: atom_diameter 2.56 (без третьего знака) отвергается",
+        check("canonicalisation: atom_diameter 2.56 (no third decimal) is rejected",
               any("is not a string" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.56"))
-        check("канонизация: строка \"2.56\" отвергается (нет третьего знака)",
+        check("canonicalisation: the string \"2.56\" is rejected (no third decimal)",
               any("canonical spelling" in x for x in probs), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.5600"))
-        check("канонизация: строка \"2.5600\" отвергается (четыре знака)",
+        check("canonicalisation: the string \"2.5600\" is rejected (four decimals)",
               any("canonical spelling" in x for x in probs), probs[:2])
         # Diameter minimum is consensus: 0.5 A (min_dist = diameter).
         probs = chain.validate_header(dict(header1, atom_diameter="0.400"))
-        check("консенсус: диаметр 0.400 Å отвергается (минимум 0.5 Å)",
+        check("consensus: diameter 0.400 A is rejected (minimum 0.5 A)",
               any("physical minimum" in x for x in probs), probs[:2])
         try:
             chain.consensus.canonical_diameter_text(0.4)
             raised = False
         except ValueError:
             raised = True
-        check("консенсус: запись блока с диаметром 0.4 Å падает с ошибкой", raised)
-        check("консенсус: минимум диаметра = 0.5 Å",
+        check("consensus: writing a block with diameter 0.4 A fails with an error", raised)
+        check("consensus: the minimum diameter is 0.5 A",
               chain.consensus.MIN_DIAMETER_ANG == 0.5
               and chain.consensus.canonical_diameter_text(0.5) == "0.500",
               chain.consensus.MIN_DIAMETER_ANG)
         # Точность диаметра — 3 знака и именно УСЕЧЕНИЕМ: 2.5689 -> 2.568,
         # а не 2.569. Округление молча меняло бы распределение геометрий.
-        check("канонизация: диаметр — ровно 3 знака",
+        check("canonicalisation: the diameter has exactly 3 decimals",
               chain.consensus.DIAMETER_DECIMALS == 3,
               chain.consensus.DIAMETER_DECIMALS)
-        check("канонизация: лишние знаки отбрасываются, а не округляются",
+        check("canonicalisation: extra digits are truncated, not rounded",
               chain.consensus.canonical_diameter(2.5689) == 2.568
               and chain.consensus.canonical_diameter(2.5699999) == 2.569,
               (chain.consensus.canonical_diameter(2.5689),
                chain.consensus.canonical_diameter(2.5699999)))
-        check("канонизация: диаметр 2.5689 (число) в заголовке отвергается",
+        check("canonicalisation: diameter 2.5689 (number) in the header is rejected",
               any("is not a string" in x for x in
                   chain.validate_header(dict(header1, atom_diameter=2.5689))))
-        check("канонизация: запись 2.5689 даёт \"2.568\" (усечение)",
+        check("canonicalisation: writing 2.5689 gives \"2.568\" (truncation)",
               chain.consensus.canonical_diameter_text(2.5689) == "2.568",
               chain.consensus.canonical_diameter_text(2.5689))
         # ---------- v10: charge/multiplicity, L4: geom_version ----------
-        check("v10: charge и multiplicity в заголовке",
+        check("v10: charge and multiplicity in the header",
               type(header1.get("charge")) is int
               and type(header1.get("multiplicity")) is int,
               (header1.get("charge"), header1.get("multiplicity")))
-        check("v10: charge входит в block_id",
+        check("v10: charge is part of block_id",
               chain.block_id_of(dict(header1, charge=1)) != header1["block_id"])
         probs_c = chain.validate_header(dict(header1, charge=99))
-        check("v10: charge вне диапазона отвергается",
+        check("v10: charge out of range is rejected",
               any("charge" in x for x in probs_c), probs_c[:2])
         probs_g = chain.validate_header(dict(header1, geom_version=1))
-        check("L4: geom_version не от генератора отвергается",
+        check("L4: geom_version not from the generator is rejected",
               any("geom_version" in x for x in probs_g), probs_g[:2])
 
         check("канонизация: запись 2.56 даёт \"2.560\" (три знака)",
