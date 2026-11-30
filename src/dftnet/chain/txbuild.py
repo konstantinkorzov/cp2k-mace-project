@@ -7,14 +7,24 @@ the spendable set comes from (index, files, or a test fixture).
 import os
 
 from ..protocol import consensus, crypto
+from ..protocol.consensus import (
+    COINBASE_MATURITY, DEFAULT_CONFIRMATIONS, MAX_INPUTS_PER_TX,
+    REWARD_VALUE,
+)
+from ..core.money import DEFAULT_FEE
+from .files_views import _input_key
+from .verify import MAX_BAD_SIGNATURES
 from ..protocol.consensus import COINBASE_VALUE
 from ..protocol.crypto import address_from_public, verify
 from ..protocol.hashing import txid_of
+from . import index as chain_index
 from .paths import blocks_dir
+from .queries import available_utxos, next_seq, utxo_set
 from .store import BLOCK_NAME_RE
 from ..protocol.tx import (
-    _policy_or_legacy, canonical_output, output_owners, policy_addresses,
-    policy_spendable, primary_address,
+    _policy_or_legacy, canonical_output, invalid_outputs, output_owners,
+    policy_addresses, policy_spendable, primary_address, sum_outputs,
+    witness_problems,
 )
 
 _CHAIN_NAMES: dict[str, str] = {}
@@ -175,3 +185,170 @@ def chain_name(element_dir: str) -> str:
         return os.path.basename(os.path.normpath(str(element_dir)))
     _CHAIN_NAMES[key] = value
     return value
+
+
+def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
+                   change_address: str, value: int = REWARD_VALUE,
+                   confirmations: int = DEFAULT_CONFIRMATIONS,
+                   height: int | None = None,
+                   fee: int = DEFAULT_FEE,
+                   exclude: set[tuple[str, int]] | None = None,
+                   to_policy: dict | None = None,
+                   secrets: dict | None = None,
+                   include: list[tuple[str, int]] | None = None
+                   ) -> dict | None:
+    """
+    Builds a transfer of `value` coins to `to_address` from the master confirmed
+    outputs. The `fee` goes to the miner (in the coinbase of this block), change
+    returns to `change_address`. If funds are short - None.
+    """
+    height = height if height is not None else next_seq(element_dir)
+    available = available_utxos(element_dir, from_addresses, confirmations,
+                                height, secrets)
+    if exclude:
+        # do not spend what is already locked in the mempool (otherwise we replace our own tx)
+        available = [u for u in available
+                     if (u["txid"], int(u["vout"])) not in exclude]
+    if not available:
+        return None
+
+    chosen, total = [], 0
+    include_set = {(str(t), int(v)) for t, v in (include or [])}
+    if include_set:
+        # an HTLC claim MUST spend exactly this output: otherwise the preimage never
+        # enters a block and the swap does not complete.
+        chosen = [u for u in available
+                  if (u["txid"], int(u["vout"])) in include_set]
+        if len(chosen) != len(include_set):
+            return None
+        total = sum(int(u["value"]) for u in chosen)
+    for u in sorted(available, key=lambda x: -x["value"]):
+        if total >= int(value) + int(fee):
+            break
+        if any(u["txid"] == c["txid"] and int(u["vout"]) == int(c["vout"])
+               for c in chosen):
+            continue
+        chosen.append(u)
+        total += int(u["value"])
+    if total < value + fee:
+        return None
+
+    # The recipient may be a policy rather than an address (multisig/timelock):
+    # change is always a simple p2pkh to our own address.
+    if to_policy is not None:
+        outputs = [{"value": int(value), "policy": to_policy}]
+    else:
+        outputs = [{"value": int(value), "address": to_address}]
+    change = int(total - value - fee)
+    if change > 0:
+        outputs.append({"value": change, "address": change_address})
+    return make_transfer(chosen, outputs, chain=chain_name(element_dir))
+
+
+def build_wallet_transfer(wallet, element_dir: str, to_address: str,
+                          value: int, fee: int = DEFAULT_FEE,
+                          confirmations: int = DEFAULT_CONFIRMATIONS,
+                          height: int | None = None,
+                          exclude: set[tuple[str, int]] | None = None,
+                          to_policy: dict | None = None,
+                          secrets: dict | None = None,
+                          include: list[tuple[str, int]] | None = None
+                          ) -> dict | None:
+    """Builds and signs a transfer from the wallet addresses (wallet.addresses())."""
+    height = height if height is not None else next_seq(element_dir)
+    change = wallet.latest_key()["address"]
+    tx = build_transfer(element_dir, wallet.addresses(), to_address, change,
+                        value=value, confirmations=confirmations,
+                        height=height, fee=fee, exclude=exclude,
+                        to_policy=to_policy, secrets=secrets,
+                        include=include)
+    if tx is None:
+        return None
+    sign_transaction(tx, wallet, utxo_set(element_dir), height=height,
+                     secrets=secrets)
+    tx["txid"] = txid_of(tx)
+    return tx
+
+
+def validate_tx(tx: dict, element_dir: str, height: int | None = None,
+                confirmations: int = DEFAULT_CONFIRMATIONS,
+                utxo: dict | None = None) -> tuple[bool, list[str]]:
+    """Checks a transfer: UTXO, confirmations, signatures, sums."""
+    problems = []
+    if tx.get("type") != "transfer":
+        return False, ["transaction is not a transfer"]
+    expected_chain = chain_name(element_dir)
+    if tx.get("chain") != expected_chain:
+        # The signature hangs on txid, and txid on the body; without a chain tag the
+        # same signed transfer passes on any chain that has such a UTXO.
+        return False, [f"transaction from another chain: chain={tx.get('chain')!r}, "
+                       f"expected {expected_chain!r}"]
+    height = height if height is not None else next_seq(element_dir)
+    if utxo is None:
+        # The view lives only during the check; closed on exit.
+        with chain_index.utxo_view(element_dir) as view:
+            return validate_tx(tx, element_dir, height, confirmations, utxo=view)
+
+    # txid is a commitment to the body: the signature is checked against it, so
+    # the submitted value must equal the canonical hash.
+    canonical = txid_of(tx)
+    if tx.get("txid") is not None and tx["txid"] != canonical:
+        return False, ["txid does not match the transaction body"]
+    tid = canonical
+    inputs = tx.get("inputs") or []
+    if not inputs:
+        problems.append("no inputs")
+    elif len(inputs) > MAX_INPUTS_PER_TX:
+        return False, [f"{len(inputs)} inputs > {MAX_INPUTS_PER_TX}"]
+
+    total_in = 0
+    seen = set()
+    bad_sigs = 0
+    for i in inputs:
+        if bad_sigs >= MAX_BAD_SIGNATURES:
+            problems.append(f"more than {MAX_BAD_SIGNATURES} bad signatures - "
+                            f"verification stopped")
+            break
+        # The same key as the block (_input_key). It used to be
+        # int(i.get("vout", -1)), so a tx with "vout": "0" passed the mempool but
+        # made the block invalid: the master built a block, it went to quarantine,
+        # and the tx stayed in the mempool - block production stuck forever
+        # (audit 9, L1).
+        key = _input_key(i)
+        if key is None:
+            problems.append(f"input {i!r} is malformed (txid must be 64 hex and "
+                            f"vout an integer >= 0)")
+            continue
+        if key in seen:
+            # Without continue a duplicate input still went to signature checks:
+            # 8000 duplicates = tens of seconds of CPU per /tx/submit
+            # (audit 10, H2).
+            problems.append(f"duplicate input {key}")
+            continue
+        seen.add(key)
+        info = utxo.get(key)
+        if info is None:
+            problems.append(f"input {key} is unknown or already spent")
+            continue
+        need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
+        if info["height"] + need > height:
+            problems.append(f"input {key} is not confirmed ({need} block(s) needed)")
+        total_in += info["value"]
+
+        policy = _policy_or_legacy(info)
+        w_problems, w_bad = witness_problems(policy, i, tid, height)
+        problems.extend(f"input {key}: {p}" for p in w_problems)
+        bad_sigs += w_bad
+
+    outputs = tx.get("outputs") or []
+    if not outputs:
+        problems.append("no outputs")
+    problems.extend(invalid_outputs(tx))
+    total_out = sum_outputs(tx)
+    if total_out <= 0:
+        problems.append("zero output sum")
+    # Strict, no epsilon: sums are integers, no rounding allowance is possible.
+    # It used to be 1e-8 - and the mempool accepted an input of 10^30 for an output of 10^30+1.
+    if total_in < total_out:
+        problems.append(f"sum of inputs {total_in} < sum of outputs {total_out}")
+    return (not problems), problems

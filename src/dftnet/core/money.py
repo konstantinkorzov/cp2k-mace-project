@@ -62,3 +62,6 @@ def parse(text, field: str = "amount") -> int:
 
 def fmt_money(value, **kw) -> str:
     return fmt(value, ticker=True, **kw)
+
+
+DEFAULT_FEE = 100_000  # wallet default, not a consensus rule
