@@ -2199,7 +2199,7 @@ def _apply_cluster_settings() -> dict:
         try:
             CONFIG[key] = (str(value) if key == "print_level" else int(value))
         except (TypeError, ValueError):
-            print(f"[Master] ! cluster.execution.{key}={value!r} — пропускаю")
+            print(f"[Master] ! cluster.execution.{key}={value!r} - skipping")
 
     return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT, "auto": auto,
             "max_registered_workers": MAX_REGISTERED_WORKERS,
@@ -2208,21 +2208,21 @@ def _apply_cluster_settings() -> dict:
             "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR}
 
 
-# ---------- лимиты публичных маршрутов (по IP) ----------
-# /tx/submit, /chain/block, /chain/blob, /peers — без аутентификации: любой
-# хост в сети мог дёргать их скриптом, а каждый вызов стоил O(высоты) по
-# диску (аудит 5, H3). Токен-бакет на IP: дешёво и не мешает честному пиру.
+# ---------- rate limits of public routes (per IP) ----------
+# /tx/submit, /chain/block, /chain/blob, /peers are unauthenticated: any
+# host on the network could hammer them with a script, and each call cost
+# O(height) on disk (audit 5, H3). A token bucket per IP: cheap and fair to peers.
 TX_SUBMIT_PER_MIN = 60
-HELLO_PER_MIN = 120          # /secure/hello: подпись ~10 мс CPU
+HELLO_PER_MIN = 120          # /secure/hello: signature ~10 ms CPU
 CHAIN_READ_PER_MIN = 120
 PEERS_PER_MIN = 30
 
 _IP_RATE_LOCK = threading.Lock()
 _BODY_SLOTS = threading.BoundedSemaphore(8)
-BODY_READ_TIMEOUT = 60.0     # медленный клиент не держит слот вечно
+BODY_READ_TIMEOUT = 60.0     # a slow client must not hold a slot forever
 _BYTES_RATE: dict[tuple[str, str], tuple[float, float]] = {}
-# Байтовый бюджет на IP: 120 запросов/мин × blob до 2.4 ГБ — амплификация
-# трафика. Крупный файл разрешаем, только когда бакет пуст (аудит-14, L-01).
+# Byte budget per IP: 120 requests/min x a blob up to 2.4 GB means traffic
+# amplification. A large file is allowed only when the bucket is empty (audit 14, L-01).
 CHAIN_BYTES_PER_MIN = 4 * 1024 ** 3
 _IP_RATE: dict[tuple[str, str], tuple[float, float]] = {}
 IP_RATE_MAX_KEYS = 4096
@@ -2234,7 +2234,7 @@ def _client_ip(request) -> str:
 
 def _bytes_rate_ok(kind: str, ip: str, size: int,
                    per_min_bytes: int = CHAIN_BYTES_PER_MIN) -> bool:
-    """Токен-бакет в байтах (для /chain/blob и /chain/block)."""
+    """Token bucket in bytes (for /chain/blob and /chain/block)."""
     size = int(size)
     if size <= 0 or per_min_bytes <= 0:
         return True
@@ -2251,10 +2251,10 @@ def _bytes_rate_ok(kind: str, ip: str, size: int,
 
 def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
                 dry_run: bool = False) -> bool:
-    """Токен-бакет (kind, ip). per_min <= 0 — лимит выключен.
+    """Token bucket (kind, ip). per_min <= 0 disables the limit.
 
-    dry_run=True — только проверить, не списывая токен (middleware перед
-    чтением тела; списание делает обработчик).
+    dry_run=True - only check without charging a token (middleware before
+    reading the body; the handler charges it).
     """
     if int(per_min) <= 0:
         return True
@@ -2271,9 +2271,9 @@ def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
             return True
         _IP_RATE[(kind, ip)] = (tokens - 1.0, now)
         if len(_IP_RATE) > IP_RATE_MAX_KEYS:
-            # Сначала чистим старое; если всё свежее (флуд с новых адресов,
-            # особенно IPv6) — вытесняем самые давние записи, чтобы словарь
-            # не рос без потолка (аудит-6, F6).
+            # Clean old entries first; if everything is fresh (flood from new addresses,
+            # especially IPv6) - evict the oldest records so the dict does not grow unbounded
+            # (audit 6, F6).
             for k, (_t, when) in list(_IP_RATE.items()):
                 if now - when > 600:
                     _IP_RATE.pop(k, None)
@@ -2287,13 +2287,13 @@ def _reset_ip_rate() -> None:
         _IP_RATE.clear()
 
 
-# Тело /submit-result: только JSON (state_sha256 + телеметрия) и, для совместимости,
-# base64 небольшого wfn. Раньше лимит считался как base64 от всего бюджета
-# состояния — до 91 МиБ, и это тело буферизовалось ДО аутентификации: любой хост
-# с ключом мастера из /secure/hello мог прислать конверт и занять память
-# (аудит-6, F3). Крупные состояния идут потоком через /submit-state.
-INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn внутри JSON
-SUBMIT_RESULT_MAX_BYTES = 12 * 1024 * 1024                  # base64 8 МиБ + запас
+# /submit-result body: JSON only (state_sha256 + telemetry) and, for compatibility,
+# base64 of a small wfn. The limit used to be computed as base64 of the whole
+# state budget - up to 91 MiB - and that body was buffered BEFORE authentication:
+# any host with a master key from /secure/hello could send an envelope and eat
+# memory (audit 6, F3). Large states go as a stream through /submit-state.
+INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn inside JSON
+SUBMIT_RESULT_MAX_BYTES = 12 * 1024 * 1024                  # 8 MiB base64 + headroom
 
 
 def _body_limit_bytes(path: str | None = None) -> int:
@@ -2305,10 +2305,10 @@ def _body_limit_bytes(path: str | None = None) -> int:
     return JSON_BODY_MAX_BYTES
 
 
-# Пути, где тело действительно разбирается: только для них включается
-# буферизация с лимитом. Неизвестный путь (404) и GET тело не читают —
-# раньше 8 МБ буферизовались ДО любой проверки, то есть память тратилась
-# по запросу к произвольному URL (аудит 5, I4).
+# Routes where the body is really parsed: buffering with a limit is enabled
+# only for them. An unknown path (404) and GET read no body -
+# previously 8 MB were buffered BEFORE any check, so memory was spent
+# per request to an arbitrary URL (audit 5, I4).
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
                     "/tx/submit", "/chain/announce", "/admin")
 
@@ -2321,8 +2321,8 @@ def _needs_body_guard(path: str) -> bool:
 
 @app.middleware("http")
 async def _body_guard(request, call_next):
-    # /submit-state принимает бинарный wfn потоком: буферизовать его в теле
-    # запроса — ровно та ошибка, от которой мы уходим.
+    # /submit-state accepts a binary wfn as a stream: buffering it in the request
+    # body is exactly the mistake we are moving away from.
     try:
         path = request.url.path or ""
         if path.rstrip("/").endswith("/submit-state") or not _needs_body_guard(path):
@@ -2330,17 +2330,17 @@ async def _body_guard(request, call_next):
     except Exception:  # noqa: BLE001
         pass
     if request.method in ("POST", "PUT", "PATCH"):
-        # Лимит частоты — ДО чтения и разбора тела: иначе 8 МБ JSON
-        # разбирались в память раньше, чем срабатывал bucket в обработчике
-        # (аудит-11, F-03).
+        # Rate limit BEFORE reading and parsing the body: otherwise 8 MB of JSON
+        # were parsed into memory before the handler bucket fired
+        # (audit 11, F-03).
         tail = (request.url.path or "").rstrip("/")
         if tail.endswith("/submit-result"):
-            # Тело до 12 МБ буферизуется ДО расшифровки и аутентификации:
-            # ограничим частоту с IP и число одновременных тел (аудит-14, M-03).
+            # A body up to 12 MB is buffered BEFORE decryption and authentication:
+            # limit the rate per IP and the number of concurrent bodies (audit 14, M-03).
             ip = _client_ip(request)
-            # dry_run=False: токен списывается здесь (аудит-19, H-03). Тело
-            # всё равно разбирается до аутентификации, поэтому цена запроса
-            # должна учитываться до чтения, а не после.
+            # dry_run=False: the token is charged here (audit 19, H-03). The body
+            # is still parsed before authentication, so the request cost
+            # must be accounted before reading, not after.
             if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN):
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": "слишком много результатов"},
