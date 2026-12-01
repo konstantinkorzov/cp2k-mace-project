@@ -172,7 +172,7 @@ src/entrypoints/     # тонкие запускалки
 - [ ] Перевести тесты на импорт модулей партиями (по убыванию частоты):
       `main.pending_tasks` → `state.pending_tasks` (синглтон `AppState`),
       `main._issue_geometry` → `task_geometry.issue_geometry(...)` (сделано, P0-4),
-      `main.stage_for_height` → `taskqueue.stage_for_height`.
+      `main.stage_for_height` → `taskqueue.stage_for_height` (сделано, P0-4/2).
 - [ ] После партии — удалить соответствующий алиас/обёртку в `main`.
 - Критерий готовности: в `main` 0 алиасов `NAME = module.attr`, 0 обёрток
   «одна строка»; тесты импортируют модули.
@@ -196,22 +196,25 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5355 строк, 33 алиаса, 28 обёрток, max 272).
+      успешного коммита (сейчас: 5354 строки, 32 алиаса, 28 обёрток, max 272).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
       `chain/index.py` (794), `wallet/core.py` (672), `wallet/web.py` (656).
 
-**Baseline на 2026-12-01** (ratchet от этих чисел): `main.py` 5355 строк,
+**Baseline на 2026-12-01** (ratchet от этих чисел): `main.py` 5354 строки,
 193 функции верхнего уровня, 7 функций > 100 строк, 33 алиаса, 28 обёрток,
-в тестах 1052 обращения к 181 имени `main` (после P0-4 — 1052−13 в пользу
+в тестах 1052 обращения к 181 имени `main` (после P0-4 — 1052−18 в пользу
 модулей). Любое движение — только вниз.
 
 **Следующая партия P0** (по убыванию выгоды):
 - [x] `main._issue_geometry` (16 обращений в тестах) → `geometry.issue_geometry`
       (P0-4, коммит 5291a40): обёртка и два алиаса `GEOMETRY_*` удалены, тесты
       зовут модуль напрямую; baseline понижен (725aedc).
-- [ ] `main.stage_for_height` (5) → `taskqueue.stage_for_height`.
+- [ ] `main.stage_for_height` (5) → `taskqueue.stage_for_height` — **сделано**
+      (коммит 34f42f3): алиас удалён, 4 внутренних вызова через модуль; baseline
+      понижен (26b6145). Урок: длинные `taskqueue.stage_for_height(...)` в `main`
+      пишутся одной строкой, иначе ratchet по `main_lines` растёт.
 - [ ] `main.task_cfg_payload` (2), `main._check_geometry` (1), `main._incoming_dir` (4),
       `main._incoming_state_path` (2), `main._blob_gc` (1), `main._expire_tasks` (4).
 - [x] Публичный вход к состоянию: `dftnet.master.state.app_state()` (коммит b8f0702).
