@@ -256,13 +256,13 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4553 строки,
-~200 функций верхнего уровня, 0 функций > 150 строк, 15 алиасов, 22 обёртки,
-докстринги 100%, аннотации 64%. Тесты держат **156 имён `main.X` (599 обращений)**
-(было 163/849): конфиг — `config_load.app_config()`, карантин —
-`peer_budget.app_bad_peers()`, байтовые квоты — `state_quota.app_state_quota()`.
-Осталось: `verify_state_payload` (22), `_register_worker` (22), квоты приёмки
-(`_ready_quota_ok`, `READY_QUOTA_*`).
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4543 строки,
+0 функций > 150 строк, 12 алиасов, 21 обёртка, докстринги 100%, аннотации 64%.
+Тесты держат **152 имени `main.X` (593 обращения)** (было 163/849): конфиг —
+`config_load.app_config()`, карантин — `peer_budget.app_bad_peers()`, байтовые
+квоты — `state_quota.app_state_quota()`, квоты приёмки — `quotas.app_quota()`.
+Остаток: `_verify_quota_ok` (24 — политика с лимитами), `verify_state_payload` (22),
+`_register_worker` (22).
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
