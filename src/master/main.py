@@ -2245,12 +2245,7 @@ def _note_worker_accepted(worker_id: str) -> None:
         _save_worker_history(data)
 
 
-_QUOTA = quotas.QuotaState()
-# Compatibility aliases: the same objects as the quota state (tests and
-# diagnostics used to reach into the module globals).
-_READY_HITS = _QUOTA.hits
-_READY_HITS_IP = _QUOTA.ip_hits
-_READY_HITS_ALL = _QUOTA.total
+_QUOTA = quotas.app_quota()
 
 
 def _quota_limits() -> quotas.Limits:
@@ -2274,11 +2269,6 @@ def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
                         ip=ip, limits=_quota_limits())
 
 
-
-
-def _ready_quota_ok(worker_id: str) -> bool:
-    """Compatibility: ready path."""
-    return _verify_quota_ok(worker_id, "ready")
 
 
 def _ready_quota_reason(lang: str | None = None) -> str:

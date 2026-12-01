@@ -152,3 +152,11 @@ class QuotaState:
             for k, _v in sorted(self._ip_hits.items(),
                                 key=lambda kv: max(kv[1]) if kv[1] else 0)[:1024]:
                 self._ip_hits.pop(k, None)
+
+
+_APP_QUOTA = QuotaState()
+
+
+def app_quota() -> QuotaState:
+    """The single acceptance-quota bookkeeping of this master."""
+    return _APP_QUOTA

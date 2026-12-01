@@ -3126,11 +3126,11 @@ def ready_quota_v2_tests():
         check("D2: the worker IP is remembered at registration",
               master_state.registered_workers[w1]["ip"] == "10.0.0.1")
         check("D2: the first acceptances are within the node budget",
-              main._ready_quota_ok(w1) and main._ready_quota_ok(w2))
+              main._verify_quota_ok(w1, "ready") and main._verify_quota_ok(w2, "ready"))
         check("D2: the node budget is exhausted - a third worker from another IP is refused",
-              not main._ready_quota_ok(w3))
+              not main._verify_quota_ok(w3, "ready"))
         check("D2: a refusal does not spend the budget (a repeat is refused too)",
-              not main._ready_quota_ok(w3))
+              not main._verify_quota_ok(w3, "ready"))
 
         # --- per-IP quota ---
         main.READY_QUOTA_TOTAL_PER_HOUR = 100
@@ -3140,10 +3140,10 @@ def ready_quota_v2_tests():
         b = reg("q5", "10.1.0.1")          # another key, the same IP
         c = reg("q6", "10.1.0.2")
         check("D2: two workers from one IP are within the IP quota",
-              main._ready_quota_ok(a) and main._ready_quota_ok(b))
+              main._verify_quota_ok(a, "ready") and main._verify_quota_ok(b, "ready"))
         check("D2: a third from the same IP is refused (recreating the key does not help)",
-              not main._ready_quota_ok(a))
-        check("D2: another IP is not affected", main._ready_quota_ok(c))
+              not main._verify_quota_ok(a, "ready"))
+        check("D2: another IP is not affected", main._verify_quota_ok(c, "ready"))
 
         # --- the per-worker quota remains ---
         main.READY_QUOTA_TOTAL_PER_HOUR = 100
@@ -3152,7 +3152,7 @@ def ready_quota_v2_tests():
         main._reset_ready_quota()
         master_state.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
         check("D2: the per-worker quota works",
-              main._ready_quota_ok(a) and not main._ready_quota_ok(a))
+              main._verify_quota_ok(a, "ready") and not main._verify_quota_ok(a, "ready"))
         check("D2: the reason text names all three limits",
               "per node" in main._ready_quota_reason("en")
               and "per IP" in main._ready_quota_reason("en"))
@@ -3985,12 +3985,12 @@ def audit7_tests():
         main._reset_ready_quota()
         now = time.time()
         with main._READY_LOCK:
-            main._READY_HITS["normal:old"] = [now - 7200]
-            main._READY_HITS_IP["10.9.9.9"] = [now - 7200]
+            quota.hits["normal:old"] = [now - 7200]
+            quota.ip_hits["10.9.9.9"] = [now - 7200]
         main._verify_quota_ok("fresh", "normal")
         with main._READY_LOCK:
-            stale_worker = "normal:old" in main._READY_HITS
-            stale_ip = "10.9.9.9" in main._READY_HITS_IP
+            stale_worker = "normal:old" in quota.hits
+            stale_ip = "10.9.9.9" in quota.ip_hits
         check("L4: expired quota windows are removed",
               not stale_worker and not stale_ip, (stale_worker, stale_ip))
         main._reset_ready_quota()
@@ -6058,20 +6058,20 @@ def audit20_tests():
             check("M-01: a new key has no history",
                   not main._worker_has_history(w1))
             check("M-01: a new key gets only 2 acceptances",
-                  main._ready_quota_ok(w1) and main._ready_quota_ok(w1)
-                  and not main._ready_quota_ok(w1))
+                  main._verify_quota_ok(w1, "ready") and main._verify_quota_ok(w1, "ready")
+                  and not main._verify_quota_ok(w1, "ready"))
             check("M-01: the shared new-key pool lets the second key through",
-                  main._ready_quota_ok(w2))
+                  main._verify_quota_ok(w2, "ready"))
             check("M-01: a third new key hits the pool, not the node",
-                  not main._ready_quota_ok(w3)
-                  and len(main._READY_HITS_ALL) < main.READY_QUOTA_TOTAL_PER_HOUR,
-                  len(main._READY_HITS_ALL))
+                  not main._verify_quota_ok(w3, "ready")
+                  and len(quota.total) < main.READY_QUOTA_TOTAL_PER_HOUR,
+                  len(quota.total))
 
             main._note_worker_accepted(w1)
             check("M-01: accepted work gives history",
                   main._worker_has_history(w1))
             check("M-01: a key with history spends the budget beyond the new pool",
-                  main._ready_quota_ok(w1))
+                  main._verify_quota_ok(w1, "ready"))
             hp = main._worker_history_path()
             try:
                 with open(hp, encoding="utf-8") as f:
@@ -6131,7 +6131,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q
+    global app_cfg, bad_peers, state_q, quota
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6145,6 +6145,7 @@ def run():
     from dftnet.master import config_load
     from dftnet.master import peer_budget
     from dftnet.master import state_quota
+    from dftnet.master import quotas
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
@@ -6157,6 +6158,7 @@ def run():
     app_cfg = config_load.app_config()
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()
+    quota = quotas.app_quota()
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real
