@@ -27,6 +27,7 @@ GEOM_VERSION = 3
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
 HARTREE_TO_EV = 27.211386
+HARTREE_BOHR_TO_EV_ANG = 51.422067     # eV per (hartree/bohr): force units
 
 # ---------- money ----------
 # One unit = one coin, fractions do not exist at all (float in money is a hole,
