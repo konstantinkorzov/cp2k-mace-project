@@ -91,6 +91,7 @@ from dftnet.master import blobs
 from dftnet.master import blocks as block_assembly
 from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
+from dftnet.master import frames
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -668,35 +669,6 @@ def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
     return removed
 
 
-def _geometry_key(coords, cfg) -> str:
-    """Geometry key for deduplication/keep-best (coordinates to 1e-3 Å)."""
-    payload = {
-        "coords": [[round(float(x), 3) for x in atom] for atom in coords],
-        "element": cfg["element"],
-        "n_atoms": len(coords),
-    }
-    return hashlib.sha1(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
-
-
-def _rebuild_aggregate_xyz() -> int:
-    """
-    Rebuilds the single <element>_all_data.xyz from frames/*.xyz
-    (needed because the best frame for a geometry may be REWRITTEN).
-    """
-    frames = CONFIG["frames_dir"]
-    aggregate = os.path.join(CONFIG["output_dir"], CONFIG["output_all_xyz_name"])
-    if not os.path.isdir(frames):
-        return 0
-    files = sorted(f for f in os.listdir(frames) if f.endswith(".xyz"))
-    tmp = aggregate + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as out:
-        for f in files:
-            with open(os.path.join(frames, f), "r", encoding="utf-8") as src:
-                out.write(src.read())
-    os.replace(tmp, aggregate)
-    return len(files)
-
-
 def _stale_reason(n_atoms: int) -> str | None:
     """In schedule mode work of an old size is not accepted."""
     if not taskqueue.schedule_enabled(CONFIG):
@@ -952,75 +924,6 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         mempool_commit=_mempool_commit)
 
 
-def _export_frames_from_chain(seqs: list[int] | None = None) -> int:
-    """Creates MACE frames from block dft.json files.
-
-    Frames used to be written only by the master that accepted the work: a node
-    that caught up with the network and a new branch after a reorg stayed without
-    a dataset (audit 17, M-4). The export is idempotent: an existing frame is not rewritten.
-    """
-    frames = CONFIG["frames_dir"]
-    os.makedirs(frames, exist_ok=True)
-    exported = 0
-    wanted = {int(x) for x in seqs} if seqs is not None else None
-    for b in chain_mod.list_blocks(CONFIG["output_dir"]):
-        if wanted is not None and int(b["seq"]) not in wanted:
-            continue
-        try:
-            header, dft, _txs, _names = chain_mod.read_block(b["path"])
-        except Exception:  # noqa: BLE001
-            continue
-        geom = dft.get("geometry")
-        energy = dft.get("energy_ev")
-        if not isinstance(geom, list) or not geom or energy is None:
-            continue
-        try:
-            coords = np.asarray(geom, dtype=np.float64)
-            n_atoms = int(header.get("n_atoms") or len(coords))
-            if coords.shape[0] != n_atoms:
-                continue
-            key = _geometry_key(coords, CONFIG)
-        except Exception:  # noqa: BLE001
-            continue
-        meta_path = os.path.join(frames, f"{key}.json")
-        if os.path.exists(meta_path):
-            continue
-        forces = dft.get("forces_ev_ang") or [[0.0] * 3] * n_atoms
-        record = cp2k_runner.build_xyz_record(
-            coords, float(energy), forces, n_atoms,
-            int(header.get("dim") or 3), f"block_{b['seq']}", CONFIG,
-            dft.get("homo_lumo_gap_ev"), dft.get("magnetic_moment"),
-            e_binding_per_atom=dft.get("e_binding_per_atom_ev"),
-            e_isolated_atom=dft.get("e_isolated_atom_ev"))
-        tmp = os.path.join(frames, f"{key}.xyz.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(record)
-        os.replace(tmp, os.path.join(frames, f"{key}.xyz"))
-        meta = {
-            "geometry_key": key,
-            "struct_id": f"block_{b['seq']}",
-            "n_atoms": n_atoms,
-            "dim": int(header.get("dim") or 3),
-            "element": CONFIG["element"],
-            "potential": CONFIG.get("potential"),
-            "geometry": coords.tolist(),
-            "energy_ev": float(energy),
-            "energy_hartree": dft.get("energy_hartree"),
-            "homo_lumo_gap_ev": dft.get("homo_lumo_gap_ev"),
-            "magnetic_moment": dft.get("magnetic_moment"),
-            "charge": int(header.get("charge") or 0),
-            "multiplicity": int(header.get("multiplicity") or 0),
-            "source": "exported_from_block",
-        }
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False)
-        exported += 1
-    if exported:
-        _rebuild_aggregate_xyz()
-        print(f"[Master] MACE frames: added from the chain {exported}")
-    return exported
-
-
 def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
                             block_info: dict | None = None,
                             sync: dict | None = None) -> str:
@@ -1041,11 +944,11 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
     mag = verdict.get("mag")
     e_iso = verdict.get("e_isolated_atom")
     e_bind = verdict.get("e_binding_per_atom")
-    key = _geometry_key(coords, CONFIG)
+    key = frames.geometry_key(coords, CONFIG)
 
-    frames = CONFIG["frames_dir"]
-    os.makedirs(frames, exist_ok=True)
-    meta_path = os.path.join(frames, f"{key}.json")
+    frames_dir = CONFIG["frames_dir"]
+    os.makedirs(frames_dir, exist_ok=True)
+    meta_path = os.path.join(frames_dir, f"{key}.json")
 
     if block_assembly.keep_best(meta_path, energy_ev, struct_id, key):
         return "kept_old"
@@ -1071,17 +974,17 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
         e_binding_per_atom=e_bind, e_isolated_atom=e_iso,
         extra_comment=extra_comment,
     )
-    tmp = os.path.join(frames, f"{key}.xyz.tmp")
+    tmp = os.path.join(frames_dir, f"{key}.xyz.tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(record)
-    os.replace(tmp, os.path.join(frames, f"{key}.xyz"))
+    os.replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
 
     meta = block_assembly.frame_meta(CONFIG, task_data, payload, verdict, key,
                                      coords)
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
-    n_frames = _rebuild_aggregate_xyz()
+    n_frames = frames.rebuild_aggregate(CONFIG)
     with open(CONFIG["verified_ids_file"], "a", encoding="utf-8") as f:
         f.write(f"{struct_id}\n")
 
@@ -2991,7 +2894,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             accepted = True
             _BLOBS.mark_used(header.get("state_path"))
             try:
-                _export_frames_from_chain([seq])
+                frames.export_from_chain(CONFIG, chain_mod, [seq])
             except Exception as e:  # noqa: BLE001
                 print(f"[Master] ! frame export of block {seq}: {e}")
             print(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
@@ -3179,7 +3082,7 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
     Otherwise the dataset keeps geometries absent from the chain, and keep-best
     may keep a "best" orphaned frame (audit 11, F-08).
     """
-    frames = CONFIG["frames_dir"]
+    frames_dir = CONFIG["frames_dir"]
     ids: set[str] = set()
     dropped = 0
     for b in removed:
@@ -3188,10 +3091,10 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
             coords = np.asarray(dft.get("geometry") or [], dtype=np.float64)
             if coords.size == 0:
                 continue
-            key = _geometry_key(coords, CONFIG)
+            key = frames.geometry_key(coords, CONFIG)
         except Exception:  # noqa: BLE001
             continue
-        meta_path = os.path.join(frames, f"{key}.json")
+        meta_path = os.path.join(frames_dir, f"{key}.json")
         if os.path.exists(meta_path):
             try:
                 with open(meta_path, "r", encoding="utf-8") as f:
@@ -3204,7 +3107,7 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
                 os.remove(meta_path)
             except OSError:
                 pass
-        xyz = os.path.join(frames, f"{key}.xyz")
+        xyz = os.path.join(frames_dir, f"{key}.xyz")
         if os.path.exists(xyz):
             try:
                 os.remove(xyz)
@@ -3221,7 +3124,7 @@ def _drop_orphan_frames(removed: list[dict]) -> int:
         except OSError:
             pass
     if dropped:
-        _rebuild_aggregate_xyz()
+        frames.rebuild_aggregate(CONFIG)
     return dropped
 
 
@@ -4591,7 +4494,7 @@ def _start_background_threads() -> None:
                    _peer_ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
     try:
-        _export_frames_from_chain()
+        frames.export_from_chain(CONFIG, chain_mod)
     except Exception as e:  # noqa: BLE001
         print(f"[Master] ! frame export from the chain: {e}")
 

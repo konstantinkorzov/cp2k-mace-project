@@ -2232,8 +2232,8 @@ def audit17_tests():
                           nonce=1, atom_diameter=2.56, composition={"Cu": 1})
         main.CONFIG["output_dir"] = tmp
         main.CONFIG["frames_dir"] = os.path.join(tmp, "frames")
-        n1 = main._export_frames_from_chain()
-        n2 = main._export_frames_from_chain()
+        n1 = frames.export_from_chain(main.CONFIG, chain)
+        n2 = frames.export_from_chain(main.CONFIG, chain)
         check("M-4: frame from the block created", n1 == 1 and n2 == 0, (n1, n2))
     finally:
         main.CONFIG.update(saved)
@@ -6132,7 +6132,7 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, blobs, acceptance
+    global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
@@ -6140,6 +6140,7 @@ def run():
     from dftnet.master import states as state_files
     from dftnet.master import blobs
     from dftnet.master import acceptance
+    from dftnet.master import frames
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
