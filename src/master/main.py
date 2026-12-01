@@ -3271,127 +3271,6 @@ def _tx_shape_problem(tx: dict) -> str | None:
     return None
 
 
-@app.post("/tx/submit")
-def tx_submit(req: TxSubmit, request: Request = None):
-    if request is not None and not _ip_rate_ok(
-            "tx", _client_ip(request), TX_SUBMIT_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many transactions: at most {n} "
-                                       "per minute from one IP",
-                                       n=TX_SUBMIT_PER_MIN))
-    if BUSY.is_set():
-        return {"status": "busy", "reason": "master is syncing"}
-    tx = dict(req.tx or {})
-    shape = _tx_shape_problem(tx)
-    if shape:
-        return {"status": "rejected", "reason": shape}
-    # A replay of a known tx must not re-verify 512 signatures
-    # (audit-17, M-1).
-    known_tid = chain_mod.txid_of(tx)
-    with MEMPOOL_LOCK:
-        if known_tid in _MEMPOOL.txs and _MEMPOOL.txs[known_tid] == tx:
-            return {"status": "accepted", "txid": known_tid}
-    conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
-    # A view, not a dict: /tx/submit needs outputs of this transaction only.
-    utxo = chain_mod.utxo_view(CONFIG["output_dir"])
-    ok, problems = chain_mod.validate_tx(tx, CONFIG["output_dir"],
-                                         confirmations=conf, utxo=utxo)
-    if not ok:
-        return {"status": "rejected", "reason": "; ".join(problems[:5])}
-
-    canonical = chain_mod.txid_of(tx)
-    if tx.get("txid") and tx["txid"] != canonical:
-        return {"status": "rejected",
-                "reason": tr("txid does not match the body")}
-    tx["txid"] = canonical
-    tid = canonical
-    fee = chain_mod.tx_fee_safe(tx, utxo)
-    fee = 0 if fee is None else fee
-    keys = _tx_input_keys(tx)
-
-    evicted = None
-    with MEMPOOL_LOCK:
-        # 1) Conflict (same input): only a more expensive tx may replace it.
-        clash = [t for t, other in _MEMPOOL.txs.items()
-                 if other is not tx and (_tx_input_keys(other) & keys)]
-        if clash:
-            old_fee = 0
-            for t in clash:
-                f = chain_mod.tx_fee_safe(_MEMPOOL.txs[t], utxo)
-                old_fee += max(0, f or 0)
-            if fee <= old_fee:
-                return {"status": "rejected",
-                        "reason": trf("replacement must be more expensive: "
-                                      "conflicting fee {old}, yours {new}",
-                                      old=old_fee, new=fee),
-                        "code": rc.REPLACE_TOO_CHEAP}
-
-        # 2) Size limit: evict the cheapest tx if the new one is more expensive.
-        #    Conflicts go away by themselves - they are not counted or chosen.
-        # Limits: by count AND by bytes. Evict the cheapest until the new one
-        # fits; conflicting ones go away by themselves (audit-13, M-2).
-        size = chain_mod.tx_wire_size(tx)
-        evicted = None
-        while tid not in _MEMPOOL.txs and (
-                len(_MEMPOOL.txs) - len(clash) >= MEMPOOL_MAX_TX
-                or _MEMPOOL.total_bytes() + size > MEMPOOL_MAX_BYTES):
-            cheapest_tid, cheapest_fee = None, None
-            for t, other in _MEMPOOL.txs.items():
-                if t in clash:
-                    continue
-                f = chain_mod.tx_fee_safe(other, utxo)
-                f = -1 if f is None else f
-                if cheapest_fee is None or f < cheapest_fee:
-                    cheapest_tid, cheapest_fee = t, f
-            if cheapest_tid is None or fee <= cheapest_fee:
-                return {"status": "rejected",
-                        "reason": trf("mempool is full: minimum fee {cheapest}, "
-                                      "yours {fee}",
-                                      cheapest=cheapest_fee, fee=fee),
-                        "code": rc.MEMPOOL_FULL}
-            _MEMPOOL.drop(cheapest_tid)
-            evicted = cheapest_tid
-
-        for t in clash:
-            _MEMPOOL.drop(t)
-        _MEMPOOL.put(tid, tx)
-
-    _save_mempool()
-    if clash:
-        print(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
-              f"more expensive {tid[:12]}...")
-    if evicted:
-        print(f"[Master] mempool: cheap tx evicted {evicted[:12]}... "
-              f"(new fee {fee})")
-    print(f"[Master] tx {tid[:12]}... accepted into mempool (fee {fee})")
-    return {"status": "accepted", "txid": tid}
-
-
-@app.get("/work/height")
-def work_height(element: str, request: Request = None):
-    """
-    Public status: "do you support the element, what is the chain height?".
-
-    A worker is NOT registered here: a worker_id without a signature is a free
-    right to DFT runs at the master's expense. Delivery of a ready result to
-    another master: POST /register-worker (signed) -> /submit-result ready.
-    """
-    if request is not None and not _ip_rate_ok(
-            "height", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    if element != CONFIG["element"]:
-        raise HTTPException(status_code=404,
-                            detail=trf("element {element} is not supported",
-                                       element=element))
-    if BUSY.is_set():
-        return {"status": "busy", "reason": "master is syncing"}
-    h, sha = _local_head()
-    return {"status": "ok", "element": element, "height": h,
-            "head_sha256": sha}
-
-
 @app.get("/peers")
 def peers_public(request: Request = None):
     """
@@ -3502,7 +3381,12 @@ chain_routes.use(chain_routes.ChainContext(
     is_loopback=_is_loopback_client, ip_rate_ok=_ip_rate_ok,
     bytes_rate_ok=_bytes_rate_ok, local_head=_local_head,
     read_per_min=CHAIN_READ_PER_MIN, start_sync=_start_sync,
-    tr=tr, trf=trf))
+    tr=tr, trf=trf,
+    busy=BUSY, tx_shape_problem=_tx_shape_problem,
+    tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,
+    tx_per_min=lambda: TX_SUBMIT_PER_MIN,
+    mempool_max_tx=lambda: MEMPOOL_MAX_TX,
+    mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.

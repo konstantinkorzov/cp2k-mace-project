@@ -10,7 +10,8 @@ import re
 
 from fastapi import HTTPException, Request
 
-from app import Announce, app
+from app import Announce, TxSubmit, app
+from dftnet.core import reasons as rc
 from dftnet.master import blobs as blobs_mod
 
 
@@ -19,7 +20,9 @@ class ChainContext:
 
     def __init__(self, *, cfg, chain, blobs, mempool, mempool_lock, client_ip,
                  is_loopback, ip_rate_ok, bytes_rate_ok, local_head,
-                 read_per_min, start_sync, tr, trf) -> None:
+                 read_per_min, start_sync, tr, trf, busy=None,
+                 tx_shape_problem=None, tx_input_keys=None, save_mempool=None,
+                 tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -34,6 +37,13 @@ class ChainContext:
         self.start_sync = start_sync
         self.tr = tr
         self.trf = trf
+        self.busy = busy
+        self.tx_shape_problem = tx_shape_problem
+        self.tx_input_keys = tx_input_keys
+        self.save_mempool = save_mempool
+        self.tx_per_min = tx_per_min
+        self.mempool_max_tx = mempool_max_tx
+        self.mempool_max_bytes = mempool_max_bytes
 
 
 _CTX: "ChainContext | None" = None
@@ -148,3 +158,124 @@ def chain_announce(a: Announce, request: Request = None):
     if a.height > local:
         started = _CTX.start_sync("announce")
     return {"ok": True, "local": local, "sync_started": started}
+
+
+@app.post("/tx/submit")
+def tx_submit(req: TxSubmit, request: Request = None):
+    if request is not None and not _CTX.ip_rate_ok(
+            "tx", _CTX.client_ip(request), _CTX.tx_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many transactions: at most {n} "
+                                       "per minute from one IP",
+                                       n=_CTX.tx_per_min()))
+    if _CTX.busy.is_set():
+        return {"status": "busy", "reason": "master is syncing"}
+    tx = dict(req.tx or {})
+    shape = _CTX.tx_shape_problem(tx)
+    if shape:
+        return {"status": "rejected", "reason": shape}
+    # A replay of a known tx must not re-verify 512 signatures
+    # (audit-17, M-1).
+    known_tid = _CTX.chain.txid_of(tx)
+    with _CTX.mempool_lock:
+        if known_tid in _CTX.mempool.txs and _CTX.mempool.txs[known_tid] == tx:
+            return {"status": "accepted", "txid": known_tid}
+    conf = int(_CTX.cfg.get("coinbase_confirmations", _CTX.chain.DEFAULT_CONFIRMATIONS))
+    # A view, not a dict: /tx/submit needs outputs of this transaction only.
+    utxo = _CTX.chain.utxo_view(_CTX.cfg["output_dir"])
+    ok, problems = _CTX.chain.validate_tx(tx, _CTX.cfg["output_dir"],
+                                         confirmations=conf, utxo=utxo)
+    if not ok:
+        return {"status": "rejected", "reason": "; ".join(problems[:5])}
+
+    canonical = _CTX.chain.txid_of(tx)
+    if tx.get("txid") and tx["txid"] != canonical:
+        return {"status": "rejected",
+                "reason": _CTX.tr("txid does not match the body")}
+    tx["txid"] = canonical
+    tid = canonical
+    fee = _CTX.chain.tx_fee_safe(tx, utxo)
+    fee = 0 if fee is None else fee
+    keys = _CTX.tx_input_keys(tx)
+
+    evicted = None
+    with _CTX.mempool_lock:
+        # 1) Conflict (same input): only a more expensive tx may replace it.
+        clash = [t for t, other in _CTX.mempool.txs.items()
+                 if other is not tx and (_CTX.tx_input_keys(other) & keys)]
+        if clash:
+            old_fee = 0
+            for t in clash:
+                f = _CTX.chain.tx_fee_safe(_CTX.mempool.txs[t], utxo)
+                old_fee += max(0, f or 0)
+            if fee <= old_fee:
+                return {"status": "rejected",
+                        "reason": _CTX.trf("replacement must be more expensive: "
+                                      "conflicting fee {old}, yours {new}",
+                                      old=old_fee, new=fee),
+                        "code": rc.REPLACE_TOO_CHEAP}
+
+        # 2) Size limit: evict the cheapest tx if the new one is more expensive.
+        #    Conflicts go away by themselves - they are not counted or chosen.
+        # Limits: by count AND by bytes. Evict the cheapest until the new one
+        # fits; conflicting ones go away by themselves (audit-13, M-2).
+        size = _CTX.chain.tx_wire_size(tx)
+        evicted = None
+        while tid not in _CTX.mempool.txs and (
+                len(_CTX.mempool.txs) - len(clash) >= _CTX.mempool_max_tx()
+                or _CTX.mempool.total_bytes() + size > _CTX.mempool_max_bytes()):
+            cheapest_tid, cheapest_fee = None, None
+            for t, other in _CTX.mempool.txs.items():
+                if t in clash:
+                    continue
+                f = _CTX.chain.tx_fee_safe(other, utxo)
+                f = -1 if f is None else f
+                if cheapest_fee is None or f < cheapest_fee:
+                    cheapest_tid, cheapest_fee = t, f
+            if cheapest_tid is None or fee <= cheapest_fee:
+                return {"status": "rejected",
+                        "reason": _CTX.trf("mempool is full: minimum fee {cheapest}, "
+                                      "yours {fee}",
+                                      cheapest=cheapest_fee, fee=fee),
+                        "code": rc.MEMPOOL_FULL}
+            _CTX.mempool.drop(cheapest_tid)
+            evicted = cheapest_tid
+
+        for t in clash:
+            _CTX.mempool.drop(t)
+        _CTX.mempool.put(tid, tx)
+
+    _CTX.save_mempool()
+    if clash:
+        print(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
+              f"more expensive {tid[:12]}...")
+    if evicted:
+        print(f"[Master] mempool: cheap tx evicted {evicted[:12]}... "
+              f"(new fee {fee})")
+    print(f"[Master] tx {tid[:12]}... accepted into mempool (fee {fee})")
+    return {"status": "accepted", "txid": tid}
+
+
+@app.get("/work/height")
+def work_height(element: str, request: Request = None):
+    """
+    Public status: "do you support the element, what is the chain height?".
+
+    A worker is NOT registered here: a worker_id without a signature is a free
+    right to DFT runs at the master's expense. Delivery of a ready result to
+    another master: POST /register-worker (signed) -> /submit-result ready.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "height", _CTX.client_ip(request), _CTX.read_per_min):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.read_per_min))
+    if element != _CTX.cfg["element"]:
+        raise HTTPException(status_code=404,
+                            detail=_CTX.trf("element {element} is not supported",
+                                       element=element))
+    if _CTX.busy.is_set():
+        return {"status": "busy", "reason": "master is syncing"}
+    h, sha = _CTX.local_head()
+    return {"status": "ok", "element": element, "height": h,
+            "head_sha256": sha}

@@ -1229,12 +1229,12 @@ def busy_tests():
         main._reset_ready_quota()
 
         try:
-            main.work_height(element="Fe")
+            chain_routes.work_height(element="Fe")
             check("work/height: a foreign element is rejected", False)
         except Exception:
             check("work/height: a foreign element is rejected", True)
         before = len(master_state.registered_workers)
-        wh = main.work_height(element="Cu")
+        wh = chain_routes.work_height(element="Cu")
         check("work/height is status, does not register a worker",
               wh.get("status") == "ok" and "worker_id" not in wh
               and len(master_state.registered_workers) == before, wh)
@@ -2208,7 +2208,7 @@ def audit17_tests():
     tx["txid"] = chain.txid_of(tx)
     master_state.MEMPOOL.clear()
     master_state.MEMPOOL[tx["txid"]] = tx
-    r = main.tx_submit(main.TxSubmit(tx=tx))
+    r = chain_routes.tx_submit(main.TxSubmit(tx=tx))
     check("M-1: a known tx is accepted without re-verification",
           r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
     master_state.MEMPOOL.clear()
@@ -4747,7 +4747,7 @@ def mempool_policy_tests():
             return tx
 
         def submit(tx):
-            return main.tx_submit(main.TxSubmit(tx=tx))
+            return chain_routes.tx_submit(main.TxSubmit(tx=tx))
 
         t100 = make_tx(coinbases[0], 100_000)
         t200 = make_tx(coinbases[1], 200_000)
