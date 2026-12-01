@@ -2987,74 +2987,21 @@ def _is_fork_conflict(text: str) -> bool:
 
 
 def sync_from_peer(peer: str) -> dict:
+    """One catch-up pass with a peer (see dftnet.master.sync)."""
     peer = _normalize_peer(peer)
-    try:
-        r = peer_http.get(f"{peer}/chain/height", client=_peer_client())
-        r.raise_for_status()
-        info = r.json()
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "accepted": 0, "errors": [f"{peer}: {e}"]}
+    return sync.sync_from_peer(
+        peer, cfg=CONFIG, client=_peer_client,
+        fetch_block=lambda p, s: peer_http.fetch_block(
+            p, s, limit_bytes=_block_max_bytes()),
+        accept_block=_accept_peer_block, verify_budget_error=_PeerVerifyBudget,
+        local_head=_local_head, bad_peer=_bad_peer,
+        prune_mempool=_prune_mempool, sync_stage=_sync_stage,
+        reorg_from_peer=reorg_from_peer,
+        fork_limits=(FORK_SEARCH_MAX_DEPTH, FORK_SEARCH_MAX_BYTES,
+                     FORK_SEARCH_MAX_SEC),
+        tr=tr, bad_cooldown=BAD_PEER_COOLDOWN)
 
-    if info.get("element") != CONFIG["element"]:
-        return {"ok": False, "accepted": 0,
-                "errors": [f"{peer}: element {info.get('element')} != "
-                           f"{CONFIG['element']}"]}
 
-    remote = int(info.get("height", 0))
-    accepted, errors = 0, []
-    budget_exceeded = False
-    while True:
-        local, head = _local_head()
-        if local >= remote:
-            break
-        seq = local + 1
-        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
-        if data is None:
-            errors.append(f"block {seq}: not downloaded (HTTP or size)")
-            break
-        try:
-            ok, why = _accept_peer_block(peer, seq, head, data)
-        except _PeerVerifyBudget as e:
-            # Our own node-wide limit, not the peer's fault: no quarantine.
-            errors.append(str(e))
-            budget_exceeded = True
-            break
-        except Exception as e:  # noqa: BLE001
-            # A broken block must not stop acceptance: an exception is the peer's fault
-            errors.append(f"block {seq}: {type(e).__name__}: {e}")
-            _BAD_PEERS.mark(peer, BAD_PEER_COOLDOWN)
-            break
-        if not ok:
-            text = "; ".join(why)
-            if _is_fork_conflict(text) and remote > local:
-                ancestor = reorg.find_fork_ancestor(
-                    CONFIG, chain_mod, peer, local,
-                    fetch_block=lambda p, s: peer_http.fetch_block(
-                        p, s, limit_bytes=_block_max_bytes()),
-                    depth=FORK_SEARCH_MAX_DEPTH,
-                    max_bytes=FORK_SEARCH_MAX_BYTES,
-                    max_sec=FORK_SEARCH_MAX_SEC)
-                if ancestor is not None:
-                    print(f"[Fork] {peer} offers another branch, common ancestor {ancestor}")
-                    res = reorg_from_peer(peer, ancestor, remote)
-                    accepted += res.get("accepted", 0)
-                    errors.extend(res.get("errors", []))
-                    break
-                # No common ancestor found within the budget: this is not another
-                # branch but a peer feeding incompatible blocks.
-                _bad_peer(peer, tr("no common ancestor found within the "
-                                   "search budget"))
-                print(f"[Fork] {peer}: no common ancestor within "
-                      f"{FORK_SEARCH_MAX_DEPTH} blocks - peer quarantined")
-            errors.append(f"block {seq}: {text}")
-            break
-        accepted += 1
-
-    if accepted:
-        _prune_mempool("block from the network")
-        _sync_stage("block from the network")
-    return {"ok": not errors, "accepted": accepted, "errors": errors,
-            "budget_exceeded": budget_exceeded}
 
 
 # Peer liveness: address -> {last_ok, fails}. In memory: after a restart

@@ -10,6 +10,7 @@ module owns the procedure and the master keeps the policy (deadlines, budgets).
 import os
 import time
 
+from .. import chain as chain_handle
 from . import frames
 from . import peer_budget
 
@@ -53,7 +54,7 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
         # lost.
-        dropped = frames.drop_orphan(removed, CONFIG, chain_mod)
+        dropped = frames.drop_orphan(removed, cfg, chain)
         if dropped:
             print(f"[Reorg] removed frames of the discarded branch: {dropped}")
         print(f"[Reorg] OK switched to branch {peer} (height {remote})")
@@ -131,3 +132,84 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
     local, _ = local_head()
     return {"ok": False, "height": local, "rounds": rounds,
             "accepted": accepted}
+
+
+def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
+                   verify_budget_error, local_head, bad_peer, prune_mempool,
+                   sync_stage, reorg_from_peer, fork_limits, tr,
+                   bad_cooldown: float, bad_peers=None, log=print) -> dict:
+    """One catch-up pass with an already normalised peer.
+
+    A block that fails acceptance means either another branch (search the common
+    ancestor and apply it) or a peer feeding incompatible blocks (quarantine it).
+    Our own node-wide recompute budget is not the peer's fault: it never
+    quarantines a peer.
+    """
+    bad_peers = bad_peers if bad_peers is not None else peer_budget.app_bad_peers()
+    try:
+        r = peer_http.get(f"{peer}/chain/height", client=client())
+        r.raise_for_status()
+        info = r.json()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "accepted": 0, "errors": [f"{peer}: {e}"]}
+
+    if info.get("element") != cfg["element"]:
+        return {"ok": False, "accepted": 0,
+                "errors": [f"{peer}: element {info.get('element')} != "
+                           f"{cfg['element']}"]}
+
+    remote = int(info.get("height", 0))
+    accepted, errors = 0, []
+    budget_exceeded = False
+    while True:
+        local, head = local_head()
+        if local >= remote:
+            break
+        seq = local + 1
+        data = fetch_block(peer, seq)
+        if data is None:
+            errors.append(f"block {seq}: not downloaded (HTTP or size)")
+            break
+        try:
+            ok, why = accept_block(peer, seq, head, data)
+        except verify_budget_error as e:
+            # Our own node-wide limit, not the peer's fault: no quarantine.
+            errors.append(str(e))
+            budget_exceeded = True
+            break
+        except Exception as e:  # noqa: BLE001
+            # A broken block must not stop acceptance: an exception is the peer's fault
+            errors.append(f"block {seq}: {type(e).__name__}: {e}")
+            bad_peers.mark(peer, bad_cooldown)
+            break
+        if not ok:
+            text = "; ".join(why)
+            if is_fork_conflict(text) and remote > local:
+                ancestor = reorg.find_fork_ancestor(
+                    chain_handle, peer, local,
+                    fetch_block=lambda p, s: peer_http.fetch_block(
+                        p, s, limit_bytes=_block_max_bytes()),
+                    depth=fork_limits[0],
+                    max_bytes=fork_limits[1],
+                    max_sec=fork_limits[2])
+                if ancestor is not None:
+                    print(f"[Fork] {peer} offers another branch, common ancestor {ancestor}")
+                    res = reorg_from_peer(peer, ancestor, remote)
+                    accepted += res.get("accepted", 0)
+                    errors.extend(res.get("errors", []))
+                    break
+                # No common ancestor found within the budget: this is not another
+                # branch but a peer feeding incompatible blocks.
+                bad_peer(peer, tr("no common ancestor found within the "
+                                   "search budget"))
+                print(f"[Fork] {peer}: no common ancestor within "
+                      f"{fork_limits[0]} blocks - peer quarantined")
+            errors.append(f"block {seq}: {text}")
+            break
+        accepted += 1
+
+    if accepted:
+        prune_mempool("block from the network")
+        sync_stage("block from the network")
+    return {"ok": not errors, "accepted": accepted, "errors": errors,
+            "budget_exceeded": budget_exceeded}
