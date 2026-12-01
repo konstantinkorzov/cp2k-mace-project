@@ -1,0 +1,75 @@
+# Protocol changelog
+
+What a bump of `BLOCK_VERSION`, `TX_VERSION` or `GEOM_VERSION` means, and what it
+breaks. The numbers live in `dftnet/protocol/consensus.py`; the byte format and
+the reference vectors are in [FORMAT.md](FORMAT.md).
+
+Russian version: [ru/PROTOCOL_CHANGELOG.md](../ru/PROTOCOL_CHANGELOG.md).
+
+## Rules
+
+1. **A bump is a fork, not an upgrade.** A block whose header carries an older
+   `version` fails the header check (`dftnet/protocol/block.py`), and so does a
+   transaction with an older `TX_VERSION`. Nodes move together or they split -
+   and a split is silent until somebody compares chains.
+2. **What forces a bump**: anything that changes `block_id`, `txid` or
+   `geom_sha256` for the same physical work (a header field, a hash domain, a
+   serialisation rule, a canonicalisation rule), and anything that changes a
+   consensus number (subsidy, schedule, tolerances, `dim_for_height`, the
+   chemistry profile).
+3. **What does not**: execution settings (MPI ranks, OMP threads, print level -
+   v8), node limits and quotas in `policy.py`, log format, HTTP routes that
+   carry no consensus data.
+4. **A bump lands with three things**: the constant, a row here, and a test that
+   rejects the old value. While the chain holds no value a bump may rebuild
+   history; after that it needs a migration plan.
+5. **This file is written from now on.** Rows below were reconstructed from the
+   code comments; versions that left no trace are listed as such instead of
+   invented. The chain has been empty for every switch so far, so no data was
+   ever invalidated.
+
+## Block versions
+
+| Version | Change | What it breaks |
+|---|---|---|
+| 1 | Original: hashes over JSON text, coordinates as computed. | - |
+| 6 | `dim` follows the height (`dim_for_height`), not the master's task counter. | Masters with different counters issued 2D and 3D at one height. |
+| 8 | MPI ranks and OMP threads became execution settings, not consensus. | Nothing on chain; a cluster could finally compute the schedule. |
+| 9 | Chemistry profile (basis, potential, valence) in the header and in `block_id`. | Two catalogues computed different chemistry under one `block_id`. |
+| 11 | Strict binary canon (`dftnet/protocol/wire.py`): key order and float noise no longer change hashes, `-0.0` equals `0.0`, integer and float stay distinguishable. | Every hash computed from JSON text, and any vector in FORMAT.md before the fix. |
+| 12 | `chain` in the transaction body (see `TX_VERSION` 3) and 3D fallback when a flat cluster does not fit the cell. | A transfer signed for one system became valid on another; generation of large 2D clusters failed or left atoms outside the cell (audit 19, H-04). |
+| 16 | Current: the schema in FORMAT.md and WHITEPAPER.md §5.1 - policy outputs under `TX_VERSION` 2/3 and the header checks of `protocol/block.py`. | Everything older: header version, hash domains, transaction version. |
+
+Not described anywhere in the code: versions 2-5, 7, 10 and 13-15. They were
+superseded before the chain carried value; the header check rejects them, and
+nothing on disk was produced with them. The coordinate rule is versioned
+separately, as `GEOM_VERSION` (below).
+
+## Transaction versions
+
+| Version | Change |
+|---|---|
+| 1 | Outputs are `{value, address}`; on read they are converted to `p2pkh`. |
+| 2 | Outputs are policies: `p2pkh`, `m_of_n`, `timelock`, `hashlock`, `or` - one verification rule each, no interpreter, no loops. |
+| 3 | Current: the body carries `chain`, and it is part of `txid`, so a signature over a transfer on one system is invalid on another (added with block v12). |
+
+`version` is mandatory and part of `txid`: two formats of one payment cannot
+produce one `txid`.
+
+## Geometry versions
+
+| Version | Change |
+|---|---|
+| 1 | Coordinates as computed; `geom_sha256` depended on intermediate arithmetic. |
+| 2 | Truncation to 10⁻³ Å, but it collided on 2D geometries. |
+| 3 | Current: the canonicalisation of FORMAT.md, where a 2D cluster is not confused with its distorting 3D neighbour. |
+
+## Compatibility practice
+
+- The reference vectors in FORMAT.md are the contract for a second
+  implementation; a bump updates them in the same commit.
+- `cp2k_build` is in `block_id` but `verify_chain` does not demand one build:
+  physical tolerances decide, not a string.
+- New header fields cannot be forgotten in the schema (`Wire` walks the whole
+  object), which is why unknown fields are rejected: an unhashed field would let
+  two nodes disagree about consensus data.

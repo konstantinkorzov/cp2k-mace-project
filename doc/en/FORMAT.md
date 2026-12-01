@@ -126,6 +126,9 @@ time.
 
 ## Compatibility
 
+What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
+what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
+
 - `BLOCK_VERSION = 16`, `TX_VERSION = 3`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.

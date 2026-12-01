@@ -122,6 +122,9 @@ NaN             09
 
 ## Совместимость
 
+Что меняла каждая смена `BLOCK_VERSION`, `TX_VERSION` и `GEOM_VERSION` и что она
+ломает: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
+
 - `BLOCK_VERSION = 16`, `TX_VERSION = 3`. Блоки/транзакции старых версий по
   этим правилам невалидны. Цепочка на момент перехода была пустой, миграция
   не требуется.

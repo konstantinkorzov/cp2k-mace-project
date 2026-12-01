@@ -72,7 +72,9 @@ Tests write only into temp dirs; `results/` stays untouched.
 Full map: `doc/en/ARCHITECTURE.md`. Trust boundaries and attack surfaces:
 `doc/en/THREAT_MODEL.md` (every rule there has a test; a finding without a
 regression check is considered open). How to audit: `doc/en/AUDIT_PROMPT.md`
-(report in Russian).
+(report in Russian). Changing a hash, a header field or a consensus number is a
+protocol fork: bump the constant and record what it breaks in
+`doc/en/PROTOCOL_CHANGELOG.md`.
 
 ## Workflow for one change
 
