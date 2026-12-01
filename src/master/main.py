@@ -1229,43 +1229,17 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         if info is not None:
             info["reason"] = reason
 
-    # The state source is ONLY what verify_state_payload checked.
-    # base64 used to be decoded here unconditionally, without a limit: 8.5 MiB
-    # substituted the checked file, the block was published with a foreign sha,
-    # peers rejected it and the master stayed on an isolated branch (audit 12, H-01).
-    checked_sha = str((verdict or {}).get("state_sha256")
-                      or payload.get("state_sha256") or "").lower()
-    wfn_bytes = None
-    wfn_path = None
-    if re.fullmatch(r"[0-9a-f]{64}", checked_sha):
-        wfn_path = _incoming_state_path(checked_sha)
-    if wfn_path is None:
-        wfn_bytes = _decode_wfn_b64(payload)      # same limit as in the check
-        if wfn_bytes is None:
-            print("[Master] ! no verified state file - block not created")
-            _fail(tr("no verified state file"))
-            return None
-        if checked_sha and sha256_bytes(wfn_bytes) != checked_sha:
-            print("[Master] ! the state in the block does not match the verified one")
-            _fail(tr("the block state does not match the verified one"))
-            return None
+    try:
+        state_sha, state_rel = block_assembly.prepare_state(
+            CONFIG, task_data, payload, verdict,
+            inline_max_bytes=INLINE_STATE_MAX_BYTES, tr=tr)
+    except block_assembly.BlockBuildError as e:
+        _fail(e.reason)
+        return None
 
     struct_id = task_data["struct_id"]
     n_atoms = int(task_data["n_atoms"])
     w_id = payload.get("worker_id")
-
-    with tempfile.TemporaryDirectory(prefix="chain_block_") as td:
-        if wfn_bytes is not None:
-            wfn_path = os.path.join(td, f"{struct_id}.wfn")
-            with open(wfn_path, "wb") as f:
-                f.write(wfn_bytes)
-        # store_blob compresses itself (if it saves space) and hashes UNCOMPRESSED bytes
-        state_sha, state_rel = chain_mod.store_blob(CONFIG["output_dir"], wfn_path)
-    if checked_sha and state_sha != checked_sha:
-        print(f"[Master] FAIL block state {state_sha[:12]}... != verified "
-              f"{checked_sha[:12]}... - block not created")
-        _fail(tr("the block state does not match the verified one"))
-        return None
 
     wallet = CONFIG.get("wallet")
     if wallet is None:
@@ -1277,27 +1251,10 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         print("[Master] ! the master has no keys - block not created")
         _fail(tr("the master has no keys"))
         return None
-    # Catch-up and announce - in the _write_chain_block wrapper, outside locks.
-    # A broken block in the chain means a wrong UTXO view: our block would be built
-    # but peers would reject it (or it would fail itself). Better not to write at all.
-    broken = [p for p in chain_mod.BROKEN_BLOCKS
-              if os.path.dirname(p) == chain_mod.blocks_dir(CONFIG["output_dir"])]
-    if broken:
-        print(f"[Master] FAIL unreadable blocks ({len(broken)}), not assembling a block: "
-              f"{os.path.basename(broken[0])}; run verify_chain")
-        _fail(tr("the chain has an unreadable block"))
-        return None
-
-    seq = chain_mod.next_seq(CONFIG["output_dir"])
-    # Diameter is a chain property (it is in the header and defines the geometry):
-    # changing it mid-chain means the block cannot be built, otherwise peers would
-    # reject it for dataset inconsistency.
-    pinned = chain_mod.chain_diameter(CONFIG["output_dir"])
-    if pinned is not None and str(pinned) != consensus.canonical_diameter_text(
-            CONFIG.get("atom_diameter") or 2.0):
-        print(f"[Master] FAIL atom_diameter in config "
-              f"{CONFIG.get('atom_diameter')} != {pinned} (as in the chain)")
-        _fail(f"atom_diameter {CONFIG.get('atom_diameter')} != {pinned}")
+    try:
+        seq = block_assembly.check_chain(CONFIG, chain_mod, tr=tr)
+    except block_assembly.BlockBuildError as e:
+        _fail(e.reason)
         return None
     worker_address = (registered_workers.get(w_id) or {}).get("pubkey_hash")
     confirmations = int(CONFIG.get("coinbase_confirmations",
