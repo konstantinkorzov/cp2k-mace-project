@@ -123,6 +123,7 @@ import requests
 
 from config_loader import Config
 import admin_routes
+import chain_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
 from i18n import tr, trf
@@ -3366,31 +3367,6 @@ def tx_submit(req: TxSubmit, request: Request = None):
     return {"status": "accepted", "txid": tid}
 
 
-@app.get("/tx/mempool")
-def tx_mempool(request: Request = None, full: int = 0):
-    """Mempool: txids only by default (public), bodies - from loopback.
-
-    Full bodies of all tx are a memory amplifier: with a mempool of hundreds of
-    MB any client without a login received a copy (audit-11, F-07).
-    """
-    if request is not None and not _ip_rate_ok(
-            "mempool", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    with MEMPOOL_LOCK:
-        txs = [dict(tx) for tx in _MEMPOOL.txs.values()]
-    txs.sort(key=lambda t: t.get("txid") or "")
-    out = {"count": len(txs), "txids": [t.get("txid") for t in txs]}
-    # Locality is checked by the same _is_loopback_client as everywhere: otherwise
-    # behind a same-host proxy full mempool bodies went to an external client
-    # (audit-19, L-03).
-    local = True if request is None else _is_loopback_client(request)
-    if full and local:
-        out["txs"] = txs
-    return out
-
-
 @app.get("/work/height")
 def work_height(element: str, request: Request = None):
     """
@@ -3460,70 +3436,6 @@ def get_masters(request: Request = None, element: str | None = None,
             "masters": alive[:limit]}
 
 
-@app.get("/chain/height")
-def chain_height(request: Request = None):
-    # Without a limit 300 requests held the index (audit-19, H-02).
-    if request is not None and not _ip_rate_ok(
-            "height", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    h, sha = _local_head()
-    return {"element": CONFIG["element"], "height": h, "head_sha256": sha}
-
-
-@app.get("/chain/block/{seq}")
-def chain_block(seq: int, request: Request = None):
-    if request is not None and not _ip_rate_ok(
-            "chain", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    from fastapi.responses import FileResponse
-    for b in chain_mod.list_blocks(CONFIG["output_dir"]):
-        if b["seq"] == seq:
-            try:
-                size = os.path.getsize(b["path"])
-            except OSError:
-                size = 0
-            if request is not None and not _bytes_rate_ok(
-                    "block", _client_ip(request), size):
-                raise HTTPException(status_code=429,
-                                    detail=tr("too many chain bytes per minute"))
-            return FileResponse(b["path"], media_type="application/zip", filename=b["name"])
-    raise HTTPException(status_code=404, detail="block not found")
-
-
-@app.get("/chain/blob/{sha}")
-def chain_blob(sha: str, request: Request = None):
-    if request is not None and not _ip_rate_ok(
-            "blob", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    from fastapi.responses import FileResponse
-    if not re.fullmatch(r"[0-9a-f]{64}", sha):
-        raise HTTPException(status_code=400, detail="bad sha256")
-    # Serve only what an accepted block references: otherwise the node turns
-    # into a file sharing service for whatever was fetched via a redirect (H-01).
-    with _BLOBS.lock:
-        used = f"blobs/{sha}.wfn" in _BLOBS.used
-    if not used:
-        raise HTTPException(status_code=404, detail="blob not found")
-    path = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
-    if not os.path.exists(path):
-        raise HTTPException(status_code=404, detail="blob not found")
-    if request is not None:
-        try:
-            size = os.path.getsize(path)
-        except OSError:
-            size = 0
-        if not _bytes_rate_ok("blob", _client_ip(request), size):
-            raise HTTPException(status_code=429,
-                                detail=tr("too many state bytes per minute"))
-    return FileResponse(path, media_type="application/octet-stream")
-
-
 # ---------- sync: a single thread, no more than once per N seconds ----------
 # /chain/announce without auth: every request used to start its own sync thread,
 # and 300 requests per second gave 301 threads with sockets to a black hole.
@@ -3551,22 +3463,6 @@ def _start_sync(reason: str) -> bool:
 
     threading.Thread(target=run, daemon=True, name=f"sync:{reason}").start()
     return True
-
-
-@app.post("/chain/announce")
-def chain_announce(a: Announce, request: Request = None):
-    if request is not None and not _ip_rate_ok(
-            "announce", _client_ip(request), CHAIN_READ_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many announcements: at most {n} "
-                                       "per minute", n=CHAIN_READ_PER_MIN))
-    if a.element and a.element != CONFIG["element"]:
-        return {"ok": False, "reason": "element mismatch"}
-    local, _ = _local_head()
-    started = False
-    if a.height > local:
-        started = _start_sync("announce")
-    return {"ok": True, "local": local, "sync_started": started}
 
 
 # =====================================================================
@@ -3597,6 +3493,16 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# Public chain routes (/chain/*, /tx/mempool) live in chain_routes.py.
+chain_routes.use(chain_routes.ChainContext(
+    cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
+    mempool_lock=MEMPOOL_LOCK, client_ip=_client_ip,
+    is_loopback=_is_loopback_client, ip_rate_ok=_ip_rate_ok,
+    bytes_rate_ok=_bytes_rate_ok, local_head=_local_head,
+    read_per_min=CHAIN_READ_PER_MIN, start_sync=_start_sync,
+    tr=tr, trf=trf))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.

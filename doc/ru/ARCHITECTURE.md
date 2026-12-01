@@ -45,6 +45,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
 | Живость пиров (последний ответ, ошибки) | `dftnet/master/peers.py` (`app_peers()`) |
 | HTTP к пирам и проверка подписи hello | `dftnet/master/peer_http.py` |
+| Публичные роуты цепи (/chain/*, /tx/mempool) | `src/master/chain_routes.py` (`ChainContext`) |
 | Admin API (/admin/*) | `src/master/admin_routes.py` (`AdminContext`) |
 | Объект FastAPI, тела запросов | `src/master/app.py` |
 | Панель | `src/webserver/` |

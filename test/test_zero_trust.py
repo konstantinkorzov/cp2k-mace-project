@@ -1862,7 +1862,7 @@ def audit11_tests():
     master_state.MEMPOOL.clear()
     master_state.MEMPOOL["a" * 64] = {"type": "transfer", "inputs": [],
                               "outputs": [], "txid": "a" * 64}
-    out = main.tx_mempool(None)
+    out = chain_routes.tx_mempool(None)
     check("F-07: /tx/mempool without full does not return bodies",
           "txs" not in out and out.get("count") == 1, out)
     master_state.MEMPOOL.clear()
@@ -5275,7 +5275,7 @@ def audit19_tests():
         # H-01: /chain/blob does not serve a blob no block references
         served = True
         try:
-            main.chain_blob("ab" * 32)
+            chain_routes.chain_blob("ab" * 32)
         except Exception as e:  # noqa: BLE001
             served = getattr(e, "status_code", 500) != 404
         check("H-01: an unreferenced blob is not served", not served)
@@ -5441,7 +5441,7 @@ def wave_a_tests():
 
     master_state.MEMPOOL.clear()
     master_state.MEMPOOL["ab" * 32] = {"txid": "ab" * 32, "type": "transfer"}
-    full_local = main.tx_mempool(request=None, full=1)
+    full_local = chain_routes.tx_mempool(request=None, full=1)
     check("L-03: a local request gets tx bodies",
           "txs" in full_local and full_local["count"] == 1)
 
@@ -5449,7 +5449,7 @@ def wave_a_tests():
         client = type("C", (), {"host": "8.8.8.8"})()
         headers = {}
 
-    ext = main.tx_mempool(request=_ExtReq(), full=1)
+    ext = chain_routes.tx_mempool(request=_ExtReq(), full=1)
     check("L-03: an external request gets no bodies", "txs" not in ext, ext)
     master_state.MEMPOOL.clear()
 
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6269,6 +6269,7 @@ def run():
     from dftnet.core import netpolicy
     import main
     import admin_routes
+    import chain_routes
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain

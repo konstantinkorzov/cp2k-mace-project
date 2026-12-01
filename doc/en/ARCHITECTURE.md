@@ -45,6 +45,7 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
+| Public chain routes (/chain/*, /tx/mempool) | `src/master/chain_routes.py` (`ChainContext`) |
 | Admin API (/admin/*) | `src/master/admin_routes.py` (`AdminContext`) |
 | FastAPI app object, request bodies | `src/master/app.py` |
 | Panel | `src/webserver/` |
