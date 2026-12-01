@@ -15,6 +15,7 @@ import time
 from typing import Callable
 
 from .. import chain
+from ..core import log
 from ..protocol import block as pblock
 from ..protocol import hashing
 from ..protocol import tx as ptx
@@ -148,7 +149,8 @@ class Mempool:
                 json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp, path)
         except Exception as e:  # noqa: BLE001
-            print(f"[Mempool] ! could not save: {e}")
+            log.event(f"[Mempool] ! could not save: {e}",
+                      event="mempool.save_failed", level="warn")
 
     def flush_loop(self, path_fn, interval: float = SAVE_INTERVAL) -> None:
         """Background writer of deferred changes (path resolved on each write)."""
@@ -166,7 +168,8 @@ class Mempool:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except Exception as e:  # noqa: BLE001
-            print(f"[Mempool] ! not read ({e}) - starting empty")
+            log.event(f"[Mempool] ! not read ({e}) - starting empty",
+                      event="mempool.load_failed", level="warn")
             return 0
         loaded = 0
         skipped = 0
@@ -186,14 +189,17 @@ class Mempool:
             self.put(tid, tx)
             loaded += 1
         if skipped:
-            print(f"[Mempool] skipped {skipped} broken/foreign tx")
+            log.event(f"[Mempool] skipped {skipped} broken/foreign tx",
+                      event="mempool.skipped", level="warn", count=skipped)
 
         if len(self) > max_tx or self.total_bytes() > max_bytes:
             self.trim(max_tx, max_bytes, chain.utxo_set(chain_dir))
-            print(f"[Mempool] trimmed to {max_tx} tx / "
-                  f"{max_bytes // (1024 * 1024)} MB")
+            log.event(f"[Mempool] trimmed to {max_tx} tx / "
+                      f"{max_bytes // (1024 * 1024)} MB",
+                      event="mempool.trimmed", limit=max_tx)
         if loaded:
-            print(f"[Mempool] restored {loaded} tx")
+            log.event(f"[Mempool] restored {loaded} tx",
+                      event="mempool.restored", count=loaded)
         return loaded
 
     def trim(self, max_tx: int, max_bytes: int, utxo: dict) -> int:
@@ -312,8 +318,9 @@ class Mempool:
             self.drop(tid)
         self.save(path)
         suffix = f" ({reason})" if reason else ""
-        print(f"[Mempool] updated{suffix}: removed {len(drop)} tx "
-              f"(included into a block or conflicting)")
+        log.event(f"[Mempool] updated{suffix}: removed {len(drop)} tx "
+                  f"(included into a block or conflicting)",
+                  event="mempool.updated", removed=len(drop))
         return len(drop)
 
 

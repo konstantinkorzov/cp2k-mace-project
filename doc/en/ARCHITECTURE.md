@@ -60,6 +60,28 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
   not read `CONFIG` or environment.
 - One entity, one way to reach it: no aliases between `main` and modules.
 
+## Logging
+
+One line per event, from `dftnet/core/log.py`:
+
+```
+log.event("[Master] OK ready result ...", event="submit.accept",
+          worker=w_id, task=sid)
+```
+
+The default output is the sentence the operator always saw. `CP2K_LOG_JSON=1`
+turns every line into one NDJSON object (`ts`, `level`, `event`, `code`, the
+fields, `msg`), so a long run can be grepped and counted instead of read;
+`CP2K_LOG_LEVEL=warn` drops the info lines. Event names are stable dotted
+identifiers (`submit.accept`, `reorg.switched`, `task.issued`, `mempool.trimmed`):
+a search is a query, not a guess. The sink never raises - a broken field degrades
+to `str()`, and a failing stream is ignored.
+
+`test/test_logs.py` keeps the `print()` count in `src/` from growing and refuses
+a module that mixes `print()` with the sink. Migration is incremental: the
+modules that decide (submit, blocks, sync, tasks, mempool, blobs, policy, the
+routes) are done; the rest of `src/` still prints.
+
 ## Architecture ratchet
 
 `test/test_architecture.py` fails when `src/master/main.py` grows, a function gets
@@ -79,4 +101,5 @@ docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_secure.py
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/check_project.py --no-cp2k'
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_imports.py'
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_architecture.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_logs.py'
 ```

@@ -13,6 +13,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 
 from app import ConfigUpdate, PasswordChange, PeerAdd, app
+from dftnet.core import log
 from dftnet.master import acceptance
 from dftnet.protocol import consensus
 from dftnet.wallet import store as wallet_store
@@ -115,7 +116,8 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
 
     _CTX.cfg[key] = value
     _CTX.persist_config(key, value)
-    print(f"[Master] setting {key} = {value!r} (changed via admin API)")
+    log.event(f"[Master] setting {key} = {value!r} (changed via admin API)",
+              event="admin.config_set", key=key)
     return {"status": "ok", "key": key, "value": value}
 
 
@@ -123,7 +125,8 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
 def admin_pause(token: str | None = None):
     _CTX.check_admin(token)
     _CTX.state.paused = True
-    print("[Master] task issuance paused (master-cli pause)")
+    log.event("[Master] task issuance paused (master-cli pause)",
+              event="admin.paused")
     return {"status": "ok", "paused": True}
 
 
@@ -131,7 +134,8 @@ def admin_pause(token: str | None = None):
 def admin_resume(token: str | None = None):
     _CTX.check_admin(token)
     _CTX.state.paused = False
-    print("[Master] task issuance resumed (master-cli resume)")
+    log.event("[Master] task issuance resumed (master-cli resume)",
+              event="admin.resumed")
     return {"status": "ok", "paused": False}
 
 
@@ -186,7 +190,7 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
         peers.append(url)
         _CTX.cfg["peers"] = peers
         _CTX.persist_peers(peers)
-    print(f"[Master] + peer {url}")
+    log.event(f"[Master] + peer {url}", event="admin.peer_added", peer=url)
     return {"status": "ok", "peers": peers}
 
 
@@ -198,7 +202,7 @@ def admin_peer_del(url: str, token: str | None = None):
              if _CTX.normalize_peer(p) != target]
     _CTX.cfg["peers"] = peers
     _CTX.persist_peers(peers)
-    print(f"[Master] - peer {target}")
+    log.event(f"[Master] - peer {target}", event="admin.peer_removed", peer=target)
     return {"status": "ok", "peers": peers}
 
 
@@ -222,7 +226,8 @@ def admin_keys(token: str | None = None):
 def admin_keys_new(token: str | None = None):
     _CTX.check_admin(token)
     key = _CTX.cfg["wallet"].add_key()
-    print(f"[Master] new key #{key['id']}: {key['address']}")
+    log.event(f"[Master] new key #{key['id']}: {key['address']}",
+              event="admin.key_created", key_id=key["id"])
     return {"status": "ok", "key": key}
 
 
@@ -233,7 +238,7 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
         _CTX.cfg["wallet"].change_password(req.old, req.new)
     except wallet_store.WalletError as e:
         raise HTTPException(status_code=400, detail=_CTX.tr(e))
-    print("[Master] master password changed")
+    log.event("[Master] master password changed", event="admin.password_changed")
     return {"status": "ok"}
 
 

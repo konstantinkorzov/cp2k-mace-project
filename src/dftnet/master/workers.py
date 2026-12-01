@@ -19,6 +19,8 @@ import secrets
 import threading
 import time
 
+from ..core import log
+
 
 class Overloaded(Exception):
     """No room for a new worker even after eviction."""
@@ -182,8 +184,10 @@ class Workers:
             if ip:
                 rec["ip"] = str(ip)
             session = self.session(worker_id, session_max)
-            print(f"[Master] Worker {worker_id} reconnected "
-                  f"(pubkey {pubkey_hash[:12]}...)")
+            log.event(f"[Master] Worker {worker_id} reconnected "
+                      f"(pubkey {pubkey_hash[:12]}...)",
+                      event="worker.reconnected", worker=worker_id,
+                      pubkey=pubkey_hash[:12])
             # The worker restarted: the task it held will never be computed.
             moved = requeue(worker_id, reasons["restarted"]) if requeue else []
             return {"status": "ok", "worker_id": worker_id, "known": True,
@@ -212,8 +216,10 @@ class Workers:
         if verified and pubkey_hash:
             self.state.worker_by_pubkey[pubkey_hash] = worker_id
         session = self.session(worker_id, session_max)
-        print(f"[Master] Worker {worker_id} registered"
-              + (f" (name={name}, pubkey={pubkey_hash[:12]}...)"
-                 if pubkey_hash else " (no key)"))
+        log.event(f"[Master] Worker {worker_id} registered"
+                  + (f" (name={name}, pubkey={pubkey_hash[:12]}...)"
+                     if pubkey_hash else " (no key)"),
+                  event="worker.registered", worker=worker_id, name=name,
+                  pubkey=(pubkey_hash or "")[:12])
         return {"status": "ok", "worker_id": worker_id, "known": False,
                 "session": session}

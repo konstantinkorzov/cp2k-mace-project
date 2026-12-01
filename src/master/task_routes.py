@@ -13,6 +13,7 @@ from fastapi import HTTPException
 
 from app import app
 from dftnet import chain as chain_mod
+from dftnet.core import log
 from dftnet.master import geometry as master_geometry
 from dftnet.master import taskqueue
 from dftnet.protocol import consensus
@@ -103,7 +104,8 @@ def get_task(worker_id: str, session: str | None = None):
                                                     _CTX.cfg)
         except Exception as e:  # noqa: BLE001
             _CTX.state.pending_tasks.insert(0, task)
-            print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
+            log.event(f"[Master] FAIL could not build geometry for {struct_id}: {e}",
+                      event="task.geometry_failed", level="error", task=struct_id)
             raise HTTPException(status_code=503,
                                 detail=_CTX.trf("task geometry was not built: {err}",
                                            err=e))
@@ -134,8 +136,10 @@ def get_task(worker_id: str, session: str | None = None):
             "prev_id": issued["prev_id"],
         }
 
-        print(f"Worker [{worker_id}] got task {struct_id}: "
-              f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
-              f"element {_CTX.cfg['element']} ({_CTX.cfg['potential']})"
-              + f" | Queued: {len(_CTX.state.pending_tasks)} | At workers: {len(_CTX.state.active_tasks)}")
+        log.event(f"Worker [{worker_id}] got task {struct_id}: "
+                  f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
+                  f"element {_CTX.cfg['element']} ({_CTX.cfg['potential']})"
+                  + f" | Queued: {len(_CTX.state.pending_tasks)} | At workers: {len(_CTX.state.active_tasks)}",
+                  event="task.issued", worker=worker_id, task=struct_id,
+                  n_atoms=task["n_atoms"], dim=task["dim"], seed=issued["seed"])
         return {"status": "ok", "task": task_payload}

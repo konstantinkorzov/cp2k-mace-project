@@ -14,6 +14,8 @@ import os
 import threading
 import time
 
+from ..core import log
+
 
 class Blobs:
     """Used/pending bookkeeping plus the sweep."""
@@ -84,10 +86,13 @@ class Blobs:
             except OSError:
                 pass
         if total > max_bytes:
-            print(f"[Blobs] WARN {total // (1024 ** 2)} MB > "
-                  f"{max_bytes // (1024 ** 2)} MB (used ones are not deleted)")
+            log.event(f"[Blobs] WARN {total // (1024 ** 2)} MB > "
+                      f"{max_bytes // (1024 ** 2)} MB (used ones are not deleted)",
+                      event="blobs.over_budget", level="warn",
+                      bytes=total, limit=max_bytes)
         if removed:
-            print(f"[Blobs] gc: removed unused states: {removed}")
+            log.event(f"[Blobs] gc: removed unused states: {removed}",
+                      event="blobs.gc", removed=removed)
         return removed
 
     def size(self, blobs_dir: str) -> int:
@@ -112,7 +117,8 @@ class Blobs:
             try:
                 self.gc(dir_fn(), max_bytes, pending_sec, orphan_sec)
             except Exception as e:  # noqa: BLE001
-                print(f"[Blobs] gc: {e}")
+                log.event(f"[Blobs] gc: {e}", event="blobs.gc_failed",
+                          level="warn")
 
 
 # The process-wide instance: one master, one blob bookkeeping. Tests and

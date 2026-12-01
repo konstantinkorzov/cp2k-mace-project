@@ -105,8 +105,8 @@ test-only:           ## одна группа: make test-only ONLY=peer,reorg
 audit:               ## состязательный набор (SSRF, реорг, квоты, лимиты)
 	$(RUN) 'cd /workspace && python3 test/attack_suite.py'
 
-ratchet:             ## структурные проверки (архитектура, документация, типы)
-	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_types.py'
+ratchet:             ## структурные проверки (архитектура, документация, логи, типы)
+	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_logs.py && python3 test/test_types.py'
 
 audit-deps:          ## pip-audit по закреплённым зависимостям (нужна сеть)
 	$(RUN) 'cd /workspace && python3 -m pip_audit \

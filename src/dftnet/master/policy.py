@@ -10,6 +10,8 @@ live config on every call, so a restart or an admin change is picked up.
 import os
 from typing import Any
 
+from ..core import log
+
 NEW_KEY_READY_PER_HOUR = 2         # new key: ready path (foreign frames)
 NEW_KEY_VERIFY_PER_HOUR = 2        # new key: own tasks
 NEW_KEY_TOTAL_PER_HOUR = 15        # all new keys together (~25% of the node budget)
@@ -76,7 +78,8 @@ def cluster_int(cfg: dict, name: str) -> int:
             try:
                 return int(raw)
             except ValueError:
-                print(f"[Master] ! {env}={raw!r} is not a number, taking config.json")
+                log.event(f"[Master] ! {env}={raw!r} is not a number, taking config.json",
+                          event="policy.bad_env", level="warn", env=env)
     value = cluster_section(cfg, "limits").get(name)
     try:
         return int(value) if value is not None else int(CLUSTER_LIMIT_DEFAULTS[name])
@@ -163,7 +166,8 @@ def resolve_execution(cfg: dict) -> dict:
         try:
             out[key] = str(value) if key == "print_level" else int(value)
         except (TypeError, ValueError):
-            print(f"[Master] ! cluster.execution.{key}={value!r} - skipping")
+            log.event(f"[Master] ! cluster.execution.{key}={value!r} - skipping",
+                      event="policy.bad_value", level="warn", key=key)
     return out
 
 def env_bytes(name: str, default: int) -> int:

@@ -10,6 +10,7 @@ No state here: the caller keeps the queue and passes the run tag.
 
 import time
 
+from ..core import log
 from ..protocol import consensus
 
 DIM_CYCLE = consensus.DIM_CYCLE
@@ -132,8 +133,9 @@ class TaskQueue:
             self.state.replace_pending(self.tasks_for_stage(stage))
             cfg["_task_counter"] = stage["blocks"]
         suffix = f" ({reason})" if reason else ""
-        print(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
-              f"blocks per stage {stage['blocks']}; old sizes are no longer accepted")
+        log.event(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
+                  f"blocks per stage {stage['blocks']}; old sizes are no longer accepted",
+                  event="task.stage", stage=stage["stage"], n_atoms=stage["n_atoms"])
         return stage
 
     def refill(self, cfg, stage: dict, worker_count: int) -> int:

@@ -14,6 +14,7 @@ from fastapi import HTTPException, Request
 
 from app import TaskResult, app
 from dftnet import chain as chain_mod
+from dftnet.core import log
 from dftnet.master import states as state_files
 from dftnet.master import submit as submit_mod
 from dftnet.master import taskqueue
@@ -154,9 +155,12 @@ async def submit_state(request: Request, worker_id: str | None = None,
         _CTX.quota_refund(str(worker_id), reserved - int(total), client_ip)
     removed = _CTX.incoming_trim(max_bytes=base_limits[3])
     if removed:
-        print(f"[Master] incoming: removed {removed} old uploads (directory limit)")
-    print(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
-          f"sha {sha[:12]}...")
+        log.event(f"[Master] incoming: removed {removed} old uploads (directory limit)",
+                  event="state.uploads_trimmed", count=removed)
+    log.event(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
+              f"sha {sha[:12]}...",
+              event="state.received", worker=worker_id, task=struct_id,
+              bytes=int(total))
     return {"status": "ok", "sha256": sha, "size": total}
 
 

@@ -15,6 +15,8 @@ import os
 import secrets
 import time
 
+from ..core import log
+
 
 def mark_as_failed(struct_id: str, filepath: str | None) -> None:
     """Append a banned struct_id to the failed-ids file (one per line)."""
@@ -66,11 +68,13 @@ class TaskPolicy:
                 # the seed. Repeating a failed run is pointless (C18).
                 task_data["nonce"] = secrets.randbits(64)
                 state.pending_tasks.append(task_data)
-                print(f"[Master] <- {sid} returned to the queue without penalty "
-                      f"(machine failure {soft}/{max_soft}): {reason}")
+                log.event(f"[Master] <- {sid} returned to the queue without penalty "
+                          f"(machine failure {soft}/{max_soft}): {reason}",
+                          event="task.requeued", task=sid, soft=soft)
                 return
-            print(f"[Master] ! {sid}: soft refusals {soft} - cap reached, "
-                  f"counting it as a normal attempt: {reason}")
+            log.event(f"[Master] ! {sid}: soft refusals {soft} - cap reached, "
+                      f"counting it as a normal attempt: {reason}",
+                      event="task.soft_cap", level="warn", task=sid, soft=soft)
 
         task_data["attempts"] = int(task_data.get("attempts", 0)) + 1
         # Explicit (not random) geometry change on retry: the task references
@@ -81,14 +85,18 @@ class TaskPolicy:
         if not requeue_always and task_data["attempts"] >= max_attempts:
             state.failed_tasks.add(sid)
             mark_as_failed(sid, failed_ids_file)
-            print(f"[Master] FAIL {sid} rejected finally after "
-                  f"{task_data['attempts']} attempts: {reason}")
+            log.event(f"[Master] FAIL {sid} rejected finally after "
+                      f"{task_data['attempts']} attempts: {reason}",
+                      event="task.failed", level="warn", task=sid,
+                      attempts=task_data["attempts"])
             return
 
         state.pending_tasks.append(task_data)
-        print(f"[Master] <- {sid} returned to the queue "
-              f"(attempt {task_data['attempts']}/{max_attempts}, "
-              f"new geometry): {reason}")
+        log.event(f"[Master] <- {sid} returned to the queue "
+                  f"(attempt {task_data['attempts']}/{max_attempts}, "
+                  f"new geometry): {reason}",
+                  event="task.requeued_attempt", task=sid,
+                  attempts=task_data["attempts"])
 
     # ---------------- bulk return ----------------
 
@@ -101,7 +109,8 @@ class TaskPolicy:
                  if info["worker_id"] == worker_id]
         for sid in moved:
             info = state.active_tasks.pop(sid)
-            print(f"[Master] <- {sid} taken from {worker_id}: {reason}")
+            log.event(f"[Master] <- {sid} taken from {worker_id}: {reason}",
+                      event="task.reclaimed", task=sid, worker=worker_id)
             self.requeue_or_fail(info["task"], reason,
                                  failed_ids_file=failed_ids_file,
                                  max_attempts=max_attempts, max_soft=max_soft)
@@ -132,8 +141,10 @@ class TaskPolicy:
                 reason = (trf("timeout {limit} s", limit=timeout) if hard
                           else trf("worker {wid} is silent for {silent} s",
                                    wid=info["worker_id"], silent=int(silent)))
-                print(f"[Master Watchdog] Task {sid} (worker {info['worker_id']}): "
-                      f"{reason} - returning to the queue")
+                log.event(f"[Master Watchdog] Task {sid} (worker {info['worker_id']}): "
+                          f"{reason} - returning to the queue",
+                          event="task.watchdog", level="warn", task=sid,
+                          worker=info["worker_id"])
                 self.requeue_or_fail(info["task"], reason, requeue_always=hard,
                                      failed_ids_file=failed_ids_file,
                                      max_attempts=max_attempts, max_soft=max_soft)

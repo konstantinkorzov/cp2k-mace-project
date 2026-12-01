@@ -27,6 +27,9 @@ from the submitted state and only then writes files and pays.
    share, and the share only goes up.
 8. **A fixed vulnerability gets a regression check** named after its ID in
    `test/attack_suite.py` or `test/test_zero_trust.py` (see `doc/en/THREAT_MODEL.md`).
+9. **Log an event, not only a sentence**: `dftnet.core.log.event(msg, event="area.what")`.
+   A module that imports the sink must not call `print()` - `test/test_logs.py`
+   fails on both, and the `print()` count in `src/` may only go down.
 
 ## Run the checks
 
@@ -40,7 +43,7 @@ make test-only ONLY=peer,reorg
 make audit          # adversarial suite: SSRF, reorg, quotas, limits
 make audit-deps     # pip-audit over the pinned dependencies (needs network)
 make audit-deps-env # full image audit; known mace/torch findings are in TODO 3
-make ratchet        # architecture + documentation + type ratchets
+make ratchet        # architecture + documentation + logging + type ratchets
 make lint           # ruff (F, E9, W29x)
 make types          # mypy error count must not grow (test/test_types.py)
 ```
@@ -59,6 +62,7 @@ Tests write only into temp dirs; `results/` stays untouched.
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |
 | Wallet keys, transfers, panel adapter | `dftnet/wallet/*` |
 | Node limits and policy (env → config.json → default) | `dftnet/master/policy.py` |
+| Logging: one line per event, NDJSON switch | `dftnet/core/log.py` |
 | Dependency pins: master/checks, worker, tools | `requirements.txt`, `requirements-worker.txt`, `requirements-dev.txt` |
 | Image build, torch pin, base image digest | `Dockerfile` |
 | HTTP routes | `src/master/{admin,chain,worker,session,task,submit}_routes.py` |
@@ -89,6 +93,7 @@ regression check is considered open). How to audit: `doc/en/AUDIT_PROMPT.md`
 - Add a second way to do something (alias, wrapper, parallel helper).
 - Let a module import the entry point (`main`, `master.*_routes`) - `test_imports.py`
   and the ratchet both fail.
+- Add a `print()` to a module that already logs through `dftnet.core.log`.
 - Bump a dependency pin without `make test` and `make audit-deps`, or install a
   package into the image without adding it to a pinned requirements file
   (`doc/en/THREAT_MODEL.md`, "Supply chain").

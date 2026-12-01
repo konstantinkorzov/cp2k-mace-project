@@ -255,6 +255,7 @@ def step_offline_tests():
     for name, timeout in (("test_zero_trust.py", 600),
                           ("test_architecture.py", 60),
                           ("test_docs.py", 60),
+                          ("test_logs.py", 60),
                           ("test_types.py", 600)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):

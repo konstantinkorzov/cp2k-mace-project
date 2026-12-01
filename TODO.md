@@ -37,8 +37,19 @@
 - [ ] Лок транзитивов (`pip-compile --generate-hashes`): сейчас пины держат
       только заявленное; остальное может дрейфовать в пределах диапазонов (на
       числа не влияет, но меняет содержимое образа).
-- [ ] Структурные логи (`dftnet/core/log.py`: event/code/peer, NDJSON опцией)
-      вместо 370 `print`.
+- [x] Структурные логи: `dftnet/core/log.py` (`event(message, event=..., code=,
+      worker=, peer=, ...)`); NDJSON по `CP2K_LOG_JSON=1`, порог по
+      `CP2K_LOG_LEVEL`; человек по умолчанию видит ту же фразу.
+      Переведены решающие модули: `master/{submit,acceptance,blocks,sync,tasks,
+      mempool,blobs,policy,workers,taskqueue,states,config_load}` и роуты
+      `{admin,chain,submit,task}_routes`. Заодно убраны 13 мёртвых параметров
+      `log=print` (никто, кроме самого `blocks.py`, их не передавал).
+      Ratchet: `test/test_logs.py` + `logs_baseline.json` (312 `print` в `src/`,
+      только вниз; модуль с общим сливом не имеет права печатать).
+- [ ] Дописать миграцию логов: `src/master/main.py` (99 `print`), `master-cli` (50),
+      `dftnet/wallet/*` (78), `dftnet/worker/*` (40), `geometry` (12), ремесло
+      (`archive_maker`, `config_loader`, `i18n`, `stub`). Baseline снижать
+      после каждого модуля: `python3 test/test_logs.py --update`.
 - [ ] `doc/en/PROTOCOL_CHANGELOG.md` (версия протокола → совместимость).
 - [ ] Импорт-сортировка (`ruff --select I`) — 81 файл, отдельным коммитом.
 - [ ] Убрать `main.*` из тестов полностью (~150 имён) через `NodeLimits`.

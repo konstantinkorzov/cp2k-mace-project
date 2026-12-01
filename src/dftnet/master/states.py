@@ -13,6 +13,8 @@ import hashlib
 import os
 import re
 
+from ..core import log
+
 
 class UploadTooLarge(Exception):
     """The body exceeded the limit (state size or the quota remainder)."""
@@ -77,21 +79,23 @@ def incoming_path(chain_dir: str, sha) -> str | None:
     return path if os.path.exists(path) else None
 
 
-def decode_wfn_b64(payload: dict, max_bytes: int, log=print) -> bytes | None:
+def decode_wfn_b64(payload: dict, max_bytes: int) -> bytes | None:
     """Decode the submitted state from the payload (legacy inline path)."""
     raw = payload.get("wfn_b64")
     if not raw or not isinstance(raw, str):
         return None
     if len(raw) > (max_bytes * 4) // 3 + 1024:
-        log(f"[Master] ! wfn_b64 {len(raw)} chars > limit "
-            f"{max_bytes} bytes - /submit-state is required")
+        log.event(f"[Master] ! wfn_b64 {len(raw)} chars > limit "
+                  f"{max_bytes} bytes - /submit-state is required",
+                  event="state.inline_too_large", level="warn", size=len(raw))
         return None
     try:
         data = base64.b64decode(raw, validate=False)
     except Exception:  # noqa: BLE001
         return None
     if len(data) > max_bytes:
-        log(f"[Master] ! wfn_b64 {len(data)} bytes > limit "
-            f"{max_bytes} - /submit-state is required")
+        log.event(f"[Master] ! wfn_b64 {len(data)} bytes > limit "
+                  f"{max_bytes} - /submit-state is required",
+                  event="state.inline_too_large", level="warn", size=len(data))
         return None
     return data

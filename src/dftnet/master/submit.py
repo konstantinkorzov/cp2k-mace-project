@@ -8,7 +8,7 @@ MasterContext, so the module reaches no globals of the entry point.
 
 import traceback
 
-from ..core import reasons as rc
+from ..core import log, reasons as rc
 from . import acceptance
 
 
@@ -21,7 +21,10 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
     lock, state = ctx.lock, ctx.state
     with lock:
         if sid not in state.active_tasks:
-            print(f"[Master] Got a result for an unknown or expired task {sid} from worker {w_id}")
+            log.event(f"[Master] Got a result for an unknown or expired task {sid} "
+                      f"from worker {w_id}",
+                      event="submit.unknown_task", level="warn", code=rc.STALE_TASK,
+                      task=sid, worker=w_id)
             return {"status": "not_found"}
         info = state.active_tasks[sid]
         task_data = info["task"]
@@ -30,8 +33,9 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
         # removed - it stays with the worker and returns to the queue on the task
         # timeout.
         if ctx.busy.is_set():
-            print(f"[Master] busy syncing: {sid} stays with worker {w_id}, "
-                  f"busy reply; will return on timeout {ctx.task_timeout()} s")
+            log.event(f"[Master] busy syncing: {sid} stays with worker {w_id}, "
+                      f"busy reply; will return on timeout {ctx.task_timeout()} s",
+                      event="submit.busy", level="warn", task=sid, worker=w_id)
             return {"status": "busy", "reason": "master is syncing"}
 
         state.active_tasks.pop(sid)
@@ -41,8 +45,10 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
             state.verifying_tasks.discard(sid)
             ctx.requeue_or_fail(
                 task_data, ctx.trf("result from a foreign worker {wid}", wid=w_id))
-            print(f"[Master] FAIL {w_id} sent a result for task {sid}, "
-                  f"issued to worker {info['worker_id']} - rejected")
+            log.event(f"[Master] FAIL {w_id} sent a result for task {sid}, "
+                      f"issued to worker {info['worker_id']} - rejected",
+                      event="submit.foreign_worker", level="warn",
+                      task=sid, worker=w_id, issued_to=info["worker_id"])
             return {"status": "rejected", "reason": "worker mismatch"}
 
     try:
@@ -118,13 +124,16 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
                     return {"status": "noblock", "kept": kept,
                             "reason": block_info.get("reason") or ctx.tr("block not assembled")}
                 ctx.mark_completed(sid)
-                print(f"[Master] OK worker [{w_id}] submitted result {sid}: "
-                      f"verification passed ({kept})")
+                log.event(f"[Master] OK worker [{w_id}] submitted result {sid}: "
+                          f"verification passed ({kept})",
+                          event="submit.accept", task=sid, worker=w_id)
                 return acceptance.accepted_response(verdict, block_info, kept)
 
             # Verification failed - the result is NOT written
-            print(f"[Master] FAIL worker [{w_id}] sent a result for {sid} that did "
-                  f"not pass verification. NOT written to files.")
+            log.event(f"[Master] FAIL worker [{w_id}] sent a result for {sid} that did "
+                      f"not pass verification. NOT written to files.",
+                      event="submit.verify_failed", level="warn", task=sid, worker=w_id,
+                      code=verdict.get("code", rc.OK))
             ctx.requeue_or_fail(task_data, verdict["reason"])
             return {"status": "rejected", "reason": verdict["reason"],
                     "code": verdict.get("code", rc.OK)}
@@ -183,7 +192,9 @@ def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
     issued, task_data, why, why_code = ctx.ready_binding(payload, sid)
     if why:
         state.ready_unmark(key)
-        print(f"[Master] FAIL ready result {sid} from {w_id}: {why}")
+        log.event(f"[Master] FAIL ready result {sid} from {w_id}: {why}",
+                  event="submit.ready_unbound", level="warn", task=sid, worker=w_id,
+                  code=why_code)
         return {"status": "rejected", "reason": why, "code": why_code}
 
     payload["seed"] = issued["seed"]
@@ -206,8 +217,10 @@ def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
             # the reason so a retry does not run CP2K and generation again.
             state.ready_reject(key, verdict["reason"])
             state.ready_unmark(key)
-            print(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
-                  f"{verdict['reason']}")
+            log.event(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
+                      f"{verdict['reason']}",
+                      event="submit.ready_rejected", level="warn", task=sid, worker=w_id,
+                      code=verdict.get("code", rc.OK))
             return {"status": "rejected", "reason": verdict["reason"],
                     "code": verdict.get("code", rc.OK)}
 
@@ -220,8 +233,10 @@ def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
                                           ctx.chain.next_seq(ctx.cfg["output_dir"]))
             if tip != issued["prev_id"]:
                 state.ready_unmark(key)
-                print(f"[Master] FAIL ready result {sid}: the head moved, "
-                      f"block not assembled")
+                log.event(f"[Master] FAIL ready result {sid}: the head moved, "
+                          f"block not assembled",
+                          event="submit.stale_head", level="warn", task=sid,
+                          code=rc.HEAD_MISMATCH)
                 return {"status": "stale",
                         "reason": ctx.tr("the master head changed during "
                                          "verification"),
@@ -238,12 +253,15 @@ def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
             # the worker gets noblock and carries the work to another master
             # (audit 10, M2).
             state.ready_unmark(key)
-            print(f"[Master] FAIL ready result {sid}: block not assembled - noblock")
+            log.event(f"[Master] FAIL ready result {sid}: block not assembled - noblock",
+                      event="submit.noblock", level="warn", task=sid, worker=w_id)
             return {"status": "noblock", "kept": kept,
                     "reason": block_info.get("reason") or ctx.tr("block not assembled")}
 
-        print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
-              f"block {block_info.get('block')}")
+        log.event(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
+                  f"block {block_info.get('block')}",
+                  event="submit.accept_ready", task=sid, worker=w_id,
+                  block=block_info.get("block"))
         return acceptance.accepted_response(
             verdict, block_info, kept,
             reason_if_no_block=ctx.tr("block not assembled"))

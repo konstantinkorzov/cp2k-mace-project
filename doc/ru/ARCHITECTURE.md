@@ -60,6 +60,28 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
   не читают `CONFIG` и окружение.
 - Одна сущность — один способ её достать: алиасов между `main` и модулями нет.
 
+## Логи
+
+Одна строка — одно событие, из `dftnet/core/log.py`:
+
+```
+log.event("[Master] OK ready result ...", event="submit.accept",
+          worker=w_id, task=sid)
+```
+
+По умолчанию печатается та же фраза, что оператор видел и раньше.
+`CP2K_LOG_JSON=1` превращает каждую строку в один NDJSON-объект (`ts`, `level`,
+`event`, `code`, поля, `msg`), так что длинный прогон грепают и считают, а не
+читают; `CP2K_LOG_LEVEL=warn` убирает info-строки. Имена событий — стабильные
+точечные идентификаторы (`submit.accept`, `reorg.switched`, `task.issued`,
+`mempool.trimmed`): поиск по логу — запрос, а не догадка. Лог не бросает
+исключений: сбойное поле деградирует в `str()`, сбойный поток игнорируется.
+
+`test/test_logs.py` не даёт вырасти числу `print()` в `src/` и падает на
+модуле, где `print()` соседствует с общим сливом. Миграция идёт по частям:
+решающие модули (submit, blocks, sync, tasks, mempool, blobs, policy, роуты)
+переведены, остальной `src/` пока печатает.
+
 ## Ratchet архитектуры
 
 `test/test_architecture.py` падает, если `src/master/main.py` вырос, функция стала
@@ -79,4 +101,5 @@ docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_secure.py
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/check_project.py --no-cp2k'
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_imports.py'
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_architecture.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_logs.py'
 ```

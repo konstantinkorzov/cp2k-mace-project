@@ -14,6 +14,7 @@ import json
 import os
 
 from .. import chain
+from ..core import log
 from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
 
@@ -40,7 +41,7 @@ def app_config() -> dict:
     return _APP_CONFIG
 
 
-def load(cfg, results_root: str, *, tr, log=print):
+def load(cfg, results_root: str, *, tr):
     """Fill cfg with every derived value for this system.
 
     results_root is where blocks, frames, the wallet db and the logs live; it is
@@ -128,7 +129,8 @@ def load(cfg, results_root: str, *, tr, log=print):
                 cfg["peers"] = list(cfg["peers"]) + [p for p in extra
                                                      if p not in cfg["peers"]]
         except Exception as e:  # noqa: BLE001
-            log(f"[Master] WARN {tr('could not read')} {cfg['peers_file']}: {e}")
+            log.event(f"[Master] WARN {tr('could not read')} {cfg['peers_file']}: {e}",
+                      event="config.peers_unreadable", level="warn")
     cfg.setdefault("coinbase_confirmations", chain.DEFAULT_CONFIRMATIONS)
     cfg["failed_ids_file"] = os.path.join(
         element_dir, f"{cfg['element']}_failed_ids.txt")

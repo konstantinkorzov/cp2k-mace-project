@@ -15,6 +15,7 @@ import re
 import tempfile
 from typing import Any, Callable
 
+from ..core import log
 from ..protocol import consensus
 
 PREV_ID_RE = re.compile(r"[0-9a-f]{64}")
@@ -233,25 +234,35 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
     if e_claim is not None:
         try:
             d = abs(float(e_claim) - float(res["energy_ev"]))
-            print(f"  [Master] telemetry: E_worker - E_master = {d:.6f} eV")
+            log.event(f"  [Master] telemetry: E_worker - E_master = {d:.6f} eV",
+                      event="accept.telemetry", delta_ev=round(d, 6))
             if d > tol_energy_ev:
-                print("  [Master] ! the worker claimed another energy, "
-                      "but data comes from the master")
+                log.event("  [Master] ! the worker claimed another energy, "
+                          "but data comes from the master",
+                          event="accept.telemetry_mismatch", level="warn",
+                          delta_ev=round(d, 6), tol_ev=tol_energy_ev)
         except (TypeError, ValueError):
             pass
-    print(f"  [Master] 1. state read: nao={head['nao']}, "
-          f"columns={head['columns']}, size={head['size']}")
-    print(f"  [Master] 2. SCF converged in {(res.get('scf') or {}).get('steps')} "
-          f"steps (limit {scf_limit}), first row gradient={first.get('grad')}")
-    print(f"  [Master] 3. E = {res['energy_ev']:.6f} eV (computed by the master), "
-          f"n_elec={info.get('nelec')}")
+    log.event(f"  [Master] 1. state read: nao={head['nao']}, "
+              f"columns={head['columns']}, size={head['size']}",
+              event="accept.state_read", nao=head["nao"], size=head["size"])
+    log.event(f"  [Master] 2. SCF converged in {(res.get('scf') or {}).get('steps')} "
+              f"steps (limit {scf_limit}), first row gradient={first.get('grad')}",
+              event="accept.scf", steps=(res.get("scf") or {}).get("steps"),
+              limit=scf_limit, first_gradient=first.get("grad"))
+    log.event(f"  [Master] 3. E = {res['energy_ev']:.6f} eV (computed by the master), "
+              f"n_elec={info.get('nelec')}",
+              event="accept.energy", energy_ev=round(float(res["energy_ev"]), 6),
+              n_elec=info.get("nelec"))
     gap, mag = res.get("gap"), res.get("mag")
     gap_s = f"{gap:.4f}" if gap is not None else "n/a"
     mag_s = f"{mag:.4f}" if mag is not None else "n/a"
     bind_s = f"{e_bind:.6f}" if e_bind is not None else "n/a"
-    print(f"  [Master] 4. gap = {gap_s} eV | MagMom = {mag_s} μB | "
-          f"E_binding/atom = {bind_s} eV")
-    print("  [Master] Verdict: PASS")
+    log.event(f"  [Master] 4. gap = {gap_s} eV | MagMom = {mag_s} μB | "
+              f"E_binding/atom = {bind_s} eV",
+              event="accept.observables", gap_ev=gap_s, mag_mub=mag_s,
+              binding_ev=bind_s)
+    log.event("  [Master] Verdict: PASS", event="accept.verdict", verdict="pass")
 
 
 def compare_numbers(claimed, mine, tol):

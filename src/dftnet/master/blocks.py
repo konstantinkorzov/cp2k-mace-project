@@ -20,6 +20,7 @@ import time
 from typing import Any
 
 from .. import chain
+from ..core import log
 from ..protocol import consensus
 from ..worker import cp2k
 from . import acceptance
@@ -27,7 +28,7 @@ from . import states
 
 
 def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
-                         expected_n: int, log=print) -> list[str]:
+                         expected_n: int) -> list[str]:
     """Node-level gates for a foreign block header, before any blob or DFT.
 
     Chain identity must match what this node has pinned: composition, diameter,
@@ -72,8 +73,9 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
                         "match the chain - this is another chain")
     block_build = header.get("cp2k_build")
     if block_build != cfg.get("cp2k_build"):
-        log(f"[Master] block {seq} was computed by build {block_build!r}; "
-            f"verifying with mine {cfg.get('cp2k_build')!r}")
+        log.event(f"[Master] block {seq} was computed by build {block_build!r}; "
+                  f"verifying with mine {cfg.get('cp2k_build')!r}",
+                  event="block.foreign_build", seq=seq, build=block_build)
     return problems
 
 
@@ -146,7 +148,7 @@ class BlockBuildError(Exception):
 
 
 def prepare_state(cfg, task_data, payload, verdict, *, inline_max_bytes: int,
-                  tr, log=print):
+                  tr):
     """Store the verified state as a blob; returns (sha, rel) or raises.
 
     The state source is ONLY what the acceptance check verified: a substituted
@@ -160,12 +162,14 @@ def prepare_state(cfg, task_data, payload, verdict, *, inline_max_bytes: int,
     if re.fullmatch(r"[0-9a-f]{64}", checked_sha):
         wfn_path = states.incoming_path(chain_dir, checked_sha)
     if wfn_path is None:
-        wfn_bytes = states.decode_wfn_b64(payload, inline_max_bytes, log)
+        wfn_bytes = states.decode_wfn_b64(payload, inline_max_bytes)
         if wfn_bytes is None:
-            log("[Master] ! no verified state file - block not created")
+            log.event("[Master] ! no verified state file - block not created",
+                      event="block.no_state_file", level="warn")
             raise BlockBuildError(tr("no verified state file"))
         if checked_sha and hashlib.sha256(wfn_bytes).hexdigest() != checked_sha:
-            log("[Master] ! the state in the block does not match the verified one")
+            log.event("[Master] ! the state in the block does not match the verified one",
+                      event="block.state_mismatch", level="warn")
             raise BlockBuildError(tr("the block state does not match the verified one"))
 
     with tempfile.TemporaryDirectory(prefix="chain_block_") as td:
@@ -176,13 +180,14 @@ def prepare_state(cfg, task_data, payload, verdict, *, inline_max_bytes: int,
         # store_blob compresses itself (if it saves space) and hashes UNCOMPRESSED bytes
         state_sha, state_rel = chain.store_blob(chain_dir, wfn_path)
     if checked_sha and state_sha != checked_sha:
-        log(f"[Master] FAIL block state {state_sha[:12]}... != verified "
-            f"{checked_sha[:12]}... - block not created")
+        log.event(f"[Master] FAIL block state {state_sha[:12]}... != verified "
+                  f"{checked_sha[:12]}... - block not created",
+                  event="block.state_sha_mismatch", level="error")
         raise BlockBuildError(tr("the block state does not match the verified one"))
     return state_sha, state_rel
 
 
-def check_chain(cfg, chain_mod, *, tr, log=print) -> int:
+def check_chain(cfg, chain_mod, *, tr) -> int:
     """Refuse to build on a chain that peers would reject; returns the next seq."""
     chain_dir = cfg["output_dir"]
     # A broken block means a wrong UTXO view: our block would be built but
@@ -190,8 +195,9 @@ def check_chain(cfg, chain_mod, *, tr, log=print) -> int:
     broken = [p for p in chain_mod.BROKEN_BLOCKS
               if os.path.dirname(p) == chain_mod.blocks_dir(chain_dir)]
     if broken:
-        log(f"[Master] FAIL unreadable blocks ({len(broken)}), not assembling a block: "
-            f"{os.path.basename(broken[0])}; run verify_chain")
+        log.event(f"[Master] FAIL unreadable blocks ({len(broken)}), not assembling a block: "
+                  f"{os.path.basename(broken[0])}; run verify_chain",
+                  event="block.broken_chain", level="error", count=len(broken))
         raise BlockBuildError(tr("the chain has an unreadable block"))
 
     seq = chain_mod.next_seq(chain_dir)
@@ -201,8 +207,9 @@ def check_chain(cfg, chain_mod, *, tr, log=print) -> int:
     pinned = chain_mod.chain_diameter(chain_dir)
     if pinned is not None and str(pinned) != consensus.canonical_diameter_text(
             cfg.get("atom_diameter") or 2.0):
-        log(f"[Master] FAIL atom_diameter in config "
-            f"{cfg.get('atom_diameter')} != {pinned} (as in the chain)")
+        log.event(f"[Master] FAIL atom_diameter in config "
+                  f"{cfg.get('atom_diameter')} != {pinned} (as in the chain)",
+                  event="block.diameter_mismatch", level="error")
         raise BlockBuildError(f"atom_diameter {cfg.get('atom_diameter')} != {pinned}")
     return seq
 
@@ -224,23 +231,26 @@ def quarantine(chain_dir: str, path: str) -> str | None:
         return None
 
 
-def master_key(wallet, *, tr, log=print):
+def master_key(wallet, *, tr):
     """The master's latest key; raises when the wallet is locked or empty."""
     if wallet is None:
-        log("[Master] ! master wallet is locked - block not created")
+        log.event("[Master] ! master wallet is locked - block not created",
+                  event="block.wallet_locked", level="error")
         raise BlockBuildError(tr("master wallet is not unlocked"))
     latest = wallet.latest_key()
     if latest is None:
-        log("[Master] ! the master has no keys - block not created")
+        log.event("[Master] ! the master has no keys - block not created",
+                  event="block.no_keys", level="error")
         raise BlockBuildError(tr("the master has no keys"))
     return latest
 
 
-def reward_address(worker_address, *, log=print):
+def reward_address(worker_address):
     """A worker is paid only to a valid bech32 address (a typo must be caught)."""
     if worker_address and not chain.is_address(str(worker_address)):
-        log(f"[Master] ! worker address {worker_address!r} does not look like an address - "
-            "the reward is not paid")
+        log.event(f"[Master] ! worker address {worker_address!r} does not look like an address - "
+                  "the reward is not paid",
+                  event="block.bad_address", level="warn")
         return None
     return worker_address
 
@@ -248,7 +258,7 @@ def reward_address(worker_address, *, log=print):
 def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
                          registered_workers, info, tr, inline_max_bytes,
                          multiplicity, drain_mempool, blob_mark_used,
-                         mempool_commit, log=print) -> str | None:
+                         mempool_commit) -> str | None:
     """
     Puts the verified result into a blockchain block: blob + signed UTXO transactions.
 
@@ -264,7 +274,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     try:
         state_sha, state_rel = prepare_state(
             cfg, task_data, payload, verdict,
-            inline_max_bytes=inline_max_bytes, tr=tr, log=log)
+            inline_max_bytes=inline_max_bytes, tr=tr)
     except BlockBuildError as e:
         fail(e.reason)
         return None
@@ -273,12 +283,12 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     w_id = payload.get("worker_id")
 
     try:
-        latest = master_key(wallet, tr=tr, log=log)
+        latest = master_key(wallet, tr=tr)
     except BlockBuildError as e:
         fail(e.reason)
         return None
     try:
-        seq = check_chain(cfg, chain_mod, tr=tr, log=log)
+        seq = check_chain(cfg, chain_mod, tr=tr)
     except BlockBuildError as e:
         fail(e.reason)
         return None
@@ -290,7 +300,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     # output), not a transfer from the master coins. As n grows the subsidy grows
     # with the work, while the master balance does not: it could not pay, and a
     # ready block of 200 atoms would never be built. The network pays, from new coins.
-    worker_address = reward_address(worker_address, log=log)
+    worker_address = reward_address(worker_address)
 
     # Lazy view: block assembly does not materialize the whole chain UTXO.
     # The mempool works on ITS OWN change layer - it never touches the index.
@@ -328,27 +338,32 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     if not v["ok"]:
         # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
         quarantine(cfg["output_dir"], path)
-        log("[Master] FAIL assembled block failed verification and is not published: "
-            + "; ".join(v["problems"][:3]))
+        log.event("[Master] FAIL assembled block failed verification and is not published: "
+                  + "; ".join(v["problems"][:3]),
+                  event="block.verify_failed", level="error")
         fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))
         return None
 
     # A blob counts as used only after a successful block check and write:
     # on a later refusal (quarantine) it must go to the GC (audit 16, L-03).
     blob_mark_used(state_rel)
-    log(f"[Master] block {os.path.basename(path)}: blob {state_sha[:12]}..., "
-        f"emission {total:d} (master "
-        f"{total - (worker_share if worker_address else 0):d}"
-        + (f", worker {worker_share:d} -> {str(worker_address)[:12]}..."
-           if worker_address else "")
-        + ")")
+    log.event(f"[Master] block {os.path.basename(path)}: blob {state_sha[:12]}..., "
+              f"emission {total:d} (master "
+              f"{total - (worker_share if worker_address else 0):d}"
+              + (f", worker {worker_share:d} -> {str(worker_address)[:12]}..."
+                 if worker_address else "")
+              + ")",
+              event="block.written", block=os.path.basename(path), emission=int(total),
+              worker_share=int(worker_share) if worker_address else 0)
     if mem_txs:
         # Mempool commit - only here: the block is already verified and on disk.
         mempool_commit(mem_txs)
-        log(f"[Master] mempool transactions included into the block: {len(mem_txs)} "
-            f"(fee {mem_fee:g})")
+        log.event(f"[Master] mempool transactions included into the block: {len(mem_txs)} "
+                  f"(fee {mem_fee:g})",
+                  event="block.mempool_included", count=len(mem_txs))
     if not worker_address:
-        log("[Master] WARN worker address is unknown - the whole emission went to the master")
+        log.event("[Master] WARN worker address is unknown - the whole emission went to the master",
+                  event="block.emission_to_master", level="warn")
     if info is not None:
         info["block"] = path
         info["seq"] = int(seq)
@@ -377,15 +392,15 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
         deep=deep)
 
 
-def isolated_atom_energy(cfg: dict, *, log=print) -> float | None:
+def isolated_atom_energy(cfg: dict) -> float | None:
     """Mean isolated-atom energy per atom, or None when CP2K cannot give it.
 
     Computed once at startup: frames carry E_binding, and a missing E_iso must be
     visible in the log instead of silently writing zero.
     """
-    log("\n" + "=" * 60)
-    log("ISOLATED ATOM ENERGY (for the binding energy)")
-    log("=" * 60)
+    log.event("\n" + "=" * 60, event="iso.banner")
+    log.event("ISOLATED ATOM ENERGY (for the binding energy)", event="iso.banner")
+    log.event("=" * 60, event="iso.banner")
     per_element = {}
     for sym, cnt in cfg["composition"].items():
         piece = dict(cfg)
@@ -394,17 +409,19 @@ def isolated_atom_energy(cfg: dict, *, log=print) -> float | None:
         piece["isolated_atom_energy_file"] = cfg["isolated_atom_energy_files"][sym]
         per_element[sym] = cp2k.calculate_isolated_atom_energy(piece)
     if not all(v is not None for v in per_element.values()):
-        log("[Master] E_iso not computed - E_binding will be missing in the frames")
+        log.event("[Master] E_iso not computed - E_binding will be missing in the frames",
+                  event="iso.energy_missing", level="warn")
         return None
     total = sum(per_element[s] * c for s, c in cfg["composition"].items())
     mean = total / cfg["formula_size"]
-    log(f"[Master] E_iso per element: {per_element}")
-    log(f"[Master] Mean E_iso per atom: {mean:.6f} eV")
+    log.event(f"[Master] E_iso per element: {per_element}",
+              event="iso.energy_per_element")
+    log.event(f"[Master] Mean E_iso per atom: {mean:.6f} eV",
+              event="iso.energy_mean", energy_ev=round(float(mean), 6))
     return mean
 
 
-def keep_best(meta_path: str, energy_ev: float, struct_id: str, key: str,
-              *, log=print) -> bool:
+def keep_best(meta_path: str, energy_ev: float, struct_id: str, key: str) -> bool:
     """True when the frame on disk is at least as good as the new one.
 
     One geometry keeps only the frame with the lowest energy: a cheaper
@@ -418,9 +435,11 @@ def keep_best(meta_path: str, energy_ev: float, struct_id: str, key: str,
             old = json.load(f)
         if old.get("energy_ev") is not None \
                 and energy_ev >= float(old["energy_ev"]) - 1e-6:
-            log(f"[Master] = {struct_id}: geometry {key} already exists with "
-                f"E={old['energy_ev']:.6f} eV, the new one is not better - "
-                f"keeping the old frame")
+            log.event(f"[Master] = {struct_id}: geometry {key} already exists with "
+                      f"E={old['energy_ev']:.6f} eV, the new one is not better - "
+                      f"keeping the old frame",
+                      event="frame.keep_old", struct_id=struct_id,
+                      energy_ev=round(float(old["energy_ev"]), 6))
             return True
     except Exception:  # noqa: BLE001
         return False

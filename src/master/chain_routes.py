@@ -12,7 +12,7 @@ import time
 from fastapi import HTTPException, Request
 
 from app import Announce, TxSubmit, app
-from dftnet.core import reasons as rc
+from dftnet.core import log, reasons as rc
 
 
 class ChainContext:
@@ -252,12 +252,15 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
     _CTX.save_mempool()
     if clash:
-        print(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
-              f"more expensive {tid[:12]}...")
+        log.event(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
+                  f"more expensive {tid[:12]}...",
+                  event="tx.replaced", count=len(clash), txid=tid[:12])
     if evicted:
-        print(f"[Master] mempool: cheap tx evicted {evicted[:12]}... "
-              f"(new fee {fee})")
-    print(f"[Master] tx {tid[:12]}... accepted into mempool (fee {fee})")
+        log.event(f"[Master] mempool: cheap tx evicted {evicted[:12]}... "
+                  f"(new fee {fee})",
+                  event="tx.evicted", level="warn", count=len(evicted), fee=fee)
+    log.event(f"[Master] tx {tid[:12]}... accepted into mempool (fee {fee})",
+              event="tx.accepted", txid=tid[:12], fee=fee)
     return {"status": "accepted", "txid": tid}
 
 
