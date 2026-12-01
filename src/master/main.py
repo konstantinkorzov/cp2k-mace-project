@@ -127,6 +127,7 @@ import chain_routes
 import guards
 import session_routes
 import task_routes
+import submit_routes
 import worker_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
@@ -2035,144 +2036,6 @@ def _ready_binding(payload: dict, sid: str):
     return issued, task_data, None, rc.OK
 
 
-@app.post("/submit-state")
-async def submit_state(request: Request, worker_id: str | None = None,
-                       session: str | None = None, struct_id: str = "",
-                       ticket: str | None = None):
-    """
-    State file acceptance as a stream (application/octet-stream).
-
-    wfn used to travel as base64 inside JSON: a 0.6 GB state became
-    0.8 GB of text parsed entirely into memory by both the worker and the master.
-    Here the body is written to disk in chunks, hashed on the fly and limited by
-    the state budget for the current cluster size.
-
-    Answer: {"status": "ok", "sha256": ..., "size": ...}. Then the worker sends
-    state_sha256 to /submit-result.
-    """
-    # Main path: a one-time ticket issued over the encrypted channel
-    # (POST /state-ticket checks the session and issues a 120 s ticket).
-    # The ticket is one-time and already proves the right to speak for worker_id,
-    # so the session is not required here - the worker does not send it.
-    if ticket:
-        resolved = _consume_state_ticket(ticket)
-        if not resolved:
-            raise HTTPException(status_code=403,
-                                detail=tr("ticket is invalid or expired"))
-        worker_id = resolved
-        rec = _STATE.registered_workers.get(worker_id)
-        if not rec:
-            raise HTTPException(status_code=400,
-                                detail=tr("unknown worker"))
-        rec["last_seen"] = time.time()
-    else:
-        # Without a ticket - only from this machine (panel, old client). Otherwise
-        # a session captured on the LAN would allow state upload.
-        if not _is_loopback_client(request):
-            raise HTTPException(
-                status_code=403,
-                detail=tr("state upload without a ticket is allowed only from "
-                          "loopback; a worker must get a ticket at "
-                          "POST /state-ticket"))
-        _auth_worker(worker_id, session)
-    if not isinstance(struct_id, str) or not STRUCT_ID_RE.match(struct_id):
-        raise HTTPException(status_code=400,
-                            detail=tr("invalid struct_id"))
-
-    _rate_limit("state", str(worker_id), STATE_RATE_SEC)
-    # n is the SAME function that issues tasks: with a composite system
-    # (formula_size = 5 for Al2O3) consensus without formula_size gives n 5 times
-    # smaller, and the upload limit (~n^2) is 25 times smaller than needed (audit 19, F-03).
-    n = int(taskqueue.stage_for_height(
-        chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)["n_atoms"])
-    client_ip = _client_ip(request)
-    # The quota remainder limits the stream BEFORE writing: otherwise a chunked upload
-    # without Content-Length wrote up to 15 GiB to disk and refused afterwards
-    # (audit 15, M-02). Quota windows are computed from the state size of the current
-    # system, not from fixed 2 GiB (audit 20, H-02).
-    base_limits = _state_limits(n)
-    left = _state_quota_left(str(worker_id), client_ip, n_atoms=n)
-    if left <= 0:
-        raise HTTPException(status_code=429,
-                            detail=tr("state upload quota exhausted"))
-    limit = min(consensus.max_state_bytes(n), left)
-    declared = request.headers.get("content-length")
-    if declared and declared.isdigit() and int(declared) > limit:
-        raise HTTPException(status_code=413,
-                            detail=trf("state file is larger than {limit} bytes "
-                                       "(state limit or quota remainder, n={n})",
-                                       limit=limit, n=n))
-    # Reserve the maximum under the lock: otherwise N parallel chunked uploads
-    # get the same remainder and together write N x limit (audit 16, L-02).
-    if not _state_quota_ok(str(worker_id), limit, ip=client_ip, n_atoms=n):
-        raise HTTPException(status_code=429,
-                            detail=tr("state upload quota exhausted"))
-    reserved = limit
-
-    try:
-        sha, total = await state_files.stream_to_incoming(
-            request.stream(), state_files.incoming_dir(CONFIG["output_dir"]),
-            limit=limit)
-    except state_files.UploadTooLarge:
-        _state_quota_refund(str(worker_id), reserved, client_ip)
-        raise HTTPException(status_code=413,
-                            detail=trf("state file is larger than {limit} bytes "
-                                       "(n={n})", limit=limit, n=n))
-    except state_files.UploadEmpty:
-        _state_quota_refund(str(worker_id), reserved, client_ip)
-        raise HTTPException(status_code=400, detail=tr("empty body"))
-    except Exception as e:  # noqa: BLE001
-        _state_quota_refund(str(worker_id), reserved, client_ip)
-        raise HTTPException(status_code=500, detail=str(e))
-
-    _incoming_sweep()
-    # Exactly total was charged: return the unused reserve.
-    if int(total) < reserved:
-        _state_quota_refund(str(worker_id), reserved - int(total), client_ip)
-    removed = _incoming_trim(max_bytes=base_limits[3])
-    if removed:
-        print(f"[Master] incoming: removed {removed} old uploads (directory limit)")
-    print(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
-          f"sha {sha[:12]}...")
-    return {"status": "ok", "sha256": sha, "size": total}
-
-
-@app.post("/submit-result")
-def submit_result(result: TaskResult):
-    """
-    The master does not trust the result: it takes the task off the books, then
-    verifies the payload and only after that writes files.
-
-    If the master is building the chain, the work is NOT queued and NOT
-    accepted: the worker gets busy and carries the result to another master.
-
-    ready=True - the worker already computed work for another master task and
-    brought the ready result here (after /work/height).
-    """
-    sid = result.struct_id
-    w_id = result.worker_id
-    if not isinstance(sid, str) or not STRUCT_ID_RE.match(sid):
-        return {"status": "rejected", "reason": tr("invalid struct_id")}
-    _auth_worker(w_id, result.session)
-    _rate_limit("submit", str(w_id))
-    _absorb_worker_masters(result.masters, str(w_id))
-
-    ctx = MasterContext(
-        cfg=CONFIG, state=_STATE, chain=chain_mod, lock=task_queue_lock,
-        busy=BUSY, verify=verify_state_payload, verify_slot=_verify_slot,
-        verify_busy=_VerifyBusy, persist=_persist_verified_state,
-        requeue_or_fail=_requeue_or_fail, mark_completed=_mark_completed,
-        catch_up=_catch_up_quick, task_timeout=_task_timeout,
-        soft_kinds=SOFT_REASON_KINDS, quota_ok=_verify_quota_ok,
-        quota_reason=_ready_quota_reason, ready_binding=_ready_binding,
-        http_error=lambda code, detail: HTTPException(status_code=code,
-                                                     detail=detail),
-        tr=tr, trf=trf)
-    if result.ready:
-        return submit_mod.accept_ready(ctx, result, sid, w_id)
-    return submit_mod.accept_normal(ctx, result, sid, w_id)
-
-
 # =====================================================================
 # MASTER NETWORK: chain synchronisation
 # =====================================================================
@@ -2996,6 +2859,30 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# Result and state submission live in submit_routes.py.
+submit_routes.use(submit_routes.SubmitContext(
+    cfg=CONFIG, state=_STATE, struct_id_re=STRUCT_ID_RE,
+    auth_worker=_auth_worker, rate_limit=_rate_limit,
+    absorb_masters=_absorb_worker_masters,
+    master_context=lambda: MasterContext(
+        cfg=CONFIG, state=_STATE, chain=chain_mod, lock=task_queue_lock,
+        busy=BUSY, verify=verify_state_payload, verify_slot=_verify_slot,
+        verify_busy=_VerifyBusy, persist=_persist_verified_state,
+        requeue_or_fail=_requeue_or_fail, mark_completed=_mark_completed,
+        catch_up=_catch_up_quick, task_timeout=_task_timeout,
+        soft_kinds=SOFT_REASON_KINDS, quota_ok=_verify_quota_ok,
+        quota_reason=_ready_quota_reason, ready_binding=_ready_binding,
+        http_error=lambda code, detail: HTTPException(status_code=code,
+                                                     detail=detail),
+        tr=tr, trf=trf),
+    consume_ticket=_consume_state_ticket, is_loopback=_is_loopback_client,
+    client_ip=_client_ip, state_rate_sec=STATE_RATE_SEC,
+    state_limits=_state_limits, quota_left=_state_quota_left,
+    quota_ok=_state_quota_ok, quota_refund=_state_quota_refund,
+    incoming_sweep=_incoming_sweep, incoming_trim=_incoming_trim,
+    tr=tr, trf=trf))
 
 
 # Task issuing (/get-task) lives in task_routes.py.

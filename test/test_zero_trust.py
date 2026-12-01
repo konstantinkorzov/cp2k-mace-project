@@ -478,7 +478,7 @@ def restart_tests():
         wrong = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
                  "species": issued["species"],
                  "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        bad = main.submit_result(main.TaskResult(
+        bad = submit_routes.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id=issued["struct_id"],
             success=True, data=wrong))
         check("substituted geometry is rejected before CP2K",
@@ -492,12 +492,12 @@ def restart_tests():
                 "species": issued["species"],
                 "energy_ev": -2614.38,
                 "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        resp = main.submit_result(main.TaskResult(worker_id=wid, session=sess,
+        resp = submit_routes.submit_result(main.TaskResult(worker_id=wid, session=sess,
                                                   struct_id=issued["struct_id"],
                                                   success=True, data=good))
         check("submit-result accepted the state", resp["status"] == "accepted", str(resp))
 
-        unknown = main.submit_result(main.TaskResult(
+        unknown = submit_routes.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="n2_d3_0008",
             success=True, data=good))
         check("a result for an unknown task is not accepted",
@@ -513,7 +513,7 @@ def restart_tests():
         free = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
                 "species": issued2["species"],
                 "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        free_resp = main.submit_result(main.TaskResult(
+        free_resp = submit_routes.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id=issued2["struct_id"],
             success=True, data=free))
         check("substituted geometry is rejected without any templates",
@@ -1180,7 +1180,7 @@ def busy_tests():
         main.BUSY.set()
         payload = {"geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]],
                    "n_atoms": 2, "wfn_b64": "AA=="}
-        busy = main.submit_result(main.TaskResult(worker_id=wid, session=sess,
+        busy = submit_routes.submit_result(main.TaskResult(worker_id=wid, session=sess,
                                                   struct_id=sid,
                                                   success=True, data=payload))
         check("submit on a busy master -> busy", busy.get("status") == "busy", busy)
@@ -1208,7 +1208,7 @@ def busy_tests():
                          "prev_id": issued_r["prev_id"], "nonce": 31337,
                          "wfn_b64": "AA=="}
         main.BUSY.clear()
-        ready = main.submit_result(main.TaskResult(
+        ready = submit_routes.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready", success=True,
             data=ready_payload, ready=True))
         # The master did not issue the task, and no block is assembled in the test
@@ -1220,7 +1220,7 @@ def busy_tests():
               "b_ready" not in master_state.completed_tasks)
 
         main.BUSY.set()
-        ready_busy = main.submit_result(main.TaskResult(
+        ready_busy = submit_routes.submit_result(main.TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready2", success=True,
             data=ready_payload, ready=True))
         check("ready on a busy master -> busy",
@@ -1466,7 +1466,7 @@ def ready_binding_tests():
                 "nonce": 424242, "wfn_b64": "AA=="}
 
         def submit(sid, data):
-            return main.submit_result(main.TaskResult(
+            return submit_routes.submit_result(main.TaskResult(
                 worker_id=wid, session=sess, struct_id=sid, success=True,
                 data=data, ready=True))
 
@@ -2932,7 +2932,7 @@ def audit5_tests():
 
         main.verify_state_payload = spy
         try:
-            main.submit_result(main.TaskResult(
+            submit_routes.submit_result(main.TaskResult(
                 worker_id=wid, session=sess, struct_id=issued_t["struct_id"],
                 success=True,
                 data={"worker_id": "worker_999",
@@ -3000,7 +3000,7 @@ def transport_ticket_tests():
 
     def call(request, **kw):
         try:
-            asyncio.run(main.submit_state(request, **kw))
+            asyncio.run(submit_routes.submit_state(request, **kw))
             return 200
         except main.HTTPException as e:
             return e.status_code
@@ -3637,7 +3637,7 @@ def audit6_tests():
             "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
         main._write_chain_block = lambda *a, **k: None      # block NOT assembled
         try:
-            r = main.submit_result(main.TaskResult(
+            r = submit_routes.submit_result(main.TaskResult(
                 worker_id=wid, session=sess, struct_id=issued["struct_id"],
                 success=True, data={"geometry": issued["geometry"],
                                     "species": issued["species"]}))
@@ -4901,7 +4901,7 @@ def worker_registry_tests():
         check("a task is not issued without a session",
               getattr(e, "status_code", None) == 403, str(e))
     try:
-        main.submit_result(main.TaskResult(worker_id=r2["worker_id"],
+        submit_routes.submit_result(main.TaskResult(worker_id=r2["worker_id"],
                                            struct_id="reg_0002",
                                            success=False, data={}))
         check("a result is not accepted without a session", False)
@@ -5064,7 +5064,7 @@ def audit18_tests():
             data = {"error": True, "message": "boom"}
             if kind is not None:
                 data["reason_kind"] = kind
-            main.submit_result(main.TaskResult(
+            submit_routes.submit_result(main.TaskResult(
                 worker_id=wid, session=sess, struct_id=task["struct_id"],
                 success=False, data=data))
             return task
@@ -5371,7 +5371,7 @@ def audit19_tests():
                        "species": ["Cu", "Cu"]}
 
             def submit():
-                return main.submit_result(main.TaskResult(
+                return submit_routes.submit_result(main.TaskResult(
                     worker_id=reg["worker_id"], session=reg["session"],
                     struct_id="T19", success=True,
                     data=dict(payload), ready=True))
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6274,6 +6274,7 @@ def run():
     import guards
     import session_routes
     import task_routes
+    import submit_routes
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain
