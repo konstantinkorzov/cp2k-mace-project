@@ -1308,15 +1308,8 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
                                utxo=utxo_before)
     if not v["ok"]:
-        # Do not leave .bad next to blocks (grows forever): move it to
-        # quarantine/<date>/ for forensics; _quarantine_sweep cleans it up.
-        try:
-            qdir = os.path.join(CONFIG["output_dir"], "quarantine",
-                                time.strftime("%Y%m%d", time.gmtime()))
-            os.makedirs(qdir, exist_ok=True)
-            os.replace(path, os.path.join(qdir, os.path.basename(path) + ".bad"))
-        except OSError:
-            pass
+        # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
+        block_assembly.quarantine(CONFIG["output_dir"], path)
         print("[Master] FAIL assembled block failed verification and is not published: "
               + "; ".join(v["problems"][:3]))
         _fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))

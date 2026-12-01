@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import tempfile
+import time
 
 from .. import chain
 from ..protocol import consensus
@@ -149,3 +150,20 @@ def check_chain(cfg, chain_mod, *, tr, log=print) -> int:
             f"{cfg.get('atom_diameter')} != {pinned} (as in the chain)")
         raise BlockBuildError(f"atom_diameter {cfg.get('atom_diameter')} != {pinned}")
     return seq
+
+
+def quarantine(chain_dir: str, path: str) -> str | None:
+    """Move a block that failed its own check out of the chain (forensics).
+
+    Do not leave .bad next to blocks (grows forever): the file goes to
+    quarantine/<date>/ and the background sweep removes old days.
+    """
+    try:
+        qdir = os.path.join(chain_dir, "quarantine",
+                            time.strftime("%Y%m%d", time.gmtime()))
+        os.makedirs(qdir, exist_ok=True)
+        dest = os.path.join(qdir, os.path.basename(path) + ".bad")
+        os.replace(path, dest)
+        return dest
+    except OSError:
+        return None
