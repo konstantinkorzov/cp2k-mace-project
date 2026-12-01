@@ -184,7 +184,10 @@ src/entrypoints/     # тонкие запускалки
       Сделано (срез 1, коммит c12bf97): чистые части ответа в `acceptance.py`
       (`accepted_response` для обеих веток, `failure_reason`). Осталось: вынести
       саму приёмку/запись — упирается в `MasterContext` (P2).
-- [ ] `_accept_peer_block` (254) → проверки пира + применение блока.
+- [x] `_accept_peer_block` (254→144) → проверки пира + применение блока
+      (**сделано**, коммиты 5b2b4e2 (гейты заголовка в `blocks.peer_header_problems`)
+      и 026737d (числа в `acceptance.recompute_mismatch` / `compare_numbers`),
+      baseline 0d4b3dd). Под локом остались только запись блока и учёт blob.
 - [x] `verify_state_payload` (222→139) → `master/acceptance.py`
       (**сделано**, коммит 1a66cd3, baseline 1a0a957): чистые части —
       `resolve_species`, `state_file`, `restart_consistency`, `verdict_payload`,
@@ -204,8 +207,8 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5210 строк, 23 алиаса, 23 обёртки, max 254,
-      функций > 150 — 3).
+      успешного коммита (сейчас: 5075 строк, 23 алиаса, 23 обёртки, max 245,
+      функций > 150 — 2).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
