@@ -42,7 +42,8 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
 | Uploaded state files | `dftnet/master/states.py` |
 | Block assembly and write | `dftnet/master/blocks.py` |
 | Acceptance rules (multiplicity, ready keys) | `dftnet/master/acceptance.py` |
-| HTTP routes, models, wiring | `src/master/main.py` (shrinking) |
+| HTTP routes, wiring | `src/master/main.py` (shrinking) |
+| FastAPI app object, request bodies | `src/master/app.py` |
 | Panel | `src/webserver/` |
 
 ## Invariants

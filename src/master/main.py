@@ -55,7 +55,6 @@ except Exception:         # noqa: BLE001
     class Request:        # noqa: D101
         pass
 import uvicorn
-from pydantic import BaseModel
 
 import warnings
 
@@ -122,6 +121,8 @@ import archive_maker
 import requests
 
 from config_loader import Config
+from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
+                 TaskResult, TxSubmit, WorkerRegistration, app)
 from i18n import tr, trf
 
 # The single master state object: task queues, worker registries, locks and
@@ -1001,7 +1002,6 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
 # =====================================================================
 # TASK QUEUE SERVER WITH WORKER NUMBERS
 # =====================================================================
-app = FastAPI()
 
 
 # ---------- encrypted transport master<->worker/master ----------
@@ -1724,14 +1724,6 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
                            max_soft=MAX_SOFT_ATTEMPTS,
                            requeue_always=requeue_always,
                            count_attempt=count_attempt)
-
-
-class WorkerRegistration(BaseModel):
-    name: str | None = None
-    pubkey_hash: str | None = None
-    public_key: str | None = None
-    nonce: str | None = None
-    signature: str | None = None
 
 
 # ---------- worker session: the right to speak for worker_id ----------
@@ -2475,20 +2467,6 @@ async def submit_state(request: Request, worker_id: str | None = None,
     print(f"[Master] state from {worker_id}: {struct_id}, {total} bytes, "
           f"sha {sha[:12]}...")
     return {"status": "ok", "sha256": sha, "size": total}
-
-
-class TaskResult(BaseModel):
-    worker_id: str
-    session: str | None = None   # issued on registration with a key signature
-    struct_id: str
-    success: bool
-    data: dict = None
-    ready: bool = False     # result is ready, the task was issued by another master
-    # The worker is a client without a port: together with a submission it sends
-    # the live masters it knows, so the network learns about them without separate gossip.
-    masters: list[str] | None = None
-
-
 
 
 @app.post("/submit-result")
@@ -3254,10 +3232,6 @@ def _announce_to_peers(height: int):
             pass
 
 
-class TxSubmit(BaseModel):
-    tx: dict
-
-
 def _tx_shape_problem(tx: dict) -> str | None:
     """Cheap check of transaction SHAPE before reading the chain.
 
@@ -3568,11 +3542,6 @@ def chain_blob(sha: str, request: Request = None):
     return FileResponse(path, media_type="application/octet-stream")
 
 
-class Announce(BaseModel):
-    height: int
-    element: str | None = None
-
-
 # ---------- sync: a single thread, no more than once per N seconds ----------
 # /chain/announce without auth: every request used to start its own sync thread,
 # and 300 requests per second gave 301 threads with sockets to a black hole.
@@ -3646,11 +3615,6 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
-
-
-class ConfigUpdate(BaseModel):
-    key: str
-    value: object
 
 
 @app.get("/admin/status")
@@ -3762,10 +3726,6 @@ def admin_chain(verify: bool = False, token: str | None = None):
     return result
 
 
-class PeerAdd(BaseModel):
-    url: str
-
-
 def _persist_peers(peers: list[str]):
     with open(CONFIG["peers_file"], "w", encoding="utf-8") as f:
         json.dump(peers, f, ensure_ascii=False, indent=2)
@@ -3844,11 +3804,6 @@ def admin_keys_new(token: str | None = None):
     key = CONFIG["wallet"].add_key()
     print(f"[Master] new key #{key['id']}: {key['address']}")
     return {"status": "ok", "key": key}
-
-
-class PasswordChange(BaseModel):
-    old: str
-    new: str
 
 
 @app.post("/admin/passwd")

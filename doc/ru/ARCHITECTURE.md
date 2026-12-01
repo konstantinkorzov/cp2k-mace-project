@@ -42,7 +42,8 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Загруженные state-файлы | `dftnet/master/states.py` |
 | Сборка и запись блока | `dftnet/master/blocks.py` |
 | Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |
-| HTTP-роуты, модели, сборка | `src/master/main.py` (сокращается) |
+| HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
+| Объект FastAPI, тела запросов | `src/master/app.py` |
 | Панель | `src/webserver/` |
 
 ## Инварианты
