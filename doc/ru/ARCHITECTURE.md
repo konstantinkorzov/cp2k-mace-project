@@ -42,6 +42,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Загруженные state-файлы | `dftnet/master/states.py` |
 | Сборка и запись блока | `dftnet/master/blocks.py` |
 | Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |
+| Проверка state-файла: пересчёт мастером, привязка геометрии, nao, вердикт | `dftnet/master/verification.py` |
 | HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
 | Живость пиров (последний ответ, ошибки) | `dftnet/master/peers.py` (`app_peers()`) |
 | HTTP к пирам и проверка подписи hello | `dftnet/master/peer_http.py` |

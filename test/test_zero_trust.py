@@ -406,43 +406,43 @@ def restart_tests():
         original_verify = cp2k_runner.verify_state_from_wfn
         cp2k_runner.verify_state_from_wfn = fake_verify_state
         cfg = app_cfg
-        main._NAO_TOTAL.clear()
+        verification.NAO_TOTAL.clear()
         task = {"struct_id": "n2_d3_0000", "task_index": 0, "n_atoms": 2, "dim": 3, "attempts": 0}
         A = [[0.0, 0.0, 0.0], [2.4, 0.0, 0.0]]
         payload = {"geometry": A, "energy_ev": -2614.38,
                    "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        v = main.verify_state_payload(cfg, task, payload)
+        v = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         check("an honest state is accepted", v["valid"], v.get("reason", ""))
         check("energy/forces from the master", v.get("energy_ev") == -2614.38 and v.get("forces_ev_ang"))
-        check("the system nao is trained (50 for Cu2)", main._NAO_TOTAL.get(("Cu", 2)) == 50,
-              str(main._NAO_TOTAL))
+        check("the system nao is trained (50 for Cu2)", verification.NAO_TOTAL.get(("Cu", 2)) == 50,
+              str(verification.NAO_TOTAL))
 
         # 5) "another element" state is caught before CP2K (by the trained nao)
         payload_other = {"geometry": A, "wfn_b64": base64.b64encode(open(p_other, "rb").read()).decode("ascii")}
-        v2 = main.verify_state_payload(cfg, task, payload_other)
+        v2 = verification.verify_state_payload(cfg, task, payload_other, ctx=VERIFY)
         check("nao from another task is rejected", not v2["valid"], v2.get("reason", ""))
 
         # 6) a non-converged state
         STATE_CONTROL["converged"] = False
-        v3 = main.verify_state_payload(cfg, task, payload)
+        v3 = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         check("a non-stationary state is rejected", not v3["valid"], v3.get("reason", ""))
         STATE_CONTROL["converged"] = True
 
         # 7) CP2K warned about an incompatible restart
         STATE_CONTROL["warnings"] = ["*** WARNING restart file not compatible ***"]
-        v4 = main.verify_state_payload(cfg, task, payload)
+        v4 = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         check("an incompatible restart warning = refusal", not v4["valid"])
         STATE_CONTROL["warnings"] = []
 
         # 8) the file size limit - the budget depends on n (consensus.max_state_bytes)
         _budget = main.consensus.max_state_bytes
         main.consensus.max_state_bytes = lambda n: 10
-        v5 = main.verify_state_payload(cfg, task, payload)
+        v5 = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         main.consensus.max_state_bytes = _budget
         check("an oversized file is rejected", not v5["valid"], v5.get("reason", ""))
 
         print("\n--- 16. Keep-best by geometry (MACE set) ---")
-        v = main.verify_state_payload(cfg, task, payload)
+        v = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         v["forces_ev_ang"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
         check("the first frame is accepted", main._persist_verified_state(task, payload, v) == "accepted")
         frame_files = os.listdir(app_cfg["frames_dir"])
@@ -1156,7 +1156,7 @@ def busy_tests():
 
     tmp = tempfile.mkdtemp(prefix="busy_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
-    old_verify, old_persist = main.verify_state_payload, main._persist_verified_state
+    old_verify, old_persist = verification.verify_state_payload, main._persist_verified_state
     old_get, old_post = worker.requests.get, worker.requests.post
     try:
         app_cfg.update({"output_dir": tmp, "element": "Cu"})
@@ -1193,8 +1193,7 @@ def busy_tests():
         check("on timeout the task returned to the queue",
               any(t["struct_id"] == sid for t in master_state.pending_tasks))
 
-        main.verify_state_payload = lambda cfg, task, payload, issued=None, \
-            quota_kind=None: {
+        verification.verify_state_payload = lambda *args, **kwargs: {
             "valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
             "state": {"scf": {"steps": 1}}}
         main._persist_verified_state = lambda t, p, v, block_info=None, sync=None: "accepted"
@@ -1279,7 +1278,7 @@ def busy_tests():
         check("the worker carries the work to another master",
               target == "http://p2" and res.get("status") == "accepted", target)
     finally:
-        main.verify_state_payload, main._persist_verified_state = old_verify, old_persist
+        verification.verify_state_payload, main._persist_verified_state = old_verify, old_persist
         main._reset_ready_quota()
         worker.requests.get, worker.requests.post = old_get, old_post
         main.BUSY.clear()
@@ -1417,10 +1416,10 @@ def master_geometry_tests():
               isinstance(chain_routes.peers_public().get("peers"), list))
 
         # --- H3: n_atoms cap before allocations and blockwise distance check ---
-        over = main.verify_state_payload(
+        over = verification.verify_state_payload(
             app_cfg,
             {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
-            {"geometry": [[0.0, 0.0, 0.0]]})
+            {"geometry": [[0.0, 0.0, 0.0]]}, ctx=VERIFY)
         check("n_atoms above the cap is rejected before allocations",
               not over["valid"] and over.get("code") == reasons.N_ATOMS_OUT_OF_RANGE,
               over)
@@ -1443,7 +1442,7 @@ def ready_binding_tests():
     tmp = tempfile.mkdtemp(prefix="ready_")
     saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "frames_dir", "verified_ids_file")}
-    old_write, old_verify = main._write_chain_block, main.verify_state_payload
+    old_write, old_verify = main._write_chain_block, verification.verify_state_payload
     old_quota = limits.ready_quota_per_hour
     blocks = []
     try:
@@ -1488,7 +1487,7 @@ def ready_binding_tests():
         # the correct frame: the CP2K run is stubbed, block writing is patched.
         # The quota is now charged inside verify_state_payload (audit-13, H-1),
         # so the mock imitates it.
-        def fake_verify(cfg, task, payload, issued=None, quota_kind=None):
+        def fake_verify(cfg, task, payload, issued=None, quota_kind=None, *, ctx=None):
             if quota_kind and not main._verify_quota_ok(
                     str(payload.get("worker_id") or ""), quota_kind):
                 return {"valid": False, "quota": True,
@@ -1496,7 +1495,7 @@ def ready_binding_tests():
             return {"valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
                     "state": {"scf": {"steps": 1}}}
 
-        main.verify_state_payload = fake_verify
+        verification.verify_state_payload = fake_verify
 
         def fake_write(task_data, payload, verdict, info=None, sync=None):
             blocks.append((task_data.get("_nonce"), task_data.get("dim"),
@@ -1539,7 +1538,7 @@ def ready_binding_tests():
               last)
     finally:
         main._write_chain_block = old_write
-        main.verify_state_payload = old_verify
+        verification.verify_state_payload = old_verify
         limits.ready_quota_per_hour = old_quota
         main._reset_ready_quota()
         master_state.completed_tasks.clear()
@@ -2925,13 +2924,13 @@ def audit5_tests():
                                    "attempts": 0})
         issued_t = task_routes.get_task(wid, session=sess)["task"]
         captured = {}
-        real_vsp = main.verify_state_payload
+        real_vsp = verification.verify_state_payload
 
-        def spy(cfg_, task_, payload_, issued_=None, **kw):
+        def spy(cfg_, task_, payload_, issued_=None, quota_kind=None, **kw):
             captured.update(payload_)
             return {"valid": False, "reason": "test: stop here"}
 
-        main.verify_state_payload = spy
+        verification.verify_state_payload = spy
         try:
             submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=issued_t["struct_id"],
@@ -2940,7 +2939,7 @@ def audit5_tests():
                       "geometry": issued_t["geometry"],
                       "species": issued_t["species"]}))
         finally:
-            main.verify_state_payload = real_vsp
+            verification.verify_state_payload = real_vsp
         check("L3: worker_id from the body does not change the author of the work",
               captured.get("worker_id") == wid, captured.get("worker_id"))
     finally:
@@ -3563,10 +3562,10 @@ def audit6_tests():
               main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
         big = base64.b64encode(b"x" * (9 * 1024 * 1024)).decode("ascii")
         check("F3: a large base64 state is not decoded",
-              main._decode_wfn_b64({"wfn_b64": big}) is None)
+              verification.decode_inline({"wfn_b64": big}, main.INLINE_STATE_MAX_BYTES) is None)
         small = base64.b64encode(b"wfn" * 10).decode("ascii")
         check("F3: a small base64 state passes",
-              main._decode_wfn_b64({"wfn_b64": small}) == b"wfn" * 10)
+              verification.decode_inline({"wfn_b64": small}, main.INLINE_STATE_MAX_BYTES) == b"wfn" * 10)
 
         # ---------- F4: an output without an address ----------
         os.makedirs(edir, exist_ok=True)
@@ -3628,8 +3627,8 @@ def audit6_tests():
         master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
                                    "attempts": 0})
         issued = task_routes.get_task(wid, session=sess)["task"]
-        old_verify, old_write = main.verify_state_payload, main._write_chain_block
-        main.verify_state_payload = lambda *a, **k: {
+        old_verify, old_write = verification.verify_state_payload, main._write_chain_block
+        verification.verify_state_payload = lambda *a, **k: {
             "valid": True, "reason": "", "energy_ev": -1.0, "gap": None,
             "mag": None, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2, "props": {},
             "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
@@ -3640,7 +3639,7 @@ def audit6_tests():
                 success=True, data={"geometry": issued["geometry"],
                                     "species": issued["species"]}))
         finally:
-            main.verify_state_payload, main._write_chain_block = old_verify, old_write
+            verification.verify_state_payload, main._write_chain_block = old_verify, old_write
         check("F7: without a block the status is noblock, not accepted",
               r.get("status") == "noblock", r)
 
@@ -5349,7 +5348,7 @@ def audit19_tests():
         app_cfg["output_dir"] = empty
         calls = {"n": 0}
         saved_issue = master_geometry.issue_geometry
-        saved_vsp = main.verify_state_payload
+        saved_vsp = verification.verify_state_payload
 
         def fake_issue(task, chain_dir=None, cfg=None, retries=None):
             calls["n"] += 1
@@ -5360,7 +5359,7 @@ def audit19_tests():
                     "prev_id": chain.ZERO_HASH}
 
         master_geometry.issue_geometry = fake_issue
-        main.verify_state_payload = lambda *a, **k: {"valid": False,
+        verification.verify_state_payload = lambda *a, **k: {"valid": False,
                                                      "reason": "stub"}
         main._reset_ready_quota()
         try:
@@ -5383,7 +5382,7 @@ def audit19_tests():
                   r2.get("status") == "rejected" and calls["n"] == 1, (r1, r2))
         finally:
             master_geometry.issue_geometry = saved_issue
-            main.verify_state_payload = saved_vsp
+            verification.verify_state_payload = saved_vsp
             main._reset_ready_quota()
     finally:
         app_cfg["output_dir"] = saved_dir
@@ -6253,9 +6252,9 @@ def run(argv: list[str] | None = None) -> int:
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, limits, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
+    global app_cfg, bad_peers, state_q, quota, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, blobs, acceptance, frames
+    global taskqueue, state_files, blobs, acceptance, frames, verification
     global TaskResult, TxSubmit, WorkerRegistration
     import admin_routes
     import chain_routes
@@ -6284,6 +6283,7 @@ def run(argv: list[str] | None = None) -> int:
         state_quota,
         sync,
         taskqueue,
+        verification,
     )
     from dftnet.master import geometry as master_geometry
     from dftnet.master import states as state_files
@@ -6300,6 +6300,12 @@ def run(argv: list[str] | None = None) -> int:
     # The live node limits: one object (policy.NodeLimits), not a dozen module
     # globals of the entry point. Tests change a field and restore it.
     limits = policy.app_limits()
+    # State verification lives in dftnet/master/verification.py; the master's
+    # callbacks (quota, translations) are wired here the same way main does it.
+    VERIFY = verification.VerificationContext(
+        tr=main.tr, trf=main.trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
+        tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=main._verify_quota_ok,
+        quota_reason=main._ready_quota_reason)
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

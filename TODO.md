@@ -77,11 +77,18 @@
       `main.LIMITS = policy.app_limits(CONFIG)`, админ-API меняет поля на месте
       (`LIMITS.update`). В тестах 71 ссылка `main.X` → `limits.x`, где
       `limits = policy.app_limits()` — тот же живой объект.
-- [ ] Остаток `main.*` в тестах (~110 имён): это почти целиком функции-обёртки
-      (`_verify_quota_ok` 24, `verify_state_payload` 22, `_register_worker` 22,
-      `_reset_ready_quota` 21, `_state_quota_ok` 15, `_accept_peer_block` 11...).
-      Их лечит не объект, а перенос владельца: квоты — в `quotas`/`state_quota`,
-      регистрация — в `master/workers.py`, приём блока — в `master/sync.py`.
+- [x] `verify_state_payload` вынесен в `dftnet/master/verification.py` вместе с
+      `stale_reason`, `same_geometry`, `decode_inline` и таблицей `NAO_TOTAL`.
+      Зависимости мастера приходят через `VerificationContext` (tr/trf, лимит
+      inline, допуск, пара квот), который сам вызывается — то есть годится в
+      `MasterContext.verify`. `main.py` −180 строк; 22 ссылки в тестах →
+      `verification.*`, там же нашли две ошибки типов (`state_file` может
+      вернуть `None`) — закрыты проверкой, а не assert.
+- [ ] Остаток `main.*` в тестах (~118 имён / 406 ссылок): это почти целиком
+      функции-обёртки (`_verify_quota_ok` 25, `_register_worker` 22,
+      `_reset_ready_quota` 21, `_state_quota_ok` 15, `_accept_peer_block` 11).
+      Дальше по одному владельцу: квоты → `quotas`/`state_quota`, регистрация →
+      `master/workers.py`, приём блока → `master/sync.py`.
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —

@@ -92,6 +92,7 @@ from dftnet.master import (
     state_quota,
     sync,
     taskqueue,
+    verification,
     workers,
 )
 from dftnet.master import blocks as block_assembly
@@ -502,19 +503,6 @@ def _load_id_set(path):
 # =====================================================================
 # ACCEPTANCE BY STATE FILE (-RESTART.wfn): the master computes everything itself
 # =====================================================================
-_NAO_TOTAL: dict[tuple[str, int], int] = {}
-
-
-def _decode_wfn_b64(payload: dict):
-    """Decodes the submitted state file from the payload (legacy inline path).
-
-    INLINE_STATE_MAX_BYTES limit: a large wfn must go as a stream through
-    /submit-state, otherwise one JSON body takes master memory several times
-    the state size (the string itself plus the decoded bytes).
-    """
-    return state_files.decode_wfn_b64(payload, INLINE_STATE_MAX_BYTES)
-
-
 # Quota limits for state uploads: without them one worker uploads gigabytes in minutes.
 STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 
@@ -644,180 +632,6 @@ def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
         except OSError:
             pass
     return removed
-
-
-def _stale_reason(n_atoms: int) -> str | None:
-    """In schedule mode work of an old size is not accepted."""
-    if not taskqueue.schedule_enabled(CONFIG):
-        return None
-    stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
-    if int(n_atoms) != int(stage["n_atoms"]):
-        return trf("stage {stage}: n={expected} - work for n={got} is no longer "
-                   "accepted",
-                   stage=stage["stage"], expected=stage["n_atoms"], got=n_atoms)
-    return None
-
-
-def _same_geometry(coords: np.ndarray, species, issued: dict) -> tuple[bool, str]:
-    """Compares the submitted geometry with the one the master issued (no CP2K).
-
-    The worker must not move atoms: it receives ready coordinates and must
-    return them unchanged. Tolerance is only for JSON rounding (~1e-6 Å).
-    """
-    ref = np.asarray(issued.get("coords") or issued.get("geometry") or [], dtype=np.float64)
-    if ref.shape != coords.shape:
-        return False, trf("shape {got} != the issued {want}",
-                          got=coords.shape, want=ref.shape)
-    if not np.allclose(coords, ref, atol=master_geometry.GEOMETRY_MATCH_TOL,
-                       rtol=0.0):
-        shift = float(np.max(np.abs(coords - ref)))
-        return False, trf("atoms moved by {shift:.3g} Å", shift=shift)
-    want = issued.get("species")
-    if want and species is not None:
-        if [str(s) for s in species] != [str(s) for s in want]:
-            return False, tr("different species or atom order")
-    return True, ""
-
-
-def verify_state_payload(cfg, task: dict, payload: dict,
-                         issued: dict | None = None,
-                         quota_kind: str | None = None) -> dict:
-    """
-    State-file acceptance (architecture A). The master does NOT trust worker numbers:
-
-        1. geometry - from the worker (the only thing it controls: atom count,
-              finiteness, minimal distance);
-        2. state syntax: size, Fortran record structure, nao/nspin/columns
-              (format fixed by the probe test/probe_wfn.py);
-        3. one CP2K run FROM this state in the MASTER task: element,
-              pseudopotential, basis, cell, functional and geometry from the master config;
-        4. cross-check: restart was read (no incompatibility warnings),
-              file nao == master system nao, columns == nspin x n_occ,
-              the state converges in RESTART_VERIFY_SCF steps;
-        5. E, forces, gap, mag - from the master run (worker numbers are telemetry only).
-    """
-    t0 = time.perf_counter()
-    struct_id = task.get("struct_id", "?")
-    n_atoms = int(task["n_atoms"])
-
-    def fail(reason, code=rc.OK, **extra):
-        res = {"valid": False, "reason": reason, "code": code,
-               "elapsed": time.perf_counter() - t0}
-        res.update(extra)
-        print(f"  [Master] FAIL {struct_id}: {reason}")
-        return res
-
-    # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
-    if not 1 <= n_atoms <= MAX_TASK_ATOMS:
-        return fail(trf("n_atoms {n} is outside the range 1..{max}",
-                        n=n_atoms, max=MAX_TASK_ATOMS),
-                    code=rc.N_ATOMS_OUT_OF_RANGE)
-    stale = _stale_reason(n_atoms)
-    if stale:
-        return fail(stale)
-
-    print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
-
-    if not payload.get("geometry"):
-        return fail(tr("no geometry in the payload"))
-    coords = np.asarray(payload["geometry"], dtype=np.float64)
-    ok, reason = master_geometry.check_coords(
-        coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
-    if not ok:
-        return fail(f"geometry rejected: {reason}")
-
-    # 0. The master issued the geometry itself (seed -> coordinates), so the worker must
-    #    compute exactly it. The check is cheap and runs before DFT. The ready path
-    #    (result brought to a master that did not issue the task) has no reference.
-    if issued:
-        same, why = _same_geometry(coords, payload.get("species"), issued)
-        if not same:
-            return fail(trf("geometry is not the one issued in the task: {why}",
-                            why=why),
-                        code=rc.GEOMETRY_MISMATCH)
-
-    # Composition. On a normal issue the reference is species from the master; in the
-    # ready path (result brought to another master) only the count is checked.
-    cfg_species, species_why = acceptance.resolve_species(cfg, n_atoms, payload,
-                                                          issued, tr, trf)
-    if species_why:
-        return fail(species_why)
-    run_cfg = dict(cfg)
-    run_cfg["species"] = cfg_species
-
-    max_bytes = consensus.max_state_bytes(n_atoms)
-    workdir = tempfile.mkdtemp(prefix="wfn_recv_")
-    try:
-        # Inline base64 is the legacy path; the main one is a streamed upload that
-        # stays where it is (no base64, no copy in memory).
-        wfn_path, state_why = acceptance.state_file(
-            _decode_wfn_b64(payload),
-            state_files.incoming_path(CONFIG["output_dir"],
-                                      payload.get("state_sha256")),
-            max_bytes=max_bytes, workdir=workdir, tr=tr, trf=trf)
-        if state_why:
-            return fail(state_why)
-
-        # Commitment to EXACTLY the state being checked: the block must write
-        # this file, not whatever is in the payload (audit 12, H-01).
-        checked_sha256 = chain_mod.sha256_file(wfn_path)
-
-        head = cp2k_runner.parse_wfn_header(wfn_path)
-        if not head["ok"]:
-            return fail(trf("state syntax: {reason}", reason=head["reason"]))
-
-        # Trained nao expectation of the system - catches another element/size before CP2K
-        expected_nao = _NAO_TOTAL.get((cfg["element"], n_atoms))
-        if expected_nao and head["nao"] != expected_nao:
-            return fail(trf("nao={nao} does not match {element}x{n} "
-                            "(expected {expected})",
-                            nao=head["nao"], element=cfg["element"],
-                            n=n_atoms, expected=expected_nao))
-
-        # The acceptance quota is charged HERE - after all cheap checks and
-        # before the CP2K run. It used to burn on garbage geometry:
-        # 60 free refusals from three IPs burned the node budget, and
-        # honest submissions got "quota exhausted" for an hour (audit 13, H-1).
-        if quota_kind:
-            w_id = str(payload.get("worker_id") or "")
-            if not _verify_quota_ok(w_id, quota_kind):
-                return fail(_ready_quota_reason(), quota=True, code=rc.QUOTA)
-
-        res = cp2k_runner.verify_state_from_wfn(
-            coords, wfn_path, run_cfg,
-            project=f"verify_{struct_id}",
-        )
-        if not res.get("ok"):
-            return fail(res.get("reason", tr("state not accepted")),
-                        state={"submitted": head, "sysinfo": res.get("sysinfo"),
-                               "scf": res.get("scf"), "restart": res.get("restart")})
-
-        info = res.get("sysinfo") or {}
-        nspin = info.get("nspin") or 2
-        inconsistent = acceptance.restart_consistency(head, info, nspin, trf)
-        if inconsistent:
-            return fail(inconsistent)
-
-        canon = res.get("canonical") or {}
-        if canon.get("ok") and canon.get("size") and canon["size"] != head["size"]:
-            print(f"  [Master] ! master canonical wfn size ({canon['size']}) "
-                  f"!= submitted ({head['size']})")
-
-        if n_atoms:
-            _NAO_TOTAL[(cfg["element"], n_atoms)] = head["nao"]
-
-        e_iso = CONFIG.get("e_isolated_atom")
-        e_bind = ((e_iso * n_atoms - float(res["energy_ev"])) / n_atoms
-                  if e_iso is not None else None)
-        acceptance.report_run(head, res, info, e_claim=payload.get("energy_ev"),
-                              e_bind=e_bind, tol_energy_ev=TOL_ENERGY_EV,
-                              scf_limit=cp2k_runner.RESTART_VERIFY_SCF)
-
-        return acceptance.verdict_payload(res, head, info, issued,
-                                          checked_sha256, e_iso, e_bind,
-                                          time.perf_counter() - t0)
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
 
 
 QUARANTINE_TTL_DAYS = 7
@@ -1801,7 +1615,7 @@ def _ready_binding(payload: dict, sid: str):
     if len(geometry) != n_atoms:
         return None, None, tr("geometry does not match n_atoms"), \
             rc.GEOMETRY_MISMATCH
-    stale = _stale_reason(n_atoms)
+    stale = verification.stale_reason(CONFIG, n_atoms, trf=trf)
     if stale:
         return None, None, stale, rc.STALE_TASK
 
@@ -1825,7 +1639,8 @@ def _ready_binding(payload: dict, sid: str):
     except (TypeError, ValueError):
         return None, None, tr("geometry cannot be converted to numbers"), \
             rc.GEOMETRY_MISMATCH
-    same, why = _same_geometry(coords, payload.get("species"), issued)
+    same, why = verification.same_geometry(coords, payload.get("species"), issued,
+                                           trf=trf)
     if not same:
         return None, None, trf("the ready frame is not from "
                                "seed(prev_id, nonce): {why}", why=why), \
@@ -2658,7 +2473,12 @@ submit_routes.use(submit_routes.SubmitContext(
     absorb_masters=_absorb_worker_masters,
     master_context=lambda: MasterContext(
         cfg=CONFIG, state=_STATE, chain=chain_mod, lock=task_queue_lock,
-        busy=BUSY, verify=verify_state_payload, verify_slot=_verify_slot,
+        busy=BUSY,
+        verify=verification.VerificationContext(
+            tr=tr, trf=trf, inline_max_bytes=INLINE_STATE_MAX_BYTES,
+            tol_energy_ev=TOL_ENERGY_EV, quota_ok=_verify_quota_ok,
+            quota_reason=_ready_quota_reason),
+        verify_slot=_verify_slot,
         verify_busy=_VerifyBusy, persist=_persist_verified_state,
         requeue_or_fail=_requeue_or_fail, mark_completed=_mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,

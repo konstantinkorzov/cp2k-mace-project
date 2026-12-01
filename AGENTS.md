@@ -62,6 +62,7 @@ Tests write only into temp dirs; `results/` stays untouched.
 | Binary format, hashing, ids, transactions, block header | `dftnet/protocol/*` |
 | Chain files, verification, index, UTXO | `dftnet/chain/*` |
 | Master state, mempool, blobs, tasks, acceptance | `dftnet/master/*` |
+| State-file verification (master rerun, verdict) | `dftnet/master/verification.py` (`VerificationContext`) |
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |
 | Wallet keys, transfers, panel adapter | `dftnet/wallet/*` |
 | Node limits and policy (env → config.json → default) | `dftnet/master/policy.py` |

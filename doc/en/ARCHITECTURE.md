@@ -42,6 +42,7 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
 | Uploaded state files | `dftnet/master/states.py` |
 | Block assembly and write | `dftnet/master/blocks.py` |
 | Acceptance rules (multiplicity, ready keys) | `dftnet/master/acceptance.py` |
+| State-file verification: master rerun, geometry binding, nao, verdict | `dftnet/master/verification.py` |
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
