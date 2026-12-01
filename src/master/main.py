@@ -94,6 +94,7 @@ from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
 from dftnet.master import frames
 from dftnet.master import peer_http
+from dftnet.master import reorg
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -2849,100 +2850,9 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 _BLOBS.schedule_delete(header.get("state_path"))
 
 
-def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
-    """
-    Finds the common ancestor height with a peer, descending from local_height.
-
-    The search is LIMITED: depth FORK_SEARCH_MAX_DEPTH blocks, total downloaded
-    size and time. Without a limit a peer that returns a block with a foreign
-    prev_id at every height made the master download the whole history (tens of GB)
-    and held BUSY for hours - i.e. disabled the node (audit 5, H4).
-    """
-    mine = {b["seq"]: b["block_id"] for b in chain_mod.list_blocks(CONFIG["output_dir"])}
-    stop = max(0, int(local_height) - int(FORK_SEARCH_MAX_DEPTH))
-    fetched_bytes = 0
-    started = time.time()
-    for seq in range(local_height, stop, -1):
-        if time.time() - started > FORK_SEARCH_MAX_SEC:
-            print(f"[Fork] ancestor search with {peer} stopped by time "
-                  f"(>{FORK_SEARCH_MAX_SEC:.0f} s, height {seq})")
-            break
-        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
-        if data is None:
-            continue
-        fetched_bytes += len(data)
-        if fetched_bytes > FORK_SEARCH_MAX_BYTES:
-            print(f"[Fork] ancestor search with {peer} stopped by size "
-                  f"({fetched_bytes} bytes)")
-            break
-        try:
-            header, _dft, _txs, _names = chain_mod.read_block_bytes(data)
-        except Exception:  # noqa: BLE001
-            continue
-        if header.get("block_id") and header["block_id"] == mine.get(seq):
-            return seq
-    return None
-
-
 def sha256_bytes(data: bytes) -> str:
     import hashlib
     return hashlib.sha256(data).hexdigest()
-
-
-def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
-    """Reorg phase 1: download blobs and verify branch blocks WITHOUT rollback.
-
-    Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
-    force it with one announcement and then "not give the blob"
-    (audit 12, M-02).
-    """
-    element_dir = CONFIG["output_dir"]
-    start = int(ancestor) + 1
-    utxo = chain_mod.utxo_set(element_dir, before_seq=start)
-    prev = chain_mod.previous_hash(element_dir, start)
-    td = tempfile.mkdtemp(prefix="precheck_")
-    fetched: list[str] = []
-    try:
-        for seq, data in branch:
-            path = os.path.join(td, f"{seq}.zip")
-            with open(path, "wb") as f:
-                f.write(data)
-            header, _dft, txs, _names = chain_mod.read_block_bytes(data)
-            sha = str(header.get("state_sha256") or "")
-            n_atoms = int(header.get("n_atoms") or 0)
-            # n_atoms comes from a foreign header: without a gate a peer picks both the
-            # download limit and the O(n^2) geometry (audit 16, H-01). Compare with the
-            # schedule BEFORE blob and verify_block.
-            expected_n = _expected_n_atoms(seq)
-            if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
-                raise RuntimeError(f"block {seq}: n_atoms {n_atoms} outside "
-                                   f"1..{consensus.MAX_N_ATOMS}")
-            if n_atoms != expected_n:
-                raise RuntimeError(f"block {seq}: n_atoms {n_atoms} != schedule "
-                                   f"{expected_n}")
-            blob_abs = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
-            if not os.path.exists(blob_abs):
-                if _fetch_blob(peer, sha, n_atoms) is None:
-                    raise RuntimeError(f"block {seq}: peer did not give blob "
-                                       f"{sha[:12]}...")
-                fetched.append(f"blobs/{sha}.wfn")
-            v = chain_mod.verify_block(element_dir, path, expected_seq=seq,
-                                       expected_prev=prev, utxo=utxo,
-                                       expected_n_atoms=expected_n)
-            if not v["ok"]:
-                raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
-            # Outputs are needed by the next branch block (UTXO is built along the way).
-            chain_mod._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
-                                 height=seq, n_atoms=n_atoms)
-            prev = str(header.get("block_id") or prev)
-    except Exception:
-        # The branch failed - downloaded states are not needed (audit 15, H-01).
-        for rel in fetched:
-            _BLOBS.mark_unused(rel)
-            _BLOBS.schedule_delete(rel)
-        raise
-    finally:
-        shutil.rmtree(td, ignore_errors=True)
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
@@ -2987,7 +2897,9 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
 
     # Phase 1: branch check before rollback. If it fails, our chain is untouched.
     try:
-        _precheck_branch(peer, ancestor, branch)
+        reorg.precheck_branch(CONFIG, chain_mod, peer, ancestor, branch,
+                                  fetch_blob=_fetch_blob,
+                                  expected_n=_expected_n_atoms, blobs=_BLOBS)
     except Exception as e:  # noqa: BLE001
         _bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
         print(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
@@ -3220,7 +3132,13 @@ def sync_from_peer(peer: str) -> dict:
         if not ok:
             text = "; ".join(why)
             if _is_fork_conflict(text) and remote > local:
-                ancestor = _find_fork_ancestor(peer, local)
+                ancestor = reorg.find_fork_ancestor(
+                    CONFIG, chain_mod, peer, local,
+                    fetch_block=lambda p, s: peer_http.fetch_block(
+                        p, s, limit_bytes=_block_max_bytes()),
+                    depth=FORK_SEARCH_MAX_DEPTH,
+                    max_bytes=FORK_SEARCH_MAX_BYTES,
+                    max_sec=FORK_SEARCH_MAX_SEC)
                 if ancestor is not None:
                     print(f"[Fork] {peer} offers another branch, common ancestor {ancestor}")
                     res = reorg_from_peer(peer, ancestor, remote)

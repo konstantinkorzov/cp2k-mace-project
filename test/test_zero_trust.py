@@ -3063,7 +3063,13 @@ def audit5_d_tests():
         old_depth = main.FORK_SEARCH_MAX_DEPTH
         try:
             main.FORK_SEARCH_MAX_DEPTH = 3
-            anc = main._find_fork_ancestor("http://fake:8000", 100)
+            anc = reorg.find_fork_ancestor(
+                app_cfg, chain, "http://fake:8000", 100,
+                fetch_block=lambda p, s: peer_http.fetch_block(
+                    p, s, limit_bytes=main._block_max_bytes()),
+                depth=main.FORK_SEARCH_MAX_DEPTH,
+                max_bytes=main.FORK_SEARCH_MAX_BYTES,
+                max_sec=main.FORK_SEARCH_MAX_SEC)
             check("D3: the ancestor search is bounded by depth", anc is None and calls["n"] <= 3,
                   f"anc={anc}, calls {calls['n']}")
         finally:
@@ -6131,7 +6137,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6147,6 +6153,7 @@ def run():
     from dftnet.master import state_quota
     from dftnet.master import quotas
     from dftnet.master import peer_http
+    from dftnet.master import reorg
     from dftnet.core import netpolicy
     import main
     from dftnet.worker import runner as worker
