@@ -644,32 +644,8 @@ _mark_as_failed = task_policy.mark_as_failed
 
 
 def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
-    """Cheap geometry checks: size, finiteness, no stuck atoms."""
-    if coords.ndim != 2 or coords.shape[1] != 3:
-        return False, f"geometry shape {coords.shape}"
-    if coords.shape[0] != n_atoms:
-        return False, f"atom count {coords.shape[0]} != {n_atoms}"
-    if not np.isfinite(coords).all():
-        return False, "non-finite coordinates"
-    if n_atoms >= 2:
-        # Blockwise: an N x N x 3 matrix for n=10^4 is gigabytes, while only the minimum
-        # is needed. Memory O(block^2), time the same O(N^2).
-        step = 512
-        d_min = float("inf")
-        for i0 in range(0, n_atoms, step):
-            a = coords[i0:i0 + step]
-            for j0 in range(i0, n_atoms, step):
-                b = coords[j0:j0 + step]
-                d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=-1)
-                if i0 == j0:
-                    np.fill_diagonal(d, np.inf)
-                m = float(d.min()) if d.size else float("inf")
-                if m < d_min:
-                    d_min = m
-        if d_min < MIN_ATOM_DISTANCE_ANG:
-            return False, (f"atoms too close: d_min={d_min:.4f} < "
-                           f"{MIN_ATOM_DISTANCE_ANG} Å")
-    return True, ""
+    """Cheap geometry checks (see master.geometry.check_coords)."""
+    return master_geometry.check_coords(coords, n_atoms, MIN_ATOM_DISTANCE_ANG)
 
 
 # =====================================================================
