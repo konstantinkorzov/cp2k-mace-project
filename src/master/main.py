@@ -122,6 +122,7 @@ import archive_maker
 import requests
 
 from config_loader import Config
+import admin_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
 from i18n import tr, trf
@@ -2562,6 +2563,12 @@ BAD_PEER_COOLDOWN = 300
 _BAD_PEERS = peer_budget.app_bad_peers()
 
 
+def _persist_peers(peers: list[str]):
+    """Write the peer list to results/peers.json (the panel and CLI read it)."""
+    with open(CONFIG["peers_file"], "w", encoding="utf-8") as f:
+        json.dump(peers, f, ensure_ascii=False, indent=2)
+
+
 def _local_head() -> tuple[int, str]:
     blocks = chain_mod.list_blocks(CONFIG["output_dir"])
     if not blocks:
@@ -3592,215 +3599,19 @@ def _persist_config_value(key: str, value):
         json.dump(raw, f, ensure_ascii=False, indent=2)
 
 
-@app.get("/admin/status")
-def admin_status(token: str | None = None):
-    _check_admin(token)
-    with task_queue_lock:
-        active_by_worker = {info["worker_id"]: sid for sid, info in _STATE.active_tasks.items()}
-        workers = []
-        for wid, rec in sorted(_STATE.registered_workers.items()):
-            sid = active_by_worker.get(wid)
-            workers.append({
-                "worker_id": wid,
-                "name": rec.get("name"),
-                "pubkey": (rec.get("pubkey_hash") or "")[:16],
-                "active_task": sid,
-                "age_sec": (round(time.time() - _STATE.active_tasks[sid]["time_sent"], 1)
-                            if sid else None),
-                "last_seen_sec": (round(time.time() - rec["last_seen"], 1)
-                                  if rec.get("last_seen") else None),
-            })
-        return {
-            "paused": _STATE.paused,
-            "element": CONFIG["element"],
-            "potential": CONFIG["potential"],
-            "pending": len(_STATE.pending_tasks),
-            "active": len(_STATE.active_tasks),
-            "verifying": len(_STATE.verifying_tasks),
-            "completed": len(_STATE.completed_tasks),
-            "failed": len(_STATE.failed_tasks),
-            "workers": workers,
-            "config": {k: CONFIG.get(k) for k in ADMIN_SETTINGS},
-        }
-
-
-@app.get("/admin/config")
-def admin_config_list(token: str | None = None):
-    _check_admin(token)
-    return {k: {"value": CONFIG.get(k), "type": t.__name__} for k, t in ADMIN_SETTINGS.items()}
-
-
-@app.post("/admin/config")
-def admin_config_set(update: ConfigUpdate, token: str | None = None):
-    _check_admin(token)
-    key = update.key
-    if key not in ADMIN_SETTINGS:
-        raise HTTPException(status_code=400,
-                            detail=trf("cannot change {key!r}; available: {keys}",
-                                       key=key, keys=sorted(ADMIN_SETTINGS)))
-    try:
-        if ADMIN_SETTINGS[key] is bool:
-            if isinstance(update.value, str):
-                value = update.value.strip().lower() in ("1", "true", "yes", "on")
-            else:
-                value = bool(update.value)
-        else:
-            value = ADMIN_SETTINGS[key](update.value)
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400,
-                            detail=trf("invalid value: {err}", err=e))
-
-    if key == "atom_diameter":
-        # The same canonicalization as when writing a block (3 decimals, truncation),
-        # otherwise the next block would silently diverge from the chain.
-        try:
-            value = consensus.canonical_diameter(value)
-        except (ValueError, ArithmeticError) as e:
-            raise HTTPException(status_code=400, detail=f"atom_diameter: {e}")
-
-    CONFIG[key] = value
-    _persist_config_value(key, value)
-    print(f"[Master] setting {key} = {value!r} (changed via admin API)")
-    return {"status": "ok", "key": key, "value": value}
-
-
-@app.post("/admin/pause")
-def admin_pause(token: str | None = None):
-    _check_admin(token)
-    _STATE.paused = True
-    print("[Master] task issuance paused (master-cli pause)")
-    return {"status": "ok", "paused": True}
-
-
-@app.post("/admin/resume")
-def admin_resume(token: str | None = None):
-    _check_admin(token)
-    _STATE.paused = False
-    print("[Master] task issuance resumed (master-cli resume)")
-    return {"status": "ok", "paused": False}
-
-
-@app.get("/admin/chain")
-def admin_chain(verify: bool = False, token: str | None = None):
-    _check_admin(token)
-    element = CONFIG["element"]
-    blocks = chain_mod.list_blocks(CONFIG["output_dir"])
-    result = {
-        "element": element,
-        # list_blocks returns "system" (the chain slug), not "element":
-        # the "element" key raised KeyError on the very first height (audit-7, L5).
-        "blocks": [{k: b[k] for k in ("seq", "system", "n_atoms", "name")}
-                   for b in blocks],
-    }
-    if verify:
-        result["chain"] = chain_mod.verify_chain(
-            CONFIG["output_dir"], element,
-            multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG))
-    return result
-
-
-def _persist_peers(peers: list[str]):
-    with open(CONFIG["peers_file"], "w", encoding="utf-8") as f:
-        json.dump(peers, f, ensure_ascii=False, indent=2)
-
-
-@app.get("/admin/peers")
-def admin_peers(token: str | None = None):
-    _check_admin(token)
-    return {"peers": list(CONFIG.get("peers") or []), "height": _local_head()[0]}
-
-
-@app.post("/admin/peers")
-def admin_peer_add(req: PeerAdd, token: str | None = None):
-    _check_admin(token)
-    url = _normalize_peer(req.url)
-    if not url:
-        raise HTTPException(status_code=400, detail=tr("empty url"))
-    from dftnet.core import netpolicy
-    # The URL comes from the panel/CLI, but the master then fetches it itself:
-    # filtering the scheme and addresses (link-local/metadata) is mandatory, plus
-    # we ask it to prove the node key when that is available (audit-10, M6).
-    if not netpolicy.url_allowed(url):
-        raise HTTPException(status_code=400,
-                            detail=tr("peer address is not allowed (http(s) only, "
-                                      "no link-local/metadata)"))
-    from urllib.parse import urlparse
-    host = urlparse(url).hostname or ""
-    if host not in ("127.0.0.1", "localhost", "::1") and not peer_http.is_master(url, client=_peer_client(),
-                                          secure=secure):
-        raise HTTPException(status_code=400,
-                            detail=tr("no master with a node key signature "
-                                      "responds at the address"))
-    peers = list(CONFIG.get("peers") or [])
-    if url not in peers:
-        peers.append(url)
-        CONFIG["peers"] = peers
-        _persist_peers(peers)
-    print(f"[Master] + peer {url}")
-    return {"status": "ok", "peers": peers}
-
-
-@app.delete("/admin/peers")
-def admin_peer_del(url: str, token: str | None = None):
-    _check_admin(token)
-    target = _normalize_peer(url)
-    peers = [p for p in (CONFIG.get("peers") or [])
-             if _normalize_peer(p) != target]
-    CONFIG["peers"] = peers
-    _persist_peers(peers)
-    print(f"[Master] - peer {target}")
-    return {"status": "ok", "peers": peers}
-
-
-@app.post("/admin/sync")
-def admin_sync(token: str | None = None):
-    _check_admin(token)
-    return {"catch_up": sync.catch_up_chain(
+# The /admin/* routes live in admin_routes.py; they work on these very objects.
+admin_routes.use(admin_routes.AdminContext(
+    cfg=CONFIG, state=_STATE, lock=task_queue_lock, settings=ADMIN_SETTINGS,
+    check_admin=_check_admin, chain=chain_mod, local_head=_local_head,
+    persist_peers=_persist_peers, persist_config=_persist_config_value,
+    normalize_peer=_normalize_peer,
+    is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
+                                              secure=secure),
+    catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=_local_head, peer_heights=_peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
-        max_rounds=MAX_CATCHUP_ROUNDS)}
-
-
-@app.get("/admin/keys")
-def admin_keys(token: str | None = None):
-    _check_admin(token)
-    wallet = CONFIG["wallet"]
-    keys = wallet.keys()
-    current = wallet.latest_key()
-    return {"current": current["id"] if current else None,
-            "count": len(keys), "keys": keys}
-
-
-@app.post("/admin/keys/new")
-def admin_keys_new(token: str | None = None):
-    _check_admin(token)
-    key = CONFIG["wallet"].add_key()
-    print(f"[Master] new key #{key['id']}: {key['address']}")
-    return {"status": "ok", "key": key}
-
-
-@app.post("/admin/passwd")
-def admin_passwd(req: PasswordChange, token: str | None = None):
-    _check_admin(token)
-    try:
-        CONFIG["wallet"].change_password(req.old, req.new)
-    except wallet_store.WalletError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    print("[Master] master password changed")
-    return {"status": "ok"}
-
-
-@app.get("/admin/balances")
-def admin_balances(token: str | None = None):
-    _check_admin(token)
-    master_addresses = CONFIG["wallet"].addresses()
-    conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
-    all_bal = chain_mod.balances(CONFIG["output_dir"], None, conf)
-    return {
-        "confirmations": conf,
-        "master": {a: b for a, b in all_bal.items() if a in master_addresses},
-        "workers": {a: b for a, b in all_bal.items() if a not in master_addresses},
-    }
+        max_rounds=MAX_CATCHUP_ROUNDS),
+    tr=tr, trf=trf))
 
 
 def run_fastapi_server(port: int):

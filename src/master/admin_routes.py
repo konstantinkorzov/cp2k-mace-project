@@ -1,0 +1,248 @@
+"""Admin API of the master: status, config, peers, keys, sync, balances.
+
+The routes are wired to the running master through AdminContext: the same objects
+the rest of the process uses (state, config, chain handle, wallet), plus the
+callbacks that still live in main (admin check, catch-up, persist). Nothing is
+copied, so the panel and the CLI see the live node.
+"""
+
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from fastapi import HTTPException
+
+from app import ConfigUpdate, PasswordChange, PeerAdd, app
+from dftnet.master import acceptance
+from dftnet.wallet import store as wallet_store
+
+
+@dataclass(frozen=True)
+class AdminContext:
+    """What the admin routes need; wired once at start-up."""
+
+    cfg: dict
+    state: Any
+    lock: Any
+    settings: dict
+    check_admin: Callable
+    chain: Any
+    local_head: Callable
+    persist_peers: Callable
+    persist_config: Callable
+    normalize_peer: Callable
+    is_master: Callable
+    catch_up: Callable
+    tr: Callable
+    trf: Callable
+
+
+_CTX: "AdminContext | None" = None
+
+
+def use(ctx: AdminContext) -> None:
+    """Bind the routes to the master (called from main at import)."""
+    global _CTX
+    _CTX = ctx
+
+
+@app.get("/admin/status")
+def admin_status(token: str | None = None):
+    _CTX.check_admin(token)
+    with _CTX.lock:
+        active_by_worker = {info["worker_id"]: sid for sid, info in _CTX.state.active_tasks.items()}
+        workers = []
+        for wid, rec in sorted(_CTX.state.registered_workers.items()):
+            sid = active_by_worker.get(wid)
+            workers.append({
+                "worker_id": wid,
+                "name": rec.get("name"),
+                "pubkey": (rec.get("pubkey_hash") or "")[:16],
+                "active_task": sid,
+                "age_sec": (round(time.time() - _CTX.state.active_tasks[sid]["time_sent"], 1)
+                            if sid else None),
+                "last_seen_sec": (round(time.time() - rec["last_seen"], 1)
+                                  if rec.get("last_seen") else None),
+            })
+        return {
+            "paused": _CTX.state.paused,
+            "element": _CTX.cfg["element"],
+            "potential": _CTX.cfg["potential"],
+            "pending": len(_CTX.state.pending_tasks),
+            "active": len(_CTX.state.active_tasks),
+            "verifying": len(_CTX.state.verifying_tasks),
+            "completed": len(_CTX.state.completed_tasks),
+            "failed": len(_CTX.state.failed_tasks),
+            "workers": workers,
+            "config": {k: _CTX.cfg.get(k) for k in _CTX.settings},
+        }
+
+
+@app.get("/admin/config")
+def admin_config_list(token: str | None = None):
+    _CTX.check_admin(token)
+    return {k: {"value": _CTX.cfg.get(k), "type": t.__name__} for k, t in _CTX.settings.items()}
+
+
+@app.post("/admin/config")
+def admin_config_set(update: ConfigUpdate, token: str | None = None):
+    _CTX.check_admin(token)
+    key = update.key
+    if key not in _CTX.settings:
+        raise HTTPException(status_code=400,
+                            detail=_CTX.trf("cannot change {key!r}; available: {keys}",
+                                       key=key, keys=sorted(_CTX.settings)))
+    try:
+        if _CTX.settings[key] is bool:
+            if isinstance(update.value, str):
+                value = update.value.strip().lower() in ("1", "true", "yes", "on")
+            else:
+                value = bool(update.value)
+        else:
+            value = _CTX.settings[key](update.value)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400,
+                            detail=_CTX.trf("invalid value: {err}", err=e))
+
+    if key == "atom_diameter":
+        # The same canonicalization as when writing a block (3 decimals, truncation),
+        # otherwise the next block would silently diverge from the chain.
+        try:
+            value = consensus.canonical_diameter(value)
+        except (ValueError, ArithmeticError) as e:
+            raise HTTPException(status_code=400, detail=f"atom_diameter: {e}")
+
+    _CTX.cfg[key] = value
+    _CTX.persist_config(key, value)
+    print(f"[Master] setting {key} = {value!r} (changed via admin API)")
+    return {"status": "ok", "key": key, "value": value}
+
+
+@app.post("/admin/pause")
+def admin_pause(token: str | None = None):
+    _CTX.check_admin(token)
+    _CTX.state.paused = True
+    print("[Master] task issuance paused (master-cli pause)")
+    return {"status": "ok", "paused": True}
+
+
+@app.post("/admin/resume")
+def admin_resume(token: str | None = None):
+    _CTX.check_admin(token)
+    _CTX.state.paused = False
+    print("[Master] task issuance resumed (master-cli resume)")
+    return {"status": "ok", "paused": False}
+
+
+@app.get("/admin/chain")
+def admin_chain(verify: bool = False, token: str | None = None):
+    _CTX.check_admin(token)
+    element = _CTX.cfg["element"]
+    blocks = _CTX.chain.list_blocks(_CTX.cfg["output_dir"])
+    result = {
+        "element": element,
+        # list_blocks returns "system" (the chain slug), not "element":
+        # the "element" key raised KeyError on the very first height (audit-7, L5).
+        "blocks": [{k: b[k] for k in ("seq", "system", "n_atoms", "name")}
+                   for b in blocks],
+    }
+    if verify:
+        result["chain"] = _CTX.chain.verify_chain(
+            _CTX.cfg["output_dir"], element,
+            multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG))
+    return result
+
+
+@app.get("/admin/peers")
+def admin_peers(token: str | None = None):
+    _CTX.check_admin(token)
+    return {"peers": list(_CTX.cfg.get("peers") or []), "height": _CTX.local_head()[0]}
+
+
+@app.post("/admin/peers")
+def admin_peer_add(req: PeerAdd, token: str | None = None):
+    _CTX.check_admin(token)
+    url = _CTX.normalize_peer(req.url)
+    if not url:
+        raise HTTPException(status_code=400, detail=_CTX.tr("empty url"))
+    from dftnet.core import netpolicy
+    # The URL comes from the panel/CLI, but the master then fetches it itself:
+    # filtering the scheme and addresses (link-local/metadata) is mandatory, plus
+    # we ask it to prove the node key when that is available (audit-10, M6).
+    if not netpolicy.url_allowed(url):
+        raise HTTPException(status_code=400,
+                            detail=_CTX.tr("peer address is not allowed (http(s) only, "
+                                      "no link-local/metadata)"))
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    if host not in ("127.0.0.1", "localhost", "::1") and not _CTX.is_master(url):
+        raise HTTPException(status_code=400,
+                            detail=_CTX.tr("no master with a node key signature "
+                                      "responds at the address"))
+    peers = list(_CTX.cfg.get("peers") or [])
+    if url not in peers:
+        peers.append(url)
+        _CTX.cfg["peers"] = peers
+        _CTX.persist_peers(peers)
+    print(f"[Master] + peer {url}")
+    return {"status": "ok", "peers": peers}
+
+
+@app.delete("/admin/peers")
+def admin_peer_del(url: str, token: str | None = None):
+    _CTX.check_admin(token)
+    target = _CTX.normalize_peer(url)
+    peers = [p for p in (_CTX.cfg.get("peers") or [])
+             if _CTX.normalize_peer(p) != target]
+    _CTX.cfg["peers"] = peers
+    _CTX.persist_peers(peers)
+    print(f"[Master] - peer {target}")
+    return {"status": "ok", "peers": peers}
+
+
+@app.post("/admin/sync")
+def admin_sync(token: str | None = None):
+    _CTX.check_admin(token)
+    return {"catch_up": _CTX.catch_up()}
+
+
+@app.get("/admin/keys")
+def admin_keys(token: str | None = None):
+    _CTX.check_admin(token)
+    wallet = _CTX.cfg["wallet"]
+    keys = wallet.keys()
+    current = wallet.latest_key()
+    return {"current": current["id"] if current else None,
+            "count": len(keys), "keys": keys}
+
+
+@app.post("/admin/keys/new")
+def admin_keys_new(token: str | None = None):
+    _CTX.check_admin(token)
+    key = _CTX.cfg["wallet"].add_key()
+    print(f"[Master] new key #{key['id']}: {key['address']}")
+    return {"status": "ok", "key": key}
+
+
+@app.post("/admin/passwd")
+def admin_passwd(req: PasswordChange, token: str | None = None):
+    _CTX.check_admin(token)
+    try:
+        _CTX.cfg["wallet"].change_password(req.old, req.new)
+    except wallet_store.WalletError as e:
+        raise HTTPException(status_code=400, detail=s_CTX.tr(e))
+    print("[Master] master password changed")
+    return {"status": "ok"}
+
+
+@app.get("/admin/balances")
+def admin_balances(token: str | None = None):
+    _CTX.check_admin(token)
+    master_addresses = _CTX.cfg["wallet"].addresses()
+    conf = int(_CTX.cfg.get("coinbase_confirmations", _CTX.chain.DEFAULT_CONFIRMATIONS))
+    all_bal = _CTX.chain.balances(_CTX.cfg["output_dir"], None, conf)
+    return {
+        "confirmations": conf,
+        "master": {a: b for a, b in all_bal.items() if a in master_addresses},
+        "workers": {a: b for a, b in all_bal.items() if a not in master_addresses},
+    }
