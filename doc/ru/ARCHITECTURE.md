@@ -1,0 +1,77 @@
+# Карта архитектуры
+
+Одна страница для человека и ИИ-агента: что где лежит, где это менять и что
+ломать нельзя. Английская версия: [en/ARCHITECTURE.md](../en/ARCHITECTURE.md).
+
+## Слои (импорты только вниз)
+
+```
+core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- точки входа
+```
+
+Проверяется `test/test_imports.py` (нет циклов, нет импортов старых верхнеуровневых модулей).
+
+## Где что менять
+
+| Задача | Файл |
+|---|---|
+| Бинарный формат, хеши, идентификаторы | `dftnet/protocol/{wire,hashing}.py` |
+| Константы консенсуса, стадии, размеры, размер state | `dftnet/protocol/consensus.py` |
+| Правила заголовка блока | `dftnet/protocol/block.py` |
+| Транзакции, политики, комиссии, HTLC | `dftnet/protocol/tx.py` |
+| Геометрия по seed | `dftnet/protocol/geometry.py` |
+| Ed25519, scrypt, адреса | `dftnet/protocol/crypto.py` |
+| Zip блоков, защищённое чтение, лимиты | `dftnet/chain/store.py` |
+| Запись блока, откат, балансы | `dftnet/chain/blocks.py` |
+| UTXO-вью и запросы | `dftnet/chain/{queries,files_views}.py` |
+| Проверка цепочки | `dftnet/chain/verify.py` |
+| SQLite-индекс | `dftnet/chain/index.py` |
+| Сборка и подпись транзакций | `dftnet/chain/txbuild.py` |
+| Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
+| Защищённый конверт, HTTP-клиент | `dftnet/transport/` |
+| Ключи, операции кошелька, адаптер панели | `dftnet/wallet/` |
+| Вход/разбор CP2K, приёмочный прогон | `dftnet/worker/cp2k.py` |
+| Цикл воркера, регистрация, отправка | `dftnet/worker/runner.py` |
+| Состояние мастера (очереди, реестры, локи) | `dftnet/master/state.py` (`app_state()`) |
+| Мемпул | `dftnet/master/mempool.py` (`app_mempool()`) |
+| Блобы и GC | `dftnet/master/blobs.py` |
+| Реестр воркеров и сессии | `dftnet/master/workers.py` |
+| Лизы задач, попытки, баны | `dftnet/master/tasks.py` |
+| Расписание стадий, записи задач | `dftnet/master/taskqueue.py` |
+| Геометрия задачи | `dftnet/master/geometry.py` |
+| Загруженные state-файлы | `dftnet/master/states.py` |
+| Сборка и запись блока | `dftnet/master/blocks.py` |
+| Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |
+| HTTP-роуты, модели, сборка | `src/master/main.py` (сокращается) |
+| Панель | `src/webserver/` |
+
+## Инварианты
+
+- Деньги — только целые; никаких float в суммах и консенсусе.
+- Мастер не верит числам воркера: он пересчитывает CP2K из присланного state.
+- State-файл попадает в `blobs/` до того, как на него сошлётся блок; «used» блоб
+  становится только после того, как блок прошёл собственную проверку.
+- Лимиты (квоты, размеры, счётчики) передаются модулям на каждый вызов; модули
+  не читают `CONFIG` и окружение.
+- Одна сущность — один способ её достать: алиасов между `main` и модулями нет.
+
+## Ratchet архитектуры
+
+`test/test_architecture.py` падает, если `src/master/main.py` вырос, функция стала
+длиннее записанного максимума, выросло число алиасов/обёрток или `dftnet` начал
+импортировать точку входа. После успешного рефакторинг-коммита baseline понижают:
+
+```
+python3 test/test_architecture.py --update
+```
+
+## Тесты (в контейнере)
+
+```
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_zero_trust.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/attack_suite.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_secure.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/check_project.py --no-cp2k'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_imports.py'
+docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_architecture.py'
+```
