@@ -14,8 +14,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import tempfile
 import time
+from typing import Any
 
 from .. import chain
 from ..protocol import consensus
@@ -484,3 +486,20 @@ def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
     }
 
 
+def write_peer_block(cfg: dict, chain_mod: Any, path: str, blocks_dir: str,
+                     seq: int, expected_n: int, lock: Any) -> list[str]:
+    """Move a verified peer block into the chain; an empty list means written.
+
+    The check and the move happen under the caller's chain lock: otherwise a
+    block assembled in parallel gets the same seq and is overwritten.
+    """
+    element_dir = cfg["output_dir"]
+    with lock:
+        if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
+            return [f"a block with seq {seq} already exists"]
+        dst = os.path.join(blocks_dir,
+                           chain_mod.block_name(seq, cfg["element"], expected_n))
+        shutil.move(path, dst)
+        from ..chain import index as chain_index
+        chain_index.invalidate(element_dir)
+    return []

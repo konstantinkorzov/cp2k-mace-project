@@ -12,6 +12,10 @@ state and takes E/forces/gap/mag only from its own run. The heavy part
 import math
 import os
 import re
+import tempfile
+from typing import Any, Callable
+
+from ..protocol import consensus
 
 PREV_ID_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -353,3 +357,27 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
                      f"(atom {where}, tolerance {tol_force_ev_ang})"],
                     f"forces: deviation {worst:.4f} eV/Å")
     return [], None
+
+
+def peer_recompute(cfg: dict, chain: Any, dft: dict, header: dict, *,
+                   element_dir: str, expected_n: int,
+                   verify: Callable) -> dict:
+    """Recompute a peer block from its own state file; returns the master's run.
+
+    verify(coords, raw_wfn, run_cfg) is the master's CP2K call: it holds the
+    verification slot and the peer budget, and its exceptions (busy, budget)
+    belong to the caller - they are our limits, not the peer's fault.
+
+    Raises chain.BlobTooBig when the state file is above the size budget: a peer
+    must not make the master unpack a gigabyte.
+    """
+    coords = dft.get("geometry")
+    with tempfile.TemporaryDirectory(prefix="peer_wfn_") as wd:
+        raw_wfn = chain.materialize_blob(
+            element_dir, header["state_path"], os.path.join(wd, "state.wfn"),
+            max_bytes=consensus.max_state_bytes(expected_n))
+        run_cfg = dict(cfg)
+        species = dft.get("species")
+        if isinstance(species, list) and len(species) == expected_n:
+            run_cfg["species"] = [str(s) for s in species]
+        return verify(coords, raw_wfn, run_cfg)

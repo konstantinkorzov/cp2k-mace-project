@@ -2872,6 +2872,30 @@ def _expected_n_atoms(seq: int) -> int:
     return int(taskqueue.stage_for_height(max(0, seq - 1), CONFIG)["n_atoms"])
 
 
+def _peer_run(peer: str, seq: int, coords, raw_wfn: str, run_cfg: dict) -> dict:
+    """One CP2K recomputation of a peer block: shared slot, node-wide budget.
+
+    The same slot as worker acceptance: two 6.5 GB runs at once kill the node
+    (audits 10/19). Inside the slot the budget is checked, so a peer cannot
+    bypass the node-wide limit.
+    """
+    with _verify_slot():
+        if not _peer_verify_budget_ok(peer):
+            print(f"[Master] ! peer block recompute budget exhausted "
+                  f"({PEER_VERIFY_PER_HOUR}/hour per node, "
+                  f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
+                  f"not verifying block {seq} from {peer}")
+            raise _PeerVerifyBudget(trf(
+                "peer block recompute budget exhausted "
+                "({node}/hour per node, {peer}/hour per peer)",
+                node=PEER_VERIFY_PER_HOUR, peer=PEER_VERIFY_PER_PEER))
+        return cp2k_runner.verify_state_from_wfn(
+            coords, raw_wfn, run_cfg, project=f"peer_{seq}",
+            timeout=min(int(run_cfg.get("cp2k_timeout_sec")
+                            or cp2k_runner.CP2K_TIMEOUT),
+                        PEER_VERIFY_TIMEOUT))
+
+
 def _accept_peer_block(peer: str, seq: int, head: str,
                        block_bytes: bytes) -> tuple[bool, list[str]]:
     """Checks a foreign block locally: structure/signatures, then DFT recomputation.
@@ -2935,47 +2959,17 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does not
             # converge and ANY peer block is rejected - a two-master network never syncs.
             # materialize_blob returns the path to the uncompressed file (or the same one).
-            with tempfile.TemporaryDirectory(prefix="peer_wfn_") as wd:
-                try:
-                    raw_wfn = chain_mod.materialize_blob(
-                        element_dir, header["state_path"],
-                        os.path.join(wd, "state.wfn"),
-                        max_bytes=consensus.max_state_bytes(expected_n))
-                except chain_mod.BlobTooBig as e:
-                    _bad_peer(peer, f"state blob: {e}")
-                    return False, [f"state blob: {e}"]
-                # Atom species come from the block (verify_block already checked them against
-                # seed(prev_id, nonce)). Without this CP2K got CONFIG element - a system
-                # slug like al2o3 - as the element name for ALL atoms, failed on
-                # multi-component systems, and the network could not sync such a chain,
-                # while an honest peer went to quarantine (audit 9, H2).
-                run_cfg = dict(CONFIG)
-                block_species = dft.get("species")
-                if isinstance(block_species, list) and len(block_species) == expected_n:
-                    run_cfg["species"] = [str(s) for s in block_species]
-                try:
-                    # The same verification slot as worker acceptance: otherwise two CP2K runs of
-                    # 6.5 GB work at once and kill the node on memory (audits 10/19). Inside the slot
-                    # the budget is checked: a peer must not bypass it.
-                    with _verify_slot():
-                        if not _peer_verify_budget_ok(peer):
-                            print(f"[Master] ! peer block recompute budget exhausted "
-                                  f"({PEER_VERIFY_PER_HOUR}/hour per node, "
-                                  f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
-                                  f"not verifying block {seq} from {peer}")
-                            raise _PeerVerifyBudget(trf(
-                                "peer block recompute budget exhausted "
-                                "({node}/hour per node, {peer}/hour per peer)",
-                                node=PEER_VERIFY_PER_HOUR,
-                                peer=PEER_VERIFY_PER_PEER))
-                        res = cp2k_runner.verify_state_from_wfn(
-                            coords, raw_wfn, run_cfg, project=f"peer_{seq}",
-                            timeout=min(
-                                int(run_cfg.get("cp2k_timeout_sec")
-                                    or cp2k_runner.CP2K_TIMEOUT),
-                                PEER_VERIFY_TIMEOUT))
-                except _VerifyBusy as busy:
-                    return False, [f"busy: {busy}"]
+            try:
+                res = acceptance.peer_recompute(
+                    CONFIG, chain_mod, dft, header, element_dir=element_dir,
+                    expected_n=expected_n,
+                    verify=lambda coords, raw, run_cfg: _peer_run(
+                        peer, seq, coords, raw, run_cfg))
+            except chain_mod.BlobTooBig as e:
+                _bad_peer(peer, f"state blob: {e}")
+                return False, [f"state blob: {e}"]
+            except _VerifyBusy as busy:
+                return False, [f"busy: {busy}"]
             if not res.get("ok"):
                 _bad_peer(peer, f"DFT check: {res.get('reason')}")
                 return False, [f"DFT check: {res.get('reason')}"]
@@ -2990,16 +2984,10 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                     _bad_peer(peer, bad)
                 return False, problems
 
-            with CHAIN_LOCK:
-                # Check and write atomically: otherwise a block assembled in
-                # parallel gets the same seq and is overwritten.
-                if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
-                    return False, [f"a block with seq {seq} already exists"]
-                dst = os.path.join(
-                    blocks_dir, chain_mod.block_name(seq, CONFIG["element"], expected_n))
-                shutil.move(path, dst)
-                from dftnet.chain import index as chain_index
-                chain_index.invalidate(element_dir)
+            problems = block_assembly.write_peer_block(
+                CONFIG, chain_mod, path, blocks_dir, seq, expected_n, CHAIN_LOCK)
+            if problems:
+                return False, problems
             accepted = True
             _BLOBS.mark_used(header.get("state_path"))
             try:
