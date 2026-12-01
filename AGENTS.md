@@ -44,7 +44,7 @@ make audit          # adversarial suite: SSRF, reorg, quotas, limits
 make audit-deps     # pip-audit over the pinned dependencies (needs network)
 make audit-deps-env # full image audit; known mace/torch findings are in TODO 3
 make ratchet        # architecture + documentation + logging + type ratchets
-make lint           # ruff (F, E9, W29x)
+make lint           # ruff (F, E9, W29x, I - imports sorted)
 make types          # mypy error count must not grow (test/test_types.py)
 ```
 
