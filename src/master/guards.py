@@ -1,0 +1,180 @@
+"""HTTP guards: body size, registration rate, admin access.
+
+The three middlewares that run before any route. Limits and counters stay node
+policy in main and arrive through GuardContext; the list of routes that need a
+buffered body sits here, next to the guard that uses it.
+"""
+
+import asyncio
+import time
+
+from app import app
+
+BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
+                    "/tx/submit", "/chain/announce", "/admin")
+
+
+def needs_body_guard(path: str) -> bool:
+    """Routes whose body is really parsed; nothing else is buffered.
+
+    An unknown path (404) and every GET read no body - previously 8 MB were
+    buffered BEFORE any check, so memory was spent per request to any URL
+    (audit 5, I4).
+    """
+    p = str(path or "").rstrip("/") or "/"
+    return any(p == x or p.startswith(x + "/") or p.startswith(x)
+               for x in BODY_GUARD_PATHS)
+
+
+
+class GuardContext:
+    """What the guards need; wired once at start-up."""
+
+    def __init__(self, *, client_ip, ip_rate_ok, body_limit, body_slots,
+                 read_timeout, tx_per_min, reg_rate_ok, reg_limit, reg_window,
+                 is_loopback, admin_allowed, tr, trf) -> None:
+        self.client_ip = client_ip
+        self.ip_rate_ok = ip_rate_ok
+        self.body_limit = body_limit
+        self.body_slots = body_slots
+        self.read_timeout = read_timeout
+        self.tx_per_min = tx_per_min
+        self.reg_rate_ok = reg_rate_ok
+        self.reg_limit = reg_limit
+        self.reg_window = reg_window
+        self.is_loopback = is_loopback
+        self.admin_allowed = admin_allowed
+        self.tr = tr
+        self.trf = trf
+
+
+_CTX: "GuardContext | None" = None
+
+
+def use(ctx: GuardContext) -> None:
+    """Bind the guards to the master (called from main at import)."""
+    global _CTX
+    _CTX = ctx
+
+
+@app.middleware("http")
+async def _body_guard(request, call_next):
+    # /submit-state accepts a binary wfn as a stream: buffering it in the request
+    # body is exactly the mistake we are moving away from.
+    try:
+        path = request.url.path or ""
+        if path.rstrip("/").endswith("/submit-state") or not needs_body_guard(path):
+            return await call_next(request)
+    except Exception:  # noqa: BLE001
+        pass
+    if request.method in ("POST", "PUT", "PATCH"):
+        # Rate limit BEFORE reading and parsing the body: otherwise 8 MB of JSON
+        # were parsed into memory before the handler bucket fired
+        # (audit 11, F-03).
+        tail = (request.url.path or "").rstrip("/")
+        if tail.endswith("/submit-result"):
+            # A body up to 12 MB is buffered BEFORE decryption and authentication:
+            # limit the rate per IP and the number of concurrent bodies (audit 14, M-03).
+            ip = _CTX.client_ip(request)
+            # dry_run=False: the token is charged here (audit 19, H-03). The body
+            # is still parsed before authentication, so the request cost
+            # must be accounted before reading, not after.
+            if not _CTX.ip_rate_ok("submit-body", ip, _CTX.tx_per_min):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": _CTX.tr("too many results")},
+                                    status_code=429)
+            if not _CTX.body_slots.acquire(blocking=False):
+                from fastapi.responses import JSONResponse
+                return JSONResponse({"detail": _CTX.tr("too many bodies being processed")},
+                                    status_code=503)
+            try:
+                body = bytearray()
+                limit = _CTX.body_limit(request.url.path)
+                agen = request.stream()
+                deadline = time.monotonic() + _CTX.read_timeout
+                while True:
+                    try:
+                        chunk = await asyncio.wait_for(
+                            agen.__anext__(),
+                            timeout=max(1.0, deadline - time.monotonic()))
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        return JSONResponse(
+                            {"detail": _CTX.tr("body read timeout")},
+                            status_code=408)
+                    body.extend(chunk)
+                    if len(body) > limit:
+                        return JSONResponse(
+                            {"detail": _CTX.tr("request body is larger than the limit")},
+                            status_code=413)
+                request._body = bytes(body)
+            finally:
+                _CTX.body_slots.release()
+            return await call_next(request)
+        if tail.endswith("/tx/submit"):
+            ip = _CTX.client_ip(request)
+            if not _CTX.ip_rate_ok("tx", ip, _CTX.tx_per_min, dry_run=True):
+                from fastapi.responses import JSONResponse
+                return JSONResponse(
+                    {"detail": _CTX.trf("too many transactions: at most {n} per "
+                                   "minute from one IP", n=_CTX.tx_per_min)},
+                    status_code=429)
+        limit = _CTX.body_limit(request.url.path)
+        declared = request.headers.get("content-length")
+        from fastapi.responses import JSONResponse
+        if declared and declared.isdigit() and int(declared) > limit:
+            return JSONResponse({"detail": _CTX.trf("request body is larger than "
+                                              "{limit} bytes", limit=limit)},
+                                status_code=413)
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > limit:
+                return JSONResponse({"detail": _CTX.trf("request body is larger "
+                                                  "than {limit} bytes",
+                                                  limit=limit)},
+                                    status_code=413)
+        request._body = bytes(body)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _reg_guard(request, call_next):
+    """
+    The per-IP registration limit: registration entitles one to DFT runs paid by
+    the master, so workers must not be recruited for free, by keys or by a script.
+    The counter is per IP (keys are free), the window is _CTX.reg_window.
+    """
+    try:
+        path = (request.url.path or "").rstrip("/") or "/"
+        ip = request.client.host if getat_CTX.tr(request, "client", None) else "?"
+    except Exception:  # noqa: BLE001
+        return await call_next(request)
+    if path in ("/register-worker", "/register-challenge") and not _CTX.reg_rate_ok(ip):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(
+            {"detail": _CTX.trf("too many registrations from {ip}: at most {n} "
+                           "requests in {window} s",
+                           ip=ip, n=_CTX.reg_limit,
+                           window=int(_CTX.reg_window))},
+            status_code=429)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def _admin_guard(request, call_next):
+    if request.url.path.startswith("/admin"):
+        host = (request.client.host if request.client else "") or ""
+        if not _CTX.is_loopback(request):
+            host = "external"       # behind a proxy loopback does not count as local
+        # Header only: ?token= leaks into proxy logs, history and Referer
+        # (audit 6, F9). master-cli already sends X-Admin-Token.
+        token = request.headers.get("x-admin-token")
+        if not _CTX.admin_allowed(host, token):
+            from fastapi.responses import JSONResponse
+            return JSONResponse(
+                {"detail": _CTX.tr("admin API: MASTER_ADMIN_TOKEN is required "
+                              "(X-Admin-Token header)")},
+                status_code=401)
+    return await call_next(request)

@@ -3169,9 +3169,9 @@ def audit5_d_tests():
             main.FORK_SEARCH_MAX_DEPTH = old_depth
 
         # ---------- D5: limits ----------
-        check("D5: /submit-state is not buffered", not main._needs_body_guard("/submit-state"))
-        check("D5: /tx/submit is buffered with a limit", main._needs_body_guard("/tx/submit"))
-        check("D5: an unknown path is not buffered", not main._needs_body_guard("/nope"))
+        check("D5: /submit-state is not buffered", not guards.needs_body_guard("/submit-state"))
+        check("D5: /tx/submit is buffered with a limit", guards.needs_body_guard("/tx/submit"))
+        check("D5: an unknown path is not buffered", not guards.needs_body_guard("/nope"))
 
         main._reset_ip_rate()
         check("D5: the first request from an IP passes",
@@ -3768,9 +3768,9 @@ def audit6_batch3_tests():
         async def _next(_req):
             return {"ok": True}
 
-        deny = asyncio.run(main._admin_guard(
+        deny = asyncio.run(guards._admin_guard(
             _Req({}, {"token": "s3cret-token"}), _next))
-        allow = asyncio.run(main._admin_guard(
+        allow = asyncio.run(guards._admin_guard(
             _Req({"x-admin-token": "s3cret-token"}, {}), _next))
         check("F9: a token in the query no longer grants access",
               getattr(deny, "status_code", 200) == 401)
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6271,6 +6271,7 @@ def run():
     import admin_routes
     import chain_routes
     import worker_routes
+    import guards
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain

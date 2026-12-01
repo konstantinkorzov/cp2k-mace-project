@@ -124,6 +124,7 @@ import requests
 from config_loader import Config
 import admin_routes
 import chain_routes
+import guards
 import worker_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
@@ -1412,125 +1413,6 @@ def _body_limit_bytes(path: str | None = None) -> int:
     return JSON_BODY_MAX_BYTES
 
 
-# Routes where the body is really parsed: buffering with a limit is enabled
-# only for them. An unknown path (404) and GET read no body -
-# previously 8 MB were buffered BEFORE any check, so memory was spent
-# per request to an arbitrary URL (audit 5, I4).
-BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
-                    "/tx/submit", "/chain/announce", "/admin")
-
-
-def _needs_body_guard(path: str) -> bool:
-    p = str(path or "").rstrip("/") or "/"
-    return any(p == x or p.startswith(x + "/") or p.startswith(x)
-               for x in BODY_GUARD_PATHS)
-
-
-@app.middleware("http")
-async def _body_guard(request, call_next):
-    # /submit-state accepts a binary wfn as a stream: buffering it in the request
-    # body is exactly the mistake we are moving away from.
-    try:
-        path = request.url.path or ""
-        if path.rstrip("/").endswith("/submit-state") or not _needs_body_guard(path):
-            return await call_next(request)
-    except Exception:  # noqa: BLE001
-        pass
-    if request.method in ("POST", "PUT", "PATCH"):
-        # Rate limit BEFORE reading and parsing the body: otherwise 8 MB of JSON
-        # were parsed into memory before the handler bucket fired
-        # (audit 11, F-03).
-        tail = (request.url.path or "").rstrip("/")
-        if tail.endswith("/submit-result"):
-            # A body up to 12 MB is buffered BEFORE decryption and authentication:
-            # limit the rate per IP and the number of concurrent bodies (audit 14, M-03).
-            ip = _client_ip(request)
-            # dry_run=False: the token is charged here (audit 19, H-03). The body
-            # is still parsed before authentication, so the request cost
-            # must be accounted before reading, not after.
-            if not _ip_rate_ok("submit-body", ip, TX_SUBMIT_PER_MIN):
-                from fastapi.responses import JSONResponse
-                return JSONResponse({"detail": tr("too many results")},
-                                    status_code=429)
-            if not _BODY_SLOTS.acquire(blocking=False):
-                from fastapi.responses import JSONResponse
-                return JSONResponse({"detail": tr("too many bodies being processed")},
-                                    status_code=503)
-            try:
-                body = bytearray()
-                limit = _body_limit_bytes(request.url.path)
-                agen = request.stream()
-                deadline = time.monotonic() + BODY_READ_TIMEOUT
-                while True:
-                    try:
-                        chunk = await asyncio.wait_for(
-                            agen.__anext__(),
-                            timeout=max(1.0, deadline - time.monotonic()))
-                    except StopAsyncIteration:
-                        break
-                    except asyncio.TimeoutError:
-                        return JSONResponse(
-                            {"detail": tr("body read timeout")},
-                            status_code=408)
-                    body.extend(chunk)
-                    if len(body) > limit:
-                        return JSONResponse(
-                            {"detail": tr("request body is larger than the limit")},
-                            status_code=413)
-                request._body = bytes(body)
-            finally:
-                _BODY_SLOTS.release()
-            return await call_next(request)
-        if tail.endswith("/tx/submit"):
-            ip = _client_ip(request)
-            if not _ip_rate_ok("tx", ip, TX_SUBMIT_PER_MIN, dry_run=True):
-                from fastapi.responses import JSONResponse
-                return JSONResponse(
-                    {"detail": trf("too many transactions: at most {n} per "
-                                   "minute from one IP", n=TX_SUBMIT_PER_MIN)},
-                    status_code=429)
-        limit = _body_limit_bytes(request.url.path)
-        declared = request.headers.get("content-length")
-        from fastapi.responses import JSONResponse
-        if declared and declared.isdigit() and int(declared) > limit:
-            return JSONResponse({"detail": trf("request body is larger than "
-                                              "{limit} bytes", limit=limit)},
-                                status_code=413)
-        body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > limit:
-                return JSONResponse({"detail": trf("request body is larger "
-                                                  "than {limit} bytes",
-                                                  limit=limit)},
-                                    status_code=413)
-        request._body = bytes(body)
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def _reg_guard(request, call_next):
-    """
-    The per-IP registration limit: registration entitles one to DFT runs paid by
-    the master, so workers must not be recruited for free, by keys or by a script.
-    The counter is per IP (keys are free), the window is REG_WINDOW_SEC.
-    """
-    try:
-        path = (request.url.path or "").rstrip("/") or "/"
-        ip = request.client.host if getattr(request, "client", None) else "?"
-    except Exception:  # noqa: BLE001
-        return await call_next(request)
-    if path in ("/register-worker", "/register-challenge") and not _reg_rate_ok(ip):
-        from fastapi.responses import JSONResponse
-        return JSONResponse(
-            {"detail": trf("too many registrations from {ip}: at most {n} "
-                           "requests in {window} s",
-                           ip=ip, n=REG_LIMIT_PER_IP,
-                           window=int(REG_WINDOW_SEC))},
-            status_code=429)
-    return await call_next(request)
-
-
 def _admin_allowed(host: str, token: str | None = None) -> bool:
     """
     Admin API: locally always, externally only with MASTER_ADMIN_TOKEN.
@@ -1545,23 +1427,6 @@ def _admin_allowed(host: str, token: str | None = None) -> bool:
         return False
     return hmac.compare_digest(str(token), ADMIN_TOKEN)
 
-
-@app.middleware("http")
-async def _admin_guard(request, call_next):
-    if request.url.path.startswith("/admin"):
-        host = (request.client.host if request.client else "") or ""
-        if not _is_loopback_client(request):
-            host = "external"       # behind a proxy loopback does not count as local
-        # Header only: ?token= leaks into proxy logs, history and Referer
-        # (audit 6, F9). master-cli already sends X-Admin-Token.
-        token = request.headers.get("x-admin-token")
-        if not _admin_allowed(host, token):
-            from fastapi.responses import JSONResponse
-            return JSONResponse(
-                {"detail": tr("admin API: MASTER_ADMIN_TOKEN is required "
-                              "(X-Admin-Token header)")},
-                status_code=401)
-    return await call_next(request)
 
 task_queue_lock = _STATE.task_queue_lock
 # Lock order is always task_queue_lock -> CHAIN_LOCK; a reorg holds only
@@ -3280,6 +3145,16 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# The HTTP guards (body, registration rate, admin) live in guards.py.
+guards.use(guards.GuardContext(
+    client_ip=_client_ip, ip_rate_ok=_ip_rate_ok,
+    body_limit=_body_limit_bytes, body_slots=_BODY_SLOTS,
+    read_timeout=BODY_READ_TIMEOUT, tx_per_min=TX_SUBMIT_PER_MIN,
+    reg_rate_ok=_reg_rate_ok, reg_limit=REG_LIMIT_PER_IP,
+    reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
+    admin_allowed=_admin_allowed, tr=tr, trf=trf))
 
 
 # Worker registration lives in worker_routes.py.
