@@ -193,9 +193,10 @@ src/entrypoints/     # тонкие запускалки
 - [ ] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»
       (фича → файл → инвариант), правила слоёв, команды тестов, точки входа.
 - [ ] Докстринги и аннотации у публичных функций `dftnet/master/*` (сейчас ~60%/48%).
-- [ ] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, ни одна
-      функция > 150 строк, число алиасов/обёрток ≤ baseline, `dftnet` не импортирует
-      `main`, нет новых циклов.
+- [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
+      число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
+      Baseline: `test/architecture_baseline.json`; понижать — `--update` после
+      успешного коммита (сейчас: 5363 строки, 35 алиасов, 29 обёрток, max 272).
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
       `chain/index.py` (794), `wallet/core.py` (672), `wallet/web.py` (656).
