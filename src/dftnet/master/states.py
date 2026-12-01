@@ -1,0 +1,51 @@
+"""Uploaded state files: where they live and the inline base64 fallback.
+
+A worker uploads the state file as a stream to /submit-state; the block builder
+reads it back by its sha256. The legacy JSON path (wfn_b64) is still accepted
+with a hard cap, because one large body costs the master several times the
+state size (the string plus the decoded bytes).
+
+The chain directory and the size limits are passed on every call.
+"""
+
+import base64
+import os
+import re
+
+SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def incoming_dir(chain_dir: str) -> str:
+    """Directory of streamed uploads (created on demand)."""
+    d = os.path.join(chain_dir, "incoming")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def incoming_path(chain_dir: str, sha) -> str | None:
+    """Path to a state uploaded via POST /submit-state (by sha256), if present."""
+    sha = str(sha or "").strip().lower()
+    if not SHA_RE.fullmatch(sha):
+        return None
+    path = os.path.join(incoming_dir(chain_dir), f"{sha}.wfn")
+    return path if os.path.exists(path) else None
+
+
+def decode_wfn_b64(payload: dict, max_bytes: int, log=print) -> bytes | None:
+    """Decode the submitted state from the payload (legacy inline path)."""
+    raw = payload.get("wfn_b64")
+    if not raw or not isinstance(raw, str):
+        return None
+    if len(raw) > (max_bytes * 4) // 3 + 1024:
+        log(f"[Master] ! wfn_b64 {len(raw)} chars > limit "
+            f"{max_bytes} bytes - /submit-state is required")
+        return None
+    try:
+        data = base64.b64decode(raw, validate=False)
+    except Exception:  # noqa: BLE001
+        return None
+    if len(data) > max_bytes:
+        log(f"[Master] ! wfn_b64 {len(data)} bytes > limit "
+            f"{max_bytes} - /submit-state is required")
+        return None
+    return data

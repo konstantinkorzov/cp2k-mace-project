@@ -92,6 +92,7 @@ from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
 from dftnet.master import state_quota
+from dftnet.master import states as state_files
 from dftnet.master import tasks as task_policy
 from dftnet.master import taskqueue
 from dftnet.master import workers
@@ -677,43 +678,23 @@ _NAO_TOTAL: dict[tuple[str, int], int] = {}
 
 
 def _decode_wfn_b64(payload: dict):
-    """Decodes the submitted state file from the payload (base64, legacy path).
+    """Decodes the submitted state file from the payload (legacy inline path).
 
     INLINE_STATE_MAX_BYTES limit: a large wfn must go as a stream through
-    /submit-state, otherwise one JSON body takes master memory several times the
-    state size (the string itself plus the decoded bytes).
+    /submit-state, otherwise one JSON body takes master memory several times
+    the state size (the string itself plus the decoded bytes).
     """
-    raw = payload.get("wfn_b64")
-    if not raw or not isinstance(raw, str):
-        return None
-    if len(raw) > (INLINE_STATE_MAX_BYTES * 4) // 3 + 1024:
-        print(f"[Master] ! wfn_b64 {len(raw)} chars > limit "
-              f"{INLINE_STATE_MAX_BYTES} bytes - /submit-state is required")
-        return None
-    try:
-        data = base64.b64decode(raw, validate=False)
-    except Exception:
-        return None
-    if len(data) > INLINE_STATE_MAX_BYTES:
-        print(f"[Master] ! wfn_b64 {len(data)} bytes > limit "
-              f"{INLINE_STATE_MAX_BYTES} - /submit-state is required")
-        return None
-    return data
+    return state_files.decode_wfn_b64(payload, INLINE_STATE_MAX_BYTES)
 
 
 def _incoming_dir() -> str:
-    d = os.path.join(CONFIG["output_dir"], "incoming")
-    os.makedirs(d, exist_ok=True)
-    return d
+    """Directory of streamed uploads (see master.states)."""
+    return state_files.incoming_dir(CONFIG["output_dir"])
 
 
 def _incoming_state_path(sha) -> str | None:
     """Path to a state uploaded via POST /submit-state (by sha256)."""
-    sha = str(sha or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", sha):
-        return None
-    path = os.path.join(_incoming_dir(), f"{sha}.wfn")
-    return path if os.path.exists(path) else None
+    return state_files.incoming_path(CONFIG["output_dir"], sha)
 
 
 # Quota limits for state uploads: without them one worker uploads gigabytes in minutes.
