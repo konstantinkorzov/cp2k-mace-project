@@ -2065,16 +2065,18 @@ def audit15_tests():
         old = time.time() - 7200
         os.utime(junk, (old, old))
         main.CONFIG["output_dir"] = tmp
-        main._BLOB_USED.clear()
-        main._BLOB_PENDING.clear()
-        main._blob_mark_used(f"blobs/{used_sha}.wfn")
-        main._blob_gc()
+        registry = blobs.app_blobs()
+        registry.used.clear()
+        registry.pending.clear()
+        registry.mark_used(f"blobs/{used_sha}.wfn")
+        registry.gc(chain.blobs_dir(tmp), main.BLOBS_MAX_BYTES,
+                    main.BLOB_PENDING_SEC, main.BLOB_ORPHAN_SEC)
         check("H-01: the GC removed an unreferenced blob", not os.path.exists(junk))
         check("H-01: the GC did not touch a used blob", os.path.exists(used))
     finally:
         main.CONFIG["output_dir"] = saved_dir
-        main._BLOB_USED.clear()
-        main._BLOB_PENDING.clear()
+        blobs.app_blobs().used.clear()
+        blobs.app_blobs().pending.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
     # L-02: multiplicity is pinned in verify_chain
@@ -6144,12 +6146,13 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files
+    global taskqueue, state_files, blobs
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
     from dftnet.master import taskqueue
     from dftnet.master import states as state_files
+    from dftnet.master import blobs
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity

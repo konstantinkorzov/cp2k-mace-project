@@ -127,7 +127,7 @@ _STATE = state.app_state()
 # tests override them, so they are passed on every call.
 _MEMPOOL = mempool.app_mempool()
 # Blob bookkeeping: which state files a block references, and the pending deletes.
-_BLOBS = blobs.Blobs()
+_BLOBS = blobs.app_blobs()
 # Worker registry: sessions, capacity, forgetting (works on the state containers).
 _WORKERS = workers.Workers(_STATE)
 
@@ -1147,7 +1147,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         registered_workers=_STATE.registered_workers, info=info, tr=tr,
         inline_max_bytes=INLINE_STATE_MAX_BYTES,
         multiplicity=acceptance.effective_multiplicity(n_atoms, CONFIG),
-        drain_mempool=_drain_mempool, blob_mark_used=_blob_mark_used,
+        drain_mempool=_drain_mempool, blob_mark_used=_BLOBS.mark_used,
         mempool_commit=_mempool_commit)
 
 
@@ -1974,21 +1974,6 @@ TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # a valid tx <= MAX_TX_BYTES (512 KB)
 BLOBS_MAX_BYTES = 64 * 1024 ** 3
 BLOB_PENDING_SEC = 60
 BLOB_ORPHAN_SEC = 1800
-_BLOB_USED = _BLOBS.used            # same objects: poking them pokes the live state
-_BLOB_PENDING = _BLOBS.pending
-_BLOB_LOCK = _BLOBS.lock
-_blob_mark_used = _BLOBS.mark_used
-_blob_mark_unused = _BLOBS.mark_unused
-_blob_schedule_delete = _BLOBS.schedule_delete
-
-
-def _blob_gc() -> int:
-    return _BLOBS.gc(chain_mod.blobs_dir(CONFIG["output_dir"]),
-                     BLOBS_MAX_BYTES, BLOB_PENDING_SEC, BLOB_ORPHAN_SEC)
-
-
-def _blobs_size() -> int:
-    return _BLOBS.size(chain_mod.blobs_dir(CONFIG["output_dir"]))
 
 
 def _blob_gc_loop(interval: float = 120.0) -> None:
@@ -3360,7 +3345,8 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
     # Hard directory quota: BLOBS_MAX_BYTES used to be only logged
     # (audit-16, L-04). When it runs out an honest block will be rejected - but
     # the disk is not burned; the GC frees unreferenced blobs.
-    if _blobs_size() >= BLOBS_MAX_BYTES:
+    used_bytes = _BLOBS.size(chain_mod.blobs_dir(CONFIG["output_dir"]))
+    if used_bytes >= BLOBS_MAX_BYTES:
         print(f"[Blobs] budget {BLOBS_MAX_BYTES // (1024**2)} MB exhausted - "
               f"not downloading the blob")
         return None
@@ -3671,7 +3657,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 from dftnet.chain import index as chain_index
                 chain_index.invalidate(element_dir)
             accepted = True
-            _blob_mark_used(header.get("state_path"))
+            _BLOBS.mark_used(header.get("state_path"))
             try:
                 _export_frames_from_chain([seq])
             except Exception as e:  # noqa: BLE001
@@ -3685,7 +3671,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             # BLOB_PENDING_SEC if no block references the file
             # (audit 15, H-01).
             if created_blob and not accepted:
-                _blob_schedule_delete(header.get("state_path"))
+                _BLOBS.schedule_delete(header.get("state_path"))
 
 
 def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
@@ -3777,8 +3763,8 @@ def _precheck_branch(peer: str, ancestor: int, branch: list) -> None:
     except Exception:
         # The branch failed - downloaded states are not needed (audit 15, H-01).
         for rel in fetched:
-            _blob_mark_unused(rel)
-            _blob_schedule_delete(rel)
+            _BLOBS.mark_unused(rel)
+            _BLOBS.schedule_delete(rel)
         raise
     finally:
         shutil.rmtree(td, ignore_errors=True)
@@ -3952,7 +3938,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         for b in removed:
             try:
                 h, _d, _t, _n = chain_mod.read_block(b["orphan_path"])
-                _blob_mark_unused(h.get("state_path"))
+                _BLOBS.mark_unused(h.get("state_path"))
             except Exception:  # noqa: BLE001
                 pass
     if txs:
@@ -3989,7 +3975,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             if b["seq"] > ancestor:
                 try:
                     h, _d, _t, _n = chain_mod.read_block(b["path"])
-                    _blob_mark_unused(h.get("state_path"))
+                    _BLOBS.mark_unused(h.get("state_path"))
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -4000,7 +3986,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         for b in removed:
             try:
                 h, _d, _t, _n = chain_mod.read_block(b["path"])
-                _blob_mark_used(h.get("state_path"))
+                _BLOBS.mark_used(h.get("state_path"))
             except Exception:  # noqa: BLE001
                 pass
         print(f"[Reorg] FAIL error ({e}); restored the previous branch")
@@ -4787,8 +4773,8 @@ def chain_blob(sha: str, request: Request = None):
         raise HTTPException(status_code=400, detail="bad sha256")
     # Serve only what an accepted block references: otherwise the node turns
     # into a file sharing service for whatever was fetched via a redirect (H-01).
-    with _BLOB_LOCK:
-        used = f"blobs/{sha}.wfn" in _BLOB_USED
+    with _BLOBS.lock:
+        used = f"blobs/{sha}.wfn" in _BLOBS.used
     if not used:
         raise HTTPException(status_code=404, detail="blob not found")
     path = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
@@ -5242,9 +5228,9 @@ def _main_impl():
             print(f"  - {p}")
         sys.exit(3)
     print(f"[Master] Chain: {chk['blocks']} block(s), intact")
-    with _BLOB_LOCK:
-        _BLOB_USED.update(chk.get("used_blobs") or ())
-    print(f"[Master] Blobs: in use {len(_BLOB_USED)}, "
+    with _BLOBS.lock:
+        _BLOBS.used.update(chk.get("used_blobs") or ())
+    print(f"[Master] Blobs: in use {len(_BLOBS.used)}, "
           f"garbage collection every 10 min")
     if _quarantine_sweep():
         print("[Master] quarantine: old quarantined blocks removed")

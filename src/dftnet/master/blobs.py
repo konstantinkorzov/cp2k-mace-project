@@ -104,3 +104,13 @@ class Blobs:
                 self.gc(dir_fn(), max_bytes, pending_sec, orphan_sec)
             except Exception as e:  # noqa: BLE001
                 print(f"[Blobs] gc: {e}")
+
+
+# The process-wide instance: one master, one blob bookkeeping. Tests and
+# diagnostics reach it through app_blobs() instead of poking attributes of main.
+_APP_BLOBS = Blobs()
+
+
+def app_blobs() -> Blobs:
+    """The single master blob bookkeeping (created on import of this module)."""
+    return _APP_BLOBS
