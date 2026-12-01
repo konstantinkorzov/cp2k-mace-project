@@ -2240,6 +2240,93 @@ def audit17_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def frames_drop_orphan_tests():
+    print("\n--- 43b. Frames: dropping the branch that was rolled back ---")
+    tmp = tempfile.mkdtemp(prefix="drop_orphan_")
+    saved = {k: app_cfg.get(k) for k in
+             ("output_dir", "frames_dir", "element", "verified_ids_file",
+              "output_all_xyz_name")}
+
+    class _FakeChain:
+        """Only read_block is used: the frame cleanup must not need a real zip."""
+
+        def __init__(self, dft):
+            self.dft = dft
+
+        def read_block(self, _path):
+            return {}, self.dft, [], []
+
+    try:
+        app_cfg.update({"output_dir": tmp, "element": "Cu",
+                        "frames_dir": os.path.join(tmp, "frames"),
+                        "verified_ids_file": os.path.join(tmp, "verified.txt"),
+                        "output_all_xyz_name": "all.xyz"})
+        os.makedirs(app_cfg["frames_dir"], exist_ok=True)
+        coords = [[0.0, 0.0, 0.0], [0.0, 0.0, 2.5]]
+        key = frames.geometry_key(np.asarray(coords, dtype=float), app_cfg)
+        xyz = os.path.join(app_cfg["frames_dir"], f"{key}.xyz")
+        meta = os.path.join(app_cfg["frames_dir"], f"{key}.json")
+        with open(xyz, "w", encoding="utf-8") as f:
+            f.write("2\nframe\nCu 0 0 0\nCu 0 0 2.5\n")
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({"struct_id": "ghost"}, f)
+        with open(app_cfg["verified_ids_file"], "w", encoding="utf-8") as f:
+            f.write("ghost\nkept\n")
+
+        dropped = frames.drop_orphan([{"orphan_path": "ignored.zip"}],
+                                     app_cfg, _FakeChain({"geometry": coords}))
+        check("frame of the rolled-back block is gone", not os.path.exists(xyz))
+        check("its metadata is gone too", not os.path.exists(meta))
+        check("the cleanup reports one dropped frame", dropped == 1, dropped)
+        with open(app_cfg["verified_ids_file"], encoding="utf-8") as f:
+            ids = f.read().split()
+        check("the verified-ids record drops the removed struct_id",
+              ids == ["kept"], ids)
+        aggregate = os.path.join(app_cfg["output_dir"], "all.xyz")
+        check("the aggregate is rebuilt without that frame",
+              os.path.exists(aggregate)
+              and os.path.getsize(aggregate) == 0, os.path.getsize(aggregate))
+        # A block without geometry must not break the cleanup.
+        check("a block without geometry is skipped",
+              frames.drop_orphan([{"orphan_path": "x"}], app_cfg,
+                                 _FakeChain({})) == 0)
+
+        # The same cleanup through the reorg path: it used to name main's
+        # globals (CONFIG, chain_mod) and would fail on the success branch.
+        with open(xyz, "w", encoding="utf-8") as f:
+            f.write("2\nframe\nCu 0 0 0\nCu 0 0 2.5\n")
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({"struct_id": "ghost2"}, f)
+        calls = {"requeue": 0}
+
+        class _ReorgChain(_FakeChain):
+            def truncate_chain(self, _element_dir, _ancestor):
+                return ([{"orphan_path": "orphan.zip", "path": "block.zip"}], [])
+
+            def list_blocks(self, _element_dir):
+                return []
+
+            def restore_blocks(self, _removed):
+                pass
+
+        res = sync.reorg_locked(
+            "http://peer:1", 0, 1, tmp, [(1, b"data")],
+            cfg=app_cfg, chain=_ReorgChain({"geometry": coords}),
+            blobs=blobs.app_blobs(), accept_block=lambda *a: (True, []),
+            local_head=lambda: (0, chain.ZERO_HASH),
+            requeue_orphan_txs=lambda txs: calls.__setitem__(
+                "requeue", calls["requeue"] + 1),
+            deadline_sec=5, trf=main.trf)
+        check("the branch is applied", res == {"accepted": 1, "errors": []}, res)
+        check("the rolled-back frame is gone after a successful reorg",
+              not os.path.exists(xyz))
+        check("nothing was requeued without transfers", calls["requeue"] == 0,
+              calls)
+    finally:
+        app_cfg.update(saved)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def dft_units_tests():
     print("\n--- 38. Money: display in DFT (1 DFT = 10^6 base units) ---")
     check("1 DFT = 1 000 000 base units", money.BASE == 1_000_000)
@@ -6253,6 +6340,7 @@ def _run_tests():
     audit15_tests()
     audit16_tests()
     audit17_tests()
+    frames_drop_orphan_tests()
     wallet_tests()
     worker_registry_tests()
     peer_tests()
