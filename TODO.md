@@ -202,7 +202,9 @@ src/entrypoints/     # тонкие запускалки
       Осталось из P1 здесь: перенос module-level FastAPI-приложения в `app.py`
       и аргументов в `cli.py` (без контекста не режется — роуты держат
       декораторы на `app`).
-- [ ] `submit_state` (116), `load_config` (107), `_persist_verified_state` (124).
+- [ ] `submit_state` (118), `load_config` (107), `_persist_verified_state` (124→70
+      — **сделано**, коммит c146bae: `blocks.keep_best` и `blocks.frame_meta`,
+      baseline cf8438b).
 - Критерий: ни одна функция > 150 строк; `main.py` ≤ 1500 строк.
 
 **P2. Явный контекст вместо длинных подписей.**
@@ -218,7 +220,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 4977 строк, 23 алиаса, 23 обёртки, max 144,
+      успешного коммита (сейчас: 4924 строки, 23 алиаса, 23 обёртки, max 144,
       функций > 150 — 0).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
