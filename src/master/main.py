@@ -1241,15 +1241,10 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     n_atoms = int(task_data["n_atoms"])
     w_id = payload.get("worker_id")
 
-    wallet = CONFIG.get("wallet")
-    if wallet is None:
-        print("[Master] ! master wallet is locked - block not created")
-        _fail(tr("master wallet is not unlocked"))
-        return None
-    latest = wallet.latest_key()
-    if latest is None:
-        print("[Master] ! the master has no keys - block not created")
-        _fail(tr("the master has no keys"))
+    try:
+        latest = block_assembly.master_key(CONFIG.get("wallet"), tr=tr)
+    except block_assembly.BlockBuildError as e:
+        _fail(e.reason)
         return None
     try:
         seq = block_assembly.check_chain(CONFIG, chain_mod, tr=tr)
@@ -1266,10 +1261,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     # atoms would never be built. Now the network pays, from new coins.
     # The address must be bech32 dft1... with a checksum: otherwise coins go
     # nowhere (a typo in 64-hex cannot be caught).
-    if worker_address and not chain_mod.is_address(str(worker_address)):
-        print(f"[Master] ! worker address {worker_address!r} does not look like an address - "
-              "the reward is not paid")
-        worker_address = None
+    worker_address = block_assembly.reward_address(worker_address)
 
     # Lazy view: block assembly does not materialize the whole chain UTXO.
     # The mempool works on ITS OWN change layer - it never touches the index.

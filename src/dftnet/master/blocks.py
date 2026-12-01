@@ -167,3 +167,24 @@ def quarantine(chain_dir: str, path: str) -> str | None:
         return dest
     except OSError:
         return None
+
+
+def master_key(wallet, *, tr, log=print):
+    """The master's latest key; raises when the wallet is locked or empty."""
+    if wallet is None:
+        log("[Master] ! master wallet is locked - block not created")
+        raise BlockBuildError(tr("master wallet is not unlocked"))
+    latest = wallet.latest_key()
+    if latest is None:
+        log("[Master] ! the master has no keys - block not created")
+        raise BlockBuildError(tr("the master has no keys"))
+    return latest
+
+
+def reward_address(worker_address, *, log=print):
+    """A worker is paid only to a valid bech32 address (a typo must be caught)."""
+    if worker_address and not chain.is_address(str(worker_address)):
+        log(f"[Master] ! worker address {worker_address!r} does not look like an address - "
+            "the reward is not paid")
+        return None
+    return worker_address
