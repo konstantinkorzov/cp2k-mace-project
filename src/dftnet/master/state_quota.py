@@ -129,3 +129,11 @@ class StateQuota:
                 if not v or now - max(t for t, _n in v) >= WINDOW_SEC:
                     self._ip_hits.pop(k, None)
             return True
+
+
+_APP_STATE_QUOTA = StateQuota()
+
+
+def app_state_quota() -> StateQuota:
+    """The single byte-quota bookkeeping of this master."""
+    return _APP_STATE_QUOTA

@@ -1705,7 +1705,7 @@ def audit3_tests():
               (started, len(calls)))
 
         # ---------- F4: quotas and incoming trimming ----------
-        main._STATE_HITS.clear()
+        state_q.hits.clear()
         check("F4: the per-worker quota is enforced",
               main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
               and not main._state_quota_ok("w1", 100))
@@ -1768,7 +1768,7 @@ def audit3_tests():
         main.sync_all_peers = old_sync
         main._SYNC_ACTIVE.clear()
         chain.BROKEN_BLOCKS.clear()
-        main._STATE_HITS.clear()
+        state_q.hits.clear()
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1842,9 +1842,9 @@ def audit11_tests():
           and main.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
           main.TX_SUBMIT_MAX_BYTES)
 
-    main._STATE_HITS.clear()
-    main._STATE_HITS_IP.clear()
-    main._STATE_HITS_ALL.clear()
+    state_q.hits.clear()
+    state_q.ip_hits.clear()
+    state_q.total.clear()
     w = "worker-quota"
     ok1 = main._state_quota_ok(w, 100, dry_run=True)
     ok2 = main._state_quota_ok(w, 100, dry_run=True)
@@ -2105,9 +2105,9 @@ def audit15_tests():
     master_state.completed_tasks.clear()
 
     # M-02: the state quota remainder is computed
-    main._STATE_HITS.clear()
-    main._STATE_HITS_IP.clear()
-    main._STATE_HITS_ALL.clear()
+    state_q.hits.clear()
+    state_q.ip_hits.clear()
+    state_q.total.clear()
     left = main._state_quota_left("w-left", "10.0.0.9")
     check("M-02: the state quota remainder > 0", left > 0, left)
 
@@ -2146,9 +2146,9 @@ def audit16_tests():
           main._peer_url_ok("http://h/chain/height"))
 
     # L-02: quota reserve and remainder return
-    main._STATE_HITS.clear()
-    main._STATE_HITS_IP.clear()
-    main._STATE_HITS_ALL.clear()
+    state_q.hits.clear()
+    state_q.ip_hits.clear()
+    state_q.total.clear()
     w, ip = "w-res", "10.9.9.9"
     left0 = main._state_quota_left(w, ip)
     check("L-02: the reserve is charged immediately",
@@ -4167,9 +4167,9 @@ def audit8_tests():
         saved_q = (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
                    main.STATE_QUOTA_TOTAL_HOUR)
         try:
-            main._STATE_HITS.clear()
-            main._STATE_HITS_IP.clear()
-            main._STATE_HITS_ALL[:] = []
+            state_q.hits.clear()
+            state_q.ip_hits.clear()
+            state_q.total.clear()
             main.STATE_QUOTA_BYTES_HOUR = 10 ** 9
             main.STATE_QUOTA_PER_IP_HOUR = 100
             main.STATE_QUOTA_TOTAL_HOUR = 10 ** 9
@@ -4178,9 +4178,9 @@ def audit8_tests():
                   and not main._state_quota_ok("w2", 60, ip="10.0.0.1"))
             check("M3: another IP is not affected",
                   main._state_quota_ok("w3", 60, ip="10.0.0.2"))
-            main._STATE_HITS.clear()
-            main._STATE_HITS_IP.clear()
-            main._STATE_HITS_ALL[:] = []
+            state_q.hits.clear()
+            state_q.ip_hits.clear()
+            state_q.total.clear()
             main.STATE_QUOTA_PER_IP_HOUR = 10 ** 9
             main.STATE_QUOTA_TOTAL_HOUR = 100
             check("M3: the node budget works",
@@ -4189,9 +4189,9 @@ def audit8_tests():
         finally:
             (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
              main.STATE_QUOTA_TOTAL_HOUR) = saved_q
-            main._STATE_HITS.clear()
-            main._STATE_HITS_IP.clear()
-            main._STATE_HITS_ALL[:] = []
+            state_q.hits.clear()
+            state_q.ip_hits.clear()
+            state_q.total.clear()
 
         d = state_files.incoming_dir(app_cfg["output_dir"])
         fresh = os.path.join(d, "fresh.wfn")
@@ -6012,9 +6012,9 @@ def audit20_tests():
               main._state_limits()[0] == main.STATE_QUOTA_BYTES_HOUR
               and main._state_limits()[3] == main.INCOMING_MAX_BYTES)
 
-        main._STATE_HITS.clear()
-        main._STATE_HITS_IP.clear()
-        main._STATE_HITS_ALL[:] = []
+        state_q.hits.clear()
+        state_q.ip_hits.clear()
+        state_q.total.clear()
         try:
             ok1 = main._state_quota_ok("w-h02", one1000, ip="10.7.7.7",
                                        n_atoms=1000)
@@ -6026,9 +6026,9 @@ def audit20_tests():
             check("H-02: a repeat in the same hour passes too", ok2)
             check("H-02: a third state does not", not ok3, (ok1, ok2, ok3))
         finally:
-            main._STATE_HITS.clear()
-            main._STATE_HITS_IP.clear()
-            main._STATE_HITS_ALL[:] = []
+            state_q.hits.clear()
+            state_q.ip_hits.clear()
+            state_q.total.clear()
 
         # ---------- M-01: Sybil budget and a reserve for keys with history ----------
         saved_caps = (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
@@ -6131,7 +6131,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers
+    global app_cfg, bad_peers, state_q
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6144,6 +6144,7 @@ def run():
     from dftnet.master import frames
     from dftnet.master import config_load
     from dftnet.master import peer_budget
+    from dftnet.master import state_quota
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
@@ -6155,6 +6156,7 @@ def run():
     from dftnet.core import reasons
     app_cfg = config_load.app_config()
     bad_peers = peer_budget.app_bad_peers()
+    state_q = state_quota.app_state_quota()
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

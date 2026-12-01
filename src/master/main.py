@@ -554,11 +554,7 @@ INCOMING_MAX_BYTES = _env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
 INCOMING_MIN_AGE_SEC = 1800
 
 
-_STATE_QUOTA = state_quota.StateQuota()
-# Compatibility aliases: the same objects as the state quota (tests poke them).
-_STATE_HITS = _STATE_QUOTA.hits
-_STATE_HITS_IP = _STATE_QUOTA.ip_hits
-_STATE_HITS_ALL = _STATE_QUOTA.total
+_STATE_QUOTA = state_quota.app_state_quota()
 
 
 def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
