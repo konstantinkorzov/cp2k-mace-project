@@ -94,6 +94,7 @@ from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
 from dftnet.master import frames
 from dftnet.master import peer_http
+from dftnet.master import peers as peer_liveness
 from dftnet.master import reorg
 from dftnet.master import sync
 from dftnet.master import mempool
@@ -2882,47 +2883,31 @@ def sync_from_peer(peer: str) -> dict:
 
 
 
-# Peer liveness: address -> {last_ok, fails}. In memory: after a restart
-# liveness is unknown and the ping loop fills it again.
-_PEER_STATE: dict[str, dict] = {}
-_PEER_STATE_LOCK = threading.Lock()
+# Peer liveness: who answered recently (see master.peers). In memory: after a
+# restart liveness is unknown and the ping loop fills it again.
+_PEERS = peer_liveness.app_peers()
+_GOSSIP_LOCK = threading.Lock()
 _WORKER_GOSSIP_HITS: list[float] = []
 
 
-def _peer_key(url: str) -> str:
-    return _normalize_peer(str(url))
-
-
 def _peer_mark_ok(url: str) -> None:
-    key = _peer_key(url)
-    with _PEER_STATE_LOCK:
-        st = _PEER_STATE.setdefault(key, {"last_ok": 0.0, "fails": 0})
-        st["last_ok"] = time.time()
-        st["fails"] = 0
+    _PEERS.mark_ok(_normalize_peer(str(url)))
 
 
 def _peer_mark_fail(url: str) -> None:
-    key = _peer_key(url)
-    with _PEER_STATE_LOCK:
-        st = _PEER_STATE.setdefault(key, {"last_ok": 0.0, "fails": 0})
-        st["fails"] = int(st.get("fails") or 0) + 1
+    _PEERS.mark_fail(_normalize_peer(str(url)))
 
 
 def _peer_is_alive(url: str, now: float | None = None) -> bool:
-    key = _peer_key(url)
     now = time.time() if now is None else now
-    with _PEER_STATE_LOCK:
-        st = _PEER_STATE.get(key) or {}
-        last = float(st.get("last_ok") or 0.0)
-        fails = int(st.get("fails") or 0)
-    if fails >= PEER_DEAD_AFTER:
-        return False
-    return bool(last) and (now - last) <= PEER_ALIVE_SEC
+    return _PEERS.is_alive(_normalize_peer(str(url)), now, PEER_ALIVE_SEC,
+                           PEER_DEAD_AFTER)
 
 
 def _alive_peers(now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
-    return [p for p in (CONFIG.get("peers") or []) if _peer_is_alive(p, now)]
+    return _PEERS.alive(CONFIG.get("peers") or [], now, PEER_ALIVE_SEC,
+                        PEER_DEAD_AFTER)
 
 
 def _order_peers() -> None:
@@ -2933,13 +2918,8 @@ def _order_peers() -> None:
         return
 
     def rank(url):
-        key = _peer_key(url)
-        with _PEER_STATE_LOCK:
-            st = _PEER_STATE.get(key) or {}
-            last = float(st.get("last_ok") or 0.0)
-            fails = int(st.get("fails") or 0)
-        alive = last and (now - last) <= PEER_ALIVE_SEC and fails < PEER_DEAD_AFTER
-        return (0 if alive else 1, -last)
+        alive = _peer_is_alive(url, now)
+        return (0 if alive else 1, -_PEERS.last_ok(_normalize_peer(url)))
 
     ordered = sorted(peers, key=rank)
     if ordered != peers:
@@ -3004,7 +2984,7 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
         return
     from dftnet.core import netpolicy
     now = time.time()
-    with _PEER_STATE_LOCK:
+    with _GOSSIP_LOCK:
         _WORKER_GOSSIP_HITS[:] = [t for t in _WORKER_GOSSIP_HITS
                                   if now - t < 3600]
         if len(_WORKER_GOSSIP_HITS) >= WORKER_GOSSIP_PER_HOUR:
@@ -3021,7 +3001,7 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
     if not add:
         return
     _persist_candidates(add)
-    with _PEER_STATE_LOCK:
+    with _GOSSIP_LOCK:
         _WORKER_GOSSIP_HITS.extend([now] * len(add))
     print(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}")
 
@@ -3469,9 +3449,7 @@ def get_masters(request: Request = None, element: str | None = None,
     now = time.time()
     alive = [p for p in (CONFIG.get("peers") or [])
              if _peer_is_alive(p, now)]
-    with _PEER_STATE_LOCK:
-        alive.sort(key=lambda p: -float(
-            (_PEER_STATE.get(_peer_key(p)) or {}).get("last_ok") or 0.0))
+    alive.sort(key=lambda p: -_PEERS.last_ok(_normalize_peer(p)))
     limit = max(1, min(int(limit or 8), 32))
     h, _sha = _local_head()
     return {"element": CONFIG["element"], "height": h,

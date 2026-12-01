@@ -5890,10 +5890,10 @@ def gossip_tests():
         app_cfg["results_root"] = tmp
         app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
         app_cfg["peers"] = ["http://p1:8000", "http://p2:8000"]
-        main._PEER_STATE.clear()
-        main._peer_mark_ok("http://p1:8000")
+        peers.app_peers().clear()
+        peers.app_peers().mark_ok("http://p1:8000")
         for _ in range(main.PEER_DEAD_AFTER):
-            main._peer_mark_fail("http://p2:8000")
+            peers.app_peers().mark_fail("http://p2:8000")
 
         masters = main.get_masters(request=None, limit=8)
         check("gossip: get_masters returns only live peers",
@@ -5902,8 +5902,8 @@ def gossip_tests():
               app_cfg["peers"][0] == "http://p1:8000",
               app_cfg["peers"])
 
-        main._PEER_STATE.clear()
-        main._peer_mark_ok("http://p2:8000")
+        peers.app_peers().clear()
+        peers.app_peers().mark_ok("http://p2:8000")
         check("gossip: a fresh peer moves up",
               main._alive_peers() == ["http://p2:8000"], main._alive_peers())
 
@@ -5921,7 +5921,7 @@ def gossip_tests():
 
         # a candidate is confirmed and becomes a peer
         peer_http.is_master = lambda url, **k: True
-        main._peer_mark_ok("http://good:8000")
+        peers.app_peers().mark_ok("http://good:8000")
         added = main._promote_candidates()
         check("gossip: the candidate is confirmed and added",
               added == ["http://good:8000"], added)
@@ -5940,8 +5940,8 @@ def gossip_tests():
 
         # too few alive -> ask get_masters
         app_cfg["peers"] = ["http://p1:8000"]
-        main._PEER_STATE.clear()
-        main._peer_mark_ok("http://p1:8000")
+        peers.app_peers().clear()
+        peers.app_peers().mark_ok("http://p1:8000")
         peer_http.is_master = lambda url, **k: True
         main._ask_get_masters = lambda sources: ["http://new:8000"]
         added = main._gossip_peers()
@@ -5962,7 +5962,7 @@ def gossip_tests():
         old_bad = dict(bad_peers)
         peer_http.get = lambda *a, **k: _PingResp()
         app_cfg["peers"] = ["http://a:8000", "http://b:8000"]
-        main._PEER_STATE.clear()
+        peers.app_peers().clear()
         bad_peers.clear()
         try:
             res = main._ping_peers()
@@ -6017,7 +6017,7 @@ def gossip_tests():
         app_cfg["peers"] = saved_peers
         if saved_peers_file is not None:
             app_cfg["peers_file"] = saved_peers_file
-        main._PEER_STATE.clear()
+        peers.app_peers().clear()
         main._WORKER_GOSSIP_HITS.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -6241,7 +6241,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6260,6 +6260,7 @@ def run():
     from dftnet.master import reorg
     from dftnet.master import sync
     from dftnet.master import mempool
+    from dftnet.master import peers
     from dftnet.core import netpolicy
     import main
     from dftnet.worker import runner as worker
