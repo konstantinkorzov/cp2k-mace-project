@@ -166,9 +166,9 @@ src/entrypoints/     # тонкие запускалки
   не могут расти.
 
 **P0. Убрать двойную поверхность (сделать первым).**
-- [ ] Снять census: какие `main.X` используют тесты и где `X` реально живёт
-      (скрипт по AST; сейчас 181 имя, 1052 обращения).
-- [ ] Удалить алиасы и обёртки, которые не используются ни в `src`, ни в тестах.
+- [x] Снять census: 181 имя `main.X` у тестов, 1052 обращения (скрипт по AST).
+- [x] Удалить алиасы и обёртки, которые не используются ни в `src`, ни в тестах
+      (13 имён, коммит 18d6cf9).
 - [ ] Перевести тесты на импорт модулей партиями (по убыванию частоты):
       `main.pending_tasks` → `state.pending_tasks` (синглтон `AppState`),
       `main._issue_geometry` → `task_geometry.issue_geometry(...)`,
@@ -200,9 +200,18 @@ src/entrypoints/     # тонкие запускалки
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
       `chain/index.py` (794), `wallet/core.py` (672), `wallet/web.py` (656).
 
-**Baseline на 2026-12-01** (ratchet от этих чисел): `main.py` 5414 строк,
-193 функции верхнего уровня, 7 функций > 100 строк, 45 алиасов, 33 обёртки,
+**Baseline на 2026-12-01** (ratchet от этих чисел): `main.py` 5382 строки,
+193 функции верхнего уровня, 7 функций > 100 строк, 44 алиаса, 30 обёрток,
 в тестах 1052 обращения к 181 имени `main`. Любое движение — только вниз.
+
+**Следующая партия P0** (по убыванию выгоды):
+- [ ] `main._issue_geometry` (16 обращений в тестах) → `geometry.issue_geometry`.
+- [ ] `main.stage_for_height` (5) → `taskqueue.stage_for_height`.
+- [ ] `main.task_cfg_payload` (2), `main._check_geometry` (1), `main._incoming_dir` (4),
+      `main._incoming_state_path` (2), `main._blob_gc` (1), `main._expire_tasks` (4).
+- [ ] Состояние (`pending_tasks`, `MEMPOOL`, `registered_workers`, `BUSY`…):
+      дать тестам один публичный вход (`dftnet.master.state.app_state()` или fixture),
+      затем убрать 15 алиасов состояния из `main` — это ~200 из 1052 обращений.
 
 ### 2.4. README
 - `README.md` в корне — **на английском** (основной для аудита/публикации).
