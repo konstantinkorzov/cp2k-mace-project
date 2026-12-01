@@ -24,6 +24,11 @@ class PeerBudget:
 
     def allow(self, peer: str, node_limit: int, peer_limit: int,
               now: float | None = None) -> bool:
+        """Charge one recomputation attempt if both windows allow it.
+        
+                The attempt is charged when it is issued: a peer must not
+                get cheaper refusals than successes.
+                """
         now = time.time() if now is None else now
         key = str(peer or "")
         with self._lock:
@@ -44,6 +49,7 @@ class PeerBudget:
             return True
 
     def reset(self) -> None:
+        """Forget the windows (tests and diagnostics)."""
         with self._lock:
             self._hits.clear()
             self._by_peer.clear()

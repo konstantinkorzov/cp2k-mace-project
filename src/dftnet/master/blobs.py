@@ -24,12 +24,14 @@ class Blobs:
         self.lock = threading.Lock()
 
     def mark_used(self, rel: str | None) -> None:
+        """The block references the file: the GC must keep it."""
         if rel:
             with self.lock:
                 self.used.add(str(rel))
                 self.pending.pop(str(rel), None)
 
     def mark_unused(self, rel: str | None) -> None:
+        """The block that referenced the file is gone (reorg)."""
         if rel:
             with self.lock:
                 self.used.discard(str(rel))
@@ -43,6 +45,11 @@ class Blobs:
 
     def gc(self, blobs_dir: str, max_bytes: int, pending_sec: float,
            orphan_sec: float) -> int:
+        """Delete unreferenced blobs; returns how many files went away.
+        
+                pending_sec protects a file that a parallel sync is about to
+                reference, orphan_sec the garbage of a rejected block.
+                """
         now = time.time()
         with self.lock:
             used = set(self.used)
@@ -84,6 +91,7 @@ class Blobs:
         return removed
 
     def size(self, blobs_dir: str) -> int:
+        """Total bytes of the blob directory."""
         total = 0
         try:
             with os.scandir(blobs_dir) as it:
@@ -98,6 +106,7 @@ class Blobs:
 
     def gc_loop(self, dir_fn, max_bytes: int, pending_sec: float,
                 orphan_sec: float, interval: float = 120.0) -> None:
+        """Sweep every interval seconds (background thread)."""
         while True:
             time.sleep(interval)
             try:

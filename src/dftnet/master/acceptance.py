@@ -33,6 +33,7 @@ def effective_multiplicity(n_atoms: int, cfg: dict) -> int:
 
 
 def ready_key(prev_id: str, nonce: int) -> str:
+    """Key of a ready frame: the pair (prev_id, nonce)."""
     return f"{prev_id}:{int(nonce)}"
 
 

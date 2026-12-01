@@ -112,6 +112,7 @@ class TaskQueue:
 
     def tasks_for_stage(self, stage: dict, start_index: int = 0,
                         count: int | None = None, seed_fn=None) -> list[dict]:
+        """Task records of a stage with this master's run tag."""
         return tasks_for_stage(stage, self.run_tag, start_index=start_index,
                                count=count, seed_fn=seed_fn)
 

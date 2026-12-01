@@ -255,6 +255,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     The master passes its config, wallet, chain module and callbacks explicitly.
     """
     def fail(reason: str) -> None:
+        """Refuse to build the block and drop the files it wrote."""
         if info is not None:
             info["reason"] = reason
 

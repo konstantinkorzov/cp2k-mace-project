@@ -12,7 +12,7 @@ from ..protocol import consensus
 WINDOW_SEC = 3600
 
 
-def limits(n_atoms, floors):
+def limits(n_atoms: int | None, floors: tuple) -> tuple[int, int, int, int]:
     """(worker, IP, node, incoming) per hour from the floors and max_state_bytes(n)."""
     floor_w, floor_ip, floor_all, floor_incoming = (int(x) for x in floors)
     if n_atoms is None or int(n_atoms) <= 0:
@@ -35,15 +35,18 @@ class StateQuota:
 
     # The same objects, for diagnostics and tests.
     @property
-    def hits(self):
+    def hits(self) -> dict[str, list[tuple[float, int]]]:
+        """Per-worker windows of (time, bytes) pairs."""
         return self._hits
 
     @property
-    def ip_hits(self):
+    def ip_hits(self) -> dict[str, list[tuple[float, int]]]:
+        """Per-IP windows of (time, bytes) pairs."""
         return self._ip_hits
 
     @property
-    def total(self):
+    def total(self) -> list[tuple[float, int]]:
+        """Whole-node window of (time, bytes) pairs."""
         return self._total
 
     def _windows(self, wid: str, ip: str, now: float):
@@ -56,6 +59,11 @@ class StateQuota:
 
     def left(self, worker_id: str, ip: str | None,
              quotas) -> int:
+        """Bytes this worker may still upload (minimum of the windows).
+        
+                The remainder limits the stream before it is written, so a
+                chunked upload without Content-Length cannot fill the disk.
+                """
         quota_w, quota_ip, quota_all = (int(x) for x in quotas)
         wid = str(worker_id)
         ip = str(ip or "")
@@ -68,6 +76,7 @@ class StateQuota:
         return max(0, int(min(left_w, left_ip, left_all)))
 
     def refund(self, worker_id: str, size: int, ip: str | None = None) -> None:
+        """Return an unused reservation to the windows (negative hit)."""
         size = int(size)
         if size <= 0:
             return
@@ -82,6 +91,10 @@ class StateQuota:
 
     def ok(self, worker_id: str, size: int, ip: str | None,
            quotas, dry_run: bool = False) -> bool:
+        """Reserve size bytes in all three windows.
+        
+                dry_run only checks the windows: nothing is charged.
+                """
         quota_w, quota_ip, quota_all = (int(x) for x in quotas)
         now = time.time()
         size = int(size)

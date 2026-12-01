@@ -78,6 +78,7 @@ class AppState:
             self.ready_rejected.clear()
 
     def ready_seen_check(self, key: str) -> bool:
+        """Was this (prev_id, nonce) already accepted?"""
         now = time.time()
         with self.ready_lock:
             if len(self.ready_seen) > READY_SEEN_MAX:
@@ -87,6 +88,7 @@ class AppState:
             return key in self.ready_seen
 
     def ready_mark(self, key: str) -> None:
+        """Remember an accepted (prev_id, nonce) - dedup, not quota."""
         with self.ready_lock:
             self.ready_seen[key] = time.time()
 
@@ -96,6 +98,7 @@ class AppState:
             self.ready_seen.pop(key, None)
 
     def ready_rejection(self, key: str) -> str | None:
+        """Why this (prev_id, nonce) was refused, if it was."""
         now = time.time()
         with self.ready_lock:
             if len(self.ready_rejected) > READY_REJECTED_MAX:
@@ -106,6 +109,7 @@ class AppState:
             return item[1] if item else None
 
     def ready_reject(self, key: str, reason: str) -> None:
+        """Remember a proven refusal: a retry must not run CP2K again."""
         with self.ready_lock:
             self.ready_rejected[key] = (time.time(), str(reason)[:300])
 

@@ -252,7 +252,9 @@ def step_project_modules():
 
 def step_offline_tests():
     hr("4. OFFLINE LOGIC TESTS (no CP2K)")
-    for name, timeout in (("test_zero_trust.py", 600), ("test_architecture.py", 60)):
+    for name, timeout in (("test_zero_trust.py", 600),
+                          ("test_architecture.py", 60),
+                          ("test_docs.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")

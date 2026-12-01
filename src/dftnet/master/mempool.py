@@ -39,23 +39,28 @@ class Mempool:
             return len(self.txs)
 
     def total_bytes(self) -> int:
+        """Sum of wire sizes of the transactions in the pool."""
         with self.lock:
             return sum(self.sizes.values())
 
     def items(self) -> list:
+        """Transactions in the pool (a copy: callers must not hold the dict)."""
         with self.lock:
             return list(self.txs.items())
 
     def get(self, tid: str):
+        """Transaction by txid, or None."""
         with self.lock:
             return self.txs.get(tid)
 
     def put(self, tid: str, tx: dict) -> None:
+        """Add a transaction, keeping the size and byte limits."""
         with self.lock:
             self.txs[tid] = tx
             self.sizes[tid] = pblock.tx_wire_size(tx)
 
     def drop(self, tid: str) -> None:
+        """Remove a transaction (it went into a block or became invalid)."""
         with self.lock:
             self.txs.pop(tid, None)
             self.sizes.pop(tid, None)
@@ -64,6 +69,7 @@ class Mempool:
 
     @staticmethod
     def input_keys(tx: dict) -> set:
+        """Outpoints this transaction spends (for conflict replacement)."""
         return {(i.get("txid"), int(i.get("vout", -1)))
                 for i in tx.get("inputs", []) if not i.get("coinbase")}
 
@@ -185,6 +191,7 @@ class Mempool:
         items = self.items()
 
         def fee_of(item):
+            """Fee paid by a transaction (inputs minus outputs)."""
             fee = ptx.tx_fee_safe(item[1], utxo)
             return -1 if fee is None else fee
 

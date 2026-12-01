@@ -62,6 +62,7 @@ class Workers:
         return True
 
     def reset_reg_rate(self) -> None:
+        """Forget the registration rate windows (tests)."""
         with self.reg_lock:
             self.reg_hits.clear()
 

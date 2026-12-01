@@ -36,25 +36,31 @@ class QuotaState:
     # so poking them pokes the live state (no hidden copy).
     @property
     def hits(self) -> dict[str, list[float]]:
+        """Per-worker windows, keyed by "<kind>:<worker_id>"."""
         return self._hits
 
     @property
     def ip_hits(self) -> dict[str, list[float]]:
+        """Per-IP windows (both paths together)."""
         return self._ip_hits
 
     @property
     def total(self) -> list[float]:
+        """Whole-node window, both paths."""
         return self._total
 
     @property
     def new_total(self) -> list[float]:
+        """Node window for keys without history (Sybil pool)."""
         return self._new_total
 
     @property
     def new_ip(self) -> dict[str, list[float]]:
+        """Per-IP window for keys without history."""
         return self._new_ip
 
     def reset(self) -> None:
+        """Forget every window (tests and diagnostics)."""
         with self._lock:
             self._hits.clear()
             self._ip_hits.clear()
@@ -68,6 +74,11 @@ class QuotaState:
 
     def allow(self, worker_id: str, kind: str, *, trusted: bool, ip: str,
               limits: Limits, now: float | None = None) -> bool:
+        """Is one acceptance attempt allowed now?
+        
+                An allowed attempt is charged at once; a refused one is not,
+                so a peer cannot probe the windows for free.
+                """
         per_hour = limits.ready_hour if kind == "ready" else limits.verify_hour
         if not trusted:
             per_hour = min(per_hour,
