@@ -2,10 +2,10 @@
 """
 Offline tests of the zero-trust architecture (CP2K is NOT required).
 
-Project modules are imported into an isolated sandbox `_test_env/`, where stubs
-of heavy dependencies (fastapi, uvicorn, pydantic, mace, ase, find_minimum,
-xyz_to_html) are placed. The S_master matrix is emulated by an analytic synthetic
-function fake_overlap(), so the checks run without CP2K.
+Project modules are imported from `src/` directly; only stubs of heavy
+dependencies (fastapi, uvicorn, pydantic, mace, ase, find_minimum, xyz_to_html)
+are written into `_test_env/`. The S_master matrix is emulated by an analytic
+synthetic function fake_overlap(), so the checks run without CP2K.
 
 Run (from the project root):
     python3 test/test_zero_trust.py
@@ -114,35 +114,16 @@ master_state = _StateProxy()
 
 
 def prepare_env():
+    """Write stubs of the heavy dependencies; the project itself comes from src.
+
+    No copies: `src` is on sys.path, so a test runs the very files the master
+    runs (config.json, elements.json and src/locales are read from there). The
+    sandbox keeps only the stubs that stand in for fastapi/CP2K/MACE, because
+    the container has no reason to install them for an offline run.
+    """
     if os.path.exists(ENV):
         shutil.rmtree(ENV)
     os.makedirs(ENV)
-
-    # Layered package: flat modules below are compatibility shims that import
-    # dftnet, so the package tree must be present in the sandbox.
-    shutil.copytree(os.path.join(SRC, "dftnet"), os.path.join(ENV, "dftnet"))
-
-    # real project modules: in src they are laid out by role (master/, worker/,
-    # wallet/), but they are copied into the sandbox flat - the tests import them
-    # by their previous bare names (import main, import worker, import wallet).
-    # Only the modules that still live in src/ root (entry points and the chain
-    # facade); everything else comes from the copied dftnet tree.
-    for rel in ("master/main.py", "master/runtime.py",
-                "config_loader.py", "archive_maker.py", "i18n.py"):
-        shutil.copy(os.path.join(SRC, rel),
-                    os.path.join(ENV, os.path.basename(rel)))
-
-    # Translation catalogues are data next to the code; tests run with the
-    # Russian catalogue so existing message assertions keep their meaning.
-    try:
-        shutil.copytree(os.path.join(SRC, "locales"), os.path.join(ENV, "locales"))
-    except (OSError, shutil.Error):
-        pass
-
-    # the real project config.json (format {"value":..., "help":...})
-    shutil.copy(os.path.join(SRC, "config.json"), os.path.join(ENV, "config.json"))
-    # element catalogue: the worker's cp2k module reads it on import
-    shutil.copy(os.path.join(SRC, "elements.json"), os.path.join(ENV, "elements.json"))
 
     # stubs of heavy dependencies (fastapi as a package: refusal handlers
     # import fastapi.responses.JSONResponse)
@@ -6142,7 +6123,12 @@ def audit20_tests():
 
 def run():
     prepare_env()
+    # Stubs first on the path, then the real sources: one module per name, no
+    # copies that can drift from src. src/master is on the path because the entry
+    # points are imported by their bare names (import main, import runtime).
     sys.path.insert(0, ENV)
+    sys.path.insert(0, SRC)
+    sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
