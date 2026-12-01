@@ -209,9 +209,14 @@ src/entrypoints/     # тонкие запускалки
 - [ ] `main.stage_for_height` (5) → `taskqueue.stage_for_height`.
 - [ ] `main.task_cfg_payload` (2), `main._check_geometry` (1), `main._incoming_dir` (4),
       `main._incoming_state_path` (2), `main._blob_gc` (1), `main._expire_tasks` (4).
-- [ ] Состояние (`pending_tasks`, `MEMPOOL`, `registered_workers`, `BUSY`…):
-      дать тестам один публичный вход (`dftnet.master.state.app_state()` или fixture),
-      затем убрать 15 алиасов состояния из `main` — это ~200 из 1052 обращений.
+- [x] Публичный вход к состоянию: `dftnet.master.state.app_state()` (коммит b8f0702).
+- [ ] Тесты: ленивый прокси и замена `main.X` → `state.X` для 7 имён (~178 обращений).
+- [ ] ВАЖНО: алиасы состояния в `main` — это его рабочие имена, а не только
+      реэкспорт: `pending_tasks`, `active_tasks`, `MEMPOOL`, `registered_workers`
+      и др. используются внутри `main` (~150 обращений). Их удаление = переписать
+      внутренние обращения на `_STATE.X` / `_MEMPOOL.X` / `_BLOBS.X`, а не просто
+      снять 15 строк. Делать отдельно от тестов, двумя коммитами:
+      (1) тесты на `app_state()`; (2) внутренние имена в `main` на объекты.
 
 ### 2.4. README
 - `README.md` в корне — **на английском** (основной для аудита/публикации).
