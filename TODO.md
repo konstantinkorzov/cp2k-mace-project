@@ -256,16 +256,14 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4260 строк,
-0 функций > 150 строк, 12 алиасов, 21 обёртка, докстринги 100%, аннотации 66%.
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4207 строк,
+0 функций > 150 строк, 12 алиасов, 21 обёртка, докстринги 100%, аннотации 67%.
 Тесты держат **150 имён `main.X`**. Через модули: `config_load`, `peer_budget`,
 `state_quota`, `quotas`, `peer_http`, `reorg`, `sync` (`reorg_locked`,
-`catch_up_chain`), `frames` (включая `drop_orphan`), `submit`, `acceptance`,
-`blocks`.
-Остаток sync-кластера: `reorg_from_peer` (69), `sync_from_peer` (63),
-`_requeue_orphan_txs` (40). Схема — "живое аргументами, без контекста":
-`busy`, `local_head`, `accept_block`, `sync_from_peer`, лимиты — аргументы
-вызова, тогда патчи тестов и `main.*`-имена продолжают работать.
+`sync_from_peer`, `catch_up_chain`), `frames` (включая `drop_orphan`), `submit`,
+`acceptance`, `blocks`.
+Остаток sync-кластера: `reorg_from_peer` (69), `_requeue_orphan_txs` (40) —
+та же схема: живое — аргументами, синглтоны — из модулей, в `main` двухоператорные входы (иначе ratchet считает обёртку).
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
