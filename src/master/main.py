@@ -2737,26 +2737,12 @@ def _ready_quota_reason(lang: str | None = None) -> str:
 
 
 def _ready_key(prev_id: str, nonce: int) -> str:
-    return f"{prev_id}:{int(nonce)}"
+    return acceptance.ready_key(prev_id, nonce)
 
 
 def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
-    """Key (prev_id, nonce) from a ready result WITHOUT generating geometry.
-
-    Dedup must run before _issue_geometry: otherwise three identical requests
-    produce three full generations (n=250 - 8 s, n=2000 - up to a minute) from a
-    free key (audit 19, H-05).
-    """
-    prev_id = str(payload.get("prev_id") or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
-        return None, tr("no prev_id (64 hex) in the ready result")
-    try:
-        nonce = int(payload.get("nonce"))
-    except (TypeError, ValueError):
-        return None, tr("no nonce in the ready result")
-    if not 0 <= nonce < (1 << 64):
-        return None, tr("nonce is outside the uint64 range")
-    return _ready_key(prev_id, nonce), None
+    """Key (prev_id, nonce) from a ready result without generating geometry."""
+    return acceptance.ready_key_from(payload, tr)
 
 
 # Ready dedup lives in the state object; these names stay for call sites.
