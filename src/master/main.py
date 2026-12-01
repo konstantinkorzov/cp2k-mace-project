@@ -846,10 +846,6 @@ def _rebuild_aggregate_xyz() -> int:
     return len(files)
 
 
-# Multiplicity actually computed (pure rule in master.acceptance).
-_effective_multiplicity = acceptance.effective_multiplicity
-
-
 def _stale_reason(n_atoms: int) -> str | None:
     """In schedule mode work of an old size is not accepted."""
     if not schedule_enabled(CONFIG):
@@ -1182,7 +1178,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         task_data=task_data, payload=payload, verdict=verdict,
         registered_workers=registered_workers, info=info, tr=tr,
         inline_max_bytes=INLINE_STATE_MAX_BYTES,
-        multiplicity=_effective_multiplicity(n_atoms, CONFIG),
+        multiplicity=acceptance.effective_multiplicity(n_atoms, CONFIG),
         drain_mempool=_drain_mempool, blob_mark_used=_blob_mark_used,
         mempool_commit=_mempool_commit)
 
@@ -1336,7 +1332,7 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
         "e_isolated_atom_ev": e_iso,
         "e_binding_per_atom_ev": e_bind,
         "charge": int(CONFIG.get("charge") or 0),
-        "multiplicity": _effective_multiplicity(n_atoms, CONFIG),
+        "multiplicity": acceptance.effective_multiplicity(n_atoms, CONFIG),
         "physical": props,
         "checks": {
             "verified_by": "master_one_step_from_restart",
@@ -2104,17 +2100,12 @@ def queue_status(request: Request = None):
                 sid: {
                     "worker_id": info["worker_id"],
                     "age_sec": round(time.time() - info["time_sent"], 1),
-                    "worker_silent_sec": round(time.time() - _worker_last_seen(info), 1),
+                    "worker_silent_sec": round(time.time() - _TASKS.worker_last_seen(info), 1),
                     "attempts": info["task"].get("attempts", 0),
                 }
                 for sid, info in active_tasks.items()
             }
         return out
-
-
-def _worker_last_seen(info: dict) -> float:
-    """When the worker holding a task last showed signs of life."""
-    return _TASKS.worker_last_seen(info)
 
 
 def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
@@ -3536,7 +3527,7 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         if int(header.get("charge", -999)) != int(pinned_charge):
             return False, [f"block charge {header.get('charge')} != {pinned_charge} "
                            f"(chain/config)"]
-        want_mult = _effective_multiplicity(expected_n, CONFIG)
+        want_mult = acceptance.effective_multiplicity(expected_n, CONFIG)
         if int(header.get("multiplicity", -1)) != want_mult:
             return False, [f"multiplicity {header.get('multiplicity')} != {want_mult} "
                            f"for n={expected_n} (calculation input, not a node setting)"]
@@ -5040,7 +5031,7 @@ def admin_chain(verify: bool = False, token: str | None = None):
     if verify:
         result["chain"] = chain_mod.verify_chain(
             CONFIG["output_dir"], element,
-            multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG))
+            multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG))
     return result
 
 
@@ -5280,7 +5271,7 @@ def _main_impl():
         CONFIG["output_dir"], CONFIG["element"])
     chk = chain_mod.verify_chain(
         CONFIG["output_dir"], CONFIG["element"],
-        multiplicity_check=lambda n: _effective_multiplicity(n, CONFIG),
+        multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG),
         deep=deep)
     if not chk["ok"]:
         print("[Master] FAIL chain is damaged:")
