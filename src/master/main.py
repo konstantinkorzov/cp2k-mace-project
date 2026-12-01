@@ -2861,81 +2861,18 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
-    """
-    Switches the local chain to a peer branch: rollback to ancestor,
-    return of short-branch transfer transactions to the mempool, then catch-up of
-    blocks ancestor+1..remote with DFT checks. On error - rollback.
-    """
-    element_dir = CONFIG["output_dir"]
-    print(f"[Reorg] branch of {peer} is longer: common ancestor {ancestor}, "
-          f"catching up to {remote}")
+    """Switch to a peer branch (see dftnet.master.sync)."""
+    peer = _normalize_peer(peer)
+    return sync.reorg_from_peer(
+        peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=CHAIN_LOCK,
+        bad_peer=_bad_peer, accept_block=_accept_peer_block,
+        local_head=_local_head, requeue_orphan_txs=_requeue_orphan_txs,
+        prune_mempool=_prune_mempool, sync_stage=_sync_stage,
+        block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
+        max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
+        tr=tr, trf=trf, fetch_blob=_fetch_blob)
 
-    # While switching the branch no new work is issued (BUSY) and no own block
-    # is written: CHAIN_LOCK serialises reorg with block writing in submit-result.
-    # The branch is downloaded BEFORE the lock: the network under CHAIN_LOCK freezes
-    # both own block writing and submit-result.
-    span = int(remote) - int(ancestor)
-    if span <= 0:
-        return {"accepted": 0,
-                "errors": [tr("the branch is not longer than the local one")]}
-    if span > REORG_MAX_BLOCKS:
-        _bad_peer(peer, trf("branch {span} blocks > {max}",
-                            span=span, max=REORG_MAX_BLOCKS))
-        return {"accepted": 0,
-                "errors": [trf("branch {span} blocks > {max}",
-                               span=span, max=REORG_MAX_BLOCKS)],
-                "reason_code": rc.BRANCH_TOO_LONG}
-    branch = []
-    total_bytes = 0
-    for seq in range(ancestor + 1, remote + 1):
-        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
-        if data is None:
-            _bad_peer(peer, trf("block {seq} was not downloaded", seq=seq))
-            return {"accepted": 0,
-                    "errors": [trf("block {seq} was not downloaded", seq=seq)]}
-        total_bytes += len(data)
-        if total_bytes > REORG_MAX_BYTES:
-            _bad_peer(peer, tr("the branch exceeds the reorg budget"))
-            return {"accepted": 0,
-                    "errors": [tr("the branch exceeds the reorg budget")]}
-        branch.append((seq, data))
 
-    # Phase 1: branch check before rollback. If it fails, our chain is untouched.
-    try:
-        reorg.precheck_branch(CONFIG, chain_mod, peer, ancestor, branch,
-                                  fetch_blob=_fetch_blob,
-                                  expected_n=_expected_n_atoms, blobs=_BLOBS)
-    except Exception as e:  # noqa: BLE001
-        _bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
-        print(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
-              f"own chain untouched")
-        return {"accepted": 0,
-                "errors": [trf("the branch failed precheck: {err}", err=e)],
-                "reason_code": rc.BRANCH_PRECHECK}
-
-    BUSY.set()
-    try:
-        with CHAIN_LOCK:
-            return sync.reorg_locked(
-                peer, ancestor, remote, element_dir, branch,
-                cfg=CONFIG, chain=chain_mod, blobs=_BLOBS,
-                accept_block=_accept_peer_block, local_head=_local_head,
-                requeue_orphan_txs=_requeue_orphan_txs,
-                deadline_sec=REORG_DEADLINE_SEC, trf=trf)
-    finally:
-        BUSY.clear()
-        # The mempool came back with the branch - clean already included tx, even
-        # if the reorg failed (otherwise stale tx keep hanging).
-        try:
-            _prune_mempool("reorg")
-        except Exception as e:  # noqa: BLE001
-            print(f"[Reorg] ! prune: {e}")
-        # The stage may have changed with the height; calling _sync_stage under
-        # CHAIN_LOCK is forbidden - it takes task_queue_lock (reverse order).
-        try:
-            _sync_stage("reorg")
-        except Exception as e:  # noqa: BLE001
-            print(f"[Reorg] ! stage: {e}")
 
 
 def _requeue_orphan_txs(txs: list[dict]) -> int:
