@@ -256,14 +256,14 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3186 строк,
-0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 69%.
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3058 строк,
+0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 70%.
 Тесты держат ~150 имён `main.X`, проверок — 898. Все роуты вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
 `task_routes.py`, `submit_routes.py` (+ `guards.py`); модели и app — в `app.py`;
-логика — в `dftnet/master/*`.
-Дальше до цели ≤ 1500: module-level (`main` — сборка, константы политики,
-`_main_impl`, хелперы квот/лимитов) → `master/policy.py` и `cli.py`.
+логика — в `dftnet/master/*`, лимиты узла — в `master/policy.py`.
+Дальше до цели ≤ 1500: module-level в `main` (сборка, `_main_impl`, хелперы
+квот/лимитов/`_env_bytes`) → `cli.py` и `master/limits.py`.
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
