@@ -180,10 +180,11 @@ src/entrypoints/     # тонкие запускалки
   «одна строка»; тесты импортируют модули.
 
 **P1. Дорезать мастер.**
-- [ ] `submit_result` (272→245) → проверка → приёмка → запись → персист.
-      Сделано (срез 1, коммит c12bf97): чистые части ответа в `acceptance.py`
-      (`accepted_response` для обеих веток, `failure_reason`). Осталось: вынести
-      саму приёмку/запись — упирается в `MasterContext` (P2).
+- [x] `submit_result` (245→27) → проверка → приёмка → запись → персист
+      (**сделано**, коммит 96601e7, baseline 6cf1ddc): `MasterContext`
+      (`dftnet/master/context.py`) + `submit.accept_normal`; ready-ветка —
+      `_submit_ready` (115) в `main` (держит ready-квоты/dedup), диспетчер —
+      `submit_result` (27). Критерий P1 выполнен: функций > 150 — 0, max 144.
 - [x] `_accept_peer_block` (254→144) → проверки пира + применение блока
       (**сделано**, коммиты 5b2b4e2 (гейты заголовка в `blocks.peer_header_problems`)
       и 026737d (числа в `acceptance.recompute_mismatch` / `compare_numbers`),
@@ -205,8 +206,10 @@ src/entrypoints/     # тонкие запускалки
 - Критерий: ни одна функция > 150 строк; `main.py` ≤ 1500 строк.
 
 **P2. Явный контекст вместо длинных подписей.**
-- [ ] `MasterContext` (cfg, wallet, chain, callbacks) для функций, которым сейчас
-      передают 7+ аргументов; подписи становятся стабильными.
+- [x] `MasterContext` (cfg, state, chain, lock, busy + callbacks) —
+      `dftnet/master/context.py`; первым его получил `submit.accept_normal`
+      (коммит 96601e7). Осталось: перевести на него `_submit_ready`, `submit_state`
+      и `_accept_peer_block`.
 
 **P3. Дешёвые усилители для агента.**
 - [x] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»,
@@ -215,8 +218,8 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5074 строки, 23 алиаса, 23 обёртки, max 245,
-      функций > 150 — 1).
+      успешного коммита (сейчас: 4977 строк, 23 алиаса, 23 обёртки, max 144,
+      функций > 150 — 0).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
