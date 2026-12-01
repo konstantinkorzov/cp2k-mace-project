@@ -256,7 +256,7 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3058 строк,
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3042 строки,
 0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 70%.
 Тесты держат ~150 имён `main.X`, проверок — 898. Все роуты вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
