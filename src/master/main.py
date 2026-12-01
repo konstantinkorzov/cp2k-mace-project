@@ -4895,19 +4895,8 @@ def main():
         restore_std_logger()
 
 
-def _main_impl():
-
-    # Before anything else: without encryption we do not open to the network (audit, H1).
-    _check_secure_transport()
-
-    args = get_args()
-    # Port: --port wins, then config.json, then 8000
-    port = args.port
-    _master_password.override = args.password
-    if args.password:
-        print("[Master] ! password passed via --password: it is visible in ps and "
-              "/proc/<pid>/cmdline. Use MASTER_PASSWORD.")
-
+def _bootstrap_config(args) -> int:
+    """Config, node limits, port and the startup banner. Returns the port."""
     global CONFIG, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")
     if results_dir:
@@ -4928,25 +4917,34 @@ def _main_impl():
           f"verifications/hour per worker {cluster_info['verify_quota_per_hour']}, "
           f"per node {cluster_info['ready_quota_total_per_hour']}")
 
+    port = args.port
     if port is None:
         port = int(CONFIG.get("port") or 8000)
 
     print("=" * 60)
     print(f"STARTING IN SERVER MODE (PORT: {port})")
-    print(f"Element: {CONFIG['element']} | Potential: {CONFIG['potential']} (q={CONFIG['n_valence']})")
-    print(f"The master hands out ONLY the atom count - the worker generates the structure")
+    print(f"Element: {CONFIG['element']} | Potential: {CONFIG['potential']} "
+          f"(q={CONFIG['n_valence']})")
+    print("The master hands out ONLY the atom count - the worker generates the "
+          "structure")
     print(f"Acceptance: one CP2K run from -RESTART.wfn, SCF within "
-          f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the master")
+          f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the "
+          f"master")
     print(f"Working directory: {CONFIG['output_dir']}")
     print("=" * 60)
 
     os.makedirs(CONFIG["output_dir"], exist_ok=True)
     _load_mempool()
+    return port
 
-    # Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
-    # A wallet is a separate entity and is NOT created on the fly: only explicitly
-    # (wallet.py create / the "Create" button in the panel). A typo in the name must
-    # not silently create an empty wallet and divert the emission there.
+
+def _open_wallet(args) -> None:
+    """Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
+
+    A wallet is a separate entity and is NOT created on the fly: only explicitly
+    (wallet.py create / the "Create" button in the panel). A typo in the name must
+    not silently create an empty wallet and divert the emission there.
+    """
     conn = wallet_store.open_db(CONFIG["wallet_store_db"])
     CONFIG["wallet_conn"] = conn
     wallet_name = args.wallet or os.environ.get("MASTER_WALLET")
@@ -4962,19 +4960,10 @@ def _main_impl():
     print(f"[Master] Confirmations before the balance is available: "
           f"{CONFIG.get('coinbase_confirmations')}")
 
-    # Chain check at startup - we work only with an intact chain.
-    # A full (deep) check that regenerates the geometry of every block takes hours
-    # at 100k blocks; if the marker confirms that the chain has already been
-    # verified and the files did not change, the expensive parts are skipped
-    # (audit-19, M-08). MASTER_VERIFY_FULL=1 forces a full check.
-    force_full = os.environ.get("MASTER_VERIFY_FULL", "").strip().lower() in (
-        "1", "true", "yes", "on")
-    deep = force_full or not chain_mod.marker_matches(
-        CONFIG["output_dir"], CONFIG["element"])
-    chk = chain_mod.verify_chain(
-        CONFIG["output_dir"], CONFIG["element"],
-        multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG),
-        deep=deep)
+
+def _check_chain_at_startup() -> None:
+    """We work only with an intact chain; a diverged UTXO index is rebuilt."""
+    chk = block_assembly.check_chain_integrity(CONFIG, chain_mod, tr=tr)
     if not chk["ok"]:
         print("[Master] FAIL chain is damaged:")
         for p in chk["problems"][:10]:
@@ -5001,6 +4990,9 @@ def _main_impl():
     except Exception as e:  # noqa: BLE001
         print(f"[Master] ! index parity check failed: {e}")
 
+
+def _check_runtime() -> None:
+    """CP2K build, chemistry and charge gates, then one dry run of the input."""
     CONFIG["cp2k_version"] = cp2k_runner.cp2k_version(CONFIG)
     CONFIG["cp2k_build"] = cp2k_runner.cp2k_build(CONFIG)
     print(f"[Master] CP2K {CONFIG['cp2k_version']}")
@@ -5008,41 +5000,29 @@ def _main_impl():
     _check_chain_chemistry()
     _check_chain_charge()
     _dry_run_cp2k_input()
+
+
+def _start_background_threads() -> None:
+    """Catch-up first (peers may be ahead), then the periodic loops."""
     if CONFIG["peers"]:
         print(f"[Master] Peers: {', '.join(CONFIG['peers'])}")
         threading.Thread(target=catch_up_chain, daemon=True).start()
-
-    threading.Thread(target=_watchdog_loop, daemon=True).start()
-    threading.Thread(target=_mempool_flush_loop, daemon=True).start()
-    threading.Thread(target=_gossip_loop, daemon=True).start()
-    threading.Thread(target=_peer_ping_loop, daemon=True).start()
-    threading.Thread(target=_blob_gc_loop, daemon=True).start()
+    for target in (_watchdog_loop, _mempool_flush_loop, _gossip_loop,
+                   _peer_ping_loop, _blob_gc_loop):
+        threading.Thread(target=target, daemon=True).start()
     try:
         _export_frames_from_chain()
     except Exception as e:  # noqa: BLE001
         print(f"[Master] ! frame export from the chain: {e}")
 
-    # Isolated atom energy - once, for the binding energy in frames
-    print("\n" + "=" * 60)
-    print("ISOLATED ATOM ENERGY (for the binding energy)")
-    print("=" * 60)
-    CONFIG["e_isolated_atom"] = None
-    per_element = {}
-    for sym, cnt in CONFIG["composition"].items():
-        piece = dict(CONFIG)
-        piece["element"] = sym
-        piece["potential"] = cp2k_runner.get_potential(sym)
-        piece["isolated_atom_energy_file"] = CONFIG["isolated_atom_energy_files"][sym]
-        per_element[sym] = cp2k_runner.calculate_isolated_atom_energy(piece)
-    if all(v is not None for v in per_element.values()):
-        total = sum(per_element[s] * c for s, c in CONFIG["composition"].items())
-        CONFIG["e_isolated_atom"] = total / CONFIG["formula_size"]
-        print(f"[Master] E_iso per element: {per_element}")
-        print(f"[Master] Mean E_iso per atom: {CONFIG['e_isolated_atom']:.6f} eV")
-    else:
-        print("[Master] E_iso not computed - E_binding will be missing in the frames")
 
-    # 1) Task setup: the master does NOT generate structures, only the atom count
+def _compute_e_isolated_atom() -> None:
+    """Isolated atom energy - once, for the binding energy in frames."""
+    CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
+
+
+def _prepare_tasks() -> None:
+    """Failed ids from disk, then the queue of the current stage."""
     print("\n" + "=" * 60)
     print("TASK SETUP (no structure generation by the master)")
     print("=" * 60)
@@ -5057,11 +5037,30 @@ def _main_impl():
           f"{stage['blocks']} blocks per stage ({stage['done']} done)")
     with task_queue_lock:
         print(f"[Server] Queue filled. Total tasks: {len(_STATE.pending_tasks)}")
+
+
+def _main_impl():
+    """Bootstrap in phases, then the HTTP server (routes are defined above)."""
+    # Before anything else: without encryption we do not open to the network
+    # (audit, H1).
+    _check_secure_transport()
+
+    args = get_args()
+    _master_password.override = args.password
+    if args.password:
+        print("[Master] ! password passed via --password: it is visible in ps and "
+              "/proc/<pid>/cmdline. Use MASTER_PASSWORD.")
+
+    port = _bootstrap_config(args)
+    _open_wallet(args)
+    _check_chain_at_startup()
+    _check_runtime()
+    _start_background_threads()
+    _compute_e_isolated_atom()
+    _prepare_tasks()
+
     print(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...")
-
-    server_thread = threading.Thread(target=run_fastapi_server, args=(port,), daemon=True)
-    server_thread.start()
-
+    threading.Thread(target=run_fastapi_server, args=(port,), daemon=True).start()
     print("\n[Worker step] The server is ready to accept registrations and hand "
           "out tasks. Press Ctrl+C to exit.")
     try:

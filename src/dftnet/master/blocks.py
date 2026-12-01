@@ -355,3 +355,47 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     return path
 
 
+def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
+    """Deep or marker-based chain check.
+
+    A full check that regenerates the geometry of every block takes hours at
+    100k blocks; if the marker says the chain was already verified and the files
+    did not change, the expensive parts are skipped (audit-19, M-08).
+    MASTER_VERIFY_FULL=1 forces the full check.
+    """
+    force_full = os.environ.get("MASTER_VERIFY_FULL", "").strip().lower() in (
+        "1", "true", "yes", "on")
+    deep = force_full or not chain_mod.marker_matches(cfg["output_dir"],
+                                                      cfg["element"])
+    return chain_mod.verify_chain(
+        cfg["output_dir"], cfg["element"],
+        multiplicity_check=lambda n: acceptance.effective_multiplicity(n, cfg),
+        deep=deep)
+
+
+def isolated_atom_energy(cfg: dict, *, log=print) -> float | None:
+    """Mean isolated-atom energy per atom, or None when CP2K cannot give it.
+
+    Computed once at startup: frames carry E_binding, and a missing E_iso must be
+    visible in the log instead of silently writing zero.
+    """
+    log("\n" + "=" * 60)
+    log("ISOLATED ATOM ENERGY (for the binding energy)")
+    log("=" * 60)
+    per_element = {}
+    for sym, cnt in cfg["composition"].items():
+        piece = dict(cfg)
+        piece["element"] = sym
+        piece["potential"] = cp2k.get_potential(sym)
+        piece["isolated_atom_energy_file"] = cfg["isolated_atom_energy_files"][sym]
+        per_element[sym] = cp2k.calculate_isolated_atom_energy(piece)
+    if not all(v is not None for v in per_element.values()):
+        log("[Master] E_iso not computed - E_binding will be missing in the frames")
+        return None
+    total = sum(per_element[s] * c for s, c in cfg["composition"].items())
+    mean = total / cfg["formula_size"]
+    log(f"[Master] E_iso per element: {per_element}")
+    log(f"[Master] Mean E_iso per atom: {mean:.6f} eV")
+    return mean
+
+
