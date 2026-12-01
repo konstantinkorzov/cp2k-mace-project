@@ -256,15 +256,14 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4107 строк,
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4062 строки,
 0 функций > 150 строк, **9 алиасов**, 21 обёртка, докстринги 100%, аннотации 67%.
 Тесты держат **150 имён `main.X`**, проверок — 898. Через модули: `config_load`,
 `peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync` (весь
-кластер), `mempool` (включая `Mempool.requeue_orphan`), `frames`, `submit`,
-`acceptance`, `blocks`.
-sync-кластер закрыт. Дальше — только `main.py ≤ 1500`: роуты/модели/сборка
-в `app.py`, плюс оставшиеся хелперы (`verify_state_payload`, peer-liveness,
-admin-роуты).
+кластер), `mempool`, `frames`, `submit`, `acceptance`, `blocks`;
+`src/master/app.py` — объект FastAPI и модели запросов.
+sync-кластер закрыт. Дальше — цель `main.py ≤ 1500`: роуты группами и
+оставшиеся хелперы (`verify_state_payload`, peer-liveness, admin-роуты).
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
