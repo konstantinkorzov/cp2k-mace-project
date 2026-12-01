@@ -124,6 +124,7 @@ import requests
 from config_loader import Config
 import admin_routes
 import chain_routes
+import worker_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
 from i18n import tr, trf
@@ -1810,55 +1811,6 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                 detail=tr("master is overloaded with workers: retry later"))
 
 
-@app.get("/register-challenge")
-@app.post("/register-challenge")
-def register_challenge():
-    """One-time nonce for registration.
-
-    Two methods: an unencrypted client (loopback) asks with GET, while
-    an encrypted one sends a POST envelope - inside the envelope the method is also POST,
-    and the route used to answer 405, so encrypted registration did not
-    work at all.
-    """
-    return {"nonce": _issue_registration_nonce(), "ttl": REG_NONCE_TTL,
-            "sign_prefix": REG_SIGN_PREFIX.decode("ascii")}
-
-
-@app.post("/register-worker")
-def register_worker(reg: WorkerRegistration, request: Request = None):
-    """
-    Registration only with proof of key: a nonce from /register-challenge,
-    signed by the private key of the address pubkey_hash.
-
-    Without a signature registration is free: a script fills thousands of workers
-    (master memory), takes tasks and never computes them. Hence 403.
-    """
-    if not (reg.nonce and reg.signature and reg.public_key and reg.pubkey_hash):
-        raise HTTPException(
-            status_code=403,
-            detail=tr("registration requires a nonce signature: GET "
-                      "/register-challenge -> sign 'cp2k-mace-register:'+nonce "
-                      "-> POST here"))
-    reason = _verify_registration(reg.nonce, reg.public_key,
-                                  reg.pubkey_hash, reg.signature)
-    if reason:
-        raise HTTPException(status_code=403,
-                            detail=trf("registration not confirmed: {reason}",
-                                       reason=reason))
-    return _register_worker(reg.name, reg.pubkey_hash, reg.public_key,
-                            verified=True,
-                            ip=_client_ip(request) if request is not None else None)
-
-
-@app.get("/register-worker")
-def register_worker_get():
-    """The legacy v1 path (worker_id without a key) is closed."""
-    raise HTTPException(
-        status_code=410,
-        detail=tr("GET /register-worker no longer issues a worker_id: use "
-                  "POST with a nonce signature (GET /register-challenge)"))
-
-
 def _expire_tasks(now: float | None = None) -> list[str]:
     """Returns tasks nobody can answer for any more (see master.tasks.expire)."""
     return _TASKS.expire(now, lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout(),
@@ -3328,6 +3280,14 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# Worker registration lives in worker_routes.py.
+worker_routes.use(worker_routes.WorkerContext(
+    issue_nonce=_issue_registration_nonce, nonce_ttl=REG_NONCE_TTL,
+    sign_prefix=REG_SIGN_PREFIX, verify_registration=_verify_registration,
+    register_worker=_register_worker, client_ip=_client_ip,
+    tr=tr, trf=trf))
 
 
 # Public chain routes (/chain/*, /tx/mempool) live in chain_routes.py.

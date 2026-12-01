@@ -4926,14 +4926,14 @@ def worker_registry_tests():
 
     # --- registration in the HTTP layer requires a key signature ---
     try:
-        main.register_worker(main.WorkerRegistration(name="anon"))
+        worker_routes.register_worker(main.WorkerRegistration(name="anon"))
         check("registration without a signature is rejected", False)
     except Exception as e:
         check("registration without a signature is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
     try:
-        main.register_worker_get()
+        worker_routes.register_worker_get()
         check("GET /register-worker is closed (410)", False)
     except Exception as e:
         check("GET /register-worker is closed (410)",
@@ -4944,13 +4944,13 @@ def worker_registry_tests():
     addr = crypto.address_from_public(pub)
     nonce = main._issue_registration_nonce()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
-    signed = main.register_worker(main.WorkerRegistration(
+    signed = worker_routes.register_worker(main.WorkerRegistration(
         name="signed", pubkey_hash=addr, public_key=pub.hex(),
         nonce=nonce, signature=sig.hex()))
     check("registration with a signature is accepted",
           signed.get("status") == "ok" and bool(signed.get("session")), str(signed))
     try:
-        main.register_worker(main.WorkerRegistration(
+        worker_routes.register_worker(main.WorkerRegistration(
             name="signed", pubkey_hash=addr, public_key=pub.hex(),
             nonce=nonce, signature=sig.hex()))
         check("a nonce replay is rejected", False)
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6270,6 +6270,7 @@ def run():
     import main
     import admin_routes
     import chain_routes
+    import worker_routes
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain
