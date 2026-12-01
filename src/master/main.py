@@ -87,6 +87,7 @@ from dftnet.protocol import consensus
 from dftnet.core import reasons as rc
 from dftnet.master import peer_budget
 from dftnet.master import blobs
+from dftnet.master import blocks as block_assembly
 from dftnet.master import geometry as master_geometry
 from dftnet.master import mempool
 from dftnet.master import quotas
@@ -1319,47 +1320,15 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     mem_txs, mem_fee = _drain_mempool(
         utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
 
-    subsidy = chain_mod.subsidy_for(n_atoms)      # 50 000 000 per block
-    _master_share, worker_share = chain_mod.coinbase_split(n_atoms)
-    total = subsidy + mem_fee                     # mempool fees go to the master
-    outputs = []
-    if worker_address:
-        outputs.append({"value": worker_share, "address": worker_address})
-    outputs.append({"value": total - (worker_share if worker_address else 0),
-                    "address": latest["address"]})
-    coinbase = chain_mod.make_coinbase_outputs(
-        seq, outputs, chain_mod.chain_name(CONFIG["output_dir"]))
+    # Emission split and dft.json are pure assembly steps (master.blocks).
+    outputs, subsidy, worker_share, total = block_assembly.coinbase_outputs(
+        n_atoms, worker_address, latest["address"], mem_fee)
+    coinbase = block_assembly.make_coinbase(
+        seq, chain_mod.chain_name(CONFIG["output_dir"]), outputs)
     txs = [coinbase] + mem_txs
 
-    dft = {
-        "energy_ev": verdict.get("energy_ev"),
-        "energy_hartree": verdict.get("energy_hartree"),
-        "forces_ev_ang": verdict.get("forces_ev_ang"),
-        "geometry": payload.get("geometry"),
-        # atom species: without them a multi-component block cannot be verified
-        "species": payload.get("species"),
-        "homo_lumo_gap_ev": verdict.get("gap"),
-        "magnetic_moment": verdict.get("mag"),
-        "e_isolated_atom_ev": verdict.get("e_isolated_atom"),
-        "e_binding_per_atom_ev": verdict.get("e_binding_per_atom"),
-        # whether the geometry was checked against the master issue (template mode only)
-        "geometry_verified": bool(verdict.get("geometry_verified")),
-        "geometry_policy": verdict.get("geometry_policy"),
-        "geometry_seed": payload.get("seed"),
-        # generation parameter (not consensus): needed to reproduce the sample
-        "atom_diameter": CONFIG.get("atom_diameter"),
-        # actual electronic state: for one element the multiplicity
-        # depends on n and geometry, so it must be in the dataset
-        "charge": int(CONFIG.get("charge") or 0),
-        "multiplicity": _effective_multiplicity(n_atoms, CONFIG),
-        "scf": (verdict.get("state") or {}).get("scf"),
-    }
-    # Physical observables (the master computed them in the same run as E):
-    # dipole, per-atom charges/spins, energy decomposition, occupied spectrum,
-    # Koopmans IP/EA, <S^2>, max/RMS force. Hundreds of bytes per block.
-    props = verdict.get("props") or (verdict.get("state") or {}).get("props") or {}
-    dft.update(props)
-    dft["props_version"] = cp2k_runner.PROPS_VERSION
+    dft = block_assembly.dft_payload(verdict, payload, CONFIG,
+                                     _effective_multiplicity(n_atoms, CONFIG))
 
     utxo_before = utxo            # state BEFORE the block (the view was not mutated)
     path = chain_mod.write_block(
