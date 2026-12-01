@@ -2592,7 +2592,7 @@ PEER_TOL_PROP = {
 
 MAX_CATCHUP_ROUNDS = 10
 BAD_PEER_COOLDOWN = 300
-_BAD_PEERS: dict[str, float] = {}
+_BAD_PEERS = peer_budget.app_bad_peers()
 
 
 def _local_head() -> tuple[int, str]:
@@ -3230,7 +3230,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
 
 def _bad_peer(peer: str, why: str) -> None:
     """A peer sent a block that did not match recomputation - quarantine."""
-    _BAD_PEERS[_normalize_peer(peer)] = time.time() + BAD_PEER_COOLDOWN
+    _BAD_PEERS.mark(_normalize_peer(peer), BAD_PEER_COOLDOWN)
     print(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s")
 
 
@@ -3275,7 +3275,7 @@ def sync_from_peer(peer: str) -> dict:
         except Exception as e:  # noqa: BLE001
             # A broken block must not stop acceptance: an exception is the peer's fault
             errors.append(f"block {seq}: {type(e).__name__}: {e}")
-            _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
+            _BAD_PEERS.mark(peer, BAD_PEER_COOLDOWN)
             break
         if not ok:
             text = "; ".join(why)
@@ -3395,7 +3395,7 @@ def _ping_peers() -> dict:
     """Pings known masters in parallel and reorders the list."""
     now = time.time()
     peers = [p for p in (CONFIG.get("peers") or [])
-             if _BAD_PEERS.get(_normalize_peer(p), 0) <= now]
+             if not _BAD_PEERS.bad(_normalize_peer(p), now)]
     if not peers:
         return {"alive": 0, "total": 0}
 
@@ -3561,7 +3561,7 @@ def _gossip_peers() -> list[str]:
     """
     now = time.time()
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
-             if _BAD_PEERS.get(_normalize_peer(p), 0) <= now]
+             if not _BAD_PEERS.bad(_normalize_peer(p), now)]
     added = _promote_candidates()
     candidates: list[str] = []
     alive = [p for p in known if _peer_is_alive(p, now)]
@@ -3612,7 +3612,7 @@ def sync_all_peers() -> list[dict]:
     out = []
     now = time.time()
     for peer in list(CONFIG.get("peers") or []):
-        if _BAD_PEERS.get(peer, 0) > now:
+        if _BAD_PEERS.bad(peer, now):
             continue
         res = sync_from_peer(peer)
         out.append({"peer": peer, **res})
@@ -3633,7 +3633,7 @@ def _peer_heights() -> list[tuple[str, int]]:
     """
     now = time.time()
     peers = [p for p in (CONFIG.get("peers") or [])
-             if _BAD_PEERS.get(p, 0) <= now]
+             if not _BAD_PEERS.bad(p, now)]
     if not peers:
         return []
 
@@ -3693,7 +3693,7 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
                   f"catch-up postponed, peer not quarantined")
             break
         if not res.get("ok") or res.get("accepted", 0) == 0:
-            _BAD_PEERS[peer] = time.time() + BAD_PEER_COOLDOWN
+            _BAD_PEERS.mark(peer, BAD_PEER_COOLDOWN)
             print(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
                   f"excluding for {BAD_PEER_COOLDOWN} s")
 

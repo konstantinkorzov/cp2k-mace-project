@@ -2019,14 +2019,14 @@ def audit14_tests():
         called = []
         main.sync_from_peer = lambda p: called.append(p) or {"ok": True,
                                                              "accepted": 0}
-        main._BAD_PEERS["http://dead-peer:8000"] = time.time() + 300
+        bad_peers["http://dead-peer:8000"] = time.time() + 300
         app_cfg["peers"] = ["http://dead-peer:8000"]
         main.sync_all_peers()
         check("M-01: a quarantined peer is not polled", not called, called)
     finally:
         main.sync_from_peer = old_sync
         app_cfg["peers"] = saved_peers
-        main._BAD_PEERS.pop("http://dead-peer:8000", None)
+        bad_peers.pop("http://dead-peer:8000", None)
 
 
 def audit15_tests():
@@ -2309,14 +2309,14 @@ def audit4_tests():
                         "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5 + shift]]}
             return fake
 
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = forces(0.10)
         ok, why = main._accept_peer_block("http://peer1:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("M1: tinted forces rejected",
               not ok and any("forces" in w for w in why), why[:2])
         check("M3: a peer with forged forces is quarantined",
-              "http://peer1:8000" in main._BAD_PEERS, list(main._BAD_PEERS))
+              "http://peer1:8000" in bad_peers, list(bad_peers))
 
         cp2k_runner.verify_state_from_wfn = forces(0.0)
         ok, why = main._accept_peer_block("http://peer2:8000", 1,
@@ -2444,23 +2444,23 @@ def audit4_tests():
               len(main._REG_NONCES))
 
         # ---------- H3: the reorg branch length is bounded ----------
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
                                          main.REORG_MAX_BLOCKS + 5)
         check("H3: an overlong reorg branch is rejected",
               res_reorg.get("accepted") == 0
               and res_reorg.get("reason_code") == reasons.BRANCH_TOO_LONG,
               res_reorg)
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
 
         # ---------- M3: quarantine on a DFT refusal ----------
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
                                                              "reason": "SCF"}
         ok, why = main._accept_peer_block("http://peer3:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("M3: a DFT refusal quarantines the peer",
-              (not ok) and "http://peer3:8000" in main._BAD_PEERS, why[:2])
+              (not ok) and "http://peer3:8000" in bad_peers, why[:2])
 
         # ---------- L4: verify_block without utxo on a block with a transfer ----------
         cp2k_runner.verify_state_from_wfn = forces(0.0)
@@ -2659,7 +2659,7 @@ def audit4_tests():
               main._body_limit_bytes("/submit-result") > main.JSON_BODY_MAX_BYTES)
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -2753,16 +2753,16 @@ def audit5_tests():
             return {"ok": True, "energy_ev": -1.5, "gap": None, "mag": None,
                     "props": {}, "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}
 
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_energy
         ok, why = main._accept_peer_block("http://nan1:8000", 2, head1,
                                           block2(2.56, {"energy_ev": nan}, 11))
         check("H5: a peer block with NaN energy is not accepted",
               (not ok) and any("energy_ev" in w for w in why), why[:2])
         check("H5: a peer with NaN energy is quarantined",
-              "http://nan1:8000" in main._BAD_PEERS, list(main._BAD_PEERS))
+              "http://nan1:8000" in bad_peers, list(bad_peers))
 
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_forces
         ok, why = main._accept_peer_block(
             "http://nan2:8000", 2, head1,
@@ -2770,7 +2770,7 @@ def audit5_tests():
         check("H5: a peer block with NaN in forces is not accepted",
               (not ok) and any("forces of atom" in w for w in why), why[:2])
 
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         ok, why = main._accept_peer_block(
             "http://nan3:8000", 2, head1,
             block2(2.56, {"homo_lumo_gap_ev": nan}, 13))
@@ -2778,14 +2778,14 @@ def audit5_tests():
               (not ok) and any("homo_lumo_gap_ev" in w for w in why), why[:2])
 
         # ---------- M1: a foreign diameter is a refusal on acceptance, not in verify_chain ----------
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_energy   # must not reach here
         ok, why = main._accept_peer_block("http://diam:8000", 2, head1,
                                           block2(2.9, {}, 14))
         check("M1: a peer block with a foreign atom_diameter is not accepted",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
         check("M1: a foreign diameter is rejected BEFORE DFT (the peer is not quarantined)",
-              "http://diam:8000" not in main._BAD_PEERS, list(main._BAD_PEERS))
+              "http://diam:8000" not in bad_peers, list(bad_peers))
 
         # ---------- L1: coinbase.height != seq ----------
         hdr15 = {"prev_id": head1, "nonce": 15, "n_atoms": 2,
@@ -2852,7 +2852,7 @@ def audit5_tests():
               captured.get("worker_id") == wid, captured.get("worker_id"))
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         master_state.registered_workers.clear()
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
@@ -3577,13 +3577,13 @@ def audit6_tests():
         app_cfg.update({"output_dir": edir2, "element": "Ag",
                             "composition": {"Ag": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         try:
             ok, why = main._accept_peer_block("http://diam6:8000", 1,
                                               chain.ZERO_HASH, data29)
         finally:
             app_cfg.update(saved_cfg)
-            main._BAD_PEERS.clear()
+            bad_peers.clear()
         check("F8: on an empty chain the diameter is compared with the config",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
     finally:
@@ -4708,8 +4708,8 @@ def peer_tests():
     tmp = tempfile.mkdtemp(prefix="catchup_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
     old_head, old_sync, old_get = main._local_head, main.sync_from_peer, main.requests.get
-    old_bad = dict(main._BAD_PEERS)
-    main._BAD_PEERS.clear()
+    old_bad = dict(bad_peers)
+    bad_peers.clear()
     try:
         app_cfg.update({"output_dir": tmp, "peers": ["http://peer1"], "element": "Cu"})
         state = {"h": 0}
@@ -4728,18 +4728,18 @@ def peer_tests():
               res["ok"] and res["height"] == 2 and res["accepted"] == 2, res)
 
         state["h"] = 0
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         main.sync_from_peer = lambda peer: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = main.catch_up_chain()
         check("a bad peer is excluded, work continues",
-              res2["ok"] and "http://peer1" in main._BAD_PEERS, res2)
+              res2["ok"] and "http://peer1" in bad_peers, res2)
 
         check("without rounds catch-up is not successful",
               main.catch_up_chain(max_rounds=0)["ok"] is False)
     finally:
         main._local_head, main.sync_from_peer, main.requests.get = old_head, old_sync, old_get
-        main._BAD_PEERS.clear()
-        main._BAD_PEERS.update(old_bad)
+        bad_peers.clear()
+        bad_peers.update(old_bad)
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -5849,16 +5849,16 @@ def gossip_tests():
                 return {"element": "Cu"}
 
         old_get = main._peer_get
-        old_bad = dict(main._BAD_PEERS)
+        old_bad = dict(bad_peers)
         main._peer_get = lambda *a, **k: _PingResp()
         app_cfg["peers"] = ["http://a:8000", "http://b:8000"]
         main._PEER_STATE.clear()
-        main._BAD_PEERS.clear()
+        bad_peers.clear()
         try:
             res = main._ping_peers()
         finally:
             main._peer_get = old_get
-            main._BAD_PEERS.update(old_bad)
+            bad_peers.update(old_bad)
         check("gossip: the ping marks live peers",
               res["alive"] == 2
               and set(main._alive_peers()) == {"http://a:8000",
@@ -6131,7 +6131,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg
+    global app_cfg, bad_peers
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6143,6 +6143,7 @@ def run():
     from dftnet.master import acceptance
     from dftnet.master import frames
     from dftnet.master import config_load
+    from dftnet.master import peer_budget
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
@@ -6153,6 +6154,7 @@ def run():
     from dftnet.core import money
     from dftnet.core import reasons
     app_cfg = config_load.app_config()
+    bad_peers = peer_budget.app_bad_peers()
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

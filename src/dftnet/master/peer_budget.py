@@ -53,3 +53,36 @@ class PeerBudget:
         with self._lock:
             self._hits.clear()
             self._by_peer.clear()
+
+
+class BadPeers(dict):
+    """Peers quarantined after a block that did not match receipt.
+
+    A dict on purpose: the value is the moment the quarantine ends, so the master
+    (and the tests) can read and filter it directly, and no timer thread is
+    needed. Keys are normalised peer URLs.
+    """
+
+    def mark(self, peer: str, cooldown: float,
+             now: float | None = None) -> None:
+        """Quarantine a peer for cooldown seconds from now."""
+        now = time.time() if now is None else now
+        self[str(peer)] = now + float(cooldown)
+
+    def bad(self, peer: str, now: float | None = None) -> bool:
+        """Is the peer still quarantined?"""
+        now = time.time() if now is None else now
+        return self.get(str(peer), 0) > now
+
+    def alive(self, peers: list, now: float | None = None) -> list:
+        """The peers that are not quarantined (order is kept)."""
+        now = time.time() if now is None else now
+        return [p for p in peers if self.get(p, 0) <= now]
+
+
+_APP_BAD_PEERS = BadPeers()
+
+
+def app_bad_peers() -> BadPeers:
+    """The single quarantine table of this master."""
+    return _APP_BAD_PEERS
