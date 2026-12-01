@@ -28,7 +28,12 @@ def needs_body_guard(path: str) -> bool:
 
 
 class GuardContext:
-    """What the guards need; wired once at start-up."""
+    """What the guards need; wired once at start-up.
+
+    `tx_per_min` and `reg_limit` are callables: the admin API changes them at
+    runtime, so a value captured at import would keep the old number until
+    restart.
+    """
 
     def __init__(self, *, client_ip, ip_rate_ok, body_limit, body_slots,
                  read_timeout, tx_per_min, reg_rate_ok, reg_limit, reg_window,
@@ -79,7 +84,7 @@ async def _body_guard(request, call_next):
             # dry_run=False: the token is charged here (audit 19, H-03). The body
             # is still parsed before authentication, so the request cost
             # must be accounted before reading, not after.
-            if not _CTX.ip_rate_ok("submit-body", ip, _CTX.tx_per_min):
+            if not _CTX.ip_rate_ok("submit-body", ip, _CTX.tx_per_min()):
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": _CTX.tr("too many results")},
                                     status_code=429)
@@ -114,11 +119,11 @@ async def _body_guard(request, call_next):
             return await call_next(request)
         if tail.endswith("/tx/submit"):
             ip = _CTX.client_ip(request)
-            if not _CTX.ip_rate_ok("tx", ip, _CTX.tx_per_min, dry_run=True):
+            if not _CTX.ip_rate_ok("tx", ip, _CTX.tx_per_min(), dry_run=True):
                 from fastapi.responses import JSONResponse
                 return JSONResponse(
                     {"detail": _CTX.trf("too many transactions: at most {n} per "
-                                   "minute from one IP", n=_CTX.tx_per_min)},
+                                   "minute from one IP", n=_CTX.tx_per_min())},
                     status_code=429)
         limit = _CTX.body_limit(request.url.path)
         declared = request.headers.get("content-length")
@@ -156,7 +161,7 @@ async def _reg_guard(request, call_next):
         return JSONResponse(
             {"detail": _CTX.trf("too many registrations from {ip}: at most {n} "
                            "requests in {window} s",
-                           ip=ip, n=_CTX.reg_limit,
+                           ip=ip, n=_CTX.reg_limit(),
                            window=int(_CTX.reg_window))},
             status_code=429)
     return await call_next(request)

@@ -2698,8 +2698,8 @@ session_routes.use(session_routes.SessionContext(
 guards.use(guards.GuardContext(
     client_ip=_client_ip, ip_rate_ok=_ip_rate_ok,
     body_limit=_body_limit_bytes, body_slots=_BODY_SLOTS,
-    read_timeout=BODY_READ_TIMEOUT, tx_per_min=LIMITS.tx_submit_per_min,
-    reg_rate_ok=_reg_rate_ok, reg_limit=LIMITS.reg_limit_per_ip,
+    read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
+    reg_rate_ok=_reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
     reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
     admin_allowed=_admin_allowed, tr=tr, trf=trf))
 
@@ -2718,7 +2718,7 @@ chain_routes.use(chain_routes.ChainContext(
     mempool_lock=MEMPOOL_LOCK, client_ip=_client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=_ip_rate_ok,
     bytes_rate_ok=_bytes_rate_ok, local_head=_local_head,
-    read_per_min=LIMITS.chain_read_per_min, start_sync=_start_sync,
+    read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=_start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
     tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,

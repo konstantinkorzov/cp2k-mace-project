@@ -3832,6 +3832,15 @@ def cluster_settings_tests():
               and info["verify_max_concurrent"] == 4, info)
         check("R2: the semaphore was recreated for the new number",
               main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
+        # Regression: the guards and the chain routes used to receive the limits
+        # as values at import, so an admin change only took effect after a
+        # restart (found while moving the limits into NodeLimits).
+        check("R2: guards see the new per-minute limits",
+              guards._CTX.tx_per_min() == 600 and guards._CTX.reg_limit() == 600,
+              (guards._CTX.tx_per_min(), guards._CTX.reg_limit()))
+        check("R2: chain routes see the new read budget",
+              chain_routes._CTX.read_per_min() == 1200,
+              chain_routes._CTX.read_per_min())
         check("R2: master execution from cluster.execution",
               app_cfg.get("mpi_ranks") == 16
               and app_cfg.get("omp_threads") == 4

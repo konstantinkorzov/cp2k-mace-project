@@ -73,10 +73,11 @@
       `_reset_ready_quota` 21, `_state_quota_ok` 15, `_accept_peer_block` 11...).
       Их лечит не объект, а перенос владельца: квоты — в `quotas`/`state_quota`,
       регистрация — в `master/workers.py`, приём блока — в `master/sync.py`.
-- [ ] Снимок лимитов на импорте: `guards` (`tx_per_min`, `reg_limit`) и
-      `chain_routes` (`read_per_min`) получают значения, поэтому админ-смена их
-      не применяет. Передавать callable, как уже сделано для `tx_per_min()` в
-      `chain_routes` и `hello_per_min` в `session_routes`.
+- [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
+      и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
+      импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —
+      в `cluster_settings` (проверено возвратом старого кода: `'int' object is
+      not callable`).
 
 ## 1. Перевод и локализация
 

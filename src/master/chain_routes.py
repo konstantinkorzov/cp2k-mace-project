@@ -17,7 +17,12 @@ from dftnet.core import reasons as rc
 
 
 class ChainContext:
-    """What the chain routes need; wired once at start-up."""
+    """What the chain routes need; wired once at start-up.
+
+    The limits (`read_per_min`, `tx_per_min`, `peers_per_min`, `mempool_max_*`)
+    are callables: the admin API changes them at runtime, and a value captured at
+    import would keep the old number until restart.
+    """
 
     def __init__(self, *, cfg, chain, blobs, mempool, mempool_lock, client_ip,
                  is_loopback, ip_rate_ok, bytes_rate_ok, local_head,
@@ -69,10 +74,10 @@ def tx_mempool(request: Request = None, full: int = 0):
     MB any client without a login received a copy (audit-11, F-07).
     """
     if request is not None and not _CTX.ip_rate_ok(
-            "mempool", _CTX.client_ip(request), _CTX.read_per_min):
+            "mempool", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     with _CTX.mempool_lock:
         txs = [dict(tx) for tx in _CTX.mempool.txs.values()]
     txs.sort(key=lambda t: t.get("txid") or "")
@@ -90,10 +95,10 @@ def tx_mempool(request: Request = None, full: int = 0):
 def chain_height(request: Request = None):
     # Without a limit 300 requests held the index (audit-19, H-02).
     if request is not None and not _CTX.ip_rate_ok(
-            "height", _CTX.client_ip(request), _CTX.read_per_min):
+            "height", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     h, sha = _CTX.local_head()
     return {"element": _CTX.cfg["element"], "height": h, "head_sha256": sha}
 
@@ -101,10 +106,10 @@ def chain_height(request: Request = None):
 @app.get("/chain/block/{seq}")
 def chain_block(seq: int, request: Request = None):
     if request is not None and not _CTX.ip_rate_ok(
-            "chain", _CTX.client_ip(request), _CTX.read_per_min):
+            "chain", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     from fastapi.responses import FileResponse
     for b in _CTX.chain.list_blocks(_CTX.cfg["output_dir"]):
         if b["seq"] == seq:
@@ -123,10 +128,10 @@ def chain_block(seq: int, request: Request = None):
 @app.get("/chain/blob/{sha}")
 def chain_blob(sha: str, request: Request = None):
     if request is not None and not _CTX.ip_rate_ok(
-            "blob", _CTX.client_ip(request), _CTX.read_per_min):
+            "blob", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     from fastapi.responses import FileResponse
     if not re.fullmatch(r"[0-9a-f]{64}", sha):
         raise HTTPException(status_code=400, detail="bad sha256")
@@ -153,10 +158,10 @@ def chain_blob(sha: str, request: Request = None):
 @app.post("/chain/announce")
 def chain_announce(a: Announce, request: Request = None):
     if request is not None and not _CTX.ip_rate_ok(
-            "announce", _CTX.client_ip(request), _CTX.read_per_min):
+            "announce", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many announcements: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     if a.element and a.element != _CTX.cfg["element"]:
         return {"ok": False, "reason": "element mismatch"}
     local, _ = _CTX.local_head()
@@ -275,10 +280,10 @@ def work_height(element: str, request: Request = None):
     another master: POST /register-worker (signed) -> /submit-result ready.
     """
     if request is not None and not _CTX.ip_rate_ok(
-            "height", _CTX.client_ip(request), _CTX.read_per_min):
+            "height", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
                             detail=_CTX.trf("too many requests: at most {n} "
-                                       "per minute", n=_CTX.read_per_min))
+                                       "per minute", n=_CTX.read_per_min()))
     if element != _CTX.cfg["element"]:
         raise HTTPException(status_code=404,
                             detail=_CTX.trf("element {element} is not supported",
