@@ -11,6 +11,7 @@ work, while the master balance does not.
 """
 
 import hashlib
+import json
 import os
 import re
 import tempfile
@@ -397,5 +398,88 @@ def isolated_atom_energy(cfg: dict, *, log=print) -> float | None:
     log(f"[Master] E_iso per element: {per_element}")
     log(f"[Master] Mean E_iso per atom: {mean:.6f} eV")
     return mean
+
+
+def keep_best(meta_path: str, energy_ev: float, struct_id: str, key: str,
+              *, log=print) -> bool:
+    """True when the frame on disk is at least as good as the new one.
+
+    One geometry keeps only the frame with the lowest energy: a cheaper
+    recomputation of the same structure must not add a second row to the set.
+    A frame we cannot read is not a reason to keep it - it is overwritten.
+    """
+    if not os.path.exists(meta_path):
+        return False
+    try:
+        with open(meta_path, "r", encoding="utf-8") as f:
+            old = json.load(f)
+        if old.get("energy_ev") is not None \
+                and energy_ev >= float(old["energy_ev"]) - 1e-6:
+            log(f"[Master] = {struct_id}: geometry {key} already exists with "
+                f"E={old['energy_ev']:.6f} eV, the new one is not better - "
+                f"keeping the old frame")
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
+               key: str, coords) -> dict:
+    """Metadata of one frame: what was computed, by whom, and from which state.
+
+    The set is read by the training pipeline and by the panel, so the shape lives
+    in one place; the caller only handles the files.
+    """
+    struct_id = task_data["struct_id"]
+    n_atoms = int(task_data["n_atoms"])
+    state = verdict.get("state") or {}
+    props = verdict.get("props") or {}
+    return {
+        "geometry_key": key,
+        "struct_id": struct_id,
+        "n_atoms": n_atoms,
+        "dim": int(task_data["dim"]),
+        "element": cfg["element"],
+        "potential": cfg["potential"],
+        "cell_size": cp2k.resolve_cell_size(coords, cfg),
+        "geometry": coords.tolist(),
+        "energy_ev": float(verdict["energy_ev"]),
+        "energy_hartree": verdict.get("energy_hartree"),
+        "homo_lumo_gap_ev": verdict.get("gap"),
+        "magnetic_moment": verdict.get("mag"),
+        "e_isolated_atom_ev": verdict.get("e_isolated_atom"),
+        "e_binding_per_atom_ev": verdict.get("e_binding_per_atom"),
+        "charge": int(cfg.get("charge") or 0),
+        "multiplicity": acceptance.effective_multiplicity(n_atoms, cfg),
+        "physical": props,
+        "checks": {
+            "verified_by": "master_one_step_from_restart",
+            "nao": (state.get("submitted") or {}).get("nao"),
+            "nspin": (state.get("submitted") or {}).get("nspin"),
+            "columns": (state.get("submitted") or {}).get("columns"),
+            "sysinfo": state.get("sysinfo"),
+            "scf": state.get("scf"),
+            "restart_read_confirmed": (state.get("restart") or {}).get(
+                "read_ok", (state.get("restart") or {}).get("mentioned")),
+            "first_step_grad": (state.get("first_step") or {}).get("grad"),
+            "restart_verify_scf_limit": cp2k.RESTART_VERIFY_SCF,
+            "energy_verified": True,
+        },
+        "provenance": {
+            "worker_id": payload.get("worker_id"),
+            "attempts": task_data.get("attempts", 0),
+            "worker_elapsed_sec": payload.get("elapsed"),
+            "worker_energy_claim_ev": payload.get("energy_ev"),
+            "worker_wfn_size": payload.get("wfn_size"),
+            # geometry seed: same seed + same generator version = same frame
+            "seed": payload.get("seed"),
+            "atom_diameter": cfg.get("atom_diameter"),
+            # true - submitted geometry matched the issued one (template mode)
+            "geometry_verified": bool(verdict.get("geometry_verified")),
+            "geometry_policy": verdict.get("geometry_policy"),
+            "verified_at": time.time(),
+        },
+    }
 
 

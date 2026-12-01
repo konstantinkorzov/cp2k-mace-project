@@ -1163,16 +1163,8 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
     os.makedirs(frames, exist_ok=True)
     meta_path = os.path.join(frames, f"{key}.json")
 
-    if os.path.exists(meta_path):
-        try:
-            with open(meta_path, "r", encoding="utf-8") as f:
-                old = json.load(f)
-            if old.get("energy_ev") is not None and energy_ev >= float(old["energy_ev"]) - 1e-6:
-                print(f"[Master] = {struct_id}: geometry {key} already exists with E={old['energy_ev']:.6f} eV, "
-                      f"the new one is not better - keeping the old frame")
-                return "kept_old"
-        except Exception:
-            old = None
+    if block_assembly.keep_best(meta_path, energy_ev, struct_id, key):
+        return "kept_old"
 
     # Block BEFORE the frame. An accepted frame without a block is work
     # nobody paid for and which is not in history; on failure the frame is not written
@@ -1200,53 +1192,8 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
         f.write(record)
     os.replace(tmp, os.path.join(frames, f"{key}.xyz"))
 
-    state = verdict.get("state") or {}
-    meta = {
-        "geometry_key": key,
-        "struct_id": struct_id,
-        "n_atoms": n_atoms,
-        "dim": dim,
-        "element": CONFIG["element"],
-        "potential": CONFIG["potential"],
-        "cell_size": cp2k_runner.resolve_cell_size(coords, CONFIG),
-        "geometry": coords.tolist(),
-        "energy_ev": energy_ev,
-        "energy_hartree": verdict.get("energy_hartree"),
-        "homo_lumo_gap_ev": gap,
-        "magnetic_moment": mag,
-        "e_isolated_atom_ev": e_iso,
-        "e_binding_per_atom_ev": e_bind,
-        "charge": int(CONFIG.get("charge") or 0),
-        "multiplicity": acceptance.effective_multiplicity(n_atoms, CONFIG),
-        "physical": props,
-        "checks": {
-            "verified_by": "master_one_step_from_restart",
-            "nao": (state.get("submitted") or {}).get("nao"),
-            "nspin": (state.get("submitted") or {}).get("nspin"),
-            "columns": (state.get("submitted") or {}).get("columns"),
-            "sysinfo": state.get("sysinfo"),
-            "scf": state.get("scf"),
-            "restart_read_confirmed": (state.get("restart") or {}).get(
-                "read_ok", (state.get("restart") or {}).get("mentioned")),
-            "first_step_grad": (state.get("first_step") or {}).get("grad"),
-            "restart_verify_scf_limit": cp2k_runner.RESTART_VERIFY_SCF,
-            "energy_verified": True,
-        },
-        "provenance": {
-            "worker_id": payload.get("worker_id"),
-            "attempts": task_data.get("attempts", 0),
-            "worker_elapsed_sec": payload.get("elapsed"),
-            "worker_energy_claim_ev": payload.get("energy_ev"),
-            "worker_wfn_size": payload.get("wfn_size"),
-            # geometry seed: same seed + same generator version = same frame
-            "seed": payload.get("seed"),
-            "atom_diameter": CONFIG.get("atom_diameter"),
-            # true - submitted geometry matched the issued one (template mode)
-            "geometry_verified": bool(verdict.get("geometry_verified")),
-            "geometry_policy": verdict.get("geometry_policy"),
-            "verified_at": time.time(),
-        },
-    }
+    meta = block_assembly.frame_meta(CONFIG, task_data, payload, verdict, key,
+                                     coords)
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
