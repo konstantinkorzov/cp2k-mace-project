@@ -1985,9 +1985,9 @@ def audit14_tests():
           not any("energy_hartree" in p
                   for p in chain.dft_number_problems(ok_dft)))
     check("H-03: the props comparison catches substitution",
-          not main._compare_numbers(1.0, 1.5, 0.1)[0]
-          and main._compare_numbers([1, 2], [1, 2], 0.1)[0]
-          and not main._compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
+          not acceptance.compare_numbers(1.0, 1.5, 0.1)[0]
+          and acceptance.compare_numbers([1, 2], [1, 2], 0.1)[0]
+          and not acceptance.compare_numbers({"a": 1}, {"a": 2}, 0.1)[0])
 
     # L-02: a coinbase has exactly one stub input of the right height
     cb1 = chain.make_coinbase(1, bech("c"))
@@ -6146,13 +6146,14 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, blobs
+    global taskqueue, state_files, blobs, acceptance
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
     from dftnet.master import taskqueue
     from dftnet.master import states as state_files
     from dftnet.master import blobs
+    from dftnet.master import acceptance
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity

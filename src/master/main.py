@@ -3096,31 +3096,6 @@ PEER_TOL_PROP = {
 }
 
 
-def _compare_numbers(claimed, mine, tol):
-    """Recursive comparison of numbers/lists/dicts with a tolerance."""
-    if isinstance(claimed, bool) or isinstance(mine, bool):
-        return False, "bool instead of a number"
-    if isinstance(claimed, (int, float)) and isinstance(mine, (int, float)):
-        if not (math.isfinite(float(claimed)) and math.isfinite(float(mine))):
-            return False, "not a finite number"
-        return abs(float(claimed) - float(mine)) <= tol, f"{claimed} vs {mine}"
-    if isinstance(claimed, list) and isinstance(mine, list):
-        if len(claimed) != len(mine):
-            return False, f"lengths {len(claimed)} != {len(mine)}"
-        for i, (a, b) in enumerate(zip(claimed, mine)):
-            ok, why = _compare_numbers(a, b, tol)
-            if not ok:
-                return False, f"[{i}]: {why}"
-        return True, ""
-    if isinstance(claimed, dict) and isinstance(mine, dict):
-        if set(claimed) != set(mine):
-            return False, f"keys {sorted(set(claimed) ^ set(mine))}"
-        for key in claimed:
-            ok, why = _compare_numbers(claimed[key], mine[key], tol)
-            if not ok:
-                return False, f"{key}: {why}"
-        return True, ""
-    return False, f"type {type(claimed).__name__} != {type(mine).__name__}"
 MAX_CATCHUP_ROUNDS = 10
 BAD_PEER_COOLDOWN = 300
 _BAD_PEERS: dict[str, float] = {}
@@ -3414,83 +3389,15 @@ def _accept_peer_block(peer: str, seq: int, head: str,
                 _bad_peer(peer, f"DFT check: {res.get('reason')}")
                 return False, [f"DFT check: {res.get('reason')}"]
 
-            e_block = dft.get("energy_ev")
-            mine_e = res.get("energy_ev")
-            if not (isinstance(e_block, (int, float)) and isinstance(mine_e, (int, float))):
-                return False, ["block/recompute energy is not a number"]
-            e_block, mine_e = float(e_block), float(mine_e)
-            if not (math.isfinite(e_block) and math.isfinite(mine_e)):
-                return False, ["block/recompute energy is not finite"]
-            tol_e = consensus.peer_tol_energy_ev(expected_n)
-            if not (abs(mine_e - e_block) <= tol_e):
-                _bad_peer(peer, f"energy: block {e_block:.4f} != "
-                                f"recompute {res['energy_ev']:.4f}")
-                return False, [f"block energy {e_block:.6f} != "
-                               f"recompute {res['energy_ev']:.6f} eV"]
-
-            # Observables: the block must match the recomputation. Otherwise the block
-            # is "tinted": the wfn is genuine, but the numbers in dft.json are not.
-            # ALL observables the master can recompute must match the recomputation;
-            # only five used to be compared, and tinting of ip/ea/charges/energy
-            # decomposition/energy in Ha went into history (audit 14, H-03).
-            props = res.get("props") or {}
-            mine_props = dict(props)
-            mine_props.setdefault("homo_lumo_gap_ev", res.get("gap"))
-            mine_props.setdefault("magnetic_moment", res.get("mag"))
-            for key, (tol, unit) in PEER_TOL_PROP.items():
-                claimed = dft.get(key)
-                mine = mine_props.get(key)
-                if claimed is None or mine is None:
-                    continue  # old blocks without these fields are no reason to reject
-                ok_cmp, why = _compare_numbers(claimed, mine, tol)
-                if not ok_cmp:
-                    _bad_peer(peer, f"{key}: block does not match recompute ({why})")
-                    return False, [f"{key}: block has {claimed!r}, "
-                                   f"recompute {mine!r} ({unit})"]
-
-            # Isolated atom energy and binding energy are derived,
-            # but also observables: tinting E_binding corrupts the dataset.
-            e_iso_cfg = CONFIG.get("e_isolated_atom")
-            claimed_iso = dft.get("e_isolated_atom_ev")
-            if claimed_iso is not None and e_iso_cfg is not None:
-                if abs(float(claimed_iso) - float(e_iso_cfg)) > PEER_TOL_ENERGY_EV:
-                    _bad_peer(peer, "e_isolated_atom_ev does not match")
-                    return False, [f"e_isolated_atom_ev: block has {claimed_iso}, "
-                                   f"master has {float(e_iso_cfg):.6f} eV"]
-                claimed_bind = dft.get("e_binding_per_atom_ev")
-                if claimed_bind is not None:
-                    mine_bind = (float(e_iso_cfg) * expected_n - mine_e) / expected_n
-                    if abs(float(claimed_bind) - mine_bind) > PEER_TOL_ENERGY_EV:
-                        _bad_peer(peer, "e_binding_per_atom_ev does not match")
-                        return False, [f"e_binding_per_atom_ev: block has "
-                                       f"{claimed_bind}, recompute {mine_bind:.6f} eV"]
-
-            # Forces: the MACE dataset is built from this dft.json, so force
-            # substitution with "honest" E/gap used to pass and spoil training.
-            claimed_f = dft.get("forces_ev_ang")
-            mine_f = res.get("forces_ev_ang")
-            if claimed_f is not None and mine_f:
-                if not isinstance(claimed_f, list) or len(claimed_f) != len(mine_f):
-                    _bad_peer(peer, "forces: atom count does not match")
-                    return False, ["forces: atom count does not match"]
-                worst, where = 0.0, 0
-                for idx, (a, b) in enumerate(zip(claimed_f, mine_f)):
-                    try:
-                        delta = max(abs(float(x) - float(y))
-                                    for x, y in zip(a, b))
-                    except (TypeError, ValueError):
-                        _bad_peer(peer, "forces: not numbers")
-                        return False, [f"forces: atom {idx} is not numbers"]
-                    if not math.isfinite(delta):
-                        # NaN in forces used to pass: nan > tol is False
-                        _bad_peer(peer, f"forces: atom {idx} is not finite")
-                        return False, [f"forces: atom {idx} is not finite"]
-                    if delta > worst:
-                        worst, where = delta, idx
-                if not (worst <= PEER_TOL_FORCE_EV_ANG):
-                    _bad_peer(peer, f"forces: deviation {worst:.4f} eV/Å")
-                    return False, [f"forces: deviation up to {worst:.4f} eV/Å "
-                                   f"(atom {where}, tolerance {PEER_TOL_FORCE_EV_ANG})"]
+            problems, bad = acceptance.recompute_mismatch(
+                dft, res, e_iso=CONFIG.get("e_isolated_atom"),
+                expected_n=expected_n,
+                tol_energy_ev=consensus.peer_tol_energy_ev(expected_n),
+                tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG)
+            if problems:
+                if bad:
+                    _bad_peer(peer, bad)
+                return False, problems
 
             with CHAIN_LOCK:
                 # Check and write atomically: otherwise a block assembled in

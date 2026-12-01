@@ -9,6 +9,7 @@ state and takes E/forces/gap/mag only from its own run. The heavy part
 (verify_state_payload) still lives in the master; pure helpers move here first.
 """
 
+import math
 import os
 import re
 
@@ -246,3 +247,108 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
     print(f"  [Master] 4. gap = {gap_s} eV | MagMom = {mag_s} μB | "
           f"E_binding/atom = {bind_s} eV")
     print("  [Master] Verdict: PASS")
+
+
+def compare_numbers(claimed, mine, tol):
+    """Recursive comparison of numbers/lists/dicts with a tolerance."""
+    if isinstance(claimed, bool) or isinstance(mine, bool):
+        return False, "bool instead of a number"
+    if isinstance(claimed, (int, float)) and isinstance(mine, (int, float)):
+        if not (math.isfinite(float(claimed)) and math.isfinite(float(mine))):
+            return False, "not a finite number"
+        return abs(float(claimed) - float(mine)) <= tol, f"{claimed} vs {mine}"
+    if isinstance(claimed, list) and isinstance(mine, list):
+        if len(claimed) != len(mine):
+            return False, f"lengths {len(claimed)} != {len(mine)}"
+        for i, (a, b) in enumerate(zip(claimed, mine)):
+            ok, why = compare_numbers(a, b, tol)
+            if not ok:
+                return False, f"[{i}]: {why}"
+        return True, ""
+    if isinstance(claimed, dict) and isinstance(mine, dict):
+        if set(claimed) != set(mine):
+            return False, f"keys {sorted(set(claimed) ^ set(mine))}"
+        for key in claimed:
+            ok, why = compare_numbers(claimed[key], mine[key], tol)
+            if not ok:
+                return False, f"{key}: {why}"
+        return True, ""
+    return False, f"type {type(claimed).__name__} != {type(mine).__name__}"
+
+
+def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
+                       tol_energy_ev: float, tol_prop: dict,
+                       tol_force_ev_ang: float) -> tuple[list[str], str | None]:
+    """Where a block's numbers differ from the master's own recomputation.
+
+    Returns (problems, bad_reason): the second one is what marks the peer as bad
+    for a while, and it is None when the numbers are not even numbers (tinting is
+    still a refusal, but a broken block is not always a hostile peer).
+
+    Everything the master can recompute must match: the wfn may be genuine while
+    dft.json is tinted, and the MACE dataset is built from dft.json (audit 14).
+    """
+    e_block = dft.get("energy_ev")
+    mine_e = res.get("energy_ev")
+    if not (isinstance(e_block, (int, float))
+            and isinstance(mine_e, (int, float))):
+        return ["block/recompute energy is not a number"], None
+    e_block, mine_e = float(e_block), float(mine_e)
+    if not (math.isfinite(e_block) and math.isfinite(mine_e)):
+        return ["block/recompute energy is not finite"], None
+    if not abs(mine_e - e_block) <= tol_energy_ev:
+        return ([f"block energy {e_block:.6f} != recompute {mine_e:.6f} eV"],
+                f"energy: block {e_block:.4f} != recompute {mine_e:.4f}")
+
+    props = res.get("props") or {}
+    mine_props = dict(props)
+    mine_props.setdefault("homo_lumo_gap_ev", res.get("gap"))
+    mine_props.setdefault("magnetic_moment", res.get("mag"))
+    for key, (tol, unit) in tol_prop.items():
+        claimed = dft.get(key)
+        mine = mine_props.get(key)
+        if claimed is None or mine is None:
+            continue  # old blocks without these fields are no reason to reject
+        same, why = compare_numbers(claimed, mine, tol)
+        if not same:
+            return ([f"{key}: block has {claimed!r}, recompute {mine!r} ({unit})"],
+                    f"{key}: block does not match recompute ({why})")
+
+    claimed_iso = dft.get("e_isolated_atom_ev")
+    if claimed_iso is not None and e_iso is not None:
+        if abs(float(claimed_iso) - float(e_iso)) > tol_energy_ev:
+            return ([f"e_isolated_atom_ev: block has {claimed_iso}, "
+                     f"master has {float(e_iso):.6f} eV"],
+                    "e_isolated_atom_ev does not match")
+        claimed_bind = dft.get("e_binding_per_atom_ev")
+        if claimed_bind is not None:
+            mine_bind = (float(e_iso) * expected_n - mine_e) / expected_n
+            if abs(float(claimed_bind) - mine_bind) > tol_energy_ev:
+                return ([f"e_binding_per_atom_ev: block has {claimed_bind}, "
+                         f"recompute {mine_bind:.6f} eV"],
+                        "e_binding_per_atom_ev does not match")
+
+    claimed_f = dft.get("forces_ev_ang")
+    mine_f = res.get("forces_ev_ang")
+    if claimed_f is not None and mine_f:
+        if not isinstance(claimed_f, list) or len(claimed_f) != len(mine_f):
+            return (["forces: atom count does not match"],
+                    "forces: atom count does not match")
+        worst, where = 0.0, 0
+        for idx, (a, b) in enumerate(zip(claimed_f, mine_f)):
+            try:
+                delta = max(abs(float(x) - float(y)) for x, y in zip(a, b))
+            except (TypeError, ValueError):
+                return ([f"forces: atom {idx} is not numbers"],
+                        "forces: not numbers")
+            if not math.isfinite(delta):
+                # NaN in forces used to pass: nan > tol is False
+                return ([f"forces: atom {idx} is not finite"],
+                        f"forces: atom {idx} is not finite")
+            if delta > worst:
+                worst, where = delta, idx
+        if not worst <= tol_force_ev_ang:
+            return ([f"forces: deviation up to {worst:.4f} eV/Å "
+                     f"(atom {where}, tolerance {tol_force_ev_ang})"],
+                    f"forces: deviation {worst:.4f} eV/Å")
+    return [], None
