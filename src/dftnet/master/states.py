@@ -9,8 +9,54 @@ The chain directory and the size limits are passed on every call.
 """
 
 import base64
+import hashlib
 import os
 import re
+
+
+class UploadTooLarge(Exception):
+    """The body exceeded the limit (state size or the quota remainder)."""
+
+    def __init__(self, limit: int) -> None:
+        self.limit = int(limit)
+        super().__init__(f"limit {limit} bytes")
+
+
+class UploadEmpty(Exception):
+    """The worker sent no bytes at all."""
+
+
+async def stream_to_incoming(chunks, incoming_dir: str, *,
+                             limit: int) -> tuple[str, int]:
+    """Write an uploaded state into incoming/ and return (sha256, size).
+
+    The body is never held in memory: chunks go to a .part file, the hash is
+    computed while writing, and the file gets its sha256 name only after the size
+    is known to be within the limit. Any failure removes the .part file, so a
+    refused upload costs no disk.
+    """
+    tmp = os.path.join(incoming_dir, f"{os.urandom(8).hex()}.part")
+    h = hashlib.sha256()
+    total = 0
+    try:
+        with open(tmp, "wb") as f:
+            async for chunk in chunks:
+                total += len(chunk)
+                if total > limit:
+                    raise UploadTooLarge(limit)
+                h.update(chunk)
+                f.write(chunk)
+        if total == 0:
+            raise UploadEmpty()
+        sha = h.hexdigest()
+        os.replace(tmp, os.path.join(incoming_dir, f"{sha}.wfn"))
+        return sha, total
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 

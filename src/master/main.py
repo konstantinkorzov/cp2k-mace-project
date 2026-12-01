@@ -2568,39 +2568,20 @@ async def submit_state(request: Request, worker_id: str | None = None,
                             detail=tr("state upload quota exhausted"))
     reserved = limit
 
-    tmp = os.path.join(state_files.incoming_dir(CONFIG["output_dir"]),
-                       f"{os.urandom(8).hex()}.part")
-    h = hashlib.sha256()
-    total = 0
     try:
-        with open(tmp, "wb") as f:
-            async for chunk in request.stream():
-                total += len(chunk)
-                if total > limit:
-                    raise HTTPException(
-                        status_code=413,
-                        detail=trf("state file is larger than {limit} bytes "
-                                   "(n={n})", limit=limit, n=n))
-                h.update(chunk)
-                f.write(chunk)
-        if total == 0:
-            raise HTTPException(status_code=400, detail=tr("empty body"))
-        sha = h.hexdigest()
-        os.replace(tmp, os.path.join(
-            state_files.incoming_dir(CONFIG["output_dir"]), f"{sha}.wfn"))
-    except HTTPException:
+        sha, total = await state_files.stream_to_incoming(
+            request.stream(), state_files.incoming_dir(CONFIG["output_dir"]),
+            limit=limit)
+    except state_files.UploadTooLarge:
         _state_quota_refund(str(worker_id), reserved, client_ip)
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+        raise HTTPException(status_code=413,
+                            detail=trf("state file is larger than {limit} bytes "
+                                       "(n={n})", limit=limit, n=n))
+    except state_files.UploadEmpty:
+        _state_quota_refund(str(worker_id), reserved, client_ip)
+        raise HTTPException(status_code=400, detail=tr("empty body"))
     except Exception as e:  # noqa: BLE001
         _state_quota_refund(str(worker_id), reserved, client_ip)
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         raise HTTPException(status_code=500, detail=str(e))
 
     _incoming_sweep()
