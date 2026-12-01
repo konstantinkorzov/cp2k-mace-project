@@ -188,3 +188,118 @@ def reward_address(worker_address, *, log=print):
             "the reward is not paid")
         return None
     return worker_address
+
+
+def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
+                         registered_workers, info, tr, inline_max_bytes,
+                         multiplicity, drain_mempool, blob_mark_used,
+                         mempool_commit, log=print) -> str | None:
+    """
+    Puts the verified result into a blockchain block: blob + signed UTXO transactions.
+
+    info (optional) is filled with the outcome: block - path to the block,
+    reward_paid - whether the worker reward was paid, reason - why there is no block.
+    The master passes its config, wallet, chain module and callbacks explicitly.
+    """
+    def fail(reason: str) -> None:
+        if info is not None:
+            info["reason"] = reason
+
+    try:
+        state_sha, state_rel = prepare_state(
+            cfg, task_data, payload, verdict,
+            inline_max_bytes=inline_max_bytes, tr=tr, log=log)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+
+    n_atoms = int(task_data["n_atoms"])
+    w_id = payload.get("worker_id")
+
+    try:
+        latest = master_key(wallet, tr=tr, log=log)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+    try:
+        seq = check_chain(cfg, chain_mod, tr=tr, log=log)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+    worker_address = (registered_workers.get(w_id) or {}).get("pubkey_hash")
+    confirmations = int(cfg.get("coinbase_confirmations",
+                                chain_mod.DEFAULT_CONFIRMATIONS))
+
+    # The worker reward is a share of THIS block emission (the second coinbase
+    # output), not a transfer from the master coins. As n grows the subsidy grows
+    # with the work, while the master balance does not: it could not pay, and a
+    # ready block of 200 atoms would never be built. The network pays, from new coins.
+    worker_address = reward_address(worker_address, log=log)
+
+    # Lazy view: block assembly does not materialize the whole chain UTXO.
+    # The mempool works on ITS OWN change layer - it never touches the index.
+    utxo = chain_mod.utxo_view(cfg["output_dir"])
+    mem_txs, mem_fee = drain_mempool(
+        utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
+
+    outputs, _subsidy, worker_share, total = coinbase_outputs(
+        n_atoms, worker_address, latest["address"], mem_fee)
+    coinbase = make_coinbase(seq, chain_mod.chain_name(cfg["output_dir"]), outputs)
+    txs = [coinbase] + mem_txs
+
+    dft = dft_payload(verdict, payload, cfg, multiplicity)
+
+    utxo_before = utxo            # state BEFORE the block (the view was not mutated)
+    path = chain_mod.write_block(
+        cfg["output_dir"], cfg["element"], n_atoms, state_sha, state_rel, txs,
+        cp2k_version=cfg.get("cp2k_version", "unknown"),
+        cp2k_build=cfg.get("cp2k_build", ""),
+        # Only the profile (physics) goes into the header. mpi_ranks/omp_threads/
+        # print_level are node execution and never enter a block (protocol v8).
+        cp2k_params=dict(consensus.CP2K_PROFILE),
+        dft=dft,
+        nonce=int(task_data.get("_nonce", 0)),
+        dim=int(task_data.get("dim", 3)),
+        atom_diameter=float(cfg.get("atom_diameter") or 2.0),
+        composition=cfg.get("composition"),
+        chemistry=cfg.get("chemistry"),
+        charge=int(cfg.get("charge") or 0),
+        multiplicity=int(multiplicity),
+    )
+
+    v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,
+                               utxo=utxo_before)
+    if not v["ok"]:
+        # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
+        quarantine(cfg["output_dir"], path)
+        log("[Master] FAIL assembled block failed verification and is not published: "
+            + "; ".join(v["problems"][:3]))
+        fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))
+        return None
+
+    # A blob counts as used only after a successful block check and write:
+    # on a later refusal (quarantine) it must go to the GC (audit 16, L-03).
+    blob_mark_used(state_rel)
+    log(f"[Master] block {os.path.basename(path)}: blob {state_sha[:12]}..., "
+        f"emission {total:d} (master "
+        f"{total - (worker_share if worker_address else 0):d}"
+        + (f", worker {worker_share:d} -> {str(worker_address)[:12]}..."
+           if worker_address else "")
+        + ")")
+    if mem_txs:
+        # Mempool commit - only here: the block is already verified and on disk.
+        mempool_commit(mem_txs)
+        log(f"[Master] mempool transactions included into the block: {len(mem_txs)} "
+            f"(fee {mem_fee:g})")
+    if not worker_address:
+        log("[Master] WARN worker address is unknown - the whole emission went to the master")
+    if info is not None:
+        info["block"] = path
+        info["seq"] = int(seq)
+        info["reward_paid"] = bool(worker_address)
+        info["emission"] = int(total)
+        info["worker_share"] = int(worker_share) if worker_address else 0
+        info["coinbase_txid"] = (chain_mod.txid_of(txs[0]) if txs else None)
+    return path
+
+

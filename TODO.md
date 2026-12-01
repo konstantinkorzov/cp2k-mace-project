@@ -136,7 +136,7 @@ src/entrypoints/     # тонкие запускалки
 - S3. `wallet/` (store, операции, CLI, веб-адаптер). **Сделано:** `dftnet/wallet/{store,core,web}.py`; `src/wallet/{wallet,webwallet}.py` — тонкие точки входа CLI; тесты зелёные.
 - S4. `worker/` (client, runner, cp2k, wfn). **Сделано:** `dftnet/worker/{cp2k,wfn,runner,stub}.py`, `dftnet/core/{elements,identity,netpolicy,paths}.py`, транспорт `dftnet/transport/{secure,http,client}.py`, `write_block` в `chain/blocks.py`; `src/worker/*.py` — тонкие точки входа.
 - S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue. **Сделано:** `peer_budget`, `quotas`, `state_quota`, `state` (AppState: очереди, реестры, локи, ready-дедуп), `mempool` (хранение, дебаунс-запись, выбор пачки по комиссии, prune), `blobs` (учёт used/pending, GC), `workers` (сессии, регистрация, вытеснение, забывание), `taskqueue` (стадии, записи задач, конфиг для воркера, `TaskQueue.sync_stage`/`refill`), `geometry` (геометрия по seed(prev_id, nonce), повторы и сдвиг), `tasks` (лизы, попытки, мягкие отказы, баны); `main.py` 6219 → 5673 строки; шимы в корне `src/` и фасад `chain.py` удалены. **S5 закрыт.**
-- S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli.
+- S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli. **Сделано частично:** `states` (загруженные state-файлы), `blocks` (coinbase/эмиссия, dft.json, подготовка блоба, проверки цепочки, карантин, `write_verified_block`); `main.py` 5576 → 5463 строки. Осталось: acceptance, sync/peers, routes, app/cli.
 - S7. `panel/`: server, routes, views (без изменения поведения).
 - S8. entrypoints/ и удаление старых монолитов.
 - S9. Тест границ: запрет циклов импорта, лимит размера файла, `import core` только вниз.

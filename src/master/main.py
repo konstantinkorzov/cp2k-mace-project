@@ -1219,118 +1219,16 @@ def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
 
 def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
                              info: dict | None = None) -> str | None:
-    """
-    Puts the verified result into a blockchain block: blob + signed UTXO transactions.
-
-    info (optional) is filled with the outcome: block - path to the block,
-    reward_paid - whether the worker reward was paid, reason - why there is no block.
-    """
-    def _fail(reason: str) -> None:
-        if info is not None:
-            info["reason"] = reason
-
-    try:
-        state_sha, state_rel = block_assembly.prepare_state(
-            CONFIG, task_data, payload, verdict,
-            inline_max_bytes=INLINE_STATE_MAX_BYTES, tr=tr)
-    except block_assembly.BlockBuildError as e:
-        _fail(e.reason)
-        return None
-
-    struct_id = task_data["struct_id"]
+    """Block assembly/write lives in master.blocks; this binds the master context."""
     n_atoms = int(task_data["n_atoms"])
-    w_id = payload.get("worker_id")
-
-    try:
-        latest = block_assembly.master_key(CONFIG.get("wallet"), tr=tr)
-    except block_assembly.BlockBuildError as e:
-        _fail(e.reason)
-        return None
-    try:
-        seq = block_assembly.check_chain(CONFIG, chain_mod, tr=tr)
-    except block_assembly.BlockBuildError as e:
-        _fail(e.reason)
-        return None
-    worker_address = (registered_workers.get(w_id) or {}).get("pubkey_hash")
-    confirmations = int(CONFIG.get("coinbase_confirmations",
-                                   chain_mod.DEFAULT_CONFIRMATIONS))
-
-    # The worker reward is a share of THIS block emission (the second coinbase output),
-    # not a transfer from the master coins. As n grows the subsidy grows with the work,
-    # while the master balance does not: it could not pay, and a ready block of 200
-    # atoms would never be built. Now the network pays, from new coins.
-    # The address must be bech32 dft1... with a checksum: otherwise coins go
-    # nowhere (a typo in 64-hex cannot be caught).
-    worker_address = block_assembly.reward_address(worker_address)
-
-    # Lazy view: block assembly does not materialize the whole chain UTXO.
-    # The mempool works on ITS OWN change layer - it never touches the index.
-    utxo = chain_mod.utxo_view(CONFIG["output_dir"])
-    mem_txs, mem_fee = _drain_mempool(
-        utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
-
-    # Emission split and dft.json are pure assembly steps (master.blocks).
-    outputs, subsidy, worker_share, total = block_assembly.coinbase_outputs(
-        n_atoms, worker_address, latest["address"], mem_fee)
-    coinbase = block_assembly.make_coinbase(
-        seq, chain_mod.chain_name(CONFIG["output_dir"]), outputs)
-    txs = [coinbase] + mem_txs
-
-    dft = block_assembly.dft_payload(verdict, payload, CONFIG,
-                                     _effective_multiplicity(n_atoms, CONFIG))
-
-    utxo_before = utxo            # state BEFORE the block (the view was not mutated)
-    path = chain_mod.write_block(
-        CONFIG["output_dir"], CONFIG["element"], n_atoms, state_sha, state_rel, txs,
-        cp2k_version=CONFIG.get("cp2k_version", "unknown"),
-        cp2k_build=CONFIG.get("cp2k_build", ""),
-        # Only the profile (physics) goes into the header. mpi_ranks/omp_threads/
-        # print_level are node execution and never enter a block (protocol v8).
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft=dft,
-        nonce=int(task_data.get("_nonce", 0)),
-        dim=int(task_data.get("dim", 3)),
-        atom_diameter=float(CONFIG.get("atom_diameter") or 2.0),
-        composition=CONFIG.get("composition"),
-        chemistry=CONFIG.get("chemistry"),
-        charge=int(CONFIG.get("charge") or 0),
+    return block_assembly.write_verified_block(
+        cfg=CONFIG, chain_mod=chain_mod, wallet=CONFIG.get("wallet"),
+        task_data=task_data, payload=payload, verdict=verdict,
+        registered_workers=registered_workers, info=info, tr=tr,
+        inline_max_bytes=INLINE_STATE_MAX_BYTES,
         multiplicity=_effective_multiplicity(n_atoms, CONFIG),
-    )
-
-    v = chain_mod.verify_block(CONFIG["output_dir"], path, expected_seq=seq,
-                               utxo=utxo_before)
-    if not v["ok"]:
-        # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
-        block_assembly.quarantine(CONFIG["output_dir"], path)
-        print("[Master] FAIL assembled block failed verification and is not published: "
-              + "; ".join(v["problems"][:3]))
-        _fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))
-        return None
-
-    # A blob counts as used only after a successful block check and write:
-    # on a later refusal (quarantine) it must go to the GC (audit 16, L-03).
-    _blob_mark_used(state_rel)
-    print(f"[Master] block {os.path.basename(path)}: blob {state_sha[:12]}..., "
-          f"emission {total:d} (master "
-          f"{total - (worker_share if worker_address else 0):d}"
-          + (f", worker {worker_share:d} -> {str(worker_address)[:12]}..."
-             if worker_address else "")
-          + ")")
-    if mem_txs:
-        # Mempool commit - only here: the block is already verified and on disk.
-        _mempool_commit(mem_txs)
-        print(f"[Master] mempool transactions included into the block: {len(mem_txs)} "
-              f"(fee {mem_fee:g})")
-    if not worker_address:
-        print("[Master] WARN worker address is unknown - the whole emission went to the master")
-    if info is not None:
-        info["block"] = path
-        info["seq"] = int(seq)
-        info["reward_paid"] = bool(worker_address)
-        info["emission"] = int(total)
-        info["worker_share"] = int(worker_share) if worker_address else 0
-        info["coinbase_txid"] = (chain_mod.txid_of(txs[0]) if txs else None)
-    return path
+        drain_mempool=_drain_mempool, blob_mark_used=_blob_mark_used,
+        mempool_commit=_mempool_commit)
 
 
 def _export_frames_from_chain(seqs: list[int] | None = None) -> int:
