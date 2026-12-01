@@ -197,6 +197,7 @@ src/entrypoints/     # тонкие запускалки
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
       успешного коммита (сейчас: 5363 строки, 35 алиасов, 29 обёрток, max 272).
+      Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
       `chain/index.py` (794), `wallet/core.py` (672), `wallet/web.py` (656).

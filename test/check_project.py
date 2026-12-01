@@ -252,17 +252,18 @@ def step_project_modules():
 
 def step_offline_tests():
     hr("4. OFFLINE LOGIC TESTS (no CP2K)")
-    script = os.path.join(TEST, "test_zero_trust.py")
-    if not os.path.exists(script):
-        step("test_zero_trust.py", "SKIP", "file not found")
-        return
-    t0 = time.time()
-    rc, out = run_cmd([sys.executable, script], timeout=600, cwd=ROOT)
-    tail = [ln for ln in out.splitlines() if ln.strip()][-6:]
-    for ln in tail:
-        print(f"  | {ln}")
-    step("test_zero_trust.py", "PASS" if rc == 0 else "FAIL",
-         f"code {rc}, {time.time() - t0:.1f} s")
+    for name, timeout in (("test_zero_trust.py", 600), ("test_architecture.py", 60)):
+        script = os.path.join(TEST, name)
+        if not os.path.exists(script):
+            step(name, "SKIP", "file not found")
+            continue
+        t0 = time.time()
+        rc, out = run_cmd([sys.executable, script], timeout=timeout, cwd=ROOT)
+        tail = [ln for ln in out.splitlines() if ln.strip()][-6:]
+        for ln in tail:
+            print(f"  | {ln}")
+        step(name, "PASS" if rc == 0 else "FAIL",
+             f"code {rc}, {time.time() - t0:.1f} s")
 
 
 def step_props_parsers():
