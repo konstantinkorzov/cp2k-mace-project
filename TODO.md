@@ -63,7 +63,20 @@
       иначе `dftnet` и `app` попадали в блок сторонних пакетов. `make lint`
       теперь включает `I`; `main.py` вырос на 6 строк — baseline поднят
       отдельным коммитом.
-- [ ] Убрать `main.*` из тестов полностью (~150 имён) через `NodeLimits`.
+- [x] Числовые лимиты узла — один объект `policy.NodeLimits` вместо 13 глобал
+      `main`: 14 значений из `resolve_limits` (env → config.json → default),
+      `main.LIMITS = policy.app_limits(CONFIG)`, админ-API меняет поля на месте
+      (`LIMITS.update`). В тестах 71 ссылка `main.X` → `limits.x`, где
+      `limits = policy.app_limits()` — тот же живой объект.
+- [ ] Остаток `main.*` в тестах (~110 имён): это почти целиком функции-обёртки
+      (`_verify_quota_ok` 24, `verify_state_payload` 22, `_register_worker` 22,
+      `_reset_ready_quota` 21, `_state_quota_ok` 15, `_accept_peer_block` 11...).
+      Их лечит не объект, а перенос владельца: квоты — в `quotas`/`state_quota`,
+      регистрация — в `master/workers.py`, приём блока — в `master/sync.py`.
+- [ ] Снимок лимитов на импорте: `guards` (`tx_per_min`, `reg_limit`) и
+      `chain_routes` (`read_per_min`) получают значения, поэтому админ-смена их
+      не применяет. Передавать callable, как уже сделано для `tx_per_min()` в
+      `chain_routes` и `hello_per_min` в `session_routes`.
 
 ## 1. Перевод и локализация
 

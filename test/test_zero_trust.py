@@ -1444,7 +1444,7 @@ def ready_binding_tests():
     saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "frames_dir", "verified_ids_file")}
     old_write, old_verify = main._write_chain_block, main.verify_state_payload
-    old_quota = main.READY_QUOTA_PER_HOUR
+    old_quota = limits.ready_quota_per_hour
     blocks = []
     try:
         app_cfg.update({"output_dir": tmp, "element": "Cu",
@@ -1507,7 +1507,7 @@ def ready_binding_tests():
             return info["block"] if info is not None else None
 
         main._write_chain_block = fake_write
-        main.READY_QUOTA_PER_HOUR = 5
+        limits.ready_quota_per_hour = 5
 
         r = submit("r5", good)
         check("ready bound to the head is accepted",
@@ -1524,7 +1524,7 @@ def ready_binding_tests():
         check("a repeat (prev_id, nonce) does not spend a run",
               r.get("status") == "accepted" and len(blocks) == n_blocks, r)
 
-        main.READY_QUOTA_PER_HOUR = 2
+        limits.ready_quota_per_hour = 2
         main._reset_ready_quota()
         master_state.completed_tasks.clear()
         last = None
@@ -1540,7 +1540,7 @@ def ready_binding_tests():
     finally:
         main._write_chain_block = old_write
         main.verify_state_payload = old_verify
-        main.READY_QUOTA_PER_HOUR = old_quota
+        limits.ready_quota_per_hour = old_quota
         main._reset_ready_quota()
         master_state.completed_tasks.clear()
         master_state.active_tasks.clear()
@@ -3207,17 +3207,17 @@ def audit5_d_tests():
 
 def ready_quota_v2_tests():
     print("\n--- 44. D2: acceptance quota - worker / IP / node ---")
-    saved = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
-             main.READY_QUOTA_PER_IP_PER_HOUR)
+    saved = (limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
+             limits.ready_quota_per_ip_per_hour)
     saved_workers = dict(master_state.registered_workers)
     try:
         def reg(name, ip):
             return main._register_worker(name, None, None, ip=ip)["worker_id"]
 
         # --- node budget ---
-        main.READY_QUOTA_PER_HOUR = 100
-        main.READY_QUOTA_PER_IP_PER_HOUR = 100
-        main.READY_QUOTA_TOTAL_PER_HOUR = 2
+        limits.ready_quota_per_hour = 100
+        limits.ready_quota_per_ip_per_hour = 100
+        limits.ready_quota_total_per_hour = 2
         main._reset_ready_quota()
         w1 = reg("q1", "10.0.0.1")
         w2 = reg("q2", "10.0.0.2")
@@ -3232,8 +3232,8 @@ def ready_quota_v2_tests():
               not main._verify_quota_ok(w3, "ready"))
 
         # --- per-IP quota ---
-        main.READY_QUOTA_TOTAL_PER_HOUR = 100
-        main.READY_QUOTA_PER_IP_PER_HOUR = 2
+        limits.ready_quota_total_per_hour = 100
+        limits.ready_quota_per_ip_per_hour = 2
         main._reset_ready_quota()
         a = reg("q4", "10.1.0.1")
         b = reg("q5", "10.1.0.1")          # another key, the same IP
@@ -3245,9 +3245,9 @@ def ready_quota_v2_tests():
         check("D2: another IP is not affected", main._verify_quota_ok(c, "ready"))
 
         # --- the per-worker quota remains ---
-        main.READY_QUOTA_TOTAL_PER_HOUR = 100
-        main.READY_QUOTA_PER_IP_PER_HOUR = 100
-        main.READY_QUOTA_PER_HOUR = 1
+        limits.ready_quota_total_per_hour = 100
+        limits.ready_quota_per_ip_per_hour = 100
+        limits.ready_quota_per_hour = 1
         main._reset_ready_quota()
         master_state.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
         check("D2: the per-worker quota works",
@@ -3256,8 +3256,8 @@ def ready_quota_v2_tests():
               "per node" in main._ready_quota_reason("en")
               and "per IP" in main._ready_quota_reason("en"))
     finally:
-        main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR, \
-            main.READY_QUOTA_PER_IP_PER_HOUR = saved
+        limits.ready_quota_per_hour, limits.ready_quota_total_per_hour, \
+            limits.ready_quota_per_ip_per_hour = saved
         master_state.registered_workers.clear()
         master_state.registered_workers.update(saved_workers)
         main._reset_ready_quota()
@@ -3487,8 +3487,8 @@ def audit6_tests():
 
     tmp = tempfile.mkdtemp(prefix="audit6_")
     old_dir = app_cfg.get("output_dir")
-    saved_q = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
-               main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR)
+    saved_q = (limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
+               limits.ready_quota_per_ip_per_hour, limits.verify_quota_per_hour)
     app_cfg["output_dir"] = tmp
     try:
         edir = os.path.join(tmp, "Cu")
@@ -3538,9 +3538,9 @@ def audit6_tests():
 
         # ---------- F2: normal-path quota ----------
         main._reset_ready_quota()
-        main.VERIFY_QUOTA_PER_HOUR = 2
-        main.READY_QUOTA_TOTAL_PER_HOUR = 100
-        main.READY_QUOTA_PER_IP_PER_HOUR = 100
+        limits.verify_quota_per_hour = 2
+        limits.ready_quota_total_per_hour = 100
+        limits.ready_quota_per_ip_per_hour = 100
         w = main._register_worker("quota6", None, None)["worker_id"]
         check("F2: a normal acceptance counts in the quota",
               main._verify_quota_ok(w, "normal")
@@ -3548,7 +3548,7 @@ def audit6_tests():
               and not main._verify_quota_ok(w, "normal"))
         check("F2: the ready path has its own (stricter) quota",
               main._verify_quota_ok(w, "ready"))
-        main.READY_QUOTA_TOTAL_PER_HOUR = 1
+        limits.ready_quota_total_per_hour = 1
         main._reset_ready_quota()
         w2 = main._register_worker("quota6b", None, None)["worker_id"]
         check("F2: the node-wide budget is shared between paths",
@@ -3622,7 +3622,7 @@ def audit6_tests():
         master_state.completed_tasks.clear()
         master_state.registered_workers.clear()
         main._reset_ready_quota()
-        main.VERIFY_QUOTA_PER_HOUR = saved_q[3]
+        limits.verify_quota_per_hour = saved_q[3]
         reg = main._register_worker("f7", None, None)
         wid, sess = reg["worker_id"], reg["session"]
         master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
@@ -3684,8 +3684,8 @@ def audit6_tests():
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
     finally:
         app_cfg["output_dir"] = old_dir
-        (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
-         main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR) = saved_q
+        (limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
+         limits.ready_quota_per_ip_per_hour, limits.verify_quota_per_hour) = saved_q
         main._reset_ready_quota()
         main._reset_ip_rate()
         master_state.registered_workers.clear()
@@ -3804,12 +3804,8 @@ def cluster_settings_tests():
           {"mpi_ranks", "omp_threads", "print_level"}
           <= set((value or {}).get("execution") or {}))
 
-    saved = {k: getattr(main, k) for k in
-             ("MAX_REGISTERED_WORKERS", "REG_LIMIT_PER_IP",
-              "VERIFY_QUOTA_PER_HOUR", "READY_QUOTA_PER_HOUR",
-              "READY_QUOTA_TOTAL_PER_HOUR", "READY_QUOTA_PER_IP_PER_HOUR",
-              "TX_SUBMIT_PER_MIN", "CHAIN_READ_PER_MIN", "PEERS_PER_MIN",
-              "VERIFY_MAX_CONCURRENT", "_VERIFY_SLOTS")}
+    saved = limits.as_dict()
+    saved_slots = (main.VERIFY_MAX_CONCURRENT, main._VERIFY_SLOTS)
     saved_cluster = app_cfg.get("cluster")
     saved_mpi = app_cfg.get("mpi_ranks")
     try:
@@ -3829,10 +3825,10 @@ def cluster_settings_tests():
         }
         info = main._apply_cluster_settings()
         check("R2: the limits were applied from config.json",
-              main.MAX_REGISTERED_WORKERS == 1000
-              and main.VERIFY_QUOTA_PER_HOUR == 400
-              and main.READY_QUOTA_TOTAL_PER_HOUR == 600
-              and main.READY_QUOTA_PER_IP_PER_HOUR == 0
+              limits.max_registered_workers == 1000
+              and limits.verify_quota_per_hour == 400
+              and limits.ready_quota_total_per_hour == 600
+              and limits.ready_quota_per_ip_per_hour == 0
               and info["verify_max_concurrent"] == 4, info)
         check("R2: the semaphore was recreated for the new number",
               main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
@@ -3847,8 +3843,8 @@ def cluster_settings_tests():
             main._apply_cluster_settings()
         finally:
             os.environ.pop("MASTER_MAX_WORKERS", None)
-        check("R2: env wins over config.json", main.MAX_REGISTERED_WORKERS == 11,
-              main.MAX_REGISTERED_WORKERS)
+        check("R2: env wins over config.json", limits.max_registered_workers == 11,
+              limits.max_registered_workers)
 
         auto = policy.auto_concurrency()
         check("R3: auto concurrency >= 1", auto >= 1, auto)
@@ -3863,8 +3859,8 @@ def cluster_settings_tests():
             app_cfg["cluster"] = saved_cluster
         if saved_mpi is not None:
             app_cfg["mpi_ranks"] = saved_mpi
-        for key, value in saved.items():
-            setattr(main, key, value)
+        limits.update(saved)
+        main.VERIFY_MAX_CONCURRENT, main._VERIFY_SLOTS = saved_slots
 
 
 def config_help_tests():
@@ -4952,11 +4948,11 @@ def worker_registry_tests():
               getattr(e, "status_code", None) == 403, str(e))
 
     # --- the worker count cap ---
-    saved_cap = main.MAX_REGISTERED_WORKERS
+    saved_cap = limits.max_registered_workers
     master_state.registered_workers.clear()
     master_state.worker_by_pubkey.clear()
     try:
-        main.MAX_REGISTERED_WORKERS = 2
+        limits.max_registered_workers = 2
         r1 = main._register_worker("c1", "cap_a", "p1", verified=True)
         r2 = main._register_worker("c2", "cap_b", "p2", verified=True)
         # Both are busy with tasks - nobody to evict: the third gets 503.
@@ -4979,18 +4975,18 @@ def worker_registry_tests():
               r3.get("status") == "ok" and len(master_state.registered_workers) == 2,
               (r3.get("status"), len(master_state.registered_workers)))
     finally:
-        main.MAX_REGISTERED_WORKERS = saved_cap
+        limits.max_registered_workers = saved_cap
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
 
     # --- the per-IP registration limit ---
     main._reset_reg_rate()
-    taken = sum(1 for _ in range(main.REG_LIMIT_PER_IP) if main._reg_rate_ok("10.0.0.1"))
+    taken = sum(1 for _ in range(limits.reg_limit_per_ip) if main._reg_rate_ok("10.0.0.1"))
     check("the per-IP registration limit",
-          taken == main.REG_LIMIT_PER_IP
+          taken == limits.reg_limit_per_ip
           and not main._reg_rate_ok("10.0.0.1")
           and main._reg_rate_ok("10.0.0.2"),
-          f"taken {taken} of {main.REG_LIMIT_PER_IP}")
+          f"taken {taken} of {limits.reg_limit_per_ip}")
     main._reset_reg_rate()
 
 
@@ -6140,22 +6136,22 @@ def audit20_tests():
             state_q.total.clear()
 
         # ---------- M-01: Sybil budget and a reserve for keys with history ----------
-        saved_caps = (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
-                      main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
-                      main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
-                      main.READY_QUOTA_PER_IP_PER_HOUR)
+        saved_caps = (limits.new_key_ready_per_hour, limits.new_key_verify_per_hour,
+                      limits.new_key_total_per_hour, limits.new_key_ip_per_hour,
+                      limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
+                      limits.ready_quota_per_ip_per_hour)
         saved_root = app_cfg["results_root"]
         saved_workers = dict(master_state.registered_workers)
         try:
             app_cfg["results_root"] = os.path.join(tmp, "hist_root")
             os.makedirs(app_cfg["results_root"], exist_ok=True)
-            main.NEW_KEY_READY_PER_HOUR = 2
-            main.NEW_KEY_VERIFY_PER_HOUR = 2
-            main.NEW_KEY_TOTAL_PER_HOUR = 3
-            main.NEW_KEY_IP_PER_HOUR = 2
-            main.READY_QUOTA_PER_HOUR = 12
-            main.READY_QUOTA_TOTAL_PER_HOUR = 60
-            main.READY_QUOTA_PER_IP_PER_HOUR = 24
+            limits.new_key_ready_per_hour = 2
+            limits.new_key_verify_per_hour = 2
+            limits.new_key_total_per_hour = 3
+            limits.new_key_ip_per_hour = 2
+            limits.ready_quota_per_hour = 12
+            limits.ready_quota_total_per_hour = 60
+            limits.ready_quota_per_ip_per_hour = 24
             main._reset_ready_quota()
 
             def reg(name, ip):
@@ -6173,7 +6169,7 @@ def audit20_tests():
                   main._verify_quota_ok(w2, "ready"))
             check("M-01: a third new key hits the pool, not the node",
                   not main._verify_quota_ok(w3, "ready")
-                  and len(quota.total) < main.READY_QUOTA_TOTAL_PER_HOUR,
+                  and len(quota.total) < limits.ready_quota_total_per_hour,
                   len(quota.total))
 
             main._note_worker_accepted(w1)
@@ -6190,10 +6186,10 @@ def audit20_tests():
             check("M-01: the history is in the node file",
                   int((hist.get(w1) or {}).get("accepted") or 0) >= 1, hist)
         finally:
-            (main.NEW_KEY_READY_PER_HOUR, main.NEW_KEY_VERIFY_PER_HOUR,
-             main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
-             main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
-             main.READY_QUOTA_PER_IP_PER_HOUR) = saved_caps
+            (limits.new_key_ready_per_hour, limits.new_key_verify_per_hour,
+             limits.new_key_total_per_hour, limits.new_key_ip_per_hour,
+             limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
+             limits.ready_quota_per_ip_per_hour) = saved_caps
             app_cfg["results_root"] = saved_root
             master_state.registered_workers.clear()
             master_state.registered_workers.update(saved_workers)
@@ -6248,7 +6244,7 @@ def run(argv: list[str] | None = None) -> int:
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
+    global app_cfg, bad_peers, state_q, quota, limits, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6292,6 +6288,9 @@ def run(argv: list[str] | None = None) -> int:
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()
     quota = quotas.app_quota()
+    # The live node limits: one object (policy.NodeLimits), not a dozen module
+    # globals of the entry point. Tests change a field and restore it.
+    limits = policy.app_limits()
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real
@@ -6316,14 +6315,14 @@ def run(argv: list[str] | None = None) -> int:
     main.RATE_LIMIT_SEC = 0
     # Acceptance quotas are checked separately (section 44); in other tests
     # they must not hit the node cap.
-    main.READY_QUOTA_TOTAL_PER_HOUR = 10 ** 6
-    main.READY_QUOTA_PER_IP_PER_HOUR = 10 ** 6
+    limits.ready_quota_total_per_hour = 10 ** 6
+    limits.ready_quota_per_ip_per_hour = 10 ** 6
     # The Sybil pool of new keys (M-01) is checked separately: other tests
     # register fresh keys in dozens and must not hit its cap.
-    main.NEW_KEY_READY_PER_HOUR = 10 ** 6
-    main.NEW_KEY_VERIFY_PER_HOUR = 10 ** 6
-    main.NEW_KEY_TOTAL_PER_HOUR = 10 ** 6
-    main.NEW_KEY_IP_PER_HOUR = 10 ** 6
+    limits.new_key_ready_per_hour = 10 ** 6
+    limits.new_key_verify_per_hour = 10 ** 6
+    limits.new_key_total_per_hour = 10 ** 6
+    limits.new_key_ip_per_hour = 10 ** 6
 
     # All file artefacts of the tests are in a temp directory, the production results/ is untouched
     scratch = tempfile.mkdtemp(prefix="test_results_")

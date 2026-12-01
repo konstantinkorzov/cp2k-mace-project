@@ -57,7 +57,10 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
 - A state file is written to `blobs/` before any block references it; a blob is
   "used" only after the block passed its own verification.
 - Limits (quotas, sizes, counts) are passed to modules on every call; modules do
-  not read `CONFIG` or environment.
+  not read `CONFIG` or environment. The numeric limits of a node live in one
+  `policy.NodeLimits` object (`policy.app_limits()`), which the admin API updates
+  in place - a test or an operator cannot patch a name that the code no longer
+  reads.
 - One entity, one way to reach it: no aliases between `main` and modules.
 
 ## Logging

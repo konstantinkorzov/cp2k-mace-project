@@ -8,6 +8,7 @@ live config on every call, so a restart or an admin change is picked up.
 """
 
 import os
+from dataclasses import dataclass, fields
 from typing import Any
 
 from ..core import log
@@ -152,6 +153,73 @@ def resolve_limits(cfg: dict) -> dict:
     limits["auto"] = auto
     limits["execution"] = resolve_execution(cfg)
     return limits
+
+
+@dataclass
+class NodeLimits:
+    """The live numeric limits of this node, as one object.
+
+    These values used to be module globals of the entry point, so a test had to
+    patch a name that the code might stop reading, and every new limit added
+    another global. Here the admin API and the tests change a field of one
+    object the code actually reads.
+
+    `verify_max_concurrent` is the value AFTER "auto" resolution; the caller
+    keeps its own semaphore and rebuilds it when this changes.
+    """
+
+    max_registered_workers: int
+    reg_limit_per_ip: int
+    verify_max_concurrent: int
+    verify_quota_per_hour: int
+    ready_quota_per_hour: int
+    ready_quota_total_per_hour: int
+    ready_quota_per_ip_per_hour: int
+    new_key_ready_per_hour: int
+    new_key_verify_per_hour: int
+    new_key_total_per_hour: int
+    new_key_ip_per_hour: int
+    tx_submit_per_min: int
+    chain_read_per_min: int
+    peers_per_min: int
+
+    @classmethod
+    def from_mapping(cls, values: dict) -> "NodeLimits":
+        """Build from `resolve_limits()`: extra keys (auto, execution) are ignored."""
+        own = {f.name for f in fields(cls)}
+        return cls(**{key: int(value) for key, value in values.items() if key in own})
+
+    def update(self, values: dict) -> None:
+        """Adopt a new `resolve_limits()` result in place."""
+        for key, value in self.from_mapping(values).as_dict().items():
+            setattr(self, key, value)
+
+    def as_dict(self) -> dict:
+        """Values by field name, for the status output and for tests."""
+        return {f.name: getattr(self, f.name) for f in fields(self)}
+
+
+_LIMITS: "NodeLimits | None" = None
+
+
+def app_limits(cfg: dict | None = None) -> NodeLimits:
+    """The limits of this process: built once from env and config.json.
+
+    The first call must carry the loaded config (the entry point calls it right
+    after loading); later callers - the admin API, tests - get the live object.
+    """
+    global _LIMITS
+    if _LIMITS is None:
+        if cfg is None:
+            raise RuntimeError("app_limits(): config is not loaded yet")
+        _LIMITS = NodeLimits.from_mapping(resolve_limits(cfg))
+    return _LIMITS
+
+
+def reset_limits() -> None:
+    """Forget the live limits (a test that re-imports the entry point)."""
+    global _LIMITS
+    _LIMITS = None
 
 
 def resolve_execution(cfg: dict) -> dict:

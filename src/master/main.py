@@ -160,36 +160,17 @@ WORKER_FORGET_SEC = 1800
 WORKER_SESSION_MAX = 4        # how many live sessions to keep (a worker has several masters)
 
 # --- registration guards ---
-MAX_REGISTERED_WORKERS = 200  # master memory cap
-REG_LIMIT_PER_IP = 60         # challenge+register from one IP per minute (~30 registrations)
-REG_WINDOW_SEC = 60.0
+REG_WINDOW_SEC = 60.0         # window of the per-IP registration limit
+# The numeric limits (worker cap, per-IP rates, acceptance quotas) live in
+# dftnet/master/policy.py and are read through `LIMITS`: one object instead of a
+# dozen module globals, so a test or the admin API changes a field that the code
+# actually reads. The reasoning behind each default is in
+# policy.CLUSTER_LIMIT_DEFAULTS.
 
-# --- ready acceptance (a result brought to a master that did not issue the task) ---
-# Every acceptance is a CP2K run paid by the master, hence a per-worker quota and
-# a ban on re-checking the same (prev_id, nonce) pair.
-# Ready acceptance quota. Per-worker alone is not enough: worker_id is free
-# (registration with your own key), so 200 workers x 12 gave ~2400 full CP2K
-# runs per hour at the master expense. The global budget is the price of the node.
-READY_QUOTA_PER_HOUR = 12          # per worker (ready path)
-READY_QUOTA_TOTAL_PER_HOUR = 60    # per node (all workers, all IPs)
-READY_QUOTA_PER_IP_PER_HOUR = 24   # per address (the /24 window is taken as is)
-# Normal acceptance path: every result is a CP2K run (n=2: ~75 s, ~6.5 GB).
-VERIFY_QUOTA_PER_HOUR = 40         # per worker (node budget - READY_QUOTA_TOTAL)
-# --- Sybil budget (audit 20, M-01) ---
-# Registration is free, so a per-worker quota without key history is no quota:
-# 60 keys from three IPs burned the node hourly budget (24 slots from one
-# IP = 40% of the node). A key without history gets a small window and a small
-# shared pool - the rest stays for keys with history. History is accepted work
-# (workers_history.json, +1 per block written into the chain).
-# Sybil budgets of new keys live with the rest of the node policy; the admin API
-# can raise them, so they stay assignable module globals here.
-from dftnet.master.policy import (
-    NEW_KEY_IP_PER_HOUR,
-    NEW_KEY_READY_PER_HOUR,
-    NEW_KEY_TOTAL_PER_HOUR,
-    NEW_KEY_VERIFY_PER_HOUR,
-)
-
+# --- acceptance quotas ---
+# Every acceptance is a CP2K run paid by the master, and worker_id is free, so a
+# per-worker quota alone is no quota: the global budget is the price of the node.
+# Sybil keys without history get a small share (audit 20, M-01).
 WORKER_HISTORY_MIN = 1             # accepted jobs before the full quota
 # How many CP2K checks run at once. On a node with 2-4 GB RAM and one free key,
 # ten concurrent checks mean OOM, not just CPU (audit 6, F2).
@@ -333,6 +314,10 @@ def install_signal_handlers():
 
 # ---------- Config loading ----------
 CONFIG = config_load.load(Config.load(CONFIG_PATH), RESULTS_ROOT, tr=tr)
+# The live numeric limits: built from the loaded config + env, then mutated in
+# place by the admin API (_apply_cluster_settings). Read through this object,
+# never cached into another module-level name.
+LIMITS = node_policy.app_limits(CONFIG)
 
 
 def _chemistry_brief(chem: dict) -> str:
@@ -1108,10 +1093,7 @@ def _consume_state_ticket(ticket: str) -> str | None:
 # /tx/submit, /chain/block, /chain/blob, /peers are unauthenticated: any
 # host on the network could hammer them with a script, and each call cost
 # O(height) on disk (audit 5, H3). A token bucket per IP: cheap and fair to peers.
-TX_SUBMIT_PER_MIN = 60
 HELLO_PER_MIN = 120          # /secure/hello: signature ~10 ms CPU
-CHAIN_READ_PER_MIN = 120
-PEERS_PER_MIN = 30
 
 _IP_RATE_LOCK = threading.Lock()
 _BODY_SLOTS = threading.BoundedSemaphore(8)
@@ -1389,10 +1371,10 @@ def _reset_reg_rate():
 
 def _reg_rate_ok(ip: str) -> bool:
     """
-    Sliding window: at most REG_LIMIT_PER_IP registration requests per minute
-    from one IP. Counted per IP, not per key: keys are free, IPs are not.
+    Sliding window: at most `LIMITS.reg_limit_per_ip` registration requests per
+    minute from one IP. Counted per IP, not per key: keys are free, IPs are not.
     """
-    return _WORKERS.reg_rate_ok(ip, REG_LIMIT_PER_IP, REG_WINDOW_SEC)
+    return _WORKERS.reg_rate_ok(ip, LIMITS.reg_limit_per_ip, REG_WINDOW_SEC)
 
 
 def _auth_worker(worker_id: str, session: str | None) -> dict:
@@ -1428,7 +1410,7 @@ def _drop_worker_locked(worker_id: str, reason: str) -> None:
 def _evict_workers_locked(now: float) -> int:
     """Frees room for new workers (see master.workers.evict)."""
     busy = {info.get("worker_id") for info in _STATE.active_tasks.values()}
-    return _WORKERS.evict(now, MAX_REGISTERED_WORKERS, WORKER_FORGET_SEC, busy,
+    return _WORKERS.evict(now, LIMITS.max_registered_workers, WORKER_FORGET_SEC, busy,
                           _drop_worker_locked,
                           (tr("no connection"), tr("no key, master overloaded"),
                            tr("idle, master overloaded")))
@@ -1449,7 +1431,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
         try:
             return _WORKERS.register(
                 name, pubkey_hash, public_key, verified=verified, ip=ip,
-                now=time.time(), max_workers=MAX_REGISTERED_WORKERS,
+                now=time.time(), max_workers=LIMITS.max_registered_workers,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
                 requeue=_requeue_worker_tasks, drop=_drop_worker_locked,
                 reasons={"restarted": tr("worker restarted"),
@@ -1733,14 +1715,14 @@ _QUOTA = quotas.app_quota()
 
 def _quota_limits() -> quotas.Limits:
     return quotas.Limits(
-        verify_hour=VERIFY_QUOTA_PER_HOUR,
-        ready_hour=READY_QUOTA_PER_HOUR,
-        total_hour=READY_QUOTA_TOTAL_PER_HOUR,
-        per_ip_hour=READY_QUOTA_PER_IP_PER_HOUR,
-        new_ready=NEW_KEY_READY_PER_HOUR,
-        new_verify=NEW_KEY_VERIFY_PER_HOUR,
-        new_total=NEW_KEY_TOTAL_PER_HOUR,
-        new_ip=NEW_KEY_IP_PER_HOUR,
+        verify_hour=LIMITS.verify_quota_per_hour,
+        ready_hour=LIMITS.ready_quota_per_hour,
+        total_hour=LIMITS.ready_quota_total_per_hour,
+        per_ip_hour=LIMITS.ready_quota_per_ip_per_hour,
+        new_ready=LIMITS.new_key_ready_per_hour,
+        new_verify=LIMITS.new_key_verify_per_hour,
+        new_total=LIMITS.new_key_total_per_hour,
+        new_ip=LIMITS.new_key_ip_per_hour,
     )
 
 
@@ -1759,10 +1741,11 @@ def _ready_quota_reason(lang: str | None = None) -> str:
                "(own tasks), {ready}/hour (foreign frames), {total}/hour per "
                "node, {ip}/hour per IP; for new keys - up to {new_ready}/hour "
                "and {new_total}/hour per node",
-               verify=VERIFY_QUOTA_PER_HOUR, ready=READY_QUOTA_PER_HOUR,
-               total=READY_QUOTA_TOTAL_PER_HOUR, ip=READY_QUOTA_PER_IP_PER_HOUR,
-               new_ready=NEW_KEY_READY_PER_HOUR,
-               new_total=NEW_KEY_TOTAL_PER_HOUR,
+               verify=LIMITS.verify_quota_per_hour, ready=LIMITS.ready_quota_per_hour,
+               total=LIMITS.ready_quota_total_per_hour,
+               ip=LIMITS.ready_quota_per_ip_per_hour,
+               new_ready=LIMITS.new_key_ready_per_hour,
+               new_total=LIMITS.new_key_total_per_hour,
                lang=lang)
 
 
@@ -2715,8 +2698,8 @@ session_routes.use(session_routes.SessionContext(
 guards.use(guards.GuardContext(
     client_ip=_client_ip, ip_rate_ok=_ip_rate_ok,
     body_limit=_body_limit_bytes, body_slots=_BODY_SLOTS,
-    read_timeout=BODY_READ_TIMEOUT, tx_per_min=TX_SUBMIT_PER_MIN,
-    reg_rate_ok=_reg_rate_ok, reg_limit=REG_LIMIT_PER_IP,
+    read_timeout=BODY_READ_TIMEOUT, tx_per_min=LIMITS.tx_submit_per_min,
+    reg_rate_ok=_reg_rate_ok, reg_limit=LIMITS.reg_limit_per_ip,
     reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
     admin_allowed=_admin_allowed, tr=tr, trf=trf))
 
@@ -2735,14 +2718,14 @@ chain_routes.use(chain_routes.ChainContext(
     mempool_lock=MEMPOOL_LOCK, client_ip=_client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=_ip_rate_ok,
     bytes_rate_ok=_bytes_rate_ok, local_head=_local_head,
-    read_per_min=CHAIN_READ_PER_MIN, start_sync=_start_sync,
+    read_per_min=LIMITS.chain_read_per_min, start_sync=_start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
     tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,
-    tx_per_min=lambda: TX_SUBMIT_PER_MIN,
+    tx_per_min=lambda: LIMITS.tx_submit_per_min,
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
     mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
-    peers_per_min=lambda: PEERS_PER_MIN, is_peer_alive=_peer_is_alive,
+    peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=_peer_is_alive,
     last_ok=_PEERS.last_ok))
 
 
@@ -2762,39 +2745,21 @@ admin_routes.use(admin_routes.AdminContext(
 
 
 def _apply_cluster_settings() -> dict:
-    """Applies config.json -> cluster to the global node limits."""
-    global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
-    global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
-    global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
-    global NEW_KEY_READY_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR
-    global NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_IP_PER_HOUR
-    global TX_SUBMIT_PER_MIN, CHAIN_READ_PER_MIN, PEERS_PER_MIN
+    """Applies config.json -> cluster to the live node limits."""
     global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
 
-    limits = node_policy.resolve_limits(CONFIG)
-    MAX_REGISTERED_WORKERS = limits["max_registered_workers"]
-    REG_LIMIT_PER_IP = limits["reg_limit_per_ip"]
-    VERIFY_QUOTA_PER_HOUR = limits["verify_quota_per_hour"]
-    READY_QUOTA_PER_HOUR = limits["ready_quota_per_hour"]
-    READY_QUOTA_TOTAL_PER_HOUR = limits["ready_quota_total_per_hour"]
-    READY_QUOTA_PER_IP_PER_HOUR = limits["ready_quota_per_ip_per_hour"]
-    NEW_KEY_READY_PER_HOUR = limits["new_key_ready_per_hour"]
-    NEW_KEY_VERIFY_PER_HOUR = limits["new_key_verify_per_hour"]
-    NEW_KEY_TOTAL_PER_HOUR = limits["new_key_total_per_hour"]
-    NEW_KEY_IP_PER_HOUR = limits["new_key_ip_per_hour"]
-    TX_SUBMIT_PER_MIN = limits["tx_submit_per_min"]
-    CHAIN_READ_PER_MIN = limits["chain_read_per_min"]
-    PEERS_PER_MIN = limits["peers_per_min"]
-    VERIFY_MAX_CONCURRENT = limits["verify_max_concurrent"]
+    values = node_policy.resolve_limits(CONFIG)
+    LIMITS.update(values)
+    VERIFY_MAX_CONCURRENT = LIMITS.verify_max_concurrent
     _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
-    CONFIG.update(limits["execution"])
+    CONFIG.update(values["execution"])
 
     return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT,
-            "auto": limits["auto"],
-            "max_registered_workers": MAX_REGISTERED_WORKERS,
-            "verify_quota_per_hour": VERIFY_QUOTA_PER_HOUR,
-            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR,
-            "ready_quota_per_ip_per_hour": READY_QUOTA_PER_IP_PER_HOUR}
+            "auto": values["auto"],
+            "max_registered_workers": LIMITS.max_registered_workers,
+            "verify_quota_per_hour": LIMITS.verify_quota_per_hour,
+            "ready_quota_total_per_hour": LIMITS.ready_quota_total_per_hour,
+            "ready_quota_per_ip_per_hour": LIMITS.ready_quota_per_ip_per_hour}
 
 
 def run_fastapi_server(port: int):
