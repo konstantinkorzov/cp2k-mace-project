@@ -91,7 +91,7 @@ CONTAINER ?= cp2k-mace-cpu
 RUN = docker exec $(CONTAINER) bash -lc
 
 help:                ## список целей
-	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*##/\t/'
+	@grep -E '^[a-z][a-z -]*:.*##' Makefile | sed 's/:.*##/\t/'
 
 test test-offline:   ## весь офлайн-набор: 898 проверок + attack_suite + ratchets
 	$(RUN) 'cd /workspace && python3 test/check_project.py --no-cp2k'
