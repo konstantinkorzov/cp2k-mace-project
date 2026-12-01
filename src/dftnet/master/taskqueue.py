@@ -95,3 +95,56 @@ def task_cfg_payload(cfg) -> dict:
         # reproduce at the master (and the block will fail peer checks).
         **consensus.CP2K_PROFILE,
     }
+
+
+class TaskQueue:
+    """The pending queue: stage rebuild and refill.
+
+    The queue list itself belongs to `AppState` (aliased by main.pending_tasks);
+    the chain handle and the per-process run tag come from the master. Lease
+    policy (expiry, attempts, bans) lives in master.tasks.
+    """
+
+    def __init__(self, state, chain_mod, run_tag: str) -> None:
+        self.state = state
+        self.chain = chain_mod
+        self.run_tag = run_tag
+
+    def tasks_for_stage(self, stage: dict, start_index: int = 0,
+                        count: int | None = None, seed_fn=None) -> list[dict]:
+        return tasks_for_stage(stage, self.run_tag, start_index=start_index,
+                               count=count, seed_fn=seed_fn)
+
+    def sync_stage(self, cfg, reason: str = "") -> dict | None:
+        """Rebuild the queue when the height moved to a new stage (size)."""
+        if not schedule_enabled(cfg):
+            return None
+        height = self.chain.next_seq(cfg["output_dir"]) - 1
+        stage = stage_for_height(height, cfg)
+        if cfg.get("_stage") == stage["stage"]:
+            cfg["_stage_info"] = stage
+            return stage
+        cfg["_stage"] = stage["stage"]
+        cfg["_stage_info"] = stage
+        with self.state.task_queue_lock:
+            cfg["_task_counter"] = 0
+            self.state.replace_pending(self.tasks_for_stage(stage))
+            cfg["_task_counter"] = stage["blocks"]
+        suffix = f" ({reason})" if reason else ""
+        print(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
+              f"blocks per stage {stage['blocks']}; old sizes are no longer accepted")
+        return stage
+
+    def refill(self, cfg, stage: dict, worker_count: int) -> int:
+        """Top up the queue of the same stage (caller holds the queue lock).
+
+        Task surplus is a buffer against worker loss, but not the whole stage:
+        at stage n=55 that is 3968 tasks which are dropped anyway when the size
+        changes.
+        """
+        start = int(cfg.get("_task_counter", 0) or 0)
+        buffer = max(TASK_REFILL_MIN, 2 * int(worker_count))
+        tasks = self.tasks_for_stage(stage, start_index=start, count=buffer)
+        self.state.pending_tasks.extend(tasks)
+        cfg["_task_counter"] = start + buffer
+        return len(tasks)

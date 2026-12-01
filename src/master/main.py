@@ -92,6 +92,7 @@ from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
 from dftnet.master import state_quota
+from dftnet.master import tasks as task_policy
 from dftnet.master import taskqueue
 from dftnet.master import workers
 
@@ -587,6 +588,10 @@ DIM_CYCLE = taskqueue.DIM_CYCLE
 # while they differ - the worker generates them itself - but the task id
 # must be unique, otherwise the dataset and logs cannot be parsed unambiguously).
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
+# The pending queue: stage rebuild and refill (see master.taskqueue).
+_QUEUE = taskqueue.TaskQueue(_STATE, chain_mod, _RUN_TAG)
+# Leases, attempts and bans (see master.tasks).
+_TASKS = task_policy.TaskPolicy(_STATE)
 
 # The scheduling policy lives in master.taskqueue (stages, task records, the
 # worker-facing task config); the run tag stays here because it is per process.
@@ -613,28 +618,12 @@ def _issue_geometry(task: dict) -> dict:
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
                              count: int | None = None) -> list[dict]:
     """Tasks of a stage (records are built in master.taskqueue)."""
-    return taskqueue.tasks_for_stage(stage, _RUN_TAG,
-                                     start_index=start_index, count=count)
+    return _QUEUE.tasks_for_stage(stage, start_index=start_index, count=count)
 
 
 def _sync_stage(reason: str = ""):
     """Rebuilds the queue when the height moved to a new stage (size)."""
-    if not schedule_enabled(CONFIG):
-        return
-    height = chain_mod.next_seq(CONFIG["output_dir"]) - 1
-    stage = stage_for_height(height, CONFIG)
-    if CONFIG.get("_stage") == stage["stage"]:
-        CONFIG["_stage_info"] = stage
-        return
-    CONFIG["_stage"] = stage["stage"]
-    CONFIG["_stage_info"] = stage
-    with task_queue_lock:
-        CONFIG["_task_counter"] = 0
-        _STATE.replace_pending(schedule_tasks_for_stage(stage, CONFIG))
-        CONFIG["_task_counter"] = stage["blocks"]
-    suffix = f" ({reason})" if reason else ""
-    print(f"[Master] stage {stage['stage']}{suffix}: cluster n={stage['n_atoms']}, "
-          f"blocks per stage {stage['blocks']}; old sizes are no longer accepted")
+    _QUEUE.sync_stage(CONFIG, reason)
 
 
 def _load_id_set(path):
@@ -649,12 +638,7 @@ def _load_id_set(path):
 
 
 # ---------- Helper for writing failed IDs ----------
-def _mark_as_failed(struct_id, filepath):
-    parent_dir = os.path.dirname(filepath)
-    if parent_dir:
-        os.makedirs(parent_dir, exist_ok=True)
-    with open(filepath, "a", encoding="utf-8") as f:
-        f.write(f"{struct_id}\n")
+_mark_as_failed = task_policy.mark_as_failed
 
 
 def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
@@ -2393,64 +2377,29 @@ def queue_status(request: Request = None):
 
 def _worker_last_seen(info: dict) -> float:
     """When the worker holding a task last showed signs of life."""
-    rec = registered_workers.get(info["worker_id"]) or {}
-    return max(float(rec.get("last_seen") or 0.0), float(info["time_sent"]))
+    return _TASKS.worker_last_seen(info)
 
 
 def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
     """Removes all tasks of the worker and returns them to the queue (under task_queue_lock)."""
-    moved = [sid for sid, info in active_tasks.items() if info["worker_id"] == worker_id]
-    for sid in moved:
-        info = active_tasks.pop(sid)
-        print(f"[Master] <- {sid} taken from {worker_id}: {reason}")
-        _requeue_or_fail(info["task"], reason)
-    return moved
+    return _TASKS.requeue_worker(worker_id, reason,
+                                 failed_ids_file=CONFIG["failed_ids_file"],
+                                 max_attempts=MAX_TASK_ATTEMPTS,
+                                 max_soft=MAX_SOFT_ATTEMPTS)
 
 
 def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False,
                      count_attempt: bool = True):
     """
     Returns the task to the queue or finally rejects it.
-    Call only under task_queue_lock.
-
-    count_attempt=False - the refusal came from the machine (OOM,
-    SIGKILL, no CP2K), not from the geometry. Such refusals go to soft_failures with
-    the MAX_SOFT_ATTEMPTS cap: only real failures burn the task budget.
+    Call only under task_queue_lock (policy is in master.tasks).
     """
-    sid = task_data["struct_id"]
-
-    if not count_attempt and not requeue_always:
-        soft = int(task_data.get("soft_failures", 0)) + 1
-        task_data["soft_failures"] = soft
-        if soft < MAX_SOFT_ATTEMPTS:
-            # The next issue starts with ANOTHER geometry: nonce is part of the seed.
-            # Repeating a calculation that already failed is pointless and expensive
-            # (one run of large systems takes up to an hour) - C18.
-            task_data["nonce"] = secrets.randbits(64)
-            pending_tasks.append(task_data)
-            print(f"[Master] <- {sid} returned to the queue without penalty "
-                  f"(machine failure {soft}/{MAX_SOFT_ATTEMPTS}): {reason}")
-            return
-        print(f"[Master] ! {sid}: soft refusals {soft} - cap reached, "
-              f"counting it as a normal attempt: {reason}")
-
-    task_data["attempts"] = int(task_data.get("attempts", 0)) + 1
-    # Explicit (not random) geometry change on retry: the task references
-    # its own nonce, and no future issue edit will make the network compute
-    # the same diverging structure again.
-    task_data["nonce"] = secrets.randbits(64)
-
-    if not requeue_always and task_data["attempts"] >= MAX_TASK_ATTEMPTS:
-        failed_tasks.add(sid)
-        _mark_as_failed(sid, CONFIG["failed_ids_file"])
-        print(f"[Master] FAIL {sid} rejected finally after "
-              f"{task_data['attempts']} attempts: {reason}")
-        return
-
-    pending_tasks.append(task_data)
-    print(f"[Master] <- {sid} returned to the queue "
-          f"(attempt {task_data['attempts']}/{MAX_TASK_ATTEMPTS}, "
-          f"new geometry): {reason}")
+    _TASKS.requeue_or_fail(task_data, reason,
+                           failed_ids_file=CONFIG["failed_ids_file"],
+                           max_attempts=MAX_TASK_ATTEMPTS,
+                           max_soft=MAX_SOFT_ATTEMPTS,
+                           requeue_always=requeue_always,
+                           count_attempt=count_attempt)
 
 
 class WorkerRegistration(BaseModel):
@@ -2599,33 +2548,11 @@ def register_worker_get():
 
 
 def _expire_tasks(now: float | None = None) -> list[str]:
-    """
-    Returns to the queue tasks nobody can answer for any more:
-
-        * the worker is silent longer than WORKER_LEASE_SEC (no heartbeat) - normal path;
-            the task returns in ~3 minutes, not in a day;
-        * a task hangs longer than _task_timeout() - fallback safeguard.
-
-    Also forgets dead workers so worker_1...worker_N do not pile up.
-    """
-    expired: list[str] = []
-    now = now if now is not None else time.time()
-    limit = _task_timeout()
-    with task_queue_lock:
-        for sid, info in list(active_tasks.items()):
-            silent = now - _worker_last_seen(info)
-            hard = now - info["time_sent"] > limit
-            if not hard and silent <= WORKER_LEASE_SEC:
-                continue
-            active_tasks.pop(sid, None)
-            reason = (trf("timeout {limit} s", limit=limit) if hard
-                      else trf("worker {wid} is silent for {silent} s",
-                               wid=info["worker_id"], silent=int(silent)))
-            print(f"[Master Watchdog] Task {sid} (worker {info['worker_id']}): "
-                  f"{reason} - returning to the queue")
-            _requeue_or_fail(info["task"], reason, requeue_always=hard)
-            expired.append(sid)
-    return expired
+    """Returns tasks nobody can answer for any more (see master.tasks.expire)."""
+    return _TASKS.expire(now, lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout(),
+                         failed_ids_file=CONFIG["failed_ids_file"],
+                         max_attempts=MAX_TASK_ATTEMPTS,
+                         max_soft=MAX_SOFT_ATTEMPTS, trf=trf)
 
 
 def _forget_dead_workers(now: float | None = None) -> list[str]:
@@ -2684,14 +2611,7 @@ def get_task(worker_id: str, session: str | None = None):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
             stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
             if stage["done"] < stage["blocks"]:
-                start = int(CONFIG.get("_task_counter", 0))
-                # Task surplus is a buffer against worker loss, but not the whole stage:
-                # at stage n=55 that is 3968 tasks which are dropped anyway
-                # when the size changes.
-                buffer = max(TASK_REFILL_MIN, 2 * len(registered_workers))
-                pending_tasks.extend(
-                    schedule_tasks_for_stage(stage, CONFIG, start, count=buffer))
-                CONFIG["_task_counter"] = start + buffer
+                _QUEUE.refill(CONFIG, stage, len(registered_workers))
 
         if not pending_tasks:
             return {"status": "empty", "message": tr("no tasks available")}
