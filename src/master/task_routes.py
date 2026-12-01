@@ -1,0 +1,141 @@
+"""Task issuing: what a worker receives when it asks for work.
+
+The master builds the geometry itself (seed -> coordinates), so a worker cannot
+choose what it computes and its result can be checked against the issued frame.
+One task per worker at a time; lost workers and the hard timeout return the task
+to the queue first. Policy (lease, timeouts, rate, stage schedule) stays in main
+and arrives through TaskContext.
+"""
+
+import time
+
+from fastapi import HTTPException
+
+from app import app
+from dftnet import chain as chain_mod
+from dftnet.master import geometry as master_geometry
+from dftnet.master import taskqueue
+from dftnet.protocol import consensus
+
+
+class TaskContext:
+    """What the task routes need; wired once at start-up."""
+
+    def __init__(self, *, cfg, state, lock, busy, auth_worker, expire_tasks,
+                 task_timeout, queue, rate_limit, tr, trf) -> None:
+        self.cfg = cfg
+        self.state = state
+        self.lock = lock
+        self.busy = busy
+        self.auth_worker = auth_worker
+        self.expire_tasks = expire_tasks
+        self.task_timeout = task_timeout
+        self.queue = queue
+        self.rate_limit = rate_limit
+        self.tr = tr
+        self.trf = trf
+
+
+_CTX: "TaskContext | None" = None
+
+
+def use(ctx: TaskContext) -> None:
+    """Bind the routes to the master (called from main at import)."""
+    global _CTX
+    _CTX = ctx
+
+
+@app.get("/get-task")
+def get_task(worker_id: str, session: str | None = None):
+    with _CTX.lock:
+        # Knowing worker_id is not enough: the number is public, the session is not
+        _CTX.auth_worker(worker_id, session)
+
+        if _CTX.state.paused:
+            return {"status": "paused",
+                    "message": _CTX.tr("master is paused: no tasks are issued")}
+        if _CTX.busy.is_set():
+            return {"status": "busy", "retry_after_sec": 5,
+                    "message": _CTX.tr("master is assembling the chain - no tasks "
+                                  "are issued")}
+
+        # Stuck-task check (Watchdog): lost workers and the hard timeout
+        now = time.time()
+        _CTX.expire_tasks(now)
+        limit = _CTX.task_timeout()
+
+        # One task per worker: until it is submitted or times out, no new one
+        for sid, info in _CTX.state.active_tasks.items():
+            if info["worker_id"] == worker_id:
+                age = round(time.time() - info["time_sent"], 1)
+                return {
+                    "status": "busy",
+                    "struct_id": sid,
+                    "age_sec": age,
+                    "retry_after_sec": max(0, int(limit - age)),
+                }
+
+        if not _CTX.state.pending_tasks and taskqueue.schedule_enabled(_CTX.cfg):
+            # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
+            stage = taskqueue.stage_for_height(chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1, _CTX.cfg)
+            if stage["done"] < stage["blocks"]:
+                _CTX.queue.refill(_CTX.cfg, stage, len(_CTX.state.registered_workers))
+
+        if not _CTX.state.pending_tasks:
+            return {"status": "empty", "message": _CTX.tr("no tasks available")}
+
+        _CTX.rate_limit("task", worker_id)
+        task = _CTX.state.pending_tasks.pop(0)
+        struct_id = task["struct_id"]
+
+        # The MASTER builds the geometry: the worker receives ready coordinates and
+        # atom species. So closeness to the template/seed is verifiable
+        # (see verify_state_payload) instead of trusting the worker.
+        # Block dimension is set by height (v6): 3D, 2D, 3D, 2D...
+        # It used to depend on a local task counter, and two masters issued
+        # different dims at one height - impossible to check.
+        task["dim"] = consensus.dim_for_height(
+            chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1,
+            _CTX.cfg.get("atom_diameter"),
+            int(_CTX.cfg.get("formula_size") or 1))
+        try:
+            issued = master_geometry.issue_geometry(task, _CTX.cfg["output_dir"],
+                                                    _CTX.cfg)
+        except Exception as e:  # noqa: BLE001
+            _CTX.state.pending_tasks.insert(0, task)
+            print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
+            raise HTTPException(status_code=503,
+                                detail=_CTX.trf("task geometry was not built: {err}",
+                                           err=e))
+
+        task_payload = {
+            "struct_id": struct_id,
+            "n_atoms": task["n_atoms"],
+            "dim": task["dim"],
+            "attempts": task.get("attempts", 0),
+            # seed the master used to build the geometry (for reproducibility)
+            "seed": issued["seed"],
+            "nonce": issued["nonce"],
+            "prev_id": issued["prev_id"],
+            "geometry": issued["coords"],
+            "species": issued["species"],
+            "cfg": taskqueue.task_cfg_payload(_CTX.cfg),
+        }
+
+        _CTX.state.active_tasks[struct_id] = {
+            "task": task,
+            "time_sent": now,
+            "worker_id": worker_id,
+            # reference for comparison: a different return means it is not our task
+            "geometry": issued["coords"],
+            "species": issued["species"],
+            "seed": issued["seed"],
+            "nonce": issued["nonce"],
+            "prev_id": issued["prev_id"],
+        }
+
+        print(f"Worker [{worker_id}] got task {struct_id}: "
+              f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
+              f"element {_CTX.cfg['element']} ({_CTX.cfg['potential']})"
+              + f" | Queued: {len(_CTX.state.pending_tasks)} | At workers: {len(_CTX.state.active_tasks)}")
+        return {"status": "ok", "task": task_payload}

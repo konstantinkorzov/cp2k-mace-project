@@ -471,7 +471,7 @@ def restart_tests():
         # template (checked by a separate test); here - the mechanism itself.
         t = {**task, "struct_id": "n2_d3_0007", "attempts": 0}
         master_state.pending_tasks.append(t)
-        got = main.get_task(wid, session=sess)
+        got = task_routes.get_task(wid, session=sess)
         check("the master does not pass a verification mode (it is always restart)",
               "verify_mode" not in got["task"]["cfg"])
         issued = got["task"]
@@ -486,7 +486,7 @@ def restart_tests():
               and bad.get("code") == reasons.GEOMETRY_MISMATCH, str(bad))
 
         # the task returned to the queue - issue it again (new seed -> new geometry)
-        got = main.get_task(wid, session=sess)
+        got = task_routes.get_task(wid, session=sess)
         issued = got["task"]
         good = {"geometry": issued["geometry"],
                 "species": issued["species"],
@@ -507,7 +507,7 @@ def restart_tests():
         # the master issued the coordinates itself, the worker must compute exactly them
         master_state.pending_tasks.clear(); master_state.active_tasks.clear()
         master_state.pending_tasks.append({**task, "struct_id": "n2_d3_0010", "attempts": 0})
-        issued2 = main.get_task(wid, session=sess)["task"]
+        issued2 = task_routes.get_task(wid, session=sess)["task"]
         check("without a template the task still contains geometry",
               len(issued2.get("geometry") or []) == 2)
         free = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
@@ -1168,12 +1168,12 @@ def busy_tests():
 
         main.BUSY.set()
         check("busy: no task is issued",
-              main.get_task(wid, session=sess).get("status") == "busy")
+              task_routes.get_task(wid, session=sess).get("status") == "busy")
 
         main.BUSY.clear()
         master_state.pending_tasks.append({"struct_id": "b1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
-        got = main.get_task(wid, session=sess)
+        got = task_routes.get_task(wid, session=sess)
         check("the task is issued before the busy state", got.get("status") == "ok")
         sid = got["task"]["struct_id"]
 
@@ -1306,7 +1306,7 @@ def lease_tests():
 
         master_state.pending_tasks.append({"struct_id": "L1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
-        main.get_task(wid, session=sess)
+        task_routes.get_task(wid, session=sess)
         t0 = master_state.active_tasks["L1"]["time_sent"]
 
         # the worker sends a heartbeat -> the task is not withdrawn
@@ -1324,7 +1324,7 @@ def lease_tests():
         master_state.pending_tasks.clear()
         master_state.pending_tasks.append({"struct_id": "L2", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
-        main.get_task(wid, session=sess)
+        task_routes.get_task(wid, session=sess)
         t1 = master_state.active_tasks["L2"]["time_sent"]
         late = t1 + main._task_timeout() + 1
         master_state.registered_workers[wid]["last_seen"] = late
@@ -1335,7 +1335,7 @@ def lease_tests():
         master_state.pending_tasks.clear()
         master_state.pending_tasks.append({"struct_id": "L3", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
-        main.get_task(wid, session=sess)
+        task_routes.get_task(wid, session=sess)
         main._register_worker("lease_t", "hash_lease", None, verified=True)
         check("lease: re-registration returns the worker task",
               "L3" not in master_state.active_tasks
@@ -1373,7 +1373,7 @@ def master_geometry_tests():
         task = {"struct_id": "n2_g1", "task_index": 0, "n_atoms": 2, "dim": 3,
                 "seed": 777, "attempts": 0}
         master_state.pending_tasks.append(dict(task))
-        got = main.get_task(wid, session=sess)
+        got = task_routes.get_task(wid, session=sess)
         payload = got.get("task") or {}
         check("the task contains ready geometry and atom species",
               len(payload.get("geometry") or []) == 2
@@ -2922,7 +2922,7 @@ def audit5_tests():
         wid, sess = reg["worker_id"], reg["session"]
         master_state.pending_tasks.append({"struct_id": "n2_d3_9001", "n_atoms": 2,
                                    "attempts": 0})
-        issued_t = main.get_task(wid, session=sess)["task"]
+        issued_t = task_routes.get_task(wid, session=sess)["task"]
         captured = {}
         real_vsp = main.verify_state_payload
 
@@ -3629,7 +3629,7 @@ def audit6_tests():
         wid, sess = reg["worker_id"], reg["session"]
         master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
                                    "attempts": 0})
-        issued = main.get_task(wid, session=sess)["task"]
+        issued = task_routes.get_task(wid, session=sess)["task"]
         old_verify, old_write = main.verify_state_payload, main._write_chain_block
         main.verify_state_payload = lambda *a, **k: {
             "valid": True, "reason": "", "energy_ev": -1.0, "gap": None,
@@ -4880,22 +4880,22 @@ def worker_registry_tests():
     master_state.pending_tasks.append({"struct_id": "reg_0002", "task_index": 1,
                                "n_atoms": 2, "dim": 3, "attempts": 0})
 
-    got1 = main.get_task(r1["worker_id"], session=r1["session"])
+    got1 = task_routes.get_task(r1["worker_id"], session=r1["session"])
     check("the first task is issued", got1.get("status") == "ok")
-    busy = main.get_task(r1["worker_id"], session=r1["session"])
+    busy = task_routes.get_task(r1["worker_id"], session=r1["session"])
     check("the worker does not get a second task", busy.get("status") == "busy",
           busy.get("struct_id"))
-    got2 = main.get_task(r2["worker_id"], session=r2["session"])
+    got2 = task_routes.get_task(r2["worker_id"], session=r2["session"])
     check("another unique worker gets a task", got2.get("status") == "ok")
 
     # H2: worker_id is public (/queue-status), so a session is the only pass
     try:
-        main.get_task(r2["worker_id"], session=r1["session"])
+        task_routes.get_task(r2["worker_id"], session=r1["session"])
         check("a foreign session is rejected", False)
     except Exception as e:
         check("a foreign session is rejected", getattr(e, "status_code", None) == 403, str(e))
     try:
-        main.get_task(r2["worker_id"])
+        task_routes.get_task(r2["worker_id"])
         check("a task is not issued without a session", False)
     except Exception as e:
         check("a task is not issued without a session",
@@ -4916,7 +4916,7 @@ def worker_registry_tests():
 
     master_state.paused = True
     check("pause blocks issuance",
-          main.get_task(r1["worker_id"], session=r1["session"]).get("status") == "paused")
+          task_routes.get_task(r1["worker_id"], session=r1["session"]).get("status") == "paused")
     master_state.paused = False
 
     master_state.pending_tasks.clear()
@@ -5060,7 +5060,7 @@ def audit18_tests():
             task = {"struct_id": "F%d" % counter[0], "task_index": 0,
                     "n_atoms": 2, "dim": 3, "attempts": 0}
             master_state.pending_tasks.append(task)
-            main.get_task(wid, session=sess)
+            task_routes.get_task(wid, session=sess)
             data = {"error": True, "message": "boom"}
             if kind is not None:
                 data["reason_kind"] = kind
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6273,6 +6273,7 @@ def run():
     import worker_routes
     import guards
     import session_routes
+    import task_routes
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain

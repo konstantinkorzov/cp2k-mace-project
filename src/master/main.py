@@ -126,6 +126,7 @@ import admin_routes
 import chain_routes
 import guards
 import session_routes
+import task_routes
 import worker_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
@@ -1674,101 +1675,6 @@ def _watchdog_loop(interval: int = 30):
             print(f"[Master Watchdog] error: {e}")
 
 
-@app.get("/get-task")
-def get_task(worker_id: str, session: str | None = None):
-    with task_queue_lock:
-        # Knowing worker_id is not enough: the number is public, the session is not
-        _auth_worker(worker_id, session)
-
-        if _STATE.paused:
-            return {"status": "paused",
-                    "message": tr("master is paused: no tasks are issued")}
-        if BUSY.is_set():
-            return {"status": "busy", "retry_after_sec": 5,
-                    "message": tr("master is assembling the chain - no tasks "
-                                  "are issued")}
-
-        # Stuck-task check (Watchdog): lost workers and the hard timeout
-        now = time.time()
-        _expire_tasks(now)
-        limit = _task_timeout()
-
-        # One task per worker: until it is submitted or times out, no new one
-        for sid, info in _STATE.active_tasks.items():
-            if info["worker_id"] == worker_id:
-                age = round(time.time() - info["time_sent"], 1)
-                return {
-                    "status": "busy",
-                    "struct_id": sid,
-                    "age_sec": age,
-                    "retry_after_sec": max(0, int(limit - age)),
-                }
-
-        if not _STATE.pending_tasks and taskqueue.schedule_enabled(CONFIG):
-            # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
-            stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
-            if stage["done"] < stage["blocks"]:
-                _QUEUE.refill(CONFIG, stage, len(_STATE.registered_workers))
-
-        if not _STATE.pending_tasks:
-            return {"status": "empty", "message": tr("no tasks available")}
-
-        _rate_limit("task", worker_id)
-        task = _STATE.pending_tasks.pop(0)
-        struct_id = task["struct_id"]
-
-        # The MASTER builds the geometry: the worker receives ready coordinates and
-        # atom species. So closeness to the template/seed is verifiable
-        # (see verify_state_payload) instead of trusting the worker.
-        # Block dimension is set by height (v6): 3D, 2D, 3D, 2D...
-        # It used to depend on a local task counter, and two masters issued
-        # different dims at one height - impossible to check.
-        task["dim"] = consensus.dim_for_height(
-            chain_mod.next_seq(CONFIG["output_dir"]) - 1,
-            CONFIG.get("atom_diameter"),
-            int(CONFIG.get("formula_size") or 1))
-        try:
-            issued = master_geometry.issue_geometry(task, CONFIG["output_dir"],
-                                                    CONFIG)
-        except Exception as e:  # noqa: BLE001
-            _STATE.pending_tasks.insert(0, task)
-            print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
-            raise HTTPException(status_code=503,
-                                detail=trf("task geometry was not built: {err}",
-                                           err=e))
-
-        task_payload = {
-            "struct_id": struct_id,
-            "n_atoms": task["n_atoms"],
-            "dim": task["dim"],
-            "attempts": task.get("attempts", 0),
-            # seed the master used to build the geometry (for reproducibility)
-            "seed": issued["seed"],
-            "nonce": issued["nonce"],
-            "prev_id": issued["prev_id"],
-            "geometry": issued["coords"],
-            "species": issued["species"],
-            "cfg": taskqueue.task_cfg_payload(CONFIG),
-        }
-
-        _STATE.active_tasks[struct_id] = {
-            "task": task,
-            "time_sent": now,
-            "worker_id": worker_id,
-            # reference for comparison: a different return means it is not our task
-            "geometry": issued["coords"],
-            "species": issued["species"],
-            "seed": issued["seed"],
-            "nonce": issued["nonce"],
-            "prev_id": issued["prev_id"],
-        }
-
-        print(f"Worker [{worker_id}] got task {struct_id}: "
-              f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
-              f"element {CONFIG['element']} ({CONFIG['potential']})"
-              + f" | Queued: {len(_STATE.pending_tasks)} | At workers: {len(_STATE.active_tasks)}")
-        return {"status": "ok", "task": task_payload}
-
 # Rate limit: one task to a worker and one result from a worker - at most
 # once per 5 seconds. Protects against flooding without losing meaning (a task
 # runs for minutes, so an honest worker never notices this limit).
@@ -3090,6 +2996,14 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# Task issuing (/get-task) lives in task_routes.py.
+task_routes.use(task_routes.TaskContext(
+    cfg=CONFIG, state=_STATE, lock=task_queue_lock, busy=BUSY,
+    auth_worker=_auth_worker, expire_tasks=_expire_tasks,
+    task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
+    tr=tr, trf=trf))
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.
