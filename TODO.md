@@ -198,7 +198,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5342 строки, 30 алиасов, 26 обёрток, max 272).
+      успешного коммита (сейчас: 5336 строки, 29 алиасов, 25 обёрток, max 272).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
@@ -226,7 +226,11 @@ src/entrypoints/     # тонкие запускалки
 - [x] `main._incoming_state_path` (2 теста) → `states.incoming_path(chain_dir, sha)`
       (**сделано**, коммит 8e07bd7, baseline 2217152): обёртка удалена;
       `main` 5342 строки, обёрток 26.
-- [ ] `main._check_geometry` (1), `main._blob_gc` (1), `main._expire_tasks` (4).
+- [x] `main._check_geometry` (1 тест) → `geometry.check_coords(coords, n, min_dist)`
+      (**сделано**, коммит da40940, baseline 056e58c): обёртка и алиас
+      `MIN_ATOM_DISTANCE_ANG` удалены, лимит берётся из `consensus`;
+      `main` 5336 строк, обёрток 25, алиасов 29.
+- [ ] `main._blob_gc` (1), `main._expire_tasks` (4).
 - [x] Публичный вход к состоянию: `dftnet.master.state.app_state()` (коммит b8f0702).
 - [x] Тесты: ленивый прокси `master_state` и замена 178 обращений (`pending_tasks`, `active_tasks`, `completed_tasks`, `failed_tasks`, `registered_workers`, `worker_by_pubkey`, `MEMPOOL`) — тесты больше не
       читают состояние через `main`. `MEMPOOL` — через `mempool.app_mempool()`.
