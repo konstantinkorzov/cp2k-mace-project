@@ -109,6 +109,11 @@ class _StateProxy:
         from dftnet.master.state import app_state
         return getattr(app_state(), name)
 
+    def __setattr__(self, name, value):
+        """A write must land on the live state, not on this proxy."""
+        from dftnet.master.state import app_state
+        setattr(app_state(), name, value)
+
 
 master_state = _StateProxy()
 
@@ -4858,7 +4863,7 @@ def worker_registry_tests():
     master_state.worker_by_pubkey.clear()
     master_state.active_tasks.clear()
     master_state.pending_tasks.clear()
-    main.PAUSED = False
+    master_state.paused = False
 
     r1 = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
     r2 = main._register_worker("beta", "hash_b", "pub_b", verified=True)
@@ -4909,10 +4914,10 @@ def worker_registry_tests():
     hb = main.heartbeat(r2["worker_id"], session="forged")
     check("a foreign heartbeat does not extend the lease", hb.get("status") == "unauthorized", hb)
 
-    main.PAUSED = True
+    master_state.paused = True
     check("pause blocks issuance",
           main.get_task(r1["worker_id"], session=r1["session"]).get("status") == "paused")
-    main.PAUSED = False
+    master_state.paused = False
 
     master_state.pending_tasks.clear()
     master_state.active_tasks.clear()

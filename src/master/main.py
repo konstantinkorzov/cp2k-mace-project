@@ -1603,8 +1603,6 @@ def _after_block_write() -> None:
             print(f"[Master] ! block announce: {e}")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
-# Task issuing pause (controlled by master-cli.py)
-PAUSED = False
 # The master is building/catching up the chain: no new work is accepted
 BUSY = threading.Event()
 
@@ -1686,7 +1684,7 @@ def queue_status(request: Request = None):
             "verifying": len(_STATE.verifying_tasks),
             "completed": len(_STATE.completed_tasks),
             "failed": len(_STATE.failed_tasks),
-            "paused": PAUSED,
+            "paused": _STATE.paused,
             "stage": CONFIG.get("_stage_info"),
             "workers": sorted(_STATE.registered_workers.keys()),
             # The task returns to the queue if the worker is silent longer than this
@@ -1890,12 +1888,11 @@ def _watchdog_loop(interval: int = 30):
 
 @app.get("/get-task")
 def get_task(worker_id: str, session: str | None = None):
-    global PAUSED
     with task_queue_lock:
         # Knowing worker_id is not enough: the number is public, the session is not
         _auth_worker(worker_id, session)
 
-        if PAUSED:
+        if _STATE.paused:
             return {"status": "paused",
                     "message": tr("master is paused: no tasks are issued")}
         if BUSY.is_set():
@@ -3614,7 +3611,7 @@ def admin_status(token: str | None = None):
                                   if rec.get("last_seen") else None),
             })
         return {
-            "paused": PAUSED,
+            "paused": _STATE.paused,
             "element": CONFIG["element"],
             "potential": CONFIG["potential"],
             "pending": len(_STATE.pending_tasks),
@@ -3669,18 +3666,16 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
 
 @app.post("/admin/pause")
 def admin_pause(token: str | None = None):
-    global PAUSED
     _check_admin(token)
-    PAUSED = True
+    _STATE.paused = True
     print("[Master] task issuance paused (master-cli pause)")
     return {"status": "ok", "paused": True}
 
 
 @app.post("/admin/resume")
 def admin_resume(token: str | None = None):
-    global PAUSED
     _check_admin(token)
-    PAUSED = False
+    _STATE.paused = False
     print("[Master] task issuance resumed (master-cli resume)")
     return {"status": "ok", "paused": False}
 

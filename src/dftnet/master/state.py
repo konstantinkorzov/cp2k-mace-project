@@ -35,6 +35,7 @@ class AppState:
         self.verifying_tasks: set = set()  # results being verified right now
         self.completed_tasks: set = set()  # completed struct_ids
         self.failed_tasks: set = set()     # finally rejected struct_ids
+        self.paused = False                # task issuance is paused
 
         # ---- worker registries ----
         # worker_id -> {name, pubkey_hash, public_key, registered_at, last_seen}
