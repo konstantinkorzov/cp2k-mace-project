@@ -58,7 +58,7 @@ Every audit starts **from a clean slate**. It is forbidden to:
 
 - pick the attack area from `git diff`/`git log` ("what changed after the last
   audit"): fresh edits are not the main attack surface;
-- read `docs/AUDIT.md` (the audit history) **before** your own pass and take its
+- read `doc/en/AUDIT.md` (the audit history) **before** your own pass and take its
   conclusions as initial;
 - assume something is "already checked and closed": closure is proved by the
   code and a repro, not by a document.
@@ -67,7 +67,7 @@ Allowed:
 
 - `git rev-parse HEAD` and `grep BLOCK_VERSION` - only to record the state and
   the protocol version;
-- `docs/AUDIT.md` - **after** a full pass of §5, to compare coverage and avoid
+- `doc/en/AUDIT.md` - **after** a full pass of §5, to compare coverage and avoid
   duplicating wording. If the audit finds the same thing as "closed" earlier,
   the closure was incomplete - it is a finding, and must be filed as new.
 
@@ -76,7 +76,7 @@ Method (the order is mandatory):
 1. record HEAD/version/tests;
 2. build a code map: modules, API routes, consensus, transport, money;
 3. go **completely** through §5 for all layers (not only the changed ones);
-4. only then compare with `docs/AUDIT.md` and the histories;
+4. only then compare with `doc/en/AUDIT.md` and the histories;
 5. repro and report.
 
 A "delta audit" (checked only recent edits) is not accepted: §5 coverage must be
@@ -92,10 +92,11 @@ complete.
   `chain_index.py`, `consensus.py`, `cp2k_runner.py`, `structure_generator.py`,
   `secure*.py`, `crypto.py`, `netpolicy.py`, `wire.py`, `identity.py`,
   `webadmin.py`); the panel - `src/webserver/`. Tests - `test/`, docs - `doc/`
-  (bilingual) and `docs/` (legacy pointers, AUDIT).
-- Imports: entry points add paths themselves, but the tests copy modules into
-  `test/_test_env` **flat** and import them by their old names. If moving a file
-  breaks a test - that is a finding.
+  (bilingual, AUDIT).
+- Imports: entry points add paths themselves. The tests put `src` on
+  `sys.path` (plus `src/master` for `import main`) and import the very files the
+  master runs; only stubs of the heavy dependencies sit in `test/_test_env`.
+  If moving a file breaks a test - that is a finding.
 - Run and attach the output (inside the container: `docker exec cp2k-mace-cpu
   bash -lc 'cd /workspace && python3 ...'`, otherwise WSL has no dependencies
   and `test/_test_env` belongs to root):

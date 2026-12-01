@@ -137,7 +137,7 @@ flowchart LR
 Мастер сначала **дёшево сверяет геометрию с выданной** (без DFT), затем стартует
 свой CP2K от этой плотности и требует, чтобы SCF сошёлся за 3 шага — только тогда
 состояние считается стационарным, а E/силы/gap/диполь берутся из прогона мастера.
-Подробно: [whitepaper](docs/WHITEPAPER.md).
+Подробно: [whitepaper](doc/ru/WHITEPAPER.md).
 
 ---
 
@@ -533,7 +533,7 @@ API: те же поля `policy`, `preimage`, `spend` (`["TXID:VOUT", …]`).
 
 **Хэши — по строгому бинарному канону (v13).** `block_id`, `txid` и
 `dft_sha256` считаются не по JSON-тексту, а по типизированной записи
-(`src/dftnet/protocol/wire.py`, описание — [docs/FORMAT.md](docs/FORMAT.md)): ключи map
+(`src/dftnet/protocol/wire.py`, описание — [doc/ru/FORMAT.md](doc/ru/FORMAT.md)): ключи map
 сортированы, float переводится в нано-единицы усечением, `-0.0` совпадает с
 `0.0`, NaN/Inf — отдельные теги. Пробелы, порядок ключей и знак нуля на хэш не
 влияют; `400` и `400.0` остаются разными значениями разных типов.
@@ -881,7 +881,7 @@ cp2k-mace-project/
 │   └── config.json
 ├── mace_pipeline/             # MACE: обучение, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
-├── docs/                      # WHITEPAPER.md, MEASUREMENTS.md, PUBLISHING.md
+├── doc/                       # те же документы в en/ и ru/
 ├── results/                   # создаётся автоматически (в git не хранится)
 ├── README.md                  # английская версия (основная)
 └── README_RU.md               # русская версия

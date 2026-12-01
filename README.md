@@ -139,7 +139,7 @@ but sends a density file (`-RESTART.wfn`) instead of numbers. The master first
 **cheaply compares the geometry with the issued one** (no DFT), then runs its own CP2K
 from that density and requires the SCF to converge within 3 steps - only then the state
 is stationary, and E/forces/gap/dipole are taken from the master's run.
-Details: [whitepaper](docs/WHITEPAPER.md).
+Details: [whitepaper](doc/en/WHITEPAPER.md).
 
 ---
 
@@ -526,7 +526,7 @@ in full chain verification. Changing the units means a new genesis (old blocks w
 float amounts are incompatible).
 
 **Hashes follow the strict binary canon (v13).** `block_id`, `txid` and `dft_sha256`
-are computed from a typed encoding (`src/dftnet/protocol/wire.py`, see [docs/FORMAT.md](docs/FORMAT.md)),
+are computed from a typed encoding (`src/dftnet/protocol/wire.py`, see [doc/en/FORMAT.md](doc/en/FORMAT.md)),
 not from JSON text: map keys are sorted, floats go to nano-units by truncation, `-0.0`
 equals `0.0`, NaN/Inf have separate tags. Whitespace, key order and the sign of zero do
 not change the hash; `400` and `400.0` remain different values of different types.
@@ -871,7 +871,6 @@ cp2k-mace-project/
 ├── mace_pipeline/             # MACE: training, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
 ├── doc/                       # bilingual format/architecture docs
-├── docs/                      # WHITEPAPER.md, MEASUREMENTS.md, PUBLISHING.md
 ├── results/                   # created automatically (not in git)
 └── TODO.md                    # roadmap (translation, refactoring)
 ```

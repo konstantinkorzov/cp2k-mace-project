@@ -32,7 +32,7 @@ Rules:
   * the format does not depend on the Python version or the implementation
     language.
 
-Full description - docs/FORMAT.md.
+Full description - doc/en/FORMAT.md.
 """
 
 import math
