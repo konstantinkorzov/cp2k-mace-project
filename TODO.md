@@ -256,17 +256,14 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3299 строк,
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3186 строк,
 0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 69%.
-Тесты держат ~150 имён `main.X`, проверок — 898. Через модули: `config_load`,
-`peer_budget`, `peers`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync`,
-`mempool`, `frames`, `submit`, `acceptance`, `blocks`; `src/master/app.py` —
-FastAPI + модели; `admin_routes.py` — `/admin/*`; `chain_routes.py` —
-`/chain/*`, `/tx/*`, `/work/height`, `/peers`, `/get_masters`;
-`worker_routes.py` — `/register-*`; `session_routes.py` — `/secure/hello`,
-`/state-ticket`, `/heartbeat`; `task_routes.py` — `/get-task`;
-`guards.py` — три middleware.
-Дальше: `/submit-result`, `/submit-state`; затем module-level (~850).
+Тесты держат ~150 имён `main.X`, проверок — 898. Все роуты вынесены:
+`admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
+`task_routes.py`, `submit_routes.py` (+ `guards.py`); модели и app — в `app.py`;
+логика — в `dftnet/master/*`.
+Дальше до цели ≤ 1500: module-level (`main` — сборка, константы политики,
+`_main_impl`, хелперы квот/лимитов) → `master/policy.py` и `cli.py`.
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
