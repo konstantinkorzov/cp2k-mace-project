@@ -256,7 +256,7 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3385 строк,
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3299 строк,
 0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 69%.
 Тесты держат ~150 имён `main.X`, проверок — 898. Через модули: `config_load`,
 `peer_budget`, `peers`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync`,
@@ -264,8 +264,9 @@ src/entrypoints/     # тонкие запускалки
 FastAPI + модели; `admin_routes.py` — `/admin/*`; `chain_routes.py` —
 `/chain/*`, `/tx/*`, `/work/height`, `/peers`, `/get_masters`;
 `worker_routes.py` — `/register-*`; `session_routes.py` — `/secure/hello`,
-`/state-ticket`, `/heartbeat`; `guards.py` — три middleware.
-Дальше: `/get-task`, `/submit-result`, `/submit-state`; затем module-level (~850).
+`/state-ticket`, `/heartbeat`; `task_routes.py` — `/get-task`;
+`guards.py` — три middleware.
+Дальше: `/submit-result`, `/submit-state`; затем module-level (~850).
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
