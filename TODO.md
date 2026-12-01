@@ -216,9 +216,16 @@ src/entrypoints/     # тонкие запускалки
 
 **P2. Явный контекст вместо длинных подписей.**
 - [x] `MasterContext` (cfg, state, chain, lock, busy + callbacks) —
-      `dftnet/master/context.py`; первым его получил `submit.accept_normal`
-      (коммит 96601e7). Осталось: перевести на него `_submit_ready`, `submit_state`
-      и `_accept_peer_block`.
+      `dftnet/master/context.py`; его получают `submit.accept_normal` и
+      `submit.accept_ready` (коммиты 96601e7, e4bdcda). В контекст добавились
+      `quota_ok`, `quota_reason`, `ready_binding`, `http_error`.
+- [x] Ready-ветка унесена в модуль (**сделано**, коммит e4bdcda, baseline edc2b55):
+      `main._submit_ready` → `submit.accept_ready`; удалены `_ready_key_from`
+      (обёртка) и 5 алиасов `state.ready_*` — `main` 4666 строк, обёрток 22,
+      алиасов 18.
+- [ ] Осталось на контекст: `_accept_peer_block` (144) — проверки пира дергают
+      `_bad_peer`, `_fetch_blob`, `_verify_slot`, `_peer_verify_budget_ok`, т.е.
+      нужно ещё 4–5 коллбеков в контексте либо перенос их в `peer_budget.py`.
 
 **P3. Дешёвые усилители для агента.**
 - [x] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»,
@@ -227,7 +234,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 4790 строк, 23 алиаса, 23 обёртки, max 144,
+      успешного коммита (сейчас: 4666 строк, 18 алиасов, 22 обёртки, max 144,
       функций > 150 — 0).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [x] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`)
