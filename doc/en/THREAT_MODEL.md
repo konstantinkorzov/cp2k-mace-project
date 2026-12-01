@@ -26,6 +26,31 @@ Russian version: [ru/THREAT_MODEL.md](../ru/THREAT_MODEL.md).
 | master -> CP2K (child process) | our own subprocess | input is built by us; the state file is foreign and must be parsed safely |
 | filesystem (`blobs/`, `incoming/`, block zips) | data written from the network | sizes, counts, compression ratios, record structure are attacker-controlled |
 
+## Supply chain (dependencies and image build)
+
+The code is only as trustworthy as what `pip` puts into the image and into CI.
+
+1. **Declared dependencies are pinned exactly** - one `==` per line:
+   `requirements.txt` (master + offline checks), `requirements-worker.txt`
+   (MACE/ASE, plus everything above), `requirements-dev.txt` (ruff, mypy,
+   pip-audit). Bump deliberately: change the pin, `make test`, `make audit-deps`,
+   and if the package can move numbers (numpy, MACE, torch) record it in
+   `doc/en/PROTOCOL_CHANGELOG.md`.
+2. **torch is pinned in the Dockerfile** (`TORCH_VERSION`), not in a requirements
+   file: its CUDA wheel comes from `download.pytorch.org`, and swapping the build
+   changes the arithmetic behind every energy in the ledger.
+3. **The base image is pinned by digest** (`CP2K_IMAGE`); the digest reaches
+   `header.json` through `CP2K_BUILD`, so a frame names the build that produced it.
+4. **`pip-audit` gates the declared pins** (`make audit-deps`, CI step). The gate
+   deliberately covers what we declare, not the whole closure: `mace-torch` pulls
+   `pillow` and `torch` pulls `filelock`, and the fixes for their known CVEs need
+   Python >= 3.11 while the image ships 3.10 (Debian jammy).
+   `make audit-deps-env` prints the full picture; the state is tracked in
+   `TODO.md` section 3.
+5. Neither of those two packages is on our data path: nothing in `src/` imports
+   `PIL` (MACE uses it for visualisation only) and `filelock` is used by
+   `torch.hub`, not by the pipeline.
+
 ## Invariants
 
 Each invariant has an owner module and a check; a violation is a finding.
@@ -68,6 +93,7 @@ Each invariant has an owner module and a check; a violation is a finding.
 | `/register-*` | free worker_ids, Sybil keys, registration flood | nonce signature, per-IP window, new-key quotas | `registration_guard`, T-18 |
 | `/admin/*` | remote config change, pause, key exfiltration | loopback or `X-Admin-Token`, header only | `guards`, `test_zero_trust` (F9), T-19 |
 | transport | plaintext on 0.0.0.0, replay across chains | refusal to start without encryption, chain-id in signed payloads | `test_secure`, T-20 |
+| dependencies, image build | hijacked or unpinned package, silent rebuild, CVE in a transitive dep | exact pins, digest-pinned base image, `pip-audit` gate | `make audit-deps`, CI `Dependency audit` |
 
 ## Working rules
 

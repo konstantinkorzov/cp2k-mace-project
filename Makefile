@@ -16,7 +16,7 @@ CPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-cpu
 GPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-gpu
 
 .PHONY: build build-cpu build-gpu push push-cpu push-gpu release release-cpu release-gpu clean
-.PHONY: test test-offline test-list test-only audit lint types ratchet
+.PHONY: test test-offline test-list test-only audit audit-deps audit-deps-env lint types ratchet
 
 # ==========================================
 # Сборка (локально)
@@ -107,6 +107,16 @@ audit:               ## состязательный набор (SSRF, реор�
 
 ratchet:             ## структурные проверки (архитектура, документация, типы)
 	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_types.py'
+
+audit-deps:          ## pip-audit по закреплённым зависимостям (нужна сеть)
+	$(RUN) 'cd /workspace && python3 -m pip_audit \
+		--requirement requirements.txt \
+		--progress-spinner off --strict'
+
+audit-deps-env:      ## полный аудит окружения; находки по mace/torch — в TODO §3
+	-$(RUN) 'cd /workspace && python3 -m pip_audit --progress-spinner off'
+	@echo "INFO: падения этого таргета по pillow/filelock ожидаемы: исправления"
+	@echo "      требуют Python >= 3.11, а в образе 3.10 (см. TODO §3)."
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)
 	$(RUN) 'cd /workspace && ruff check src test'

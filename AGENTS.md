@@ -38,6 +38,8 @@ make test           # 898 offline checks + attack suite + all ratchets (~30 s)
 make test-list      # groups you can run alone
 make test-only ONLY=peer,reorg
 make audit          # adversarial suite: SSRF, reorg, quotas, limits
+make audit-deps     # pip-audit over the pinned dependencies (needs network)
+make audit-deps-env # full image audit; known mace/torch findings are in TODO 3
 make ratchet        # architecture + documentation + type ratchets
 make lint           # ruff (F, E9, W29x)
 make types          # mypy error count must not grow (test/test_types.py)
@@ -57,6 +59,8 @@ Tests write only into temp dirs; `results/` stays untouched.
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |
 | Wallet keys, transfers, panel adapter | `dftnet/wallet/*` |
 | Node limits and policy (env → config.json → default) | `dftnet/master/policy.py` |
+| Dependency pins: master/checks, worker, tools | `requirements.txt`, `requirements-worker.txt`, `requirements-dev.txt` |
+| Image build, torch pin, base image digest | `Dockerfile` |
 | HTTP routes | `src/master/{admin,chain,worker,session,task,submit}_routes.py` |
 | Middleware guards | `src/master/guards.py` |
 | Wiring, bootstrap, CLI | `src/master/main.py` (shrinking) |
@@ -85,5 +89,8 @@ regression check is considered open). How to audit: `doc/en/AUDIT_PROMPT.md`
 - Add a second way to do something (alias, wrapper, parallel helper).
 - Let a module import the entry point (`main`, `master.*_routes`) - `test_imports.py`
   and the ratchet both fail.
+- Bump a dependency pin without `make test` and `make audit-deps`, or install a
+  package into the image without adding it to a pinned requirements file
+  (`doc/en/THREAT_MODEL.md`, "Supply chain").
 - Put numbers into tests that production computes (limits, tolerances, sizes):
   take them from `policy`/`consensus` or pass them in.

@@ -11,24 +11,40 @@ FROM ${CP2K_IMAGE}
 ARG CP2K_IMAGE
 ENV CP2K_BUILD=${CP2K_IMAGE}
 
-# Устанавливаем Python и pip (без mc, чтобы не ломать кэш)
+# Устанавливаем Python и pip (без mc, чтобы не ломать кэш). python3-venv нужен
+# pip-audit: он разрешает requirements.txt в одноразовом venv, а без ensurepip
+# проверка зависимостей падает ещё до аудита.
 RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
+    python3-venv \
     && rm -rf /var/lib/apt/lists/*
 	
 # Обновляем pip и setuptools: editable install (PEP 660) требует новый
-# setuptools. PYTHONPATH — офлайн-запасной путь для пакета dftnet.
-RUN pip3 install --upgrade pip setuptools wheel
+# setuptools. Версии закреплены: apt приносит setuptools 59.6 и wheel 0.37, у
+# обоих есть известные CVE, а `--upgrade` без пина тихо подтянет любую новую
+# версию и сломает воспроизводимость сборки. PYTHONPATH — офлайн-запасной путь
+# для пакета dftnet.
+RUN pip3 install --upgrade \
+    "pip==26.3" \
+    "setuptools==84.2.1" \
+    "wheel==0.48.0"
 ENV PYTHONPATH=/workspace/src
 
-# Устанавливаем PyTorch (тяжелый слой, кэшируется)
+# Устанавливаем PyTorch (тяжелый слой, кэшируется). Версия закреплена здесь, а
+# не в requirements-worker.txt: колесо приходит с download.pytorch.org, и
+# подмена сборки (cu121 -> cpu, другой minor) меняет арифметику, а значит и
+# энергии в журнале. Меняется только вместе с версией протокола.
+ARG TORCH_VERSION=2.5.1
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install torch --index-url https://download.pytorch.org/whl/cu121
+    pip3 install "torch==${TORCH_VERSION}" \
+        --index-url https://download.pytorch.org/whl/cu121
 
-# Устанавливаем MACE, ASE, FastAPI и Uvicorn (тяжелый слой, кэшируется)
+# Остальные зависимости — из пинованных файлов (см. комментарии внутри).
+# COPY отдельно от кода: правка исходников не пересобирает тяжёлый слой.
+COPY requirements.txt requirements-worker.txt /tmp/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install mace-torch ase fastapi uvicorn numpy requests cryptography
+    pip3 install --requirement /tmp/requirements-worker.txt
 	
 # Устанавливаем Node.js (LTS 20.x) через официальный скрипт
 RUN apt-get update && apt-get install -y curl ca-certificates gnupg \

@@ -19,7 +19,24 @@
       `registration_guard`), обе проверены внедрением ошибки обратно.
 
 Осталось (по приоритету):
-- [ ] Закрепить зависимости: `requirements.txt` с пинами + `pip-audit` в CI.
+- [x] Закрепить зависимости: `requirements.txt` (мастер + офлайн-набор),
+      `requirements-worker.txt` (MACE/ASE), `requirements-dev.txt` (ruff, mypy,
+      pip-audit) — всё по `==`, torch — ARG `TORCH_VERSION` в Dockerfile
+      (CUDA-колесо с другого индекса), pip/setuptools/wheel тоже пинованы
+      (в apt-сборке были 59.6 и 0.37 с CVE). `pip-audit` в CI + `make audit-deps`;
+      `make audit-deps-env` — полная картина окружения.
+      В образ добавлен `python3-venv`: без ensurepip pip-audit не может
+      разрешить requirements.txt.
+- [ ] Перевести образ на Python 3.11+: в образе 3.10 (Debian jammy) — она уже
+      EOL (октябрь 2026), и из-за неё `pillow`/`filelock` (транзитивы mace/torch)
+      нельзя поднять до версий с исправлениями: они требуют >=3.11. Сейчас
+      `make audit-deps-env` даёт 59 находок в этих двух пакетах; путь данных их
+      не задевает (`PIL` — только визуализация MACE, `filelock` — torch.hub).
+      Цена вопроса: `cp2k/cp2k` — Debian jammy, нужен либо PPA deadsnakes, либо
+      multi-stage с python:3.12-slim и копированием `/opt/cp2k` + библиотек.
+- [ ] Лок транзитивов (`pip-compile --generate-hashes`): сейчас пины держат
+      только заявленное; остальное может дрейфовать в пределах диапазонов (на
+      числа не влияет, но меняет содержимое образа).
 - [ ] Структурные логи (`dftnet/core/log.py`: event/code/peer, NDJSON опцией)
       вместо 370 `print`.
 - [ ] `doc/en/PROTOCOL_CHANGELOG.md` (версия протокола → совместимость).

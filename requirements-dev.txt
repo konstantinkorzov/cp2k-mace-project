@@ -1,0 +1,7 @@
+# Static checks and dependency auditing. Installed in CI and, by hand, in the
+# container (`pip3 install -r requirements-dev.txt`). Versions are pinned so the
+# ratchets in test/types_baseline.json do not drift on a tool upgrade.
+-r requirements.txt
+ruff==0.6.9
+mypy==2.4.1
+pip-audit==2.10.1

@@ -1,0 +1,10 @@
+# Worker-only runtime: CP2K + MACE computation (mace_pipeline, dftnet.worker).
+#
+# torch is deliberately NOT listed here. Its CUDA wheel comes from
+# download.pytorch.org, so the Dockerfile installs it first from the pinned
+# TORCH_VERSION build arg; mace-torch then finds an already satisfied torch.
+# Pinning torch on PyPI instead would silently swap the CUDA build for a
+# different one and change the arithmetic behind every energy in the ledger.
+-r requirements.txt
+mace-torch==0.3.16
+ase==3.29.0

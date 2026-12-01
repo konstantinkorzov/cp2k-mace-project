@@ -1,0 +1,19 @@
+# Runtime dependencies for the master and for the offline checks.
+#
+# Every line is pinned to the exact version the shipped image runs, so a rebuild
+# months later produces the same behaviour. Bump deliberately, never silently:
+# change the pin, run `make test`, then `make audit-deps`.
+#
+# A dependency change is a protocol decision when it can move numbers: numpy and
+# any numerics below feed geometry hashing and energy comparison. Record such a
+# bump in doc/en/PROTOCOL_CHANGELOG.md.
+#
+# Worker-only heavy packages (torch, mace-torch, ase) are in
+# requirements-worker.txt: the master neither imports nor needs them, and the
+# offline test suite stubs them.
+numpy==2.2.6
+fastapi==0.162.5
+uvicorn==0.54.0
+pydantic==2.14.3
+requests==2.34.2
+cryptography==50.0.2
