@@ -1414,7 +1414,7 @@ def master_geometry_tests():
         check("fork: the old v1 message is recognised",
               main._is_fork_conflict("prev_sha256 does not match"))
         check("public /peers returns a list",
-              isinstance(main.peers_public().get("peers"), list))
+              isinstance(chain_routes.peers_public().get("peers"), list))
 
         # --- H3: n_atoms cap before allocations and blockwise distance check ---
         over = main.verify_state_payload(
@@ -5900,7 +5900,7 @@ def gossip_tests():
         for _ in range(main.PEER_DEAD_AFTER):
             peers.app_peers().mark_fail("http://p2:8000")
 
-        masters = main.get_masters(request=None, limit=8)
+        masters = chain_routes.get_masters(request=None, limit=8)
         check("gossip: get_masters returns only live peers",
               masters.get("masters") == ["http://p1:8000"], masters)
         check("gossip: a dead peer goes down the list",

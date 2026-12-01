@@ -3271,50 +3271,6 @@ def _tx_shape_problem(tx: dict) -> str | None:
     return None
 
 
-@app.get("/peers")
-def peers_public(request: Request = None):
-    """
-    Public list of master addresses - what workers need for gossip.
-    No secret: these are exactly the URLs the master reports to workers anyway.
-    """
-    if request is not None and not _ip_rate_ok(
-            "peers", _client_ip(request), PEERS_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=PEERS_PER_MIN))
-    height, _sha = _local_head()
-    peers = [str(p) for p in (CONFIG.get("peers") or []) if str(p).strip()]
-    return {"element": CONFIG["element"], "height": height, "peers": peers}
-
-
-@app.get("/get_masters")
-def get_masters(request: Request = None, element: str | None = None,
-                limit: int = 8):
-    """Live masters for workers and peers (gossip, Gnutella-like exchange).
-
-    Only those that answered a ping no later than PEER_ALIVE_SEC are returned,
-    freshest first. A worker is a client without a port, so it has nowhere else
-    to learn about masters.
-    """
-    if request is not None and not _ip_rate_ok(
-            "get_masters", _client_ip(request), PEERS_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} "
-                                       "per minute", n=PEERS_PER_MIN))
-    if element and element != CONFIG["element"]:
-        raise HTTPException(status_code=404,
-                            detail=trf("element {element} is not supported",
-                                       element=element))
-    now = time.time()
-    alive = [p for p in (CONFIG.get("peers") or [])
-             if _peer_is_alive(p, now)]
-    alive.sort(key=lambda p: -_PEERS.last_ok(_normalize_peer(p)))
-    limit = max(1, min(int(limit or 8), 32))
-    h, _sha = _local_head()
-    return {"element": CONFIG["element"], "height": h,
-            "masters": alive[:limit]}
-
-
 # ---------- sync: a single thread, no more than once per N seconds ----------
 # /chain/announce without auth: every request used to start its own sync thread,
 # and 300 requests per second gave 301 threads with sockets to a black hole.
@@ -3386,7 +3342,9 @@ chain_routes.use(chain_routes.ChainContext(
     tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,
     tx_per_min=lambda: TX_SUBMIT_PER_MIN,
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
-    mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES))
+    mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
+    peers_per_min=lambda: PEERS_PER_MIN, is_peer_alive=_peer_is_alive,
+    last_ok=_PEERS.last_ok))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.

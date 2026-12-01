@@ -7,6 +7,7 @@ limits, the announce cooldown - stays in main and arrives through ChainContext.
 
 import os
 import re
+import time
 
 from fastapi import HTTPException, Request
 
@@ -22,7 +23,9 @@ class ChainContext:
                  is_loopback, ip_rate_ok, bytes_rate_ok, local_head,
                  read_per_min, start_sync, tr, trf, busy=None,
                  tx_shape_problem=None, tx_input_keys=None, save_mempool=None,
-                 tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0) -> None:
+                 tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0,
+                 peers_per_min=None, is_peer_alive=None,
+                 last_ok=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -44,6 +47,9 @@ class ChainContext:
         self.tx_per_min = tx_per_min
         self.mempool_max_tx = mempool_max_tx
         self.mempool_max_bytes = mempool_max_bytes
+        self.peers_per_min = peers_per_min
+        self.is_peer_alive = is_peer_alive
+        self.last_ok = last_ok
 
 
 _CTX: "ChainContext | None" = None
@@ -279,3 +285,47 @@ def work_height(element: str, request: Request = None):
     h, sha = _CTX.local_head()
     return {"status": "ok", "element": element, "height": h,
             "head_sha256": sha}
+
+
+@app.get("/peers")
+def peers_public(request: Request = None):
+    """
+    Public list of master addresses - what workers need for gossip.
+    No secret: these are exactly the URLs the master reports to workers anyway.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "peers", _CTX.client_ip(request), _CTX.peers_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.peers_per_min()))
+    height, _sha = _CTX.local_head()
+    peers = [s_CTX.tr(p) for p in (_CTX.cfg.get("peers") or []) if s_CTX.tr(p).strip()]
+    return {"element": _CTX.cfg["element"], "height": height, "peers": peers}
+
+
+@app.get("/get_masters")
+def get_masters(request: Request = None, element: str | None = None,
+                limit: int = 8):
+    """Live masters for workers and peers (gossip, Gnutella-like exchange).
+
+    Only those that answered a ping no later than PEER_ALIVE_SEC are returned,
+    freshest first. A worker is a client without a port, so it has nowhere else
+    to learn about masters.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "get_masters", _CTX.client_ip(request), _CTX.peers_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.peers_per_min()))
+    if element and element != _CTX.cfg["element"]:
+        raise HTTPException(status_code=404,
+                            detail=_CTX.trf("element {element} is not supported",
+                                       element=element))
+    now = time.time()
+    alive = [p for p in (_CTX.cfg.get("peers") or [])
+             if _CTX.is_peer_alive(p, now)]
+    alive.sort(key=lambda p: -_CTX.last_ok(p))
+    limit = max(1, min(int(limit or 8), 32))
+    h, _sha = _CTX.local_head()
+    return {"element": _CTX.cfg["element"], "height": h,
+            "masters": alive[:limit]}
