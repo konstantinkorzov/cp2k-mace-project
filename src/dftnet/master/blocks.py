@@ -19,7 +19,59 @@ import time
 from .. import chain
 from ..protocol import consensus
 from ..worker import cp2k
+from . import acceptance
 from . import states
+
+
+def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
+                         expected_n: int, log=print) -> list[str]:
+    """Node-level gates for a foreign block header, before any blob or DFT.
+
+    Chain identity must match what this node has pinned: composition, diameter,
+    charge and chemistry are chain properties, and multiplicity follows from n.
+    A foreign n_atoms used to give a second block name with the same seq and
+    broke the chain; a foreign diameter was caught only by history verification,
+    with no way to repair it (audit 6, F8).
+
+    The CP2K build is NOT a gate: it is in block_id (byte reproducibility) but a
+    block is verified by recomputation from its .wfn, so builds may differ if the
+    numbers agree.
+    """
+    problems = []
+    if int(header.get("n_atoms", -1)) != expected_n:
+        problems.append(f"n_atoms {header.get('n_atoms')} != {expected_n} "
+                        f"(stage for height {seq})")
+    local_comp = cfg.get("composition") or {str(cfg.get("element")): 1}
+    if header.get("composition") != local_comp:
+        problems.append(f"block composition {header.get('composition')} "
+                        f"!= {local_comp}")
+    pinned_diameter = chain.chain_diameter(element_dir)
+    if pinned_diameter is None:
+        pinned_diameter = consensus.canonical_diameter_text(
+            cfg.get("atom_diameter") or 2.0)
+    if header.get("atom_diameter") != pinned_diameter:
+        problems.append(f"atom_diameter {header.get('atom_diameter')} != "
+                        f"{pinned_diameter} (as in the chain/config)")
+    pinned_charge = chain.chain_header(element_dir).get("charge")
+    if pinned_charge is None:
+        pinned_charge = int(cfg.get("charge") or 0)
+    if int(header.get("charge", -999)) != int(pinned_charge):
+        problems.append(f"block charge {header.get('charge')} != "
+                        f"{pinned_charge} (chain/config)")
+    want_mult = acceptance.effective_multiplicity(expected_n, cfg)
+    if int(header.get("multiplicity", -1)) != want_mult:
+        problems.append(f"multiplicity {header.get('multiplicity')} != "
+                        f"{want_mult} for n={expected_n} (calculation input, "
+                        f"not a node setting)")
+    pinned_chem = chain.chain_chemistry(element_dir) or cfg.get("chemistry")
+    if pinned_chem and header.get("chemistry") != pinned_chem:
+        problems.append("block chemistry (basis/potential/valence) does not "
+                        "match the chain - this is another chain")
+    block_build = header.get("cp2k_build")
+    if block_build != cfg.get("cp2k_build"):
+        log(f"[Master] block {seq} was computed by build {block_build!r}; "
+            f"verifying with mine {cfg.get('cp2k_build')!r}")
+    return problems
 
 
 def coinbase_outputs(n_atoms: int, worker_address: str | None,

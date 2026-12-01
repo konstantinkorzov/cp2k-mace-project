@@ -3334,52 +3334,10 @@ def _accept_peer_block(peer: str, seq: int, head: str,
         # The block name is built only from the CONSENSUS n_atoms for this height:
         # a foreign n_atoms gave a second name with the same seq and broke the chain.
         expected_n = _expected_n_atoms(seq)
-        if int(header.get("n_atoms", -1)) != expected_n:
-            return False, [f"n_atoms {header.get('n_atoms')} != {expected_n} "
-                           f"(stage for height {seq})"]
-        local_comp = CONFIG.get("composition") or {str(CONFIG.get("element")): 1}
-        if header.get("composition") != local_comp:
-            return False, [f"block composition {header.get('composition')} "
-                           f"!= {local_comp}"]
-        # Diameter is a chain property (src/chain.py::verify_chain). It used to be
-        # checked ONLY there: a peer sent a block with another diameter (its own,
-        # seed-legal geometry), the block was accepted, and then history verification
-        # killed the whole chain with no way to repair it.
-        # On an empty chain the diameter is not pinned by the first block yet: compare
-        # with the master config, otherwise the peer first block sets the diameter and
-        # the local master refuses to build blocks (audit 6, F8).
-        pinned_diameter = chain_mod.chain_diameter(element_dir)
-        if pinned_diameter is None:
-            pinned_diameter = consensus.canonical_diameter_text(
-                CONFIG.get("atom_diameter") or 2.0)
-        if header.get("atom_diameter") != pinned_diameter:
-            return False, [f"atom_diameter {header.get('atom_diameter')} != "
-                           f"{pinned_diameter} (as in the chain/config)"]
-        # Chemistry is a chain property (v9): a block with another basis/potential
-        # is another chain. On an empty chain compare with the node config.
-        # charge is a chain property, multiplicity is a block property (depends on n).
-        pinned_charge = chain_mod.chain_header(element_dir).get("charge")
-        local_charge = int(CONFIG.get("charge") or 0)
-        if pinned_charge is None:
-            pinned_charge = local_charge
-        if int(header.get("charge", -999)) != int(pinned_charge):
-            return False, [f"block charge {header.get('charge')} != {pinned_charge} "
-                           f"(chain/config)"]
-        want_mult = acceptance.effective_multiplicity(expected_n, CONFIG)
-        if int(header.get("multiplicity", -1)) != want_mult:
-            return False, [f"multiplicity {header.get('multiplicity')} != {want_mult} "
-                           f"for n={expected_n} (calculation input, not a node setting)"]
-        pinned_chem = chain_mod.chain_chemistry(element_dir) or CONFIG.get("chemistry")
-        if pinned_chem and header.get("chemistry") != pinned_chem:
-            return False, ["block chemistry (basis/potential/valence) does not "
-                           "match the chain - this is another chain"]
-        # Build is NOT a gate: cp2k_build is in block_id (byte reproducibility),
-        # but a block is verified by recomputation from its .wfn.
-        # Different builds in one chain are allowed if the numbers agree.
-        block_build = header.get("cp2k_build")
-        if block_build != CONFIG.get("cp2k_build"):
-            print(f"[Master] block {seq} was computed by build {block_build!r}; "
-                  f"verifying with mine {CONFIG.get('cp2k_build')!r}")
+        problems = block_assembly.peer_header_problems(element_dir, CONFIG,
+                                                       header, seq, expected_n)
+        if problems:
+            return False, problems[:3]
 
         # Non-numeric/non-finite values - before blob download and DFT:
         # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
