@@ -4475,10 +4475,11 @@ def state_storage_tests():
         dst = os.path.join(incoming, f"{sha}.wfn")
         with open(dst, "wb") as f:
             f.write(b"x")
-        check("incoming finds the state by sha",
-              main._incoming_state_path(sha) == dst)
-        check("incoming does not accept a non-sha name",
-              main._incoming_state_path("../../etc/passwd") is None)
+        found = state_files.incoming_path(main.CONFIG["output_dir"], sha)
+        passed = state_files.incoming_path(main.CONFIG["output_dir"],
+                                           "../../etc/passwd")
+        check("incoming finds the state by sha", found == dst)
+        check("incoming does not accept a non-sha name", passed is None)
         old = time.time() - 7 * 3600
         os.utime(dst, (old, old))
         main._incoming_sweep()

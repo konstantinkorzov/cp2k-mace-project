@@ -638,11 +638,6 @@ def _decode_wfn_b64(payload: dict):
     return state_files.decode_wfn_b64(payload, INLINE_STATE_MAX_BYTES)
 
 
-def _incoming_state_path(sha) -> str | None:
-    """Path to a state uploaded via POST /submit-state (by sha256)."""
-    return state_files.incoming_path(CONFIG["output_dir"], sha)
-
-
 # Quota limits for state uploads: without them one worker uploads gigabytes in minutes.
 STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 
@@ -951,7 +946,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         else:
             # Main path: the worker uploaded the state as a stream to /submit-state,
             # the payload holds only sha256. Neither base64 nor copies in memory.
-            wfn_path = _incoming_state_path(payload.get("state_sha256"))
+            wfn_path = state_files.incoming_path(CONFIG["output_dir"],
+                                                 payload.get("state_sha256"))
             if not wfn_path:
                 return fail(tr("no state file (state_sha256 or wfn_b64)"))
             size = os.path.getsize(wfn_path)
