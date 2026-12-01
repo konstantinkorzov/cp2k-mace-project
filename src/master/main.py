@@ -638,11 +638,6 @@ def _decode_wfn_b64(payload: dict):
     return state_files.decode_wfn_b64(payload, INLINE_STATE_MAX_BYTES)
 
 
-def _incoming_dir() -> str:
-    """Directory of streamed uploads (see master.states)."""
-    return state_files.incoming_dir(CONFIG["output_dir"])
-
-
 def _incoming_state_path(sha) -> str | None:
     """Path to a state uploaded via POST /submit-state (by sha256)."""
     return state_files.incoming_path(CONFIG["output_dir"], sha)
@@ -731,7 +726,7 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
     submit-result take minutes, and evicting a "fresh" file
     breaks honest acceptance (audit 8, M3).
     """
-    d = _incoming_dir()
+    d = state_files.incoming_dir(CONFIG["output_dir"])
     now = time.time()
     files = []
     for name in os.listdir(d):
@@ -785,7 +780,7 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
 
 def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
     """Cleans abandoned uploads: otherwise they pile up by gigabytes."""
-    d = _incoming_dir()
+    d = state_files.incoming_dir(CONFIG["output_dir"])
     now = time.time()
     removed = 0
     for name in os.listdir(d):
@@ -2850,7 +2845,8 @@ async def submit_state(request: Request, worker_id: str | None = None,
                             detail=tr("state upload quota exhausted"))
     reserved = limit
 
-    tmp = os.path.join(_incoming_dir(), f"{os.urandom(8).hex()}.part")
+    tmp = os.path.join(state_files.incoming_dir(CONFIG["output_dir"]),
+                       f"{os.urandom(8).hex()}.part")
     h = hashlib.sha256()
     total = 0
     try:
@@ -2867,7 +2863,8 @@ async def submit_state(request: Request, worker_id: str | None = None,
         if total == 0:
             raise HTTPException(status_code=400, detail=tr("empty body"))
         sha = h.hexdigest()
-        os.replace(tmp, os.path.join(_incoming_dir(), f"{sha}.wfn"))
+        os.replace(tmp, os.path.join(
+            state_files.incoming_dir(CONFIG["output_dir"]), f"{sha}.wfn"))
     except HTTPException:
         _state_quota_refund(str(worker_id), reserved, client_ip)
         try:

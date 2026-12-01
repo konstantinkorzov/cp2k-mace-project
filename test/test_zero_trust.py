@@ -1727,7 +1727,7 @@ def audit3_tests():
         check("F4: the per-worker quota is enforced",
               main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
               and not main._state_quota_ok("w1", 100))
-        d = main._incoming_dir()
+        d = state_files.incoming_dir(main.CONFIG["output_dir"])
         for i in range(3):
             p = os.path.join(d, f"old{i}.wfn")
             with open(p, "wb") as f:
@@ -4209,7 +4209,7 @@ def audit8_tests():
             main._STATE_HITS_IP.clear()
             main._STATE_HITS_ALL[:] = []
 
-        d = main._incoming_dir()
+        d = state_files.incoming_dir(main.CONFIG["output_dir"])
         fresh = os.path.join(d, "fresh.wfn")
         with open(fresh, "wb") as f:
             f.write(b"x" * 1000)
@@ -4471,7 +4471,7 @@ def state_storage_tests():
             check("materialize returns the original bytes", a.read() == b.read())
 
         main.CONFIG.update({"output_dir": tmp})
-        incoming = main._incoming_dir()
+        incoming = state_files.incoming_dir(main.CONFIG["output_dir"])
         dst = os.path.join(incoming, f"{sha}.wfn")
         with open(dst, "wb") as f:
             f.write(b"x")
@@ -4517,7 +4517,7 @@ def reward_format_tests():
         # as after POST /submit-state: the file is in incoming, the payload has the sha
         with open(wfn, "rb") as f:
             state_sha = hashlib.sha256(f.read()).hexdigest()
-        incoming = main._incoming_dir()
+        incoming = state_files.incoming_dir(main.CONFIG["output_dir"])
         with open(os.path.join(incoming, f"{state_sha}.wfn"), "wb") as f:
             with open(wfn, "rb") as src_f:
                 f.write(src_f.read())
@@ -6142,11 +6142,12 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue
+    global taskqueue, state_files
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
     from dftnet.master import taskqueue
+    from dftnet.master import states as state_files
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
