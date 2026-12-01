@@ -4729,19 +4729,34 @@ def peer_tests():
             return {"ok": True, "accepted": 2, "errors": []}
 
         main.sync_from_peer = good_sync
-        res = main.catch_up_chain()
+        res = sync.catch_up_chain(
+                busy=main.BUSY, local_head=main._local_head,
+                peer_heights=main._peer_heights,
+                sync_from_peer=main.sync_from_peer,
+                bad_cooldown=main.BAD_PEER_COOLDOWN,
+                max_rounds=main.MAX_CATCHUP_ROUNDS)
         check("catches up to the peer height",
               res["ok"] and res["height"] == 2 and res["accepted"] == 2, res)
 
         state["h"] = 0
         bad_peers.clear()
         main.sync_from_peer = lambda peer: {"ok": False, "accepted": 0, "errors": ["boom"]}
-        res2 = main.catch_up_chain()
+        res2 = sync.catch_up_chain(
+                busy=main.BUSY, local_head=main._local_head,
+                peer_heights=main._peer_heights,
+                sync_from_peer=main.sync_from_peer,
+                bad_cooldown=main.BAD_PEER_COOLDOWN,
+                max_rounds=main.MAX_CATCHUP_ROUNDS)
         check("a bad peer is excluded, work continues",
               res2["ok"] and "http://peer1" in bad_peers, res2)
 
         check("without rounds catch-up is not successful",
-              main.catch_up_chain(max_rounds=0)["ok"] is False)
+              sync.catch_up_chain(
+                  busy=main.BUSY, local_head=main._local_head,
+                  peer_heights=main._peer_heights,
+                  sync_from_peer=main.sync_from_peer,
+                  bad_cooldown=main.BAD_PEER_COOLDOWN,
+                  max_rounds=0)["ok"] is False)
     finally:
         main._local_head, main.sync_from_peer, main.requests.get = old_head, old_sync, old_get
         bad_peers.clear()
@@ -6137,7 +6152,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6154,6 +6169,7 @@ def run():
     from dftnet.master import quotas
     from dftnet.master import peer_http
     from dftnet.master import reorg
+    from dftnet.master import sync
     from dftnet.core import netpolicy
     import main
     from dftnet.worker import runner as worker

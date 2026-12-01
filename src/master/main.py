@@ -37,6 +37,7 @@ import subprocess
 import re
 import shutil
 import glob
+import functools
 import hashlib
 import hmac
 import tempfile
@@ -1578,7 +1579,10 @@ def _catch_up_quick(force: bool = False) -> dict:
             return {"ok": True, "accepted": 0, "height": None, "debounced": True}
         _LAST_CATCHUP = now
     try:
-        return catch_up_chain()
+        return sync.catch_up_chain(
+            busy=BUSY, local_head=_local_head, peer_heights=_peer_heights,
+            sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
+            max_rounds=MAX_CATCHUP_ROUNDS)
     except Exception as e:  # noqa: BLE001
         print(f"[Master] ! network catch-up: {e}")
         return {"ok": False, "accepted": 0, "error": str(e)}
@@ -3392,51 +3396,6 @@ def _peer_heights() -> list[tuple[str, int]]:
     return [r for r in results if r is not None]
 
 
-def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
-    """
-    Catches up with the longest chain among peers and repeats the poll while
-    someone is ahead. While catching up the master is "busy" (BUSY): new work
-    is not accepted, workers take results to other masters.
-    """
-    accepted = 0
-    rounds = 0
-    while rounds < max_rounds:
-        # Height poll - BEFORE BUSY: unreachable peers must not stop task
-        # issuance (audit-11, F-04).
-        local, _ = _local_head()
-        heights = _peer_heights()
-        if not heights:
-            return {"ok": True, "height": local, "rounds": rounds,
-                    "accepted": accepted}
-        peer, remote = max(heights, key=lambda x: x[1])
-        if remote <= local:
-            return {"ok": True, "height": local, "rounds": rounds,
-                    "accepted": accepted}
-
-        print(f"[CatchUp] {peer} height {remote} > local {local} - catching up")
-        BUSY.set()
-        try:
-            res = sync_from_peer(peer)
-        finally:
-            BUSY.clear()
-        rounds += 1
-        accepted += res.get("accepted", 0)
-        budget_hit = bool(res.get("budget_exceeded"))
-        if budget_hit:
-            # This is our own limit, not the peer's fault: do not quarantine it.
-            print(f"[CatchUp] {peer}: recompute budget exhausted - "
-                  f"catch-up postponed, peer not quarantined")
-            break
-        if not res.get("ok") or res.get("accepted", 0) == 0:
-            _BAD_PEERS.mark(peer, BAD_PEER_COOLDOWN)
-            print(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
-                  f"excluding for {BAD_PEER_COOLDOWN} s")
-
-    local, _ = _local_head()
-    return {"ok": False, "height": local, "rounds": rounds,
-            "accepted": accepted}
-
-
 def _announce_to_peers(height: int):
     for peer in list(CONFIG.get("peers") or []):
         try:
@@ -4016,7 +3975,10 @@ def admin_peer_del(url: str, token: str | None = None):
 @app.post("/admin/sync")
 def admin_sync(token: str | None = None):
     _check_admin(token)
-    return {"catch_up": catch_up_chain()}
+    return {"catch_up": sync.catch_up_chain(
+        busy=BUSY, local_head=_local_head, peer_heights=_peer_heights,
+        sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
+        max_rounds=MAX_CATCHUP_ROUNDS)}
 
 
 @app.get("/admin/keys")
@@ -4226,7 +4188,11 @@ def _start_background_threads() -> None:
     """Catch-up first (peers may be ahead), then the periodic loops."""
     if CONFIG["peers"]:
         print(f"[Master] Peers: {', '.join(CONFIG['peers'])}")
-        threading.Thread(target=catch_up_chain, daemon=True).start()
+        threading.Thread(target=functools.partial(
+            sync.catch_up_chain, busy=BUSY, local_head=_local_head,
+            peer_heights=_peer_heights, sync_from_peer=sync_from_peer,
+            bad_cooldown=BAD_PEER_COOLDOWN,
+            max_rounds=MAX_CATCHUP_ROUNDS), daemon=True).start()
     for target in (_watchdog_loop, _mempool_flush_loop, _gossip_loop,
                    _peer_ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()

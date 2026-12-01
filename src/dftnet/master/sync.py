@@ -11,6 +11,7 @@ import os
 import time
 
 from . import frames
+from . import peer_budget
 
 
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
@@ -81,3 +82,52 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 pass
         print(f"[Reorg] FAIL error ({e}); restored the previous branch")
         return {"accepted": 0, "errors": [str(e)]}
+
+
+def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
+                   bad_cooldown: float, max_rounds: int, bad_peers=None,
+                   log=print) -> dict:
+    """Catch up with the longest chain among peers, repeating while one is ahead.
+
+    While catching up the master is busy: no new work is issued, so workers carry
+    results to other masters. The height poll runs BEFORE busy on purpose -
+    unreachable peers must not stop task issuance (audit-11, F-04).
+    """
+    bad_peers = bad_peers if bad_peers is not None else peer_budget.app_bad_peers()
+    accepted = 0
+    rounds = 0
+    while rounds < max_rounds:
+        # Height poll - BEFORE BUSY: unreachable peers must not stop task
+        # issuance (audit-11, F-04).
+        local, _ = local_head()
+        heights = peer_heights()
+        if not heights:
+            return {"ok": True, "height": local, "rounds": rounds,
+                    "accepted": accepted}
+        peer, remote = max(heights, key=lambda x: x[1])
+        if remote <= local:
+            return {"ok": True, "height": local, "rounds": rounds,
+                    "accepted": accepted}
+
+        log(f"[CatchUp] {peer} height {remote} > local {local} - catching up")
+        busy.set()
+        try:
+            res = sync_from_peer(peer)
+        finally:
+            busy.clear()
+        rounds += 1
+        accepted += res.get("accepted", 0)
+        budget_hit = bool(res.get("budget_exceeded"))
+        if budget_hit:
+            # This is our own limit, not the peer's fault: do not quarantine it.
+            log(f"[CatchUp] {peer}: recompute budget exhausted - "
+                  f"catch-up postponed, peer not quarantined")
+            break
+        if not res.get("ok") or res.get("accepted", 0) == 0:
+            bad_peers.mark(peer, bad_cooldown)
+            log(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
+                  f"excluding for {bad_cooldown} s")
+
+    local, _ = local_head()
+    return {"ok": False, "height": local, "rounds": rounds,
+            "accepted": accepted}
