@@ -256,14 +256,14 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4062 строки,
-0 функций > 150 строк, **9 алиасов**, 21 обёртка, докстринги 100%, аннотации 67%.
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4040 строк,
+0 функций > 150 строк, 9 алиасов, **20 обёрток**, докстринги 100%, аннотации 69%.
 Тесты держат **150 имён `main.X`**, проверок — 898. Через модули: `config_load`,
-`peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync` (весь
-кластер), `mempool`, `frames`, `submit`, `acceptance`, `blocks`;
-`src/master/app.py` — объект FastAPI и модели запросов.
-sync-кластер закрыт. Дальше — цель `main.py ≤ 1500`: роуты группами и
-оставшиеся хелперы (`verify_state_payload`, peer-liveness, admin-роуты).
+`peer_budget`, `peers`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync`,
+`mempool`, `frames`, `submit`, `acceptance`, `blocks`; `src/master/app.py` —
+FastAPI и модели.
+Дальше до цели `main.py ≤ 1500`: admin-роуты (`src/webadmin.py`),
+`verify_state_payload` (139), роуты группами.
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
