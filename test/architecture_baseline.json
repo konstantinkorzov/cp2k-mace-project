@@ -1,7 +1,7 @@
 {
-  "aliases": 12,
+  "aliases": 9,
   "functions_over_150": 0,
-  "main_lines": 4144,
+  "main_lines": 4107,
   "max_function_lines": 139,
   "wrappers": 21
 }

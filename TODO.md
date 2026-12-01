@@ -256,14 +256,15 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4144 строки,
-0 функций > 150 строк, 12 алиасов, 21 обёртка, докстринги 100%, аннотации 67%.
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4107 строк,
+0 функций > 150 строк, **9 алиасов**, 21 обёртка, докстринги 100%, аннотации 67%.
 Тесты держат **150 имён `main.X`**, проверок — 898. Через модули: `config_load`,
-`peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync`
-(`reorg_locked`, `sync_from_peer`, `reorg_from_peer`, `catch_up_chain`),
-`frames` (включая `drop_orphan`), `submit`, `acceptance`, `blocks`.
-Остаток sync-кластера: `_requeue_orphan_txs` (40) — требует решения по
-mempool-хелперам (`_mempool_put_locked`, `_mempool_bytes_locked`).
+`peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync` (весь
+кластер), `mempool` (включая `Mempool.requeue_orphan`), `frames`, `submit`,
+`acceptance`, `blocks`.
+sync-кластер закрыт. Дальше — только `main.py ≤ 1500`: роуты/модели/сборка
+в `app.py`, плюс оставшиеся хелперы (`verify_state_payload`, peer-liveness,
+admin-роуты).
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
