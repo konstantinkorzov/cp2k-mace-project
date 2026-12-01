@@ -165,3 +165,18 @@ def resolve_execution(cfg: dict) -> dict:
         except (TypeError, ValueError):
             print(f"[Master] ! cluster.execution.{key}={value!r} - skipping")
     return out
+
+def env_bytes(name: str, default: int) -> int:
+    """Bytes from env; garbage/zero means the default.
+
+    Needed so the operator can raise the quota floor for their disk without
+    editing code (audit 20, H-02).
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return int(default)
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+    return value if value > 0 else int(default)

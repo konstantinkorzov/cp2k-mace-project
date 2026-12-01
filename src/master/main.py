@@ -537,33 +537,17 @@ def _decode_wfn_b64(payload: dict):
 STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 
 
-def _env_bytes(name: str, default: int) -> int:
-    """Bytes from env; garbage/zero means the default.
-
-    Needed so the operator can raise the quota floor for their disk without
-    editing code (audit 20, H-02).
-    """
-    raw = os.environ.get(name)
-    if raw is None:
-        return int(default)
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        return int(default)
-    return value if value > 0 else int(default)
-
-
 # Quota floors for state uploads. The limits themselves are computed by
 # _state_limits() from max_state_bytes(n): at n >= 724 the fixed 2 GiB is less
 # than ONE honest state, and the worker got a 413 on a valid file (audit 20,
 # H-02). Env MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES sets the floor.
-STATE_QUOTA_BYTES_HOUR = _env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR", 2 * 1024 ** 3)
+STATE_QUOTA_BYTES_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR", 2 * 1024 ** 3)
 # Registration is free, so a per-worker quota is no quota: an IP and node
 # budget is needed, otherwise 200 workers from one machine flood the disk
 # (audit 8, M3).
-STATE_QUOTA_PER_IP_HOUR = _env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR", 4 * 1024 ** 3)
-STATE_QUOTA_TOTAL_HOUR = _env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR", 16 * 1024 ** 3)
-INCOMING_MAX_BYTES = _env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
+STATE_QUOTA_PER_IP_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR", 4 * 1024 ** 3)
+STATE_QUOTA_TOTAL_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR", 16 * 1024 ** 3)
+INCOMING_MAX_BYTES = node_policy.env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
 # Fresh uploads are not evicted: /submit-state and /submit-result are minutes
 # apart, and a removed file breaks honest acceptance.
 INCOMING_MIN_AGE_SEC = 1800
