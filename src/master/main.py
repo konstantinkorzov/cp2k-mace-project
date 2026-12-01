@@ -125,6 +125,7 @@ from config_loader import Config
 import admin_routes
 import chain_routes
 import guards
+import session_routes
 import worker_routes
 from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
                  TaskResult, TxSubmit, WorkerRegistration, app)
@@ -1061,27 +1062,6 @@ def _check_secure_transport() -> None:
           f"{MASTER_BIND}, network workers cannot connect")
 
 
-@app.get("/secure/hello")
-def secure_hello(request: Request = None):
-    """Node public key + self-signature: the client remembers it (TOFU).
-
-    The endpoint is public (the key is needed before acquaintance), but a signature is ~10 ms CPU:
-    without a limit 100 rps occupy a core (audit 11, F-05).
-    """
-    if secure is None:
-        raise HTTPException(status_code=503,
-                            detail=tr("cryptography is not installed"))
-    if request is not None and not _ip_rate_ok(
-            "hello", _client_ip(request), HELLO_PER_MIN):
-        raise HTTPException(status_code=429,
-                            detail=trf("too many requests: at most {n} per "
-                                       "minute from one IP", n=HELLO_PER_MIN))
-    try:
-        return secure.hello_payload(_transport_seed())
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail=str(e))
-
-
 # one-time tickets for state upload (so the session never appears in a URL)
 STATE_TICKET_TTL = 120
 _STATE_TICKETS: dict[str, tuple[str, float]] = {}
@@ -1133,17 +1113,6 @@ def _consume_state_ticket(ticket: str) -> str | None:
         return None
     worker_id, ts = rec
     return worker_id if now - ts <= STATE_TICKET_TTL else None
-
-
-@app.post("/state-ticket")
-def state_ticket(worker_id: str, session: str | None = None,
-                 struct_id: str | None = None):
-    """Ticket for one .wfn upload (the session is checked and never exposed again)."""
-    _auth_worker(worker_id, session)
-    # A ticket is a free resource: without a limit the dict grew as TTL x request
-    # rate (audit 12, L-01).
-    _rate_limit("ticket", str(worker_id), 6.0)
-    return {"ticket": _issue_state_ticket(worker_id), "ttl": STATE_TICKET_TTL}
 
 
 # ---------- cluster settings (config.json -> "cluster") ----------
@@ -1799,30 +1768,6 @@ def get_task(worker_id: str, session: str | None = None):
               f"element {CONFIG['element']} ({CONFIG['potential']})"
               + f" | Queued: {len(_STATE.pending_tasks)} | At workers: {len(_STATE.active_tasks)}")
         return {"status": "ok", "task": task_payload}
-
-@app.get("/heartbeat")
-def heartbeat(worker_id: str, session: str | None = None):
-    """Worker sign of life (every 30 s, including during a CP2K run).
-
-    Without a heartbeat the master considers the worker lost after WORKER_LEASE_SEC
-    and returns its task to the queue. The session is mandatory: a foreign heartbeat
-    would extend the hold on someone else task.
-    """
-    with task_queue_lock:
-        if worker_id not in _STATE.registered_workers:
-            return {"status": "unknown",
-                    "message": tr("worker is not registered")}
-        try:
-            _auth_worker(worker_id, session)
-        except HTTPException as e:  # noqa: PERF203
-            return {"status": "unauthorized", "message": str(e.detail)}
-        return {
-            "status": "ok",
-            "lease_sec": WORKER_LEASE_SEC,
-            "active": [sid for sid, info in _STATE.active_tasks.items()
-                       if info["worker_id"] == worker_id],
-        }
-
 
 # Rate limit: one task to a worker and one result from a worker - at most
 # once per 5 seconds. Protects against flooding without losing meaning (a task
@@ -3145,6 +3090,17 @@ def _persist_config_value(key: str, value):
         raw[key] = {"value": value, "help": tr("changed via master-cli")}
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
+
+
+# Session routes (hello, upload tickets, heartbeats) live in session_routes.py.
+session_routes.use(session_routes.SessionContext(
+    secure=secure,
+    hello_payload=lambda: secure.hello_payload(_transport_seed()),
+    ip_rate_ok=_ip_rate_ok, client_ip=_client_ip,
+    hello_per_min=lambda: HELLO_PER_MIN, auth_worker=_auth_worker,
+    rate_limit=_rate_limit, issue_ticket=_issue_state_ticket,
+    ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=task_queue_lock,
+    lease_sec=WORKER_LEASE_SEC, tr=tr, trf=trf))
 
 
 # The HTTP guards (body, registration rate, admin) live in guards.py.

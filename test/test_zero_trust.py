@@ -4911,7 +4911,7 @@ def worker_registry_tests():
         check("a result is not accepted without a session",
               getattr(e, "status_code", None) in (403, 429), str(e))
 
-    hb = main.heartbeat(r2["worker_id"], session="forged")
+    hb = session_routes.heartbeat(r2["worker_id"], session="forged")
     check("a foreign heartbeat does not extend the lease", hb.get("status") == "unauthorized", hb)
 
     master_state.paused = True
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6272,6 +6272,7 @@ def run():
     import chain_routes
     import worker_routes
     import guards
+    import session_routes
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain
