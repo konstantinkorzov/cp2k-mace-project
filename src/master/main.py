@@ -903,51 +903,25 @@ def verify_state_payload(cfg, task: dict, payload: dict,
 
     # Composition. On a normal issue the reference is species from the master; in the
     # ready path (result brought to another master) only the count is checked.
-    issued_species = (issued or {}).get("species")
-    species = payload.get("species")
-    if issued_species:
-        if species is not None and [str(s) for s in species] != [str(s) for s in issued_species]:
-            return fail(tr("composition/atom order does not match the issued task"))
-        cfg_species = [str(s) for s in issued_species]
-    elif species:
-        if not isinstance(species, list) or len(species) != n_atoms:
-            return fail(tr("species does not match the atom count"))
-        mult = n_atoms // int(cfg.get("formula_size") or 1)
-        expected = {sym: cnt * mult for sym, cnt in cfg["composition"].items()}
-        got: dict[str, int] = {}
-        for sym in species:
-            got[str(sym)] = got.get(str(sym), 0) + 1
-        if got != expected:
-            return fail(trf("composition {got} != expected {expected}",
-                            got=got, expected=expected))
-        cfg_species = [str(s) for s in species]
-    else:
-        cfg_species = [cfg["element"]] * n_atoms
+    cfg_species, species_why = acceptance.resolve_species(cfg, n_atoms, payload,
+                                                          issued, tr, trf)
+    if species_why:
+        return fail(species_why)
     run_cfg = dict(cfg)
     run_cfg["species"] = cfg_species
 
     max_bytes = consensus.max_state_bytes(n_atoms)
     workdir = tempfile.mkdtemp(prefix="wfn_recv_")
     try:
-        raw = _decode_wfn_b64(payload)
-        if raw is not None:
-            if len(raw) > max_bytes:
-                return fail(trf("state file {size} bytes > limit {max}",
-                                size=len(raw), max=max_bytes))
-            wfn_path = os.path.join(workdir, "submitted-RESTART.wfn")
-            with open(wfn_path, "wb") as f:
-                f.write(raw)
-        else:
-            # Main path: the worker uploaded the state as a stream to /submit-state,
-            # the payload holds only sha256. Neither base64 nor copies in memory.
-            wfn_path = state_files.incoming_path(CONFIG["output_dir"],
-                                                 payload.get("state_sha256"))
-            if not wfn_path:
-                return fail(tr("no state file (state_sha256 or wfn_b64)"))
-            size = os.path.getsize(wfn_path)
-            if size > max_bytes:
-                return fail(trf("state file {size} bytes > limit {max}",
-                                size=size, max=max_bytes))
+        # Inline base64 is the legacy path; the main one is a streamed upload that
+        # stays where it is (no base64, no copy in memory).
+        wfn_path, state_why = acceptance.state_file(
+            _decode_wfn_b64(payload),
+            state_files.incoming_path(CONFIG["output_dir"],
+                                      payload.get("state_sha256")),
+            max_bytes=max_bytes, workdir=workdir, tr=tr, trf=trf)
+        if state_why:
+            return fail(state_why)
 
         # Commitment to EXACTLY the state being checked: the block must write
         # this file, not whatever is in the payload (audit 12, H-01).
@@ -985,14 +959,9 @@ def verify_state_payload(cfg, task: dict, payload: dict,
 
         info = res.get("sysinfo") or {}
         nspin = info.get("nspin") or 2
-        if info.get("nao") and head["nao"] != info["nao"]:
-            return fail(trf("file nao ({file}) != master system nao ({system})",
-                            file=head["nao"], system=info["nao"]))
-        n_occ = info.get("n_occ")
-        if n_occ and head["columns"] not in (n_occ, n_occ * nspin):
-            return fail(trf("columns {columns}, expected {occ} or {occ_spin}",
-                            columns=head["columns"], occ=n_occ,
-                            occ_spin=n_occ * nspin))
+        inconsistent = acceptance.restart_consistency(head, info, nspin, trf)
+        if inconsistent:
+            return fail(inconsistent)
 
         canon = res.get("canonical") or {}
         if canon.get("ok") and canon.get("size") and canon["size"] != head["size"]:
@@ -1002,70 +971,16 @@ def verify_state_payload(cfg, task: dict, payload: dict,
         if n_atoms:
             _NAO_TOTAL[(cfg["element"], n_atoms)] = head["nao"]
 
-        first = res.get("first_step") or {}
-        e_claim = payload.get("energy_ev")
-        if e_claim is not None:
-            try:
-                d = abs(float(e_claim) - float(res["energy_ev"]))
-                print(f"  [Master] telemetry: E_worker - E_master = {d:.6f} eV")
-                if d > TOL_ENERGY_EV:
-                    print(f"  [Master] ! the worker claimed another energy, but data comes from the master")
-            except (TypeError, ValueError):
-                pass
-
-        print(f"  [Master] 1. state read: nao={head['nao']}, columns={head['columns']}, "
-              f"size={head['size']}")
-        print(f"  [Master] 2. SCF converged in {res['scf'].get('steps')} steps "
-              f"(limit {cp2k_runner.RESTART_VERIFY_SCF}), first row gradient={first.get('grad')}")
-        print(f"  [Master] 3. E = {res['energy_ev']:.6f} eV (computed by the master), n_elec={info.get('nelec')}")
         e_iso = CONFIG.get("e_isolated_atom")
         e_bind = ((e_iso * n_atoms - float(res["energy_ev"])) / n_atoms
                   if e_iso is not None else None)
-        gap = res.get("gap")
-        mag = res.get("mag")
-        gap_s = f"{gap:.4f}" if gap is not None else "n/a"
-        mag_s = f"{mag:.4f}" if mag is not None else "n/a"
-        bind_s = f"{e_bind:.6f}" if e_bind is not None else "n/a"
-        print(f"  [Master] 4. gap = {gap_s} eV | MagMom = {mag_s} μB | "
-              f"E_binding/atom = {bind_s} eV")
-        print(f"  [Master] Verdict: PASS")
+        acceptance.report_run(head, res, info, e_claim=payload.get("energy_ev"),
+                              e_bind=e_bind, tol_energy_ev=TOL_ENERGY_EV,
+                              scf_limit=cp2k_runner.RESTART_VERIFY_SCF)
 
-        return {
-            "valid": True,
-            "reason": "",
-            "elapsed": time.perf_counter() - t0,
-            # true - geometry was checked against the master issue;
-            # geometry_policy: seed (issued by the master) | worker (ready path)
-            "geometry_verified": bool(issued),
-            "geometry_policy": ("worker" if not issued else "seed"),
-            "energy_ev": float(res["energy_ev"]),
-            "energy_hartree": float(res.get("energy_hartree", float("nan"))),
-            "forces_ev_ang": res.get("forces_ev_ang"),
-            "gap": gap,
-            "mag": mag,
-            "props": res.get("props") or {},
-            "e_isolated_atom": e_iso,
-            "e_binding_per_atom": e_bind,
-            "state": {
-                "submitted": head,
-                "sysinfo": info,
-                "scf": res.get("scf"),
-                "props": res.get("props") or {},
-                "restart": {"mentioned": (res.get("restart") or {}).get("mentioned"),
-                            "read_ok": (res.get("restart") or {}).get("read_ok"),
-                            "fallback": (res.get("restart") or {}).get("fallback"),
-                            "configured": (res.get("restart") or {}).get("configured"),
-                            "warnings": (res.get("restart") or {}).get("warnings", [])},
-                "first_step": first,
-                "canonical": {k: v for k, v in (res.get("canonical") or {}).items()
-                              if k in ("ok", "size", "nao", "columns", "nspin")},
-            },
-            "s_master": None,
-            "deep_checked": True,
-            # sha of the file E/forces were computed from: the block record takes
-            # only it (audit 12, H-01).
-            "state_sha256": checked_sha256,
-        }
+        return acceptance.verdict_payload(res, head, info, issued,
+                                          checked_sha256, e_iso, e_bind,
+                                          time.perf_counter() - t0)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
