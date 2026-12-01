@@ -37,3 +37,15 @@ def url_allowed(url: str) -> bool:
     if any(host.startswith(prefix) for prefix in _BLOCKED_PREFIXES):
         return False
     return True
+
+
+def peer_url_ok(url: str) -> bool:
+    """A peer address must not point at our own admin API.
+
+    Segments are compared decoded: /%61dmin/peers, //admin/peers and
+    /./admin/peers bypassed a raw comparison (audit 16, L-01).
+    """
+    from urllib.parse import unquote, urlsplit
+    raw = urlsplit(str(url)).path or "/"
+    segments = [s for s in unquote(raw).split("/") if s and s != "."]
+    return not (segments and segments[0].lower() == "admin")

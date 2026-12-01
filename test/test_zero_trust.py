@@ -2141,9 +2141,9 @@ def audit16_tests():
     for bad in ("http://127.0.0.1:8000/%61dmin/peers",
                 "http://h//admin/peers",
                 "http://h/./admin/peers"):
-        check(f"L-01: {bad} is forbidden", not main._peer_url_ok(bad))
+        check(f"L-01: {bad} is forbidden", not netpolicy.peer_url_ok(bad))
     check("L-01: a public path is allowed",
-          main._peer_url_ok("http://h/chain/height"))
+          netpolicy.peer_url_ok("http://h/chain/height"))
 
     # L-02: quota reserve and remainder return
     state_q.hits.clear()
@@ -3057,8 +3057,8 @@ def audit5_d_tests():
 
         # ---------- D3: ancestor search depth ----------
         calls = {"n": 0}
-        real_fetch = main._fetch_block
-        main._fetch_block = lambda peer, seq: (calls.__setitem__("n", calls["n"] + 1)
+        real_fetch = peer_http.fetch_block
+        peer_http.fetch_block = lambda peer, seq, limit_bytes=None: (calls.__setitem__("n", calls["n"] + 1)
                                                 or b"garbage")
         old_depth = main.FORK_SEARCH_MAX_DEPTH
         try:
@@ -3067,7 +3067,7 @@ def audit5_d_tests():
             check("D3: the ancestor search is bounded by depth", anc is None and calls["n"] <= 3,
                   f"anc={anc}, calls {calls['n']}")
         finally:
-            main._fetch_block = real_fetch
+            peer_http.fetch_block = real_fetch
             main.FORK_SEARCH_MAX_DEPTH = old_depth
 
         # ---------- D5: limits ----------
@@ -6131,7 +6131,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6146,6 +6146,8 @@ def run():
     from dftnet.master import peer_budget
     from dftnet.master import state_quota
     from dftnet.master import quotas
+    from dftnet.master import peer_http
+    from dftnet.core import netpolicy
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity

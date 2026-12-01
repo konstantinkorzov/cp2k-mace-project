@@ -85,6 +85,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
 from dftnet.worker import cp2k as cp2k_runner
 from dftnet.protocol import consensus
 from dftnet.core import reasons as rc
+from dftnet.core import netpolicy
 from dftnet.master import peer_budget
 from dftnet.master import acceptance
 from dftnet.master import blobs
@@ -92,6 +93,7 @@ from dftnet.master import blocks as block_assembly
 from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
 from dftnet.master import frames
+from dftnet.master import peer_http
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -2617,20 +2619,8 @@ def _peer_client():
         return _PEER_CLIENT
 
 
-def _peer_url_ok(url: str) -> bool:
-    """A peer does not go to the admin API.
-
-    We compare DECODED segments: `/%61dmin/peers`, `//admin/peers`,
-    `/./admin/peers` bypassed a raw comparison (audit 16, L-01).
-    """
-    from urllib.parse import unquote, urlsplit
-    raw = urlsplit(str(url)).path or "/"
-    segments = [s for s in unquote(raw).split("/") if s and s != "."]
-    return not (segments and segments[0].lower() == "admin")
-
-
 def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
-    if not _peer_url_ok(url):
+    if not netpolicy.peer_url_ok(url):
         raise ValueError("admin path is forbidden for a peer")
     client = _peer_client()
     if client is None:
@@ -2639,7 +2629,7 @@ def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
 
 
 def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
-    if not _peer_url_ok(url):
+    if not netpolicy.peer_url_ok(url):
         raise ValueError("admin path is forbidden for a peer")
     client = _peer_client()
     if client is None:
@@ -2734,27 +2724,9 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
 BLOCK_MAX_MB = 64          # a legitimate block is tens of KB; more is garbage
 
 
-def _fetch_block(peer: str, seq: int) -> bytes | None:
-    """Downloads a block with a size cap (like _fetch_blob for wfn)."""
-    limit = BLOCK_MAX_MB * 1024 * 1024
-    try:
-        with requests.get(f"{peer}/chain/block/{seq}", timeout=120,
-                          stream=True, allow_redirects=False) as r:
-            if r.status_code != 200:
-                return None
-            declared = r.headers.get("Content-Length")
-            if declared and declared.isdigit() and int(declared) > limit:
-                return None
-            chunks, total = [], 0
-            for chunk in r.iter_content(1 << 20):
-                total += len(chunk)
-                if total > limit:
-                    return None
-                chunks.append(chunk)
-            return b"".join(chunks)
-    except Exception:  # noqa: BLE001
-        return None
-
+def _block_max_bytes() -> int:
+    """Hard cap on a peer block: unpacked limit is separate, this is the wire size."""
+    return BLOCK_MAX_MB * 1024 * 1024
 
 def _expected_n_atoms(seq: int) -> int:
     """Cluster size for height seq by the schedule (consensus)."""
@@ -2913,7 +2885,7 @@ def _find_fork_ancestor(peer: str, local_height: int) -> int | None:
             print(f"[Fork] ancestor search with {peer} stopped by time "
                   f"(>{FORK_SEARCH_MAX_SEC:.0f} s, height {seq})")
             break
-        data = _fetch_block(peer, seq)
+        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
         if data is None:
             continue
         fetched_bytes += len(data)
@@ -3019,7 +2991,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
-        data = _fetch_block(peer, seq)
+        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
         if data is None:
             _bad_peer(peer, trf("block {seq} was not downloaded", seq=seq))
             return {"accepted": 0,
@@ -3247,7 +3219,7 @@ def sync_from_peer(peer: str) -> dict:
         if local >= remote:
             break
         seq = local + 1
-        data = _fetch_block(peer, seq)
+        data = peer_http.fetch_block(peer, seq, limit_bytes=_block_max_bytes())
         if data is None:
             errors.append(f"block {seq}: not downloaded (HTTP or size)")
             break
