@@ -596,7 +596,6 @@ _TASKS = task_policy.TaskPolicy(_STATE)
 # The scheduling policy lives in master.taskqueue (stages, task records, the
 # worker-facing task config); the run tag stays here because it is per process.
 schedule_enabled = taskqueue.schedule_enabled
-stage_for_height = taskqueue.stage_for_height
 task_cfg_payload = taskqueue.task_cfg_payload
 
 
@@ -838,7 +837,7 @@ def _stale_reason(n_atoms: int) -> str | None:
     """In schedule mode work of an old size is not accepted."""
     if not schedule_enabled(CONFIG):
         return None
-    stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
+    stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
     if int(n_atoms) != int(stage["n_atoms"]):
         return trf("stage {stage}: n={expected} - work for n={got} is no longer "
                    "accepted",
@@ -2312,7 +2311,7 @@ def get_task(worker_id: str, session: str | None = None):
 
         if not _STATE.pending_tasks and schedule_enabled(CONFIG):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
-            stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
+            stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
             if stage["done"] < stage["blocks"]:
                 _QUEUE.refill(CONFIG, stage, len(_STATE.registered_workers))
 
@@ -2830,7 +2829,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
     # n is the SAME function that issues tasks: with a composite system
     # (formula_size = 5 for Al2O3) consensus without formula_size gives n 5 times
     # smaller, and the upload limit (~n^2) is 25 times smaller than needed (audit 19, F-03).
-    n = int(stage_for_height(
+    n = int(taskqueue.stage_for_height(
         chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)["n_atoms"])
     client_ip = _client_ip(request)
     # The quota remainder limits the stream BEFORE writing: otherwise a chunked upload
@@ -3448,7 +3447,7 @@ def _fetch_block(peer: str, seq: int) -> bytes | None:
 
 def _expected_n_atoms(seq: int) -> int:
     """Cluster size for height seq by the schedule (consensus)."""
-    return int(stage_for_height(max(0, int(seq) - 1), CONFIG)["n_atoms"])
+    return int(taskqueue.stage_for_height(max(0, seq - 1), CONFIG)["n_atoms"])
 
 
 def _accept_peer_block(peer: str, seq: int, head: str,

@@ -285,14 +285,14 @@ def queue_tests():
     print("\n--- 13. Task queue and config ---")
     cfg = main.CONFIG
 
-    st1 = main.stage_for_height(0, cfg)
+    st1 = taskqueue.stage_for_height(0, cfg)
     check("stage 1: 2 atoms, 10 blocks",
           st1["n_atoms"] == 2 and st1["blocks"] == 10, str(st1))
-    st2 = main.stage_for_height(10, cfg)
+    st2 = taskqueue.stage_for_height(10, cfg)
     check("height 10 -> 3 atoms (the dimer is no longer accepted)",
           st2["n_atoms"] == 3 and st2["stage"] == 2, str(st2))
     check("the size grows with height",
-          main.stage_for_height(5000, cfg)["n_atoms"] > st2["n_atoms"])
+          taskqueue.stage_for_height(5000, cfg)["n_atoms"] > st2["n_atoms"])
 
     tasks = main.schedule_tasks_for_stage(st1, cfg)
     ids = [t["struct_id"] for t in tasks]
@@ -771,9 +771,10 @@ def chain_tests():
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
         check("v8: an extra profile key (mpi_ranks) is rejected",
               any("extra profile keys" in p for p in p_rank), p_rank[:2])
+        s0 = taskqueue.stage_for_height(0, {"formula_size": 1})
+        s10 = taskqueue.stage_for_height(10, {"formula_size": 1})
         check("schedule: height 10 -> n=3, height 0 -> n=2",
-              main.stage_for_height(0, {"formula_size": 1})["n_atoms"] == 2
-              and main.stage_for_height(10, {"formula_size": 1})["n_atoms"] == 3)
+              s0["n_atoms"] == 2 and s10["n_atoms"] == 3)
 
         # --- molecule: system slug + composition in the header ---
         tmpm = tempfile.mkdtemp(prefix="chain_mol_")
@@ -6141,9 +6142,11 @@ def run():
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global crypto, wallet_store, wallet, money, reasons, master_geometry
+    global taskqueue
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
+    from dftnet.master import taskqueue
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
