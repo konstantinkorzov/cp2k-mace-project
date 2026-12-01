@@ -593,11 +593,6 @@ _QUEUE = taskqueue.TaskQueue(_STATE, chain_mod, _RUN_TAG)
 # Leases, attempts and bans (see master.tasks).
 _TASKS = task_policy.TaskPolicy(_STATE)
 
-# The scheduling policy lives in master.taskqueue (stages, task records, the
-# worker-facing task config); the run tag stays here because it is per process.
-schedule_enabled = taskqueue.schedule_enabled
-task_cfg_payload = taskqueue.task_cfg_payload
-
 
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
                              count: int | None = None) -> list[dict]:
@@ -835,7 +830,7 @@ def _rebuild_aggregate_xyz() -> int:
 
 def _stale_reason(n_atoms: int) -> str | None:
     """In schedule mode work of an old size is not accepted."""
-    if not schedule_enabled(CONFIG):
+    if not taskqueue.schedule_enabled(CONFIG):
         return None
     stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
     if int(n_atoms) != int(stage["n_atoms"]):
@@ -2309,7 +2304,7 @@ def get_task(worker_id: str, session: str | None = None):
                     "retry_after_sec": max(0, int(limit - age)),
                 }
 
-        if not _STATE.pending_tasks and schedule_enabled(CONFIG):
+        if not _STATE.pending_tasks and taskqueue.schedule_enabled(CONFIG):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
             stage = taskqueue.stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
             if stage["done"] < stage["blocks"]:
@@ -2353,7 +2348,7 @@ def get_task(worker_id: str, session: str | None = None):
             "prev_id": issued["prev_id"],
             "geometry": issued["coords"],
             "species": issued["species"],
-            "cfg": task_cfg_payload(CONFIG),
+            "cfg": taskqueue.task_cfg_payload(CONFIG),
         }
 
         _STATE.active_tasks[struct_id] = {

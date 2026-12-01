@@ -219,7 +219,7 @@ def worker_tests():
     cp2k_runner.run_dft_for_single_structure = fake_runner
     main.CONFIG["e_isolated_atom"] = -1000.0  # as if the master computed it
     try:
-        cfg = main.task_cfg_payload(main.CONFIG)
+        cfg = taskqueue.task_cfg_payload(main.CONFIG)
         cfg["output_dir"] = tempfile.mkdtemp(prefix="worker_scratch_")
         task = {"struct_id": "n2_d3_0000", "n_atoms": 2, "dim": 3, "seed": 12345,
                 "geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 2.7]],
@@ -311,7 +311,7 @@ def queue_tests():
           "GTH-PBE-q11" in str(cfg["potential"]) and cfg["n_valence"] == 11)
     check("config: registries are set",
           all(main.CONFIG.get(k) for k in ("verified_ids_file", "failed_ids_file")))
-    payload_cfg = main.task_cfg_payload(main.CONFIG)
+    payload_cfg = taskqueue.task_cfg_payload(main.CONFIG)
     check("the atom diameter is passed to the worker", "atom_diameter" in payload_cfg)
     check("the composition is passed to the worker", "composition" in payload_cfg)
     # v6: the network profile goes to the worker in full and exactly with our values -
