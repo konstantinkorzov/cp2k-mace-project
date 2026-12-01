@@ -232,7 +232,6 @@ SOFT_REASON_KINDS = ("system",)
 # acceptance: otherwise masters with different diameters would accept different
 # structures - that is a fork. The consensus minimum is physical: atoms are
 # never closer than 0.5 A in a real system (the shortest is H-H ~ 0.74 A).
-MIN_ATOM_DISTANCE_ANG = consensus.MIN_ATOM_DISTANCE_ANG
 MIN_DIST_TOLERANCE = 0.9   # only for the template check at start (generation)
 
 # Common ancestor search on a fork: how many blocks/bytes/seconds the master is
@@ -332,7 +331,7 @@ def load_config(path: str, results_root: str | None = None) -> Config:
     cfg = Config.load(path)
 
     # Generation is done by the worker; the master passes only the atom diameter (it
-    # also defines min/max distance in _check_geometry - a consensus parameter,
+    # also defines min/max distance in the geometry check - a consensus parameter,
     # hence it lives in system, not in shared settings).
     cfg["cell_size"] = float(cp2k_runner.CP2K_PARAMS["min_cell_size"])
 
@@ -616,12 +615,6 @@ def _load_id_set(path):
     return ids
 
 
-# ---------- Helper for writing failed IDs ----------
-def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
-    """Cheap geometry checks (see master.geometry.check_coords)."""
-    return master_geometry.check_coords(coords, n_atoms, MIN_ATOM_DISTANCE_ANG)
-
-
 # =====================================================================
 # ACCEPTANCE BY STATE FILE (-RESTART.wfn): the master computes everything itself
 # =====================================================================
@@ -893,7 +886,8 @@ def verify_state_payload(cfg, task: dict, payload: dict,
     if not payload.get("geometry"):
         return fail(tr("no geometry in the payload"))
     coords = np.asarray(payload["geometry"], dtype=np.float64)
-    ok, reason = _check_geometry(coords, n_atoms, cfg)
+    ok, reason = master_geometry.check_coords(
+        coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
     if not ok:
         return fail(f"geometry rejected: {reason}")
 

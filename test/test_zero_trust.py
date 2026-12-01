@@ -1440,7 +1440,8 @@ def master_geometry_tests():
               over)
         line = np.zeros((3000, 3))
         line[:, 0] = np.arange(3000) * 2.0
-        ok_line, why_line = main._check_geometry(line, 3000, main.CONFIG)
+        ok_line, why_line = master_geometry.check_coords(
+            line, 3000, chain.consensus.MIN_ATOM_DISTANCE_ANG)
         check("3000-atom geometry is checked blockwise", ok_line, why_line)
     finally:
         master_state.pending_tasks.clear()
