@@ -185,7 +185,10 @@ src/entrypoints/     # тонкие запускалки
       (`accepted_response` для обеих веток, `failure_reason`). Осталось: вынести
       саму приёмку/запись — упирается в `MasterContext` (P2).
 - [ ] `_accept_peer_block` (254) → проверки пира + применение блока.
-- [ ] `verify_state_payload` (222) → `master/acceptance.py`.
+- [x] `verify_state_payload` (222→139) → `master/acceptance.py`
+      (**сделано**, коммит 1a66cd3, baseline 1a0a957): чистые части —
+      `resolve_species`, `state_file`, `restart_consistency`, `verdict_payload`,
+      `report_run`; функция теперь ≤ 150 строк, функций > 150 в `main` — 3. 
 - [ ] `_main_impl` (175) → `app.py` (сборка FastAPI) + `cli.py` (аргументы).
 - [ ] `submit_state` (116), `load_config` (107), `_persist_verified_state` (124).
 - Критерий: ни одна функция > 150 строк; `main.py` ≤ 1500 строк.
@@ -201,7 +204,8 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5295 строк, 23 алиаса, 23 обёртки, max 254).
+      успешного коммита (сейчас: 5210 строк, 23 алиаса, 23 обёртки, max 254,
+      функций > 150 — 3).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
