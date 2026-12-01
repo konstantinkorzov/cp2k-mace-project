@@ -1921,19 +1921,19 @@ def audit12_tests():
         def json(self):
             return {"peers": [f"http://10.9.0.{i}:8000" for i in range(1000)]}
 
-    old_get, old_master = main._peer_get, main._peer_is_master
+    old_get, old_master = peer_http.get, peer_http.is_master
     old_p1, old_p2 = main._persist_peers, main._persist_candidates
     saved_peers = list(app_cfg.get("peers") or [])
     try:
-        main._peer_get = lambda url, params=None, timeout=None: _R()
-        main._peer_is_master = lambda url: True
+        peer_http.get = lambda url, params=None, timeout=None, **k: _R()
+        peer_http.is_master = lambda url, **k: True
         main._persist_peers = lambda *a, **k: None
         main._persist_candidates = lambda *a, **k: None
         app_cfg["peers"] = ["http://10.9.9.9:8000"]
         added = main._gossip_peers()
         check("M-03: at most MAX_GOSSIP_ADD are accepted per cycle",
               len(added) <= main.MAX_GOSSIP_ADD, len(added))
-        main._peer_is_master = lambda url: False
+        peer_http.is_master = lambda url, **k: False
         got = []
         main._persist_candidates = lambda c: got.extend(c)
         app_cfg["peers"] = ["http://10.9.9.9:8000"]
@@ -1941,7 +1941,7 @@ def audit12_tests():
         check("M-03: candidates per cycle are within the limit",
               len(got) <= main.MAX_GOSSIP_CANDIDATES, len(got))
     finally:
-        main._peer_get, main._peer_is_master = old_get, old_master
+        peer_http.get, peer_http.is_master = old_get, old_master
         main._persist_peers, main._persist_candidates = old_p1, old_p2
         app_cfg["peers"] = saved_peers
 
@@ -2090,7 +2090,7 @@ def audit15_tests():
 
     # L-06: a peer does not reach the admin API
     try:
-        main._peer_get("http://127.0.0.1:8000/admin/peers", timeout=1)
+        peer_http.get("http://127.0.0.1:8000/admin/peers", timeout=1)
         blocked = False
     except ValueError:
         blocked = True
@@ -4212,7 +4212,7 @@ def audit8_tests():
 
         app_cfg["results_root"] = tmp
         app_cfg["peers"] = ["http://127.0.0.1:8000"]
-        old_get, old_master = main._peer_get, main._peer_is_master
+        old_get, old_master = peer_http.get, peer_http.is_master
 
         class _R:
             status_code = 200
@@ -4222,12 +4222,12 @@ def audit8_tests():
                 return {"peers": ["http://10.1.2.3:8000",
                                   "http://169.254.169.254:80"]}
 
-        main._peer_get = lambda *a, **k: _R()
-        main._peer_is_master = lambda u: False
+        peer_http.get = lambda *a, **k: _R()
+        peer_http.is_master = lambda u, **k: False
         try:
             added = main._gossip_peers()
         finally:
-            main._peer_get, main._peer_is_master = old_get, old_master
+            peer_http.get, peer_http.is_master = old_get, old_master
         with open(main._candidates_file(), encoding="utf-8") as f:
             file_cands = json.load(f)
         check("M4: an unconfirmed address does not become an active peer",
@@ -4239,13 +4239,13 @@ def audit8_tests():
               "http://169.254.169.254:80" not in file_cands, file_cands)
 
         # a confirmed master (valid /secure/hello) is added by itself
-        main._peer_get = lambda *a, **k: _R()
-        main._peer_is_master = lambda u: True
+        peer_http.get = lambda *a, **k: _R()
+        peer_http.is_master = lambda u, **k: True
         app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
         try:
             added2 = main._gossip_peers()
         finally:
-            main._peer_get, main._peer_is_master = old_get, old_master
+            peer_http.get, peer_http.is_master = old_get, old_master
         check("M4: a confirmed master is added to active peers",
               added2 == ["http://10.1.2.3:8000"]
               and set(app_cfg["peers"]) == {"http://127.0.0.1:8000",
@@ -5774,7 +5774,7 @@ def gossip_tests():
     saved_peers = list(app_cfg.get("peers") or [])
     saved_results = app_cfg["results_root"]
     saved_peers_file = app_cfg.get("peers_file")
-    saved_promote = main._peer_is_master
+    saved_promote = peer_http.is_master
     saved_ask = main._ask_get_masters
     try:
         app_cfg["results_root"] = tmp
@@ -5810,7 +5810,7 @@ def gossip_tests():
               "http://good:8000" in cand, cand)
 
         # a candidate is confirmed and becomes a peer
-        main._peer_is_master = lambda url: True
+        peer_http.is_master = lambda url, **k: True
         main._peer_mark_ok("http://good:8000")
         added = main._promote_candidates()
         check("gossip: the candidate is confirmed and added",
@@ -5820,7 +5820,7 @@ def gossip_tests():
               "http://good:8000" in app_cfg["peers"], app_cfg["peers"])
 
         # without confirmation the candidate is forgotten
-        main._peer_is_master = lambda url: False
+        peer_http.is_master = lambda url, **k: False
         with open(main._candidates_file(), "w", encoding="utf-8") as f:
             json.dump(["http://bad:8000"], f)
         main._promote_candidates()
@@ -5832,7 +5832,7 @@ def gossip_tests():
         app_cfg["peers"] = ["http://p1:8000"]
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p1:8000")
-        main._peer_is_master = lambda url: True
+        peer_http.is_master = lambda url, **k: True
         main._ask_get_masters = lambda sources: ["http://new:8000"]
         added = main._gossip_peers()
         check("gossip: with too few alive, adds from get_masters",
@@ -5848,16 +5848,16 @@ def gossip_tests():
             def json():
                 return {"element": "Cu"}
 
-        old_get = main._peer_get
+        old_get = peer_http.get
         old_bad = dict(bad_peers)
-        main._peer_get = lambda *a, **k: _PingResp()
+        peer_http.get = lambda *a, **k: _PingResp()
         app_cfg["peers"] = ["http://a:8000", "http://b:8000"]
         main._PEER_STATE.clear()
         bad_peers.clear()
         try:
             res = main._ping_peers()
         finally:
-            main._peer_get = old_get
+            peer_http.get = old_get
             bad_peers.update(old_bad)
         check("gossip: the ping marks live peers",
               res["alive"] == 2
@@ -5901,7 +5901,7 @@ def gossip_tests():
         finally:
             worker._http = saved_http
     finally:
-        main._peer_is_master = saved_promote
+        peer_http.is_master = saved_promote
         main._ask_get_masters = saved_ask
         app_cfg["results_root"] = saved_results
         app_cfg["peers"] = saved_peers

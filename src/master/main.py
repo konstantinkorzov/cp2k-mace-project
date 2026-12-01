@@ -2619,24 +2619,6 @@ def _peer_client():
         return _PEER_CLIENT
 
 
-def _peer_get(url: str, params=None, timeout: float = PEER_TIMEOUT):
-    if not netpolicy.peer_url_ok(url):
-        raise ValueError("admin path is forbidden for a peer")
-    client = _peer_client()
-    if client is None:
-        return requests.get(url, params=params, timeout=timeout)
-    return client.get(url, params=params, timeout=timeout)
-
-
-def _peer_post(url: str, json_body=None, timeout: float = PEER_TIMEOUT):
-    if not netpolicy.peer_url_ok(url):
-        raise ValueError("admin path is forbidden for a peer")
-    client = _peer_client()
-    if client is None:
-        return requests.post(url, json=json_body, timeout=timeout)
-    return client.post(url, json=json_body, timeout=timeout)
-
-
 def _collect_peers(args) -> list[str]:
     from dftnet.core import netpolicy
 
@@ -3200,7 +3182,7 @@ def _is_fork_conflict(text: str) -> bool:
 def sync_from_peer(peer: str) -> dict:
     peer = _normalize_peer(peer)
     try:
-        r = _peer_get(f"{peer}/chain/height")
+        r = peer_http.get(f"{peer}/chain/height", client=_peer_client())
         r.raise_for_status()
         info = r.json()
     except Exception as e:  # noqa: BLE001
@@ -3260,25 +3242,6 @@ def sync_from_peer(peer: str) -> dict:
         _sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
             "budget_exceeded": budget_exceeded}
-
-
-def _peer_is_master(url: str) -> bool:
-    """Is there really our master at the address? (signed /secure/hello)
-
-    A gossip address comes from a foreign node. To avoid turning the master into
-    an SSRF client to an arbitrary internal service, we require the self-signature
-    of the node key: a foreign service will not provide it. The address must be
-    http(s) and not link-local/metadata (see netpolicy).
-    """
-    if secure is None:
-        return False                 # cannot verify without transport
-    try:
-        r = _peer_get(f"{url}/secure/hello", timeout=5)
-        if r.status_code != 200:
-            return False
-        return secure.verify_hello(r.json() or {}) is None
-    except Exception:  # noqa: BLE001
-        return False
 
 
 # Peer liveness: address -> {last_ok, fails}. In memory: after a restart
@@ -3359,7 +3322,8 @@ def _ping_peers() -> dict:
 
     def one(peer):
         try:
-            r = _peer_get(f"{peer}/chain/height", timeout=5)
+            r = peer_http.get(f"{peer}/chain/height", timeout=5,
+                              client=_peer_client())
             if r.status_code == 200 and (r.json() or {}).get("element") == CONFIG["element"]:
                 return peer, True
         except Exception:  # noqa: BLE001
@@ -3444,7 +3408,7 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
             continue
         if not netpolicy.url_allowed(normalized):
             continue
-        if _peer_is_master(normalized):
+        if peer_http.is_master(normalized, client=_peer_client(), secure=secure):
             added.append(normalized)
             known.add(normalized)
             _peer_mark_ok(normalized)
@@ -3464,15 +3428,17 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
     for peer in sources:
         urls = []
         try:
-            r = _peer_get(f"{peer}/get_masters", timeout=5,
-                          params={"element": CONFIG["element"],
-                                  "limit": MAX_GOSSIP_ADD})
+            r = peer_http.get(f"{peer}/get_masters", timeout=5,
+                              params={"element": CONFIG["element"],
+                                      "limit": MAX_GOSSIP_ADD},
+                              client=_peer_client())
             body = (r.json() or {}) if r.status_code == 200 else {}
             if "masters" in body:
                 urls = list(body.get("masters") or [])
             else:
                 # an old master without get_masters - ask /peers
-                r = _peer_get(f"{peer}/peers", timeout=5)
+                r = peer_http.get(f"{peer}/peers", timeout=5,
+                                  client=_peer_client())
                 urls = list((r.json() or {}).get("peers") or [])
         except Exception:  # noqa: BLE001
             continue
@@ -3531,7 +3497,7 @@ def _gossip_peers() -> list[str]:
                 break
             if url in known or url in added or url in candidates:
                 continue
-            if _peer_is_master(url):
+            if peer_http.is_master(url, client=_peer_client(), secure=secure):
                 added.append(url)
                 _peer_mark_ok(url)
             elif len(candidates) < MAX_GOSSIP_CANDIDATES:
@@ -3597,7 +3563,9 @@ def _peer_heights() -> list[tuple[str, int]]:
 
     def one(peer):
         try:
-            r = _peer_get(f"{peer}/chain/height", timeout=PEER_HEIGHTS_TIMEOUT)
+            r = peer_http.get(f"{peer}/chain/height",
+                              timeout=PEER_HEIGHTS_TIMEOUT,
+                              client=_peer_client())
             r.raise_for_status()
             info = r.json()
         except Exception:  # noqa: BLE001
@@ -3663,9 +3631,10 @@ def catch_up_chain(max_rounds: int = MAX_CATCHUP_ROUNDS) -> dict:
 def _announce_to_peers(height: int):
     for peer in list(CONFIG.get("peers") or []):
         try:
-            _peer_post(f"{_normalize_peer(peer)}/chain/announce",
-                       json_body={"height": height, "element": CONFIG["element"]},
-                       timeout=5)
+            peer_http.post(f"{_normalize_peer(peer)}/chain/announce",
+                           json_body={"height": height,
+                                      "element": CONFIG["element"]},
+                           timeout=5, client=_peer_client())
         except Exception:  # noqa: BLE001
             pass
 
@@ -4209,7 +4178,8 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
                                       "no link-local/metadata)"))
     from urllib.parse import urlparse
     host = urlparse(url).hostname or ""
-    if host not in ("127.0.0.1", "localhost", "::1") and not _peer_is_master(url):
+    if host not in ("127.0.0.1", "localhost", "::1") and not peer_http.is_master(url, client=_peer_client(),
+                                          secure=secure):
         raise HTTPException(status_code=400,
                             detail=tr("no master with a node key signature "
                                       "responds at the address"))

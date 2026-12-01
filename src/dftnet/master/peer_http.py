@@ -7,6 +7,48 @@ because it comes from the wallet seed.
 
 import requests
 
+from typing import Any
+
+from ..core import netpolicy
+
+
+def get(url: str, params: dict | None = None, timeout: float = 10,
+        *, client: Any = None) -> Any:
+    """GET a peer URL; the signed client is used when the master has a wallet."""
+    if not netpolicy.peer_url_ok(url):
+        raise ValueError("admin path is forbidden for a peer")
+    if client is None:
+        return requests.get(url, params=params, timeout=timeout)
+    return client.get(url, params=params, timeout=timeout)
+
+
+def post(url: str, json_body: dict | None = None, timeout: float = 10,
+         *, client: Any = None) -> Any:
+    """POST to a peer URL, same admin guard as get()."""
+    if not netpolicy.peer_url_ok(url):
+        raise ValueError("admin path is forbidden for a peer")
+    if client is None:
+        return requests.post(url, json=json_body, timeout=timeout)
+    return client.post(url, json=json_body, timeout=timeout)
+
+
+def is_master(url: str, *, client: Any, secure: Any, timeout: float = 5) -> bool:
+    """Is there really our master at the address? (signed /secure/hello)
+
+    A gossip address comes from a foreign node. To avoid turning the master into
+    an SSRF client to an arbitrary internal service, we require the self-signature
+    of the node key: a foreign service will not provide it.
+    """
+    if secure is None:
+        return False                 # cannot verify without transport
+    try:
+        r = get(f"{url}/secure/hello", timeout=timeout, client=client)
+        if r.status_code != 200:
+            return False
+        return secure.verify_hello(r.json() or {}) is None
+    except Exception:  # noqa: BLE001
+        return False
+
 
 def fetch_block(peer: str, seq: int, *, limit_bytes: int,
                 timeout: float = 120) -> bytes | None:
