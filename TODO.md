@@ -192,7 +192,15 @@ src/entrypoints/     # тонкие запускалки
       (**сделано**, коммит 1a66cd3, baseline 1a0a957): чистые части —
       `resolve_species`, `state_file`, `restart_consistency`, `verdict_payload`,
       `report_run`; функция теперь ≤ 150 строк, функций > 150 в `main` — 3. 
-- [ ] `_main_impl` (175) → `app.py` (сборка FastAPI) + `cli.py` (аргументы).
+- [x] `_main_impl` (174→31) → фазовые шаги
+      (**сделано**, коммит c3fdf5c, baseline 312ef63):
+      `_bootstrap_config`, `_open_wallet`, `_check_chain_at_startup`,
+      `_check_runtime`, `_start_background_threads`,
+      `_compute_e_isolated_atom`, `_prepare_tasks`; чистые части —
+      `blocks.check_chain_integrity` и `blocks.isolated_atom_energy`.
+      Осталось из P1 здесь: перенос module-level FastAPI-приложения в `app.py`
+      и аргументов в `cli.py` (без контекста не режется — роуты держат
+      декораторы на `app`).
 - [ ] `submit_state` (116), `load_config` (107), `_persist_verified_state` (124).
 - Критерий: ни одна функция > 150 строк; `main.py` ≤ 1500 строк.
 
@@ -207,8 +215,8 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5075 строк, 23 алиаса, 23 обёртки, max 245,
-      функций > 150 — 2).
+      успешного коммита (сейчас: 5074 строки, 23 алиаса, 23 обёртки, max 245,
+      функций > 150 — 1).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
