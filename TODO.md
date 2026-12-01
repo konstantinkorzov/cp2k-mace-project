@@ -198,7 +198,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 5336 строки, 29 алиасов, 25 обёрток, max 272).
+      успешного коммита (сейчас: 5322 строки, 23 алиаса, 23 обёртки, max 272).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [ ] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
@@ -230,7 +230,22 @@ src/entrypoints/     # тонкие запускалки
       (**сделано**, коммит da40940, baseline 056e58c): обёртка и алиас
       `MIN_ATOM_DISTANCE_ANG` удалены, лимит берётся из `consensus`;
       `main` 5336 строк, обёрток 25, алиасов 29.
-- [ ] `main._blob_gc` (1), `main._expire_tasks` (4).
+- [x] `main._blob_gc` (1 тест) + весь блок blobs → `blobs.app_blobs()`
+      (**сделано**, коммит 5871866, baseline 1b8c27b): синглтон по образцу
+      `mempool.app_mempool()`; удалены `_blob_gc`, `_blobs_size` и 6 алиасов
+      (`_BLOB_USED/_BLOB_PENDING/_BLOB_LOCK` + три `_blob_mark_*`); лимиты
+      `BLOBS_*` остаются политикой узла и передаются на каждом вызове;
+      `main` 5322 строки, обёрток 23, алиасов 23.
+- [!] `main._expire_tasks` (4 теста) — **сознательно оставлена**: это не
+      обёртка-пересылка, а единственная точка сборки политики истечения
+      (lease, hard timeout, max_attempts, max_soft, failed_ids_file, trf).
+      Удаление требует либо продублировать эти 6 значений в тестах, либо унести
+      лимиты внутрь модуля — оба варианта нарушают инвариант «лимиты передаются
+      на каждом вызове» и увеличивают число мест, куда смотрит агент
+      (2 внутренних вызова получили бы по 5 строк, ratchet `main_lines` 5322→5324).
+      Правильный дом — P2: явный объект политики (`ExpiryPolicy`) в
+      `dftnet/master/tasks.py`, один на `main` и тесты; тогда `_expire_tasks`
+      становится `_TASKS.expire(now, _EXPIRY)` и удаляется без дублирования.
 - [x] Публичный вход к состоянию: `dftnet.master.state.app_state()` (коммит b8f0702).
 - [x] Тесты: ленивый прокси `master_state` и замена 178 обращений (`pending_tasks`, `active_tasks`, `completed_tasks`, `failed_tasks`, `registered_workers`, `worker_by_pubkey`, `MEMPOOL`) — тесты больше не
       читают состояние через `main`. `MEMPOOL` — через `mempool.app_mempool()`.
