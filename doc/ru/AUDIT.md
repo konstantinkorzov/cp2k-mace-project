@@ -17,7 +17,7 @@
 
 | Модуль | Что смотрели |
 |---|---|
-| `src/chain.py` | блоки, заголовок, UTXO, подписи, комиссии, coinbase, reorg |
+| `src/dftnet/chain/` | блоки, заголовок, UTXO, подписи, комиссии, coinbase, reorg |
 | `src/dftnet/protocol/crypto.py`, `wallet_store.py` | Ed25519, scrypt, шифрование ключей |
 | `src/master/main.py` | HTTP-API мастера, приём wfn, peer-синхронизация, админ-API |
 | `src/worker/worker.py` | регистрация, приём заданий, отправка результата |

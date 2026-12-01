@@ -101,7 +101,7 @@ except Exception as _e:  # noqa: BLE001
     secure = None
     print(f"[Master] ! transport encryption unavailable: {_e}")
 from dftnet.protocol import crypto
-import chain as chain_mod
+from dftnet import chain as chain_mod
 from dftnet.wallet import store as wallet_store
 from dftnet.protocol import geometry as structure_generator
 import archive_maker

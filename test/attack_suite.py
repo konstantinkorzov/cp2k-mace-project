@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 for _pkg in ("master", "worker", "wallet"):
     sys.path.insert(0, os.path.join(ROOT, "src", _pkg))
 
-import chain          # noqa: E402
+from dftnet import chain  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 

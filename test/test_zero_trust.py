@@ -113,7 +113,7 @@ def prepare_env():
     # by their previous bare names (import main, import worker, import wallet).
     # Only the modules that still live in src/ root (entry points and the chain
     # facade); everything else comes from the copied dftnet tree.
-    for rel in ("master/main.py", "master/runtime.py", "chain.py",
+    for rel in ("master/main.py", "master/runtime.py",
                 "config_loader.py", "archive_maker.py", "i18n.py"):
         shutil.copy(os.path.join(SRC, rel),
                     os.path.join(ENV, os.path.basename(rel)))
@@ -6130,7 +6130,7 @@ def run():
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
-    import chain
+    from dftnet import chain
     from dftnet.protocol import crypto
     from dftnet.wallet import store as wallet_store
     from dftnet.wallet import core as wallet

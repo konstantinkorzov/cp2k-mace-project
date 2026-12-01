@@ -498,7 +498,7 @@ consensus produces summation drift and bypasses checks). Protocol constants in
 
 **Fee is not consensus.** A transaction may pay **any** fee, including zero: consensus
 checks only "inputs >= outputs" and that the coinbase does not exceed the subsidy plus
-the block's actual fees. `DEFAULT_FEE = 100 000` in `src/chain.py` is the wallet
+the block's actual fees. `DEFAULT_FEE = 100 000` in `dftnet.chain` is the wallet
 default (`--fee`, the panel field), not a network rule. The mempool policy (evicting
 the cheapest tx when full, replacing a conflict only with a more expensive one) is also
 local: a node may change it and the block stays valid.
@@ -854,12 +854,11 @@ cp2k-mace-project/
 │   ├── dftnet/                # layered package (no other src module imports up)
 │   │   ├── core/              # money, reason codes, identity, net policy
 │   │   ├── protocol/          # wire canon, consensus, crypto, tx, block, geometry
-│   │   ├── chain/             # blocks (zip), UTXO, transactions, SQLite index
+│   │   ├── chain/             # blocks (zip), UTXO, fees, SQLite index; -m dftnet.chain
 │   │   ├── transport/         # secure envelope, HTTP client
 │   │   ├── wallet/            # keys, operations, panel adapter
 │   │   ├── worker/            # CP2K input/parsing, runner, stub
 │   │   └── master/            # state, queue, mempool, workers, blobs, API
-│   ├── chain.py               # chain facade (public API for scripts)
 │   ├── i18n.py                # translation helper (en/ru catalogues)
 │   ├── config_loader.py       # config.json loader
 │   ├── archive_maker.py       # results archive
