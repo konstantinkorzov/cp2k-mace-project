@@ -1176,7 +1176,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
     return block_assembly.write_verified_block(
         cfg=CONFIG, chain_mod=chain_mod, wallet=CONFIG.get("wallet"),
         task_data=task_data, payload=payload, verdict=verdict,
-        registered_workers=registered_workers, info=info, tr=tr,
+        registered_workers=_STATE.registered_workers, info=info, tr=tr,
         inline_max_bytes=INLINE_STATE_MAX_BYTES,
         multiplicity=acceptance.effective_multiplicity(n_atoms, CONFIG),
         drain_mempool=_drain_mempool, blob_mark_used=_blob_mark_used,
@@ -1979,21 +1979,12 @@ def _after_block_write() -> None:
             print(f"[Master] ! block announce: {e}")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
-pending_tasks = _STATE.pending_tasks        # list of unsolved structures
-active_tasks = _STATE.active_tasks          # sid -> {task, time_sent, worker_id}
-verifying_tasks = _STATE.verifying_tasks    # results being verified right now
-completed_tasks = _STATE.completed_tasks    # completed struct_ids
-failed_tasks = _STATE.failed_tasks          # finally rejected struct_ids
-
-registered_workers = _STATE.registered_workers  # worker_id -> worker record
-worker_by_pubkey = _STATE.worker_by_pubkey      # pubkey_hash -> worker_id
 # Task issuing pause (controlled by master-cli.py)
 PAUSED = False
 # The master is building/catching up the chain: no new work is accepted
 BUSY = threading.Event()
 
 # The containers are the mempool object's own; the names are the same objects.
-MEMPOOL = _MEMPOOL.txs                  # txid -> tx
 MEMPOOL_LOCK = _MEMPOOL.lock
 MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
@@ -2084,14 +2075,14 @@ def queue_status(request: Request = None):
     local = True if request is None else _is_loopback_client(request)
     with task_queue_lock:
         out = {
-            "pending": len(pending_tasks),
-            "active": len(active_tasks),
-            "verifying": len(verifying_tasks),
-            "completed": len(completed_tasks),
-            "failed": len(failed_tasks),
+            "pending": len(_STATE.pending_tasks),
+            "active": len(_STATE.active_tasks),
+            "verifying": len(_STATE.verifying_tasks),
+            "completed": len(_STATE.completed_tasks),
+            "failed": len(_STATE.failed_tasks),
             "paused": PAUSED,
             "stage": CONFIG.get("_stage_info"),
-            "workers": sorted(registered_workers.keys()),
+            "workers": sorted(_STATE.registered_workers.keys()),
             # The task returns to the queue if the worker is silent longer than this
             "worker_lease_sec": WORKER_LEASE_SEC,
         }
@@ -2103,7 +2094,7 @@ def queue_status(request: Request = None):
                     "worker_silent_sec": round(time.time() - _TASKS.worker_last_seen(info), 1),
                     "attempts": info["task"].get("attempts", 0),
                 }
-                for sid, info in active_tasks.items()
+                for sid, info in _STATE.active_tasks.items()
             }
         return out
 
@@ -2184,7 +2175,7 @@ def _drop_worker_locked(worker_id: str, reason: str) -> None:
 
 def _evict_workers_locked(now: float) -> int:
     """Frees room for new workers (see master.workers.evict)."""
-    busy = {info.get("worker_id") for info in active_tasks.values()}
+    busy = {info.get("worker_id") for info in _STATE.active_tasks.values()}
     return _WORKERS.evict(now, MAX_REGISTERED_WORKERS, WORKER_FORGET_SEC, busy,
                           _drop_worker_locked,
                           (tr("no connection"), tr("no key, master overloaded"),
@@ -2301,7 +2292,7 @@ def _watchdog_loop(interval: int = 30):
 
 @app.get("/get-task")
 def get_task(worker_id: str, session: str | None = None):
-    global pending_tasks, active_tasks, PAUSED
+    global PAUSED
     with task_queue_lock:
         # Knowing worker_id is not enough: the number is public, the session is not
         _auth_worker(worker_id, session)
@@ -2320,7 +2311,7 @@ def get_task(worker_id: str, session: str | None = None):
         limit = _task_timeout()
 
         # One task per worker: until it is submitted or times out, no new one
-        for sid, info in active_tasks.items():
+        for sid, info in _STATE.active_tasks.items():
             if info["worker_id"] == worker_id:
                 age = round(time.time() - info["time_sent"], 1)
                 return {
@@ -2330,17 +2321,17 @@ def get_task(worker_id: str, session: str | None = None):
                     "retry_after_sec": max(0, int(limit - age)),
                 }
 
-        if not pending_tasks and schedule_enabled(CONFIG):
+        if not _STATE.pending_tasks and schedule_enabled(CONFIG):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
             stage = stage_for_height(chain_mod.next_seq(CONFIG["output_dir"]) - 1, CONFIG)
             if stage["done"] < stage["blocks"]:
-                _QUEUE.refill(CONFIG, stage, len(registered_workers))
+                _QUEUE.refill(CONFIG, stage, len(_STATE.registered_workers))
 
-        if not pending_tasks:
+        if not _STATE.pending_tasks:
             return {"status": "empty", "message": tr("no tasks available")}
 
         _rate_limit("task", worker_id)
-        task = pending_tasks.pop(0)
+        task = _STATE.pending_tasks.pop(0)
         struct_id = task["struct_id"]
 
         # The MASTER builds the geometry: the worker receives ready coordinates and
@@ -2356,7 +2347,7 @@ def get_task(worker_id: str, session: str | None = None):
         try:
             issued = _issue_geometry(task)
         except Exception as e:  # noqa: BLE001
-            pending_tasks.insert(0, task)
+            _STATE.pending_tasks.insert(0, task)
             print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
             raise HTTPException(status_code=503,
                                 detail=trf("task geometry was not built: {err}",
@@ -2376,7 +2367,7 @@ def get_task(worker_id: str, session: str | None = None):
             "cfg": task_cfg_payload(CONFIG),
         }
 
-        active_tasks[struct_id] = {
+        _STATE.active_tasks[struct_id] = {
             "task": task,
             "time_sent": now,
             "worker_id": worker_id,
@@ -2391,7 +2382,7 @@ def get_task(worker_id: str, session: str | None = None):
         print(f"Worker [{worker_id}] got task {struct_id}: "
               f"n={task['n_atoms']}, dim={task['dim']}, seed={issued['seed']}, "
               f"element {CONFIG['element']} ({CONFIG['potential']})"
-              + f" | Queued: {len(pending_tasks)} | At workers: {len(active_tasks)}")
+              + f" | Queued: {len(_STATE.pending_tasks)} | At workers: {len(_STATE.active_tasks)}")
         return {"status": "ok", "task": task_payload}
 
 @app.get("/heartbeat")
@@ -2403,7 +2394,7 @@ def heartbeat(worker_id: str, session: str | None = None):
     would extend the hold on someone else task.
     """
     with task_queue_lock:
-        if worker_id not in registered_workers:
+        if worker_id not in _STATE.registered_workers:
             return {"status": "unknown",
                     "message": tr("worker is not registered")}
         try:
@@ -2413,7 +2404,7 @@ def heartbeat(worker_id: str, session: str | None = None):
         return {
             "status": "ok",
             "lease_sec": WORKER_LEASE_SEC,
-            "active": [sid for sid, info in active_tasks.items()
+            "active": [sid for sid, info in _STATE.active_tasks.items()
                        if info["worker_id"] == worker_id],
         }
 
@@ -2572,7 +2563,7 @@ def _worker_history_path() -> str:
 
 def _worker_history_key(worker_id: str) -> str:
     """Stable history key: public key hash, otherwise worker_id."""
-    rec = registered_workers.get(str(worker_id)) or {}
+    rec = _STATE.registered_workers.get(str(worker_id)) or {}
     return str(rec.get("pubkey_hash") or worker_id or "")
 
 
@@ -2677,7 +2668,7 @@ def _quota_limits() -> quotas.Limits:
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
     """Acceptance quota: worker (by path kind), IP and the whole node."""
     wid = str(worker_id)
-    ip = str((registered_workers.get(wid) or {}).get("ip") or "")
+    ip = str((_STATE.registered_workers.get(wid) or {}).get("ip") or "")
     return _QUOTA.allow(wid, kind, trusted=_worker_has_history(wid),
                         ip=ip, limits=_quota_limits())
 
@@ -2824,7 +2815,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
             raise HTTPException(status_code=403,
                                 detail=tr("ticket is invalid or expired"))
         worker_id = resolved
-        rec = registered_workers.get(worker_id)
+        rec = _STATE.registered_workers.get(worker_id)
         if not rec:
             raise HTTPException(status_code=400,
                                 detail=tr("unknown worker"))
@@ -2952,7 +2943,7 @@ def submit_result(result: TaskResult):
 
     # ---------- ready result from a worker (the task was at another master) ----------
     if result.ready:
-        if w_id not in registered_workers:
+        if w_id not in _STATE.registered_workers:
             raise HTTPException(status_code=400,
                                 detail=tr("unknown worker - call "
                                           "/register-worker first"))
@@ -2963,7 +2954,7 @@ def submit_result(result: TaskResult):
         # worker_id comes only from the verified session: otherwise the request
         # body reassigns the reward and frame attribution to another worker.
         payload["worker_id"] = str(w_id)
-        if sid in completed_tasks:
+        if sid in _STATE.completed_tasks:
             return {"status": "accepted", "kept": "already", "energy_ev": None}
 
         # The frame must be work for the HEAD of this master: the pair (prev_id, nonce)
@@ -2994,7 +2985,7 @@ def submit_result(result: TaskResult):
         payload["seed"] = issued["seed"]
         payload.setdefault("species", issued["species"])
         block_info: dict = {}
-        verifying_tasks.add(sid)
+        _STATE.verifying_tasks.add(sid)
         try:
             try:
                 with _verify_slot():
@@ -3003,10 +2994,10 @@ def submit_result(result: TaskResult):
                                                    issued=issued,
                                                    quota_kind=None)
             except _VerifyBusy as busy:
-                verifying_tasks.discard(sid)
+                _STATE.verifying_tasks.discard(sid)
                 _ready_unmark(key)     # the attempt did not happen - do not burn the quota
                 return {"status": "busy", "reason": str(busy)}
-            verifying_tasks.discard(sid)
+            _STATE.verifying_tasks.discard(sid)
             if not verdict["valid"]:
                 # The refusal is proven by verification - no point repeating it: remember
                 # the reason so a retry does not run CP2K and generation again.
@@ -3036,7 +3027,7 @@ def submit_result(result: TaskResult):
                                                block_info=block_info, sync=cu)
                 has_block = bool(block_info.get("block"))
                 if has_block:
-                    active_tasks.pop(sid, None)
+                    _STATE.active_tasks.pop(sid, None)
                     _mark_completed(sid)
 
             if not has_block:
@@ -3064,17 +3055,17 @@ def submit_result(result: TaskResult):
             return resp
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            verifying_tasks.discard(sid)
+            _STATE.verifying_tasks.discard(sid)
             if not block_info.get("block"):
                 _ready_unmark(key)     # no block - let the worker retry
             return {"status": "error", "reason": str(e)}
 
     # ---------- normal path: the task was issued by this master ----------
     with task_queue_lock:
-        if sid not in active_tasks:
+        if sid not in _STATE.active_tasks:
             print(f"[Master] Got a result for an unknown or expired task {sid} from worker {w_id}")
             return {"status": "not_found"}
-        info = active_tasks[sid]
+        info = _STATE.active_tasks[sid]
         task_data = info["task"]
 
         # The master is building the chain: the work is not accepted, but the task is NOT
@@ -3084,11 +3075,11 @@ def submit_result(result: TaskResult):
                   f"busy reply; will return on timeout {_task_timeout()} s")
             return {"status": "busy", "reason": "master is syncing"}
 
-        active_tasks.pop(sid)
-        verifying_tasks.add(sid)
+        _STATE.active_tasks.pop(sid)
+        _STATE.verifying_tasks.add(sid)
         if info["worker_id"] != w_id:
             # The task was issued to another worker - the result is not accepted
-            verifying_tasks.discard(sid)
+            _STATE.verifying_tasks.discard(sid)
             _requeue_or_fail(task_data, trf("result from a foreign worker "
                                            "{wid}", wid=w_id))
             print(f"[Master] FAIL {w_id} sent a result for task {sid}, "
@@ -3103,7 +3094,7 @@ def submit_result(result: TaskResult):
                                           chain_mod.next_seq(CONFIG["output_dir"]))
             if info["prev_id"] != tip:
                 with task_queue_lock:
-                    verifying_tasks.discard(sid)
+                    _STATE.verifying_tasks.discard(sid)
                     _requeue_or_fail(task_data, tr("the chain head changed"))
                 return {"status": "rejected", "reason": "stale head"}
 
@@ -3122,7 +3113,7 @@ def submit_result(result: TaskResult):
             kind = (kind if isinstance(kind, str) and kind in SOFT_REASON_KINDS
                     else "task")
             with task_queue_lock:
-                verifying_tasks.discard(sid)
+                _STATE.verifying_tasks.discard(sid)
                 _requeue_or_fail(task_data, f"worker failure ({kind}): {reason}",
                                  count_attempt=kind not in SOFT_REASON_KINDS)
             return {"status": "rejected", "reason": reason, "reason_kind": kind}
@@ -3142,7 +3133,7 @@ def submit_result(result: TaskResult):
                                                quota_kind="normal")
         except _VerifyBusy as busy:
             with task_queue_lock:
-                verifying_tasks.discard(sid)
+                _STATE.verifying_tasks.discard(sid)
                 _requeue_or_fail(task_data, tr("master is busy verifying"))
             return {"status": "busy", "reason": str(busy)}
         persist = _persist_verified_state
@@ -3151,7 +3142,7 @@ def submit_result(result: TaskResult):
         cu = _catch_up_quick()
 
         with task_queue_lock:
-            verifying_tasks.discard(sid)
+            _STATE.verifying_tasks.discard(sid)
             if verdict["valid"]:
                 # The head may have changed while verification ran (minutes to hours):
                 # a block on the old prev_id cannot be built - return the task.
@@ -3168,7 +3159,7 @@ def submit_result(result: TaskResult):
                     # The frame is in the dataset, but there is no block - the reward was not paid.
                     # Do not present it as accepted: the worker must see the work was not credited
                     # (audit 6, F7).
-                    completed_tasks.discard(sid)
+                    _STATE.completed_tasks.discard(sid)
                     _requeue_or_fail(task_data, trf(
                         "block not assembled: {reason}",
                         reason=block_info.get("reason")))
@@ -3200,7 +3191,7 @@ def submit_result(result: TaskResult):
     except Exception as e:
         traceback.print_exc()
         with task_queue_lock:
-            verifying_tasks.discard(sid)
+            _STATE.verifying_tasks.discard(sid)
             _requeue_or_fail(task_data, f"master verification error: {e}")
         return {"status": "error", "reason": str(e)}
 
@@ -3959,9 +3950,9 @@ def _requeue_orphan_txs(txs: list[dict]) -> int:
         for tx in txs:
             tid = tx.get("txid") or chain_mod.txid_of(tx)
             tx["txid"] = tid
-            if tid in MEMPOOL:
+            if tid in _MEMPOOL.txs:
                 continue
-            if (len(MEMPOOL) >= MEMPOOL_MAX_TX
+            if (len(_MEMPOOL.txs) >= MEMPOOL_MAX_TX
                     or _mempool_bytes_locked() >= MEMPOOL_MAX_BYTES):
                 dropped += 1
                 continue
@@ -4603,7 +4594,7 @@ def tx_submit(req: TxSubmit, request: Request = None):
     # (audit-17, M-1).
     known_tid = chain_mod.txid_of(tx)
     with MEMPOOL_LOCK:
-        if known_tid in MEMPOOL and MEMPOOL[known_tid] == tx:
+        if known_tid in _MEMPOOL.txs and _MEMPOOL.txs[known_tid] == tx:
             return {"status": "accepted", "txid": known_tid}
     conf = int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS))
     # A view, not a dict: /tx/submit needs outputs of this transaction only.
@@ -4626,12 +4617,12 @@ def tx_submit(req: TxSubmit, request: Request = None):
     evicted = None
     with MEMPOOL_LOCK:
         # 1) Conflict (same input): only a more expensive tx may replace it.
-        clash = [t for t, other in MEMPOOL.items()
+        clash = [t for t, other in _MEMPOOL.txs.items()
                  if other is not tx and (_tx_input_keys(other) & keys)]
         if clash:
             old_fee = 0
             for t in clash:
-                f = chain_mod.tx_fee_safe(MEMPOOL[t], utxo)
+                f = chain_mod.tx_fee_safe(_MEMPOOL.txs[t], utxo)
                 old_fee += max(0, f or 0)
             if fee <= old_fee:
                 return {"status": "rejected",
@@ -4646,11 +4637,11 @@ def tx_submit(req: TxSubmit, request: Request = None):
         # fits; conflicting ones go away by themselves (audit-13, M-2).
         size = chain_mod.tx_wire_size(tx)
         evicted = None
-        while tid not in MEMPOOL and (
-                len(MEMPOOL) - len(clash) >= MEMPOOL_MAX_TX
+        while tid not in _MEMPOOL.txs and (
+                len(_MEMPOOL.txs) - len(clash) >= MEMPOOL_MAX_TX
                 or _mempool_bytes_locked() + size > MEMPOOL_MAX_BYTES):
             cheapest_tid, cheapest_fee = None, None
-            for t, other in MEMPOOL.items():
+            for t, other in _MEMPOOL.txs.items():
                 if t in clash:
                     continue
                 f = chain_mod.tx_fee_safe(other, utxo)
@@ -4694,7 +4685,7 @@ def tx_mempool(request: Request = None, full: int = 0):
                             detail=trf("too many requests: at most {n} "
                                        "per minute", n=CHAIN_READ_PER_MIN))
     with MEMPOOL_LOCK:
-        txs = [dict(tx) for tx in MEMPOOL.values()]
+        txs = [dict(tx) for tx in _MEMPOOL.txs.values()]
     txs.sort(key=lambda t: t.get("txid") or "")
     out = {"count": len(txs), "txids": [t.get("txid") for t in txs]}
     # Locality is checked by the same _is_loopback_client as everywhere: otherwise
@@ -4930,16 +4921,16 @@ class ConfigUpdate(BaseModel):
 def admin_status(token: str | None = None):
     _check_admin(token)
     with task_queue_lock:
-        active_by_worker = {info["worker_id"]: sid for sid, info in active_tasks.items()}
+        active_by_worker = {info["worker_id"]: sid for sid, info in _STATE.active_tasks.items()}
         workers = []
-        for wid, rec in sorted(registered_workers.items()):
+        for wid, rec in sorted(_STATE.registered_workers.items()):
             sid = active_by_worker.get(wid)
             workers.append({
                 "worker_id": wid,
                 "name": rec.get("name"),
                 "pubkey": (rec.get("pubkey_hash") or "")[:16],
                 "active_task": sid,
-                "age_sec": (round(time.time() - active_tasks[sid]["time_sent"], 1)
+                "age_sec": (round(time.time() - _STATE.active_tasks[sid]["time_sent"], 1)
                             if sid else None),
                 "last_seen_sec": (round(time.time() - rec["last_seen"], 1)
                                   if rec.get("last_seen") else None),
@@ -4948,11 +4939,11 @@ def admin_status(token: str | None = None):
             "paused": PAUSED,
             "element": CONFIG["element"],
             "potential": CONFIG["potential"],
-            "pending": len(pending_tasks),
-            "active": len(active_tasks),
-            "verifying": len(verifying_tasks),
-            "completed": len(completed_tasks),
-            "failed": len(failed_tasks),
+            "pending": len(_STATE.pending_tasks),
+            "active": len(_STATE.active_tasks),
+            "verifying": len(_STATE.verifying_tasks),
+            "completed": len(_STATE.completed_tasks),
+            "failed": len(_STATE.failed_tasks),
             "workers": workers,
             "config": {k: CONFIG.get(k) for k in ADMIN_SETTINGS},
         }
@@ -5193,7 +5184,6 @@ def main():
 
 
 def _main_impl():
-    global pending_tasks
 
     # Before anything else: without encryption we do not open to the network (audit, H1).
     _check_secure_transport()
@@ -5206,7 +5196,7 @@ def _main_impl():
         print("[Master] ! password passed via --password: it is visible in ps and "
               "/proc/<pid>/cmdline. Use MASTER_PASSWORD.")
 
-    global CONFIG, pending_tasks, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
+    global CONFIG, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")
     if results_dir:
         CONFIG = load_config(CONFIG_PATH, results_root=results_dir)
@@ -5347,14 +5337,14 @@ def _main_impl():
 
     failed_ids = _load_id_set(CONFIG["failed_ids_file"])
     with task_queue_lock:
-        failed_tasks.update(failed_ids)
+        _STATE.failed_tasks.update(failed_ids)
 
     _sync_stage("start")
     stage = CONFIG["_stage_info"]
     print(f"[Master] Schedule: stage {stage['stage']}, cluster n={stage['n_atoms']}, "
           f"{stage['blocks']} blocks per stage ({stage['done']} done)")
     with task_queue_lock:
-        print(f"[Server] Queue filled. Total tasks: {len(pending_tasks)}")
+        print(f"[Server] Queue filled. Total tasks: {len(_STATE.pending_tasks)}")
     print(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...")
 
     server_thread = threading.Thread(target=run_fastapi_server, args=(port,), daemon=True)
