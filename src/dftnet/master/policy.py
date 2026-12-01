@@ -1,0 +1,167 @@
+"""Node policy: cluster limits and the automatic concurrency.
+
+Everything here is POLICY, not consensus: how many workers a node remembers, how
+many CP2K checks it runs at once and per hour, how many requests per minute per
+IP. A cluster raises the values through config.json -> "cluster"; env wins over
+the file (convenient for docker -e). Nothing is cached: the caller passes the
+live config on every call, so a restart or an admin change is picked up.
+"""
+
+import os
+from typing import Any
+
+NEW_KEY_READY_PER_HOUR = 2         # new key: ready path (foreign frames)
+NEW_KEY_VERIFY_PER_HOUR = 2        # new key: own tasks
+NEW_KEY_TOTAL_PER_HOUR = 15        # all new keys together (~25% of the node budget)
+NEW_KEY_IP_PER_HOUR = 4            # new keys from one IP
+
+CLUSTER_LIMIT_DEFAULTS = {
+    "max_registered_workers": 200,
+    "reg_limit_per_ip": 60,
+    "verify_max_concurrent": 0,       # 0 - auto by CPU/RAM
+    "verify_quota_per_hour": 40,
+    "ready_quota_per_hour": 12,
+    "ready_quota_total_per_hour": 60,
+    "ready_quota_per_ip_per_hour": 24,
+    "new_key_ready_per_hour": NEW_KEY_READY_PER_HOUR,
+    "new_key_verify_per_hour": NEW_KEY_VERIFY_PER_HOUR,
+    "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR,
+    "new_key_ip_per_hour": NEW_KEY_IP_PER_HOUR,
+    "tx_submit_per_min": 60,
+    "chain_read_per_min": 120,
+    "peers_per_min": 30,
+}
+
+
+CLUSTER_ENV = {
+    "max_registered_workers": "MASTER_MAX_WORKERS",
+    "reg_limit_per_ip": "MASTER_REG_LIMIT_PER_IP",
+    "verify_max_concurrent": "MASTER_VERIFY_CONCURRENCY",
+    "verify_quota_per_hour": "MASTER_VERIFY_QUOTA_PER_HOUR",
+    "ready_quota_per_hour": "MASTER_READY_QUOTA_PER_HOUR",
+    "ready_quota_total_per_hour": "MASTER_READY_QUOTA_TOTAL_PER_HOUR",
+    "ready_quota_per_ip_per_hour": "MASTER_READY_QUOTA_PER_IP",
+    "new_key_ready_per_hour": "MASTER_NEW_KEY_READY_PER_HOUR",
+    "new_key_verify_per_hour": "MASTER_NEW_KEY_VERIFY_PER_HOUR",
+    "new_key_total_per_hour": "MASTER_NEW_KEY_TOTAL_PER_HOUR",
+    "new_key_ip_per_hour": "MASTER_NEW_KEY_IP_PER_HOUR",
+    "tx_submit_per_min": "MASTER_TX_PER_MIN",
+    "chain_read_per_min": "MASTER_CHAIN_PER_MIN",
+    "peers_per_min": "MASTER_PEERS_PER_MIN",
+}
+
+
+CLUSTER_EXECUTION_ENV = {
+    "mpi_ranks": "MASTER_MPI_RANKS",
+    "omp_threads": "MASTER_OMP_THREADS",
+    "print_level": "MASTER_PRINT_LEVEL",
+}
+
+
+def cluster_section(cfg: dict, name: str) -> dict:
+    """One block of config.json -> "cluster" (empty when absent)."""
+    raw = cfg.get("cluster")
+    if not isinstance(raw, dict):
+        return {}
+    part = raw.get(name)
+    return part if isinstance(part, dict) else {}
+
+
+def cluster_int(cfg: dict, name: str) -> int:
+    """Limit value: env -> config.json -> default."""
+    env = CLUSTER_ENV.get(name)
+    if env:
+        raw = os.environ.get(env)
+        if raw not in (None, ""):
+            try:
+                return int(raw)
+            except ValueError:
+                print(f"[Master] ! {env}={raw!r} is not a number, taking config.json")
+    value = cluster_section(cfg, "limits").get(name)
+    try:
+        return int(value) if value is not None else int(CLUSTER_LIMIT_DEFAULTS[name])
+    except (TypeError, ValueError):
+        return int(CLUSTER_LIMIT_DEFAULTS[name])
+
+
+def cgroup_memory_bytes() -> int | None:
+    """Container memory limit (cgroup v2, then v1), if set.
+
+    /proc/meminfo in a container shows HOST RAM, so auto-concurrency on a node
+    with a 4 GB limit started N runs of 6.5 GB each and died on OOM
+    (audit 19, L-07).
+    """
+    for path in ("/sys/fs/cgroup/memory.max",
+                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+        except OSError:
+            continue
+        if raw in ("", "max"):
+            continue
+        try:
+            value = int(raw)
+        except ValueError:
+            continue
+        if 0 < value < (1 << 60):
+            return value
+    return None
+
+
+def auto_concurrency() -> int:
+    """How many CP2K checks to run at once when not set.
+
+    One check at n=2 takes ~6.5 GB RSS and a noticeable share of cores, so
+    "as many as fit into memory" is a bad heuristic: take the minimum of RAM
+    headroom (7 GB per run) and CPU (8 cores per run).
+    """
+    cores = os.cpu_count() or 1
+    ram_gb = 0
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    ram_gb = int(line.split()[1]) // (1024 * 1024)
+                    break
+    except (OSError, ValueError):
+        ram_gb = 0
+    limit = cgroup_memory_bytes()
+    if limit:
+        limit_gb = max(1, limit // (1024 ** 3))
+        ram_gb = min(ram_gb, limit_gb) if ram_gb else limit_gb
+    by_cpu = max(1, cores // 8)
+    by_ram = max(1, ram_gb // 7) if ram_gb else by_cpu
+    return max(1, min(by_cpu, by_ram))
+
+def resolve_limits(cfg: dict) -> dict:
+    """Every node limit for this config: env -> config.json -> default.
+
+    Concurrency 0 means "auto": the value is derived from CPU and memory, and
+    the caller recreates its semaphore with the result.
+    """
+    limits = {name: cluster_int(cfg, name) for name in CLUSTER_LIMIT_DEFAULTS}
+    conc = limits["verify_max_concurrent"]
+    auto = conc <= 0
+    if auto:
+        conc = auto_concurrency()
+    limits["verify_max_concurrent"] = max(1, int(conc))
+    limits["auto"] = auto
+    limits["execution"] = resolve_execution(cfg)
+    return limits
+
+
+def resolve_execution(cfg: dict) -> dict:
+    """master execution settings (mpi_ranks / omp_threads / print_level)."""
+    section = cluster_section(cfg, "execution")
+    out: dict[str, Any] = {}
+    for key, env_name in CLUSTER_EXECUTION_ENV.items():
+        raw = os.environ.get(env_name)
+        value = raw if raw not in (None, "") else section.get(key)
+        if value is None:
+            continue
+        try:
+            out[key] = str(value) if key == "print_level" else int(value)
+        except (TypeError, ValueError):
+            print(f"[Master] ! cluster.execution.{key}={value!r} - skipping")
+    return out

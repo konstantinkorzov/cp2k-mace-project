@@ -94,6 +94,7 @@ from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
 from dftnet.master import frames
 from dftnet.master import peer_http
+from dftnet.master import policy as node_policy
 from dftnet.master import peers as peer_liveness
 from dftnet.master import reorg
 from dftnet.master import sync
@@ -188,10 +189,10 @@ VERIFY_QUOTA_PER_HOUR = 40         # per worker (node budget - READY_QUOTA_TOTAL
 # IP = 40% of the node). A key without history gets a small window and a small
 # shared pool - the rest stays for keys with history. History is accepted work
 # (workers_history.json, +1 per block written into the chain).
-NEW_KEY_READY_PER_HOUR = 2         # new key: ready path (foreign frames)
-NEW_KEY_VERIFY_PER_HOUR = 2        # new key: own tasks
-NEW_KEY_TOTAL_PER_HOUR = 15        # all new keys together (~25% of the node budget)
-NEW_KEY_IP_PER_HOUR = 4            # new keys from one IP
+# Sybil budgets of new keys live with the rest of the node policy; the admin API
+# can raise them, so they stay assignable module globals here.
+from dftnet.master.policy import (NEW_KEY_IP_PER_HOUR, NEW_KEY_READY_PER_HOUR,
+                                  NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR)
 WORKER_HISTORY_MIN = 1             # accepted jobs before the full quota
 # How many CP2K checks run at once. On a node with 2-4 GB RAM and one free key,
 # ten concurrent checks mean OOM, not just CPU (audit 6, F2).
@@ -1122,171 +1123,6 @@ def _consume_state_ticket(ticket: str) -> str | None:
 # CP2K checks to run at once and per hour, how many requests per minute per IP.
 # This is node POLICY, not consensus: a cluster raises the values, a laptop keeps
 # the defaults. env wins over config.json (convenient for docker -e).
-CLUSTER_LIMIT_DEFAULTS = {
-    "max_registered_workers": 200,
-    "reg_limit_per_ip": 60,
-    "verify_max_concurrent": 0,       # 0 - auto by CPU/RAM
-    "verify_quota_per_hour": 40,
-    "ready_quota_per_hour": 12,
-    "ready_quota_total_per_hour": 60,
-    "ready_quota_per_ip_per_hour": 24,
-    "new_key_ready_per_hour": NEW_KEY_READY_PER_HOUR,
-    "new_key_verify_per_hour": NEW_KEY_VERIFY_PER_HOUR,
-    "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR,
-    "new_key_ip_per_hour": NEW_KEY_IP_PER_HOUR,
-    "tx_submit_per_min": 60,
-    "chain_read_per_min": 120,
-    "peers_per_min": 30,
-}
-CLUSTER_ENV = {
-    "max_registered_workers": "MASTER_MAX_WORKERS",
-    "reg_limit_per_ip": "MASTER_REG_LIMIT_PER_IP",
-    "verify_max_concurrent": "MASTER_VERIFY_CONCURRENCY",
-    "verify_quota_per_hour": "MASTER_VERIFY_QUOTA_PER_HOUR",
-    "ready_quota_per_hour": "MASTER_READY_QUOTA_PER_HOUR",
-    "ready_quota_total_per_hour": "MASTER_READY_QUOTA_TOTAL_PER_HOUR",
-    "ready_quota_per_ip_per_hour": "MASTER_READY_QUOTA_PER_IP",
-    "new_key_ready_per_hour": "MASTER_NEW_KEY_READY_PER_HOUR",
-    "new_key_verify_per_hour": "MASTER_NEW_KEY_VERIFY_PER_HOUR",
-    "new_key_total_per_hour": "MASTER_NEW_KEY_TOTAL_PER_HOUR",
-    "new_key_ip_per_hour": "MASTER_NEW_KEY_IP_PER_HOUR",
-    "tx_submit_per_min": "MASTER_TX_PER_MIN",
-    "chain_read_per_min": "MASTER_CHAIN_PER_MIN",
-    "peers_per_min": "MASTER_PEERS_PER_MIN",
-}
-CLUSTER_EXECUTION_ENV = {
-    "mpi_ranks": "MASTER_MPI_RANKS",
-    "omp_threads": "MASTER_OMP_THREADS",
-    "print_level": "MASTER_PRINT_LEVEL",
-}
-
-
-def _cluster_section(name: str) -> dict:
-    raw = CONFIG.get("cluster")
-    if not isinstance(raw, dict):
-        return {}
-    part = raw.get(name)
-    return part if isinstance(part, dict) else {}
-
-
-def _cluster_int(name: str) -> int:
-    """Limit value: env -> config.json -> default."""
-    env = CLUSTER_ENV.get(name)
-    if env:
-        raw = os.environ.get(env)
-        if raw not in (None, ""):
-            try:
-                return int(raw)
-            except ValueError:
-                print(f"[Master] ! {env}={raw!r} is not a number, taking config.json")
-    value = _cluster_section("limits").get(name)
-    try:
-        return int(value) if value is not None else int(CLUSTER_LIMIT_DEFAULTS[name])
-    except (TypeError, ValueError):
-        return int(CLUSTER_LIMIT_DEFAULTS[name])
-
-
-def _cgroup_memory_bytes() -> int | None:
-    """Container memory limit (cgroup v2, then v1), if set.
-
-    /proc/meminfo in a container shows HOST RAM, so auto-concurrency on a node
-    with a 4 GB limit started N runs of 6.5 GB each and died on OOM
-    (audit 19, L-07).
-    """
-    for path in ("/sys/fs/cgroup/memory.max",
-                 "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                raw = f.read().strip()
-        except OSError:
-            continue
-        if raw in ("", "max"):
-            continue
-        try:
-            value = int(raw)
-        except ValueError:
-            continue
-        if 0 < value < (1 << 60):
-            return value
-    return None
-
-
-def _auto_concurrency() -> int:
-    """How many CP2K checks to run at once when not set.
-
-    One check at n=2 takes ~6.5 GB RSS and a noticeable share of cores, so
-    "as many as fit into memory" is a bad heuristic: take the minimum of RAM
-    headroom (7 GB per run) and CPU (8 cores per run).
-    """
-    cores = os.cpu_count() or 1
-    ram_gb = 0
-    try:
-        with open("/proc/meminfo", "r", encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("MemTotal:"):
-                    ram_gb = int(line.split()[1]) // (1024 * 1024)
-                    break
-    except (OSError, ValueError):
-        ram_gb = 0
-    limit = _cgroup_memory_bytes()
-    if limit:
-        limit_gb = max(1, limit // (1024 ** 3))
-        ram_gb = min(ram_gb, limit_gb) if ram_gb else limit_gb
-    by_cpu = max(1, cores // 8)
-    by_ram = max(1, ram_gb // 7) if ram_gb else by_cpu
-    return max(1, min(by_cpu, by_ram))
-
-
-def _apply_cluster_settings() -> dict:
-    """Applies config.json -> cluster to the global node limits."""
-    global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
-    global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
-    global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
-    global NEW_KEY_READY_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR
-    global NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_IP_PER_HOUR
-    global TX_SUBMIT_PER_MIN, CHAIN_READ_PER_MIN, PEERS_PER_MIN
-    global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
-
-    MAX_REGISTERED_WORKERS = _cluster_int("max_registered_workers")
-    REG_LIMIT_PER_IP = _cluster_int("reg_limit_per_ip")
-    VERIFY_QUOTA_PER_HOUR = _cluster_int("verify_quota_per_hour")
-    READY_QUOTA_PER_HOUR = _cluster_int("ready_quota_per_hour")
-    READY_QUOTA_TOTAL_PER_HOUR = _cluster_int("ready_quota_total_per_hour")
-    READY_QUOTA_PER_IP_PER_HOUR = _cluster_int("ready_quota_per_ip_per_hour")
-    NEW_KEY_READY_PER_HOUR = _cluster_int("new_key_ready_per_hour")
-    NEW_KEY_VERIFY_PER_HOUR = _cluster_int("new_key_verify_per_hour")
-    NEW_KEY_TOTAL_PER_HOUR = _cluster_int("new_key_total_per_hour")
-    NEW_KEY_IP_PER_HOUR = _cluster_int("new_key_ip_per_hour")
-    TX_SUBMIT_PER_MIN = _cluster_int("tx_submit_per_min")
-    CHAIN_READ_PER_MIN = _cluster_int("chain_read_per_min")
-    PEERS_PER_MIN = _cluster_int("peers_per_min")
-
-    conc = _cluster_int("verify_max_concurrent")
-    auto = conc <= 0
-    if auto:
-        conc = _auto_concurrency()
-    VERIFY_MAX_CONCURRENT = max(1, int(conc))
-    _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
-
-    # Master execution (its own verification run): local.
-    exec_cfg = _cluster_section("execution")
-    for key, env_name in CLUSTER_EXECUTION_ENV.items():
-        raw = os.environ.get(env_name)
-        value = raw if raw not in (None, "") else exec_cfg.get(key)
-        if value is None:
-            continue
-        try:
-            CONFIG[key] = (str(value) if key == "print_level" else int(value))
-        except (TypeError, ValueError):
-            print(f"[Master] ! cluster.execution.{key}={value!r} - skipping")
-
-    return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT, "auto": auto,
-            "max_registered_workers": MAX_REGISTERED_WORKERS,
-            "verify_quota_per_hour": VERIFY_QUOTA_PER_HOUR,
-            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR,
-            "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR}
-
-
 # ---------- rate limits of public routes (per IP) ----------
 # /tx/submit, /chain/block, /chain/blob, /peers are unauthenticated: any
 # host on the network could hammer them with a script, and each call cost
@@ -2952,6 +2788,42 @@ admin_routes.use(admin_routes.AdminContext(
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
         max_rounds=MAX_CATCHUP_ROUNDS),
     tr=tr, trf=trf))
+
+
+def _apply_cluster_settings() -> dict:
+    """Applies config.json -> cluster to the global node limits."""
+    global MAX_REGISTERED_WORKERS, REG_LIMIT_PER_IP
+    global VERIFY_QUOTA_PER_HOUR, READY_QUOTA_PER_HOUR
+    global READY_QUOTA_TOTAL_PER_HOUR, READY_QUOTA_PER_IP_PER_HOUR
+    global NEW_KEY_READY_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR
+    global NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_IP_PER_HOUR
+    global TX_SUBMIT_PER_MIN, CHAIN_READ_PER_MIN, PEERS_PER_MIN
+    global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
+
+    limits = node_policy.resolve_limits(CONFIG)
+    MAX_REGISTERED_WORKERS = limits["max_registered_workers"]
+    REG_LIMIT_PER_IP = limits["reg_limit_per_ip"]
+    VERIFY_QUOTA_PER_HOUR = limits["verify_quota_per_hour"]
+    READY_QUOTA_PER_HOUR = limits["ready_quota_per_hour"]
+    READY_QUOTA_TOTAL_PER_HOUR = limits["ready_quota_total_per_hour"]
+    READY_QUOTA_PER_IP_PER_HOUR = limits["ready_quota_per_ip_per_hour"]
+    NEW_KEY_READY_PER_HOUR = limits["new_key_ready_per_hour"]
+    NEW_KEY_VERIFY_PER_HOUR = limits["new_key_verify_per_hour"]
+    NEW_KEY_TOTAL_PER_HOUR = limits["new_key_total_per_hour"]
+    NEW_KEY_IP_PER_HOUR = limits["new_key_ip_per_hour"]
+    TX_SUBMIT_PER_MIN = limits["tx_submit_per_min"]
+    CHAIN_READ_PER_MIN = limits["chain_read_per_min"]
+    PEERS_PER_MIN = limits["peers_per_min"]
+    VERIFY_MAX_CONCURRENT = limits["verify_max_concurrent"]
+    _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
+    CONFIG.update(limits["execution"])
+
+    return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT,
+            "auto": limits["auto"],
+            "max_registered_workers": MAX_REGISTERED_WORKERS,
+            "verify_quota_per_hour": VERIFY_QUOTA_PER_HOUR,
+            "ready_quota_total_per_hour": READY_QUOTA_TOTAL_PER_HOUR,
+            "ready_quota_per_ip_per_hour": READY_QUOTA_PER_IP_PER_HOUR}
 
 
 def run_fastapi_server(port: int):

@@ -3800,7 +3800,7 @@ def cluster_settings_tests():
           isinstance(value, dict) and "limits" in value and "execution" in value,
           list(value or {}))
     check("R2: the block has all limits",
-          set(main.CLUSTER_LIMIT_DEFAULTS) <= set((value or {}).get("limits") or {}),
+          set(policy.CLUSTER_LIMIT_DEFAULTS) <= set((value or {}).get("limits") or {}),
           sorted((value or {}).get("limits") or {}))
     check("R2: the block has execution (mpi_ranks/omp/print)",
           {"mpi_ranks", "omp_threads", "print_level"}
@@ -3852,12 +3852,12 @@ def cluster_settings_tests():
         check("R2: env wins over config.json", main.MAX_REGISTERED_WORKERS == 11,
               main.MAX_REGISTERED_WORKERS)
 
-        auto = main._auto_concurrency()
+        auto = policy.auto_concurrency()
         check("R3: auto concurrency >= 1", auto >= 1, auto)
         check("R3: auto concurrency is at most cores/8",
               auto <= max(1, (os.cpu_count() or 1) // 8), auto)
         check("R3: verify_max_concurrent=0 means auto",
-              main.CLUSTER_LIMIT_DEFAULTS["verify_max_concurrent"] == 0)
+              policy.CLUSTER_LIMIT_DEFAULTS["verify_max_concurrent"] == 0)
     finally:
         if saved_cluster is None:
             app_cfg.pop("cluster", None)
@@ -6246,7 +6246,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6266,6 +6266,7 @@ def run():
     from dftnet.master import sync
     from dftnet.master import mempool
     from dftnet.master import peers
+    from dftnet.master import policy
     from dftnet.core import netpolicy
     import main
     import admin_routes
