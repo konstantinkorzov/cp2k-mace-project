@@ -583,9 +583,6 @@ def _master_password() -> str | None:
 # (chain.validate_header), not only the master.
 ATOM_SCHEDULE = consensus.ATOM_SCHEDULE
 
-# Dimensions alternate: bulk (3) and flat (2) structures one after another.
-DIM_CYCLE = taskqueue.DIM_CYCLE
-
 # Master run tag. Without it a restart issued n2_t00000 again,
 # and the chain could contain two blocks with the SAME struct_id
 # while they differ - the worker generates them itself - but the task id
@@ -598,8 +595,6 @@ _TASKS = task_policy.TaskPolicy(_STATE)
 
 # The scheduling policy lives in master.taskqueue (stages, task records, the
 # worker-facing task config); the run tag stays here because it is per process.
-TASK_REFILL_MIN = taskqueue.TASK_REFILL_MIN
-_task_seed = taskqueue.task_seed
 schedule_enabled = taskqueue.schedule_enabled
 stage_for_height = taskqueue.stage_for_height
 task_cfg_payload = taskqueue.task_cfg_payload
@@ -608,7 +603,6 @@ task_cfg_payload = taskqueue.task_cfg_payload
 # Geometry policy lives in master.geometry; the values are re-exported for the
 # master's own checks (tolerance) and for re-issued tasks (shift).
 GEOMETRY_RETRIES = master_geometry.GEOMETRY_RETRIES
-GEOMETRY_SHIFT = master_geometry.GEOMETRY_SHIFT
 GEOMETRY_MATCH_TOL = master_geometry.GEOMETRY_MATCH_TOL
 
 
@@ -641,9 +635,6 @@ def _load_id_set(path):
 
 
 # ---------- Helper for writing failed IDs ----------
-_mark_as_failed = task_policy.mark_as_failed
-
-
 def _check_geometry(coords: np.ndarray, n_atoms: int, cfg) -> tuple[bool, str]:
     """Cheap geometry checks (see master.geometry.check_coords)."""
     return master_geometry.check_coords(coords, n_atoms, MIN_ATOM_DISTANCE_ANG)
@@ -2008,7 +1999,6 @@ BUSY = threading.Event()
 # The containers are the mempool object's own; the names are the same objects.
 MEMPOOL = _MEMPOOL.txs                  # txid -> tx
 MEMPOOL_LOCK = _MEMPOOL.lock
-MEMPOOL_SIZES = _MEMPOOL.sizes          # txid -> wire size, for the byte cap
 MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
 # cap bounds both RAM and mempool.json (audit 13, M-2).
@@ -2070,14 +2060,6 @@ def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
 
 
 _tx_input_keys = _MEMPOOL.input_keys
-
-
-def _conflicting_txs(tx: dict) -> list[str]:
-    """Mempool txids spending the same inputs (mutually exclusive)."""
-    return _MEMPOOL.conflicts(tx, exclude=tx)
-
-
-_drop_conflicts = _MEMPOOL.drop_conflicts
 
 
 def _load_mempool() -> int:
@@ -2177,11 +2159,6 @@ def _reg_rate_ok(ip: str) -> bool:
     from one IP. Counted per IP, not per key: keys are free, IPs are not.
     """
     return _WORKERS.reg_rate_ok(ip, REG_LIMIT_PER_IP, REG_WINDOW_SEC)
-
-
-def _session_add_locked(worker_id: str) -> str:
-    """New worker session token (only sha256 is remembered, see master.workers)."""
-    return _WORKERS.session(worker_id, WORKER_SESSION_MAX)
 
 
 def _auth_worker(worker_id: str, session: str | None) -> dict:
@@ -2551,7 +2528,6 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
 _READY_LOCK = _STATE.ready_lock
 # Attempts of keys without history get separate windows (Sybil budget, M-01).
 _READY_SEEN = _STATE.ready_seen
-_READY_SEEN_MAX = state.READY_SEEN_MAX
 QUOTA_WINDOW_SEC = 3600
 QUOTA_MAX_KEYS = 4096
 
@@ -2692,8 +2668,6 @@ _QUOTA = quotas.QuotaState()
 _READY_HITS = _QUOTA.hits
 _READY_HITS_IP = _QUOTA.ip_hits
 _READY_HITS_ALL = _QUOTA.total
-_NEW_KEY_HITS_ALL = _QUOTA.new_total
-_NEW_KEY_HITS_IP = _QUOTA.new_ip
 
 
 def _quota_limits() -> quotas.Limits:
@@ -2736,10 +2710,6 @@ def _ready_quota_reason(lang: str | None = None) -> str:
                lang=lang)
 
 
-def _ready_key(prev_id: str, nonce: int) -> str:
-    return acceptance.ready_key(prev_id, nonce)
-
-
 def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
     """Key (prev_id, nonce) from a ready result without generating geometry."""
     return acceptance.ready_key_from(payload, tr)
@@ -2754,9 +2724,6 @@ _ready_mark = _STATE.ready_mark
 # must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
 # geometry (n=250 - 8 s, n=2000 - up to a minute from a free key; audit 19,
 # H-05). The cache is bounded and pruned by age, like _READY_SEEN.
-_READY_REJECTED = _STATE.ready_rejected
-_READY_REJECTED_MAX = state.READY_REJECTED_MAX
-
 _ready_rejection = _STATE.ready_rejection
 _ready_reject = _STATE.ready_reject
 _ready_unmark = _STATE.ready_unmark     # a failed acceptance is not "seen" again

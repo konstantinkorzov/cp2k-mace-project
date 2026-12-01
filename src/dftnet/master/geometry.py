@@ -17,7 +17,6 @@ from .. import chain
 from ..protocol import geometry as generator
 
 GEOMETRY_RETRIES = 5          # how many different seeds to try when generation fails
-GEOMETRY_SHIFT = 7919         # seed shift when the same task is reissued
 GEOMETRY_MATCH_TOL = 1e-6     # Å: tolerance for submitted vs issued geometry
 
 
