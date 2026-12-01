@@ -25,6 +25,21 @@ def _require(cfg, keys):
             raise SystemExit(f"{key!r} is missing in config.json")
 
 
+_APP_CONFIG: dict | None = None
+
+
+def app_config() -> dict:
+    """The master's working config (the live object, not a copy).
+
+    Filled once by load() at startup and then mutated in place: paths from the
+    CLI, peers from the network, limits from the admin API. Callers hold the same
+    dict, so a change is visible everywhere.
+    """
+    if _APP_CONFIG is None:
+        raise RuntimeError("config is not loaded yet")
+    return _APP_CONFIG
+
+
 def load(cfg, results_root: str, *, tr, log=print):
     """Fill cfg with every derived value for this system.
 
@@ -140,4 +155,6 @@ def load(cfg, results_root: str, *, tr, log=print):
     cfg["status_file"] = os.path.join(root, "main.status.json")
     cfg["archive_file"] = os.path.join(root, "artifacts.zip")
 
+    global _APP_CONFIG
+    _APP_CONFIG = cfg
     return cfg

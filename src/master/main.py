@@ -2163,7 +2163,7 @@ _WORKER_HISTORY_MAX = 5000          # memory and file cap
 
 
 def _worker_history_path() -> str:
-    return os.path.join(RESULTS_ROOT, "workers_history.json")
+    return os.path.join(CONFIG["results_root"], "workers_history.json")
 
 
 def _worker_history_key(worker_id: str) -> str:
@@ -2622,7 +2622,7 @@ def _peer_client():
                 latest = wallet.latest_key() if wallet is not None else None
                 if latest is None:
                     return None
-                trust = os.path.join(RESULTS_ROOT, "master_trust.json")
+                trust = os.path.join(CONFIG["results_root"], "master_trust.json")
                 _PEER_CLIENT = SecureClient(
                     wallet.private_seed(latest["address"]), trust)
             except Exception as e:  # noqa: BLE001
@@ -3531,7 +3531,7 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
 
 
 def _candidates_file() -> str:
-    return os.path.join(RESULTS_ROOT, "peers_candidates.json")
+    return os.path.join(CONFIG["results_root"], "peers_candidates.json")
 
 
 def _persist_candidates(urls: list[str]) -> None:

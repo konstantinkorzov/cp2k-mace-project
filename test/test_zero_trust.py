@@ -198,9 +198,9 @@ def worker_tests():
         return res
 
     cp2k_runner.run_dft_for_single_structure = fake_runner
-    main.CONFIG["e_isolated_atom"] = -1000.0  # as if the master computed it
+    app_cfg["e_isolated_atom"] = -1000.0  # as if the master computed it
     try:
-        cfg = taskqueue.task_cfg_payload(main.CONFIG)
+        cfg = taskqueue.task_cfg_payload(app_cfg)
         cfg["output_dir"] = tempfile.mkdtemp(prefix="worker_scratch_")
         task = {"struct_id": "n2_d3_0000", "n_atoms": 2, "dim": 3, "seed": 12345,
                 "geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 2.7]],
@@ -258,13 +258,13 @@ def worker_tests():
         check("a CP2K failure is reported to the master as a failure", (not ok4) and "message" in data4)
     finally:
         cp2k_runner.run_dft_for_single_structure = original_runner
-        main.CONFIG.pop("e_isolated_atom", None)
+        app_cfg.pop("e_isolated_atom", None)
         shutil.rmtree(cfg["output_dir"], ignore_errors=True)
 
 
 def queue_tests():
     print("\n--- 13. Task queue and config ---")
-    cfg = main.CONFIG
+    cfg = app_cfg
 
     st1 = taskqueue.stage_for_height(0, cfg)
     check("stage 1: 2 atoms, 10 blocks",
@@ -291,8 +291,8 @@ def queue_tests():
     check("config: pseudopotential and valence are defined",
           "GTH-PBE-q11" in str(cfg["potential"]) and cfg["n_valence"] == 11)
     check("config: registries are set",
-          all(main.CONFIG.get(k) for k in ("verified_ids_file", "failed_ids_file")))
-    payload_cfg = taskqueue.task_cfg_payload(main.CONFIG)
+          all(app_cfg.get(k) for k in ("verified_ids_file", "failed_ids_file")))
+    payload_cfg = taskqueue.task_cfg_payload(app_cfg)
     check("the atom diameter is passed to the worker", "atom_diameter" in payload_cfg)
     check("the composition is passed to the worker", "composition" in payload_cfg)
     # v6: the network profile goes to the worker in full and exactly with our values -
@@ -400,7 +400,7 @@ def restart_tests():
         # 4) acceptance: an honest state
         original_verify = cp2k_runner.verify_state_from_wfn
         cp2k_runner.verify_state_from_wfn = fake_verify_state
-        cfg = main.CONFIG
+        cfg = app_cfg
         main._NAO_TOTAL.clear()
         task = {"struct_id": "n2_d3_0000", "task_index": 0, "n_atoms": 2, "dim": 3, "attempts": 0}
         A = [[0.0, 0.0, 0.0], [2.4, 0.0, 0.0]]
@@ -440,7 +440,7 @@ def restart_tests():
         v = main.verify_state_payload(cfg, task, payload)
         v["forces_ev_ang"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
         check("the first frame is accepted", main._persist_verified_state(task, payload, v) == "accepted")
-        frame_files = os.listdir(main.CONFIG["frames_dir"])
+        frame_files = os.listdir(app_cfg["frames_dir"])
         check("exactly one frame is created", len([f for f in frame_files if f.endswith('.xyz')]) == 1, str(frame_files))
 
         worse = dict(v, energy_ev=v["energy_ev"] + 1.0)
@@ -450,7 +450,7 @@ def restart_tests():
         check("the better energy replaces the frame",
               main._persist_verified_state(task, payload, better) == "accepted")
 
-        agg = os.path.join(main.CONFIG["output_dir"], main.CONFIG["output_all_xyz_name"])
+        agg = os.path.join(app_cfg["output_dir"], app_cfg["output_all_xyz_name"])
         with open(agg, encoding="utf-8") as f:
             text = f.read()
         check("the aggregate XYZ contains exactly one frame with the best energy",
@@ -514,8 +514,8 @@ def restart_tests():
         check("substituted geometry is rejected without any templates",
               free_resp.get("status") == "rejected", str(free_resp))
 
-        shutil.rmtree(main.CONFIG["frames_dir"], ignore_errors=True)
-        for f in (agg, main.CONFIG["verified_ids_file"], main.CONFIG["failed_ids_file"]):
+        shutil.rmtree(app_cfg["frames_dir"], ignore_errors=True)
+        for f in (agg, app_cfg["verified_ids_file"], app_cfg["failed_ids_file"]):
             if os.path.exists(f):
                 os.remove(f)
     finally:
@@ -582,7 +582,7 @@ def master_state_tests():
         wfn = os.path.join(tmp, "submitted-RESTART.wfn")
         make_wfn(wfn, nspin=2, nao=50, n_occ=11)
 
-        cfg = dict(main.CONFIG)
+        cfg = dict(app_cfg)
         cfg["cp2k_cmd"] = f"{sys.executable} {fake}"
         cfg["hartree_to_ev"] = 27.211386
         cfg["hartree_bohr_to_ev_ang"] = 51.422067
@@ -868,9 +868,9 @@ def chain_tests():
         check("spending the same input twice is rejected", ok1 and not ok2)
 
         # --- mempool: inclusion in a block and the fee ---
-        saved_out = main.CONFIG.get("output_dir")
+        saved_out = app_cfg.get("output_dir")
         try:
-            main.CONFIG["output_dir"] = tmp
+            app_cfg["output_dir"] = tmp
             master_state.MEMPOOL.clear()
             master_state.MEMPOOL[tx["txid"]] = tx
             inc, mem_fee = main._drain_mempool(chain.utxo_set(tmp), 3, 1)
@@ -883,7 +883,7 @@ def chain_tests():
             check("D1: after the block commit the tx leaves the mempool",
                   tx["txid"] not in master_state.MEMPOOL, sorted(master_state.MEMPOOL))
         finally:
-            main.CONFIG["output_dir"] = saved_out
+            app_cfg["output_dir"] = saved_out
             master_state.MEMPOOL.clear()
 
         # --- fork: rollback to orphan, tx return, restore ---
@@ -1150,11 +1150,11 @@ def busy_tests():
     import logging
 
     tmp = tempfile.mkdtemp(prefix="busy_")
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "element")}
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
     old_verify, old_persist = main.verify_state_payload, main._persist_verified_state
     old_get, old_post = worker.requests.get, worker.requests.post
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu"})
+        app_cfg.update({"output_dir": tmp, "element": "Cu"})
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         main.BUSY.clear()
@@ -1196,7 +1196,7 @@ def busy_tests():
         main._reset_ready_quota()
 
         # a ready result is work for the master head: (prev_id, nonce)
-        issued_r = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337}, main.CONFIG["output_dir"], main.CONFIG)
+        issued_r = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337}, app_cfg["output_dir"], app_cfg)
         ready_payload = {"geometry": issued_r["coords"],
                          "species": issued_r["species"],
                          "n_atoms": 2, "dim": 3,
@@ -1280,17 +1280,17 @@ def busy_tests():
         main.BUSY.clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def lease_tests():
     print("\n--- 26. Lease: a lost worker does not hold the task ---")
     tmp = tempfile.mkdtemp(prefix="lease_")
-    saved = {k: main.CONFIG.get(k)
+    saved = {k: app_cfg.get(k)
              for k in ("output_dir", "element", "failed_ids_file")}
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu",
+        app_cfg.update({"output_dir": tmp, "element": "Cu",
                             "failed_ids_file": os.path.join(tmp, "failed.txt")})
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
@@ -1346,7 +1346,7 @@ def lease_tests():
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1355,9 +1355,9 @@ def master_geometry_tests():
     import tempfile as _tempfile
 
     tmp = _tempfile.mkdtemp(prefix="geom_")
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "element")}
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu"})
+        app_cfg.update({"output_dir": tmp, "element": "Cu"})
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
@@ -1379,12 +1379,12 @@ def master_geometry_tests():
 
         # determinism: (prev_id, nonce) -> the same geometry
         fixed = dict(task, nonce=12345)
-        a = master_geometry.issue_geometry(dict(fixed), main.CONFIG["output_dir"], main.CONFIG)
-        b = master_geometry.issue_geometry(dict(fixed), main.CONFIG["output_dir"], main.CONFIG)
+        a = master_geometry.issue_geometry(dict(fixed), app_cfg["output_dir"], app_cfg)
+        b = master_geometry.issue_geometry(dict(fixed), app_cfg["output_dir"], app_cfg)
         check("geometry is deterministic by (prev_id, nonce)",
               a["coords"] == b["coords"] and a["species"] == b["species"])
 
-        g0 = master_geometry.issue_geometry(dict(task, nonce=4242), main.CONFIG["output_dir"], main.CONFIG)
+        g0 = master_geometry.issue_geometry(dict(task, nonce=4242), app_cfg["output_dir"], app_cfg)
         check("task geometry without templates",
               "template_sha" not in g0 and "template_obj" not in g0)
 
@@ -1413,7 +1413,7 @@ def master_geometry_tests():
 
         # --- H3: n_atoms cap before allocations and blockwise distance check ---
         over = main.verify_state_payload(
-            main.CONFIG,
+            app_cfg,
             {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
             {"geometry": [[0.0, 0.0, 0.0]]})
         check("n_atoms above the cap is rejected before allocations",
@@ -1429,20 +1429,20 @@ def master_geometry_tests():
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def ready_binding_tests():
     print("\n--- 31. ready: binding to (prev_id, nonce), block and quota ---")
     tmp = tempfile.mkdtemp(prefix="ready_")
-    saved = {k: main.CONFIG.get(k) for k in
+    saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "frames_dir", "verified_ids_file")}
     old_write, old_verify = main._write_chain_block, main.verify_state_payload
     old_quota = main.READY_QUOTA_PER_HOUR
     blocks = []
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu",
+        app_cfg.update({"output_dir": tmp, "element": "Cu",
                             "frames_dir": os.path.join(tmp, "frames"),
                             "verified_ids_file": os.path.join(tmp, "verified.txt")})
         master_state.registered_workers.clear()
@@ -1455,7 +1455,7 @@ def ready_binding_tests():
         reg = main._register_worker("ready_t", "hash_ready", None)
         wid, sess = reg["worker_id"], reg["session"]
 
-        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 424242}, main.CONFIG["output_dir"], main.CONFIG)
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 424242}, app_cfg["output_dir"], app_cfg)
         good = {"geometry": issued["coords"], "species": issued["species"],
                 "n_atoms": 2, "dim": 3, "prev_id": issued["prev_id"],
                 "nonce": 424242, "wfn_b64": "AA=="}
@@ -1524,7 +1524,7 @@ def ready_binding_tests():
         master_state.completed_tasks.clear()
         last = None
         for i, nonce in enumerate((5, 6, 7), start=1):
-            iss = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": nonce}, main.CONFIG["output_dir"], main.CONFIG)
+            iss = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": nonce}, app_cfg["output_dir"], app_cfg)
             last = submit(f"q{i}", {"geometry": iss["coords"],
                                     "species": iss["species"], "n_atoms": 2,
                                     "dim": 3, "prev_id": iss["prev_id"],
@@ -1542,7 +1542,7 @@ def ready_binding_tests():
         master_state.pending_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1613,7 +1613,7 @@ def audit3_tests():
     import zipfile
 
     tmp = tempfile.mkdtemp(prefix="audit3_")
-    saved = {k: main.CONFIG.get(k) for k in
+    saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "composition", "formula_size", "atom_diameter")}
     old_verify = cp2k_runner.verify_state_from_wfn
     old_sync = main.sync_all_peers
@@ -1621,7 +1621,7 @@ def audit3_tests():
     try:
         edir = os.path.join(tmp, "Cu")
         os.makedirs(edir, exist_ok=True)
-        main.CONFIG.update({"output_dir": edir, "element": "Cu",
+        app_cfg.update({"output_dir": edir, "element": "Cu",
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
 
@@ -1635,7 +1635,7 @@ def audit3_tests():
             is_gz = f.read(2) == b"\x1f\x8b"
 
         issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": chain.consensus.dim_for_height(0),
-                                       "nonce": 11}, main.CONFIG["output_dir"], main.CONFIG)
+                                       "nonce": 11}, app_cfg["output_dir"], app_cfg)
         dft = {"energy_ev": -123.456, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                "geometry": issued["coords"], "species": issued["species"]}
         bpath = chain.write_block(
@@ -1709,7 +1709,7 @@ def audit3_tests():
         check("F4: the per-worker quota is enforced",
               main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
               and not main._state_quota_ok("w1", 100))
-        d = state_files.incoming_dir(main.CONFIG["output_dir"])
+        d = state_files.incoming_dir(app_cfg["output_dir"])
         for i in range(3):
             p = os.path.join(d, f"old{i}.wfn")
             with open(p, "wb") as f:
@@ -1769,7 +1769,7 @@ def audit3_tests():
         main._SYNC_ACTIVE.clear()
         chain.BROKEN_BLOCKS.clear()
         main._STATE_HITS.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -1923,27 +1923,27 @@ def audit12_tests():
 
     old_get, old_master = main._peer_get, main._peer_is_master
     old_p1, old_p2 = main._persist_peers, main._persist_candidates
-    saved_peers = list(main.CONFIG.get("peers") or [])
+    saved_peers = list(app_cfg.get("peers") or [])
     try:
         main._peer_get = lambda url, params=None, timeout=None: _R()
         main._peer_is_master = lambda url: True
         main._persist_peers = lambda *a, **k: None
         main._persist_candidates = lambda *a, **k: None
-        main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
+        app_cfg["peers"] = ["http://10.9.9.9:8000"]
         added = main._gossip_peers()
         check("M-03: at most MAX_GOSSIP_ADD are accepted per cycle",
               len(added) <= main.MAX_GOSSIP_ADD, len(added))
         main._peer_is_master = lambda url: False
         got = []
         main._persist_candidates = lambda c: got.extend(c)
-        main.CONFIG["peers"] = ["http://10.9.9.9:8000"]
+        app_cfg["peers"] = ["http://10.9.9.9:8000"]
         main._gossip_peers()
         check("M-03: candidates per cycle are within the limit",
               len(got) <= main.MAX_GOSSIP_CANDIDATES, len(got))
     finally:
         main._peer_get, main._peer_is_master = old_get, old_master
         main._persist_peers, main._persist_candidates = old_p1, old_p2
-        main.CONFIG["peers"] = saved_peers
+        app_cfg["peers"] = saved_peers
 
     # L-01: the ticket dictionary is bounded
     main._STATE_TICKETS.clear()
@@ -2014,18 +2014,18 @@ def audit14_tests():
 
     # M-01: an unreachable peer is not polled every cycle
     old_sync = main.sync_from_peer
-    saved_peers = list(main.CONFIG.get("peers") or [])
+    saved_peers = list(app_cfg.get("peers") or [])
     try:
         called = []
         main.sync_from_peer = lambda p: called.append(p) or {"ok": True,
                                                              "accepted": 0}
         main._BAD_PEERS["http://dead-peer:8000"] = time.time() + 300
-        main.CONFIG["peers"] = ["http://dead-peer:8000"]
+        app_cfg["peers"] = ["http://dead-peer:8000"]
         main.sync_all_peers()
         check("M-01: a quarantined peer is not polled", not called, called)
     finally:
         main.sync_from_peer = old_sync
-        main.CONFIG["peers"] = saved_peers
+        app_cfg["peers"] = saved_peers
         main._BAD_PEERS.pop("http://dead-peer:8000", None)
 
 
@@ -2033,7 +2033,7 @@ def audit15_tests():
     print("\n--- 44. Audit 15: blobs GC, multiplicity, admin-SSRF ---")
     # H-01: the GC removes unreferenced blobs and does not touch used ones
     tmp = tempfile.mkdtemp(prefix="blob_gc_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
         d = chain.blobs_dir(tmp)
         os.makedirs(d, exist_ok=True)
@@ -2045,7 +2045,7 @@ def audit15_tests():
                 f.write(b"x" * 1024)
         old = time.time() - 7200
         os.utime(junk, (old, old))
-        main.CONFIG["output_dir"] = tmp
+        app_cfg["output_dir"] = tmp
         registry = blobs.app_blobs()
         registry.used.clear()
         registry.pending.clear()
@@ -2055,7 +2055,7 @@ def audit15_tests():
         check("H-01: the GC removed an unreferenced blob", not os.path.exists(junk))
         check("H-01: the GC did not touch a used blob", os.path.exists(used))
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         blobs.app_blobs().used.clear()
         blobs.app_blobs().pending.clear()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2195,7 +2195,7 @@ def audit17_tests():
 
     # M-1: a replay of a known tx does not go through verification again
     tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
-          "chain": chain.chain_name(main.CONFIG["output_dir"]),
+          "chain": chain.chain_name(app_cfg["output_dir"]),
           "inputs": [{"txid": "ab" * 32, "vout": 0,
                       "witness": [{"key": "11" * 32, "signature": "22" * 64}]}],
           "outputs": [{"value": 1,
@@ -2215,7 +2215,7 @@ def audit17_tests():
 
     # M-4: frames are exported from blocks idempotently
     tmp = tempfile.mkdtemp(prefix="frames_")
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "frames_dir")}
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "frames_dir")}
     try:
         sha = "a" * 64
         hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
@@ -2230,13 +2230,13 @@ def audit17_tests():
                                "forces_ev_ang": [[0.0] * 3] * 2,
                                "species": ["Cu", "Cu"]},
                           nonce=1, atom_diameter=2.56, composition={"Cu": 1})
-        main.CONFIG["output_dir"] = tmp
-        main.CONFIG["frames_dir"] = os.path.join(tmp, "frames")
-        n1 = frames.export_from_chain(main.CONFIG, chain)
-        n2 = frames.export_from_chain(main.CONFIG, chain)
+        app_cfg["output_dir"] = tmp
+        app_cfg["frames_dir"] = os.path.join(tmp, "frames")
+        n1 = frames.export_from_chain(app_cfg, chain)
+        n2 = frames.export_from_chain(app_cfg, chain)
         check("M-4: frame from the block created", n1 == 1 and n2 == 0, (n1, n2))
     finally:
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -2269,14 +2269,14 @@ def dft_units_tests():
 def audit4_tests():
     print("\n--- 39. Audit 4: forces, backoff, UTXO, sqlite, diameter ---")
     tmp = tempfile.mkdtemp(prefix="audit4_")
-    saved = {k: main.CONFIG.get(k) for k in
+    saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "composition", "formula_size",
               "atom_diameter")}
     old_verify = cp2k_runner.verify_state_from_wfn
     try:
         edir = os.path.join(tmp, "Cu")
         os.makedirs(edir, exist_ok=True)
-        main.CONFIG.update({"output_dir": edir, "element": "Cu",
+        app_cfg.update({"output_dir": edir, "element": "Cu",
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
@@ -2288,7 +2288,7 @@ def audit4_tests():
             f.write(b"CP2K-WFN" + b"\x00" * 20000)
         sha, rel = chain.store_blob(edir, wfn)
         issued = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 3,
-                                       "dim": chain.consensus.dim_for_height(0)}, main.CONFIG["output_dir"], main.CONFIG)
+                                       "dim": chain.consensus.dim_for_height(0)}, app_cfg["output_dir"], app_cfg)
         dft1 = {"energy_ev": -1.5,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
                 "geometry": issued["coords"], "species": issued["species"]}
@@ -2475,7 +2475,7 @@ def audit4_tests():
                                              height=2)
         cb2 = chain.make_coinbase(2, master, chain.COINBASE_VALUE + 100_000)
         issued2 = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 4,
-                                        "dim": chain.consensus.dim_for_height(1)}, main.CONFIG["output_dir"], main.CONFIG)
+                                        "dim": chain.consensus.dim_for_height(1)}, app_cfg["output_dir"], app_cfg)
         dft2 = {"energy_ev": -2.0,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.1]],
                 "geometry": issued2["coords"], "species": issued2["species"]}
@@ -2660,7 +2660,7 @@ def audit4_tests():
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
         main._BAD_PEERS.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -2669,13 +2669,13 @@ def audit5_tests():
     from dftnet.protocol import geometry as structure_generator
 
     tmp = tempfile.mkdtemp(prefix="audit5_")
-    saved = {k: main.CONFIG.get(k) for k in
+    saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "composition", "formula_size", "atom_diameter")}
     old_verify = cp2k_runner.verify_state_from_wfn
     try:
         edir = os.path.join(tmp, "Cu")
         os.makedirs(edir, exist_ok=True)
-        main.CONFIG.update({"output_dir": edir, "element": "Cu",
+        app_cfg.update({"output_dir": edir, "element": "Cu",
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
@@ -2707,7 +2707,7 @@ def audit5_tests():
                    "forces_ev_ang": [[0.0, 0.0, 0.5], [0.1, 0.0, 0.0]]}) == [])
 
         issued = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 3,
-                                       "dim": chain.consensus.dim_for_height(0)}, main.CONFIG["output_dir"], main.CONFIG)
+                                       "dim": chain.consensus.dim_for_height(0)}, app_cfg["output_dir"], app_cfg)
         dft1 = {"energy_ev": -1.5,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
                 "geometry": issued["coords"], "species": issued["species"]}
@@ -2856,7 +2856,7 @@ def audit5_tests():
         master_state.registered_workers.clear()
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -2998,9 +2998,9 @@ def worker_profile_tests():
 def audit5_d_tests():
     print("\n--- 43. D1/D3/D5: in-block outputs, fork depth, limits ---")
     tmp = tempfile.mkdtemp(prefix="audit5d_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
-        main.CONFIG["output_dir"] = tmp
+        app_cfg["output_dir"] = tmp
 
         # ---------- D1: a transaction spends an output of the previous one in the same block ----------
         seed = os.urandom(32)
@@ -3101,7 +3101,7 @@ def audit5_d_tests():
                                       "outputs": [{"value": 1.5,
                                                    "address": bech("1")}]}) is not None)
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         main._reset_ip_rate()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -3169,8 +3169,8 @@ def chain_index_tests():
     from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="index_")
-    old_dir = main.CONFIG.get("output_dir")
-    main.CONFIG["output_dir"] = tmp
+    old_dir = app_cfg.get("output_dir")
+    app_cfg["output_dir"] = tmp
     try:
         def add_block(seq, nonce, n_atoms=2, nxt=None):
             hdr = {"prev_id": nxt or chain.ZERO_HASH, "nonce": nonce,
@@ -3240,7 +3240,7 @@ def chain_index_tests():
         check("D4a: previous_hash through the index",
               chain.previous_hash(tmp, 3) == b2b["block_id"])
     finally:
-        main.CONFIG["output_dir"] = old_dir
+        app_cfg["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3249,8 +3249,8 @@ def chain_utxo_index_tests():
     from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="utxo_idx_")
-    old_dir = main.CONFIG.get("output_dir")
-    main.CONFIG["output_dir"] = tmp
+    old_dir = app_cfg.get("output_dir")
+    app_cfg["output_dir"] = tmp
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -3380,7 +3380,7 @@ def chain_utxo_index_tests():
         finally:
             shutil.rmtree(d2, ignore_errors=True)
     finally:
-        main.CONFIG["output_dir"] = old_dir
+        app_cfg["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3389,11 +3389,11 @@ def audit6_tests():
     from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="audit6_")
-    old_dir = main.CONFIG.get("output_dir")
+    old_dir = app_cfg.get("output_dir")
     saved_q = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
                main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR)
     saved_slots = main._VERIFY_SLOTS
-    main.CONFIG["output_dir"] = tmp
+    app_cfg["output_dir"] = tmp
     try:
         edir = os.path.join(tmp, "Cu")
         os.makedirs(chain.blobs_dir(edir), exist_ok=True)
@@ -3571,10 +3571,10 @@ def audit6_tests():
                                 composition={"Ag": 1})
         data29 = open(p29, "rb").read()
         os.remove(p29)
-        saved_cfg = {k: main.CONFIG.get(k) for k in
+        saved_cfg = {k: app_cfg.get(k) for k in
                      ("output_dir", "element", "composition", "formula_size",
                       "atom_diameter")}
-        main.CONFIG.update({"output_dir": edir2, "element": "Ag",
+        app_cfg.update({"output_dir": edir2, "element": "Ag",
                             "composition": {"Ag": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
         main._BAD_PEERS.clear()
@@ -3582,12 +3582,12 @@ def audit6_tests():
             ok, why = main._accept_peer_block("http://diam6:8000", 1,
                                               chain.ZERO_HASH, data29)
         finally:
-            main.CONFIG.update(saved_cfg)
+            app_cfg.update(saved_cfg)
             main._BAD_PEERS.clear()
         check("F8: on an empty chain the diameter is compared with the config",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
     finally:
-        main.CONFIG["output_dir"] = old_dir
+        app_cfg["output_dir"] = old_dir
         (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
          main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR) = saved_q
         main._reset_ready_quota()
@@ -3601,8 +3601,8 @@ def audit6_tests():
 def audit6_batch3_tests():
     print("\n--- 48. Audit 6 (3/4): view snapshot, token, coinbase cap ---")
     tmp = tempfile.mkdtemp(prefix="audit6b_")
-    old_dir = main.CONFIG.get("output_dir")
-    main.CONFIG["output_dir"] = tmp
+    old_dir = app_cfg.get("output_dir")
+    app_cfg["output_dir"] = tmp
     saved_token = main.ADMIN_TOKEN
     try:
         seed = os.urandom(32)
@@ -3685,7 +3685,7 @@ def audit6_batch3_tests():
               chain.coinbase_cap(None, 0) == chain.COINBASE_VALUE)
     finally:
         main.ADMIN_TOKEN = saved_token
-        main.CONFIG["output_dir"] = old_dir
+        app_cfg["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3714,10 +3714,10 @@ def cluster_settings_tests():
               "READY_QUOTA_TOTAL_PER_HOUR", "READY_QUOTA_PER_IP_PER_HOUR",
               "TX_SUBMIT_PER_MIN", "CHAIN_READ_PER_MIN", "PEERS_PER_MIN",
               "VERIFY_MAX_CONCURRENT", "_VERIFY_SLOTS")}
-    saved_cluster = main.CONFIG.get("cluster")
-    saved_mpi = main.CONFIG.get("mpi_ranks")
+    saved_cluster = app_cfg.get("cluster")
+    saved_mpi = app_cfg.get("mpi_ranks")
     try:
-        main.CONFIG["cluster"] = {
+        app_cfg["cluster"] = {
             "limits": {"max_registered_workers": 1000,
                        "reg_limit_per_ip": 600,
                        "verify_max_concurrent": 4,
@@ -3741,10 +3741,10 @@ def cluster_settings_tests():
         check("R2: the semaphore was recreated for the new number",
               main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
         check("R2: master execution from cluster.execution",
-              main.CONFIG.get("mpi_ranks") == 16
-              and main.CONFIG.get("omp_threads") == 4
-              and main.CONFIG.get("print_level") == "DEBUG",
-              {k: main.CONFIG.get(k) for k in ("mpi_ranks", "omp_threads")})
+              app_cfg.get("mpi_ranks") == 16
+              and app_cfg.get("omp_threads") == 4
+              and app_cfg.get("print_level") == "DEBUG",
+              {k: app_cfg.get(k) for k in ("mpi_ranks", "omp_threads")})
 
         os.environ["MASTER_MAX_WORKERS"] = "11"
         try:
@@ -3762,11 +3762,11 @@ def cluster_settings_tests():
               main.CLUSTER_LIMIT_DEFAULTS["verify_max_concurrent"] == 0)
     finally:
         if saved_cluster is None:
-            main.CONFIG.pop("cluster", None)
+            app_cfg.pop("cluster", None)
         else:
-            main.CONFIG["cluster"] = saved_cluster
+            app_cfg["cluster"] = saved_cluster
         if saved_mpi is not None:
-            main.CONFIG["mpi_ranks"] = saved_mpi
+            app_cfg["mpi_ranks"] = saved_mpi
         for key, value in saved.items():
             setattr(main, key, value)
 
@@ -3819,8 +3819,8 @@ def audit7_tests():
     tmp = tempfile.mkdtemp(prefix="audit7_")
     edir = os.path.join(tmp, "Cu")
     os.makedirs(edir, exist_ok=True)
-    saved_dir = main.CONFIG.get("output_dir")
-    main.CONFIG["output_dir"] = edir
+    saved_dir = app_cfg.get("output_dir")
+    app_cfg["output_dir"] = edir
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -4007,7 +4007,7 @@ def audit7_tests():
         check("I1: after the rebuild balances match the files",
               chain.utxo_set(edir) == chain.utxo_set_files(edir))
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         master_state.MEMPOOL.clear()
         main._reset_ready_quota()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -4022,9 +4022,9 @@ def audit8_tests():
     from dftnet.core import netpolicy
 
     tmp = tempfile.mkdtemp(prefix="audit8_")
-    saved_dir = main.CONFIG.get("output_dir")
-    saved_results = main.RESULTS_ROOT
-    main.CONFIG["output_dir"] = tmp
+    saved_dir = app_cfg.get("output_dir")
+    saved_results = app_cfg["results_root"]
+    app_cfg["output_dir"] = tmp
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -4193,7 +4193,7 @@ def audit8_tests():
             main._STATE_HITS_IP.clear()
             main._STATE_HITS_ALL[:] = []
 
-        d = state_files.incoming_dir(main.CONFIG["output_dir"])
+        d = state_files.incoming_dir(app_cfg["output_dir"])
         fresh = os.path.join(d, "fresh.wfn")
         with open(fresh, "wb") as f:
             f.write(b"x" * 1000)
@@ -4210,8 +4210,8 @@ def audit8_tests():
         check("M4: ftp:// is forbidden", not netpolicy.url_allowed("ftp://host/x"))
         check("M4: userinfo is forbidden", not netpolicy.url_allowed("http://u:p@host:80"))
 
-        main.RESULTS_ROOT = tmp
-        main.CONFIG["peers"] = ["http://127.0.0.1:8000"]
+        app_cfg["results_root"] = tmp
+        app_cfg["peers"] = ["http://127.0.0.1:8000"]
         old_get, old_master = main._peer_get, main._peer_is_master
 
         class _R:
@@ -4231,8 +4231,8 @@ def audit8_tests():
         with open(main._candidates_file(), encoding="utf-8") as f:
             file_cands = json.load(f)
         check("M4: an unconfirmed address does not become an active peer",
-              main.CONFIG["peers"] == ["http://127.0.0.1:8000"] and added == [],
-              (main.CONFIG["peers"], added))
+              app_cfg["peers"] == ["http://127.0.0.1:8000"] and added == [],
+              (app_cfg["peers"], added))
         check("M4: it remains a candidate",
               "http://10.1.2.3:8000" in file_cands, file_cands)
         check("M4: link-local/metadata are rejected by netpolicy",
@@ -4241,16 +4241,16 @@ def audit8_tests():
         # a confirmed master (valid /secure/hello) is added by itself
         main._peer_get = lambda *a, **k: _R()
         main._peer_is_master = lambda u: True
-        main.CONFIG["peers_file"] = os.path.join(tmp, "peers.json")
+        app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
         try:
             added2 = main._gossip_peers()
         finally:
             main._peer_get, main._peer_is_master = old_get, old_master
         check("M4: a confirmed master is added to active peers",
               added2 == ["http://10.1.2.3:8000"]
-              and set(main.CONFIG["peers"]) == {"http://127.0.0.1:8000",
+              and set(app_cfg["peers"]) == {"http://127.0.0.1:8000",
                                                 "http://10.1.2.3:8000"},
-              (added2, main.CONFIG["peers"]))
+              (added2, app_cfg["peers"]))
 
         # ---------- L3: diameter "0.000" is not replaced ----------
         try:
@@ -4295,9 +4295,9 @@ def audit8_tests():
               (structure_generator.canonical_coordinate(2.5689),
                structure_generator.canonical_coordinate(-2.5689)))
     finally:
-        main.CONFIG["output_dir"] = saved_dir
-        main.RESULTS_ROOT = saved_results
-        main.CONFIG["peers"] = []
+        app_cfg["output_dir"] = saved_dir
+        app_cfg["results_root"] = saved_results
+        app_cfg["peers"] = []
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -4432,7 +4432,7 @@ def elements_catalog_tests():
 def state_storage_tests():
     print("\n--- 35. State: budget by n, blob compression, incoming ---")
     tmp = tempfile.mkdtemp(prefix="state_")
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir",)}
+    saved = {k: app_cfg.get(k) for k in ("output_dir",)}
     try:
         b2 = chain.consensus.max_state_bytes(2)
         b500 = chain.consensus.max_state_bytes(500)
@@ -4454,13 +4454,13 @@ def state_storage_tests():
         with open(out, "rb") as a, open(wfn, "rb") as b:
             check("materialize returns the original bytes", a.read() == b.read())
 
-        main.CONFIG.update({"output_dir": tmp})
-        incoming = state_files.incoming_dir(main.CONFIG["output_dir"])
+        app_cfg.update({"output_dir": tmp})
+        incoming = state_files.incoming_dir(app_cfg["output_dir"])
         dst = os.path.join(incoming, f"{sha}.wfn")
         with open(dst, "wb") as f:
             f.write(b"x")
-        found = state_files.incoming_path(main.CONFIG["output_dir"], sha)
-        passed = state_files.incoming_path(main.CONFIG["output_dir"],
+        found = state_files.incoming_path(app_cfg["output_dir"], sha)
+        passed = state_files.incoming_path(app_cfg["output_dir"],
                                            "../../etc/passwd")
         check("incoming finds the state by sha", found == dst)
         check("incoming does not accept a non-sha name", passed is None)
@@ -4469,7 +4469,7 @@ def state_storage_tests():
         main._incoming_sweep()
         check("incoming cleans abandoned uploads", not os.path.exists(dst))
     finally:
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -4478,15 +4478,15 @@ def reward_format_tests():
     root = tempfile.mkdtemp(prefix="ready_wb_")
     tmp = os.path.join(root, "Cu")      # the system = the chain directory name
     os.makedirs(tmp, exist_ok=True)
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "element", "wallet")}
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "element", "wallet")}
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu"})
+        app_cfg.update({"output_dir": tmp, "element": "Cu"})
         wfn = os.path.join(root, "state.wfn")
         make_wfn(wfn)
         with open(wfn, "rb") as f:
             wfn_b64 = base64.b64encode(f.read()).decode("ascii")
 
-        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7}, main.CONFIG["output_dir"], main.CONFIG)
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7}, app_cfg["output_dir"], app_cfg)
         addr = bech("c")
         master_state.registered_workers["worker_x"] = {"pubkey_hash": addr, "name": "x",
                                                "sessions": []}
@@ -4498,11 +4498,11 @@ def reward_format_tests():
             def addresses(self):
                 return [addr]
 
-        main.CONFIG["wallet"] = W()
+        app_cfg["wallet"] = W()
         # as after POST /submit-state: the file is in incoming, the payload has the sha
         with open(wfn, "rb") as f:
             state_sha = hashlib.sha256(f.read()).hexdigest()
-        incoming = state_files.incoming_dir(main.CONFIG["output_dir"])
+        incoming = state_files.incoming_dir(app_cfg["output_dir"])
         with open(os.path.join(incoming, f"{state_sha}.wfn"), "wb") as f:
             with open(wfn, "rb") as src_f:
                 f.write(src_f.read())
@@ -4524,7 +4524,7 @@ def reward_format_tests():
               and info.get("reward_paid") is True, info)
     finally:
         master_state.registered_workers.pop("worker_x", None)
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(root, ignore_errors=True)
 
 
@@ -4607,11 +4607,11 @@ def rfc8032_tests():
 def mempool_policy_tests():
     print("\n--- 30. Mempool: fee eviction and block selection ---")
     tmp = tempfile.mkdtemp(prefix="mempool_")
-    old_dir = main.CONFIG.get("output_dir")
+    old_dir = app_cfg.get("output_dir")
     old_max = main.MEMPOOL_MAX_TX
     old_block = chain.MAX_TXS_PER_BLOCK
     try:
-        main.CONFIG["output_dir"] = tmp
+        app_cfg["output_dir"] = tmp
         master_state.MEMPOOL.clear()
         main.MEMPOOL_MAX_TX = 3
 
@@ -4697,7 +4697,7 @@ def mempool_policy_tests():
         main.MEMPOOL_MAX_TX = old_max
         master_state.MEMPOOL.clear()
         if old_dir is not None:
-            main.CONFIG["output_dir"] = old_dir
+            app_cfg["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -4706,12 +4706,12 @@ def peer_tests():
     import types
 
     tmp = tempfile.mkdtemp(prefix="catchup_")
-    saved = {k: main.CONFIG.get(k) for k in ("output_dir", "peers", "element")}
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
     old_head, old_sync, old_get = main._local_head, main.sync_from_peer, main.requests.get
     old_bad = dict(main._BAD_PEERS)
     main._BAD_PEERS.clear()
     try:
-        main.CONFIG.update({"output_dir": tmp, "peers": ["http://peer1"], "element": "Cu"})
+        app_cfg.update({"output_dir": tmp, "peers": ["http://peer1"], "element": "Cu"})
         state = {"h": 0}
         main._local_head = lambda: (state["h"], "0" * 64)
         main.requests.get = lambda *a, **k: types.SimpleNamespace(
@@ -4740,7 +4740,7 @@ def peer_tests():
         main._local_head, main.sync_from_peer, main.requests.get = old_head, old_sync, old_get
         main._BAD_PEERS.clear()
         main._BAD_PEERS.update(old_bad)
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -4891,10 +4891,10 @@ def worker_registry_tests():
 def audit18_tests():
     print("\n--- 47. Audit 18: a worker refusal - whose fault ---")
     tmp = tempfile.mkdtemp(prefix="audit18_")
-    saved = {k: main.CONFIG.get(k)
+    saved = {k: app_cfg.get(k)
              for k in ("output_dir", "element", "failed_ids_file")}
     try:
-        main.CONFIG.update({"output_dir": tmp, "element": "Cu",
+        app_cfg.update({"output_dir": tmp, "element": "Cu",
                             "failed_ids_file": os.path.join(tmp, "failed.txt")})
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
@@ -4927,10 +4927,10 @@ def audit18_tests():
         t2 = {"struct_id": "G1", "task_index": 0, "n_atoms": 2, "dim": 3,
               "attempts": 0}
         g1 = master_geometry.issue_geometry(
-            t2, main.CONFIG["output_dir"], main.CONFIG)
+            t2, app_cfg["output_dir"], app_cfg)
         main._requeue_or_fail(t2, "repeat test", count_attempt=True)
         g2 = master_geometry.issue_geometry(
-            t2, main.CONFIG["output_dir"], main.CONFIG)
+            t2, app_cfg["output_dir"], app_cfg)
         check("audit18: a repeat issues another geometry",
               g2["nonce"] == t2["nonce"] and g2["nonce"] != g1["nonce"]
               and g1["seed"] != g2["seed"])
@@ -5002,7 +5002,7 @@ def audit18_tests():
         master_state.failed_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        main.CONFIG.update(saved)
+        app_cfg.update(saved)
 
 
 def wfn_limits_tests():
@@ -5112,7 +5112,7 @@ def peer_budget_tests():
 def audit19_tests():
     print("\n--- 51. Audit 19: cross-chain replay, blob, 2D, dedup ---")
     tmp = tempfile.mkdtemp(prefix="audit19_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -5157,7 +5157,7 @@ def audit19_tests():
         ok_none, pr_none = chain.validate_tx(no_tag, cu, height=2, confirmations=0)
         check("C-01: a transfer without a chain tag is rejected", not ok_none, pr_none[:2])
 
-        main.CONFIG["output_dir"] = os.path.join(tmp, "Cu")
+        app_cfg["output_dir"] = os.path.join(tmp, "Cu")
 
         # H-01: /chain/blob does not serve a blob no block references
         served = True
@@ -5195,7 +5195,7 @@ def audit19_tests():
             got = main._fetch_blob("http://peer:8000", "ab" * 32, 2)
         finally:
             main.requests.get = saved_get
-        leaked = os.path.join(chain.blobs_dir(main.CONFIG["output_dir"]),
+        leaked = os.path.join(chain.blobs_dir(app_cfg["output_dir"]),
                               "ab" * 32 + ".wfn")
         check("H-01: a blob is downloaded without redirects",
               seen.get("allow_redirects") is False)
@@ -5234,7 +5234,7 @@ def audit19_tests():
         # H-05: a repeated ready frame does not generate geometry again
         empty = os.path.join(tmp, "Empty")
         os.makedirs(empty, exist_ok=True)
-        main.CONFIG["output_dir"] = empty
+        app_cfg["output_dir"] = empty
         calls = {"n": 0}
         saved_issue = master_geometry.issue_geometry
         saved_vsp = main.verify_state_payload
@@ -5274,7 +5274,7 @@ def audit19_tests():
             main.verify_state_payload = saved_vsp
             main._reset_ready_quota()
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -5310,10 +5310,10 @@ def wave_a_tests():
     check("L-09: dft.charge disagreeing with the header is a problem",
           any("charge" in x for x in probs), probs[:3])
 
-    saved_peers = list(main.CONFIG.get("peers") or [])
+    saved_peers = list(app_cfg.get("peers") or [])
     saved_env = os.environ.pop("MASTER_PEERS", None)
     try:
-        main.CONFIG["peers"] = []
+        app_cfg["peers"] = []
         args = type("A", (), {"peer": ["http://169.254.169.254/",
                                        "http://10.0.0.5:8000"], "port": 8000})()
         got = main._collect_peers(args)
@@ -5322,7 +5322,7 @@ def wave_a_tests():
         check("L-05: a normal LAN peer remains",
               any("10.0.0.5" in p for p in got), got)
     finally:
-        main.CONFIG["peers"] = saved_peers
+        app_cfg["peers"] = saved_peers
         if saved_env is not None:
             os.environ["MASTER_PEERS"] = saved_env
 
@@ -5379,16 +5379,16 @@ def wave_b_tests():
               "outputs": [{"value": 1, "address": bech("cd")}]}
     bad_tx["txid"] = chain.txid_of(bad_tx)
     tmp = tempfile.mkdtemp(prefix="waveb_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
-        main.CONFIG["output_dir"] = tmp
+        app_cfg["output_dir"] = tmp
         added = main._requeue_orphan_txs([bad_tx])
         check("M-01: an invalid tx from a reorg does not enter the mempool",
               added == 0 and not master_state.MEMPOOL, (added, list(master_state.MEMPOOL)))
         check("M-07: the reorg deadline is set and finite",
               0 < main.REORG_DEADLINE_SEC <= 3600, main.REORG_DEADLINE_SEC)
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         master_state.MEMPOOL.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -5396,7 +5396,7 @@ def wave_b_tests():
 def wave_c_tests():
     print("\n--- 54. Wave C: block cache, wallet, verification marker ---")
     tmp = tempfile.mkdtemp(prefix="wavec_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -5453,7 +5453,7 @@ def wave_c_tests():
         check("M-08: a changed block resets the marker",
               not chain.marker_matches(tmp, "Cu"))
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -5502,7 +5502,7 @@ def address_tests():
 def policy_tests():
     print("\n--- 55. Transactions v2: policy, multisig, timelock ---")
     tmp = tempfile.mkdtemp(prefix="policy_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
         # three keys in one wallet - for 2-of-3
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
@@ -5632,14 +5632,14 @@ def policy_tests():
               bool(chain.tx_shape_problems(old)),
               chain.tx_shape_problems(old)[:2])
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def htlc_tests():
     print("\n--- 57. HTLC: hashlock + or (atomic swap) ---")
     tmp = tempfile.mkdtemp(prefix="htlc_")
-    saved_dir = main.CONFIG.get("output_dir")
+    saved_dir = app_cfg.get("output_dir")
     try:
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         seller = wallet_store.create_wallet(conn, "seller", "root")
@@ -5764,22 +5764,22 @@ def htlc_tests():
         check("HTLC: a branch out of range is rejected",
               not ok_b and any("branch" in p for p in pr_b), pr_b[:2])
     finally:
-        main.CONFIG["output_dir"] = saved_dir
+        app_cfg["output_dir"] = saved_dir
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 def gossip_tests():
     print("\n--- 58. Gossip: liveness pings, get_masters, masters from workers ---")
     tmp = tempfile.mkdtemp(prefix="gossip_")
-    saved_peers = list(main.CONFIG.get("peers") or [])
-    saved_results = main.RESULTS_ROOT
-    saved_peers_file = main.CONFIG.get("peers_file")
+    saved_peers = list(app_cfg.get("peers") or [])
+    saved_results = app_cfg["results_root"]
+    saved_peers_file = app_cfg.get("peers_file")
     saved_promote = main._peer_is_master
     saved_ask = main._ask_get_masters
     try:
-        main.RESULTS_ROOT = tmp
-        main.CONFIG["peers_file"] = os.path.join(tmp, "peers.json")
-        main.CONFIG["peers"] = ["http://p1:8000", "http://p2:8000"]
+        app_cfg["results_root"] = tmp
+        app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
+        app_cfg["peers"] = ["http://p1:8000", "http://p2:8000"]
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p1:8000")
         for _ in range(main.PEER_DEAD_AFTER):
@@ -5789,8 +5789,8 @@ def gossip_tests():
         check("gossip: get_masters returns only live peers",
               masters.get("masters") == ["http://p1:8000"], masters)
         check("gossip: a dead peer goes down the list",
-              main.CONFIG["peers"][0] == "http://p1:8000",
-              main.CONFIG["peers"])
+              app_cfg["peers"][0] == "http://p1:8000",
+              app_cfg["peers"])
 
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p2:8000")
@@ -5798,7 +5798,7 @@ def gossip_tests():
               main._alive_peers() == ["http://p2:8000"], main._alive_peers())
 
         # masters from a worker -> candidates (the SSRF probe is deferred to gossip)
-        main.CONFIG["peers"] = []
+        app_cfg["peers"] = []
         main._WORKER_GOSSIP_HITS.clear()
         main._absorb_worker_masters(
             ["http://169.254.169.254/", "http://good:8000"], "w1")
@@ -5815,9 +5815,9 @@ def gossip_tests():
         added = main._promote_candidates()
         check("gossip: the candidate is confirmed and added",
               added == ["http://good:8000"], added)
-        main.CONFIG["peers"].extend(added)
+        app_cfg["peers"].extend(added)
         check("gossip: the peer list was extended",
-              "http://good:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
+              "http://good:8000" in app_cfg["peers"], app_cfg["peers"])
 
         # without confirmation the candidate is forgotten
         main._peer_is_master = lambda url: False
@@ -5829,7 +5829,7 @@ def gossip_tests():
                   not json.load(f))
 
         # too few alive -> ask get_masters
-        main.CONFIG["peers"] = ["http://p1:8000"]
+        app_cfg["peers"] = ["http://p1:8000"]
         main._PEER_STATE.clear()
         main._peer_mark_ok("http://p1:8000")
         main._peer_is_master = lambda url: True
@@ -5838,7 +5838,7 @@ def gossip_tests():
         check("gossip: with too few alive, adds from get_masters",
               added == ["http://new:8000"], added)
         check("gossip: a new master is in the list",
-              "http://new:8000" in main.CONFIG["peers"], main.CONFIG["peers"])
+              "http://new:8000" in app_cfg["peers"], app_cfg["peers"])
 
         # master: liveness ping
         class _PingResp:
@@ -5851,7 +5851,7 @@ def gossip_tests():
         old_get = main._peer_get
         old_bad = dict(main._BAD_PEERS)
         main._peer_get = lambda *a, **k: _PingResp()
-        main.CONFIG["peers"] = ["http://a:8000", "http://b:8000"]
+        app_cfg["peers"] = ["http://a:8000", "http://b:8000"]
         main._PEER_STATE.clear()
         main._BAD_PEERS.clear()
         try:
@@ -5903,10 +5903,10 @@ def gossip_tests():
     finally:
         main._peer_is_master = saved_promote
         main._ask_get_masters = saved_ask
-        main.RESULTS_ROOT = saved_results
-        main.CONFIG["peers"] = saved_peers
+        app_cfg["results_root"] = saved_results
+        app_cfg["peers"] = saved_peers
         if saved_peers_file is not None:
-            main.CONFIG["peers_file"] = saved_peers_file
+            app_cfg["peers_file"] = saved_peers_file
         main._PEER_STATE.clear()
         main._WORKER_GOSSIP_HITS.clear()
         shutil.rmtree(tmp, ignore_errors=True)
@@ -6035,11 +6035,11 @@ def audit20_tests():
                       main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
                       main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
                       main.READY_QUOTA_PER_IP_PER_HOUR)
-        saved_root = main.RESULTS_ROOT
+        saved_root = app_cfg["results_root"]
         saved_workers = dict(master_state.registered_workers)
         try:
-            main.RESULTS_ROOT = os.path.join(tmp, "hist_root")
-            os.makedirs(main.RESULTS_ROOT, exist_ok=True)
+            app_cfg["results_root"] = os.path.join(tmp, "hist_root")
+            os.makedirs(app_cfg["results_root"], exist_ok=True)
             main.NEW_KEY_READY_PER_HOUR = 2
             main.NEW_KEY_VERIFY_PER_HOUR = 2
             main.NEW_KEY_TOTAL_PER_HOUR = 3
@@ -6085,7 +6085,7 @@ def audit20_tests():
              main.NEW_KEY_TOTAL_PER_HOUR, main.NEW_KEY_IP_PER_HOUR,
              main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
              main.READY_QUOTA_PER_IP_PER_HOUR) = saved_caps
-            main.RESULTS_ROOT = saved_root
+            app_cfg["results_root"] = saved_root
             master_state.registered_workers.clear()
             master_state.registered_workers.update(saved_workers)
             main._reset_ready_quota()
@@ -6131,6 +6131,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
+    global app_cfg
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6141,6 +6142,7 @@ def run():
     from dftnet.master import blobs
     from dftnet.master import acceptance
     from dftnet.master import frames
+    from dftnet.master import config_load
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
@@ -6150,6 +6152,7 @@ def run():
     from dftnet.wallet import core as wallet
     from dftnet.core import money
     from dftnet.core import reasons
+    app_cfg = config_load.app_config()
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real
@@ -6184,12 +6187,12 @@ def run():
 
     # All file artefacts of the tests are in a temp directory, the production results/ is untouched
     scratch = tempfile.mkdtemp(prefix="test_results_")
-    saved = {k: main.CONFIG.get(k) for k in (
+    saved = {k: app_cfg.get(k) for k in (
         "output_dir", "frames_dir", "verified_ids_file",
         "failed_ids_file", "output_all_xyz_name")}
-    saved_root = main.RESULTS_ROOT
-    main.RESULTS_ROOT = scratch
-    main.CONFIG.update({
+    saved_root = app_cfg["results_root"]
+    app_cfg["results_root"] = scratch
+    app_cfg.update({
         "output_dir": scratch,
         "frames_dir": os.path.join(scratch, "frames"),
         "verified_ids_file": os.path.join(scratch, "verified_ids.txt"),
@@ -6199,8 +6202,8 @@ def run():
     try:
         _run_tests()
     finally:
-        main.CONFIG.update(saved)
-        main.RESULTS_ROOT = saved_root
+        app_cfg.update(saved)
+        app_cfg["results_root"] = saved_root
         shutil.rmtree(scratch, ignore_errors=True)
 
 
