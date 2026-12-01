@@ -16,7 +16,6 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from datetime import datetime
 
 import numpy as np
 

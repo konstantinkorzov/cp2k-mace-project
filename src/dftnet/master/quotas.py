@@ -75,7 +75,7 @@ class QuotaState:
     def allow(self, worker_id: str, kind: str, *, trusted: bool, ip: str,
               limits: Limits, now: float | None = None) -> bool:
         """Is one acceptance attempt allowed now?
-        
+
                 An allowed attempt is charged at once; a refused one is not,
                 so a peer cannot probe the windows for free.
                 """

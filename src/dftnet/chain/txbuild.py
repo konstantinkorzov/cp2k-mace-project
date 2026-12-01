@@ -15,17 +15,17 @@ from ..core.money import DEFAULT_FEE
 from .files_views import _input_key
 from .verify import MAX_BAD_SIGNATURES
 from ..protocol.consensus import COINBASE_VALUE
-from ..protocol.crypto import address_from_public, verify
 from ..protocol.hashing import txid_of
 from . import index as chain_index
 from .paths import blocks_dir
 from .queries import available_utxos, next_seq, utxo_set
 from .store import BLOCK_NAME_RE
-from ..protocol.tx import (
+from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
     _policy_or_legacy, canonical_output, invalid_outputs, output_owners,
     policy_addresses, policy_spendable, primary_address, sum_outputs,
     witness_problems,
 )
+from ..protocol.crypto import address_from_public, verify  # noqa: F401
 
 _CHAIN_NAMES: dict[str, str] = {}
 

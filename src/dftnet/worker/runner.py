@@ -23,7 +23,6 @@ import re
 import sys
 import time
 import json
-import base64
 import logging
 import argparse
 import threading
@@ -926,7 +925,7 @@ def main():
     sessions: dict[str, dict] = {
         primary: {"worker_id": reg["worker_id"], "session": reg["session"]}}
     sessions_lock = threading.Lock()
-    worker_id, session = reg["worker_id"], reg["session"]
+    worker_id, _session = reg["worker_id"], reg["session"]
 
     logger = setup_logger(worker_id, log_dir)
     logger.info(f"Worker {worker_id} registered (name={worker_name}, "

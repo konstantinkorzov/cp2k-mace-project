@@ -1,6 +1,5 @@
 """Chain queries: block list/height and UTXO views backed by the index."""
 
-from ..protocol import consensus
 from ..protocol.consensus import COINBASE_MATURITY, DEFAULT_CONFIRMATIONS
 from ..protocol.hashing import ZERO_HASH
 from ..protocol.tx import _policy_or_legacy, policy_spendable

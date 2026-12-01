@@ -60,7 +60,7 @@ class StateQuota:
     def left(self, worker_id: str, ip: str | None,
              quotas) -> int:
         """Bytes this worker may still upload (minimum of the windows).
-        
+
                 The remainder limits the stream before it is written, so a
                 chunked upload without Content-Length cannot fill the disk.
                 """
@@ -92,7 +92,7 @@ class StateQuota:
     def ok(self, worker_id: str, size: int, ip: str | None,
            quotas, dry_run: bool = False) -> bool:
         """Reserve size bytes in all three windows.
-        
+
                 dry_run only checks the windows: nothing is charged.
                 """
         quota_w, quota_ip, quota_all = (int(x) for x in quotas)

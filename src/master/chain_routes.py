@@ -13,7 +13,6 @@ from fastapi import HTTPException, Request
 
 from app import Announce, TxSubmit, app
 from dftnet.core import reasons as rc
-from dftnet.master import blobs as blobs_mod
 
 
 class ChainContext:
@@ -299,7 +298,7 @@ def peers_public(request: Request = None):
                             detail=_CTX.trf("too many requests: at most {n} "
                                        "per minute", n=_CTX.peers_per_min()))
     height, _sha = _CTX.local_head()
-    peers = [s_CTX.tr(p) for p in (_CTX.cfg.get("peers") or []) if s_CTX.tr(p).strip()]
+    peers = [str(p) for p in (_CTX.cfg.get("peers") or []) if str(p).strip()]
     return {"element": _CTX.cfg["element"], "height": height, "peers": peers}
 
 

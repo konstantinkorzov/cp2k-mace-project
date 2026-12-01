@@ -25,7 +25,7 @@ class PeerBudget:
     def allow(self, peer: str, node_limit: int, peer_limit: int,
               now: float | None = None) -> bool:
         """Charge one recomputation attempt if both windows allow it.
-        
+
                 The attempt is charged when it is issued: a peer must not
                 get cheaper refusals than successes.
                 """

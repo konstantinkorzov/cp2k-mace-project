@@ -27,27 +27,22 @@ TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 import os
 import sys
 import json
-import math
 import contextlib
 import time
-import base64
 import signal
 import secrets
-import subprocess
 import re
 import shutil
-import glob
 import functools
 import hashlib
 import hmac
 import tempfile
 import argparse
-import asyncio
 import threading
 import traceback
 import numpy as np
 
-from fastapi import FastAPI, HTTPException
+from fastapi import HTTPException
 
 try:                      # offline tests replace fastapi with a stub
     from fastapi import Request
@@ -96,14 +91,12 @@ from dftnet.master import frames
 from dftnet.master import peer_http
 from dftnet.master import policy as node_policy
 from dftnet.master import peers as peer_liveness
-from dftnet.master import reorg
 from dftnet.master import sync
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
 from dftnet.master import state_quota
 from dftnet.master import states as state_files
-from dftnet.master import submit as submit_mod
 from dftnet.master import tasks as task_policy
 from dftnet.master import taskqueue
 from dftnet.master import workers
@@ -117,7 +110,6 @@ except Exception as _e:  # noqa: BLE001
 from dftnet.protocol import crypto
 from dftnet import chain as chain_mod
 from dftnet.wallet import store as wallet_store
-from dftnet.protocol import geometry as structure_generator
 import archive_maker
 
 import requests
@@ -130,8 +122,7 @@ import session_routes
 import task_routes
 import submit_routes
 import worker_routes
-from app import (Announce, ConfigUpdate, PasswordChange, PeerAdd,
-                 TaskResult, TxSubmit, WorkerRegistration, app)
+from app import (app)
 from i18n import tr, trf
 
 # The single master state object: task queues, worker registries, locks and
@@ -1958,7 +1949,6 @@ def _peer_client():
 
 
 def _collect_peers(args) -> list[str]:
-    from dftnet.core import netpolicy
 
     raw = list(CONFIG.get("peers") or [])
     raw += list(getattr(args, "peer", None) or [])
@@ -2135,7 +2125,6 @@ def _accept_peer_block(peer: str, seq: int, head: str,
             if not v["ok"]:
                 return False, v["problems"][:4]
 
-            coords = dft.get("geometry")
             # The blob on disk may be gzip (store_blob compresses if it saves >=5%).
             # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does not
             # converge and ANY peer block is rejected - a two-master network never syncs.
@@ -2214,11 +2203,6 @@ def _bad_peer(peer: str, why: str) -> None:
     """A peer sent a block that did not match recomputation - quarantine."""
     _BAD_PEERS.mark(_normalize_peer(peer), BAD_PEER_COOLDOWN)
     print(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s")
-
-
-def _is_fork_conflict(text: str) -> bool:
-    """An error means diverged branches (v5: prev_id; old: prev_sha256)."""
-    return ("prev_id does not match" in text or "prev_sha256" in text)
 
 
 def sync_from_peer(peer: str) -> dict:
@@ -2338,7 +2322,6 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
     """
     if not urls:
         return
-    from dftnet.core import netpolicy
     now = time.time()
     with _GOSSIP_LOCK:
         _WORKER_GOSSIP_HITS[:] = [t for t in _WORKER_GOSSIP_HITS
@@ -2364,7 +2347,6 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
 
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
     """Checks candidates (from workers/previous gossip) and adds the live ones."""
-    from dftnet.core import netpolicy
     path = _candidates_file()
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -2397,7 +2379,6 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
 
 def _ask_get_masters(sources: list[str]) -> list[str]:
     """get_masters from masters; /peers is a fallback for older versions."""
-    from dftnet.core import netpolicy
     out: list[str] = []
     for peer in sources:
         urls = []

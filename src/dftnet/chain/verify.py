@@ -21,14 +21,13 @@ from ..protocol.hashing import (
 )
 from ..protocol.tx import (
     SHA_RE, _policy_or_legacy, coinbase_cap, dft_number_problems,
-    invalid_outputs, policy_addresses, policy_problems, primary_address,
+    invalid_outputs, policy_addresses, primary_address,
     sum_outputs, witness_problems,
 )
 from . import index as chain_index
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
-from .paths import blocks_dir, now_iso
-from .queries import list_blocks, utxo_set
+from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
 from .store import _block_id_of_file, read_block
 
 

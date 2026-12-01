@@ -8,7 +8,7 @@ import json
 import re
 from datetime import datetime
 
-from . import consensus, wire
+from . import consensus, wire  # noqa: F401 - re-exported by dftnet.chain
 from .consensus import BLOCK_VERSION
 from .hashing import block_id_of
 from .tx import KEY_RE, SHA_RE

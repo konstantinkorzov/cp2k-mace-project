@@ -37,7 +37,6 @@ def truncate_chain(element_dir: str, keep_height: int) -> tuple[list[dict], list
     Rolls the chain back to keep_height: blocks above go to orphan/<ts>/.
     Returns (removed blocks, their transfer transactions for the mempool).
     """
-    d = blocks_dir(element_dir)
     ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     orphan = os.path.join(element_dir, "orphan", ts)
     removed, txs = [], []

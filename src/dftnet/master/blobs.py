@@ -46,7 +46,7 @@ class Blobs:
     def gc(self, blobs_dir: str, max_bytes: int, pending_sec: float,
            orphan_sec: float) -> int:
         """Delete unreferenced blobs; returns how many files went away.
-        
+
                 pending_sec protects a file that a parallel sync is about to
                 reference, orphan_sec the garbage of a rejected block.
                 """

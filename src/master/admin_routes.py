@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from app import ConfigUpdate, PasswordChange, PeerAdd, app
 from dftnet.master import acceptance
+from dftnet.protocol import consensus
 from dftnet.wallet import store as wallet_store
 
 
@@ -149,7 +150,8 @@ def admin_chain(verify: bool = False, token: str | None = None):
     if verify:
         result["chain"] = _CTX.chain.verify_chain(
             _CTX.cfg["output_dir"], element,
-            multiplicity_check=lambda n: acceptance.effective_multiplicity(n, CONFIG))
+            multiplicity_check=lambda n: acceptance.effective_multiplicity(
+                n, _CTX.cfg))
     return result
 
 
@@ -230,7 +232,7 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
     try:
         _CTX.cfg["wallet"].change_password(req.old, req.new)
     except wallet_store.WalletError as e:
-        raise HTTPException(status_code=400, detail=s_CTX.tr(e))
+        raise HTTPException(status_code=400, detail=_CTX.tr(e))
     print("[Master] master password changed")
     return {"status": "ok"}
 

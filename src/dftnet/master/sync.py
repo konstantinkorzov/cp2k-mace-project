@@ -14,7 +14,15 @@ from .. import chain as chain_handle
 from ..core import reasons as rc
 from . import blobs as blobs_mod
 from . import frames
+from . import peer_http
+from . import reorg
+from . import taskqueue
 from . import peer_budget
+
+
+def is_fork_conflict(text: str) -> bool:
+    """An error means diverged branches (v5: prev_id; old: prev_sha256)."""
+    return ("prev_id does not match" in text or "prev_sha256" in text)
 
 
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
@@ -188,9 +196,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             text = "; ".join(why)
             if is_fork_conflict(text) and remote > local:
                 ancestor = reorg.find_fork_ancestor(
-                    chain_handle, peer, local,
-                    fetch_block=lambda p, s: peer_http.fetch_block(
-                        p, s, limit_bytes=_block_max_bytes()),
+                    cfg, chain_handle, peer, local,
+                    fetch_block=fetch_block,
                     depth=fork_limits[0],
                     max_bytes=fork_limits[1],
                     max_sec=fork_limits[2])

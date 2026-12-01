@@ -82,7 +82,6 @@ def main():
 
     # ciphertext substitution
     env3 = json.loads(json.dumps(env2))
-    raw = bytearray(bytes.fromhex("00") if False else b"")
     import base64
     ct = bytearray(base64.b64decode(env3["c"]))
     ct[0] ^= 0xFF

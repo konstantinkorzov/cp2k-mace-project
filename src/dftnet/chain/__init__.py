@@ -41,7 +41,7 @@ from ..protocol.block import (  # noqa: F401
 )
 from ..protocol.tx import (  # noqa: F401
     ADDRESS_RE, HTLC_DOMAIN, KEY_RE, _policy_or_legacy, _policy_uses_hashlock,
-    _witness_entries, policy_label, tx_fee_safe,
+    _witness_entries, policy_label, policy_problems, tx_fee_safe,
 )
 from ..protocol.hashing import merkle_root  # noqa: F401
 from .verify import (  # noqa: F401

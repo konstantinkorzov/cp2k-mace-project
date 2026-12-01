@@ -13,9 +13,8 @@ removed.
 """
 
 import base64
-import hashlib
 import json
-from urllib.parse import urlsplit, urlencode, quote
+from urllib.parse import urlsplit
 
 import requests
 

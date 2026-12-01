@@ -478,7 +478,7 @@ def restart_tests():
         wrong = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
                  "species": issued["species"],
                  "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        bad = submit_routes.submit_result(main.TaskResult(
+        bad = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id=issued["struct_id"],
             success=True, data=wrong))
         check("substituted geometry is rejected before CP2K",
@@ -492,12 +492,12 @@ def restart_tests():
                 "species": issued["species"],
                 "energy_ev": -2614.38,
                 "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        resp = submit_routes.submit_result(main.TaskResult(worker_id=wid, session=sess,
+        resp = submit_routes.submit_result(TaskResult(worker_id=wid, session=sess,
                                                   struct_id=issued["struct_id"],
                                                   success=True, data=good))
         check("submit-result accepted the state", resp["status"] == "accepted", str(resp))
 
-        unknown = submit_routes.submit_result(main.TaskResult(
+        unknown = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id="n2_d3_0008",
             success=True, data=good))
         check("a result for an unknown task is not accepted",
@@ -513,7 +513,7 @@ def restart_tests():
         free = {"geometry": [[0.0, 0.0, 0.0], [3.4, 0.0, 0.0]],
                 "species": issued2["species"],
                 "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
-        free_resp = submit_routes.submit_result(main.TaskResult(
+        free_resp = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id=issued2["struct_id"],
             success=True, data=free))
         check("substituted geometry is rejected without any templates",
@@ -1180,7 +1180,7 @@ def busy_tests():
         main.BUSY.set()
         payload = {"geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]],
                    "n_atoms": 2, "wfn_b64": "AA=="}
-        busy = submit_routes.submit_result(main.TaskResult(worker_id=wid, session=sess,
+        busy = submit_routes.submit_result(TaskResult(worker_id=wid, session=sess,
                                                   struct_id=sid,
                                                   success=True, data=payload))
         check("submit on a busy master -> busy", busy.get("status") == "busy", busy)
@@ -1208,7 +1208,7 @@ def busy_tests():
                          "prev_id": issued_r["prev_id"], "nonce": 31337,
                          "wfn_b64": "AA=="}
         main.BUSY.clear()
-        ready = submit_routes.submit_result(main.TaskResult(
+        ready = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready", success=True,
             data=ready_payload, ready=True))
         # The master did not issue the task, and no block is assembled in the test
@@ -1220,7 +1220,7 @@ def busy_tests():
               "b_ready" not in master_state.completed_tasks)
 
         main.BUSY.set()
-        ready_busy = submit_routes.submit_result(main.TaskResult(
+        ready_busy = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready2", success=True,
             data=ready_payload, ready=True))
         check("ready on a busy master -> busy",
@@ -1409,10 +1409,10 @@ def master_geometry_tests():
         finally:
             main.ADMIN_TOKEN = saved_token
         check("fork: the v5 message is recognised",
-              main._is_fork_conflict(
+              sync.is_fork_conflict(
                   "prev_id does not match the local chain head"))
         check("fork: the old v1 message is recognised",
-              main._is_fork_conflict("prev_sha256 does not match"))
+              sync.is_fork_conflict("prev_sha256 does not match"))
         check("public /peers returns a list",
               isinstance(chain_routes.peers_public().get("peers"), list))
 
@@ -1466,7 +1466,7 @@ def ready_binding_tests():
                 "nonce": 424242, "wfn_b64": "AA=="}
 
         def submit(sid, data):
-            return submit_routes.submit_result(main.TaskResult(
+            return submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=sid, success=True,
                 data=data, ready=True))
 
@@ -1615,7 +1615,6 @@ def money_int_tests():
 
 def audit3_tests():
     print("\n--- 37. Audit 3: F1-F9 ---")
-    import zipfile
 
     tmp = tempfile.mkdtemp(prefix="audit3_")
     saved = {k: app_cfg.get(k) for k in
@@ -2208,7 +2207,7 @@ def audit17_tests():
     tx["txid"] = chain.txid_of(tx)
     master_state.MEMPOOL.clear()
     master_state.MEMPOOL[tx["txid"]] = tx
-    r = chain_routes.tx_submit(main.TxSubmit(tx=tx))
+    r = chain_routes.tx_submit(TxSubmit(tx=tx))
     check("M-1: a known tx is accepted without re-verification",
           r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
     master_state.MEMPOOL.clear()
@@ -2932,7 +2931,7 @@ def audit5_tests():
 
         main.verify_state_payload = spy
         try:
-            submit_routes.submit_result(main.TaskResult(
+            submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=issued_t["struct_id"],
                 success=True,
                 data={"worker_id": "worker_999",
@@ -3300,7 +3299,6 @@ def chain_index_tests():
         p1 = add_block(1, 11)
         b1 = chain.read_block(p1)[0]
         p2 = add_block(2, 12, nxt=b1["block_id"])
-        b2 = chain.read_block(p2)[0]
 
         idx = chain.list_blocks(tmp)
         files = chain_index._from_files(tmp)
@@ -3484,13 +3482,11 @@ def chain_utxo_index_tests():
 
 def audit6_tests():
     print("\n--- 47. Audit 6: blob bomb, verification slots, limits, noblock ---")
-    from dftnet.chain import index as chain_index
 
     tmp = tempfile.mkdtemp(prefix="audit6_")
     old_dir = app_cfg.get("output_dir")
     saved_q = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
                main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR)
-    saved_slots = main._VERIFY_SLOTS
     app_cfg["output_dir"] = tmp
     try:
         edir = os.path.join(tmp, "Cu")
@@ -3637,7 +3633,7 @@ def audit6_tests():
             "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
         main._write_chain_block = lambda *a, **k: None      # block NOT assembled
         try:
-            r = submit_routes.submit_result(main.TaskResult(
+            r = submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=issued["struct_id"],
                 success=True, data={"geometry": issued["geometry"],
                                     "species": issued["species"]}))
@@ -4581,8 +4577,6 @@ def reward_format_tests():
         app_cfg.update({"output_dir": tmp, "element": "Cu"})
         wfn = os.path.join(root, "state.wfn")
         make_wfn(wfn)
-        with open(wfn, "rb") as f:
-            wfn_b64 = base64.b64encode(f.read()).decode("ascii")
 
         issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7}, app_cfg["output_dir"], app_cfg)
         addr = bech("c")
@@ -4721,9 +4715,6 @@ def mempool_policy_tests():
         with open(state, "wb") as f:
             f.write(b"mempool-test" * 50)
         sha, rel = chain.store_blob(tmp, state)
-        dft = {"energy_ev": -42.0,
-               "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-               "geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]]}
         coinbases = []
         for seq in range(1, 7):
             cb = chain.make_coinbase(seq, addr, chain.COINBASE_VALUE)
@@ -4747,7 +4738,7 @@ def mempool_policy_tests():
             return tx
 
         def submit(tx):
-            return chain_routes.tx_submit(main.TxSubmit(tx=tx))
+            return chain_routes.tx_submit(TxSubmit(tx=tx))
 
         t100 = make_tx(coinbases[0], 100_000)
         t200 = make_tx(coinbases[1], 200_000)
@@ -4901,7 +4892,7 @@ def worker_registry_tests():
         check("a task is not issued without a session",
               getattr(e, "status_code", None) == 403, str(e))
     try:
-        submit_routes.submit_result(main.TaskResult(worker_id=r2["worker_id"],
+        submit_routes.submit_result(TaskResult(worker_id=r2["worker_id"],
                                            struct_id="reg_0002",
                                            success=False, data={}))
         check("a result is not accepted without a session", False)
@@ -4926,7 +4917,7 @@ def worker_registry_tests():
 
     # --- registration in the HTTP layer requires a key signature ---
     try:
-        worker_routes.register_worker(main.WorkerRegistration(name="anon"))
+        worker_routes.register_worker(WorkerRegistration(name="anon"))
         check("registration without a signature is rejected", False)
     except Exception as e:
         check("registration without a signature is rejected",
@@ -4944,13 +4935,13 @@ def worker_registry_tests():
     addr = crypto.address_from_public(pub)
     nonce = main._issue_registration_nonce()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
-    signed = worker_routes.register_worker(main.WorkerRegistration(
+    signed = worker_routes.register_worker(WorkerRegistration(
         name="signed", pubkey_hash=addr, public_key=pub.hex(),
         nonce=nonce, signature=sig.hex()))
     check("registration with a signature is accepted",
           signed.get("status") == "ok" and bool(signed.get("session")), str(signed))
     try:
-        worker_routes.register_worker(main.WorkerRegistration(
+        worker_routes.register_worker(WorkerRegistration(
             name="signed", pubkey_hash=addr, public_key=pub.hex(),
             nonce=nonce, signature=sig.hex()))
         check("a nonce replay is rejected", False)
@@ -5064,7 +5055,7 @@ def audit18_tests():
             data = {"error": True, "message": "boom"}
             if kind is not None:
                 data["reason_kind"] = kind
-            submit_routes.submit_result(main.TaskResult(
+            submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=task["struct_id"],
                 success=False, data=data))
             return task
@@ -5321,7 +5312,7 @@ def audit19_tests():
                 pts = structure_generator.generate_random_cluster(
                     n, 2, {"atom_diameter": 2.56}, seed=5, max_attempts=1)
                 ok = len(pts) == n
-            except Exception as e:  # noqa: BLE001
+            except Exception:  # noqa: BLE001
                 ok = False
             check(f"H-04: a 2D cluster n={n} is generated", ok)
         check("H-04: the dim rule accounts for the cell",
@@ -5371,7 +5362,7 @@ def audit19_tests():
                        "species": ["Cu", "Cu"]}
 
             def submit():
-                return submit_routes.submit_result(main.TaskResult(
+                return submit_routes.submit_result(TaskResult(
                     worker_id=reg["worker_id"], session=reg["session"],
                     struct_id="T19", success=True,
                     data=dict(payload), ready=True))
@@ -6236,7 +6227,15 @@ def audit20_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def run():
+def run(argv: list[str] | None = None) -> int:
+    """All groups by default; --list / --only to narrow."""
+    parsed = _parse_args(list(argv or []))
+    if parsed is None:
+        return 2
+    listing, only = parsed
+    if listing:
+        print("\n".join(group_names()))
+        return 0
     prepare_env()
     # Stubs first on the path, then the real sources: one module per name, no
     # copies that can drift from src. src/master is on the path because the entry
@@ -6249,6 +6248,7 @@ def run():
     global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
+    global TaskResult, TxSubmit, WorkerRegistration
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
     from dftnet.master import geometry as master_geometry
@@ -6276,6 +6276,7 @@ def run():
     import session_routes
     import task_routes
     import submit_routes
+    from app import TaskResult, TxSubmit, WorkerRegistration
     from dftnet.worker import runner as worker
     from dftnet.core import identity
     from dftnet import chain
@@ -6294,7 +6295,8 @@ def run():
     # implementation is kept: it is checked by the reward format test.
     main._REAL_WRITE_CHAIN_BLOCK = main._write_chain_block
 
-    def _stub_write_chain_block(task_data, payload, verdict, info=None, sync=None):
+    def _stub_write_chain_block(task_data, payload, verdict, info=None,
+                           sync=None):  # noqa: F811 - mirrors main
         """Block write stub: assume the block is assembled.
 
         Otherwise acceptance honestly returns noblock (audit-6, F7), while the
@@ -6335,77 +6337,97 @@ def run():
         "output_all_xyz_name": "all.xyz",
     })
     try:
-        _run_tests()
+        status = _run_tests(only)
     finally:
         app_cfg.update(saved)
         app_cfg["results_root"] = saved_root
         shutil.rmtree(scratch, ignore_errors=True)
+    return status
 
 
-def _run_tests():
-    # CP2K is not needed: state acceptance is checked by the separate master_state_tests
-    worker_tests()
-    queue_tests()
-    restart_tests()
-    master_state_tests()
-    identity_tests()
-    chain_tests()
-    wire_tests()
-    audit11_tests()
-    audit12_tests()
-    audit14_tests()
-    audit15_tests()
-    audit16_tests()
-    audit17_tests()
-    frames_drop_orphan_tests()
-    wallet_tests()
-    worker_registry_tests()
-    peer_tests()
-    busy_tests()
-    lease_tests()
-    master_geometry_tests()
-    ready_binding_tests()
-    money_int_tests()
-    dft_units_tests()
-    audit3_tests()
-    audit4_tests()
-    audit5_tests()
-    transport_ticket_tests()
-    worker_profile_tests()
-    audit5_d_tests()
-    ready_quota_v2_tests()
-    chain_index_tests()
-    chain_utxo_index_tests()
-    audit6_tests()
-    audit6_batch3_tests()
-    cluster_settings_tests()
-    config_help_tests()
-    audit7_tests()
-    audit8_tests()
-    worker_multi_master_tests()
-    elements_catalog_tests()
-    state_storage_tests()
-    reward_format_tests()
-    build_tests()
-    rfc8032_tests()
-    mempool_policy_tests()
-    audit18_tests()
-    wfn_limits_tests()
-    format_vector_tests()
-    peer_budget_tests()
-    audit19_tests()
-    wave_a_tests()
-    wave_b_tests()
-    wave_c_tests()
-    policy_tests()
-    address_tests()
-    htlc_tests()
-    gossip_tests()
-    audit20_tests()
+TEST_GROUPS = (
+    worker_tests,
+    queue_tests,
+    restart_tests,
+    master_state_tests,
+    identity_tests,
+    chain_tests,
+    wire_tests,
+    audit11_tests,
+    audit12_tests,
+    audit14_tests,
+    audit15_tests,
+    audit16_tests,
+    audit17_tests,
+    frames_drop_orphan_tests,
+    wallet_tests,
+    worker_registry_tests,
+    peer_tests,
+    busy_tests,
+    lease_tests,
+    master_geometry_tests,
+    ready_binding_tests,
+    money_int_tests,
+    dft_units_tests,
+    audit3_tests,
+    audit4_tests,
+    audit5_tests,
+    transport_ticket_tests,
+    worker_profile_tests,
+    audit5_d_tests,
+    ready_quota_v2_tests,
+    chain_index_tests,
+    chain_utxo_index_tests,
+    audit6_tests,
+    audit6_batch3_tests,
+    cluster_settings_tests,
+    config_help_tests,
+    audit7_tests,
+    audit8_tests,
+    worker_multi_master_tests,
+    elements_catalog_tests,
+    state_storage_tests,
+    reward_format_tests,
+    build_tests,
+    rfc8032_tests,
+    mempool_policy_tests,
+    audit18_tests,
+    wfn_limits_tests,
+    format_vector_tests,
+    peer_budget_tests,
+    audit19_tests,
+    wave_a_tests,
+    wave_b_tests,
+    wave_c_tests,
+    policy_tests,
+    address_tests,
+    htlc_tests,
+    gossip_tests,
+    audit20_tests,
+)
+
+
+def group_names() -> list[str]:
+    """Test group names as they appear in --list and --only."""
+    return [fn.__name__.removesuffix("_tests") for fn in TEST_GROUPS]
+
+
+def _run_tests(only: set[str] | None = None) -> int:
+    """Run every group, or only the ones named in `only`."""
+    selected = [fn for fn in TEST_GROUPS
+                if only is None or fn.__name__.removesuffix("_tests") in only]
+    if not selected:
+        print("no test group matches: " + ", ".join(sorted(only or ())))
+        print("available: " + ", ".join(group_names()))
+        return 2
+    # CP2K is not needed: state acceptance is checked by master_state_tests
+    for fn in selected:
+        fn()
 
     passed = sum(1 for _, ok, _ in RESULTS if ok)
     print("\n" + "=" * 60)
-    print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")
+    print(f"TOTAL: {passed}/{len(RESULTS)} checks passed"
+          + ("" if only is None else f" (groups: {', '.join(sorted(only))})"))
     failed = [n for n, ok, _ in RESULTS if not ok]
     if failed:
         print("FAILED: " + "; ".join(failed))
@@ -6413,5 +6435,28 @@ def _run_tests():
     return 0 if not failed else 1
 
 
+def _parse_args(argv: list[str]) -> tuple[bool, set[str] | None] | None:
+    """--list, --only a,b: returns (listing, names) or None on a bad flag."""
+    listing, only = False, None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--list":
+            listing = True
+        elif arg.startswith("--only="):
+            only = {s.strip() for s in arg.split("=", 1)[1].split(",") if s.strip()}
+        elif arg == "--only":
+            i += 1
+            if i >= len(argv):
+                print("--only needs a value, e.g. --only peer,reorg")
+                return None
+            only = {s.strip() for s in argv[i].split(",") if s.strip()}
+        else:
+            print(f"unknown option {arg!r}; try --list or --only name,name")
+            return None
+        i += 1
+    return listing, only
+
+
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(run(sys.argv[1:]))

@@ -148,7 +148,7 @@ async def _reg_guard(request, call_next):
     """
     try:
         path = (request.url.path or "").rstrip("/") or "/"
-        ip = request.client.host if getat_CTX.tr(request, "client", None) else "?"
+        ip = request.client.host if getattr(request, "client", None) else "?"
     except Exception:  # noqa: BLE001
         return await call_next(request)
     if path in ("/register-worker", "/register-challenge") and not _CTX.reg_rate_ok(ip):

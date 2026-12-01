@@ -374,33 +374,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             if tid != txid:
                 continue
 
-            inputs, total_in = [], 0.0
-            for i in tx.get("inputs", []):
-                if i.get("coinbase"):
-                    inputs.append({"coinbase": True, "address": None,
-                                   "value": None, "txid": None, "vout": None})
-                    continue
-                key = (i.get("txid"), int(i.get("vout", -1)))
-                address, value = index.get(key, (None, None))
-                if value:
-                    total_in += value
-                inputs.append({"coinbase": False, "address": address,
-                               "value": value, "txid": i.get("txid"),
-                               "vout": i.get("vout")})
-
-            outputs = [{"vout": n,
-                        "address": (chain.primary_address(o.get("policy"))
-                                    or chain.policy_label(o.get("policy"))),
-                        "policy": chain.policy_label(o.get("policy")),
-                        "owners": sorted(chain.output_owners(o)),
-                        "value": int(o.get("value") or 0)}
-                       for n, o in enumerate(tx.get("outputs", []))]
-            total_out = sum(o["value"] for o in outputs)
-
-            fee = None
-            if tx.get("type") != "coinbase" and total_in:
-                fee = int(total_in - total_out)
-
+            # The payload is built by _tx_payload (it needs the same index).
             return _tx_payload(tx, index, b["seq"], max(0, tip - b["seq"] + 1))
 
     # not found in blocks - look in the mempools of known masters

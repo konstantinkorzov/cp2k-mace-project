@@ -22,21 +22,17 @@ an honest calculation would be rejected.
 import os
 import math
 import re
-import sys
 import json
 import glob
 import time
 import shutil
-import struct
 import tempfile
 import hashlib
 import subprocess
 
-import json
-
 import numpy as np
 
-from ..core.elements import (  # element catalogue and chemistry
+from ..core.elements import (  # element catalogue and chemistry, re-exported
     BASIS_BY_ELEMENT, DEFAULT_BASIS, ELEMENT_DEFAULTS, ELEMENTS,
     ELEMENTS_JSON, PSEUDOPOTENTIALS, chemistry_for, get_basis,
     get_potential, get_valence, load_elements,
@@ -45,6 +41,15 @@ from ..protocol import consensus
 from .wfn import (
     WFN_MAX_RECORDS, WfnError, parse_wfn_header, read_fortran_records,
 )
+
+# Re-exported on purpose: config_load, main and the tests reach the element
+# catalogue and the wfn limits through this module (cp2k_runner.chemistry_for).
+__all__ = [
+    "BASIS_BY_ELEMENT", "DEFAULT_BASIS", "ELEMENT_DEFAULTS", "ELEMENTS",
+    "ELEMENTS_JSON", "PSEUDOPOTENTIALS", "chemistry_for", "get_basis",
+    "get_potential", "get_valence", "load_elements",
+    "WFN_MAX_RECORDS", "WfnError", "parse_wfn_header", "read_fortran_records",
+]
 
 
 # Pseudopotential table for the elements (qN = number of valence electrons)
@@ -365,7 +370,6 @@ def build_kinds_block(species: list[str]) -> str:
 
 def _coords_block(coords, cfg, cell_size: float | None = None) -> str:
     """Text block &COORD with coordinates centred in the cell."""
-    element = cfg["element"]
     cell_size = float(cell_size if cell_size is not None else resolve_cell_size(coords, cfg))
     coords_arr = np.array(coords, dtype=np.float64)
     center_of_mass = coords_arr.mean(axis=0)
@@ -1301,7 +1305,6 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
 
         inp = os.path.join(workdir, f"{project}.inp")
         out = os.path.join(workdir, f"{project}.out")
-        force_file = os.path.join(workdir, f"{project}.forces")
 
         text = render_cp2k_input(
             project, coords, cfg,
