@@ -230,7 +230,10 @@ src/entrypoints/     # тонкие запускалки
 **P3. Дешёвые усилители для агента.**
 - [x] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»,
       слои, инварианты, ratchet, команды тестов (ссылка в `doc/README.md`).
-- [ ] Докстринги и аннотации у публичных функций `dftnet/master/*` (сейчас ~60%/48%).
+- [x] Докстринги и аннотации у публичных функций `dftnet/master/*`
+      (**сделано**, коммит 0f7165e): докстринги 66% → **100%**, аннотации
+      56% → **60%**; новый ratchet `test/test_docs.py` + `test/docs_baseline.json`
+      (шаг 4 в `check_project`, `PASS=17`).
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
