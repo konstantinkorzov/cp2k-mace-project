@@ -2394,23 +2394,10 @@ def _ready_quota_reason(lang: str | None = None) -> str:
                lang=lang)
 
 
-def _ready_key_from(payload: dict) -> tuple[str | None, str | None]:
-    """Key (prev_id, nonce) from a ready result without generating geometry."""
-    return acceptance.ready_key_from(payload, tr)
-
-
-# Ready dedup lives in the state object; these names stay for call sites.
-_ready_seen = _STATE.ready_seen_check
-_ready_mark = _STATE.ready_mark
-
-
 # Rejected frames are remembered separately: the already-accepted dedup
 # must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
 # geometry (n=250 - 8 s, n=2000 - up to a minute from a free key; audit 19,
-# H-05). The cache is bounded and pruned by age, like _READY_SEEN.
-_ready_rejection = _STATE.ready_rejection
-_ready_reject = _STATE.ready_reject
-_ready_unmark = _STATE.ready_unmark     # a failed acceptance is not "seen" again
+# H-05). The cache is bounded and pruned by age, like the accepted one.
 
 
 def _ready_binding(payload: dict, sid: str):
@@ -2608,121 +2595,6 @@ class TaskResult(BaseModel):
     masters: list[str] | None = None
 
 
-def _submit_ready(result, sid: str, w_id: str) -> dict:
-    """Ready result: the worker computed work for another master's task.
-
-    The frame must be work for the HEAD of this master: the pair
-    (prev_id, nonce) defines the geometry, so dedup and quota run before
-    the geometry is generated (audit-19, H-05). The ready quota/dedup
-    helpers live in main, so this arm stays next to them for now.
-    """
-    if w_id not in _STATE.registered_workers:
-        raise HTTPException(status_code=400,
-                            detail=tr("unknown worker - call "
-                                      "/register-worker first"))
-    if BUSY.is_set():
-        return {"status": "busy", "reason": "master is syncing"}
-
-    payload = dict(result.data or {})
-    # worker_id comes only from the verified session: otherwise the request
-    # body reassigns the reward and frame attribution to another worker.
-    payload["worker_id"] = str(w_id)
-    if sid in _STATE.completed_tasks:
-        return {"status": "accepted", "kept": "already", "energy_ev": None}
-
-    # The frame must be work for the HEAD of this master: the pair (prev_id, nonce)
-    # defines the geometry, and without this binding ready is any frame at the
-    # master's expense that also cannot be put into a block.
-    # Dedup and quota run BEFORE geometry generation (audit-19, H-05).
-    key, key_why = _ready_key_from(payload)
-    if key_why:
-        return {"status": "rejected", "reason": key_why,
-                "code": rc.INVALID_PAYLOAD}
-    if _ready_seen(key):
-        return {"status": "accepted", "kept": "already", "energy_ev": None}
-    prev_reason = _ready_rejection(key)
-    if prev_reason:
-        return {"status": "rejected", "reason": prev_reason}
-    _ready_mark(key)   # dedup (prev_id, nonce), not quota
-    if not _verify_quota_ok(str(w_id), "ready"):
-        _ready_unmark(key)
-        return {"status": "rejected", "reason": _ready_quota_reason(),
-                "reason_kind": "quota", "code": rc.QUOTA}
-
-    issued, task_data, why, why_code = _ready_binding(payload, sid)
-    if why:
-        _ready_unmark(key)
-        print(f"[Master] FAIL ready result {sid} from {w_id}: {why}")
-        return {"status": "rejected", "reason": why, "code": why_code}
-
-    payload["seed"] = issued["seed"]
-    payload.setdefault("species", issued["species"])
-    block_info: dict = {}
-    _STATE.verifying_tasks.add(sid)
-    try:
-        try:
-            with _verify_slot():
-                # The quota was already charged above - before geometry generation.
-                verdict = verify_state_payload(CONFIG, task_data, payload,
-                                               issued=issued,
-                                               quota_kind=None)
-        except _VerifyBusy as busy:
-            _STATE.verifying_tasks.discard(sid)
-            _ready_unmark(key)     # the attempt did not happen - do not burn the quota
-            return {"status": "busy", "reason": str(busy)}
-        _STATE.verifying_tasks.discard(sid)
-        if not verdict["valid"]:
-            # The refusal is proven by verification - no point repeating it: remember
-            # the reason so a retry does not run CP2K and generation again.
-            _ready_reject(key, verdict["reason"])
-            _ready_unmark(key)
-            print(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
-                  f"{verdict['reason']}")
-            return {"status": "rejected", "reason": verdict["reason"],
-                    "code": verdict.get("code", rc.OK)}
-
-        # The block is written under the same lock as the normal path: the head must not
-        # move while verification runs (a CP2K run is minutes), and two threads must not
-        # build two blocks at one height.
-        cu = _catch_up_quick()          # network - before the lock
-        with task_queue_lock:
-            tip = chain_mod.previous_hash(CONFIG["output_dir"],
-                                          chain_mod.next_seq(CONFIG["output_dir"]))
-            if tip != issued["prev_id"]:
-                _ready_unmark(key)
-                print(f"[Master] FAIL ready result {sid}: the head moved, "
-                      f"block not assembled")
-                return {"status": "stale",
-                        "reason": tr("the master head changed during "
-                                     "verification"),
-                        "code": rc.HEAD_MISMATCH}
-            kept = _persist_verified_state(task_data, payload, verdict,
-                                           block_info=block_info, sync=cu)
-            has_block = bool(block_info.get("block"))
-            if has_block:
-                _STATE.active_tasks.pop(sid, None)
-                _mark_completed(sid)
-
-        if not has_block:
-            # No block - the frame is not written, the task is not marked accepted:
-            # the worker gets noblock and carries the work to another master
-            # (audit 10, M2).
-            _ready_unmark(key)
-            print(f"[Master] FAIL ready result {sid}: block not assembled - noblock")
-            return {"status": "noblock", "kept": kept,
-                    "reason": block_info.get("reason") or tr("block not assembled")}
-
-        print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
-              f"block {block_info.get('block')}")
-        return acceptance.accepted_response(
-            verdict, block_info, kept,
-            reason_if_no_block=tr("block not assembled"))
-    except Exception as e:  # noqa: BLE001
-        traceback.print_exc()
-        _STATE.verifying_tasks.discard(sid)
-        if not block_info.get("block"):
-            _ready_unmark(key)     # no block - let the worker retry
-        return {"status": "error", "reason": str(e)}
 
 
 @app.post("/submit-result")
@@ -2745,15 +2617,19 @@ def submit_result(result: TaskResult):
     _rate_limit("submit", str(w_id))
     _absorb_worker_masters(result.masters, str(w_id))
 
-    if result.ready:
-        return _submit_ready(result, sid, w_id)
     ctx = MasterContext(
         cfg=CONFIG, state=_STATE, chain=chain_mod, lock=task_queue_lock,
         busy=BUSY, verify=verify_state_payload, verify_slot=_verify_slot,
         verify_busy=_VerifyBusy, persist=_persist_verified_state,
         requeue_or_fail=_requeue_or_fail, mark_completed=_mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
-        soft_kinds=SOFT_REASON_KINDS, tr=tr, trf=trf)
+        soft_kinds=SOFT_REASON_KINDS, quota_ok=_verify_quota_ok,
+        quota_reason=_ready_quota_reason, ready_binding=_ready_binding,
+        http_error=lambda code, detail: HTTPException(status_code=code,
+                                                     detail=detail),
+        tr=tr, trf=trf)
+    if result.ready:
+        return submit_mod.accept_ready(ctx, result, sid, w_id)
     return submit_mod.accept_normal(ctx, result, sid, w_id)
 
 

@@ -136,3 +136,120 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
             ctx.requeue_or_fail(task_data, f"master verification error: {e}")
         return {"status": "error", "reason": str(e)}
 
+
+
+
+def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
+    """Ready result: the worker computed work for another master's task.
+
+    The frame must be work for the HEAD of this master: the pair (prev_id, nonce)
+    defines the geometry, so dedup and quota run before the geometry is generated
+    (audit-19, H-05). Everything comes in MasterContext: the ready binding and the
+    quota windows are still assembled in main.
+    """
+    lock, state = ctx.lock, ctx.state
+    if w_id not in state.registered_workers:
+        raise ctx.http_error(400, ctx.tr("unknown worker - call "
+                                         "/register-worker first"))
+    if ctx.busy.is_set():
+        return {"status": "busy", "reason": "master is syncing"}
+
+    payload = dict(result.data or {})
+    # worker_id comes only from the verified session: otherwise the request
+    # body reassigns the reward and frame attribution to another worker.
+    payload["worker_id"] = str(w_id)
+    if sid in state.completed_tasks:
+        return {"status": "accepted", "kept": "already", "energy_ev": None}
+
+    # The frame must be work for the HEAD of this master: the pair (prev_id, nonce)
+    # defines the geometry, and without this binding ready is any frame at the
+    # master's expense that also cannot be put into a block.
+    # Dedup and quota run BEFORE geometry generation (audit-19, H-05).
+    key, key_why = acceptance.ready_key_from(payload, ctx.tr)
+    if key_why:
+        return {"status": "rejected", "reason": key_why,
+                "code": rc.INVALID_PAYLOAD}
+    if state.ready_seen_check(key):
+        return {"status": "accepted", "kept": "already", "energy_ev": None}
+    prev_reason = state.ready_rejection(key)
+    if prev_reason:
+        return {"status": "rejected", "reason": prev_reason}
+    state.ready_mark(key)   # dedup (prev_id, nonce), not quota
+    if not ctx.quota_ok(str(w_id), "ready"):
+        state.ready_unmark(key)
+        return {"status": "rejected", "reason": ctx.quota_reason(),
+                "reason_kind": "quota", "code": rc.QUOTA}
+
+    issued, task_data, why, why_code = ctx.ready_binding(payload, sid)
+    if why:
+        state.ready_unmark(key)
+        print(f"[Master] FAIL ready result {sid} from {w_id}: {why}")
+        return {"status": "rejected", "reason": why, "code": why_code}
+
+    payload["seed"] = issued["seed"]
+    payload.setdefault("species", issued["species"])
+    block_info: dict = {}
+    state.verifying_tasks.add(sid)
+    try:
+        try:
+            with ctx.verify_slot():
+                # The quota was already charged above - before geometry generation.
+                verdict = ctx.verify(ctx.cfg, task_data, payload,
+                                     issued=issued, quota_kind=None)
+        except ctx.verify_busy as busy:
+            state.verifying_tasks.discard(sid)
+            state.ready_unmark(key)     # the attempt did not happen - do not burn the quota
+            return {"status": "busy", "reason": str(busy)}
+        state.verifying_tasks.discard(sid)
+        if not verdict["valid"]:
+            # The refusal is proven by verification - no point repeating it: remember
+            # the reason so a retry does not run CP2K and generation again.
+            state.ready_reject(key, verdict["reason"])
+            state.ready_unmark(key)
+            print(f"[Master] FAIL ready result {sid} from {w_id} rejected: "
+                  f"{verdict['reason']}")
+            return {"status": "rejected", "reason": verdict["reason"],
+                    "code": verdict.get("code", rc.OK)}
+
+        # The block is written under the same lock as the normal path: the head must not
+        # move while verification runs (a CP2K run is minutes), and two threads must not
+        # build two blocks at one height.
+        cu = ctx.catch_up()          # network - before the lock
+        with lock:
+            tip = ctx.chain.previous_hash(ctx.cfg["output_dir"],
+                                          ctx.chain.next_seq(ctx.cfg["output_dir"]))
+            if tip != issued["prev_id"]:
+                state.ready_unmark(key)
+                print(f"[Master] FAIL ready result {sid}: the head moved, "
+                      f"block not assembled")
+                return {"status": "stale",
+                        "reason": ctx.tr("the master head changed during "
+                                         "verification"),
+                        "code": rc.HEAD_MISMATCH}
+            kept = ctx.persist(task_data, payload, verdict,
+                               block_info=block_info, sync=cu)
+            has_block = bool(block_info.get("block"))
+            if has_block:
+                state.active_tasks.pop(sid, None)
+                ctx.mark_completed(sid)
+
+        if not has_block:
+            # No block - the frame is not written, the task is not marked accepted:
+            # the worker gets noblock and carries the work to another master
+            # (audit 10, M2).
+            state.ready_unmark(key)
+            print(f"[Master] FAIL ready result {sid}: block not assembled - noblock")
+            return {"status": "noblock", "kept": kept,
+                    "reason": block_info.get("reason") or ctx.tr("block not assembled")}
+
+        print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
+              f"block {block_info.get('block')}")
+        return acceptance.accepted_response(
+            verdict, block_info, kept,
+            reason_if_no_block=ctx.tr("block not assembled"))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        state.verifying_tasks.discard(sid)
+        if not block_info.get("block"):
+            state.ready_unmark(key)     # no block - let the worker retry
+        return {"status": "error", "reason": str(e)}

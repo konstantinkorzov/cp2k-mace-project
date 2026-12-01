@@ -29,5 +29,9 @@ class MasterContext:
     catch_up: Callable
     task_timeout: Callable
     soft_kinds: tuple
+    quota_ok: Callable
+    quota_reason: Callable
+    ready_binding: Callable
+    http_error: Callable
     tr: Callable
     trf: Callable
