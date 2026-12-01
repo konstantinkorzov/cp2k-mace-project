@@ -256,15 +256,16 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4351 строка,
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4294 строки,
 0 функций > 150 строк, 12 алиасов, 21 обёртка, докстринги 100%, аннотации 66%.
 Тесты держат **150 имён `main.X` (565 обращений)**. Через модули: `config_load`,
-`peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`,
-`frames` (включая `drop_orphan`), `submit`, `acceptance`, `blocks`.
-Остаток sync-кластера: `reorg_from_peer` (69), `_reorg_locked` (61),
-`sync_from_peer` (63), `catch_up_chain` (43), `_requeue_orphan_txs` (40) —
-им нужен `SyncContext` (cfg, chain, state, lock, busy, accept_block, bad_peer,
-prune_mempool, sync_stage, local_head).
+`peer_budget`, `state_quota`, `quotas`, `peer_http`, `reorg`, `sync`
+(`reorg_locked`), `frames` (включая `drop_orphan`), `submit`, `acceptance`,
+`blocks`.
+Остаток sync-кластера: `reorg_from_peer` (69), `sync_from_peer` (63),
+`_requeue_orphan_txs` (40), `catch_up_chain` (43) — им нужен общий контекст;
+тесты зовут `main.reorg_from_peer` (1) и `main.catch_up_chain` (3), эти патчи
+переводятся на `sync.*` первыми.
 
 **Порядок дальнейшего**:
 1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
