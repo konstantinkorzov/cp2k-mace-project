@@ -12,7 +12,6 @@ import zipfile
 
 from ..protocol.consensus import MAX_TXS_PER_BLOCK
 
-
 HEADER_NAME = "header.json"
 DFT_NAME = "dft.json"
 MAX_BLOCK_ENTRIES = MAX_TXS_PER_BLOCK + 3

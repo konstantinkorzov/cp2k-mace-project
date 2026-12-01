@@ -196,8 +196,8 @@ def step_project_modules():
             step(f"import {mod}", "FAIL", f"{e}")
             return cfg, None, None
 
-    from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
+    from dftnet.worker import cp2k as cp2k_runner
 
     try:
         from dftnet.worker import runner as worker_mod
@@ -211,8 +211,9 @@ def step_project_modules():
     # image without cryptography passed this check (audit-14, H-01).
     try:
         import cryptography  # noqa: F401
-        from dftnet.transport import secure  # noqa: F401
+
         from dftnet.transport import http as secure_http  # noqa: F401
+        from dftnet.transport import secure  # noqa: F401
         step("import secure/secure_http (cryptography)", "PASS")
     except Exception as e:
         step("import secure/secure_http (cryptography)", "FAIL",
@@ -527,8 +528,8 @@ def main():
         elif cfg is None:
             step("real mini runs", "SKIP", "config.json was not read")
         else:
-            from dftnet.worker import cp2k as cp2k_runner
             from dftnet.protocol import geometry as structure_generator
+            from dftnet.worker import cp2k as cp2k_runner
             if args.elements:
                 elements = [e.strip() for e in args.elements.split(",") if e.strip()]
             else:

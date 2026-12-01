@@ -23,8 +23,7 @@ from .. import chain
 from ..core import log
 from ..protocol import consensus
 from ..worker import cp2k
-from . import acceptance
-from . import states
+from . import acceptance, states
 
 
 def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,

@@ -37,17 +37,25 @@ dftnet = ["py.typed"]
 [tool.ruff]
 target-version = "py310"
 line-length = 100
+src = ["src"]
 exclude = ["mace_pipeline", "node_modules", "results", "test/_test_env", "doc"]
 
 [tool.ruff.lint]
-select = ["F", "E9", "W291", "W292", "W293"]
+select = ["F", "E9", "W291", "W292", "W293", "I"]
 # E402 (module import not at top) fires on the deliberate sys.path setup in the
 # entry points and in the tests; F401 on re-export modules is handled by __all__.
 ignore = []
 
+[tool.ruff.lint.isort]
+# `app` is src/master/app.py (the FastAPI object and request bodies), not a
+# third-party package that happens to share the name.
+known-first-party = ["dftnet", "app"]
+
 [tool.ruff.lint.per-file-ignores]
-# Chain facade: star imports are its public surface by design.
-"src/dftnet/chain/__init__.py" = ["F401", "F403"]
+# Chain facade: star imports are its public surface by design, and the order is
+# semantic (attributes first, then star imports), so sorting it would move the
+# comments that explain the groups.
+"src/dftnet/chain/__init__.py" = ["F401", "F403", "I001"]
 "test/test_zero_trust.py" = ["E402"]
 
 [tool.mypy]

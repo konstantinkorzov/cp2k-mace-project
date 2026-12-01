@@ -5,9 +5,9 @@ must be impossible to forget. The signed client (X25519) stays in the master,
 because it comes from the wallet seed.
 """
 
-import requests
-
 from typing import Any
+
+import requests
 
 from ..core import netpolicy
 

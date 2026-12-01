@@ -24,24 +24,24 @@ UTXO), consensus - src/consensus.py, transport - src/secure*.py.
 """
 TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 
-import os
-import sys
-import json
+import argparse
 import contextlib
-import time
-import signal
-import secrets
-import re
-import shutil
 import functools
 import hashlib
 import hmac
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import sys
 import tempfile
-import argparse
 import threading
+import time
 import traceback
-import numpy as np
 
+import numpy as np
 from fastapi import HTTPException
 
 try:                      # offline tests replace fastapi with a stub
@@ -49,9 +49,9 @@ try:                      # offline tests replace fastapi with a stub
 except Exception:         # noqa: BLE001
     class Request:        # noqa: D101
         pass
-import uvicorn
-
 import warnings
+
+import uvicorn
 
 # e3nn 0.4.x reads its constants.pt via torch.load(weights_only=False) on import,
 # and torch>=2.4 warns about it. The file is inside the e3nn package itself
@@ -77,52 +77,53 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from dftnet.worker import cp2k as cp2k_runner
-from dftnet.protocol import consensus
-from dftnet.core import reasons as rc
 from dftnet.core import netpolicy
-from dftnet.master import peer_budget
-from dftnet.master import acceptance
-from dftnet.master import blobs
+from dftnet.core import reasons as rc
+from dftnet.master import (
+    acceptance,
+    blobs,
+    config_load,
+    frames,
+    mempool,
+    peer_budget,
+    peer_http,
+    quotas,
+    state,
+    state_quota,
+    sync,
+    taskqueue,
+    workers,
+)
 from dftnet.master import blocks as block_assembly
-from dftnet.master import config_load
 from dftnet.master import geometry as master_geometry
-from dftnet.master import frames
-from dftnet.master import peer_http
-from dftnet.master import policy as node_policy
 from dftnet.master import peers as peer_liveness
-from dftnet.master import sync
-from dftnet.master import mempool
-from dftnet.master import quotas
-from dftnet.master import state
-from dftnet.master import state_quota
+from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
 from dftnet.master import tasks as task_policy
-from dftnet.master import taskqueue
-from dftnet.master import workers
 from dftnet.master.context import MasterContext
+from dftnet.protocol import consensus
+from dftnet.worker import cp2k as cp2k_runner
 
 try:                     # transport encryption requires cryptography
     from dftnet.transport import secure
 except Exception as _e:  # noqa: BLE001
     secure = None
     print(f"[Master] ! transport encryption unavailable: {_e}")
-from dftnet.protocol import crypto
-from dftnet import chain as chain_mod
-from dftnet.wallet import store as wallet_store
-import archive_maker
-
-import requests
-
-from config_loader import Config
 import admin_routes
 import chain_routes
 import guards
+import requests
 import session_routes
-import task_routes
 import submit_routes
+import task_routes
 import worker_routes
-from app import (app)
+
+import archive_maker
+from app import app
+from config_loader import Config
+from dftnet import chain as chain_mod
+from dftnet.protocol import crypto
+from dftnet.wallet import store as wallet_store
 from i18n import tr, trf
 
 # The single master state object: task queues, worker registries, locks and
@@ -182,8 +183,13 @@ VERIFY_QUOTA_PER_HOUR = 40         # per worker (node budget - READY_QUOTA_TOTAL
 # (workers_history.json, +1 per block written into the chain).
 # Sybil budgets of new keys live with the rest of the node policy; the admin API
 # can raise them, so they stay assignable module globals here.
-from dftnet.master.policy import (NEW_KEY_IP_PER_HOUR, NEW_KEY_READY_PER_HOUR,
-                                  NEW_KEY_TOTAL_PER_HOUR, NEW_KEY_VERIFY_PER_HOUR)
+from dftnet.master.policy import (
+    NEW_KEY_IP_PER_HOUR,
+    NEW_KEY_READY_PER_HOUR,
+    NEW_KEY_TOTAL_PER_HOUR,
+    NEW_KEY_VERIFY_PER_HOUR,
+)
+
 WORKER_HISTORY_MIN = 1             # accepted jobs before the full quota
 # How many CP2K checks run at once. On a node with 2-4 GB RAM and one free key,
 # ten concurrent checks mean OOM, not just CPU (audit 6, F2).

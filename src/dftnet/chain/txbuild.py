@@ -6,26 +6,34 @@ the spendable set comes from (index, files, or a test fixture).
 
 import os
 
+from ..core.money import DEFAULT_FEE
 from ..protocol import consensus, crypto
 from ..protocol.consensus import (
-    COINBASE_MATURITY, DEFAULT_CONFIRMATIONS, MAX_INPUTS_PER_TX,
+    COINBASE_MATURITY,
+    COINBASE_VALUE,
+    DEFAULT_CONFIRMATIONS,
+    MAX_INPUTS_PER_TX,
     REWARD_VALUE,
 )
-from ..core.money import DEFAULT_FEE
-from .files_views import _input_key
-from .verify import MAX_BAD_SIGNATURES
-from ..protocol.consensus import COINBASE_VALUE
+from ..protocol.crypto import address_from_public, verify  # noqa: F401
 from ..protocol.hashing import txid_of
+from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
+    _policy_or_legacy,
+    canonical_output,
+    invalid_outputs,
+    output_owners,
+    policy_addresses,
+    policy_spendable,
+    primary_address,
+    sum_outputs,
+    witness_problems,
+)
 from . import index as chain_index
+from .files_views import _input_key
 from .paths import blocks_dir
 from .queries import available_utxos, next_seq, utxo_set
 from .store import BLOCK_NAME_RE
-from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
-    _policy_or_legacy, canonical_output, invalid_outputs, output_owners,
-    policy_addresses, policy_spendable, primary_address, sum_outputs,
-    witness_problems,
-)
-from ..protocol.crypto import address_from_public, verify  # noqa: F401
+from .verify import MAX_BAD_SIGNATURES
 
 _CHAIN_NAMES: dict[str, str] = {}
 

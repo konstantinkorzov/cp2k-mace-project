@@ -23,12 +23,12 @@ import sqlite3
 import threading
 import time
 
-from .files_views import BROKEN_BLOCKS, utxo_set_files
-from .paths import blocks_dir, sha256_file
-from .store import BLOCK_NAME_RE, _block_id_of_file, read_block_txs
 from ..protocol.block import SYSTEM_RE
 from ..protocol.hashing import txid_of
 from ..protocol.tx import policy_addresses, primary_address
+from .files_views import BROKEN_BLOCKS, utxo_set_files
+from .paths import blocks_dir, sha256_file
+from .store import BLOCK_NAME_RE, _block_id_of_file, read_block_txs
 
 INDEX_NAME = "index.db"
 SCHEMA_VERSION = "2"

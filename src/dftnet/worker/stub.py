@@ -21,8 +21,8 @@ for _p in (_ROOT, os.path.join(_ROOT, "master"), os.path.join(_ROOT, "worker"),
            os.path.join(_ROOT, "wallet")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
-import secrets
 import argparse
+import secrets
 
 import requests
 

@@ -143,8 +143,8 @@ def main():
     # The 2D cube formula lives in protocol (pure) and in the generator
     # (legacy); they must not drift apart.
     try:
-        from dftnet.protocol import geometry as structure_generator
         from dftnet.protocol import consensus
+        from dftnet.protocol import geometry as structure_generator
         bad = [n for n in (2, 55, 300, 2000)
                if abs(consensus.dim2_box_side(n, 2.56)
                       - structure_generator.box_side(

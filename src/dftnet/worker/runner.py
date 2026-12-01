@@ -17,25 +17,24 @@ src/master/main.py, verify_state_payload) and accepts the result only if the
 SCF converges within RESTART_VERIFY_SCF steps.
 """
 
+import argparse
 import hashlib
+import json
+import logging
 import os
 import re
 import sys
-import time
-import json
-import logging
-import argparse
 import threading
+import time
 
 import numpy as np
 import requests
 
-from . import cp2k as cp2k_runner
-from ..protocol import consensus
 from ..core import identity, netpolicy
 from ..core.paths import project_root
+from ..protocol import consensus
 from ..wallet import store as wallet_store
-
+from . import cp2k as cp2k_runner
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
 

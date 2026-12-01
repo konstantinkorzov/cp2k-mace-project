@@ -19,27 +19,38 @@ otherwise the S_master matrix would stop matching the worker matrices and
 an honest calculation would be rejected.
 """
 
-import os
-import math
-import re
-import json
 import glob
-import time
-import shutil
-import tempfile
 import hashlib
+import json
+import math
+import os
+import re
+import shutil
 import subprocess
+import tempfile
+import time
 
 import numpy as np
 
 from ..core.elements import (  # element catalogue and chemistry, re-exported
-    BASIS_BY_ELEMENT, DEFAULT_BASIS, ELEMENT_DEFAULTS, ELEMENTS,
-    ELEMENTS_JSON, PSEUDOPOTENTIALS, chemistry_for, get_basis,
-    get_potential, get_valence, load_elements,
+    BASIS_BY_ELEMENT,
+    DEFAULT_BASIS,
+    ELEMENT_DEFAULTS,
+    ELEMENTS,
+    ELEMENTS_JSON,
+    PSEUDOPOTENTIALS,
+    chemistry_for,
+    get_basis,
+    get_potential,
+    get_valence,
+    load_elements,
 )
 from ..protocol import consensus
 from .wfn import (
-    WFN_MAX_RECORDS, WfnError, parse_wfn_header, read_fortran_records,
+    WFN_MAX_RECORDS,
+    WfnError,
+    parse_wfn_header,
+    read_fortran_records,
 )
 
 # Re-exported on purpose: config_load, main and the tests reach the element

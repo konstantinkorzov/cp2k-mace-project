@@ -11,13 +11,10 @@ import os
 import time
 
 from .. import chain as chain_handle
-from ..core import log, reasons as rc
+from ..core import log
+from ..core import reasons as rc
 from . import blobs as blobs_mod
-from . import frames
-from . import peer_http
-from . import reorg
-from . import taskqueue
-from . import peer_budget
+from . import frames, peer_budget, peer_http, reorg, taskqueue
 
 
 def is_fork_conflict(text: str) -> bool:

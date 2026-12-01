@@ -12,7 +12,9 @@ from ..core.elements import chemistry_for
 from ..protocol import consensus
 from ..protocol.block import SYMBOL_RE
 from ..protocol.consensus import (
-    BLOCK_VERSION, COINBASE_MATURITY, DEFAULT_CONFIRMATIONS,
+    BLOCK_VERSION,
+    COINBASE_MATURITY,
+    DEFAULT_CONFIRMATIONS,
 )
 from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
@@ -20,7 +22,7 @@ from ..protocol.tx import canonical_output
 from . import index as chain_index
 from .paths import blocks_dir, now_iso
 from .queries import list_blocks, next_seq, previous_hash, utxo_set
-from .store import DFT_NAME, HEADER_NAME, _BLOCK_ID_CACHE, read_block, read_block_txs
+from .store import _BLOCK_ID_CACHE, DFT_NAME, HEADER_NAME, read_block, read_block_txs
 from .txbuild import _CHAIN_NAMES
 
 _DIAMETER_CACHE: dict[tuple, object] = {}

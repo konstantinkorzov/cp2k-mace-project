@@ -15,11 +15,10 @@ import math
 import os
 import random
 
-from . import consensus
-from .hashing import geometry_seed
-
 import numpy as np
 
+from . import consensus
+from .hashing import geometry_seed
 
 # ============================================================
 # Structure generation parameters - constants (not in config.json).

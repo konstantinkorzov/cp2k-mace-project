@@ -6,7 +6,6 @@ Only structure: Fortran records, header fields, column count. No CP2K run.
 import os
 import struct
 
-
 WFN_MAX_RECORDS = 200_000
 
 

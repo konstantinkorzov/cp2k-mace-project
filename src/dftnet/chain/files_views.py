@@ -11,7 +11,6 @@ from ..protocol.tx import SHA_RE, policy_addresses, primary_address
 from .paths import blocks_dir
 from .store import BLOCK_NAME_RE, read_block_txs
 
-
 BROKEN_BLOCKS: set[str] = set()
 
 

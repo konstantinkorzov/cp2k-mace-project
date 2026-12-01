@@ -20,17 +20,17 @@ What is checked:
   * building the task queue from config.json.
 """
 
-import os
-import sys
-import json
-import time
-import types
 import base64
 import gzip
 import hashlib
-import shutil
+import json
 import logging
+import os
+import shutil
+import sys
 import tempfile
+import time
+import types
 
 import numpy as np
 
@@ -1780,6 +1780,7 @@ def audit3_tests():
 def wire_tests():
     print("\n--- 40. Binary canon (protocol v11) ---")
     import struct
+
     from dftnet.protocol import wire
 
     check("wire: null", wire.encode(None) == b"\x00")
@@ -1988,6 +1989,7 @@ def audit14_tests():
 
     # M-02: logical corruption of the UTXO table is rebuilt by count/sum
     import sqlite3
+
     from dftnet.chain import index as chain_index
     tmp = tempfile.mkdtemp(prefix="utxo_inv_")
     try:
@@ -5159,6 +5161,7 @@ def wfn_limits_tests():
 def format_vector_tests():
     print("\n--- 49. doc/{en,ru}/FORMAT.md: reference vectors vs wire.encode ---")
     import re as _re
+
     from dftnet.protocol import wire
 
     sources = [
@@ -6249,42 +6252,42 @@ def run(argv: list[str] | None = None) -> int:
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     global TaskResult, TxSubmit, WorkerRegistration
-    from dftnet.worker import cp2k as cp2k_runner
-    from dftnet.protocol import geometry as structure_generator
-    from dftnet.master import geometry as master_geometry
-    from dftnet.master import taskqueue
-    from dftnet.master import states as state_files
-    from dftnet.master import blobs
-    from dftnet.master import acceptance
-    from dftnet.master import frames
-    from dftnet.master import config_load
-    from dftnet.master import peer_budget
-    from dftnet.master import state_quota
-    from dftnet.master import quotas
-    from dftnet.master import peer_http
-    from dftnet.master import reorg
-    from dftnet.master import sync
-    from dftnet.master import mempool
-    from dftnet.master import peers
-    from dftnet.master import policy
-    from dftnet.core import netpolicy
-    import main
     import admin_routes
     import chain_routes
-    import worker_routes
     import guards
+    import main
     import session_routes
-    import task_routes
     import submit_routes
+    import task_routes
+    import worker_routes
+
     from app import TaskResult, TxSubmit, WorkerRegistration
-    from dftnet.worker import runner as worker
-    from dftnet.core import identity
     from dftnet import chain
+    from dftnet.core import identity, money, netpolicy, reasons
+    from dftnet.master import (
+        acceptance,
+        blobs,
+        config_load,
+        frames,
+        mempool,
+        peer_budget,
+        peer_http,
+        peers,
+        policy,
+        quotas,
+        reorg,
+        state_quota,
+        sync,
+        taskqueue,
+    )
+    from dftnet.master import geometry as master_geometry
+    from dftnet.master import states as state_files
     from dftnet.protocol import crypto
-    from dftnet.wallet import store as wallet_store
+    from dftnet.protocol import geometry as structure_generator
     from dftnet.wallet import core as wallet
-    from dftnet.core import money
-    from dftnet.core import reasons
+    from dftnet.wallet import store as wallet_store
+    from dftnet.worker import cp2k as cp2k_runner
+    from dftnet.worker import runner as worker
     app_cfg = config_load.app_config()
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()

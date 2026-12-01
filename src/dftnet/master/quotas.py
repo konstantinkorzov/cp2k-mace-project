@@ -4,9 +4,9 @@ The state lives in an object; limits are passed on every call, so the master's
 environment/config overrides keep working without hidden globals here.
 """
 
-from dataclasses import dataclass
 import threading
 import time
+from dataclasses import dataclass
 
 
 @dataclass(frozen=True)

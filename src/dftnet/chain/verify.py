@@ -13,23 +13,34 @@ import numpy as np
 from ..protocol import consensus
 from ..protocol.block import STATE_PATH_RE, tx_shape_problems, validate_header
 from ..protocol.consensus import (
-    COINBASE_MATURITY, MAX_INPUTS_PER_TX, MAX_TXS_PER_BLOCK,
+    COINBASE_MATURITY,
+    MAX_INPUTS_PER_TX,
+    MAX_TXS_PER_BLOCK,
 )
 from ..protocol.geometry import assign_species, expected_geometry
 from ..protocol.hashing import (
-    ZERO_HASH, dft_sha256, geometry_seed, tx_root_of, txid_of,
+    ZERO_HASH,
+    dft_sha256,
+    geometry_seed,
+    tx_root_of,
+    txid_of,
 )
 from ..protocol.tx import (
-    SHA_RE, _policy_or_legacy, coinbase_cap, dft_number_problems,
-    invalid_outputs, policy_addresses, primary_address,
-    sum_outputs, witness_problems,
+    SHA_RE,
+    _policy_or_legacy,
+    coinbase_cap,
+    dft_number_problems,
+    invalid_outputs,
+    policy_addresses,
+    primary_address,
+    sum_outputs,
+    witness_problems,
 )
 from . import index as chain_index
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
 from .store import _block_id_of_file, read_block
-
 
 VERIFIED_MARKER = ".verified.json"
 

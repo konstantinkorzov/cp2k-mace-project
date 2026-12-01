@@ -8,7 +8,8 @@ MasterContext, so the module reaches no globals of the entry point.
 
 import traceback
 
-from ..core import log, reasons as rc
+from ..core import log
+from ..core import reasons as rc
 from . import acceptance
 
 

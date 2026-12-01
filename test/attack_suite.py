@@ -29,6 +29,7 @@ from dftnet import chain  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 
+
 class _StateProxy:
     """Lazy access to the master state singleton (the same object main holds)."""
 

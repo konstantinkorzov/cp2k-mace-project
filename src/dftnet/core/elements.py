@@ -10,7 +10,6 @@ import re
 
 from .paths import data_file
 
-
 PSEUDOPOTENTIALS = {
     "H": "GTH-PBE-q1", "He": "GTH-PBE-q2",
     "Li": "GTH-PBE-q3", "Be": "GTH-PBE-q4", "B": "GTH-PBE-q3",

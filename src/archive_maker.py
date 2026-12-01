@@ -23,7 +23,6 @@ What is NOT packed from results/:
 import os
 import zipfile
 
-
 # File extensions from results/ that go into the archive.
 # Currently only .xyz (coordinates + forces + energies).
 RESULTS_ALLOWED_EXTS = {".xyz"}
