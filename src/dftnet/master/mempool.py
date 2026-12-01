@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import time
+from typing import Callable
 
 from .. import chain
 from ..protocol import block as pblock
@@ -93,6 +94,42 @@ class Mempool:
         return clash
 
     # ---------------- persistence ----------------
+
+    def requeue_orphan(self, txs: list, cfg: dict, *, max_tx: int,
+                       max_bytes: int, log: Callable = print) -> int:
+        """Return the transfers of a rolled-back branch to the pool.
+
+        Same rules as /tx/submit: validity against the current UTXO, count and
+        byte limits. A reorg used to put them in directly - 3 blocks x 1000 tx
+        gave 3000 tx against a limit of 2000, and the next prune verified 3000
+        signatures (audit 19, M-01).
+        """
+        if not txs:
+            return 0
+        utxo = chain.utxo_set(cfg["output_dir"])
+        added = skipped = dropped = 0
+        with self.lock:
+            for tx in txs:
+                tid = tx.get("txid") or chain.txid_of(tx)
+                tx["txid"] = tid
+                if tid in self.txs:
+                    continue
+                if len(self.txs) >= max_tx or self.total_bytes() >= max_bytes:
+                    dropped += 1
+                    continue
+                ok, _why = chain.validate_tx(tx, cfg["output_dir"],
+                                             utxo=dict(utxo))
+                if not ok:
+                    # The input is spent by the new branch or the tx is stale:
+                    # it must not occupy the pool.
+                    skipped += 1
+                    continue
+                self.put(tid, tx)
+                added += 1
+        if added or skipped or dropped:
+            log(f"[Reorg] mempool: returned {added}, dropped invalid {skipped}, "
+                f"did not fit the limit {dropped}")
+        return added
 
     def save(self, path: str, force: bool = False,
              interval: float = SAVE_INTERVAL) -> None:

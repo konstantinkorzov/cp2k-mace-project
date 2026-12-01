@@ -5490,7 +5490,9 @@ def wave_b_tests():
     saved_dir = app_cfg.get("output_dir")
     try:
         app_cfg["output_dir"] = tmp
-        added = main._requeue_orphan_txs([bad_tx])
+        added = mempool.app_mempool().requeue_orphan(
+            [bad_tx], app_cfg, max_tx=main.MEMPOOL_MAX_TX,
+            max_bytes=main.MEMPOOL_MAX_BYTES)
         check("M-01: an invalid tx from a reorg does not enter the mempool",
               added == 0 and not master_state.MEMPOOL, (added, list(master_state.MEMPOOL)))
         check("M-07: the reorg deadline is set and finite",
@@ -6239,7 +6241,7 @@ def run():
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync
+    global app_cfg, bad_peers, state_q, quota, peer_http, netpolicy, reorg, sync, mempool
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames
     from dftnet.worker import cp2k as cp2k_runner
@@ -6257,6 +6259,7 @@ def run():
     from dftnet.master import peer_http
     from dftnet.master import reorg
     from dftnet.master import sync
+    from dftnet.master import mempool
     from dftnet.core import netpolicy
     import main
     from dftnet.worker import runner as worker

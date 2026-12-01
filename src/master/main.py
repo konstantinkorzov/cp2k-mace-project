@@ -1613,9 +1613,6 @@ MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
 # cap bounds both RAM and mempool.json (audit 13, M-2).
 MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
-_mempool_bytes_locked = _MEMPOOL.total_bytes
-_mempool_put_locked = _MEMPOOL.put
-_mempool_drop_locked = _MEMPOOL.drop
 # Byte budget for transactions of one block: from the unpacked block limit
 # subtract header, dft.json and coinbase headroom. Without it 2000 tx of 46 KB
 # gave a zip above the limit, the block was unreadable by its own guard, and the node
@@ -2866,50 +2863,16 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     return sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=CHAIN_LOCK,
         bad_peer=_bad_peer, accept_block=_accept_peer_block,
-        local_head=_local_head, requeue_orphan_txs=_requeue_orphan_txs,
+        local_head=_local_head,
+        requeue_orphan_txs=functools.partial(
+            _MEMPOOL.requeue_orphan, cfg=CONFIG,
+            max_tx=MEMPOOL_MAX_TX, max_bytes=MEMPOOL_MAX_BYTES),
         prune_mempool=_prune_mempool, sync_stage=_sync_stage,
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         tr=tr, trf=trf, fetch_blob=_fetch_blob)
 
 
-
-
-def _requeue_orphan_txs(txs: list[dict]) -> int:
-    """Returns rolled-back transfer tx to the mempool - with the same rules as
-    /tx/submit: validity against the current UTXO, count and byte limits.
-
-    Previously a reorg put them in directly: 3 blocks x 1000 tx gave 3000 tx with
-    a limit of 2000, and the next _prune_mempool checked 3000 signatures
-    (audit 19, M-01).
-    """
-    if not txs:
-        return 0
-    utxo = chain_mod.utxo_set(CONFIG["output_dir"])
-    added, skipped, dropped = 0, 0, 0
-    with MEMPOOL_LOCK:
-        for tx in txs:
-            tid = tx.get("txid") or chain_mod.txid_of(tx)
-            tx["txid"] = tid
-            if tid in _MEMPOOL.txs:
-                continue
-            if (len(_MEMPOOL.txs) >= MEMPOOL_MAX_TX
-                    or _mempool_bytes_locked() >= MEMPOOL_MAX_BYTES):
-                dropped += 1
-                continue
-            ok, _why = chain_mod.validate_tx(
-                tx, CONFIG["output_dir"], utxo=dict(utxo))
-            if not ok:
-                # The input is already spent by the new branch or the tx is no longer valid -
-                # such a transaction must not occupy the mempool.
-                skipped += 1
-                continue
-            _mempool_put_locked(tid, tx)
-            added += 1
-    if added or skipped or dropped:
-        print(f"[Reorg] mempool: returned {added}, dropped invalid {skipped}, "
-              f"did not fit the limit {dropped}")
-    return added
 
 
 def _bad_peer(peer: str, why: str) -> None:
@@ -3412,7 +3375,7 @@ def tx_submit(req: TxSubmit, request: Request = None):
         evicted = None
         while tid not in _MEMPOOL.txs and (
                 len(_MEMPOOL.txs) - len(clash) >= MEMPOOL_MAX_TX
-                or _mempool_bytes_locked() + size > MEMPOOL_MAX_BYTES):
+                or _MEMPOOL.total_bytes() + size > MEMPOOL_MAX_BYTES):
             cheapest_tid, cheapest_fee = None, None
             for t, other in _MEMPOOL.txs.items():
                 if t in clash:
@@ -3427,12 +3390,12 @@ def tx_submit(req: TxSubmit, request: Request = None):
                                       "yours {fee}",
                                       cheapest=cheapest_fee, fee=fee),
                         "code": rc.MEMPOOL_FULL}
-            _mempool_drop_locked(cheapest_tid)
+            _MEMPOOL.drop(cheapest_tid)
             evicted = cheapest_tid
 
         for t in clash:
-            _mempool_drop_locked(t)
-        _mempool_put_locked(tid, tx)
+            _MEMPOOL.drop(t)
+        _MEMPOOL.put(tid, tx)
 
     _save_mempool()
     if clash:
