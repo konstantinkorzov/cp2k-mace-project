@@ -39,8 +39,11 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             try:
                 h, _d, _t, _n = chain.read_block(b["orphan_path"])
                 blobs.mark_unused(h.get("state_path"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                # A stale "used" mark only leaks disk; dropping it would let the GC
+                # delete a state that the restored block still references.
+                log.event(f"[Reorg] ! blob mark of the rolled back block: {e}",
+                          event="reorg.blob_unmark_failed", level="warn")
     if txs:
         requeue_orphan_txs(txs)
 
@@ -79,8 +82,10 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 try:
                     h, _d, _t, _n = chain.read_block(b["path"])
                     blobs.mark_unused(h.get("state_path"))
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:  # noqa: BLE001
+                    log.event(f"[Reorg] ! blob mark of the discarded block: {exc}",
+                              event="reorg.blob_unmark_failed", level="warn",
+                              seq=b.get("seq"))
                 try:
                     os.remove(b["path"])
                 except OSError:
@@ -90,8 +95,10 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             try:
                 h, _d, _t, _n = chain.read_block(b["path"])
                 blobs.mark_used(h.get("state_path"))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                log.event(f"[Reorg] ! blob mark after restore: {exc}",
+                          event="reorg.blob_restore_failed", level="warn",
+                          seq=b.get("seq"))
         log.event(f"[Reorg] FAIL error ({e}); restored the previous branch",
                   event="reorg.failed", level="error", peer=peer)
         return {"accepted": 0, "errors": [str(e)]}

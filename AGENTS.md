@@ -29,7 +29,10 @@ from the submitted state and only then writes files and pays.
    `test/attack_suite.py` or `test/test_zero_trust.py` (see `doc/en/THREAT_MODEL.md`).
 9. **Log an event, not only a sentence**: `dftnet.core.log.event(msg, event="area.what")`.
    A module that imports the sink must not call `print()` - `test/test_logs.py`
-   fails on both, and the `print()` count in `src/` may only go down.
+   fails on both, and the `print()` count in `src/` may only go down. The same
+   file counts silent `except` handlers (body of `pass`/`continue`/`return None`):
+   those may only shrink, and a silently swallowed failure that changes a
+   decision is a bug, not a style question.
 
 ## Run the checks
 

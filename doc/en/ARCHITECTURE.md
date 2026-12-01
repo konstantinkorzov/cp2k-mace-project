@@ -81,9 +81,18 @@ a search is a query, not a guess. The sink never raises - a broken field degrade
 to `str()`, and a failing stream is ignored.
 
 `test/test_logs.py` keeps the `print()` count in `src/` from growing and refuses
-a module that mixes `print()` with the sink. Migration is incremental: the
-modules that decide (submit, blocks, sync, tasks, mempool, blobs, policy, the
-routes) are done; the rest of `src/` still prints.
+a module that mixes `print()` with the sink. It also counts **silent exception
+handlers** - `except` whose body is only `pass`, `continue` or `return None` - and
+that number may only go down: a silent handler is fine for cleanup (removing a
+temp file), but not where the failure changes a decision, because then the node
+keeps running on a guess. Two real bugs came from exactly this: a swallowed
+`NameError` disabled the per-IP registration limit, and a missing `getattr` broke
+`sync.reorg_locked`.
+
+Migration is incremental: the modules that decide (submit, blocks, sync, tasks,
+mempool, blobs, frames, policy, the routes) are done; CLI report output
+(`wallet`, `master-cli`, `worker` banners) stays `print()` on purpose - it is UI,
+not an event.
 
 ## Architecture ratchet
 

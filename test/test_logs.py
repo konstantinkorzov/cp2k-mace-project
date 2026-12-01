@@ -6,7 +6,10 @@ Two things are checked.
 1. Structure may only improve. `print()` calls in `src/` are counted and may not
    grow (baseline in test/logs_baseline.json); a module that already imports
    `dftnet.core.log` must not call `print()` at all, otherwise one area ends up
-   with two styles and the NDJSON switch silently stops covering it.
+   with two styles and the NDJSON switch silently stops covering it. The same
+   applies to silent exception handlers (`except` whose body is only
+   `pass`/`continue`/`return None`): a failure that changes a decision must be
+   logged or re-raised, and the count may only go down.
 2. The sink behaves. Human mode prints the sentence unchanged, NDJSON mode emits
    one JSON object per line with event/level/code/fields, a level below the
    threshold is dropped, and a log call never raises.
@@ -49,9 +52,21 @@ def _print_calls(tree):
             and node.func.id == "print"]
 
 
+def _is_silent(handler):
+    """True when a handler hides its exception completely."""
+    for stmt in handler.body:
+        if isinstance(stmt, (ast.Pass, ast.Continue)):
+            continue
+        if isinstance(stmt, ast.Return) and stmt.value is None:
+            continue
+        return False
+    return True
+
+
 def measure():
-    """Count print() in src/ and list modules that mix print with the sink."""
+    """Count print() and silent except handlers in src/, and mixed modules."""
     total = 0
+    silent = 0
     mixed = []
     for dirpath, _dirs, names in os.walk(SRC):
         if "__pycache__" in dirpath:
@@ -63,9 +78,11 @@ def measure():
             tree = ast.parse(open(path, encoding="utf-8").read(), path)
             calls = _print_calls(tree)
             total += len(calls)
+            silent += sum(1 for node in ast.walk(tree)
+                          if isinstance(node, ast.ExceptHandler) and _is_silent(node))
             if calls and _imports_sink(tree):
                 mixed.append("%s (%d)" % (os.path.relpath(path, ROOT), len(calls)))
-    return {"prints": total}, mixed
+    return {"prints": total, "silent_except": silent}, mixed
 
 
 def check_sink():

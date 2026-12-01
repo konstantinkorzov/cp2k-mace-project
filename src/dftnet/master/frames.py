@@ -9,10 +9,11 @@ handle explicitly: no module-level state.
 import hashlib
 import json
 import os
-from typing import Any, Callable
+from typing import Any
 
 import numpy as np
 
+from ..core import log
 from ..worker import cp2k
 
 
@@ -46,8 +47,7 @@ def rebuild_aggregate(cfg: dict) -> int:
     return len(files)
 
 
-def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None,
-                      log: Callable = print) -> int:
+def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None) -> int:
     """Create MACE frames from block dft.json files; returns how many were added.
 
     Frames used to be written only by the master that accepted the work: a node
@@ -64,7 +64,11 @@ def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None,
             continue
         try:
             header, dft, _txs, _names = chain.read_block(b["path"])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            # A block that cannot be read yields no frame; say so instead of a
+            # dataset that silently misses it (audit 17, M-4).
+            log.event(f"[Master] ! frame export: block {b.get('seq')} unreadable: {e}",
+                      event="frames.block_unreadable", level="warn", seq=b.get("seq"))
             continue
         geom = dft.get("geometry")
         energy = dft.get("energy_ev")
@@ -76,7 +80,10 @@ def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None,
             if coords.shape[0] != n_atoms:
                 continue
             key = geometry_key(coords, cfg)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Master] ! frame export: geometry of block {b.get('seq')} "
+                      f"is unusable: {e}",
+                      event="frames.geometry_unusable", level="warn", seq=b.get("seq"))
             continue
         meta_path = os.path.join(frames_dir, f"{key}.json")
         if os.path.exists(meta_path):
@@ -113,12 +120,12 @@ def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None,
         exported += 1
     if exported:
         rebuild_aggregate(cfg)
-        log(f"[Master] MACE frames: added from the chain {exported}")
+        log.event(f"[Master] MACE frames: added from the chain {exported}",
+                  event="frames.exported", count=exported)
     return exported
 
 
-def drop_orphan(removed: list, cfg: dict, chain: Any,
-                log: Callable = print) -> int:
+def drop_orphan(removed: list, cfg: dict, chain: Any) -> int:
     """Remove the MACE frames of a discarded branch; returns how many went away.
 
     Otherwise the dataset keeps geometries absent from the chain, and keep-best
@@ -135,7 +142,9 @@ def drop_orphan(removed: list, cfg: dict, chain: Any,
             if coords.size == 0:
                 continue
             key = geometry_key(coords, cfg)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Master] ! orphan cleanup: block unreadable: {e}",
+                      event="frames.orphan_unreadable", level="warn")
             continue
         meta_path = os.path.join(frames_dir, f"{key}.json")
         if os.path.exists(meta_path):
@@ -144,8 +153,9 @@ def drop_orphan(removed: list, cfg: dict, chain: Any,
                     sid = (json.load(f) or {}).get("struct_id")
                 if sid:
                     ids.add(str(sid))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Master] ! orphan cleanup: unreadable frame meta: {e}",
+                          event="frames.meta_unreadable", level="warn")
             try:
                 os.remove(meta_path)
             except OSError:
