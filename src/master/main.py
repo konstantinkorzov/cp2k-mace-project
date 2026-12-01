@@ -95,6 +95,7 @@ from dftnet.master import geometry as master_geometry
 from dftnet.master import frames
 from dftnet.master import peer_http
 from dftnet.master import reorg
+from dftnet.master import sync
 from dftnet.master import mempool
 from dftnet.master import quotas
 from dftnet.master import state
@@ -2911,7 +2912,12 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     BUSY.set()
     try:
         with CHAIN_LOCK:
-            return _reorg_locked(peer, ancestor, remote, element_dir, branch)
+            return sync.reorg_locked(
+                peer, ancestor, remote, element_dir, branch,
+                cfg=CONFIG, chain=chain_mod, blobs=_BLOBS,
+                accept_block=_accept_peer_block, local_head=_local_head,
+                requeue_orphan_txs=_requeue_orphan_txs,
+                deadline_sec=REORG_DEADLINE_SEC, trf=trf)
     finally:
         BUSY.clear()
         # The mempool came back with the branch - clean already included tx, even
@@ -2963,69 +2969,6 @@ def _requeue_orphan_txs(txs: list[dict]) -> int:
         print(f"[Reorg] mempool: returned {added}, dropped invalid {skipped}, "
               f"did not fit the limit {dropped}")
     return added
-
-
-def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
-                  branch: list | None = None) -> dict:
-    removed, txs = chain_mod.truncate_chain(element_dir, ancestor)
-    if removed:
-        print(f"[Reorg] rolled back {len(removed)} block(s) of the short branch")
-        for b in removed:
-            try:
-                h, _d, _t, _n = chain_mod.read_block(b["orphan_path"])
-                _BLOBS.mark_unused(h.get("state_path"))
-            except Exception:  # noqa: BLE001
-                pass
-    if txs:
-        _requeue_orphan_txs(txs)
-
-    accepted = 0
-    deadline = time.time() + REORG_DEADLINE_SEC
-    try:
-        for seq, data in (branch or []):
-            if time.time() > deadline:
-                raise RuntimeError(
-                    trf("reorg deadline {sec} s exceeded",
-                        sec=REORG_DEADLINE_SEC))
-            local, head = _local_head()
-            if local >= seq:
-                continue
-            ok, why = _accept_peer_block(peer, seq, head, data)
-            if not ok:
-                raise RuntimeError(f"block {seq}: {'; '.join(why)}")
-            accepted += 1
-        # Frames of the discarded branch - only after a successful switch:
-        # on rollback blocks are restored from orphan, and the frames would already be
-        # lost.
-        dropped = frames.drop_orphan(removed, CONFIG, chain_mod)
-        if dropped:
-            print(f"[Reorg] removed frames of the discarded branch: {dropped}")
-        print(f"[Reorg] OK switched to branch {peer} (height {remote})")
-        return {"accepted": accepted, "errors": []}
-    except Exception as e:  # noqa: BLE001
-        # Rollback: delete new blocks and restore old ones from orphan.
-        # Blobs of discarded blocks - mark unused, otherwise the GC
-        # will not touch them (audit 17, M-3).
-        for b in chain_mod.list_blocks(element_dir):
-            if b["seq"] > ancestor:
-                try:
-                    h, _d, _t, _n = chain_mod.read_block(b["path"])
-                    _BLOBS.mark_unused(h.get("state_path"))
-                except Exception:  # noqa: BLE001
-                    pass
-                try:
-                    os.remove(b["path"])
-                except OSError:
-                    pass
-        chain_mod.restore_blocks(removed)
-        for b in removed:
-            try:
-                h, _d, _t, _n = chain_mod.read_block(b["path"])
-                _BLOBS.mark_used(h.get("state_path"))
-            except Exception:  # noqa: BLE001
-                pass
-        print(f"[Reorg] FAIL error ({e}); restored the previous branch")
-        return {"accepted": 0, "errors": [str(e)]}
 
 
 def _bad_peer(peer: str, why: str) -> None:
