@@ -15,6 +15,7 @@ discrepancy is a bug.
 | Area | English | Русский | State |
 |---|---|---|---|
 | Architecture map (where to change what) | [en/ARCHITECTURE.md](en/ARCHITECTURE.md) | [ru/ARCHITECTURE.md](ru/ARCHITECTURE.md) | **done** (one page for humans and AI agents) |
+| Threat model (assets, boundaries, attack surface -> test) | [en/THREAT_MODEL.md](en/THREAT_MODEL.md) | [ru/THREAT_MODEL.md](ru/THREAT_MODEL.md) | **done** |
 | Protocol format | [en/FORMAT.md](en/FORMAT.md) | [ru/FORMAT.md](ru/FORMAT.md) | **done** (protocol v16, tx v3, GEOM 3) |
 | README | [README.md](../README.md) | [README_RU.md](../README_RU.md) | **done** (root of the repo) |
 | Measurements | [en/MEASUREMENTS.md](en/MEASUREMENTS.md) | [ru/MEASUREMENTS.md](ru/MEASUREMENTS.md) | **done** |

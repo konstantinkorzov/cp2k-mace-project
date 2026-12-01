@@ -6345,6 +6345,87 @@ def run(argv: list[str] | None = None) -> int:
     return status
 
 
+def sync_smoke_tests():
+    print("\n--- 59. Cross-peer sync: the module path works end to end ---")
+    from dftnet.master import sync as sync_mod
+
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._body = body
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._body
+
+    saved_get, saved_fetch = peer_http.get, peer_http.fetch_block
+    blocks = {1: b"blk-1", 2: b"blk-2"}
+    accepted = []
+    head = {"seq": 0}
+    try:
+        peer_http.get = lambda url, **kw: _Resp(
+            {"element": app_cfg["element"], "height": 2})
+        peer_http.fetch_block = lambda peer, seq, limit_bytes=None: blocks.get(seq)
+
+        def fake_accept(peer, seq, head_id, data):
+            accepted.append(seq)
+            head["seq"] = seq
+            return True, []
+
+        res = sync_mod.sync_from_peer(
+            "http://peer:8000", cfg=app_cfg, client=lambda: None,
+            fetch_block=lambda p, s: peer_http.fetch_block(p, s),
+            accept_block=fake_accept, verify_budget_error=RuntimeError,
+            local_head=lambda: (head["seq"], chain.ZERO_HASH),
+            bad_peer=lambda p, why: None,
+            prune_mempool=lambda reason: None,
+            sync_stage=lambda reason: None,
+            reorg_from_peer=lambda *a, **k: {"accepted": 0, "errors": []},
+            fork_limits=(3, 1024, 1.0), tr=main.tr, bad_cooldown=300)
+        check("sync_from_peer accepts the blocks the peer offers",
+              res["ok"] and res["accepted"] == 2 and accepted == [1, 2], res)
+        check("sync_from_peer reports no errors", res["errors"] == [], res)
+    finally:
+        peer_http.get, peer_http.fetch_block = saved_get, saved_fetch
+
+
+def registration_guard_tests():
+    print("\n--- 60. Registration guard: the per-IP limit is applied ---")
+    import asyncio
+
+    import guards as guards_mod
+
+    class _Client:
+        host = "10.1.1.1"
+
+    class _Url:
+        path = "/register-worker"
+
+    class _Req:
+        url = _Url()
+        client = _Client()
+        headers = {}
+
+    async def _next(_req):
+        return {"ok": True}
+
+    saved = guards_mod._CTX.reg_rate_ok
+    try:
+        guards_mod._CTX.reg_rate_ok = lambda ip: False
+        denied = asyncio.run(guards_mod._reg_guard(_Req(), _next))
+        check("a refused registration gets 429",
+              getattr(denied, "status_code", 200) == 429, denied)
+        guards_mod._CTX.reg_rate_ok = lambda ip: True
+        allowed = asyncio.run(guards_mod._reg_guard(_Req(), _next))
+        check("an allowed registration passes through", allowed == {"ok": True},
+              allowed)
+    finally:
+        guards_mod._CTX.reg_rate_ok = saved
+
+
 TEST_GROUPS = (
     worker_tests,
     queue_tests,
@@ -6404,6 +6485,8 @@ TEST_GROUPS = (
     htlc_tests,
     gossip_tests,
     audit20_tests,
+    sync_smoke_tests,
+    registration_guard_tests,
 )
 
 

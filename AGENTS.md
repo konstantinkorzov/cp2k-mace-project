@@ -34,13 +34,13 @@ Everything runs inside the runtime container (numpy/torch/mace live there; the
 container needs no CP2K for these):
 
 ```
-make test           # 898 offline checks + attack suite + both ratchets (~30 s)
+make test           # 898 offline checks + attack suite + all ratchets (~30 s)
 make test-list      # groups you can run alone
 make test-only ONLY=peer,reorg
 make audit          # adversarial suite: SSRF, reorg, quotas, limits
-make ratchet        # architecture + documentation guardrails
-make lint           # ruff
-make types          # mypy on dftnet
+make ratchet        # architecture + documentation + type ratchets
+make lint           # ruff (F, E9, W29x)
+make types          # mypy error count must not grow (test/test_types.py)
 ```
 
 Without the container, the same scripts run if `fastapi`, `pydantic`,
@@ -62,8 +62,9 @@ Tests write only into temp dirs; `results/` stays untouched.
 | Wiring, bootstrap, CLI | `src/master/main.py` (shrinking) |
 
 Full map: `doc/en/ARCHITECTURE.md`. Trust boundaries and attack surfaces:
-`doc/en/THREAT_MODEL.md`. How to audit: `doc/en/AUDIT_PROMPT.md` (report in
-Russian).
+`doc/en/THREAT_MODEL.md` (every rule there has a test; a finding without a
+regression check is considered open). How to audit: `doc/en/AUDIT_PROMPT.md`
+(report in Russian).
 
 ## Workflow for one change
 
