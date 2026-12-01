@@ -28,3 +28,33 @@ include = ["dftnet*"]
 
 [tool.setuptools.package-data]
 dftnet = ["py.typed"]
+
+# --------------------------------------------------------------------------
+# Static checks. The rule set is deliberately narrow: it must stay green, or
+# nobody will look at it. F821 (undefined name) already caught three broken
+# code paths that the tests did not cover, so it stays even though it is slow.
+# --------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+exclude = ["mace_pipeline", "node_modules", "results", "test/_test_env", "doc"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "W291", "W292", "W293"]
+# E402 (module import not at top) fires on the deliberate sys.path setup in the
+# entry points and in the tests; F401 on re-export modules is handled by __all__.
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+# Chain facade: star imports are its public surface by design.
+"src/dftnet/chain/__init__.py" = ["F401", "F403"]
+"test/test_zero_trust.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.10"
+ignore_missing_imports = true
+files = ["src/dftnet"]
+# The project is at 62% annotations: enforce no growth (test/test_types.py) and
+# let the count fall as modules get typed, instead of failing on 60+ old errors.
+warn_unused_configs = true
+

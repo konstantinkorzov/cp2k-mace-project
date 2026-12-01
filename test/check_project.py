@@ -254,7 +254,8 @@ def step_offline_tests():
     hr("4. OFFLINE LOGIC TESTS (no CP2K)")
     for name, timeout in (("test_zero_trust.py", 600),
                           ("test_architecture.py", 60),
-                          ("test_docs.py", 60)):
+                          ("test_docs.py", 60),
+                          ("test_types.py", 600)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")
@@ -419,7 +420,7 @@ def step_element_chain(cp2k_runner, structure_generator, cfg, element, cp2k_cmd,
          head.get("reason") or f"nao={head['nao']} per atom {head['nao'] // 2}")
 
     # --- master: acceptance by state ---
-    print(f"  [master] state acceptance: one SCF step from the submitted file...")
+    print("  [master] state acceptance: one SCF step from the submitted file...")
     t0 = time.time()
     vres = cp2k_runner.verify_state_from_wfn(
         coords, wfn, master_cfg, project=f"checkup_verify_{element}",

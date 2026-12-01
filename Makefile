@@ -16,6 +16,7 @@ CPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-cpu
 GPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-gpu
 
 .PHONY: build build-cpu build-gpu push push-cpu push-gpu release release-cpu release-gpu clean
+.PHONY: test test-offline test-list test-only audit lint types ratchet
 
 # ==========================================
 # Сборка (локально)
@@ -80,3 +81,35 @@ release-gpu: build-gpu push-gpu
 clean:
 	-docker rmi $(CPU_IMAGE) $(GPU_IMAGE) 2>/dev/null || true
 	@echo "🧹 Локальные образы удалены (если существовали)."
+
+# ==========================================
+# Проверки кода (в контейнере cp2k-mace-cpu)
+# ==========================================
+# Тесты не требуют CP2K: стабы тяжёлых зависимостей кладутся в test/_test_env,
+# а модули импортируются прямо из src. Контейнер нужен из-за numpy/torch/mace.
+CONTAINER ?= cp2k-mace-cpu
+RUN = docker exec $(CONTAINER) bash -lc
+
+help:                ## список целей
+	@grep -E '^[a-z-]+:.*##' Makefile | sed 's/:.*##/\t/'
+
+test test-offline:   ## весь офлайн-набор: 898 проверок + attack_suite + ratchets
+	$(RUN) 'cd /workspace && python3 test/check_project.py --no-cp2k'
+
+test-list:           ## какие группы тестов есть (для --only)
+	$(RUN) 'cd /workspace && python3 test/test_zero_trust.py --list'
+
+test-only:           ## одна группа: make test-only ONLY=peer,reorg
+	$(RUN) 'cd /workspace && python3 test/test_zero_trust.py --only $(ONLY)'
+
+audit:               ## состязательный набор (SSRF, реорг, квоты, лимиты)
+	$(RUN) 'cd /workspace && python3 test/attack_suite.py'
+
+ratchet:             ## структурные проверки (архитектура, документация, типы)
+	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_types.py'
+
+lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)
+	$(RUN) 'cd /workspace && ruff check src test'
+
+types:               ## mypy по пакету dftnet (ratchet: ошибок не больше baseline)
+	$(RUN) 'cd /workspace && python3 test/test_types.py'
