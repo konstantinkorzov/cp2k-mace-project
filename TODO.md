@@ -242,7 +242,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 4654 строки, 18 алиасов, 22 обёртки, max 139,
+      успешного коммита (сейчас: 4553 строки, 15 алиасов, 22 обёртки, max 139,
       функций > 150 — 0).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [x] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`)
@@ -256,17 +256,18 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4557 строк,
-~200 функций верхнего уровня, 0 функций > 150 строк, 18 алиасов, 22 обёртки,
-докстринги 100%, аннотации 62%. Тесты держат **159 имён `main.X` (625 обращений)**
-(было 163/849): конфиг через `config_load.app_config()`, карантин пиров —
-`peer_budget.app_bad_peers()`. Осталось: квоты (41), `_STATE_HITS*` (26),
-`verify_state_payload` (22) — это блокер для `main.py ≤ 1500`.
+**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 4553 строки,
+~200 функций верхнего уровня, 0 функций > 150 строк, 15 алиасов, 22 обёртки,
+докстринги 100%, аннотации 64%. Тесты держат **156 имён `main.X` (599 обращений)**
+(было 163/849): конфиг — `config_load.app_config()`, карантин —
+`peer_budget.app_bad_peers()`, байтовые квоты — `state_quota.app_state_quota()`.
+Осталось: `verify_state_payload` (22), `_register_worker` (22), квоты приёмки
+(`_ready_quota_ok`, `READY_QUOTA_*`).
 
-**Порядок дальнейшего** (чтобы убирать хелперы, а не добавлять обёртки):
-1. квоты (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`, `_STATE_HITS*`)
-   → `quotas`/`state_quota` объекты с аксессорами;
-2. затем крупные кластеры: `sync.py` (reorg/sync ~400 строк), `peer`-проверки. 
+**Порядок дальнейшего**:
+1. квоты приёмки (`READY_QUOTA_*`, `_ready_quota_ok`, `_state_quota_ok`)
+   → объекты `quotas`/`state_quota` (лимиты — аргументы);
+2. затем крупные кластеры: `sync.py` (reorg/sync ~400 строк), `peer`-проверки.
 
 **Следующая партия P0** (по убыванию выгоды):
 - [x] `main._issue_geometry` (16 обращений в тестах) → `geometry.issue_geometry`
