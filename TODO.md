@@ -223,9 +223,14 @@ src/entrypoints/     # тонкие запускалки
       `main._submit_ready` → `submit.accept_ready`; удалены `_ready_key_from`
       (обёртка) и 5 алиасов `state.ready_*` — `main` 4666 строк, обёрток 22,
       алиасов 18.
-- [ ] Осталось на контекст: `_accept_peer_block` (144) — проверки пира дергают
-      `_bad_peer`, `_fetch_blob`, `_verify_slot`, `_peer_verify_budget_ok`, т.е.
-      нужно ещё 4–5 коллбеков в контексте либо перенос их в `peer_budget.py`.
+- [ ] Осталось на контекст: `_accept_peer_block` — **частично** (коммит 7acc3d2):
+      вынесены `acceptance.peer_recompute` (blob + species + вызов прогона) и
+      `blocks.write_peer_block` (атомарная запись), сам CP2K-вызов — `_peer_run`
+      в `main` (слот + peer-бюджет). Функция 144 → 108 строк.
+      Полный уход из `main` **блокирован API тестов**: `main._accept_peer_block`
+      зовут 11 раз; без адаптера (обёртки) это требует контекста на стороне
+      тестов, т.е. дублирования 13 полей — решать вместе с `app.py`.
+      baseline: main 4654, max 139, doc 100%, ann 61%.
 
 **P3. Дешёвые усилители для агента.**
 - [x] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»,
@@ -237,7 +242,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Ratchet-тест `test/test_architecture.py`: `main.py` ≤ baseline, длина функций,
       число алиасов/обёрток ≤ baseline, `dftnet` не импортирует точку входа.
       Baseline: `test/architecture_baseline.json`; понижать — `--update` после
-      успешного коммита (сейчас: 4666 строк, 18 алиасов, 22 обёртки, max 144,
+      успешного коммита (сейчас: 4654 строки, 18 алиасов, 22 обёртки, max 139,
       функций > 150 — 0).
       Запускается и внутри `check_project` (шаг 4), т.е. всегда в стандартном прогоне.
 - [x] Убрать копирование модулей в `test/_test_env` (тесты против `src` + `PYTHONPATH`)
