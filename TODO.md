@@ -210,7 +210,8 @@ src/entrypoints/     # тонкие запускалки
 - [ ] `main.task_cfg_payload` (2), `main._check_geometry` (1), `main._incoming_dir` (4),
       `main._incoming_state_path` (2), `main._blob_gc` (1), `main._expire_tasks` (4).
 - [x] Публичный вход к состоянию: `dftnet.master.state.app_state()` (коммит b8f0702).
-- [ ] Тесты: ленивый прокси и замена `main.X` → `state.X` для 7 имён (~178 обращений).
+- [x] Тесты: ленивый прокси `master_state` и замена 178 обращений (`pending_tasks`, `active_tasks`, `completed_tasks`, `failed_tasks`, `registered_workers`, `worker_by_pubkey`, `MEMPOOL`) — тесты больше не
+      читают состояние через `main`. `MEMPOOL` — через `mempool.app_mempool()`.
 - [ ] ВАЖНО: алиасы состояния в `main` — это его рабочие имена, а не только
       реэкспорт: `pending_tasks`, `active_tasks`, `MEMPOOL`, `registered_workers`
       и др. используются внутри `main` (~150 обращений). Их удаление = переписать

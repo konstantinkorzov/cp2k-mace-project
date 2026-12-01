@@ -125,7 +125,7 @@ _STATE = state.app_state()
 # Bitcoin-like policy: bounded size, eviction by fee, conflict replacement only
 # by a more expensive transaction. Limits stay module globals: config/env and
 # tests override them, so they are passed on every call.
-_MEMPOOL = mempool.Mempool()
+_MEMPOOL = mempool.app_mempool()
 # Blob bookkeeping: which state files a block references, and the pending deletes.
 _BLOBS = blobs.Blobs()
 # Worker registry: sessions, capacity, forgetting (works on the state containers).

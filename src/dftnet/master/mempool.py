@@ -271,3 +271,13 @@ class Mempool:
         print(f"[Mempool] updated{suffix}: removed {len(drop)} tx "
               f"(included into a block or conflicting)")
         return len(drop)
+
+
+# The process-wide instance: one master, one mempool. Tests and diagnostics
+# reach it through app_mempool() instead of poking attributes of main.
+_APP_MEMPOOL = Mempool()
+
+
+def app_mempool() -> Mempool:
+    """The single master mempool (created on import of this module)."""
+    return _APP_MEMPOOL

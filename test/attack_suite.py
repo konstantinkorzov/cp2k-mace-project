@@ -30,6 +30,20 @@ from dftnet import chain  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 
+class _StateProxy:
+    """Lazy access to the master state singleton (the same object main holds)."""
+
+    def __getattr__(self, name):
+        if name == "MEMPOOL":
+            from dftnet.master.mempool import app_mempool
+            return app_mempool().txs
+        from dftnet.master.state import app_state
+        return getattr(app_state(), name)
+
+
+master_state = _StateProxy()
+
+
 RESULTS = []
 
 
@@ -368,15 +382,15 @@ def test_worker_registration_nonce():
         check("registration: import main", False, str(e))
         return
 
-    main.registered_workers.clear()
-    main.worker_by_pubkey.clear()
+    master_state.registered_workers.clear()
+    master_state.worker_by_pubkey.clear()
     victim = keypair()
     victim_id = main._register_worker("victim", victim[2], victim[1].hex(),
                                       verified=True)["worker_id"]
     # the attacker claims the same address without a signature
     attack_id = main._register_worker("evil", victim[2], victim[1].hex())["worker_id"]
     check("a foreign address without a signature does not take a worker_id",
-          attack_id != victim_id and victim_id in main.registered_workers,
+          attack_id != victim_id and victim_id in master_state.registered_workers,
           f"{attack_id} vs {victim_id}")
 
     # nonce: a correct signature is ok, a replay is rejected, a foreign key is rejected
@@ -393,8 +407,8 @@ def test_worker_registration_nonce():
     check("nonce: signature by another key rejected",
           main._verify_registration(nonce2, victim[1].hex(), victim[2], sig2) is not None)
 
-    main.registered_workers.clear()
-    main.worker_by_pubkey.clear()
+    master_state.registered_workers.clear()
+    master_state.worker_by_pubkey.clear()
 
 
 def test_admin_api_without_token():

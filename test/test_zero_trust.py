@@ -99,6 +99,20 @@ class BaseModel:
 }
 
 
+class _StateProxy:
+    """Lazy access to the master state singleton (the same object main holds)."""
+
+    def __getattr__(self, name):
+        if name == "MEMPOOL":
+            from dftnet.master.mempool import app_mempool
+            return app_mempool().txs
+        from dftnet.master.state import app_state
+        return getattr(app_state(), name)
+
+
+master_state = _StateProxy()
+
+
 def prepare_env():
     if os.path.exists(ENV):
         shutil.rmtree(ENV)
@@ -463,14 +477,14 @@ def restart_tests():
               and f"energy={better['energy_ev']:.8f}" in text)
 
         print("\n--- 17. Master loop in restart mode ---")
-        main.pending_tasks.clear(); main.active_tasks.clear()
-        main.completed_tasks.clear(); main.failed_tasks.clear(); main.registered_workers.clear()
+        master_state.pending_tasks.clear(); master_state.active_tasks.clear()
+        master_state.completed_tasks.clear(); master_state.failed_tasks.clear(); master_state.registered_workers.clear()
         reg = main._register_worker("test", None, None)
         wid, sess = reg["worker_id"], reg["session"]
         # In v4 the geometry check is enabled for blocks with a registered
         # template (checked by a separate test); here - the mechanism itself.
         t = {**task, "struct_id": "n2_d3_0007", "attempts": 0}
-        main.pending_tasks.append(t)
+        master_state.pending_tasks.append(t)
         got = main.get_task(wid, session=sess)
         check("the master does not pass a verification mode (it is always restart)",
               "verify_mode" not in got["task"]["cfg"])
@@ -505,8 +519,8 @@ def restart_tests():
 
         # there are no templates any more, but the geometry is still compared with the issued one:
         # the master issued the coordinates itself, the worker must compute exactly them
-        main.pending_tasks.clear(); main.active_tasks.clear()
-        main.pending_tasks.append({**task, "struct_id": "n2_d3_0010", "attempts": 0})
+        master_state.pending_tasks.clear(); master_state.active_tasks.clear()
+        master_state.pending_tasks.append({**task, "struct_id": "n2_d3_0010", "attempts": 0})
         issued2 = main.get_task(wid, session=sess)["task"]
         check("without a template the task still contains geometry",
               len(issued2.get("geometry") or []) == 2)
@@ -875,20 +889,20 @@ def chain_tests():
         saved_out = main.CONFIG.get("output_dir")
         try:
             main.CONFIG["output_dir"] = tmp
-            main.MEMPOOL.clear()
-            main.MEMPOOL[tx["txid"]] = tx
+            master_state.MEMPOOL.clear()
+            master_state.MEMPOOL[tx["txid"]] = tx
             inc, mem_fee = main._drain_mempool(chain.utxo_set(tmp), 3, 1)
             check("mempool included in the block",
                   len(inc) == 1 and abs(mem_fee - chain.DEFAULT_FEE) < 1e-9,
                   mem_fee)
             check("D1: an included tx stays in the mempool until the block is written",
-                  tx["txid"] in main.MEMPOOL, sorted(main.MEMPOOL))
+                  tx["txid"] in master_state.MEMPOOL, sorted(master_state.MEMPOOL))
             main._mempool_commit(inc)
             check("D1: after the block commit the tx leaves the mempool",
-                  tx["txid"] not in main.MEMPOOL, sorted(main.MEMPOOL))
+                  tx["txid"] not in master_state.MEMPOOL, sorted(master_state.MEMPOOL))
         finally:
             main.CONFIG["output_dir"] = saved_out
-            main.MEMPOOL.clear()
+            master_state.MEMPOOL.clear()
 
         # --- fork: rollback to orphan, tx return, restore ---
         check("height_of_hash finds the height",
@@ -1159,8 +1173,8 @@ def busy_tests():
     old_get, old_post = worker.requests.get, worker.requests.post
     try:
         main.CONFIG.update({"output_dir": tmp, "element": "Cu"})
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
         main.BUSY.clear()
         r = main._register_worker("busy_t", "hash_busy", None)
         wid, sess = r["worker_id"], r["session"]
@@ -1170,7 +1184,7 @@ def busy_tests():
               main.get_task(wid, session=sess).get("status") == "busy")
 
         main.BUSY.clear()
-        main.pending_tasks.append({"struct_id": "b1", "task_index": 0,
+        master_state.pending_tasks.append({"struct_id": "b1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         got = main.get_task(wid, session=sess)
         check("the task is issued before the busy state", got.get("status") == "ok")
@@ -1184,13 +1198,13 @@ def busy_tests():
                                                   success=True, data=payload))
         check("submit on a busy master -> busy", busy.get("status") == "busy", busy)
         check("the task did NOT return to the queue immediately",
-              all(t["struct_id"] != sid for t in main.pending_tasks))
+              all(t["struct_id"] != sid for t in master_state.pending_tasks))
         check("the task stays with the worker until the timeout",
-              sid in main.active_tasks)
-        main._expire_tasks(now=main.active_tasks[sid]["time_sent"]
+              sid in master_state.active_tasks)
+        main._expire_tasks(now=master_state.active_tasks[sid]["time_sent"]
                                + main._task_timeout() + 1)
         check("on timeout the task returned to the queue",
-              any(t["struct_id"] == sid for t in main.pending_tasks))
+              any(t["struct_id"] == sid for t in master_state.pending_tasks))
 
         main.verify_state_payload = lambda cfg, task, payload, issued=None, \
             quota_kind=None: {
@@ -1216,7 +1230,7 @@ def busy_tests():
         check("ready without an assembled block -> noblock, not accepted",
               ready.get("status") == "noblock", ready)
         check("ready-noblock does not mark the task accepted",
-              "b_ready" not in main.completed_tasks)
+              "b_ready" not in master_state.completed_tasks)
 
         main.BUSY.set()
         ready_busy = main.submit_result(main.TaskResult(
@@ -1232,11 +1246,11 @@ def busy_tests():
             check("work/height: a foreign element is rejected", False)
         except Exception:
             check("work/height: a foreign element is rejected", True)
-        before = len(main.registered_workers)
+        before = len(master_state.registered_workers)
         wh = main.work_height(element="Cu")
         check("work/height is status, does not register a worker",
               wh.get("status") == "ok" and "worker_id" not in wh
-              and len(main.registered_workers) == before, wh)
+              and len(master_state.registered_workers) == before, wh)
 
         # --- worker: busy master -> another master ---
         class R:
@@ -1282,8 +1296,8 @@ def busy_tests():
         main._reset_ready_quota()
         worker.requests.get, worker.requests.post = old_get, old_post
         main.BUSY.clear()
-        main.active_tasks.clear()
-        main.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.pending_tasks.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1296,60 +1310,60 @@ def lease_tests():
     try:
         main.CONFIG.update({"output_dir": tmp, "element": "Cu",
                             "failed_ids_file": os.path.join(tmp, "failed.txt")})
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         reg_l = main._register_worker("lease_t", "hash_lease", None, verified=True)
         wid, sess = reg_l["worker_id"], reg_l["session"]
 
-        main.pending_tasks.append({"struct_id": "L1", "task_index": 0,
+        master_state.pending_tasks.append({"struct_id": "L1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         main.get_task(wid, session=sess)
-        t0 = main.active_tasks["L1"]["time_sent"]
+        t0 = master_state.active_tasks["L1"]["time_sent"]
 
         # the worker sends a heartbeat -> the task is not withdrawn
-        main.registered_workers[wid]["last_seen"] = t0 + 100
+        master_state.registered_workers[wid]["last_seen"] = t0 + 100
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC - 1)
-        check("lease: a live worker holds the task", "L1" in main.active_tasks)
+        check("lease: a live worker holds the task", "L1" in master_state.active_tasks)
 
         # the worker went silent -> the task returned to the queue in 3 minutes, not task_timeout
         main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC + 1)
         check("lease: the lost worker task returned to the queue",
-              "L1" not in main.active_tasks
-              and any(t["struct_id"] == "L1" for t in main.pending_tasks))
+              "L1" not in master_state.active_tasks
+              and any(t["struct_id"] == "L1" for t in master_state.pending_tasks))
 
         # the hard timeout fires even with a fresh heartbeat
-        main.pending_tasks.clear()
-        main.pending_tasks.append({"struct_id": "L2", "task_index": 0,
+        master_state.pending_tasks.clear()
+        master_state.pending_tasks.append({"struct_id": "L2", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         main.get_task(wid, session=sess)
-        t1 = main.active_tasks["L2"]["time_sent"]
+        t1 = master_state.active_tasks["L2"]["time_sent"]
         late = t1 + main._task_timeout() + 1
-        main.registered_workers[wid]["last_seen"] = late
+        master_state.registered_workers[wid]["last_seen"] = late
         main._expire_tasks(now=late)
-        check("lease: the hard timeout also returns the task", "L2" not in main.active_tasks)
+        check("lease: the hard timeout also returns the task", "L2" not in master_state.active_tasks)
 
         # a worker restart (same pubkey) returns its current task
-        main.pending_tasks.clear()
-        main.pending_tasks.append({"struct_id": "L3", "task_index": 0,
+        master_state.pending_tasks.clear()
+        master_state.pending_tasks.append({"struct_id": "L3", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         main.get_task(wid, session=sess)
         main._register_worker("lease_t", "hash_lease", None, verified=True)
         check("lease: re-registration returns the worker task",
-              "L3" not in main.active_tasks
-              and any(t["struct_id"] == "L3" for t in main.pending_tasks))
+              "L3" not in master_state.active_tasks
+              and any(t["struct_id"] == "L3" for t in master_state.pending_tasks))
 
         # forgetting a dead worker does not touch a live one
-        main.registered_workers[wid]["last_seen"] = time.time() - main.WORKER_FORGET_SEC - 1
+        master_state.registered_workers[wid]["last_seen"] = time.time() - main.WORKER_FORGET_SEC - 1
         forgotten = main._forget_dead_workers()
         check("lease: the dead worker is forgotten", wid in forgotten
-              and wid not in main.registered_workers)
+              and wid not in master_state.registered_workers)
     finally:
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1362,24 +1376,24 @@ def master_geometry_tests():
     saved = {k: main.CONFIG.get(k) for k in ("output_dir", "element")}
     try:
         main.CONFIG.update({"output_dir": tmp, "element": "Cu"})
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         reg_g = main._register_worker("geom_t", "hash_geom", None)
         wid, sess = reg_g["worker_id"], reg_g["session"]
 
         task = {"struct_id": "n2_g1", "task_index": 0, "n_atoms": 2, "dim": 3,
                 "seed": 777, "attempts": 0}
-        main.pending_tasks.append(dict(task))
+        master_state.pending_tasks.append(dict(task))
         got = main.get_task(wid, session=sess)
         payload = got.get("task") or {}
         check("the task contains ready geometry and atom species",
               len(payload.get("geometry") or []) == 2
               and len(payload.get("species") or []) == 2, str(payload.get("struct_id")))
         check("the master keeps the reference of the issued geometry",
-              payload.get("struct_id") in main.active_tasks
-              and len(main.active_tasks[payload["struct_id"]]["geometry"]) == 2)
+              payload.get("struct_id") in master_state.active_tasks
+              and len(master_state.active_tasks[payload["struct_id"]]["geometry"]) == 2)
 
         # determinism: (prev_id, nonce) -> the same geometry
         fixed = dict(task, nonce=12345)
@@ -1428,10 +1442,10 @@ def master_geometry_tests():
         ok_line, why_line = main._check_geometry(line, 3000, main.CONFIG)
         check("3000-atom geometry is checked blockwise", ok_line, why_line)
     finally:
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1448,11 +1462,11 @@ def ready_binding_tests():
         main.CONFIG.update({"output_dir": tmp, "element": "Cu",
                             "frames_dir": os.path.join(tmp, "frames"),
                             "verified_ids_file": os.path.join(tmp, "verified.txt")})
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
-        main.completed_tasks.clear()
-        main.active_tasks.clear()
-        main.pending_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
+        master_state.completed_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.pending_tasks.clear()
         main.BUSY.clear()
         main._reset_ready_quota()
         reg = main._register_worker("ready_t", "hash_ready", None)
@@ -1524,7 +1538,7 @@ def ready_binding_tests():
 
         main.READY_QUOTA_PER_HOUR = 2
         main._reset_ready_quota()
-        main.completed_tasks.clear()
+        master_state.completed_tasks.clear()
         last = None
         for i, nonce in enumerate((5, 6, 7), start=1):
             iss = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": nonce})
@@ -1540,11 +1554,11 @@ def ready_binding_tests():
         main.verify_state_payload = old_verify
         main.READY_QUOTA_PER_HOUR = old_quota
         main._reset_ready_quota()
-        main.completed_tasks.clear()
-        main.active_tasks.clear()
-        main.pending_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.completed_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.pending_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1857,13 +1871,13 @@ def audit11_tests():
     check("F-06: a real check charges", ok3 and ok4,
           (ok3, ok4))
 
-    main.MEMPOOL.clear()
-    main.MEMPOOL["a" * 64] = {"type": "transfer", "inputs": [],
+    master_state.MEMPOOL.clear()
+    master_state.MEMPOOL["a" * 64] = {"type": "transfer", "inputs": [],
                               "outputs": [], "txid": "a" * 64}
     out = main.tx_mempool(None)
     check("F-07: /tx/mempool without full does not return bodies",
           "txs" not in out and out.get("count") == 1, out)
-    main.MEMPOOL.clear()
+    master_state.MEMPOOL.clear()
 
     # F-01: the block is written with the same compact JSON that was verified
     import zipfile as _zip
@@ -2098,12 +2112,12 @@ def audit15_tests():
     check("L-06: an admin path for a peer is forbidden", blocked)
 
     # L-03: completed_tasks does not grow without a bound
-    main.completed_tasks.clear()
+    master_state.completed_tasks.clear()
     for i in range(20_100):
         main._mark_completed(f"s{i}")
-    check("L-03: completed_tasks is bounded", len(main.completed_tasks) <= 20_000,
-          len(main.completed_tasks))
-    main.completed_tasks.clear()
+    check("L-03: completed_tasks is bounded", len(master_state.completed_tasks) <= 20_000,
+          len(master_state.completed_tasks))
+    master_state.completed_tasks.clear()
 
     # M-02: the state quota remainder is computed
     main._STATE_HITS.clear()
@@ -2202,12 +2216,12 @@ def audit17_tests():
           "outputs": [{"value": 1,
                        "policy": {"type": "p2pkh", "address": bech("cd")}}]}
     tx["txid"] = chain.txid_of(tx)
-    main.MEMPOOL.clear()
-    main.MEMPOOL[tx["txid"]] = tx
+    master_state.MEMPOOL.clear()
+    master_state.MEMPOOL[tx["txid"]] = tx
     r = main.tx_submit(main.TxSubmit(tx=tx))
     check("M-1: a known tx is accepted without re-verification",
           r.get("status") == "accepted" and r.get("txid") == tx["txid"], r)
-    main.MEMPOOL.clear()
+    master_state.MEMPOOL.clear()
 
     # L-2: an unknown type is rejected by shape
     check("L-2: a type outside transfer/coinbase is rejected",
@@ -2822,14 +2836,14 @@ def audit5_tests():
         os.remove(p_reuse)
 
         # ---------- L3: worker_id from the request body ----------
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.completed_tasks.clear()
-        main.failed_tasks.clear()
-        main.registered_workers.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.completed_tasks.clear()
+        master_state.failed_tasks.clear()
+        master_state.registered_workers.clear()
         reg = main._register_worker("audit5", None, None)
         wid, sess = reg["worker_id"], reg["session"]
-        main.pending_tasks.append({"struct_id": "n2_d3_9001", "n_atoms": 2,
+        master_state.pending_tasks.append({"struct_id": "n2_d3_9001", "n_atoms": 2,
                                    "attempts": 0})
         issued_t = main.get_task(wid, session=sess)["task"]
         captured = {}
@@ -2854,9 +2868,9 @@ def audit5_tests():
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
         main._BAD_PEERS.clear()
-        main.registered_workers.clear()
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
         main.CONFIG.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -2899,7 +2913,7 @@ def transport_ticket_tests():
         main._SECURE_TRANSPORT, main.MASTER_BIND = saved
 
     # ---------- route /submit-state ----------
-    main.registered_workers.clear()
+    master_state.registered_workers.clear()
     reg = main._register_worker("b", None, None)
     wid, sess = reg["worker_id"], reg["session"]
 
@@ -2932,7 +2946,7 @@ def transport_ticket_tests():
           call(fake_request("10.1.2.3"), worker_id=wid,
                struct_id="n2_d3_0001", ticket="deadbeef") == 403)
 
-    main.registered_workers.clear()
+    master_state.registered_workers.clear()
 
 
 def worker_profile_tests():
@@ -3111,7 +3125,7 @@ def ready_quota_v2_tests():
     print("\n--- 44. D2: acceptance quota - worker / IP / node ---")
     saved = (main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
              main.READY_QUOTA_PER_IP_PER_HOUR)
-    saved_workers = dict(main.registered_workers)
+    saved_workers = dict(master_state.registered_workers)
     try:
         def reg(name, ip):
             return main._register_worker(name, None, None, ip=ip)["worker_id"]
@@ -3125,7 +3139,7 @@ def ready_quota_v2_tests():
         w2 = reg("q2", "10.0.0.2")
         w3 = reg("q3", "10.0.0.3")
         check("D2: the worker IP is remembered at registration",
-              main.registered_workers[w1]["ip"] == "10.0.0.1")
+              master_state.registered_workers[w1]["ip"] == "10.0.0.1")
         check("D2: the first acceptances are within the node budget",
               main._ready_quota_ok(w1) and main._ready_quota_ok(w2))
         check("D2: the node budget is exhausted - a third worker from another IP is refused",
@@ -3151,7 +3165,7 @@ def ready_quota_v2_tests():
         main.READY_QUOTA_PER_IP_PER_HOUR = 100
         main.READY_QUOTA_PER_HOUR = 1
         main._reset_ready_quota()
-        main.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
+        master_state.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
         check("D2: the per-worker quota works",
               main._ready_quota_ok(a) and not main._ready_quota_ok(a))
         check("D2: the reason text names all three limits",
@@ -3160,8 +3174,8 @@ def ready_quota_v2_tests():
     finally:
         main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR, \
             main.READY_QUOTA_PER_IP_PER_HOUR = saved
-        main.registered_workers.clear()
-        main.registered_workers.update(saved_workers)
+        master_state.registered_workers.clear()
+        master_state.registered_workers.update(saved_workers)
         main._reset_ready_quota()
 
 
@@ -3522,15 +3536,15 @@ def audit6_tests():
         main._reset_ip_rate()
 
         # ---------- F7: "accepted" but no block ----------
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.completed_tasks.clear()
-        main.registered_workers.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.completed_tasks.clear()
+        master_state.registered_workers.clear()
         main._reset_ready_quota()
         main.VERIFY_QUOTA_PER_HOUR = saved_q[3]
         reg = main._register_worker("f7", None, None)
         wid, sess = reg["worker_id"], reg["session"]
-        main.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
+        master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
                                    "attempts": 0})
         issued = main.get_task(wid, session=sess)["task"]
         old_verify, old_write = main.verify_state_payload, main._write_chain_block
@@ -3593,9 +3607,9 @@ def audit6_tests():
          main.READY_QUOTA_PER_IP_PER_HOUR, main.VERIFY_QUOTA_PER_HOUR) = saved_q
         main._reset_ready_quota()
         main._reset_ip_rate()
-        main.registered_workers.clear()
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3869,17 +3883,17 @@ def audit7_tests():
                        [{"value": 900, "address": addr}])
 
         # mempool on UTXO BEFORE block 2 is written: the child must not enter the same block
-        main.MEMPOOL.clear()
-        main.MEMPOOL[parent["txid"]] = dict(parent)
-        main.MEMPOOL[child["txid"]] = dict(child)
+        master_state.MEMPOOL.clear()
+        master_state.MEMPOOL[parent["txid"]] = dict(parent)
+        master_state.MEMPOOL[child["txid"]] = dict(child)
         included, _fee = main._drain_mempool(
             chain.utxo_view(edir), 2, 0)
         check("H1: the mempool does not include the child in the same block",
               len(included) == 1 and included[0]["txid"] == parent["txid"],
               [t["txid"][:8] for t in included])
         check("H1: the child stayed in the mempool",
-              child["txid"] in main.MEMPOOL, sorted(main.MEMPOOL))
-        main.MEMPOOL.clear()
+              child["txid"] in master_state.MEMPOOL, sorted(master_state.MEMPOOL))
+        master_state.MEMPOOL.clear()
 
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
         p2 = block(2, 72, h1, [cb2, parent, child])
@@ -4009,7 +4023,7 @@ def audit7_tests():
               chain.utxo_set(edir) == chain.utxo_set_files(edir))
     finally:
         main.CONFIG["output_dir"] = saved_dir
-        main.MEMPOOL.clear()
+        master_state.MEMPOOL.clear()
         main._reset_ready_quota()
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -4488,7 +4502,7 @@ def reward_format_tests():
 
         issued = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7})
         addr = bech("c")
-        main.registered_workers["worker_x"] = {"pubkey_hash": addr, "name": "x",
+        master_state.registered_workers["worker_x"] = {"pubkey_hash": addr, "name": "x",
                                                "sessions": []}
 
         class W:
@@ -4523,7 +4537,7 @@ def reward_format_tests():
               and info.get("worker_share") == chain.coinbase_split(2)[1]
               and info.get("reward_paid") is True, info)
     finally:
-        main.registered_workers.pop("worker_x", None)
+        master_state.registered_workers.pop("worker_x", None)
         main.CONFIG.update(saved)
         shutil.rmtree(root, ignore_errors=True)
 
@@ -4612,7 +4626,7 @@ def mempool_policy_tests():
     old_block = chain.MAX_TXS_PER_BLOCK
     try:
         main.CONFIG["output_dir"] = tmp
-        main.MEMPOOL.clear()
+        master_state.MEMPOOL.clear()
         main.MEMPOOL_MAX_TX = 3
 
         seed = os.urandom(32)
@@ -4666,8 +4680,8 @@ def mempool_policy_tests():
         t400 = make_tx(coinbases[3], 400_000)
         check("an expensive tx evicts a cheap one", submit(t400).get("status") == "accepted")
         check("the cheap (100k) tx is evicted",
-              t100["txid"] not in main.MEMPOOL and len(main.MEMPOOL) == 3,
-              f"in the mempool {len(main.MEMPOOL)}")
+              t100["txid"] not in master_state.MEMPOOL and len(master_state.MEMPOOL) == 3,
+              f"in the mempool {len(master_state.MEMPOOL)}")
 
         low_replace = make_tx(coinbases[2], 250_000)
         r = submit(low_replace)
@@ -4677,7 +4691,7 @@ def mempool_policy_tests():
         high_replace = make_tx(coinbases[2], 350_000)
         check("a conflict more expensive than the existing one replaces it",
               submit(high_replace).get("status") == "accepted"
-              and t300["txid"] not in main.MEMPOOL)
+              and t300["txid"] not in master_state.MEMPOOL)
 
         # selection into a block: expensive first, transfer limit per block
         chain.MAX_TXS_PER_BLOCK = 1
@@ -4687,15 +4701,15 @@ def mempool_policy_tests():
               and included[0]["txid"] == t400["txid"],
               f"included {len(included)}")
         check("D1: block selection does not remove tx from the mempool",
-              len(main.MEMPOOL) == 3, f"remaining {len(main.MEMPOOL)}")
+              len(master_state.MEMPOOL) == 3, f"remaining {len(master_state.MEMPOOL)}")
         main._mempool_commit(included)
         check("the rest stayed in the mempool for the next block",
-              len(main.MEMPOOL) == 2, f"remaining {len(main.MEMPOOL)}")
+              len(master_state.MEMPOOL) == 2, f"remaining {len(master_state.MEMPOOL)}")
         check("the block fee is computed", fee == 400_000, fee)
     finally:
         chain.MAX_TXS_PER_BLOCK = old_block
         main.MEMPOOL_MAX_TX = old_max
-        main.MEMPOOL.clear()
+        master_state.MEMPOOL.clear()
         if old_dir is not None:
             main.CONFIG["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
@@ -4746,10 +4760,10 @@ def peer_tests():
 
 def worker_registry_tests():
     print("\n--- 21. Key registration and one task per worker ---")
-    main.registered_workers.clear()
-    main.worker_by_pubkey.clear()
-    main.active_tasks.clear()
-    main.pending_tasks.clear()
+    master_state.registered_workers.clear()
+    master_state.worker_by_pubkey.clear()
+    master_state.active_tasks.clear()
+    master_state.pending_tasks.clear()
     main.PAUSED = False
 
     r1 = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
@@ -4762,9 +4776,9 @@ def worker_registry_tests():
           bool(r1.get("session")) and bool(r1b.get("session"))
           and r1["session"] != r1b["session"], "the old session stays alive")
 
-    main.pending_tasks.append({"struct_id": "reg_0001", "task_index": 0,
+    master_state.pending_tasks.append({"struct_id": "reg_0001", "task_index": 0,
                                "n_atoms": 2, "dim": 3, "attempts": 0})
-    main.pending_tasks.append({"struct_id": "reg_0002", "task_index": 1,
+    master_state.pending_tasks.append({"struct_id": "reg_0002", "task_index": 1,
                                "n_atoms": 2, "dim": 3, "attempts": 0})
 
     got1 = main.get_task(r1["worker_id"], session=r1["session"])
@@ -4806,10 +4820,10 @@ def worker_registry_tests():
           main.get_task(r1["worker_id"], session=r1["session"]).get("status") == "paused")
     main.PAUSED = False
 
-    main.pending_tasks.clear()
-    main.active_tasks.clear()
-    main.registered_workers.clear()
-    main.worker_by_pubkey.clear()
+    master_state.pending_tasks.clear()
+    master_state.active_tasks.clear()
+    master_state.registered_workers.clear()
+    master_state.worker_by_pubkey.clear()
 
     # --- registration in the HTTP layer requires a key signature ---
     try:
@@ -4847,17 +4861,17 @@ def worker_registry_tests():
 
     # --- the worker count cap ---
     saved_cap = main.MAX_REGISTERED_WORKERS
-    main.registered_workers.clear()
-    main.worker_by_pubkey.clear()
+    master_state.registered_workers.clear()
+    master_state.worker_by_pubkey.clear()
     try:
         main.MAX_REGISTERED_WORKERS = 2
         r1 = main._register_worker("c1", "cap_a", "p1", verified=True)
         r2 = main._register_worker("c2", "cap_b", "p2", verified=True)
         # Both are busy with tasks - nobody to evict: the third gets 503.
-        main.active_tasks.clear()
-        main.active_tasks["s1"] = {"worker_id": r1["worker_id"], "task": {},
+        master_state.active_tasks.clear()
+        master_state.active_tasks["s1"] = {"worker_id": r1["worker_id"], "task": {},
                                    "time_sent": 0}
-        main.active_tasks["s2"] = {"worker_id": r2["worker_id"], "task": {},
+        master_state.active_tasks["s2"] = {"worker_id": r2["worker_id"], "task": {},
                                    "time_sent": 0}
         try:
             main._register_worker("c3", "cap_c", "p3", verified=True)
@@ -4865,17 +4879,17 @@ def worker_registry_tests():
         except Exception as e:
             check("the worker cap is enforced",
                   getattr(e, "status_code", None) == 503, str(e))
-        check("on refusal the old workers are intact", len(main.registered_workers) == 2)
+        check("on refusal the old workers are intact", len(master_state.registered_workers) == 2)
         # Audit-12, M-01: idle keyed workers are evicted, 503 is not forever.
-        main.active_tasks.clear()
+        master_state.active_tasks.clear()
         r3 = main._register_worker("c3", "cap_c", "p3", verified=True)
         check("keyed-idle workers are evicted on overflow",
-              r3.get("status") == "ok" and len(main.registered_workers) == 2,
-              (r3.get("status"), len(main.registered_workers)))
+              r3.get("status") == "ok" and len(master_state.registered_workers) == 2,
+              (r3.get("status"), len(master_state.registered_workers)))
     finally:
         main.MAX_REGISTERED_WORKERS = saved_cap
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
 
     # --- the per-IP registration limit ---
     main._reset_reg_rate()
@@ -4896,11 +4910,11 @@ def audit18_tests():
     try:
         main.CONFIG.update({"output_dir": tmp, "element": "Cu",
                             "failed_ids_file": os.path.join(tmp, "failed.txt")})
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.failed_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.failed_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
 
         # 1) A soft refusal (OOM/SIGKILL) does not burn the task attempt budget
         t = {"struct_id": "S1", "task_index": 0, "n_atoms": 2, "dim": 3,
@@ -4911,7 +4925,7 @@ def audit18_tests():
         check("audit18: a soft refusal goes to its own counter",
               t.get("soft_failures") == 1)
         check("audit18: a soft refusal returns the task to the queue",
-              any(x is t for x in main.pending_tasks))
+              any(x is t for x in master_state.pending_tasks))
         check("audit18: a repeat immediately gets a new nonce",
               isinstance(t.get("nonce"), int))
 
@@ -4941,10 +4955,10 @@ def audit18_tests():
 
         def _submit(kind):
             counter[0] += 1
-            main.pending_tasks.clear()
+            master_state.pending_tasks.clear()
             task = {"struct_id": "F%d" % counter[0], "task_index": 0,
                     "n_atoms": 2, "dim": 3, "attempts": 0}
-            main.pending_tasks.append(task)
+            master_state.pending_tasks.append(task)
             main.get_task(wid, session=sess)
             data = {"error": True, "message": "boom"}
             if kind is not None:
@@ -4957,7 +4971,7 @@ def audit18_tests():
         sys_task = _submit("system")
         check("audit18: system through /submit-result is not penalised",
               sys_task["attempts"] == 0 and sys_task.get("soft_failures") == 1
-              and any(x is sys_task for x in main.pending_tasks))
+              and any(x is sys_task for x in master_state.pending_tasks))
         cp2k_task = _submit("cp2k")
         check("audit18: cp2k through /submit-result is penalised",
               cp2k_task["attempts"] == 1)
@@ -4995,11 +5009,11 @@ def audit18_tests():
         cp2k_runner._drop_fail_cache(fpath)
         check("audit18: the failure cache is removed", not os.path.exists(fpath))
     finally:
-        main.pending_tasks.clear()
-        main.active_tasks.clear()
-        main.failed_tasks.clear()
-        main.registered_workers.clear()
-        main.worker_by_pubkey.clear()
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        master_state.failed_tasks.clear()
+        master_state.registered_workers.clear()
+        master_state.worker_by_pubkey.clear()
         main.CONFIG.update(saved)
 
 
@@ -5324,8 +5338,8 @@ def wave_a_tests():
         if saved_env is not None:
             os.environ["MASTER_PEERS"] = saved_env
 
-    main.MEMPOOL.clear()
-    main.MEMPOOL["ab" * 32] = {"txid": "ab" * 32, "type": "transfer"}
+    master_state.MEMPOOL.clear()
+    master_state.MEMPOOL["ab" * 32] = {"txid": "ab" * 32, "type": "transfer"}
     full_local = main.tx_mempool(request=None, full=1)
     check("L-03: a local request gets tx bodies",
           "txs" in full_local and full_local["count"] == 1)
@@ -5336,7 +5350,7 @@ def wave_a_tests():
 
     ext = main.tx_mempool(request=_ExtReq(), full=1)
     check("L-03: an external request gets no bodies", "txs" not in ext, ext)
-    main.MEMPOOL.clear()
+    master_state.MEMPOOL.clear()
 
 
 def wave_b_tests():
@@ -5370,7 +5384,7 @@ def wave_b_tests():
     main._reset_peer_verify_budget()
 
     # M-01: invalid tx do not enter the mempool
-    main.MEMPOOL.clear()
+    master_state.MEMPOOL.clear()
     bad_tx = {"version": 1, "type": "transfer", "chain": "Cu",
               "inputs": [{"txid": "ab" * 32, "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}],
@@ -5382,12 +5396,12 @@ def wave_b_tests():
         main.CONFIG["output_dir"] = tmp
         added = main._requeue_orphan_txs([bad_tx])
         check("M-01: an invalid tx from a reorg does not enter the mempool",
-              added == 0 and not main.MEMPOOL, (added, list(main.MEMPOOL)))
+              added == 0 and not master_state.MEMPOOL, (added, list(master_state.MEMPOOL)))
         check("M-07: the reorg deadline is set and finite",
               0 < main.REORG_DEADLINE_SEC <= 3600, main.REORG_DEADLINE_SEC)
     finally:
         main.CONFIG["output_dir"] = saved_dir
-        main.MEMPOOL.clear()
+        master_state.MEMPOOL.clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -6034,7 +6048,7 @@ def audit20_tests():
                       main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
                       main.READY_QUOTA_PER_IP_PER_HOUR)
         saved_root = main.RESULTS_ROOT
-        saved_workers = dict(main.registered_workers)
+        saved_workers = dict(master_state.registered_workers)
         try:
             main.RESULTS_ROOT = os.path.join(tmp, "hist_root")
             os.makedirs(main.RESULTS_ROOT, exist_ok=True)
@@ -6084,8 +6098,8 @@ def audit20_tests():
              main.READY_QUOTA_PER_HOUR, main.READY_QUOTA_TOTAL_PER_HOUR,
              main.READY_QUOTA_PER_IP_PER_HOUR) = saved_caps
             main.RESULTS_ROOT = saved_root
-            main.registered_workers.clear()
-            main.registered_workers.update(saved_workers)
+            master_state.registered_workers.clear()
+            master_state.registered_workers.update(saved_workers)
             main._reset_ready_quota()
 
         # ---------- L-01: "printed the input" != "read the restart" ----------
