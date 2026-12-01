@@ -120,7 +120,7 @@ from i18n import tr, trf
 # same objects - so code and tests that poke main.pending_tasks / main.MEMPOOL
 # keep touching the live state (no hidden copy). A queue is replaced in place
 # (slice assignment), so aliases never go stale.
-_STATE = state.AppState()
+_STATE = state.app_state()
 # Mempool: txid -> transaction waiting for inclusion in a block.
 # Bitcoin-like policy: bounded size, eviction by fee, conflict replacement only
 # by a more expensive transaction. Limits stay module globals: config/env and

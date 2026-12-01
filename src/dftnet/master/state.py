@@ -108,3 +108,13 @@ class AppState:
     def ready_reject(self, key: str, reason: str) -> None:
         with self.ready_lock:
             self.ready_rejected[key] = (time.time(), str(reason)[:300])
+
+
+# The process-wide instance: one master, one state. Tests and diagnostics reach
+# it through app_state() instead of poking attributes of main.
+_APP_STATE = AppState()
+
+
+def app_state() -> AppState:
+    """The single master state object (created on import of this module)."""
+    return _APP_STATE
