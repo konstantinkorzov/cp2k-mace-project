@@ -115,3 +115,57 @@ def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None,
         rebuild_aggregate(cfg)
         log(f"[Master] MACE frames: added from the chain {exported}")
     return exported
+
+
+def drop_orphan(removed: list, cfg: dict, chain: Any,
+                log: Callable = print) -> int:
+    """Remove the MACE frames of a discarded branch; returns how many went away.
+
+    Otherwise the dataset keeps geometries absent from the chain, and keep-best
+    may keep a "best" orphaned frame (audit 11, F-08). The verified-ids record is
+    cleaned of the dropped struct_ids too.
+    """
+    frames_dir = cfg["frames_dir"]
+    ids: set[str] = set()
+    dropped = 0
+    for b in removed:
+        try:
+            _h, dft, _t, _n = chain.read_block(b["orphan_path"])
+            coords = np.asarray(dft.get("geometry") or [], dtype=np.float64)
+            if coords.size == 0:
+                continue
+            key = geometry_key(coords, cfg)
+        except Exception:  # noqa: BLE001
+            continue
+        meta_path = os.path.join(frames_dir, f"{key}.json")
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as f:
+                    sid = (json.load(f) or {}).get("struct_id")
+                if sid:
+                    ids.add(str(sid))
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                os.remove(meta_path)
+            except OSError:
+                pass
+        xyz = os.path.join(frames_dir, f"{key}.xyz")
+        if os.path.exists(xyz):
+            try:
+                os.remove(xyz)
+                dropped += 1
+            except OSError:
+                pass
+    if ids:
+        vfile = cfg["verified_ids_file"]
+        try:
+            with open(vfile, "r", encoding="utf-8") as f:
+                lines = [ln for ln in f.read().splitlines() if ln not in ids]
+            with open(vfile, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + ("\n" if lines else ""))
+        except OSError:
+            pass
+    if dropped:
+        rebuild_aggregate(cfg)
+    return dropped

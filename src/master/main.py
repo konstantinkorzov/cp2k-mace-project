@@ -2928,58 +2928,6 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
             print(f"[Reorg] ! stage: {e}")
 
 
-def _drop_orphan_frames(removed: list[dict]) -> int:
-    """Removes MACE frames of a discarded branch.
-
-    Otherwise the dataset keeps geometries absent from the chain, and keep-best
-    may keep a "best" orphaned frame (audit 11, F-08).
-    """
-    frames_dir = CONFIG["frames_dir"]
-    ids: set[str] = set()
-    dropped = 0
-    for b in removed:
-        try:
-            _h, dft, _t, _n = chain_mod.read_block(b["orphan_path"])
-            coords = np.asarray(dft.get("geometry") or [], dtype=np.float64)
-            if coords.size == 0:
-                continue
-            key = frames.geometry_key(coords, CONFIG)
-        except Exception:  # noqa: BLE001
-            continue
-        meta_path = os.path.join(frames_dir, f"{key}.json")
-        if os.path.exists(meta_path):
-            try:
-                with open(meta_path, "r", encoding="utf-8") as f:
-                    sid = (json.load(f) or {}).get("struct_id")
-                if sid:
-                    ids.add(str(sid))
-            except Exception:  # noqa: BLE001
-                pass
-            try:
-                os.remove(meta_path)
-            except OSError:
-                pass
-        xyz = os.path.join(frames_dir, f"{key}.xyz")
-        if os.path.exists(xyz):
-            try:
-                os.remove(xyz)
-                dropped += 1
-            except OSError:
-                pass
-    if ids:
-        vfile = CONFIG["verified_ids_file"]
-        try:
-            with open(vfile, "r", encoding="utf-8") as f:
-                lines = [ln for ln in f.read().splitlines() if ln not in ids]
-            with open(vfile, "w", encoding="utf-8") as f:
-                f.write("\n".join(lines) + ("\n" if lines else ""))
-        except OSError:
-            pass
-    if dropped:
-        frames.rebuild_aggregate(CONFIG)
-    return dropped
-
-
 def _requeue_orphan_txs(txs: list[dict]) -> int:
     """Returns rolled-back transfer tx to the mempool - with the same rules as
     /tx/submit: validity against the current UTXO, count and byte limits.
@@ -3049,7 +2997,7 @@ def _reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
         # lost.
-        dropped = _drop_orphan_frames(removed)
+        dropped = frames.drop_orphan(removed, CONFIG, chain_mod)
         if dropped:
             print(f"[Reorg] removed frames of the discarded branch: {dropped}")
         print(f"[Reorg] OK switched to branch {peer} (height {remote})")
