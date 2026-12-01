@@ -2999,18 +2999,9 @@ def submit_result(result: TaskResult):
 
             print(f"[Master] OK ready result {sid} from {w_id} accepted ({kept}), "
                   f"block {block_info.get('block')}")
-            resp = {"status": "accepted", "kept": kept,
-                    "energy_ev": verdict.get("energy_ev"),
-                    "scf": (verdict.get("state") or {}).get("scf"),
-                    "block": (os.path.basename(block_info["block"])
-                              if block_info.get("block") else None),
-                    "height": block_info.get("seq"),
-                    "coinbase_txid": block_info.get("coinbase_txid"),
-                    "reward_paid": bool(block_info.get("reward_paid")),
-                    "worker_share": block_info.get("worker_share")}
-            if not resp["block"]:
-                resp["reason"] = block_info.get("reason") or tr("block not assembled")
-            return resp
+            return acceptance.accepted_response(
+                verdict, block_info, kept,
+                reason_if_no_block=tr("block not assembled"))
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             _STATE.verifying_tasks.discard(sid)
@@ -3062,14 +3053,7 @@ def submit_result(result: TaskResult):
         # is not burned. Otherwise one weak worker blacklists work for the whole network.
         if not result.success:
             data = result.data or {}
-            reason = (data.get("message") or data.get("error_reason")
-                      or tr("worker reported a calculation error"))
-            if not isinstance(reason, str):
-                reason = tr("worker reported a calculation error")
-            reason = reason[:300]
-            kind = data.get("reason_kind")
-            kind = (kind if isinstance(kind, str) and kind in SOFT_REASON_KINDS
-                    else "task")
+            reason, kind = acceptance.failure_reason(data, SOFT_REASON_KINDS, tr)
             with task_queue_lock:
                 _STATE.verifying_tasks.discard(sid)
                 _requeue_or_fail(task_data, f"worker failure ({kind}): {reason}",
@@ -3126,18 +3110,7 @@ def submit_result(result: TaskResult):
                 _mark_completed(sid)
                 print(f"[Master] OK worker [{w_id}] submitted result {sid}: "
                       f"verification passed ({kept})")
-                return {
-                    "status": "accepted",
-                    "kept": kept,
-                    "energy_ev": verdict.get("energy_ev"),
-                    "scf": (verdict.get("state") or {}).get("scf"),
-                    "block": (os.path.basename(block_info["block"])
-                              if block_info.get("block") else None),
-                    "height": block_info.get("seq"),
-                    "coinbase_txid": block_info.get("coinbase_txid"),
-                    "reward_paid": bool(block_info.get("reward_paid")),
-                    "worker_share": block_info.get("worker_share"),
-                }
+                return acceptance.accepted_response(verdict, block_info, kept)
 
             # Verification failed - the result is NOT written
             print(f"[Master] FAIL worker [{w_id}] sent a result for {sid} that did "
