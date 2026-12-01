@@ -600,18 +600,6 @@ stage_for_height = taskqueue.stage_for_height
 task_cfg_payload = taskqueue.task_cfg_payload
 
 
-# Geometry policy lives in master.geometry; the values are re-exported for the
-# master's own checks (tolerance) and for re-issued tasks (shift).
-GEOMETRY_RETRIES = master_geometry.GEOMETRY_RETRIES
-GEOMETRY_MATCH_TOL = master_geometry.GEOMETRY_MATCH_TOL
-
-
-def _issue_geometry(task: dict) -> dict:
-    """Task geometry bound to the chain head (see master.geometry)."""
-    return master_geometry.issue_geometry(task, CONFIG["output_dir"], CONFIG,
-                                          retries=GEOMETRY_RETRIES)
-
-
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
                              count: int | None = None) -> list[dict]:
     """Tasks of a stage (records are built in master.taskqueue)."""
@@ -868,7 +856,8 @@ def _same_geometry(coords: np.ndarray, species, issued: dict) -> tuple[bool, str
     if ref.shape != coords.shape:
         return False, trf("shape {got} != the issued {want}",
                           got=coords.shape, want=ref.shape)
-    if not np.allclose(coords, ref, atol=GEOMETRY_MATCH_TOL, rtol=0.0):
+    if not np.allclose(coords, ref, atol=master_geometry.GEOMETRY_MATCH_TOL,
+                       rtol=0.0):
         shift = float(np.max(np.abs(coords - ref)))
         return False, trf("atoms moved by {shift:.3g} Å", shift=shift)
     want = issued.get("species")
@@ -2345,7 +2334,8 @@ def get_task(worker_id: str, session: str | None = None):
             CONFIG.get("atom_diameter"),
             int(CONFIG.get("formula_size") or 1))
         try:
-            issued = _issue_geometry(task)
+            issued = master_geometry.issue_geometry(task, CONFIG["output_dir"],
+                                                    CONFIG)
         except Exception as e:  # noqa: BLE001
             _STATE.pending_tasks.insert(0, task)
             print(f"[Master] FAIL could not build geometry for {struct_id}: {e}")
@@ -2769,7 +2759,9 @@ def _ready_binding(payload: dict, sid: str):
             rc.HEAD_MISMATCH
 
     try:
-        issued = _issue_geometry({"n_atoms": n_atoms, "dim": dim, "nonce": nonce})
+        issued = master_geometry.issue_geometry(
+            {"n_atoms": n_atoms, "dim": dim, "nonce": nonce},
+            CONFIG["output_dir"], CONFIG)
     except Exception as e:  # noqa: BLE001
         return None, None, trf("geometry for (prev_id, nonce) cannot be "
                                "built: {err}", err=e), rc.GEOMETRY_MISMATCH

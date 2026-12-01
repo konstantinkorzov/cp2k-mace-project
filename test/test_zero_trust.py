@@ -1214,7 +1214,7 @@ def busy_tests():
         main._reset_ready_quota()
 
         # a ready result is work for the master head: (prev_id, nonce)
-        issued_r = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337})
+        issued_r = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337}, main.CONFIG["output_dir"], main.CONFIG)
         ready_payload = {"geometry": issued_r["coords"],
                          "species": issued_r["species"],
                          "n_atoms": 2, "dim": 3,
@@ -1397,12 +1397,12 @@ def master_geometry_tests():
 
         # determinism: (prev_id, nonce) -> the same geometry
         fixed = dict(task, nonce=12345)
-        a = main._issue_geometry(dict(fixed))
-        b = main._issue_geometry(dict(fixed))
+        a = master_geometry.issue_geometry(dict(fixed), main.CONFIG["output_dir"], main.CONFIG)
+        b = master_geometry.issue_geometry(dict(fixed), main.CONFIG["output_dir"], main.CONFIG)
         check("geometry is deterministic by (prev_id, nonce)",
               a["coords"] == b["coords"] and a["species"] == b["species"])
 
-        g0 = main._issue_geometry(dict(task, nonce=4242))
+        g0 = master_geometry.issue_geometry(dict(task, nonce=4242), main.CONFIG["output_dir"], main.CONFIG)
         check("task geometry without templates",
               "template_sha" not in g0 and "template_obj" not in g0)
 
@@ -1472,7 +1472,7 @@ def ready_binding_tests():
         reg = main._register_worker("ready_t", "hash_ready", None)
         wid, sess = reg["worker_id"], reg["session"]
 
-        issued = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 424242})
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 424242}, main.CONFIG["output_dir"], main.CONFIG)
         good = {"geometry": issued["coords"], "species": issued["species"],
                 "n_atoms": 2, "dim": 3, "prev_id": issued["prev_id"],
                 "nonce": 424242, "wfn_b64": "AA=="}
@@ -1541,7 +1541,7 @@ def ready_binding_tests():
         master_state.completed_tasks.clear()
         last = None
         for i, nonce in enumerate((5, 6, 7), start=1):
-            iss = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": nonce})
+            iss = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": nonce}, main.CONFIG["output_dir"], main.CONFIG)
             last = submit(f"q{i}", {"geometry": iss["coords"],
                                     "species": iss["species"], "n_atoms": 2,
                                     "dim": 3, "prev_id": iss["prev_id"],
@@ -1651,8 +1651,8 @@ def audit3_tests():
         with open(stored, "rb") as f:
             is_gz = f.read(2) == b"\x1f\x8b"
 
-        issued = main._issue_geometry({"n_atoms": 2, "dim": chain.consensus.dim_for_height(0),
-                                       "nonce": 11})
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": chain.consensus.dim_for_height(0),
+                                       "nonce": 11}, main.CONFIG["output_dir"], main.CONFIG)
         dft = {"energy_ev": -123.456, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
                "geometry": issued["coords"], "species": issued["species"]}
         bpath = chain.write_block(
@@ -2302,8 +2302,8 @@ def audit4_tests():
         with open(wfn, "wb") as f:
             f.write(b"CP2K-WFN" + b"\x00" * 20000)
         sha, rel = chain.store_blob(edir, wfn)
-        issued = main._issue_geometry({"n_atoms": 2, "nonce": 3,
-                                       "dim": chain.consensus.dim_for_height(0)})
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 3,
+                                       "dim": chain.consensus.dim_for_height(0)}, main.CONFIG["output_dir"], main.CONFIG)
         dft1 = {"energy_ev": -1.5,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
                 "geometry": issued["coords"], "species": issued["species"]}
@@ -2489,8 +2489,8 @@ def audit4_tests():
                                              fee=100_000, confirmations=1,
                                              height=2)
         cb2 = chain.make_coinbase(2, master, chain.COINBASE_VALUE + 100_000)
-        issued2 = main._issue_geometry({"n_atoms": 2, "nonce": 4,
-                                        "dim": chain.consensus.dim_for_height(1)})
+        issued2 = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 4,
+                                        "dim": chain.consensus.dim_for_height(1)}, main.CONFIG["output_dir"], main.CONFIG)
         dft2 = {"energy_ev": -2.0,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.1]],
                 "geometry": issued2["coords"], "species": issued2["species"]}
@@ -2721,8 +2721,8 @@ def audit5_tests():
                   {"energy_ev": -1.5, "homo_lumo_gap_ev": 0.5,
                    "forces_ev_ang": [[0.0, 0.0, 0.5], [0.1, 0.0, 0.0]]}) == [])
 
-        issued = main._issue_geometry({"n_atoms": 2, "nonce": 3,
-                                       "dim": chain.consensus.dim_for_height(0)})
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "nonce": 3,
+                                       "dim": chain.consensus.dim_for_height(0)}, main.CONFIG["output_dir"], main.CONFIG)
         dft1 = {"energy_ev": -1.5,
                 "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
                 "geometry": issued["coords"], "species": issued["species"]}
@@ -4500,7 +4500,7 @@ def reward_format_tests():
         with open(wfn, "rb") as f:
             wfn_b64 = base64.b64encode(f.read()).decode("ascii")
 
-        issued = main._issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7})
+        issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 7}, main.CONFIG["output_dir"], main.CONFIG)
         addr = bech("c")
         master_state.registered_workers["worker_x"] = {"pubkey_hash": addr, "name": "x",
                                                "sessions": []}
@@ -4940,9 +4940,11 @@ def audit18_tests():
         # 3) A task repeat gives another geometry (not the same calculation)
         t2 = {"struct_id": "G1", "task_index": 0, "n_atoms": 2, "dim": 3,
               "attempts": 0}
-        g1 = main._issue_geometry(t2)
+        g1 = master_geometry.issue_geometry(
+            t2, main.CONFIG["output_dir"], main.CONFIG)
         main._requeue_or_fail(t2, "repeat test", count_attempt=True)
-        g2 = main._issue_geometry(t2)
+        g2 = master_geometry.issue_geometry(
+            t2, main.CONFIG["output_dir"], main.CONFIG)
         check("audit18: a repeat issues another geometry",
               g2["nonce"] == t2["nonce"] and g2["nonce"] != g1["nonce"]
               and g1["seed"] != g2["seed"])
@@ -5248,10 +5250,10 @@ def audit19_tests():
         os.makedirs(empty, exist_ok=True)
         main.CONFIG["output_dir"] = empty
         calls = {"n": 0}
-        saved_issue = main._issue_geometry
+        saved_issue = master_geometry.issue_geometry
         saved_vsp = main.verify_state_payload
 
-        def fake_issue(task):
+        def fake_issue(task, chain_dir=None, cfg=None, retries=None):
             calls["n"] += 1
             n = int(task["n_atoms"])
             coords = [[0.0, 0.0, float(i)] for i in range(n)]
@@ -5259,7 +5261,7 @@ def audit19_tests():
                     "nonce": int(task.get("nonce") or 7),
                     "prev_id": chain.ZERO_HASH}
 
-        main._issue_geometry = fake_issue
+        master_geometry.issue_geometry = fake_issue
         main.verify_state_payload = lambda *a, **k: {"valid": False,
                                                      "reason": "stub"}
         main._reset_ready_quota()
@@ -5282,7 +5284,7 @@ def audit19_tests():
             check("H-05: a repeat returns the stored refusal reason",
                   r2.get("status") == "rejected" and calls["n"] == 1, (r1, r2))
         finally:
-            main._issue_geometry = saved_issue
+            master_geometry.issue_geometry = saved_issue
             main.verify_state_payload = saved_vsp
             main._reset_ready_quota()
     finally:
@@ -6138,9 +6140,10 @@ def run():
     sys.path.insert(0, ENV)
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global crypto, wallet_store, wallet, money, reasons
+    global crypto, wallet_store, wallet, money, reasons, master_geometry
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.protocol import geometry as structure_generator
+    from dftnet.master import geometry as master_geometry
     import main
     from dftnet.worker import runner as worker
     from dftnet.core import identity
