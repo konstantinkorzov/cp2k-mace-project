@@ -461,6 +461,10 @@ def fake_verify_state(coords, wfn_path, cfg, project="master_state", max_scf=Non
 def restart_tests():
     print("\n--- 15. -RESTART.wfn format and state acceptance ---")
     tmp = tempfile.mkdtemp(prefix="wfn_test_")
+    # v17: the first block is the composite task - the payload carries the
+    # per-element E_iso map and the master has its own reference.
+    saved_iso_map = app_cfg.get("e_isolated_atom_by_element")
+    app_cfg["e_isolated_atom_by_element"] = {"Cu": -1306.14}
     try:
         # 1) Cu2 fixture (nao=50, nspin=2, n_occ=11) - an exact copy of the real file structure
         p = os.path.join(tmp, "cu2-RESTART.wfn")
@@ -491,6 +495,7 @@ def restart_tests():
         task = {"struct_id": "n2_d3_0000", "task_index": 0, "n_atoms": 2, "dim": 3, "attempts": 0}
         A = [[0.0, 0.0, 0.0], [2.4, 0.0, 0.0]]
         payload = {"geometry": A, "energy_ev": -2614.38,
+                   "e_isolated_atom": {"Cu": -1306.14},
                    "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
         v = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         check("an honest state is accepted", v["valid"], v.get("reason", ""))
@@ -572,6 +577,7 @@ def restart_tests():
         good = {"geometry": issued["geometry"],
                 "species": issued["species"],
                 "energy_ev": -2614.38,
+                "e_isolated_atom": {"Cu": -1306.14},
                 "wfn_b64": base64.b64encode(open(p, "rb").read()).decode("ascii")}
         resp = submit_routes.submit_result(TaskResult(worker_id=wid, session=sess,
                                                   struct_id=issued["struct_id"],
@@ -606,6 +612,10 @@ def restart_tests():
                 os.remove(f)
     finally:
         cp2k_runner.verify_state_from_wfn = original_verify
+        if saved_iso_map is None:
+            app_cfg.pop("e_isolated_atom_by_element", None)
+        else:
+            app_cfg["e_isolated_atom_by_element"] = saved_iso_map
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -6717,6 +6727,104 @@ def schedule_v17_tests():
         shutil.rmtree(big, ignore_errors=True)
 
 
+def e_iso_block1_tests():
+    print("\n--- 63. v17 block 1: per-element E_iso in the block ---")
+    cfg = {"composition": {"Al": 2, "O": 3},
+           "e_isolated_atom_by_element": {"Al": -1.0, "O": -2.0},
+           "e_isolated_atom": -1.6, "formula_size": 5}
+    got, why = acceptance.check_isolated_atoms(
+        cfg, {"Al": -1.0005, "O": -2.0005}, tol=0.01)
+    check("E_iso: a map within tolerance is accepted",
+          got is not None and why is None, why)
+    check("E_iso: the mean is composition-weighted",
+          abs(acceptance.mean_iso({"Al": -1.0, "O": -2.0}, {"Al": 2, "O": 3})
+              + 1.6) < 1e-9)
+    _, why = acceptance.check_isolated_atoms(cfg, {"Al": -1.0}, tol=0.01)
+    check("E_iso: a map without an element is refused", why is not None, why)
+    _, why = acceptance.check_isolated_atoms(cfg, {"Al": -1.0, "O": -2.5}, tol=0.01)
+    check("E_iso: a value outside tolerance is refused", why is not None, why)
+    _, why = acceptance.check_isolated_atoms(
+        {"composition": {"Al": 2}, "e_isolated_atom_by_element": {}},
+        {"Al": -1.0}, tol=0.01)
+    check("E_iso: without a master reference the map is refused",
+          why is not None, why)
+
+    n = 5
+    seed = chain.geometry_seed(chain.ZERO_HASH, 0)
+    species = structure_generator.assign_species(
+        n, {"composition": {"Al": 2, "O": 3}}, seed=seed)
+    dft = {"geometry": [[0.0, 0.0, 0.0]] * n,
+           "forces_ev_ang": [[0.0, 0.0, 0.0]] * n,
+           "species": [str(s) for s in species],
+           "energy_ev": -10.0,
+           "e_isolated_atom": {"Al": -1.0, "O": -2.0},
+           "e_isolated_atom_ev": -1.6,
+           "e_binding_per_atom_ev": (-1.6 * n + 10.0) / n}
+    header = {"seq": 1, "n_atoms": n, "composition": {"Al": 2, "O": 3},
+              "prev_id": chain.ZERO_HASH, "nonce": 0,
+              "dft_sha256": chain.dft_sha256(dft)}
+    probs = chain._dft_problems(header, dft, deep=False)
+    check("E_iso: a consistent block-1 dft passes", not probs, probs[:2])
+    probs = chain._dft_problems(dict(header, seq=2), dft, deep=False)
+    check("E_iso: the map outside block 1 is refused",
+          any("block 1 only" in p for p in probs), probs[:2])
+    wrong = dict(dft, e_isolated_atom={"Al": -1.0})
+    probs = chain._dft_problems(
+        dict(header, dft_sha256=chain.dft_sha256(wrong)), wrong, deep=False)
+    check("E_iso: a map that misses an element is refused",
+          any("composition" in p for p in probs), probs[:2])
+    bad = dict(dft, e_binding_per_atom_ev=0.0)
+    probs = chain._dft_problems(
+        dict(header, dft_sha256=chain.dft_sha256(bad)), bad, deep=False)
+    check("E_iso: E_binding must follow from the map and E",
+          any("e_binding" in p for p in probs), probs[:2])
+
+    # block 1 of a real chain: the chain, not the local cache, is the source
+    tmp = tempfile.mkdtemp(prefix="e_iso_chain_")
+    try:
+        addr = bech("ef")
+        wfn = os.path.join(tmp, "state.wfn")
+        make_wfn(wfn)
+        sha, rel = chain.store_blob(tmp, wfn)
+        dft1 = block_dft(tmp)
+        dft1["e_isolated_atom"] = {"Cu": -1306.140389}
+        dft1["e_isolated_atom_ev"] = -1306.140389
+        dft1["e_binding_per_atom_ev"] = (-1306.140389 * 2 + 42.0) / 2
+        cp2k = {"cp2k_version": "2024.3",
+                "cp2k_build": cp2k_runner.CP2K_BUILD_CPU,
+                "cp2k_params": dict(chain.consensus.CP2K_PROFILE)}
+        chain.write_block(tmp, "Cu", 2, sha, rel,
+                          [chain.make_coinbase(1, addr)], dft=dft1, **cp2k)
+        c = dict(app_cfg)
+        c.update({"output_dir": tmp, "composition": {"Cu": 1},
+                  "e_isolated_atom": -999.0})
+        check("E_iso: later blocks take the value from block 1",
+              abs(acceptance.e_iso_from_chain(chain, c) + 1306.140389) < 1e-6,
+              acceptance.e_iso_from_chain(chain, c))
+        vc = chain.verify_chain(tmp, "Cu")
+        check("E_iso: a chain with the map verifies", vc["ok"], vc["problems"][:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # worker side: the composite task runs one isolated atom per element
+    calls = []
+    old_iso = cp2k_runner.calculate_isolated_atom_energy
+    cp2k_runner.calculate_isolated_atom_energy = (
+        lambda piece: calls.append(piece["element"]) or -1.5)
+    wdir = tempfile.mkdtemp(prefix="iso_w_")
+    try:
+        m, prob = worker.compute_isolated_atoms(
+            [{"element": "Al", "potential": "x"},
+             {"element": "O", "potential": "y"}],
+            {"output_dir": wdir}, logging.getLogger("e_iso_test"))
+    finally:
+        cp2k_runner.calculate_isolated_atom_energy = old_iso
+        shutil.rmtree(wdir, ignore_errors=True)
+    check("E_iso: the composite task runs every element",
+          prob is None and m == {"Al": -1.5, "O": -1.5}
+          and calls == ["Al", "O"], (m, prob, calls))
+
+
 def startup_smoke_tests():
     print("\n--- 61. Startup gates moved to src/master/startup.py ---")
     tmp = tempfile.mkdtemp(prefix="startup_")
@@ -6801,6 +6909,7 @@ TEST_GROUPS = (
     sync_smoke_tests,
     registration_guard_tests,
     startup_smoke_tests,
+    e_iso_block1_tests,
     schedule_v17_tests,
 )
 

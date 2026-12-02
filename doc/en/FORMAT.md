@@ -195,10 +195,13 @@ Blocks with `n != expected` do not enter the epoch measurement.
 ### 4. Isolated atom energy in block 1
 
 Block 1 carries `e_isolated_atom: {element: eV}` in `dft.json` - one CP2K run
-per element of the composition (Cu, Fe; Al and O for Al2O3). The master
-recomputes it like any other number, and later frames take `E_binding` from it.
-The value is no longer a node-local cache.
-
+per element of the composition (Cu, Fe; Al and O for Al2O3). The first task is
+composite: the master sends the element list with the geometry, the worker
+runs each isolated atom and submits the map, the master compares it with its
+own start-up runs within the energy tolerance before writing the block. Later
+blocks take `E_binding` from block 1, so the value is no longer a node-local
+cache. The map must match the composition, and `e_binding_per_atom_ev` must
+follow from it and `energy_ev` - both are checked without CP2K.
 ### 5. Compatibility
 
 `TX_VERSION` and `GEOM_VERSION` do not change; the header field set does not

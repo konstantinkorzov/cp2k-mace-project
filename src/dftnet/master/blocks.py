@@ -120,6 +120,8 @@ def dft_payload(verdict: dict, payload: dict, cfg: dict,
         "homo_lumo_gap_ev": verdict.get("gap"),
         "magnetic_moment": verdict.get("mag"),
         "e_isolated_atom_ev": verdict.get("e_isolated_atom"),
+        # v17: block 1 carries the per-element map (later blocks leave it out)
+        "e_isolated_atom": verdict.get("e_isolated_atom_map"),
         "e_binding_per_atom_ev": verdict.get("e_binding_per_atom"),
         # whether the geometry was checked against the master issue (template mode only)
         "geometry_verified": bool(verdict.get("geometry_verified")),
@@ -415,6 +417,7 @@ def isolated_atom_energy(cfg: dict) -> float | None:
         log.event("[Master] E_iso not computed - E_binding will be missing in the frames",
                   event="iso.energy_missing", level="warn")
         return None
+    cfg["e_isolated_atom_by_element"] = dict(per_element)
     total = sum(per_element[s] * c for s, c in cfg["composition"].items())
     mean = total / cfg["formula_size"]
     log.event(f"[Master] E_iso per element: {per_element}",

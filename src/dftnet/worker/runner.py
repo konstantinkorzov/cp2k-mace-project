@@ -327,6 +327,35 @@ def _failure_kind(res: dict) -> str:
     return "cp2k"
 
 
+def compute_isolated_atoms(spec, cfg: dict, logger):
+    """One CP2K run per element of the composite block-1 task.
+
+    Returns (map, problem): problem is None on success or (kind, text).
+    The master compares the numbers with its own start-up runs, so a
+    failed isolated atom is a refusal, not a silent gap in the dataset.
+    """
+    items = list(spec or [])
+    if not items:
+        return None, None
+    out = {}
+    for item in items:
+        sym = str((item or {}).get("element") or "")
+        if not _SYMBOL_RE.match(sym):
+            return None, ("task", f"invalid isolated atom element: {sym!r}")
+        piece = dict(cfg)
+        piece["element"] = sym
+        piece["species"] = [sym]
+        piece["potential"] = str((item or {}).get("potential") or "")
+        piece["isolated_atom_energy_file"] = os.path.join(
+            cfg["output_dir"], f"{sym}_isolated_atom_energy.txt")
+        value = cp2k_runner.calculate_isolated_atom_energy(piece)
+        if value is None:
+            return None, ("system", f"isolated atom {sym} did not converge")
+        out[sym] = float(value)
+        logger.info(f"Isolated atom {sym}: {out[sym]:.6f} eV")
+    return out, None
+
+
 def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     """
     Computes the geometry ISSUED by the master and assembles the payload.
@@ -368,9 +397,16 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     cfg["progress"] = logger.info
     cfg["species"] = species
 
-    # The isolated-atom energy is computed ONLY by the master and passed in the task.
+    # v17: block 1 is a composite task - one isolated atom per element.
+    iso_map, iso_problem = compute_isolated_atoms(
+        task.get("isolated_atoms"), cfg, logger)
+    if iso_problem:
+        kind, message = iso_problem
+        return False, {"error": True, "reason_kind": kind,
+                       "message": message}
+
     e_iso = cfg.get("e_isolated_atom")
-    if e_iso is None:
+    if e_iso is None and not iso_map:
         logger.warning("Master did not pass E_iso - E_binding/atom will be missing in the log")
 
     logger.info(f"Computing the structure issued by the master {struct_id}: n={n_atoms}, "
@@ -441,6 +477,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
         "gap": res.get("gap"),
         "mag": res.get("mag"),
         "e_isolated_atom_ev": e_iso,
+        "e_isolated_atom": iso_map,
         "e_binding_per_atom": (
             (e_iso * n_atoms - res["energy_ev"]) / n_atoms
             if e_iso is not None else None

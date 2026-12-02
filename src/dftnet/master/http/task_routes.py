@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from dftnet import chain as chain_mod
 from dftnet.core import log
+from dftnet.core.elements import get_potential
 from dftnet.master import geometry as master_geometry
 from dftnet.master import taskqueue
 from dftnet.protocol import consensus
@@ -127,6 +128,16 @@ def get_task(worker_id: str, session: str | None = None):
             "species": issued["species"],
             "cfg": taskqueue.task_cfg_payload(_CTX.cfg),
         }
+        # v17: block 1 is composite - the worker also computes one isolated
+        # atom per element of the composition; the master compares the
+        # values with its own runs before the block is written.
+        if chain_mod.next_seq(_CTX.cfg["output_dir"]) == 1:
+            chem = _CTX.cfg.get("chemistry") or {}
+            task_payload["isolated_atoms"] = [
+                {"element": sym,
+                 "potential": str((chem.get(sym) or {}).get("potential")
+                                  or get_potential(sym))}
+                for sym in (_CTX.cfg.get("composition") or {})]
 
         _CTX.state.active_tasks[struct_id] = {
             "task": task,

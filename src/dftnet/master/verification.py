@@ -227,7 +227,19 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         if n_atoms:
             NAO_TOTAL[(cfg["element"], n_atoms)] = head["nao"]
 
-        e_iso = cfg.get("e_isolated_atom")
+        # v17: block 1 is the composite task - the worker's per-element
+        # E_iso map is checked against the master's own runs and written
+        # into the block. Later blocks take E_iso from block 1.
+        iso_map: dict | None = None
+        e_iso: float | None = None
+        if chain_mod.next_seq(cfg["output_dir"]) == 1:
+            iso_map, iso_why = acceptance.check_isolated_atoms(
+                cfg, payload.get("e_isolated_atom"), tol=ctx.tol_energy_ev)
+            if iso_why:
+                return _fail(iso_why)
+            e_iso = acceptance.mean_iso(iso_map, cfg.get("composition") or {})
+        else:
+            e_iso = acceptance.e_iso_from_chain(chain_mod, cfg)
         e_bind = ((e_iso * n_atoms - float(res["energy_ev"])) / n_atoms
                   if e_iso is not None else None)
         acceptance.report_run(head, res, info, e_claim=payload.get("energy_ev"),
@@ -236,6 +248,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
 
         return acceptance.verdict_payload(res, head, info, issued,
                                           checked_sha256, e_iso, e_bind,
-                                          time.perf_counter() - t0)
+                                          time.perf_counter() - t0,
+                                          e_iso_map=iso_map)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)

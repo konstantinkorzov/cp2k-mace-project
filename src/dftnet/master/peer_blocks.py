@@ -139,7 +139,10 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, [f"DFT check: {res.get('reason')}"]
 
             problems, bad = acceptance.recompute_mismatch(
-                dft, res, e_iso=cfg.get("e_isolated_atom"),
+                dft, res,
+                e_iso=acceptance.e_iso_from_chain(chain_mod, cfg),
+                e_iso_by_element=cfg.get("e_isolated_atom_by_element"),
+                composition=cfg.get("composition"),
                 expected_n=n_atoms,
                 tol_energy_ev=consensus.peer_tol_energy_ev(n_atoms),
                 tol_prop=ctx.tol_prop,

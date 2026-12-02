@@ -33,6 +33,7 @@ from ..protocol.hashing import (
 )
 from ..protocol.tx import (
     SHA_RE,
+    _is_finite_number,
     _policy_or_legacy,
     coinbase_cap,
     dft_number_problems,
@@ -252,6 +253,41 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             if not same:
                 problems.append(f"dft.json: {key} {dft.get(key)!r} != "
                                 f"header {header.get(key)!r}")
+    # v17: the isolated-atom energies live in block 1 and must follow from the
+    # composition; E_binding must follow from them and E. Pure checks - any
+    # node verifies a chain without running CP2K.
+    comp = header.get("composition")
+    iso = dft.get("e_isolated_atom")
+    if iso is not None:
+        if header.get("seq") != 1:
+            problems.append("dft.json: e_isolated_atom belongs to block 1 only")
+        if isinstance(iso, dict) and isinstance(comp, dict) and set(iso) != set(comp):
+            problems.append(f"dft.json: e_isolated_atom elements {sorted(iso)} "
+                            f"!= composition {sorted(comp)}")
+        elif isinstance(iso, dict) and isinstance(comp, dict) and comp:
+            total = sum(int(v) for v in comp.values()
+                        if type(v) is int and v > 0) or 1
+            try:
+                mean = sum(float(iso[s]) * int(comp[s]) for s in comp) / total
+            except (TypeError, ValueError):
+                mean = None
+            if mean is not None:
+                saved = dft.get("e_isolated_atom_ev")
+                if (isinstance(saved, (int, float))
+                        and _is_finite_number(saved)
+                        and abs(float(saved) - mean) > 0.01):
+                    problems.append("dft.json: e_isolated_atom_ev does not follow "
+                                    "from the map")
+                e_ev = dft.get("energy_ev")
+                bind = dft.get("e_binding_per_atom_ev")
+                if (isinstance(e_ev, (int, float))
+                        and isinstance(bind, (int, float))
+                        and _is_finite_number(e_ev)
+                        and _is_finite_number(bind) and n_atoms > 0
+                        and abs(float(bind)
+                                - (mean * n_atoms - float(e_ev)) / n_atoms) > 0.02):
+                    problems.append("dft.json: e_binding_per_atom_ev does not "
+                                    "follow from E_iso and E")
     if dft.get("atom_diameter") is not None:
         try:
             want_d = consensus.canonical_diameter_text(header.get("atom_diameter"))

@@ -134,7 +134,8 @@ def resolve_species(cfg: dict, n_atoms: int, payload: dict,
 
 
 def verdict_payload(res: dict, head: dict, info: dict, issued: dict | None,
-                    checked_sha256: str, e_iso, e_bind, elapsed: float) -> dict:
+                    checked_sha256: str, e_iso, e_bind, elapsed: float,
+                    e_iso_map: dict | None = None) -> dict:
     """The positive verdict: E, forces, gap, mag come from the master's own run.
 
     The shape is read by submit_result (worker answer), by the block writer and by
@@ -158,6 +159,7 @@ def verdict_payload(res: dict, head: dict, info: dict, issued: dict | None,
         "mag": res.get("mag"),
         "props": props,
         "e_isolated_atom": e_iso,
+        "e_isolated_atom_map": e_iso_map,
         "e_binding_per_atom": e_bind,
         "state": {
             "submitted": head,
@@ -292,9 +294,72 @@ def compare_numbers(claimed, mine, tol):
     return False, f"type {type(claimed).__name__} != {type(mine).__name__}"
 
 
+def mean_iso(mapping: dict, composition: dict) -> float:
+    """E_iso per atom: the composition-weighted mean of the per-element map."""
+    total = sum(int(v) for v in composition.values()
+                if type(v) is int and v > 0) or 1
+    return sum(float(mapping[s]) * int(composition[s])
+               for s in composition) / total
+
+
+def check_isolated_atoms(cfg: dict, claimed, *, tol: float):
+    """A worker's per-element E_iso map against the master's own runs.
+
+    Block 1 carries the map; the worker computes it as part of the composite
+    task and the master compares it with the values it computed at start-up.
+    Returns (map, why): why is None on success.
+    """
+    comp = cfg.get("composition") or {}
+    mine = cfg.get("e_isolated_atom_by_element") or {}
+    if not isinstance(claimed, dict) or set(claimed) != set(comp):
+        return None, (f"isolated atom energies: the map does not cover the "
+                      f"composition {sorted(comp)}")
+    out = {}
+    for sym in comp:
+        ref = mine.get(sym)
+        if not isinstance(ref, (int, float)) or isinstance(ref, bool):
+            return None, (f"isolated atom energy of {sym}: the master did not "
+                          f"compute its own reference")
+        value = claimed.get(sym)
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return None, f"isolated atom energy of {sym} is not a number"
+        if abs(float(value) - float(ref)) > float(tol):
+            return None, (f"isolated atom energy of {sym}: {float(value):.6f} "
+                          f"!= master {float(ref):.6f} eV")
+        out[str(sym)] = float(value)
+    return out, None
+
+
+def e_iso_from_chain(chain_mod, cfg: dict) -> float | None:
+    """Mean per-atom E_iso from block 1 of the chain; local cache as fallback.
+
+    After block 1 exists, the network's E_binding comes from the chain, not
+    from each node's own start-up run: two masters must build equal blocks.
+    """
+    try:
+        blocks = chain_mod.list_blocks(cfg["output_dir"])
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Master] ! cannot read the chain for E_iso: {e}",
+                  event="iso.chain_read_failed", level="warn")
+        blocks = []
+    if blocks:
+        try:
+            _h, dft, _t, _n = chain_mod.read_block(blocks[0]["path"])
+            mapping = dft.get("e_isolated_atom")
+            comp = cfg.get("composition") or {}
+            if isinstance(mapping, dict) and comp and set(mapping) == set(comp):
+                return mean_iso(mapping, comp)
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Master] ! block 1 dft is unreadable for E_iso: {e}",
+                      event="iso.block1_unreadable", level="warn")
+    return cfg.get("e_isolated_atom")
+
+
 def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
                        tol_energy_ev: float, tol_prop: dict,
-                       tol_force_ev_ang: float) -> tuple[list[str], str | None]:
+                       tol_force_ev_ang: float,
+                       e_iso_by_element: dict | None = None,
+                       composition: dict | None = None) -> tuple[list[str], str | None]:
     """Where a block's numbers differ from the master's own recomputation.
 
     Returns (problems, bad_reason): the second one is what marks the peer as bad
@@ -330,15 +395,38 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
             return ([f"{key}: block has {claimed!r}, recompute {mine!r} ({unit})"],
                     f"{key}: block does not match recompute ({why})")
 
+    block_iso = e_iso
+    claimed_map = dft.get("e_isolated_atom")
+    if claimed_map is not None:
+        ref = e_iso_by_element or {}
+        comp = composition or {}
+        if not isinstance(claimed_map, dict) or set(claimed_map) != set(comp):
+            return (["e_isolated_atom: the map does not cover the composition"],
+                    "isolated atom energy is not verifiable")
+        for sym in comp:
+            mine_iso = ref.get(sym)
+            if not isinstance(mine_iso, (int, float)) or isinstance(mine_iso, bool):
+                return ([f"e_isolated_atom[{sym}]: the master has no reference"],
+                        "isolated atom energy is not verifiable")
+            value = claimed_map.get(sym)
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return ([f"e_isolated_atom[{sym}] is not a number"],
+                        "isolated atom energy does not match")
+            if abs(float(value) - float(mine_iso)) > tol_energy_ev:
+                return ([f"e_isolated_atom[{sym}]: block has {value}, "
+                         f"master has {float(mine_iso):.6f} eV"],
+                        "isolated atom energy does not match")
+        block_iso = mean_iso(claimed_map, comp)
+
     claimed_iso = dft.get("e_isolated_atom_ev")
-    if claimed_iso is not None and e_iso is not None:
-        if abs(float(claimed_iso) - float(e_iso)) > tol_energy_ev:
+    if claimed_iso is not None and block_iso is not None:
+        if abs(float(claimed_iso) - float(block_iso)) > tol_energy_ev:
             return ([f"e_isolated_atom_ev: block has {claimed_iso}, "
-                     f"master has {float(e_iso):.6f} eV"],
+                     f"master has {float(block_iso):.6f} eV"],
                     "e_isolated_atom_ev does not match")
         claimed_bind = dft.get("e_binding_per_atom_ev")
         if claimed_bind is not None:
-            mine_bind = (float(e_iso) * expected_n - mine_e) / expected_n
+            mine_bind = (float(block_iso) * expected_n - mine_e) / expected_n
             if abs(float(claimed_bind) - mine_bind) > tol_energy_ev:
                 return ([f"e_binding_per_atom_ev: block has {claimed_bind}, "
                          f"recompute {mine_bind:.6f} eV"],

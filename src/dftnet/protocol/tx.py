@@ -474,6 +474,18 @@ def dft_number_problems(dft: dict) -> list[str]:
                         or not all(_is_finite_number(x) for x in row):
                     problems.append(f"dft.json: forces of atom {idx} are not 3 finite numbers")
                     break
+    # v17: block 1 carries one isolated-atom energy per element (a map), so
+    # E_binding can be recomputed by anyone instead of trusting a node cache.
+    iso = dft.get("e_isolated_atom")
+    if iso is not None:
+        if not isinstance(iso, dict) or not iso:
+            problems.append("dft.json: e_isolated_atom is not a non-empty object")
+        else:
+            for sym, value in iso.items():
+                if not isinstance(sym, str) or not _is_finite_number(value):
+                    problems.append(
+                        f"dft.json: e_isolated_atom[{sym!r}] is not a finite number")
+                    break
     return problems
 
 
