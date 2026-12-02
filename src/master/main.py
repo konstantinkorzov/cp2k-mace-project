@@ -1527,25 +1527,12 @@ def _note_worker_accepted(worker_id: str) -> None:
 _QUOTA = quotas.app_quota()
 
 
-def _quota_limits() -> quotas.Limits:
-    return quotas.Limits(
-        verify_hour=LIMITS.verify_quota_per_hour,
-        ready_hour=LIMITS.ready_quota_per_hour,
-        total_hour=LIMITS.ready_quota_total_per_hour,
-        per_ip_hour=LIMITS.ready_quota_per_ip_per_hour,
-        new_ready=LIMITS.new_key_ready_per_hour,
-        new_verify=LIMITS.new_key_verify_per_hour,
-        new_total=LIMITS.new_key_total_per_hour,
-        new_ip=LIMITS.new_key_ip_per_hour,
-    )
-
-
 def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
     """Acceptance quota: worker (by path kind), IP and the whole node."""
-    wid = str(worker_id)
-    ip = str((_STATE.registered_workers.get(wid) or {}).get("ip") or "")
-    return _QUOTA.allow(wid, kind, trusted=_worker_has_history(wid),
-                        ip=ip, limits=_quota_limits())
+    return quotas.allow_for(_QUOTA, worker_id, kind,
+                            registered_workers=_STATE.registered_workers,
+                            history=_worker_has_history,
+                            limits=LIMITS.quota_limits())
 
 
 

@@ -52,6 +52,18 @@ def bech(seed: str) -> str:
     return crypto.address_from_public(bytes.fromhex(raw))
 
 
+def quota_ok(worker_id, kind="normal"):
+    """The acceptance quota as tests see it: module rule, live master wiring.
+
+    Same call the master makes (`_verify_quota_ok`), but without reaching into
+    the entry point for the rule itself.
+    """
+    return quotas.allow_for(quota, worker_id, kind,
+                            registered_workers=master_state.registered_workers,
+                            history=main._worker_has_history,
+                            limits=limits.quota_limits())
+
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -1488,7 +1500,7 @@ def ready_binding_tests():
         # The quota is now charged inside verify_state_payload (audit-13, H-1),
         # so the mock imitates it.
         def fake_verify(cfg, task, payload, issued=None, quota_kind=None, *, ctx=None):
-            if quota_kind and not main._verify_quota_ok(
+            if quota_kind and not quota_ok(
                     str(payload.get("worker_id") or ""), quota_kind):
                 return {"valid": False, "quota": True,
                         "reason": main._ready_quota_reason()}
@@ -3224,11 +3236,11 @@ def ready_quota_v2_tests():
         check("D2: the worker IP is remembered at registration",
               master_state.registered_workers[w1]["ip"] == "10.0.0.1")
         check("D2: the first acceptances are within the node budget",
-              main._verify_quota_ok(w1, "ready") and main._verify_quota_ok(w2, "ready"))
+              quota_ok(w1, "ready") and quota_ok(w2, "ready"))
         check("D2: the node budget is exhausted - a third worker from another IP is refused",
-              not main._verify_quota_ok(w3, "ready"))
+              not quota_ok(w3, "ready"))
         check("D2: a refusal does not spend the budget (a repeat is refused too)",
-              not main._verify_quota_ok(w3, "ready"))
+              not quota_ok(w3, "ready"))
 
         # --- per-IP quota ---
         limits.ready_quota_total_per_hour = 100
@@ -3238,10 +3250,10 @@ def ready_quota_v2_tests():
         b = reg("q5", "10.1.0.1")          # another key, the same IP
         c = reg("q6", "10.1.0.2")
         check("D2: two workers from one IP are within the IP quota",
-              main._verify_quota_ok(a, "ready") and main._verify_quota_ok(b, "ready"))
+              quota_ok(a, "ready") and quota_ok(b, "ready"))
         check("D2: a third from the same IP is refused (recreating the key does not help)",
-              not main._verify_quota_ok(a, "ready"))
-        check("D2: another IP is not affected", main._verify_quota_ok(c, "ready"))
+              not quota_ok(a, "ready"))
+        check("D2: another IP is not affected", quota_ok(c, "ready"))
 
         # --- the per-worker quota remains ---
         limits.ready_quota_total_per_hour = 100
@@ -3250,7 +3262,7 @@ def ready_quota_v2_tests():
         main._reset_ready_quota()
         master_state.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
         check("D2: the per-worker quota works",
-              main._verify_quota_ok(a, "ready") and not main._verify_quota_ok(a, "ready"))
+              quota_ok(a, "ready") and not quota_ok(a, "ready"))
         check("D2: the reason text names all three limits",
               "per node" in main._ready_quota_reason("en")
               and "per IP" in main._ready_quota_reason("en"))
@@ -3542,17 +3554,17 @@ def audit6_tests():
         limits.ready_quota_per_ip_per_hour = 100
         w = main._register_worker("quota6", None, None)["worker_id"]
         check("F2: a normal acceptance counts in the quota",
-              main._verify_quota_ok(w, "normal")
-              and main._verify_quota_ok(w, "normal")
-              and not main._verify_quota_ok(w, "normal"))
+              quota_ok(w, "normal")
+              and quota_ok(w, "normal")
+              and not quota_ok(w, "normal"))
         check("F2: the ready path has its own (stricter) quota",
-              main._verify_quota_ok(w, "ready"))
+              quota_ok(w, "ready"))
         limits.ready_quota_total_per_hour = 1
         main._reset_ready_quota()
         w2 = main._register_worker("quota6b", None, None)["worker_id"]
         check("F2: the node-wide budget is shared between paths",
-              main._verify_quota_ok(w, "normal")
-              and not main._verify_quota_ok(w2, "ready"))
+              quota_ok(w, "normal")
+              and not quota_ok(w2, "ready"))
 
         # ---------- F3: body limits ----------
         check("F3: /submit-result is limited to 12 MiB",
@@ -4087,7 +4099,7 @@ def audit7_tests():
         with main._READY_LOCK:
             quota.hits["normal:old"] = [now - 7200]
             quota.ip_hits["10.9.9.9"] = [now - 7200]
-        main._verify_quota_ok("fresh", "normal")
+        quota_ok("fresh", "normal")
         with main._READY_LOCK:
             stale_worker = "normal:old" in quota.hits
             stale_ip = "10.9.9.9" in quota.ip_hits
@@ -6171,12 +6183,12 @@ def audit20_tests():
             check("M-01: a new key has no history",
                   not main._worker_has_history(w1))
             check("M-01: a new key gets only 2 acceptances",
-                  main._verify_quota_ok(w1, "ready") and main._verify_quota_ok(w1, "ready")
-                  and not main._verify_quota_ok(w1, "ready"))
+                  quota_ok(w1, "ready") and quota_ok(w1, "ready")
+                  and not quota_ok(w1, "ready"))
             check("M-01: the shared new-key pool lets the second key through",
-                  main._verify_quota_ok(w2, "ready"))
+                  quota_ok(w2, "ready"))
             check("M-01: a third new key hits the pool, not the node",
-                  not main._verify_quota_ok(w3, "ready")
+                  not quota_ok(w3, "ready")
                   and len(quota.total) < limits.ready_quota_total_per_hour,
                   len(quota.total))
 
@@ -6184,7 +6196,7 @@ def audit20_tests():
             check("M-01: accepted work gives history",
                   main._worker_has_history(w1))
             check("M-01: a key with history spends the budget beyond the new pool",
-                  main._verify_quota_ok(w1, "ready"))
+                  quota_ok(w1, "ready"))
             hp = main._worker_history_path()
             try:
                 with open(hp, encoding="utf-8") as f:
@@ -6252,7 +6264,7 @@ def run(argv: list[str] | None = None) -> int:
     sys.path.insert(0, os.path.join(SRC, "master"))
 
     global main, cp2k_runner, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
+    global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, blobs, acceptance, frames, verification
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6304,7 +6316,7 @@ def run(argv: list[str] | None = None) -> int:
     # callbacks (quota, translations) are wired here the same way main does it.
     VERIFY = verification.VerificationContext(
         tr=main.tr, trf=main.trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
-        tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=main._verify_quota_ok,
+        tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=quota_ok,
         quota_reason=main._ready_quota_reason)
 
     # The block chain is checked separately (chain_tests); in acceptance tests

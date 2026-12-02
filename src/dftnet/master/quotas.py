@@ -160,3 +160,27 @@ _APP_QUOTA = QuotaState()
 def app_quota() -> QuotaState:
     """The single acceptance-quota bookkeeping of this master."""
     return _APP_QUOTA
+
+
+def allow_for(quota: QuotaState, worker_id: str, kind: str, *,
+              registered_workers: dict, history, limits: Limits,
+              now: float | None = None) -> bool:
+    """One acceptance attempt for a worker, with the wiring resolved here.
+
+    The master used to keep this step (worker -> address + history) in the entry
+    point; the rule itself is still `QuotaState.allow`. The registry, the Sybil
+    history predicate and the live limits arrive as arguments.
+
+    Args:
+        quota: the live quota bookkeeping (`app_quota()`).
+        worker_id: who is asking; the address comes from the registry, not the request.
+        kind: "normal" (own task) or "ready" (a frame brought to another master).
+        registered_workers: worker_id -> record with "ip".
+        history: callable `worker_id -> bool` - has this key accepted work before.
+        limits: the hourly windows for both paths and the Sybil pools.
+        now: clock override for tests; defaults to the wall clock.
+    """
+    wid = str(worker_id)
+    ip = str((registered_workers.get(wid) or {}).get("ip") or "")
+    return quota.allow(wid, kind, trusted=bool(history(wid)), ip=ip,
+                       limits=limits, now=now)

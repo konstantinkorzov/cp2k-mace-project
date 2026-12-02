@@ -12,6 +12,7 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from ..core import log
+from . import quotas
 
 NEW_KEY_READY_PER_HOUR = 2         # new key: ready path (foreign frames)
 NEW_KEY_VERIFY_PER_HOUR = 2        # new key: own tasks
@@ -197,6 +198,19 @@ class NodeLimits:
     def as_dict(self) -> dict:
         """Values by field name, for the status output and for tests."""
         return {f.name: getattr(self, f.name) for f in fields(self)}
+
+    def quota_limits(self) -> quotas.Limits:
+        """The hourly acceptance windows, in the shape `QuotaState.allow` wants."""
+        return quotas.Limits(
+            verify_hour=self.verify_quota_per_hour,
+            ready_hour=self.ready_quota_per_hour,
+            total_hour=self.ready_quota_total_per_hour,
+            per_ip_hour=self.ready_quota_per_ip_per_hour,
+            new_ready=self.new_key_ready_per_hour,
+            new_verify=self.new_key_verify_per_hour,
+            new_total=self.new_key_total_per_hour,
+            new_ip=self.new_key_ip_per_hour,
+        )
 
 
 _LIMITS: "NodeLimits | None" = None
