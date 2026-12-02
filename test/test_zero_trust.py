@@ -6289,16 +6289,8 @@ def run(argv: list[str] | None = None) -> int:
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification
     global TaskResult, TxSubmit, WorkerRegistration
-    import admin_routes
-    import chain_routes
-    import guards
     import main
-    import session_routes
-    import submit_routes
-    import task_routes
-    import worker_routes
 
-    from app import TaskResult, TxSubmit, WorkerRegistration
     from dftnet import chain
     from dftnet.core import identity, money, netpolicy, reasons
     from dftnet.master import (
@@ -6320,6 +6312,16 @@ def run(argv: list[str] | None = None) -> int:
     )
     from dftnet.master import geometry as master_geometry
     from dftnet.master import states as state_files
+    from dftnet.master.http import (
+        admin_routes,
+        chain_routes,
+        guards,
+        session_routes,
+        submit_routes,
+        task_routes,
+        worker_routes,
+    )
+    from dftnet.master.http.app import TaskResult, TxSubmit, WorkerRegistration
     from dftnet.protocol import crypto
     from dftnet.protocol import geometry as structure_generator
     from dftnet.wallet import core as wallet
@@ -6446,7 +6448,7 @@ def registration_guard_tests():
     print("\n--- 60. Registration guard: the per-IP limit is applied ---")
     import asyncio
 
-    import guards as guards_mod
+    from dftnet.master.http import guards as guards_mod
 
     class _Client:
         host = "10.1.1.1"

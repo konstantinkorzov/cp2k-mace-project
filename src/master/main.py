@@ -110,19 +110,21 @@ try:                     # transport encryption requires cryptography
 except Exception as _e:  # noqa: BLE001
     secure = None
     print(f"[Master] ! transport encryption unavailable: {_e}")
-import admin_routes
-import chain_routes
-import guards
 import requests
-import session_routes
-import submit_routes
-import task_routes
-import worker_routes
 
 import archive_maker
-from app import app
 from config_loader import Config
 from dftnet import chain as chain_mod
+from dftnet.master.http import (
+    admin_routes,
+    chain_routes,
+    guards,
+    session_routes,
+    submit_routes,
+    task_routes,
+    worker_routes,
+)
+from dftnet.master.http.app import app
 from dftnet.protocol import crypto
 from dftnet.wallet import store as wallet_store
 from i18n import tr, trf

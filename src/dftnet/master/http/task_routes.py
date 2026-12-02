@@ -11,12 +11,13 @@ import time
 
 from fastapi import HTTPException
 
-from app import app
 from dftnet import chain as chain_mod
 from dftnet.core import log
 from dftnet.master import geometry as master_geometry
 from dftnet.master import taskqueue
 from dftnet.protocol import consensus
+
+from .app import app
 
 
 class TaskContext:

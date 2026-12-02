@@ -74,8 +74,8 @@ against it, so do not assume the host interpreter is the same.
 | Logging: one line per event, NDJSON switch | `dftnet/core/log.py` |
 | Dependency pins: master/checks, worker, tools | `requirements.txt`, `requirements-worker.txt`, `requirements-dev.txt` |
 | Image build, torch pin, base image digest | `Dockerfile` |
-| HTTP routes | `src/master/{admin,chain,worker,session,task,submit}_routes.py` |
-| Middleware guards | `src/master/guards.py` |
+| HTTP routes | `dftnet/master/http/{admin,chain,worker,session,task,submit}_routes.py` |
+| Middleware guards | `dftnet/master/http/guards.py` |
 | Wiring, bootstrap, CLI | `src/master/main.py` (shrinking) |
 
 Full map: `doc/en/ARCHITECTURE.md`. Trust boundaries and attack surfaces:

@@ -9,7 +9,10 @@ what must not be broken. Russian version: [ru/ARCHITECTURE.md](../ru/ARCHITECTUR
 core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- entry points
 ```
 
-Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
+Checked by `test/test_imports.py` (no cycles, no legacy top-level imports). The
+FastAPI edge lives inside the master layer as `dftnet/master/http/`: the package
+can be imported without `src/master` on `sys.path`, and that directory is the
+only place importing `fastapi`.
 
 ## Where to change what
 
@@ -46,9 +49,9 @@ Checked by `test/test_imports.py` (no cycles, no legacy top-level imports).
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
-| Public chain routes (/chain/*, /tx/mempool) | `src/master/chain_routes.py` (`ChainContext`) |
-| Admin API (/admin/*) | `src/master/admin_routes.py` (`AdminContext`) |
-| FastAPI app object, request bodies | `src/master/app.py` |
+| Public chain routes (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
+| Admin API (/admin/*) | `dftnet/master/http/admin_routes.py` (`AdminContext`) |
+| FastAPI app object, request bodies | `dftnet/master/http/app.py` |
 | Panel | `src/webserver/` |
 
 ## Invariants

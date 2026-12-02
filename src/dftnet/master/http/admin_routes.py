@@ -12,11 +12,12 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
-from app import ConfigUpdate, PasswordChange, PeerAdd, app
 from dftnet.core import log
 from dftnet.master import acceptance
 from dftnet.protocol import consensus
 from dftnet.wallet import store as wallet_store
+
+from .app import ConfigUpdate, PasswordChange, PeerAdd, app
 
 
 @dataclass(frozen=True)

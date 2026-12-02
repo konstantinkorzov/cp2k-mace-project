@@ -12,13 +12,14 @@ import time
 
 from fastapi import HTTPException, Request
 
-from app import TaskResult, app
 from dftnet import chain as chain_mod
 from dftnet.core import log
 from dftnet.master import states as state_files
 from dftnet.master import submit as submit_mod
 from dftnet.master import taskqueue
 from dftnet.protocol import consensus
+
+from .app import TaskResult, app
 
 
 class SubmitContext:

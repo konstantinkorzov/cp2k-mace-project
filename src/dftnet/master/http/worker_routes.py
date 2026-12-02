@@ -9,7 +9,7 @@ WorkerContext.
 
 from fastapi import HTTPException, Request
 
-from app import WorkerRegistration, app
+from .app import WorkerRegistration, app
 
 
 class WorkerContext:

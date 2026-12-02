@@ -8,7 +8,7 @@ buffered body sits here, next to the guard that uses it.
 import asyncio
 import time
 
-from app import app
+from .app import app
 
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
                     "/tx/submit", "/chain/announce", "/admin")

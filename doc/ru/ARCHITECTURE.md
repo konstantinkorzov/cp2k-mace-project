@@ -9,7 +9,10 @@
 core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- точки входа
 ```
 
-Проверяется `test/test_imports.py` (нет циклов, нет импортов старых верхнеуровневых модулей).
+Проверяется `test/test_imports.py` (нет циклов, нет импортов старых
+верхнеуровневых модулей). FastAPI-край живёт внутри мастер-слоя —
+`dftnet/master/http/`: пакет импортируется без `src/master` в `sys.path`, и
+только этот каталог импортирует `fastapi`.
 
 ## Где что менять
 
@@ -46,9 +49,9 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
 | Живость пиров (последний ответ, ошибки) | `dftnet/master/peers.py` (`app_peers()`) |
 | HTTP к пирам и проверка подписи hello | `dftnet/master/peer_http.py` |
-| Публичные роуты цепи (/chain/*, /tx/mempool) | `src/master/chain_routes.py` (`ChainContext`) |
-| Admin API (/admin/*) | `src/master/admin_routes.py` (`AdminContext`) |
-| Объект FastAPI, тела запросов | `src/master/app.py` |
+| Публичные роуты цепи (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
+| Admin API (/admin/*) | `dftnet/master/http/admin_routes.py` (`AdminContext`) |
+| Объект FastAPI, тела запросов | `dftnet/master/http/app.py` |
 | Панель | `src/webserver/` |
 
 ## Инварианты

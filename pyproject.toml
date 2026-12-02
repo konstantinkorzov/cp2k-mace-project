@@ -47,9 +47,9 @@ select = ["F", "E9", "W291", "W292", "W293", "I"]
 ignore = []
 
 [tool.ruff.lint.isort]
-# `app` is src/master/app.py (the FastAPI object and request bodies), not a
-# third-party package that happens to share the name.
-known-first-party = ["dftnet", "app"]
+# `app` used to be src/master/app.py; it now lives in dftnet/master/http, so
+# only the package is first-party.
+known-first-party = ["dftnet"]
 
 [tool.ruff.lint.per-file-ignores]
 # Chain facade: star imports are its public surface by design, and the order is
@@ -62,7 +62,11 @@ known-first-party = ["dftnet", "app"]
 python_version = "3.12"
 ignore_missing_imports = true
 files = ["src/dftnet"]
-# The project is at 62% annotations: enforce no growth (test/test_types.py) and
-# let the count fall as modules get typed, instead of failing on 60+ old errors.
+# The HTTP layer (app, guards, routes) was never type-checked: its contexts are
+# `Any` and the FastAPI decorators do not help. Moving it into the package made
+# mypy start walking it (353 errors on the first run), so the layer is excluded
+# on purpose: the ratchet measures the library, and typing the HTTP edge is a
+# separate pass (TODO 3).
+exclude = "src/dftnet/master/http/"
 warn_unused_configs = true
 

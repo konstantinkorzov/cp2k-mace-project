@@ -8,7 +8,7 @@ through SessionContext.
 
 from fastapi import HTTPException, Request
 
-from app import app
+from .app import app
 
 
 class SessionContext:
