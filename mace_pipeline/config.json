@@ -26,5 +26,6 @@
   "E0s": "average",
   "multiplicity": "auto",
   "geometry_kind": "random",
-  "split": "group"
+  "split": "group",
+  "target": "auto"
 }

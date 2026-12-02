@@ -72,9 +72,73 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             "kind": dft.get("geometry_kind") or "random",
             "temperature": dft.get("temperature"),
             "seed": dft.get("geometry_seed"),
+            # binding per atom is peer-verified; the E_iso map lives in block 1
+            "binding_per_atom": dft.get("e_binding_per_atom_ev"),
+            "e_iso_map": dft.get("e_isolated_atom"),
             "seq": b["seq"],
         })
     return frames
+
+
+def formation_energies(frames: list[dict], element: str, log=print):
+    """Per-frame formation energy (total, eV) and the chain's E_iso map.
+
+    E_form = E - sum(n_i * E_i^atom). The binding energy per atom is already in
+    every block and is checked by peers ((iso*n - E)/n), so it is the primary
+    source; the block-1 map covers blocks that predate it.
+    """
+    from collections import Counter
+
+    iso_map = {}
+    for fr in frames:
+        for sym, value in (fr.get("e_iso_map") or {}).items():
+            try:
+                iso_map.setdefault(str(sym), float(value))
+            except (TypeError, ValueError):
+                continue
+    missing = 0
+    for fr in frames:
+        n = len(fr["geometry"])
+        species = fr.get("species") or [element] * n
+        comp = Counter(str(x) for x in species)
+        e_form = None
+        bind = fr.get("binding_per_atom")
+        if isinstance(bind, (int, float)) and not isinstance(bind, bool):
+            e_form = -float(bind) * n
+        elif iso_map and comp and all(s in iso_map for s in comp):
+            e_form = float(fr["energy"]) - sum(
+                iso_map[s] * c for s, c in comp.items())
+        if e_form is None:
+            missing += 1
+        fr["e_form_total_ev"] = e_form
+        fr["e_form_per_atom_ev"] = (e_form / n) if e_form is not None and n else None
+    if missing:
+        log(f"  ! formation energy unavailable for {missing}/{len(frames)} frames")
+    log(f"  E_iso map: {sorted(iso_map) if iso_map else 'none'}")
+    return iso_map
+
+
+def resolve_target(frames: list[dict], mode: str, log=print):
+    """MACE target: absolute total energy or formation energy (total, eV)."""
+    have = sum(1 for fr in frames if fr.get("e_form_total_ev") is not None)
+    if mode in (None, "auto"):
+        mode = "formation" if have == len(frames) and frames else "absolute"
+        if mode == "absolute" and have:
+            log(f"  ! formation energy is incomplete ({have}/{len(frames)}), "
+                f"training on absolute energy")
+    if mode == "formation":
+        keep = [fr for fr in frames if fr.get("e_form_total_ev") is not None]
+        if len(keep) != len(frames):
+            log(f"  ! target=formation: {len(frames) - len(keep)} frames without "
+                f"E_form excluded")
+        frames = keep
+    if not frames:
+        raise SystemExit("не осталось кадров с выбранной целевой энергией")
+    for fr in frames:
+        fr["ref_energy"] = (fr["e_form_total_ev"] if mode == "formation"
+                            else float(fr["energy"]))
+    log(f"  target: {mode} (REF_energy in eV, total)")
+    return mode, frames
 
 
 def select_frames(frames: list[dict], multiplicity="auto", kinds=("random",),
@@ -172,8 +236,12 @@ def write_dataset(frames: list[dict], element: str, path: str):
             symbols = [element] * n
         atoms = Atoms(symbols=symbols,
                       positions=np.asarray(fr["geometry"], dtype=float))
-        atoms.info["REF_energy"] = float(fr["energy"])
-        atoms.info["energy"] = float(fr["energy"])      # для чтения глазами
+        ref = float(fr.get("ref_energy", fr["energy"]))
+        atoms.info["REF_energy"] = ref
+        atoms.info["energy"] = ref                      # для чтения глазами
+        atoms.info["energy_absolute_ev"] = float(fr["energy"])
+        if fr.get("e_form_per_atom_ev") is not None:
+            atoms.info["e_form_per_atom_ev"] = float(fr["e_form_per_atom_ev"])
         atoms.info["geometry_kind"] = str(fr.get("kind") or "random")
         if fr.get("multiplicity") is not None:
             atoms.info["multiplicity"] = int(fr["multiplicity"])
@@ -284,6 +352,10 @@ def main():
                          "значение, смесь спиновых состояний не обучается")
     ap.add_argument("--geometry-kind", default=None,
                     help="random|minimized|md|dimer|all (по умолчанию из конфига)")
+    ap.add_argument("--target", default=None,
+                    choices=["auto", "formation", "absolute"],
+                    help="MACE target: formation energy (E - sum n_i E_i) or the "
+                         "absolute total energy; auto = formation when complete")
     ap.add_argument("--split", default=None, choices=["group", "random"],
                     help="group: делить по seed, чтобы дубликаты не утекли в valid")
     args = ap.parse_args()
@@ -312,6 +384,7 @@ def main():
     if not frames:
         print("✗ В блокчейне нет кадров с geometry/energy — обучать не на чем")
         return 1
+    formation_energies(frames, element)
     print(f"Кадров из блокчейна: {len(frames)} (блоки {frames[0]['seq']}..{frames[-1]['seq']})")
 
     os.makedirs(cfg["output_dir"], exist_ok=True)
@@ -326,6 +399,8 @@ def main():
     if not frames:
         print("✗ после фильтра не осталось кадров (multiplicity/geometry_kind)")
         return 1
+    target_mode, frames = resolve_target(
+        frames, args.target or cfg.get("target", "auto"))
 
     split = args.split or cfg.get("split", "group")
     if split == "group":
