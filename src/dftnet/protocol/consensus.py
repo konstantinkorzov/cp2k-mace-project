@@ -255,6 +255,171 @@ def expected_n_atoms(height: int, formula_size: int = 1) -> int:
     return int(stage_for_height(height, formula_size)["n_atoms"])
 
 
+# ---------- v17 schedule: block time and adaptive atom count ----------
+# The rule is specified in doc/en|FORMAT.md ("Draft: protocol v17"). The v17
+# code paths below are not wired into the consensus yet: BLOCK_VERSION stays 16
+# until block time checks and the schedule are accepted together, so the
+# staircase above still decides what a node builds and accepts.
+V17_TARGET_SEC = 600          # target block time (the main requirement)
+V17_EPOCH_BLOCKS = 10         # retarget window
+V17_BOOTSTRAP_STAGES = 4      # staircase n = start, start+unit, start+2u, start+3u
+V17_MTP_WINDOW = 11           # median-time-past window
+V17_DAY_SEC = 86400           # bound against the previous block
+V17_FUTURE_SKEW_SEC = 7200    # clock-skew allowance
+V17_INTERVAL_CAP_SEC = 1200   # one interval may not inflate the mean
+V17_STEP_MARGIN = 0.15        # a neighbour must be 15 % closer in log terms
+V17_MIN_MEASURED = 6          # fewer measurable blocks - hold the value
+V17_MIN_ATOMS = 2             # floor
+V17_MAX_ATOMS = 2000          # same cap as the task limit
+
+
+def median_time(values) -> int | None:
+    """Median of block times (median-time-past); None for an empty window."""
+    vals = sorted(int(v) for v in values)
+    if not vals:
+        return None
+    return vals[len(vals) // 2]
+
+
+def bootstrap_height(formula_size: int = 1) -> int:
+    """First height after the v16 staircase (n = start .. start+3*unit)."""
+    unit = max(1, int(formula_size or 1))
+    start = max(int(ATOM_SCHEDULE["start_atoms"]), unit)
+    last_n = start + (V17_BOOTSTRAP_STAGES - 1) * unit
+    height = 0
+    while int(stage_for_height(height, unit)["n_atoms"]) <= last_n:
+        height += 1
+    return height
+
+
+def _closeness(n_atoms: int, base: int, mean_sec: float) -> float:
+    """|ln(predicted time / target)|; cost is assumed to grow as n³."""
+    predicted = float(mean_sec) * (n_atoms / base) ** 3
+    return abs(math.log(predicted / V17_TARGET_SEC))
+
+
+def decide_atoms(base: int, mean_sec: float | None,
+                 prev_mean_sec: float | None) -> int:
+    """The atom count for the next epoch: at most one step from `base`.
+
+    A neighbour is taken only when it is at least V17_STEP_MARGIN closer to the
+    target in log terms. A decrease also needs the previous epoch to be slow:
+    cheaper work is the profitable direction to fake (emission per block is
+    fixed, so fewer atoms mean the same reward for less compute).
+
+    Args:
+        base: the atom count of the epoch just measured.
+        mean_sec: its mean block time (None - too few measurable blocks).
+        prev_mean_sec: the same for the epoch before it.
+    """
+    if mean_sec is None:
+        return base
+    best, best_dist = base, _closeness(base, base, mean_sec)
+    for m in (base - 1, base + 1):
+        if not V17_MIN_ATOMS <= m <= V17_MAX_ATOMS:
+            continue
+        dist = _closeness(m, base, mean_sec)
+        if dist <= best_dist * (1.0 - V17_STEP_MARGIN):
+            best, best_dist = m, dist
+    if best < base:
+        slow_before = (prev_mean_sec is not None
+                       and _closeness(base - 1, base, prev_mean_sec)
+                       <= _closeness(base, base, prev_mean_sec) * (1.0 - V17_STEP_MARGIN))
+        if not slow_before:
+            return base
+    return best
+
+
+def block_time_problem(created_at_sec: int, *, prev_sec: int | None,
+                       window, now_sec: int | None) -> str | None:
+    """v17 bounds for a block time; None when valid.
+
+    Args:
+        created_at_sec: the block time, epoch seconds.
+        prev_sec: the previous block's time (None for the first block).
+        window: times of the previous (up to) 11 blocks.
+        now_sec: the local clock (None skips the future bound).
+    """
+    t = int(created_at_sec)
+    if prev_sec is not None:
+        if t < int(prev_sec) - V17_DAY_SEC:
+            return "more than a day before the previous block"
+        if t > int(prev_sec) + V17_DAY_SEC:
+            return "more than a day after the previous block"
+    mtp = median_time(window or [])
+    if mtp is not None and t <= mtp:
+        return "not later than the median-time-past"
+    if now_sec is not None and t > int(now_sec) + V17_FUTURE_SKEW_SEC:
+        return "more than two hours in the future"
+    return None
+
+
+class Schedule:
+    """The v17 atom-count schedule: staircase, then epochs of ten blocks.
+
+    Feed `record()` every accepted block in order (time + n); ask `n_at()` for
+    the expected size of a height. Decisions are computed lazily from the
+    recorded prefix, so a verifier and the master building the block reach the
+    same number from the same chain.
+    """
+
+    def __init__(self, formula_size: int = 1) -> None:
+        self.unit = max(1, int(formula_size or 1))
+        self.bootstrap = bootstrap_height(self.unit)
+        self._times: list[int] = []
+        self._atoms: list[int] = []
+        self._n: list[int] = []
+
+    # -- input --
+    def record(self, time_sec: int, n_atoms: int) -> None:
+        """Append one accepted block (in height order)."""
+        self._times.append(int(time_sec))
+        self._atoms.append(int(n_atoms))
+
+    # -- output --
+    def n_at(self, height: int) -> int:
+        """Expected n_atoms for `height` given the recorded prefix."""
+        if height < self.bootstrap:
+            return int(stage_for_height(height, self.unit)["n_atoms"])
+        epoch = (height - self.bootstrap) // V17_EPOCH_BLOCKS
+        self._ensure(epoch)
+        return self._n[epoch]
+
+    # -- internals --
+    def _mtp(self, height: int) -> int | None:
+        """Median-time-past of the block at `height` (the previous 11 times)."""
+        return median_time(self._times[max(0, height - V17_MTP_WINDOW):height])
+
+    def _mean(self, start: int, base: int) -> float | None:
+        """Mean block time over measurable blocks of the window [start, +10)."""
+        mtps: list[int] = []
+        for h in range(start, start + V17_EPOCH_BLOCKS):
+            if h >= len(self._atoms):
+                break
+            if self._atoms[h] != base:
+                continue
+            mtp = self._mtp(h)
+            if mtp is not None:
+                mtps.append(mtp)
+        if len(mtps) < V17_MIN_MEASURED:
+            return None
+        total = 0
+        for a, b in zip(mtps, mtps[1:]):
+            total += max(1, min(b - a, V17_INTERVAL_CAP_SEC))
+        return total / (len(mtps) - 1)
+
+    def _ensure(self, epoch: int) -> None:
+        while len(self._n) <= epoch:
+            k = len(self._n)
+            if k == 0:
+                base = int(stage_for_height(self.bootstrap - 1, self.unit)["n_atoms"])
+            else:
+                base = self._n[k - 1]
+            start = self.bootstrap - V17_EPOCH_BLOCKS + k * V17_EPOCH_BLOCKS
+            self._n.append(decide_atoms(base, self._mean(start, base),
+                                        self._mean(start - V17_EPOCH_BLOCKS, base)))
+
+
 # Must equal structure_generator.DIM2_BOX_FACTOR; the parity is checked by
 # test/test_imports.py. Protocol must not import the generator module.
 DIM2_BOX_FACTOR = 1.6

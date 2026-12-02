@@ -6538,6 +6538,69 @@ def registration_guard_tests():
         guards_mod._CTX.reg_rate_ok = saved
 
 
+def schedule_v17_tests():
+    print("\n--- 62. v17 schedule: staircase, 10-block epochs, nearest step ---")
+    C = chain.consensus
+
+    check("v17: the bootstrap ends at height 170",
+          C.bootstrap_height(1) == 170 and C.bootstrap_height(5) == 170,
+          (C.bootstrap_height(1), C.bootstrap_height(5)))
+
+    sched = C.Schedule(1)
+    check("v17: the staircase is still the v16 one",
+          [sched.n_at(h) for h in (0, 9, 10, 89, 90, 169)] == [2, 2, 3, 4, 5, 5],
+          [sched.n_at(h) for h in (0, 9, 10, 89, 90, 169)])
+
+    check("v17: MTP is the median of the window",
+          C.median_time([5, 1, 3]) == 3 and C.median_time([]) is None)
+
+    # The decision itself: nearest step, 15 % in log terms, floor, two slow epochs.
+    check("v17: fast epoch raises n by one", C.decide_atoms(5, 60, 60) == 6)
+    check("v17: slow epoch lowers n by one (previous slow too)",
+          C.decide_atoms(5, 1200, 1200) == 4)
+    check("v17: a single slow epoch does not lower n",
+          C.decide_atoms(5, 1200, 60) == 5, C.decide_atoms(5, 1200, 60))
+    check("v17: the floor is 2 atoms", C.decide_atoms(2, 1200, 1200) == 2)
+    check("v17: at the target the value is held", C.decide_atoms(5, 600, 600) == 5)
+    check("v17: no measurement - the value is held",
+          C.decide_atoms(5, None, None) == 5)
+
+    # Time bounds.
+    prev = 1_700_000_000
+    check("v17: a block a day and a second later is refused",
+          C.block_time_problem(prev + C.V17_DAY_SEC + 1, prev_sec=prev,
+                               window=[], now_sec=None) is not None)
+    check("v17: a block a day earlier is refused",
+          C.block_time_problem(prev - C.V17_DAY_SEC - 1, prev_sec=prev,
+                               window=[], now_sec=None) is not None)
+    check("v17: a normal block passes",
+          C.block_time_problem(prev + 600, prev_sec=prev,
+                               window=[prev - 600, prev], now_sec=prev + 700) is None)
+    check("v17: not later than the median-time-past is refused",
+          C.block_time_problem(prev - 1, prev_sec=prev,
+                               window=[prev - 1200, prev], now_sec=None) is not None)
+    check("v17: more than two hours in the future is refused",
+          C.block_time_problem(prev + 600, prev_sec=prev, window=[prev],
+                               now_sec=prev + 600 - C.V17_FUTURE_SKEW_SEC - 60) is not None)
+
+    # End to end on a synthetic chain: 170 bootstrap blocks 60 s apart -> raise.
+    def synthetic(spacings):
+        s = C.Schedule(1)
+        t = 1_700_000_000
+        for h in range(C.bootstrap_height(1)):
+            s.record(t, s.n_at(h))
+            t += spacings(h)
+        return s, t
+
+    fast, _ = synthetic(lambda h: 60)
+    check("v17: a fast chain raises the size at 170", fast.n_at(170) == 6, fast.n_at(170))
+    slow, _ = synthetic(lambda h: 1200)
+    check("v17: a slow chain lowers the size at 170", slow.n_at(170) == 4, slow.n_at(170))
+    mixed, _ = synthetic(lambda h: 1200 if h >= 150 else 60)
+    check("v17: one slow window after a fast one holds",
+          mixed.n_at(170) == 5, mixed.n_at(170))
+
+
 def startup_smoke_tests():
     print("\n--- 61. Startup gates moved to src/master/startup.py ---")
     tmp = tempfile.mkdtemp(prefix="startup_")
@@ -6622,6 +6685,7 @@ TEST_GROUPS = (
     sync_smoke_tests,
     registration_guard_tests,
     startup_smoke_tests,
+    schedule_v17_tests,
 )
 
 
