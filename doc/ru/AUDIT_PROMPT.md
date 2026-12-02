@@ -18,7 +18,8 @@
 `git rev-parse HEAD`, число тестов. Документация в репозитории может
 отставать от кода — это тоже находка (Info), но не оправдание.
 
-На момент написания брифа: `BLOCK_VERSION = 16`, `TX_VERSION = 3`, тестов
+На момент написания брифа: `BLOCK_VERSION = 17`, `TX_VERSION = 3`,
+`GEOM_VERSION = 3`, тестов
 865; если числа другие — верь коду и напиши об этом.
 
 ## 1. Главная задача проекта (не потерять её в аудите)
@@ -81,27 +82,38 @@
 
 ## 2. Что и где проверять
 
-- Проект в WSL: `~/cp2k-mace-project-zerotrust` (контейнер `cp2k-mace-cpu`,
-  каталог `/workspace`).
-- Раскладка (после рефакторинга): роли — `src/master/main.py`,
-  `src/master/master-cli.py`, `src/worker/worker.py`, `src/wallet/{wallet,
-  wallet_store,webwallet,money}.py`; общие модули — в корне `src/`
-  (`chain.py`, `chain_index.py`, `consensus.py`, `cp2k_runner.py`,
-  `structure_generator.py`, `secure*.py`, `crypto.py`, `netpolicy.py`,
-  `wire.py`, `identity.py`, `webadmin.py`); панель — `src/webserver/`.
-  Тесты — `test/`, документация — `doc/` (двуязычная: WHITEPAPER, FORMAT,
-  MEASUREMENTS, этот промпт) и `doc/ru/AUDIT.md` (история аудитов).
-- Импорты: точки входа сами добавляют пути. Тесты кладут `src` в
-  `sys.path` (и `src/master` — для `import main`) и импортируют те же файлы,
-  что и мастер; в `test/_test_env` лежат только стабы тяжёлых зависимостей.
-  Если перенос файла ломает тест — это находка.
-- Запусти и приложи вывод (из контейнера: `docker exec cp2k-mace-cpu
-  bash -lc 'cd /workspace && python3 …'`, иначе в WSL не будет зависимостей
-  и `test/_test_env` принадлежит root):
+- Проект в WSL: `~/cp2k-mace-project-zerotrust`; всё запускается в контейнере,
+  который монтирует его как `/workspace` (имя смотри в `docker ps`, например
+  `cp2k-mace-cpu-312`).
+- Раскладка: один слоистый пакет `src/dftnet/` (core -> protocol -> chain /
+  transport -> wallet -> worker / master; проверяется
+  `test/test_imports.py`). Точки входа тонкие: `src/master/main.py` (FastAPI
+  app + CLI), `src/master/master-cli.py`, `src/worker/{worker,worker_stub}.py`,
+  `src/wallet/{wallet,webwallet}.py`. В корне `src/` остались только реальные
+  модули: `i18n.py`, `config_loader.py`, `archive_maker.py`, `webadmin.py`;
+  панель — `src/webserver/`. Слоя шимов НЕТ — единственный путь импорта
+  `dftnet...`, поэтому устаревший `import chain` — находка. Тесты — `test/`,
+  документация — `doc/` (двуязычная: WHITEPAPER, FORMAT, MEASUREMENTS, этот
+  промпт) и `doc/ru/AUDIT.md` (история аудитов). Off-chain части — в
+  `mace_pipeline/` (см. 5.7).
+- Импорты: тесты копируют `src/dftnet` и оставшиеся корневые модули в
+  `test/_test_env` и кладут его в `sys.path`; `import main` — модуль мастера
+  под тестом. Если рефакторинг ломает импорт — это находка.
+- Ratchet структуры: `test/test_architecture.py` падает, если `main.py`
+  вырос, функция стала длиннее записанного максимума или выросло число
+  алиасов/обёрток. Рост этих чисел — находка; уменьшение ожидаемо.
+- Запусти и приложи вывод (из контейнера:
+  `docker exec <container> bash -lc 'cd /workspace && python3 …'`, иначе в WSL
+  не будет зависимостей и `test/_test_env` принадлежит root):
   - `python3 test/test_zero_trust.py`
   - `python3 test/attack_suite.py`
   - `python3 test/test_secure.py`
-  - `python3 test/check_project.py --no-cp2k`
+  - `python3 test/test_imports.py`
+  - `python3 test/test_architecture.py` (ratchet: только вниз)
+  - `python3 test/test_types.py` (ratchet mypy), `test/test_docs.py`,
+    `test/test_logs.py`
+  - `python3 test/test_light_client.py` (off-chain клиент, 5.7)
+  - `python3 test/check_project.py --no-cp2k` (запускает офлайн-набор)
 - Зафиксируй состояние: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, вывод тестов. Историю коммитов для выбора области
   атаки не используй (§1.1); числа в брифе/доках могут быть старее кода.
@@ -336,6 +348,27 @@ PoW и выбор ветки по длине; открытость блоков 
 мешает off-chain сделке (нельзя проверить перевод/результат) или доки
 обещают то, чего нет.
 
+### 5.7 Off-chain части (не консенсус, но не должны в него протекать)
+
+Две вещи живут вне сети и должны там остаться:
+
+- `mace_pipeline/` (обучение + BFGS-поиск) и `mace_pipeline/light/` (клиент
+  цепи уровня `hash`). Проверить: ни мастер, ни воркер, ни цепочка их не
+  импортируют; ради них не менялась схема наградного блока — `dft.json`
+  наградного блока обязан содержать ровно те поля, что знает схема в
+  `protocol/tx.py` (лишние метки — находка); клиент проверяет `prev_id`,
+  `block_id`, `dft_sha256`, `tx_root` и геометрию/виды из
+  `seed(prev_id, nonce)`, а на уровне `hash` помечает кадры
+  `physics_verified=false`.
+- `--verify-sample` сверяет энергию, силы и наблюдаемые с локальным пересчётом
+  CP2K в допусках мастера. Проверить, что расхождение никогда не ставит
+  `physics_verified=true`, и что провал выборки не выбрасывает блок из
+  представления цепи (он остаётся `status: "ok"` с `physics_problems`).
+- Фильтры датасета в `run_mace.py`: одна мультиплетность на прогон, E_form из
+  проверяемого пирами `e_binding_per_atom_ev`, сплит по группам seed. Фильтр,
+  который молча смешивает спиновые состояния, разрывает near-duplicates или
+  без предупреждения падает на абсолютную энергию — находка по качеству
+  данных.
 ## 6. Требования к репро
 
 1. Каждая находка High/Critical — **исполняемый** скрипт, который
@@ -356,14 +389,16 @@ refund по высоте. Меняй policy/witness/высоту/суммы и �
 Запускать **в контейнере** (файл сначала положить в него):
 
 ```
-docker cp repro.py cp2k-mace-cpu:/tmp/repro.py
-docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 /tmp/repro.py'
+docker cp repro.py <container>:/tmp/repro.py
+docker exec <container> bash -lc 'cd /workspace && python3 /tmp/repro.py'
 ```
 
 ```python
 import os, sys, tempfile
-sys.path[:0] = ["src", "src/master", "src/worker", "src/wallet"]
-import chain, consensus, wallet_store
+sys.path[:0] = ["src"]
+from dftnet import chain
+from dftnet.protocol import consensus
+from dftnet.wallet import store as wallet_store
 
 tmp = tempfile.mkdtemp(prefix="audit_policy_")   # боевой results/ не трогаем
 element = "Cu"                 # ВАЖНО: system == имя каталога цепочки

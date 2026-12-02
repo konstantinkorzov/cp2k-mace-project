@@ -21,8 +21,8 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 16`, `TX_VERSION = 3`. If the numbers
-differ, believe the code and say so.
+At the time of writing: `BLOCK_VERSION = 17`, `TX_VERSION = 3`,
+`GEOM_VERSION = 3`. If the numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
 
@@ -84,26 +84,37 @@ complete.
 
 ## 2. What and where to check
 
-- The project in WSL: `~/cp2k-mace-project-zerotrust` (container `cp2k-mace-cpu`,
-  directory `/workspace`).
-- Layout: roles - `src/master/main.py`, `src/master/master-cli.py`,
-  `src/worker/worker.py`, `src/wallet/{wallet, wallet_store, webwallet,
-  money}.py`; shared modules in the root of `src/` (`chain.py`,
-  `chain_index.py`, `consensus.py`, `cp2k_runner.py`, `structure_generator.py`,
-  `secure*.py`, `crypto.py`, `netpolicy.py`, `wire.py`, `identity.py`,
-  `webadmin.py`); the panel - `src/webserver/`. Tests - `test/`, docs - `doc/`
-  (bilingual, AUDIT).
-- Imports: entry points add paths themselves. The tests put `src` on
-  `sys.path` (plus `src/master` for `import main`) and import the very files the
-  master runs; only stubs of the heavy dependencies sit in `test/_test_env`.
-  If moving a file breaks a test - that is a finding.
-- Run and attach the output (inside the container: `docker exec cp2k-mace-cpu
-  bash -lc 'cd /workspace && python3 ...'`, otherwise WSL has no dependencies
-  and `test/_test_env` belongs to root):
+- The project in WSL: `~/cp2k-mace-project-zerotrust`; run everything inside the
+  container that mounts it at `/workspace` (the name is in `docker ps`, for
+  example `cp2k-mace-cpu-312`).
+- Layout: one layered package `src/dftnet/` (core -> protocol -> chain /
+  transport -> wallet -> worker / master; enforced by `test/test_imports.py`).
+  Entry points are thin: `src/master/main.py` (FastAPI app + CLI),
+  `src/master/master-cli.py`, `src/worker/{worker,worker_stub}.py`,
+  `src/wallet/{wallet,webwallet}.py`. `src/` root keeps only real modules:
+  `i18n.py`, `config_loader.py`, `archive_maker.py`, `webadmin.py`; the panel is
+  `src/webserver/`. There is NO compatibility shim layer - `dftnet...` is the
+  only import path, so a stale `import chain` is a finding. Tests `test/`,
+  docs `doc/` (bilingual); `docs/` is pointers only. Off-chain parts live in
+  `mace_pipeline/` (see 5.7).
+- Imports: the tests copy `src/dftnet` and the remaining root modules into
+  `test/_test_env` and put it on `sys.path`; `import main` is the master module
+  under test. If a refactoring breaks an import, that is a finding.
+- Structure ratchet: `test/test_architecture.py` fails if `src/master/main.py`
+  grows, a function exceeds the recorded maximum, or the alias/wrapper count
+  grows. Growth of these numbers is a finding; shrinking them is expected.
+- Run and attach the output (inside the container:
+  `docker exec <container> bash -lc 'cd /workspace && python3 ...'`, otherwise
+  WSL has no dependencies and `test/_test_env` belongs to root):
   - `python3 test/test_zero_trust.py`
   - `python3 test/attack_suite.py`
   - `python3 test/test_secure.py`
-  - `python3 test/check_project.py --no-cp2k`
+  - `python3 test/test_imports.py`
+  - `python3 test/test_architecture.py` (ratchet: only down)
+  - `python3 test/test_types.py` (mypy ratchet), `test/test_docs.py`,
+    `test/test_logs.py`
+  - `python3 test/test_light_client.py` (off-chain client, 5.7)
+  - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
   area (§1.1); numbers in briefs/docs may be older than the code.
@@ -341,6 +352,27 @@ The absence of ordering/escrow in the protocol is not a finding. A finding is:
 the protocol hinders an off-chain deal (a transfer/result cannot be verified) or
 the docs promise what does not exist.
 
+### 5.7 Off-chain parts (not consensus, but must not leak into it)
+
+Two things live outside the network and must stay that way:
+
+- `mace_pipeline/` (training + BFGS search) and `mace_pipeline/light/` (a
+  hash-level chain client). Check: no master/worker/chain code imports them;
+  no reward-block schema change was made for them - a `dft.json` of a reward
+  block must contain exactly the fields the schema in `protocol/tx.py` knows
+  (extra labels would be a finding); the client verifies `prev_id`,
+  `block_id`, `dft_sha256`, `tx_root` and geometry/species from
+  `seed(prev_id, nonce)`, and at the hash level marks frames
+  `physics_verified=false`.
+- `--verify-sample` compares energy, forces and observables against a local
+  CP2K recompute with the master's tolerances. Check that a mismatch can never
+  set `physics_verified=true`, and that a sample failure does not silently
+  discard the block from the chain view (it must stay `status: "ok"` with a
+  `physics_problems` note).
+- Dataset filters in `run_mace.py`: one multiplicity per run, E_form from the
+  peer-verified `e_binding_per_atom_ev`, split grouped by seed. A filter that
+  silently mixes spin states, splits near-duplicates, or falls back to absolute
+  energy without saying so is a data-quality finding.
 ## 6. Repro requirements
 
 1. Every High/Critical finding is an **executable** script that reproduces the
@@ -362,14 +394,16 @@ see what is rejected.
 Run it **in the container** (copy the file there first):
 
 ```
-docker cp repro.py cp2k-mace-cpu:/tmp/repro.py
-docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 /tmp/repro.py'
+docker cp repro.py <container>:/tmp/repro.py
+docker exec <container> bash -lc 'cd /workspace && python3 /tmp/repro.py'
 ```
 
 ```python
 import os, sys, tempfile
-sys.path[:0] = ["src", "src/master", "src/worker", "src/wallet"]
-import chain, consensus, wallet_store
+sys.path[:0] = ["src"]
+from dftnet import chain
+from dftnet.protocol import consensus
+from dftnet.wallet import store as wallet_store
 
 tmp = tempfile.mkdtemp(prefix="audit_policy_")   # do not touch the production results/
 element = "Cu"                 # IMPORTANT: system == the chain directory name
