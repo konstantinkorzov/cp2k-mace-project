@@ -6538,6 +6538,28 @@ def registration_guard_tests():
         guards_mod._CTX.reg_rate_ok = saved
 
 
+def startup_smoke_tests():
+    print("\n--- 61. Startup gates moved to src/master/startup.py ---")
+    tmp = tempfile.mkdtemp(prefix="startup_")
+    cfg = dict(app_cfg)
+    cfg["output_dir"] = tmp
+    ctx = startup.StartupContext(
+        cfg=cfg, secure=False, bind="127.0.0.1",
+        loopback_hosts=main._LOOPBACK_HOSTS, blobs=main._BLOBS,
+        state=master_state, password=lambda: None,
+        quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
+        queue_lock=main.task_queue_lock, sync_stage=lambda why: None)
+    try:
+        startup.check_chain_charge(ctx)
+        startup.check_chain_chemistry(ctx)
+        startup.check_chain_at_startup(ctx)
+        check("startup: the gates pass on an empty chain", True)
+    except SystemExit as e:
+        check("startup: the gates pass on an empty chain", False, f"exit {e.code}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TEST_GROUPS = (
     worker_tests,
     queue_tests,
@@ -6599,6 +6621,7 @@ TEST_GROUPS = (
     audit20_tests,
     sync_smoke_tests,
     registration_guard_tests,
+    startup_smoke_tests,
 )
 
 
