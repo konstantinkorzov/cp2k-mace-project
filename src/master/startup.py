@@ -204,7 +204,12 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
         for p in chk["problems"][:10]:
             print(f"  - {p}")
         sys.exit(3)
-    print(f"[Master] Chain: {chk['blocks']} block(s), intact")
+    # The identity is consensus (every block and every transaction carries it),
+    # so the operator sees which chain this node serves: two chains of one
+    # element are different chains (audit 6e0b05f, M-01). It goes out with the
+    # chain line above - this module is UI and does not mix print with the sink.
+    print(f"[Master] Chain: {chk['blocks']} block(s), intact | identity "
+          f"{ctx.cfg['chain_id'][:16]}...")
     with ctx.blobs.lock:
         ctx.blobs.used.update(chk.get("used_blobs") or ())
     print(f"[Master] Blobs: in use {len(ctx.blobs.used)}, "

@@ -116,6 +116,11 @@ def load(cfg, results_root: str, *, tr):
     cfg["output_all_xyz_name"] = f"{cfg['element']}_all_data.xyz"
     cfg["frames_dir"] = os.path.join(element_dir, "frames")
     cfg["wallet_store_db"] = os.path.join(root, "keys.db")
+    # Chain identity (protocol v18, audit 6e0b05f M-01): 32 bytes fixed by block 1.
+    # An empty chain gets a fresh id (or the one pinned in config.json), a chain
+    # with block 1 dictates it - a node pointed at another chain stops here
+    # instead of publishing blocks with a foreign identity.
+    cfg["chain_id"] = chain.resolve_chain_id(element_dir, cfg.get("chain_id"))
     cfg.setdefault("peers", [])
     if not isinstance(cfg["peers"], list):
         cfg["peers"] = [str(cfg["peers"])]

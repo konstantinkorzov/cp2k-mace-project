@@ -9,6 +9,10 @@
     },
     "help": "What we compute: name is the system name (results/<name> directory, header field), composition is the formula unit, atom_diameter is the atom diameter (A); min_dist = diameter, max_dist = 2*diameter. Examples: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Every element must exist in PSEUDOPOTENTIALS (src/cp2k_runner.py)."
   },
+  "chain_id": {
+    "value": "",
+    "help": "Identity of this chain: 64 hex (protocol v18, audit 6e0b05f M-01). Empty - the master takes it from block 1, and generates a fresh one for an empty chain; the value is then in every header (block_id) and in every transaction (txid, signature). Set it to pin the chain: a node pointed at another chain refuses to start instead of publishing blocks with a foreign identity. Two chains of the same element are different chains: their ids differ."
+  },
   "language": {
     "value": "en",
     "help": "User-facing language: en or ru. Reads src/locales/<lang>.json for translations; missing keys fall back to English. The panel also stores the choice in the lang cookie; CP2K_LANG overrides this file."
