@@ -7,6 +7,8 @@ policy (nonce TTL, signature prefix, limits) stays in main and arrives through
 WorkerContext.
 """
 
+from typing import Any
+
 from fastapi import HTTPException, Request
 
 from .app import WorkerRegistration, app
@@ -28,7 +30,7 @@ class WorkerContext:
         self.trf = trf
 
 
-_CTX: "WorkerContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: WorkerContext) -> None:
@@ -52,7 +54,7 @@ def register_challenge():
 
 
 @app.post("/register-worker")
-def register_worker(reg: WorkerRegistration, request: Request = None):
+def register_worker(reg: WorkerRegistration, request: Request = None):  # type: ignore[assignment]
     """
     Registration only with proof of key: a nonce from /register-challenge,
     signed by the private key of the address pubkey_hash.

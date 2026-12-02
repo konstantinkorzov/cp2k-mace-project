@@ -8,6 +8,7 @@ limits, the announce cooldown - stays in main and arrives through ChainContext.
 import os
 import re
 import time
+from typing import Any
 
 from fastapi import HTTPException, Request
 
@@ -58,7 +59,7 @@ class ChainContext:
         self.last_ok = last_ok
 
 
-_CTX: "ChainContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: ChainContext) -> None:
@@ -68,7 +69,7 @@ def use(ctx: ChainContext) -> None:
 
 
 @app.get("/tx/mempool")
-def tx_mempool(request: Request = None, full: int = 0):
+def tx_mempool(request: Request = None, full: int = 0):  # type: ignore[assignment]
     """Mempool: txids only by default (public), bodies - from loopback.
 
     Full bodies of all tx are a memory amplifier: with a mempool of hundreds of
@@ -93,7 +94,7 @@ def tx_mempool(request: Request = None, full: int = 0):
 
 
 @app.get("/chain/height")
-def chain_height(request: Request = None):
+def chain_height(request: Request = None):  # type: ignore[assignment]
     # Without a limit 300 requests held the index (audit-19, H-02).
     if request is not None and not _CTX.ip_rate_ok(
             "height", _CTX.client_ip(request), _CTX.read_per_min()):
@@ -105,7 +106,7 @@ def chain_height(request: Request = None):
 
 
 @app.get("/chain/block/{seq}")
-def chain_block(seq: int, request: Request = None):
+def chain_block(seq: int, request: Request = None):  # type: ignore[assignment]
     if request is not None and not _CTX.ip_rate_ok(
             "chain", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
@@ -127,7 +128,7 @@ def chain_block(seq: int, request: Request = None):
 
 
 @app.get("/chain/blob/{sha}")
-def chain_blob(sha: str, request: Request = None):
+def chain_blob(sha: str, request: Request = None):  # type: ignore[assignment]
     if request is not None and not _CTX.ip_rate_ok(
             "blob", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
@@ -157,7 +158,7 @@ def chain_blob(sha: str, request: Request = None):
 
 
 @app.post("/chain/announce")
-def chain_announce(a: Announce, request: Request = None):
+def chain_announce(a: Announce, request: Request = None):  # type: ignore[assignment]
     if request is not None and not _CTX.ip_rate_ok(
             "announce", _CTX.client_ip(request), _CTX.read_per_min()):
         raise HTTPException(status_code=429,
@@ -173,7 +174,7 @@ def chain_announce(a: Announce, request: Request = None):
 
 
 @app.post("/tx/submit")
-def tx_submit(req: TxSubmit, request: Request = None):
+def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignment]
     if request is not None and not _CTX.ip_rate_ok(
             "tx", _CTX.client_ip(request), _CTX.tx_per_min()):
         raise HTTPException(status_code=429,
@@ -244,7 +245,7 @@ def tx_submit(req: TxSubmit, request: Request = None):
                 f = -1 if f is None else f
                 if cheapest_fee is None or f < cheapest_fee:
                     cheapest_tid, cheapest_fee = t, f
-            if cheapest_tid is None or fee <= cheapest_fee:
+            if cheapest_tid is None or cheapest_fee is None or fee <= cheapest_fee:
                 return {"status": "rejected",
                         "reason": _CTX.trf("mempool is full: minimum fee {cheapest}, "
                                       "yours {fee}",
@@ -272,7 +273,7 @@ def tx_submit(req: TxSubmit, request: Request = None):
 
 
 @app.get("/work/height")
-def work_height(element: str, request: Request = None):
+def work_height(element: str, request: Request = None):  # type: ignore[assignment]
     """
     Public status: "do you support the element, what is the chain height?".
 
@@ -297,7 +298,7 @@ def work_height(element: str, request: Request = None):
 
 
 @app.get("/peers")
-def peers_public(request: Request = None):
+def peers_public(request: Request = None):  # type: ignore[assignment]
     """
     Public list of master addresses - what workers need for gossip.
     No secret: these are exactly the URLs the master reports to workers anyway.
@@ -313,7 +314,7 @@ def peers_public(request: Request = None):
 
 
 @app.get("/get_masters")
-def get_masters(request: Request = None, element: str | None = None,
+def get_masters(request: Request = None, element: str | None = None,  # type: ignore[assignment]
                 limit: int = 8):
     """Live masters for workers and peers (gossip, Gnutella-like exchange).
 

@@ -9,6 +9,7 @@ over as a factory, so its wiring lives in one place.
 """
 
 import time
+from typing import Any
 
 from fastapi import HTTPException, Request
 
@@ -51,7 +52,7 @@ class SubmitContext:
         self.trf = trf
 
 
-_CTX: "SubmitContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: SubmitContext) -> None:

@@ -28,7 +28,7 @@ class TaskResult(BaseModel):
     session: str | None = None   # issued on registration with a key signature
     struct_id: str
     success: bool
-    data: dict = None
+    data: dict | None = None
     ready: bool = False     # result is ready, the task was issued by another master
     # The worker is a client without a port: together with a submission it sends
     # the live masters it knows, so the network learns about them without gossip.

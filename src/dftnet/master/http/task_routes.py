@@ -8,6 +8,7 @@ and arrives through TaskContext.
 """
 
 import time
+from typing import Any
 
 from fastapi import HTTPException
 
@@ -38,7 +39,7 @@ class TaskContext:
         self.trf = trf
 
 
-_CTX: "TaskContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: TaskContext) -> None:

@@ -6,6 +6,8 @@ that keeps a lease. Policy (rate limits, TTL, lease) stays in main and arrives
 through SessionContext.
 """
 
+from typing import Any
+
 from fastapi import HTTPException, Request
 
 from .app import app
@@ -33,7 +35,7 @@ class SessionContext:
         self.trf = trf
 
 
-_CTX: "SessionContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: SessionContext) -> None:
@@ -43,7 +45,7 @@ def use(ctx: SessionContext) -> None:
 
 
 @app.get("/secure/hello")
-def secure_hello(request: Request = None):
+def secure_hello(request: Request = None):  # type: ignore[assignment]
     """Node public key + self-signature: the client remembers it (TOFU).
 
     The endpoint is public (the key is needed before acquaintance), but a signature is ~10 ms CPU:

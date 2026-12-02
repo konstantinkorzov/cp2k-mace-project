@@ -62,11 +62,9 @@ known-first-party = ["dftnet"]
 python_version = "3.12"
 ignore_missing_imports = true
 files = ["src/dftnet"]
-# The HTTP layer (app, guards, routes) was never type-checked: its contexts are
-# `Any` and the FastAPI decorators do not help. Moving it into the package made
-# mypy start walking it (353 errors on the first run), so the layer is excluded
-# on purpose: the ratchet measures the library, and typing the HTTP edge is a
-# separate pass (TODO 3).
-exclude = "src/dftnet/master/http/"
+# The HTTP layer is checked as well, but its module-level contexts are `Any` on
+# purpose: they are wired once at import and replaced by tests, so a strict type
+# would fight the wiring instead of describing it. Everything else the routes
+# call is type-checked like the library.
 warn_unused_configs = true
 

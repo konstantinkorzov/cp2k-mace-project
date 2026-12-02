@@ -40,7 +40,7 @@ class AdminContext:
     trf: Callable
 
 
-_CTX: "AdminContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: AdminContext) -> None:
@@ -95,6 +95,7 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
         raise HTTPException(status_code=400,
                             detail=_CTX.trf("cannot change {key!r}; available: {keys}",
                                        key=key, keys=sorted(_CTX.settings)))
+    value: Any
     try:
         if _CTX.settings[key] is bool:
             if isinstance(update.value, str):

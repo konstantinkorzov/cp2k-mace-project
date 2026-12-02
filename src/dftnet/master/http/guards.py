@@ -7,6 +7,7 @@ buffered body sits here, next to the guard that uses it.
 
 import asyncio
 import time
+from typing import Any
 
 from .app import app
 
@@ -53,7 +54,7 @@ class GuardContext:
         self.trf = trf
 
 
-_CTX: "GuardContext | None" = None
+_CTX: Any = None
 
 
 def use(ctx: GuardContext) -> None:
