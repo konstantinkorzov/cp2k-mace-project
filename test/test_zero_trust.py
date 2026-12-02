@@ -103,6 +103,24 @@ def reset_quota():
     quota.reset()
     master_state.reset_ready()
 
+
+def register_worker(name, pubkey_hash=None, public_key=None, **kw):
+    """Register a worker through the module, wired like the master wires it."""
+    return workers.register(
+        workers.app_workers(master_state), name, pubkey_hash, public_key,
+        ctx=workers.RegistrationContext(
+            lock=main.task_queue_lock,
+            max_workers=limits.max_registered_workers,
+            session_max=main.WORKER_SESSION_MAX,
+            forget_sec=main.WORKER_FORGET_SEC,
+            requeue=main._requeue_worker_tasks,
+            drop=main._drop_worker_locked,
+            reasons={"restarted": main.tr("worker restarted"),
+                     "silent": main.tr("no connection"),
+                     "keyless": main.tr("no key, master overloaded"),
+                     "idle": main.tr("idle, master overloaded")}),
+        **kw)
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -516,7 +534,7 @@ def restart_tests():
         print("\n--- 17. Master loop in restart mode ---")
         master_state.pending_tasks.clear(); master_state.active_tasks.clear()
         master_state.completed_tasks.clear(); master_state.failed_tasks.clear(); master_state.registered_workers.clear()
-        reg = main._register_worker("test", None, None)
+        reg = register_worker("test", None, None)
         wid, sess = reg["worker_id"], reg["session"]
         # In v4 the geometry check is enabled for blocks with a registered
         # template (checked by a separate test); here - the mechanism itself.
@@ -1214,7 +1232,7 @@ def busy_tests():
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         main.BUSY.clear()
-        r = main._register_worker("busy_t", "hash_busy", None)
+        r = register_worker("busy_t", "hash_busy", None)
         wid, sess = r["worker_id"], r["session"]
 
         main.BUSY.set()
@@ -1351,7 +1369,7 @@ def lease_tests():
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        reg_l = main._register_worker("lease_t", "hash_lease", None, verified=True)
+        reg_l = register_worker("lease_t", "hash_lease", None, verified=True)
         wid, sess = reg_l["worker_id"], reg_l["session"]
 
         master_state.pending_tasks.append({"struct_id": "L1", "task_index": 0,
@@ -1386,7 +1404,7 @@ def lease_tests():
         master_state.pending_tasks.append({"struct_id": "L3", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         task_routes.get_task(wid, session=sess)
-        main._register_worker("lease_t", "hash_lease", None, verified=True)
+        register_worker("lease_t", "hash_lease", None, verified=True)
         check("lease: re-registration returns the worker task",
               "L3" not in master_state.active_tasks
               and any(t["struct_id"] == "L3" for t in master_state.pending_tasks))
@@ -1417,7 +1435,7 @@ def master_geometry_tests():
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
         master_state.worker_by_pubkey.clear()
-        reg_g = main._register_worker("geom_t", "hash_geom", None)
+        reg_g = register_worker("geom_t", "hash_geom", None)
         wid, sess = reg_g["worker_id"], reg_g["session"]
 
         task = {"struct_id": "n2_g1", "task_index": 0, "n_atoms": 2, "dim": 3,
@@ -1507,7 +1525,7 @@ def ready_binding_tests():
         master_state.pending_tasks.clear()
         main.BUSY.clear()
         reset_quota()
-        reg = main._register_worker("ready_t", "hash_ready", None)
+        reg = register_worker("ready_t", "hash_ready", None)
         wid, sess = reg["worker_id"], reg["session"]
 
         issued = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 424242}, app_cfg["output_dir"], app_cfg)
@@ -2969,7 +2987,7 @@ def audit5_tests():
         master_state.completed_tasks.clear()
         master_state.failed_tasks.clear()
         master_state.registered_workers.clear()
-        reg = main._register_worker("audit5", None, None)
+        reg = register_worker("audit5", None, None)
         wid, sess = reg["worker_id"], reg["session"]
         master_state.pending_tasks.append({"struct_id": "n2_d3_9001", "n_atoms": 2,
                                    "attempts": 0})
@@ -3042,7 +3060,7 @@ def transport_ticket_tests():
 
     # ---------- route /submit-state ----------
     master_state.registered_workers.clear()
-    reg = main._register_worker("b", None, None)
+    reg = register_worker("b", None, None)
     wid, sess = reg["worker_id"], reg["session"]
 
     def fake_request(host):
@@ -3262,7 +3280,7 @@ def ready_quota_v2_tests():
     saved_workers = dict(master_state.registered_workers)
     try:
         def reg(name, ip):
-            return main._register_worker(name, None, None, ip=ip)["worker_id"]
+            return register_worker(name, None, None, ip=ip)["worker_id"]
 
         # --- node budget ---
         limits.ready_quota_per_hour = 100
@@ -3591,7 +3609,7 @@ def audit6_tests():
         limits.verify_quota_per_hour = 2
         limits.ready_quota_total_per_hour = 100
         limits.ready_quota_per_ip_per_hour = 100
-        w = main._register_worker("quota6", None, None)["worker_id"]
+        w = register_worker("quota6", None, None)["worker_id"]
         check("F2: a normal acceptance counts in the quota",
               quota_ok(w, "normal")
               and quota_ok(w, "normal")
@@ -3600,7 +3618,7 @@ def audit6_tests():
               quota_ok(w, "ready"))
         limits.ready_quota_total_per_hour = 1
         reset_quota()
-        w2 = main._register_worker("quota6b", None, None)["worker_id"]
+        w2 = register_worker("quota6b", None, None)["worker_id"]
         check("F2: the node-wide budget is shared between paths",
               quota_ok(w, "normal")
               and not quota_ok(w2, "ready"))
@@ -3673,7 +3691,7 @@ def audit6_tests():
         master_state.registered_workers.clear()
         reset_quota()
         limits.verify_quota_per_hour = saved_q[3]
-        reg = main._register_worker("f7", None, None)
+        reg = register_worker("f7", None, None)
         wid, sess = reg["worker_id"], reg["session"]
         master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
                                    "attempts": 0})
@@ -4913,10 +4931,10 @@ def worker_registry_tests():
     master_state.pending_tasks.clear()
     master_state.paused = False
 
-    r1 = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
-    r2 = main._register_worker("beta", "hash_b", "pub_b", verified=True)
+    r1 = register_worker("alpha", "hash_a", "pub_a", verified=True)
+    r2 = register_worker("beta", "hash_b", "pub_b", verified=True)
     check("different keys give different workers", r1["worker_id"] != r2["worker_id"])
-    r1b = main._register_worker("alpha", "hash_a", "pub_a", verified=True)
+    r1b = register_worker("alpha", "hash_a", "pub_a", verified=True)
     check("the same key gives the same worker_id",
           r1b["worker_id"] == r1["worker_id"] and r1b["known"])
     check("registration issues a session",
@@ -5012,8 +5030,8 @@ def worker_registry_tests():
     master_state.worker_by_pubkey.clear()
     try:
         limits.max_registered_workers = 2
-        r1 = main._register_worker("c1", "cap_a", "p1", verified=True)
-        r2 = main._register_worker("c2", "cap_b", "p2", verified=True)
+        r1 = register_worker("c1", "cap_a", "p1", verified=True)
+        r2 = register_worker("c2", "cap_b", "p2", verified=True)
         # Both are busy with tasks - nobody to evict: the third gets 503.
         master_state.active_tasks.clear()
         master_state.active_tasks["s1"] = {"worker_id": r1["worker_id"], "task": {},
@@ -5021,15 +5039,22 @@ def worker_registry_tests():
         master_state.active_tasks["s2"] = {"worker_id": r2["worker_id"], "task": {},
                                    "time_sent": 0}
         try:
-            main._register_worker("c3", "cap_c", "p3", verified=True)
+            register_worker("c3", "cap_c", "p3", verified=True)
             check("the worker cap is enforced", False)
-        except Exception as e:
-            check("the worker cap is enforced",
+        except workers.Overloaded:
+            check("the worker cap is enforced", True)
+        # The HTTP layer maps the refusal to 503; that mapping lives in the
+        # entry point, so it is checked through it.
+        try:
+            main._register_worker("c4", "cap_d", "p4", verified=True)
+            check("the entry point maps overflow to 503", False)
+        except Exception as e:  # noqa: BLE001
+            check("the entry point maps overflow to 503",
                   getattr(e, "status_code", None) == 503, str(e))
         check("on refusal the old workers are intact", len(master_state.registered_workers) == 2)
         # Audit-12, M-01: idle keyed workers are evicted, 503 is not forever.
         master_state.active_tasks.clear()
-        r3 = main._register_worker("c3", "cap_c", "p3", verified=True)
+        r3 = register_worker("c3", "cap_c", "p3", verified=True)
         check("keyed-idle workers are evicted on overflow",
               r3.get("status") == "ok" and len(master_state.registered_workers) == 2,
               (r3.get("status"), len(master_state.registered_workers)))
@@ -5097,7 +5122,7 @@ def audit18_tests():
               and g1["seed"] != g2["seed"])
 
         # 4) /submit-result: reason_kind decides whether to penalise the task
-        reg = main._register_worker("a18", "hash_a18", None, verified=True)
+        reg = register_worker("a18", "hash_a18", None, verified=True)
         wid, sess = reg["worker_id"], reg["session"]
 
         counter = [0]
@@ -5414,7 +5439,7 @@ def audit19_tests():
                                                      "reason": "stub"}
         reset_quota()
         try:
-            reg = main._register_worker("a19", "hash_a19", None, verified=True)
+            reg = register_worker("a19", "hash_a19", None, verified=True)
             payload = {"prev_id": chain.ZERO_HASH, "nonce": 7, "n_atoms": 2,
                        "geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
                        "species": ["Cu", "Cu"]}
@@ -6214,7 +6239,7 @@ def audit20_tests():
             reset_quota()
 
             def reg(name, ip):
-                return main._register_worker(name, None, None, ip=ip)["worker_id"]
+                return register_worker(name, None, None, ip=ip)["worker_id"]
 
             w1 = reg("sybil1", "10.5.0.1")
             w2 = reg("sybil2", "10.5.0.2")
@@ -6305,7 +6330,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate
+    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers
     global TaskResult, TxSubmit, WorkerRegistration
     import main
 
@@ -6329,6 +6354,7 @@ def run(argv: list[str] | None = None) -> int:
         sync,
         taskqueue,
         verification,
+        workers,
     )
     from dftnet.master import geometry as master_geometry
     from dftnet.master import states as state_files

@@ -144,7 +144,7 @@ _MEMPOOL = mempool.app_mempool()
 # Blob bookkeeping: which state files a block references, and the pending deletes.
 _BLOBS = blobs.app_blobs()
 # Worker registry: sessions, capacity, forgetting (works on the state containers).
-_WORKERS = workers.Workers(_STATE)
+_WORKERS = workers.app_workers(_STATE)
 
 
 # ---------- CONSTANTS ----------
@@ -1176,26 +1176,28 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
 
     verified=True - the worker signed a one-time nonce. The HTTP layer accepts
     only such registrations: without a signature worker_id would be free,
-    and with it - the right to DFT runs paid by the master. The registry itself
-    lives in master.workers; the env/config limits are passed on every call.
+    and with it - the right to DFT runs paid by the master. The procedure lives
+    in dftnet.master.workers.register; the context is built per call so a test
+    that replaces a callback affects the next registration.
     """
-    with task_queue_lock:
-        try:
-            return _WORKERS.register(
-                name, pubkey_hash, public_key, verified=verified, ip=ip,
-                now=time.time(), max_workers=LIMITS.max_registered_workers,
+    try:
+        return workers.register(
+            _WORKERS, name, pubkey_hash, public_key, verified=verified, ip=ip,
+            ctx=workers.RegistrationContext(
+                lock=task_queue_lock,
+                max_workers=LIMITS.max_registered_workers,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
                 requeue=_requeue_worker_tasks, drop=_drop_worker_locked,
                 reasons={"restarted": tr("worker restarted"),
                          "silent": tr("no connection"),
                          "keyless": tr("no key, master overloaded"),
-                         "idle": tr("idle, master overloaded")})
-        except workers.Overloaded as e:
-            print(f"[Master] FAIL registration refused: {e.count} workers, "
-                  f"limit {e.limit}")
-            raise HTTPException(
-                status_code=503,
-                detail=tr("master is overloaded with workers: retry later"))
+                         "idle": tr("idle, master overloaded")}))
+    except workers.Overloaded as e:
+        print(f"[Master] FAIL registration refused: {e.count} workers, "
+              f"limit {e.limit}")
+        raise HTTPException(
+            status_code=503,
+            detail=tr("master is overloaded with workers: retry later"))
 
 
 def _expire_tasks(now: float | None = None) -> list[str]:

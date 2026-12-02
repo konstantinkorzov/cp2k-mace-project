@@ -18,6 +18,8 @@ import hmac
 import secrets
 import threading
 import time
+from dataclasses import dataclass
+from typing import Any
 
 from ..core import log
 
@@ -223,3 +225,61 @@ class Workers:
                   pubkey=(pubkey_hash or "")[:12])
         return {"status": "ok", "worker_id": worker_id, "known": False,
                 "session": session}
+
+
+_APP_WORKERS: "Workers | None" = None
+
+
+def app_workers(state) -> "Workers":
+    """The single worker registry of this master (created on first use)."""
+    global _APP_WORKERS
+    if _APP_WORKERS is None:
+        _APP_WORKERS = Workers(state)
+    return _APP_WORKERS
+
+
+@dataclass(frozen=True)
+class RegistrationContext:
+    """What one registration needs from the master: the wiring, not the rules.
+
+    Attributes:
+        lock: the master's queue lock; registration mutates the registry.
+        max_workers: live cap (`NodeLimits.max_registered_workers`).
+        session_max: how many live sessions a worker keeps.
+        forget_sec: silence after which a worker is forgotten.
+        requeue: `(worker_id, reason)` - return its tasks to the queue.
+        drop: `(worker_id)` - forget the worker's tasks and sessions.
+        reasons: translated texts for requeue/eviction (restarted, silent, keyless, idle).
+    """
+
+    lock: Any
+    max_workers: int
+    session_max: int
+    forget_sec: float
+    requeue: Any
+    drop: Any
+    reasons: dict
+
+
+def register(registry: "Workers", name, pubkey_hash, public_key, *,
+             verified: bool = False, ip: str | None = None,
+             ctx: RegistrationContext, now: float | None = None) -> dict:
+    """Register or reconnect a worker under the master's queue lock.
+
+    Args:
+        registry: the live registry (`app_workers()`).
+        name: the worker's chosen name (may be None).
+        pubkey_hash: sha256 of the worker key, when the registration was signed.
+        public_key: the key itself, when the worker sent it.
+        verified: the worker signed a one-time nonce (the HTTP path requires it).
+        ip: client address, stored for the acceptance quota.
+        ctx: lock, live limits, requeue/drop callbacks and translated reasons.
+        now: clock override for tests.
+    """
+    with ctx.lock:
+        return registry.register(
+            name, pubkey_hash, public_key, verified=verified, ip=ip,
+            now=time.time() if now is None else now,
+            max_workers=ctx.max_workers, session_max=ctx.session_max,
+            forget_sec=ctx.forget_sec, requeue=ctx.requeue, drop=ctx.drop,
+            reasons=ctx.reasons)
