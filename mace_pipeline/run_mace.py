@@ -31,7 +31,7 @@ SRC = os.path.join(PROJECT_ROOT, "src")
 sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
 
-import chain as chain_mod          # noqa: E402
+from dftnet import chain as chain_mod  # noqa: E402
 import find_minimum                 # noqa: E402
 import xyz_to_html                  # noqa: E402
 
@@ -63,6 +63,10 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             "geometry": geom,
             "energy": float(energy),
             "forces": dft.get("forces_ev_ang"),
+            # composition matters: a mono-element fallback silently turns a
+            # compound block into the wrong structure
+            "species": dft.get("species"),
+            "multiplicity": dft.get("multiplicity"),
             "seq": b["seq"],
         })
     return frames
@@ -81,7 +85,18 @@ def write_dataset(frames: list[dict], element: str, path: str):
     from ase.io import write
     atoms_list = []
     for fr in frames:
-        atoms = Atoms(symbols=[element] * len(fr["geometry"]),
+        n = len(fr["geometry"])
+        species = fr.get("species")
+        if species:
+            species = [str(x) for x in species]
+            if len(species) != n:
+                print(f"  ! frame seq {fr.get('seq')}: species {len(species)} "
+                      f"!= atoms {n} - skipped")
+                continue
+            symbols = species
+        else:
+            symbols = [element] * n
+        atoms = Atoms(symbols=symbols,
                       positions=np.asarray(fr["geometry"], dtype=float))
         atoms.info["REF_energy"] = float(fr["energy"])
         atoms.info["energy"] = float(fr["energy"])      # для чтения глазами
