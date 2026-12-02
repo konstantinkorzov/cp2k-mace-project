@@ -192,6 +192,29 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ---
 
+### 5.5 Block time and the adaptive schedule (draft v17)
+
+The history already has a per-block timestamp (`created_at`, part of `block_id`),
+but nothing checked it. v17 makes it consensus data:
+
+- a block's time must stay within one day of the previous block, strictly after
+  the median of the last 11, and no more than 2 hours ahead of the local clock;
+- the schedule stops being a function of height alone. The first 170 blocks keep
+  the v16 staircase (2, 3, 4, 5 atoms); afterwards the chain moves in epochs of
+  10 blocks and the expected `n` follows the measured block time: the cost of a
+  block grows about as `n^3`, so the rule predicts `T(m) = T * (m/n)^3` for the
+  neighbouring sizes and takes a step only when the neighbour is at least 15 %
+  closer to the 10-minute target (in log terms). A decrease needs two slow
+  epochs in a row, because cheaper work is the profitable direction to fake.
+
+This is difficulty adjustment for a network whose "difficulty" is the size of
+the molecule: more workers or faster hardware -> bigger clusters; a lone node
+sits at the floor of 2 atoms and accepts slower blocks.
+
+A block heavier than the schedule (`expected + 1`) is still valid - work done is
+never thrown away - but at most one step, and such blocks are left out of the
+epoch measurement so a generous miner cannot move the difficulty.
+
 ## 6. Registry
 
 ### 6.1 UTXO and integral units

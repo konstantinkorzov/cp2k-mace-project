@@ -5,6 +5,9 @@ a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. J
 storage format only (human-readable, convenient for debugging); it is not
 hashed.
 
+The next version - block time, adaptive atom count, acceptance of a harder block -
+is specified as a draft at the end: [Draft: protocol v17](#draft-protocol-v17-planned-not-implemented).
+
 Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
 ## Why
@@ -140,3 +143,62 @@ what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 - A new JSON field automatically enters the hash: `Wire` walks the whole
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
+
+## Draft: protocol v17 (planned, not implemented)
+
+Specification of the next version. Nothing here is in force: the live format is
+v16 above, and the code rejects v17 until the constants change.
+
+### 1. Block time
+
+The header already carries `created_at` (ISO 8601 UTC, seconds) and it is part
+of `block_id`; until v17 only its syntax is checked. v17 makes it the time
+source for consensus and validates it:
+
+- strictly later than the median of the last (up to) 11 block times;
+- within one day of the previous block: `prev - 86400 s <= created_at <= prev + 86400 s`;
+- at most 2 hours ahead of the local clock (clock-skew allowance, never a
+  schedule input).
+
+The master writes its own clock when it assembles a block, clamped up when the
+value is not strictly after the previous block. No new header field appears:
+the v16 field set stays, only the rules (and `version`) change.
+
+### 2. Adaptive atom count
+
+The schedule stops being a pure function of height after a bootstrap:
+
+- the bootstrap keeps the v16 schedule: heights 0-9 -> 2 atoms, 10-37 -> 3,
+  38-89 -> 4, 90-169 -> 5;
+- from height 170 the chain moves in epochs of 10 blocks. The expected `n` of an
+  epoch comes from the previous epoch: `T` is the mean inter-block time over
+  the blocks of that epoch whose `n` equals the expected value (intervals
+  between median-time-past values, each capped at 1200 s). Fewer than 6 such
+  blocks - the value is held;
+- candidates are `m` in `{n-1, n, n+1}` within `[2, 2000]`, with
+  `T(m) = T * (m/n)^3` (DFT cost grows about cubically) and
+  `d(m) = |ln(T(m)/600)|`. The epoch adopts `m` only if `d(m) <= 0.85 * d(n)`,
+  at most one step;
+- a decrease (`m = n-1`) also requires the same verdict for the epoch before;
+- the target is 600 s per block; at the floor (`n = 2`) the chain stays there.
+
+### 3. Acceptance of a harder block
+
+A block is accepted when `expected <= n <= expected+1`, never more: a verifier
+must not be forced into an unbounded CP2K run. Every check that depends on the
+size (state size, geometry, `nao`, forces) uses the block's own `n`; `dim` stays
+a function of height, so a `+1` block at a 2D height may simply not fit its cell.
+Blocks with `n != expected` do not enter the epoch measurement.
+
+### 4. Isolated atom energy in block 1
+
+Block 1 carries `e_isolated_atom: {element: eV}` in `dft.json` - one CP2K run
+per element of the composition (Cu, Fe; Al and O for Al2O3). The master
+recomputes it like any other number, and later frames take `E_binding` from it.
+The value is no longer a node-local cache.
+
+### 5. Compatibility
+
+`TX_VERSION` and `GEOM_VERSION` do not change; the header field set does not
+change either (time is the existing `created_at`); `BLOCK_VERSION` becomes 17.
+The chain is empty at the switch, so no migration is planned.
