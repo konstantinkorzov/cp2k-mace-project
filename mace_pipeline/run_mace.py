@@ -31,8 +31,10 @@ PROJECT_ROOT = os.path.dirname(HERE)
 SRC = os.path.join(PROJECT_ROOT, "src")
 sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "light"))
 
 from dftnet import chain as chain_mod  # noqa: E402
+import cache_frames                 # noqa: E402
 import find_minimum                 # noqa: E402
 import xyz_to_html                  # noqa: E402
 
@@ -332,6 +334,12 @@ def main():
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
     ap.add_argument("--element", default=None, help="переопределить элемент из конфига")
     ap.add_argument("--results-dir", default=None)
+    ap.add_argument("--cache", default=None,
+                    help="кэш лёгкого клиента (mace_pipeline/light/cache): "
+                         "кадры берутся из него, а не из локальных блоков")
+    ap.add_argument("--require-verified", action="store_true",
+                    help="брать только кадры с пересчитанными E/F "
+                         "(режим hash их не пересчитывает)")
     ap.add_argument("--output-dir", default=None)
     ap.add_argument("--model", default=None, help="готовая .model (пропустить обучение)")
     ap.add_argument("--skip-train", action="store_true")
@@ -367,9 +375,13 @@ def main():
     print(f"  output   : {cfg['output_dir']}")
     print("=" * 70)
 
-    frames = read_blocks(element, cfg["results_dir"])
+    if args.cache:
+        frames = cache_frames.load_cache_frames(
+            args.cache, element, require_verified=args.require_verified)
+    else:
+        frames = read_blocks(element, cfg["results_dir"])
     if not frames:
-        print("✗ В блокчейне нет кадров с geometry/energy — обучать не на чем")
+        print("✗ Нет кадров с geometry/energy — обучать не на чем")
         return 1
     formation_energies(frames, element)
     print(f"Кадров из блокчейна: {len(frames)} (блоки {frames[0]['seq']}..{frames[-1]['seq']})")

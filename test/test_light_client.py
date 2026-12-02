@@ -22,6 +22,7 @@ from dftnet.protocol.hashing import geometry_seed  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "mace_pipeline", "light"))
 import client  # noqa: E402
+import cache_frames  # noqa: E402
 
 RESULTS = []
 DIAM = 2.56
@@ -137,6 +138,19 @@ def main():
               m3["blocks"]["2"]["status"] == "bad"
               and any("dft_sha256" in p for p in m3["blocks"]["2"]["problems"]),
               m3["blocks"]["2"]["problems"][:1])
+
+        frames = cache_frames.load_cache_frames(cache, "Cu")
+        check("cache frames carry geometry, species and energy",
+              len(frames) == 2 and frames[0]["species"] == ["Cu", "Cu"]
+              and frames[0]["energy"] < 0 and frames[0]["seq"] == 1, frames[:1])
+        try:
+            cache_frames.load_cache_frames(cache, "Cu", require_verified=True)
+            check("require-verified refuses hash-only frames", False)
+        except SystemExit as e:
+            check("require-verified refuses hash-only frames", "кадров" in str(e), str(e)[:50])
+        frames_bad = cache_frames.load_cache_frames(cache2, "Cu")
+        check("rejected blocks never reach the dataset",
+              len(frames_bad) == 1 and frames_bad[0]["seq"] == 1)
 
         fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
         res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),

@@ -37,5 +37,18 @@ A head change at the same height triggers a full re-verification of the cache.
 If two masters disagree on the head, the client warns and continues with the
 first - data may be stale, and that is visible in the manifest.
 
-Next steps: `--verify-sample`, a dataset exporter for `run_mace.py`, and
-reorg-aware pruning by block_id.
+## Training on the cache
+
+```
+python3 mace_pipeline/run_mace.py --element Cu --cache mace_pipeline/light/cache
+```
+
+`cache_frames.load_cache_frames()` turns cache blocks into the same frames
+`read_blocks` produces (geometry, energy, forces, species, multiplicity, seed,
+plus what E_form needs); blocks with status != "ok" never reach the dataset.
+`--require-verified` keeps only frames whose E/F were recomputed - at the hash
+level there are none yet, so it refuses instead of silently training on
+unverified numbers.
+
+Next steps: `--verify-sample` (blob download + CP2K recompute, sets
+physics_verified=true) and reorg-aware pruning by block_id.
