@@ -53,8 +53,26 @@ def find_fork_ancestor(cfg: dict, chain: Any, peer: str, local_height: int, *,
     return None
 
 
+def branch_schedule(cfg: dict, chain: Any, ancestor: int) -> tuple[
+        consensus.Schedule, list[int], int | None]:
+    """Schedule and time context of the local prefix before a branch.
+
+    The branch blocks are recorded on top of it as they are checked, so the
+    expected size of a branch block follows the BRANCH's times: after block 170
+    the same height of another history may require another n.
+
+    Returns (schedule, median-time window, previous block time).
+    """
+    prefix = chain.block_times(cfg["output_dir"])[:max(0, int(ancestor))]
+    sched = consensus.Schedule(int(cfg.get("formula_size") or 1))
+    for created, n_atoms in prefix:
+        sched.record(created, n_atoms)
+    window = [t for t, _n in prefix][-consensus.V17_MTP_WINDOW:]
+    return sched, window, (window[-1] if window else None)
+
+
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
-                    branch: list, *, fetch_blob: Callable, expected_n: Callable,
+                    branch: list, *, fetch_blob: Callable,
                     blobs: Any) -> None:
     """Reorg phase 1: download blobs and verify the branch WITHOUT rollback.
 
@@ -68,12 +86,9 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     prev = chain.previous_hash(element_dir, start)
     td = tempfile.mkdtemp(prefix="precheck_")
     fetched: list[str] = []
-    # v17 block times come from the BRANCH, not from the local chain above the
-    # ancestor: the first branch block follows the ancestor, the rest follow
-    # each other. The 11-block median window starts with the local prefix.
-    known = [t for t, _n in chain.block_times(element_dir)[:int(ancestor)]]
-    window = known[-consensus.V17_MTP_WINDOW:]
-    prev_time = window[-1] if window else None
+    # v17: times AND sizes come from the branch above the ancestor - the first
+    # branch block follows the ancestor, the rest follow each other.
+    sched, window, prev_time = branch_schedule(cfg, chain, ancestor)
     try:
         for seq, data in branch:
             path = os.path.join(td, f"{seq}.zip")
@@ -85,7 +100,7 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             # n_atoms comes from a foreign header: without a gate a peer picks both
             # the download limit and the O(n^2) geometry (audit 16, H-01). Compare
             # with the schedule BEFORE blob and verify_block.
-            want_n = expected_n(seq)
+            want_n = sched.n_at(seq - 1)
             if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
                 raise RuntimeError(f"block {seq}: n_atoms {n_atoms} outside "
                                    f"1..{consensus.MAX_N_ATOMS}")
@@ -108,6 +123,10 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             if branch_time is not None:
                 prev_time = branch_time
                 window = (window + [branch_time])[-consensus.V17_MTP_WINDOW:]
+            # The branch block joins the schedule: the next one is measured
+            # against the BRANCH's history.
+            sched.record(branch_time if branch_time is not None
+                         else (prev_time or 0), n_atoms)
             # Outputs are needed by the next branch block (UTXO grows along the way).
             chain._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                              height=seq, n_atoms=n_atoms)

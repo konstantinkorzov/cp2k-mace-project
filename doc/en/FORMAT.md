@@ -180,7 +180,9 @@ The schedule stops being a pure function of height after a bootstrap:
 - candidates are `m` in `{n-1, n, n+1}` within `[2, 2000]`, with
   `T(m) = T * (m/n)^3` (DFT cost grows about cubically) and
   `d(m) = |ln(T(m)/600)|`. The epoch adopts `m` only if `d(m) <= 0.85 * d(n)`,
-  at most one step;
+  at most one step. A branch is checked by ITS OWN times and sizes: the local
+  prefix is recorded into the schedule first, then every branch block as it
+  passes, so the expected size at a branch height follows the branch history;
 - a decrease (`m = n-1`) also requires the same verdict for the epoch before;
 - the target is 600 s per block; at the floor (`n = 2`) the chain stays there.
 

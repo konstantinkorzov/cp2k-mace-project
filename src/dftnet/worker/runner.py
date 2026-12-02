@@ -327,7 +327,9 @@ def _failure_kind(res: dict) -> str:
     return "cp2k"
 
 
-def compute_isolated_atoms(spec, cfg: dict, logger):
+def compute_isolated_atoms(spec: list | None, cfg: dict, logger
+                           ) -> tuple[dict[str, float] | None,
+                                    tuple[str, str] | None]:
     """One CP2K run per element of the composite block-1 task.
 
     Returns (map, problem): problem is None on success or (kind, text).

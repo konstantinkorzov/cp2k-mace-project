@@ -6825,6 +6825,38 @@ def e_iso_block1_tests():
           and calls == ["Al", "O"], (m, prob, calls))
 
 
+def reorg_v17_tests():
+    print("\n--- 64. v17 branches: the size follows the branch's times ---")
+    C = chain.consensus
+
+    class _Prefix:
+        def __init__(self, spacing, count):
+            self.spacing = spacing
+            self.count = count
+
+        def block_times(self, _dir):
+            t = 1_700_000_000
+            out = []
+            for h in range(self.count):
+                out.append((t, C.stage_for_height(h)["n_atoms"]))
+                t += self.spacing
+            return out
+
+    pcfg = {"formula_size": 1, "output_dir": "/nonexistent/prefix"}
+    sched, window, prev = reorg.branch_schedule(
+        pcfg, _Prefix(1200, 170), 170)
+    check("v17 branch: a slow prefix lowers the size",
+          sched.n_at(170) == 4, sched.n_at(170))
+    check("v17 branch: the window is the last 11 prefix times",
+          len(window) == 11 and prev == 1_700_000_000 + 169 * 1200,
+          (len(window), prev))
+
+    fast, _, _ = reorg.branch_schedule(
+        pcfg, _Prefix(1, 170), 170)
+    check("v17 branch: a fast prefix holds the size",
+          fast.n_at(170) == 5, fast.n_at(170))
+
+
 def startup_smoke_tests():
     print("\n--- 61. Startup gates moved to src/master/startup.py ---")
     tmp = tempfile.mkdtemp(prefix="startup_")
@@ -6910,6 +6942,7 @@ TEST_GROUPS = (
     registration_guard_tests,
     startup_smoke_tests,
     e_iso_block1_tests,
+    reorg_v17_tests,
     schedule_v17_tests,
 )
 

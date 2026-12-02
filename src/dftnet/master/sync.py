@@ -14,7 +14,7 @@ from .. import chain as chain_handle
 from ..core import log
 from ..core import reasons as rc
 from . import blobs as blobs_mod
-from . import frames, peer_budget, peer_http, reorg, taskqueue
+from . import frames, peer_budget, peer_http, reorg
 
 
 def is_fork_conflict(text: str) -> bool:
@@ -250,9 +250,6 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     chain lock serialises reorg with block writing in submit-result. The branch
     is downloaded BEFORE the lock - the network under the lock freezes both.
     """
-    def expected_n(seq: int) -> int:
-        """Cluster size for a height by the schedule (same as task issuance)."""
-        return int(taskqueue.stage_for_height(max(0, int(seq) - 1), cfg)["n_atoms"])
     element_dir = cfg["output_dir"]
     log.event(f"[Reorg] branch of {peer} is longer: common ancestor {ancestor}, "
               f"catching up to {remote}",
@@ -292,7 +289,6 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     try:
         reorg.precheck_branch(cfg, chain_handle, peer, ancestor, branch,
                                   fetch_blob=fetch_blob,
-                                  expected_n=expected_n,
                                   blobs=blobs_mod.app_blobs())
     except Exception as e:  # noqa: BLE001
         bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
