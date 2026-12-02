@@ -40,7 +40,7 @@ Everything runs inside the runtime container (numpy/torch/mace live there; the
 container needs no CP2K for these):
 
 ```
-make test           # 898 offline checks + attack suite + all ratchets (~30 s)
+make test           # offline checks + attack suite + all ratchets (~30 s)
 make test-list      # groups you can run alone
 make test-only ONLY=peer,reorg
 make audit          # adversarial suite: SSRF, reorg, quotas, limits
