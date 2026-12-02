@@ -36,7 +36,6 @@ import secrets
 import shutil
 import signal
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -85,6 +84,7 @@ from dftnet.master import (
     config_load,
     frames,
     mempool,
+    peer_blocks,
     peer_budget,
     peer_http,
     quotas,
@@ -1826,11 +1826,6 @@ def _block_max_bytes() -> int:
     """Hard cap on a peer block: unpacked limit is separate, this is the wire size."""
     return BLOCK_MAX_MB * 1024 * 1024
 
-def _expected_n_atoms(seq: int) -> int:
-    """Cluster size for height seq by the schedule (consensus)."""
-    return int(taskqueue.stage_for_height(max(0, seq - 1), CONFIG)["n_atoms"])
-
-
 def _peer_run(peer: str, seq: int, coords, raw_wfn: str, run_cfg: dict) -> dict:
     """One CP2K recomputation of a peer block: shared slot, node-wide budget.
 
@@ -1857,111 +1852,18 @@ def _peer_run(peer: str, seq: int, coords, raw_wfn: str, run_cfg: dict) -> dict:
 
 def _accept_peer_block(peer: str, seq: int, head: str,
                        block_bytes: bytes) -> tuple[bool, list[str]]:
-    """Checks a foreign block locally: structure/signatures, then DFT recomputation.
+    """Checks a foreign block locally (see dftnet.master.peer_blocks).
 
-    The blob is written via .part and deleted if the block is not accepted: otherwise
-    a peer fills the disk with garbage state files (up to restart_max_mb each).
+    The context is built per call, so a test that replaces `_fetch_blob`,
+    `_peer_run` or `_bad_peer` affects the next rejection without re-wiring.
     """
-    element_dir = CONFIG["output_dir"]
-    blocks_dir = chain_mod.blocks_dir(element_dir)
-    os.makedirs(blocks_dir, exist_ok=True)
-
-    with tempfile.TemporaryDirectory(prefix="peer_block_", dir=element_dir) as td:
-        path = os.path.join(td, f"peer_{seq}.zip")
-        with open(path, "wb") as f:
-            f.write(block_bytes)
-
-        try:
-            header, dft, _txs, _names = chain_mod.read_block(path)
-        except Exception as e:  # noqa: BLE001
-            return False, [f"block is unreadable: {e}"]
-
-        sha = header.get("state_sha256")
-        if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
-            return False, ["missing/invalid state_sha256"]
-
-        # The block name is built only from the CONSENSUS n_atoms for this height:
-        # a foreign n_atoms gave a second name with the same seq and broke the chain.
-        expected_n = _expected_n_atoms(seq)
-        problems = block_assembly.peer_header_problems(element_dir, CONFIG,
-                                                       header, seq, expected_n)
-        if problems:
-            return False, problems[:3]
-
-        # Non-numeric/non-finite values - before blob download and DFT:
-        # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
-        # No honest CP2K produces that -> quarantine.
-        bad_numbers = chain_mod.dft_number_problems(dft)
-        if bad_numbers:
-            _bad_peer(peer, bad_numbers[0])
-            return False, bad_numbers[:3]
-        if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
-            return False, [f"a block with seq {seq} already exists"]
-
-        blob_path = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
-        created_blob = False
-        accepted = False
-        try:
-            if not os.path.exists(blob_path):
-                if _fetch_blob(peer, sha, expected_n) is None:
-                    return False, [f"peer did not give blob {sha[:12]}..."]
-                created_blob = True
-
-            v = chain_mod.verify_block(element_dir, path,
-                                       expected_seq=seq, expected_prev=head,
-                                       parsed=(header, dft, _txs, _names))
-            if not v["ok"]:
-                return False, v["problems"][:4]
-
-            # The blob on disk may be gzip (store_blob compresses if it saves >=5%).
-            # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does not
-            # converge and ANY peer block is rejected - a two-master network never syncs.
-            # materialize_blob returns the path to the uncompressed file (or the same one).
-            try:
-                res = acceptance.peer_recompute(
-                    CONFIG, chain_mod, dft, header, element_dir=element_dir,
-                    expected_n=expected_n,
-                    verify=lambda coords, raw, run_cfg: _peer_run(
-                        peer, seq, coords, raw, run_cfg))
-            except chain_mod.BlobTooBig as e:
-                _bad_peer(peer, f"state blob: {e}")
-                return False, [f"state blob: {e}"]
-            except _VerifyBusy as busy:
-                return False, [f"busy: {busy}"]
-            if not res.get("ok"):
-                _bad_peer(peer, f"DFT check: {res.get('reason')}")
-                return False, [f"DFT check: {res.get('reason')}"]
-
-            problems, bad = acceptance.recompute_mismatch(
-                dft, res, e_iso=CONFIG.get("e_isolated_atom"),
-                expected_n=expected_n,
-                tol_energy_ev=consensus.peer_tol_energy_ev(expected_n),
-                tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG)
-            if problems:
-                if bad:
-                    _bad_peer(peer, bad)
-                return False, problems
-
-            problems = block_assembly.write_peer_block(
-                CONFIG, chain_mod, path, blocks_dir, seq, expected_n, CHAIN_LOCK)
-            if problems:
-                return False, problems
-            accepted = True
-            _BLOBS.mark_used(header.get("state_path"))
-            try:
-                frames.export_from_chain(CONFIG, chain_mod, [seq])
-            except Exception as e:  # noqa: BLE001
-                print(f"[Master] ! frame export of block {seq}: {e}")
-            print(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
-                  f"(E={res['energy_ev']:.6f} eV), block written")
-            return True, []
-        finally:
-            # Do not delete at once: the block may have been written by a parallel sync
-            # (audit 12, M-04). Schedule deferred deletion: the GC removes it after
-            # BLOB_PENDING_SEC if no block references the file
-            # (audit 15, H-01).
-            if created_blob and not accepted:
-                _BLOBS.schedule_delete(header.get("state_path"))
+    return peer_blocks.accept_peer_block(
+        peer, seq, head, block_bytes,
+        ctx=peer_blocks.PeerBlockContext(
+            cfg=CONFIG, chain_lock=CHAIN_LOCK, bad_peer=_bad_peer,
+            fetch_blob=_fetch_blob, peer_run=_peer_run, blobs=_BLOBS,
+            verify_busy=_VerifyBusy, tol_prop=PEER_TOL_PROP,
+            tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG))
 
 
 def sha256_bytes(data: bytes) -> str:

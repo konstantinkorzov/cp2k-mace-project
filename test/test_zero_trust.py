@@ -85,6 +85,18 @@ def sq_refund(worker_id, size, ip=None):
     state_quota.refund(state_q, worker_id, size, ip=ip)
 
 
+
+def accept_peer(peer, seq, head, data):
+    """A peer block through the module, wired the way the master wires it."""
+    return peer_blocks.accept_peer_block(
+        peer, seq, head, data,
+        ctx=peer_blocks.PeerBlockContext(
+            cfg=app_cfg, chain_lock=main.CHAIN_LOCK, bad_peer=main._bad_peer,
+            fetch_blob=main._fetch_blob, peer_run=main._peer_run,
+            blobs=main._BLOBS, verify_busy=main._VerifyBusy,
+            tol_prop=main.PEER_TOL_PROP,
+            tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -1694,7 +1706,7 @@ def audit3_tests():
         with open(bpath, "rb") as f:
             block_bytes = f.read()
         os.remove(bpath)     # a "foreign" block arrives on an empty chain
-        ok, why = main._accept_peer_block("http://127.0.0.1:1", 1,
+        ok, why = accept_peer("http://127.0.0.1:1", 1,
                                           chain.ZERO_HASH, block_bytes)
         check("F1: a peer block with a compressed blob is accepted", ok, why[:2])
         check("F1: CP2K received the UNPACKED wfn", seen.get("gz") is False, seen)
@@ -2436,7 +2448,7 @@ def audit4_tests():
 
         bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = forces(0.10)
-        ok, why = main._accept_peer_block("http://peer1:8000", 1,
+        ok, why = accept_peer("http://peer1:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("M1: tinted forces rejected",
               not ok and any("forces" in w for w in why), why[:2])
@@ -2444,7 +2456,7 @@ def audit4_tests():
               "http://peer1:8000" in bad_peers, list(bad_peers))
 
         cp2k_runner.verify_state_from_wfn = forces(0.0)
-        ok, why = main._accept_peer_block("http://peer2:8000", 1,
+        ok, why = accept_peer("http://peer2:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("forces matching the recompute are accepted", ok, why[:2])
         for b in chain.list_blocks(edir):
@@ -2464,7 +2476,7 @@ def audit4_tests():
         data1b = open(p1b, "rb").read()
         os.remove(p1b)
         cp2k_runner.verify_state_from_wfn = forces(0.0)
-        ok, why = main._accept_peer_block("http://peer9:8000", 1,
+        ok, why = accept_peer("http://peer9:8000", 1,
                                           chain.ZERO_HASH, data1b)
         check("v9: a block of another build is accepted by numbers", ok, why[:2])
         for b in chain.list_blocks(edir):
@@ -2481,7 +2493,7 @@ def audit4_tests():
                     "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]]}
 
         cp2k_runner.verify_state_from_wfn = capture
-        ok, why = main._accept_peer_block("http://peer7:8000", 1,
+        ok, why = accept_peer("http://peer7:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("H2: block species passed to CP2K on acceptance",
               ok and seen_cfg.get("species") == ["Cu", "Cu"],
@@ -2582,7 +2594,7 @@ def audit4_tests():
         bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = lambda *a, **k: {"ok": False,
                                                              "reason": "SCF"}
-        ok, why = main._accept_peer_block("http://peer3:8000", 1,
+        ok, why = accept_peer("http://peer3:8000", 1,
                                           chain.ZERO_HASH, data1)
         check("M3: a DFT refusal quarantines the peer",
               (not ok) and "http://peer3:8000" in bad_peers, why[:2])
@@ -2880,7 +2892,7 @@ def audit5_tests():
 
         bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_energy
-        ok, why = main._accept_peer_block("http://nan1:8000", 2, head1,
+        ok, why = accept_peer("http://nan1:8000", 2, head1,
                                           block2(2.56, {"energy_ev": nan}, 11))
         check("H5: a peer block with NaN energy is not accepted",
               (not ok) and any("energy_ev" in w for w in why), why[:2])
@@ -2889,14 +2901,14 @@ def audit5_tests():
 
         bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_forces
-        ok, why = main._accept_peer_block(
+        ok, why = accept_peer(
             "http://nan2:8000", 2, head1,
             block2(2.56, {"forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}, 12))
         check("H5: a peer block with NaN in forces is not accepted",
               (not ok) and any("forces of atom" in w for w in why), why[:2])
 
         bad_peers.clear()
-        ok, why = main._accept_peer_block(
+        ok, why = accept_peer(
             "http://nan3:8000", 2, head1,
             block2(2.56, {"homo_lumo_gap_ev": nan}, 13))
         check("H5: a peer block with NaN in gap is not accepted",
@@ -2905,7 +2917,7 @@ def audit5_tests():
         # ---------- M1: a foreign diameter is a refusal on acceptance, not in verify_chain ----------
         bad_peers.clear()
         cp2k_runner.verify_state_from_wfn = nan_energy   # must not reach here
-        ok, why = main._accept_peer_block("http://diam:8000", 2, head1,
+        ok, why = accept_peer("http://diam:8000", 2, head1,
                                           block2(2.9, {}, 14))
         check("M1: a peer block with a foreign atom_diameter is not accepted",
               (not ok) and any("atom_diameter" in w for w in why), why[:2])
@@ -3707,7 +3719,7 @@ def audit6_tests():
                             "atom_diameter": 2.56})
         bad_peers.clear()
         try:
-            ok, why = main._accept_peer_block("http://diam6:8000", 1,
+            ok, why = accept_peer("http://diam6:8000", 1,
                                               chain.ZERO_HASH, data29)
         finally:
             app_cfg.update(saved_cfg)
@@ -6287,7 +6299,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification
+    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks
     global TaskResult, TxSubmit, WorkerRegistration
     import main
 
@@ -6299,6 +6311,7 @@ def run(argv: list[str] | None = None) -> int:
         config_load,
         frames,
         mempool,
+        peer_blocks,
         peer_budget,
         peer_http,
         peers,
