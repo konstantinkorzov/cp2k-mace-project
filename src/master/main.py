@@ -507,17 +507,11 @@ def _load_id_set(path):
 STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 
 
-# Quota floors for state uploads. The limits themselves are computed by
-# _state_limits() from max_state_bytes(n): at n >= 724 the fixed 2 GiB is less
-# than ONE honest state, and the worker got a 413 on a valid file (audit 20,
-# H-02). Env MASTER_STATE_QUOTA_* / MASTER_INCOMING_MAX_BYTES sets the floor.
-STATE_QUOTA_BYTES_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR", 2 * 1024 ** 3)
-# Registration is free, so a per-worker quota is no quota: an IP and node
-# budget is needed, otherwise 200 workers from one machine flood the disk
-# (audit 8, M3).
-STATE_QUOTA_PER_IP_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR", 4 * 1024 ** 3)
-STATE_QUOTA_TOTAL_HOUR = node_policy.env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR", 16 * 1024 ** 3)
-INCOMING_MAX_BYTES = node_policy.env_bytes("MASTER_INCOMING_MAX_BYTES", 4 * 1024 ** 3)
+# Quota floors for state uploads. The limits themselves are computed from
+# max_state_bytes(n): at n >= 724 a fixed 2 GiB is less than ONE honest state,
+# and the worker got a 413 on a valid file (audit 20, H-02). The floors are env
+# settings on NodeLimits (`LIMITS.state_floors()`), not cluster config: they
+# describe this node's disk.
 # Fresh uploads are not evicted: /submit-state and /submit-result are minutes
 # apart, and a removed file breaks honest acceptance.
 INCOMING_MIN_AGE_SEC = 1800
@@ -528,29 +522,28 @@ _STATE_QUOTA = state_quota.app_state_quota()
 
 def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
     """(worker, IP, node, incoming) floors raised by max_state_bytes(n)."""
-    return state_quota.limits(
-        n_atoms,
-        (STATE_QUOTA_BYTES_HOUR, STATE_QUOTA_PER_IP_HOUR,
-         STATE_QUOTA_TOTAL_HOUR, INCOMING_MAX_BYTES))
+    return state_quota.limits(n_atoms, LIMITS.state_floors())
 
 
 def _state_quota_left(worker_id: str, ip: str | None = None,
                       n_atoms: int | None = None) -> int:
     """How many bytes may still be uploaded (minimum of the three windows)."""
-    return _STATE_QUOTA.left(worker_id, ip, _state_limits(n_atoms)[:3])
+    return state_quota.left(_STATE_QUOTA, worker_id, ip=ip,
+                            floors=LIMITS.state_floors(), n_atoms=n_atoms)
 
 
 def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> None:
     """Return an unused quota reservation."""
-    _STATE_QUOTA.refund(worker_id, size, ip)
+    state_quota.refund(_STATE_QUOTA, worker_id, size, ip=ip)
 
 
 def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                     dry_run: bool = False,
                     n_atoms: int | None = None) -> bool:
     """Three hourly windows: worker, IP and the whole node."""
-    return _STATE_QUOTA.ok(worker_id, size, ip, _state_limits(n_atoms)[:3],
-                           dry_run=dry_run)
+    return state_quota.check(_STATE_QUOTA, worker_id, size, ip=ip,
+                             floors=LIMITS.state_floors(), n_atoms=n_atoms,
+                             dry_run=dry_run)
 
 
 
@@ -558,7 +551,7 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
 
 
 
-def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
+def _incoming_trim(max_bytes: int | None = None,
                    min_age: float = INCOMING_MIN_AGE_SEC) -> int:
     """Deletes OLD uploads until the directory fits the limit.
 
@@ -566,6 +559,8 @@ def _incoming_trim(max_bytes: int = INCOMING_MAX_BYTES,
     submit-result take minutes, and evicting a "fresh" file
     breaks honest acceptance (audit 8, M3).
     """
+    if max_bytes is None:
+        max_bytes = LIMITS.incoming_max_bytes
     d = state_files.incoming_dir(CONFIG["output_dir"])
     now = time.time()
     files = []

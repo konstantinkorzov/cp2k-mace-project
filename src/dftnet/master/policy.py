@@ -8,7 +8,7 @@ live config on every call, so a restart or an admin change is picked up.
 """
 
 import os
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any
 
 from ..core import log
@@ -184,6 +184,23 @@ class NodeLimits:
     chain_read_per_min: int
     peers_per_min: int
 
+    # Floors for state-upload quotas. Unlike the cluster limits these come from
+    # the environment only (the disk of this node, not a network decision), and
+    # `resolve_limits` does not carry them, so they default from env at
+    # construction and survive `update()`.
+    state_quota_bytes_hour: int = field(
+        default_factory=lambda: env_bytes("MASTER_STATE_QUOTA_BYTES_HOUR",
+                                          2 * 1024 ** 3))
+    state_quota_per_ip_hour: int = field(
+        default_factory=lambda: env_bytes("MASTER_STATE_QUOTA_PER_IP_HOUR",
+                                          4 * 1024 ** 3))
+    state_quota_total_hour: int = field(
+        default_factory=lambda: env_bytes("MASTER_STATE_QUOTA_TOTAL_HOUR",
+                                          16 * 1024 ** 3))
+    incoming_max_bytes: int = field(
+        default_factory=lambda: env_bytes("MASTER_INCOMING_MAX_BYTES",
+                                          4 * 1024 ** 3))
+
     @classmethod
     def from_mapping(cls, values: dict) -> "NodeLimits":
         """Build from `resolve_limits()`: extra keys (auto, execution) are ignored."""
@@ -211,6 +228,11 @@ class NodeLimits:
             new_total=self.new_key_total_per_hour,
             new_ip=self.new_key_ip_per_hour,
         )
+
+    def state_floors(self) -> tuple[int, int, int, int]:
+        """(worker, IP, node, incoming) hourly floors for state uploads."""
+        return (self.state_quota_bytes_hour, self.state_quota_per_ip_hour,
+                self.state_quota_total_hour, self.incoming_max_bytes)
 
 
 _LIMITS: "NodeLimits | None" = None

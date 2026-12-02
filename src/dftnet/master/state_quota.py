@@ -137,3 +137,26 @@ _APP_STATE_QUOTA = StateQuota()
 def app_state_quota() -> StateQuota:
     """The single byte-quota bookkeeping of this master."""
     return _APP_STATE_QUOTA
+
+
+def check(quota: StateQuota, worker_id: str, size: int, *, ip: str | None = None,
+          floors: tuple, n_atoms: int | None = None, dry_run: bool = False) -> bool:
+    """Does an upload of `size` bytes fit the three windows right now?
+
+    Floors and `max_state_bytes(n)` become the hourly windows here, so the entry
+    point and the tests ask the same question with the same arithmetic.
+    """
+    return quota.ok(worker_id, size, ip, limits(n_atoms, floors)[:3],
+                    dry_run=dry_run)
+
+
+def left(quota: StateQuota, worker_id: str, *, ip: str | None = None,
+         floors: tuple, n_atoms: int | None = None) -> int:
+    """How many bytes may still be uploaded (minimum of the three windows)."""
+    return quota.left(worker_id, ip, limits(n_atoms, floors)[:3])
+
+
+def refund(quota: StateQuota, worker_id: str, size: int, *,
+           ip: str | None = None) -> None:
+    """Return an unused reservation to the windows."""
+    quota.refund(worker_id, size, ip)

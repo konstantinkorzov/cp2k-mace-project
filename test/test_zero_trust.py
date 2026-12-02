@@ -64,6 +64,27 @@ def quota_ok(worker_id, kind="normal"):
                             limits=limits.quota_limits())
 
 
+
+def sq_limits(n_atoms=None):
+    """Hourly byte windows for state uploads, floors from the live limits."""
+    return state_quota.limits(n_atoms, limits.state_floors())
+
+
+def sq_ok(worker_id, size, ip=None, dry_run=False, n_atoms=None):
+    return state_quota.check(state_q, worker_id, size, ip=ip,
+                             floors=limits.state_floors(), n_atoms=n_atoms,
+                             dry_run=dry_run)
+
+
+def sq_left(worker_id, ip=None, n_atoms=None):
+    return state_quota.left(state_q, worker_id, ip=ip,
+                            floors=limits.state_floors(), n_atoms=n_atoms)
+
+
+def sq_refund(worker_id, size, ip=None):
+    state_quota.refund(state_q, worker_id, size, ip=ip)
+
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -1722,8 +1743,8 @@ def audit3_tests():
         # ---------- F4: quotas and incoming trimming ----------
         state_q.hits.clear()
         check("F4: the per-worker quota is enforced",
-              main._state_quota_ok("w1", main.STATE_QUOTA_BYTES_HOUR - 10)
-              and not main._state_quota_ok("w1", 100))
+              sq_ok("w1", limits.state_quota_bytes_hour - 10)
+              and not sq_ok("w1", 100))
         d = state_files.incoming_dir(app_cfg["output_dir"])
         for i in range(3):
             p = os.path.join(d, f"old{i}.wfn")
@@ -1862,11 +1883,11 @@ def audit11_tests():
     state_q.ip_hits.clear()
     state_q.total.clear()
     w = "worker-quota"
-    ok1 = main._state_quota_ok(w, 100, dry_run=True)
-    ok2 = main._state_quota_ok(w, 100, dry_run=True)
+    ok1 = sq_ok(w, 100, dry_run=True)
+    ok2 = sq_ok(w, 100, dry_run=True)
     check("F-06: dry_run does not charge the quota", ok1 and ok2)
-    ok3 = main._state_quota_ok(w, 100)
-    ok4 = main._state_quota_ok(w, 100)
+    ok3 = sq_ok(w, 100)
+    ok4 = sq_ok(w, 100)
     check("F-06: a real check charges", ok3 and ok4,
           (ok3, ok4))
 
@@ -2125,7 +2146,7 @@ def audit15_tests():
     state_q.hits.clear()
     state_q.ip_hits.clear()
     state_q.total.clear()
-    left = main._state_quota_left("w-left", "10.0.0.9")
+    left = sq_left("w-left", "10.0.0.9")
     check("M-02: the state quota remainder > 0", left > 0, left)
 
 
@@ -2167,15 +2188,15 @@ def audit16_tests():
     state_q.ip_hits.clear()
     state_q.total.clear()
     w, ip = "w-res", "10.9.9.9"
-    left0 = main._state_quota_left(w, ip)
+    left0 = sq_left(w, ip)
     check("L-02: the reserve is charged immediately",
-          main._state_quota_ok(w, 1000, ip=ip)
-          and main._state_quota_left(w, ip) == left0 - 1000,
-          (left0, main._state_quota_left(w, ip)))
-    main._state_quota_refund(w, 1000, ip)
+          sq_ok(w, 1000, ip=ip)
+          and sq_left(w, ip) == left0 - 1000,
+          (left0, sq_left(w, ip)))
+    sq_refund(w, 1000, ip)
     check("L-02: an unused reserve is returned",
-          main._state_quota_left(w, ip) == left0,
-          main._state_quota_left(w, ip))
+          sq_left(w, ip) == left0,
+          sq_left(w, ip))
 
 
 def audit17_tests():
@@ -4276,31 +4297,31 @@ def audit8_tests():
               chain.utxo_set(d1) == chain.utxo_set_files(d1))
 
         # ---------- M3: /submit-state budgets ----------
-        saved_q = (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
-                   main.STATE_QUOTA_TOTAL_HOUR)
+        saved_q = (limits.state_quota_bytes_hour, limits.state_quota_per_ip_hour,
+                   limits.state_quota_total_hour)
         try:
             state_q.hits.clear()
             state_q.ip_hits.clear()
             state_q.total.clear()
-            main.STATE_QUOTA_BYTES_HOUR = 10 ** 9
-            main.STATE_QUOTA_PER_IP_HOUR = 100
-            main.STATE_QUOTA_TOTAL_HOUR = 10 ** 9
+            limits.state_quota_bytes_hour = 10 ** 9
+            limits.state_quota_per_ip_hour = 100
+            limits.state_quota_total_hour = 10 ** 9
             check("M3: the per-IP quota works",
-                  main._state_quota_ok("w1", 60, ip="10.0.0.1")
-                  and not main._state_quota_ok("w2", 60, ip="10.0.0.1"))
+                  sq_ok("w1", 60, ip="10.0.0.1")
+                  and not sq_ok("w2", 60, ip="10.0.0.1"))
             check("M3: another IP is not affected",
-                  main._state_quota_ok("w3", 60, ip="10.0.0.2"))
+                  sq_ok("w3", 60, ip="10.0.0.2"))
             state_q.hits.clear()
             state_q.ip_hits.clear()
             state_q.total.clear()
-            main.STATE_QUOTA_PER_IP_HOUR = 10 ** 9
-            main.STATE_QUOTA_TOTAL_HOUR = 100
+            limits.state_quota_per_ip_hour = 10 ** 9
+            limits.state_quota_total_hour = 100
             check("M3: the node budget works",
-                  main._state_quota_ok("w4", 60)
-                  and not main._state_quota_ok("w5", 60))
+                  sq_ok("w4", 60)
+                  and not sq_ok("w5", 60))
         finally:
-            (main.STATE_QUOTA_BYTES_HOUR, main.STATE_QUOTA_PER_IP_HOUR,
-             main.STATE_QUOTA_TOTAL_HOUR) = saved_q
+            (limits.state_quota_bytes_hour, limits.state_quota_per_ip_hour,
+             limits.state_quota_total_hour) = saved_q
             state_q.hits.clear()
             state_q.ip_hits.clear()
             state_q.total.clear()
@@ -6124,7 +6145,7 @@ def audit20_tests():
 
         # ---------- H-02: /submit-state quotas from the state size ----------
         one1000 = chain.consensus.max_state_bytes(1000)
-        lim = main._state_limits(1000)
+        lim = sq_limits(1000)
         check("H-02: state n=1000 is larger than the old 2 GiB quota",
               one1000 > 2 * 1024 ** 3, one1000)
         check("H-02: the worker quota holds state n=1000",
@@ -6134,18 +6155,18 @@ def audit20_tests():
         check("H-02: the node holds several states n=1000",
               lim[2] >= 2 * one1000, lim[2])
         check("H-02: without a size the old floors apply",
-              main._state_limits()[0] == main.STATE_QUOTA_BYTES_HOUR
-              and main._state_limits()[3] == main.INCOMING_MAX_BYTES)
+              sq_limits()[0] == limits.state_quota_bytes_hour
+              and sq_limits()[3] == limits.incoming_max_bytes)
 
         state_q.hits.clear()
         state_q.ip_hits.clear()
         state_q.total.clear()
         try:
-            ok1 = main._state_quota_ok("w-h02", one1000, ip="10.7.7.7",
+            ok1 = sq_ok("w-h02", one1000, ip="10.7.7.7",
                                        n_atoms=1000)
-            ok2 = main._state_quota_ok("w-h02", one1000, ip="10.7.7.7",
+            ok2 = sq_ok("w-h02", one1000, ip="10.7.7.7",
                                        n_atoms=1000)
-            ok3 = main._state_quota_ok("w-h02", 1, ip="10.7.7.7",
+            ok3 = sq_ok("w-h02", 1, ip="10.7.7.7",
                                        n_atoms=1000)
             check("H-02: state n=1000 passes the budget", ok1)
             check("H-02: a repeat in the same hour passes too", ok2)
@@ -6266,7 +6287,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, blobs, acceptance, frames, verification
+    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification
     global TaskResult, TxSubmit, WorkerRegistration
     import admin_routes
     import chain_routes
