@@ -45,10 +45,10 @@ from ..protocol.tx import (
 )
 from . import index as chain_index
 from . import schedule as chain_schedule
-from .queries import list_blocks
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
+from .queries import list_blocks
 from .store import _block_id_of_file, read_block, read_header
 
 VERIFIED_MARKER = ".verified.json"
@@ -82,7 +82,15 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                add_outputs: bool = False,
                height: int | None = None,
                n_atoms: int | None = None,
-               system: str | None = None) -> tuple[int, list[str]]:
+               chain_id: str | None = None) -> tuple[int, list[str]]:
+    """Money, shape and signature rules of one block's transactions.
+
+    chain_id - the identity of the block the transactions are being checked in
+    (v18). Every transaction must carry exactly that id: the id is inside txid
+    and therefore inside the signature, so a transaction of another chain is
+    invalid even when the signature itself is fine (audit 6e0b05f, M-01). None
+    means "no chain context" - a values-only call from a test or a tool.
+    """
     problems = []
     coinbases = [t for t in txs if t.get("type") == "coinbase"]
     if len(coinbases) != 1:
@@ -114,11 +122,12 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # Shape before any expensive checks: an unknown field is either garbage or
         # an attempt to bloat the block (audit 11, F-01).
         problems.extend(f"{label}: {p}" for p in tx_shape_problems(tx))
-        if system is not None and tx.get("chain") != system:
+        if chain_id is not None and tx.get("chain_id") != chain_id:
             # Transaction for another chain: keep checking (a full problem list is
             # needed), but the block will be rejected anyway.
             problems.append(f"{label}: transaction from another chain "
-                            f"({tx.get('chain')!r} != {system!r})")
+                            f"({str(tx.get('chain_id'))[:16]}... != "
+                            f"{chain_id[:16]}...)")
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(f"{label}: txid does not match the content")
@@ -394,9 +403,18 @@ def _verify_block(element_dir: str, block_path: str,
     # (audit L-01).
     first = list_blocks(element_dir)
     if first and os.path.abspath(first[0]["path"]) != os.path.abspath(block_path):
-        first_comp = read_header(first[0]["path"]).get("composition")
+        first_hdr = read_header(first[0]["path"])
+        first_comp = first_hdr.get("composition")
         if first_comp is not None and comp != first_comp:
             problems.append(f"composition {comp} != chain composition {first_comp}")
+        # v18: a chain keeps its identity. A peer block with another chain_id
+        # comes from a different chain (same element or not) and must not be
+        # appended here (audit 6e0b05f, M-01).
+        first_id = first_hdr.get("chain_id")
+        if isinstance(first_id, str) and header.get("chain_id") != first_id:
+            problems.append(
+                f"chain_id {str(header.get('chain_id'))[:16]}... != chain "
+                f"identity {first_id[:16]}... (another chain)")
     if type(seq_hint) is int and seq_hint >= 1:
         if expected_n_atoms is None:
             expected_n_atoms = chain_schedule.expected_n_at(
@@ -469,7 +487,8 @@ def _verify_block(element_dir: str, block_path: str,
     try:
         _, tx_problems = _check_txs(txs, utxo, os.path.basename(block_path),
                                     height=seq, n_atoms=n_atoms,
-                                    system=os.path.basename(os.path.normpath(element_dir)))
+                                    chain_id=header.get("chain_id")
+                                    if isinstance(header.get("chain_id"), str) else None)
         problems.extend(tx_problems)
     finally:
         if owns_utxo:
@@ -560,6 +579,7 @@ def verify_chain(element_dir: str, system: str | None = None,
     chain_diameter = None
     chain_chemistry = None
     chain_charge = None
+    chain_identity = None
     used_blobs: set[str] = set()
     # v17: expected size from the chain's own times, block by block.
     sched: consensus.Schedule | None = None
@@ -619,6 +639,16 @@ def verify_chain(element_dir: str, system: str | None = None,
             elif header.get("charge") != chain_charge:
                 problems.append(f"{b['name']}: charge {header.get('charge')} "
                                 f"!= {chain_charge} (as in the first block)")
+            # v18: the identity of the chain, fixed by block 1. A block with
+            # another id is a block of another chain, even if it continues this
+            # one's prev_id (a master cannot rebrand its chain mid-way).
+            if chain_identity is None:
+                chain_identity = header.get("chain_id")
+            elif header.get("chain_id") != chain_identity:
+                problems.append(
+                    f"{b['name']}: chain_id {str(header.get('chain_id'))[:16]}... "
+                    f"!= chain identity {str(chain_identity)[:16]}... "
+                    f"(as in the first block)")
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:
@@ -684,7 +714,9 @@ def verify_chain(element_dir: str, system: str | None = None,
             # verify_chain - the node then would not start (audit 7, H1).
             _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
                                         height=b["seq"], n_atoms=b["n_atoms"],
-                                        system=b.get("system"))
+                                        chain_id=header.get("chain_id")
+                                        if isinstance(header.get("chain_id"), str)
+                                        else None)
             problems.extend(tx_problems)
 
         except Exception as e:  # noqa: BLE001

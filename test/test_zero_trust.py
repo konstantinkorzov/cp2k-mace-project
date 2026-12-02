@@ -41,6 +41,10 @@ ENV = os.path.join(TEST_DIR, "_test_env")
 
 RESULTS = []
 
+# An identity for fixtures that never create a real block 1 (synthetic UTXO
+# snapshots, shape checks). A real chain takes its id from its first block.
+TEST_CHAIN_ID = "cd" * 32
+
 
 def bech(seed: str) -> str:
     """A valid address with a checksum from an arbitrary seed (no key needed).
@@ -803,8 +807,8 @@ def chain_tests():
             h1 = json.loads(z.read("header.json"))
             tx1 = json.loads(z.read("tx-0000-coinbase.json"))
 
-        expected = {"version", "seq", "system", "composition", "charge",
-                    "multiplicity", "n_atoms", "dim", "chemistry",
+        expected = {"version", "seq", "system", "chain_id", "composition",
+                    "charge", "multiplicity", "n_atoms", "dim", "chemistry",
                     "atom_diameter", "prev_id", "created_at", "state_sha256",
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
                     "tx_root", "nonce", "dft_sha256", "geom_version",
@@ -1073,7 +1077,7 @@ def chain_tests():
 
         # --- audit: txid is a commitment to the transaction body ---
         tx_bad = {"version": 1, "type": "transfer",
-                  "chain": chain.chain_name(tmp),
+                  "chain_id": chain.chain_id(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": 100, "address": bech("b")}],
                   "txid": "c" * 64}
@@ -1676,24 +1680,27 @@ def money_int_tests():
 
         def make(to_value):
             tx = {"version": 1, "type": "transfer",
-                  "chain": chain.chain_name(tmp),
+                  "chain_id": TEST_CHAIN_ID,
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": to_value, "address": bech("c")}]}
             tx["txid"] = chain.txid_of(tx)
             return tx
 
         ok, problems = chain.validate_tx(make(huge + 1), tmp, height=10,
-                                         confirmations=0, utxo=dict(utxo))
+                                         confirmations=0, utxo=dict(utxo),
+                                         chain_id=TEST_CHAIN_ID)
         check("input 10^30 < output 10^30+1 is rejected (no epsilon)",
               not ok and any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(huge), tmp, height=10,
-                                         confirmations=0, utxo=dict(utxo))
+                                         confirmations=0, utxo=dict(utxo),
+                                         chain_id=TEST_CHAIN_ID)
         check("equal huge amounts are not treated as a discrepancy",
               not any("sum of inputs" in p for p in problems), problems)
 
         ok, problems = chain.validate_tx(make(1.5), tmp, height=10,
-                                         confirmations=0, utxo=dict(utxo))
+                                         confirmations=0, utxo=dict(utxo),
+                                         chain_id=TEST_CHAIN_ID)
         check("a fractional amount in an output is rejected",
               not ok and any("is not an integer" in p for p in problems), problems)
 
@@ -2016,13 +2023,14 @@ def audit12_tests():
         for i in range(32):
             u[(f"{i:064x}", 0)] = {"value": 1000, "address": bech("cd"),
                                    "height": 1, "coinbase": False}
-        tx = {"type": "transfer", "chain": chain.chain_name(tmp),
+        tx = {"type": "transfer", "chain_id": TEST_CHAIN_ID,
               "inputs": [{"txid": f"{i:064x}", "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}
                          for i in range(32)],
               "outputs": [{"value": 1, "address": bech("cd")}]}
         tx["txid"] = chain.txid_of(tx)
-        ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u)
+        ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u,
+                                   chain_id=TEST_CHAIN_ID)
         check("H-02: after 16 wrong signatures verification stops",
               (not ok) and any("verification stopped" in p for p in pr),
               pr[:2])
@@ -2314,7 +2322,7 @@ def audit17_tests():
 
     # M-1: a replay of a known tx does not go through verification again
     tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
-          "chain": chain.chain_name(app_cfg["output_dir"]),
+          "chain_id": TEST_CHAIN_ID,
           "inputs": [{"txid": "ab" * 32, "vout": 0,
                       "witness": [{"key": "11" * 32, "signature": "22" * 64}]}],
           "outputs": [{"value": 1,
@@ -2623,13 +2631,14 @@ def audit4_tests():
         check("H1: dft.json above the limit is rejected", not heavy)
 
         # ---------- H2: input limit before cryptography ----------
-        many_in = {"type": "transfer", "chain": chain.chain_name(edir),
+        many_in = {"type": "transfer", "chain_id": TEST_CHAIN_ID,
                    "inputs": [{"txid": "ab" * 32, "vout": i}
                               for i in range(chain.MAX_INPUTS_PER_TX + 1)],
                    "outputs": [{"value": 1, "address": master}]}
         many_in["txid"] = chain.txid_of(many_in)
         ok_many, pr_many = chain.validate_tx(many_in, edir, height=2,
-                                             confirmations=0, utxo={})
+                                             confirmations=0, utxo={},
+                                             chain_id=TEST_CHAIN_ID)
         check("H2: too many inputs are rejected",
               (not ok_many) and any("inputs >" in p for p in pr_many), pr_many[:2])
 
@@ -3216,7 +3225,7 @@ def audit5_d_tests():
         with open(state, "wb") as f:
             f.write(b"d1-test" * 100)
         sha, rel = chain.store_blob(tmp, state)
-        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE, chain="Cu")
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         hdr1 = {"prev_id": chain.ZERO_HASH, "nonce": 7, "n_atoms": 2,
                 "dim": chain.consensus.dim_for_height(0),
                 "atom_diameter": 2.56, "system": "Cu",
@@ -3233,7 +3242,7 @@ def audit5_d_tests():
 
         def signed(inputs, outputs):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain=chain.chain_name(tmp))
+                                     chain_id=chain.chain_id(tmp))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -3246,10 +3255,11 @@ def audit5_d_tests():
         child = signed([{"txid": parent["txid"], "vout": 0}],
                        [{"value": 900, "address": addr}])
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100,
-                                  chain="Cu")
+                                  chain_id=chain.chain_id(tmp))
         utxo_before = chain.utxo_set(tmp)
         fee, problems = chain._check_txs([cb2, parent, child], utxo_before,
-                                         "t", height=2, n_atoms=2)
+                                         "t", height=2, n_atoms=2,
+                                         chain_id=chain.chain_id(tmp))
         check("D1: a parent -> child block passes verification",
               not problems, problems[:2])
         check("D1: fees of both transfers are counted",
@@ -3257,7 +3267,8 @@ def audit5_d_tests():
         check("D1: the foreign UTXO snapshot is not corrupted",
               utxo_before == chain.utxo_set(tmp))
         _, bad = chain._check_txs([parent, child], utxo_before, "t",
-                                  height=2, n_atoms=2)
+                                  height=2, n_atoms=2,
+                                  chain_id=chain.chain_id(tmp))
         check("D1: without a coinbase the block is still invalid",
               any("coinbase" in p for p in bad), bad[:2])
 
@@ -3302,7 +3313,8 @@ def audit5_d_tests():
                   {"txid": "zz", "vout": 0}], "outputs": []}) is not None)
         check("D5: a well-formed tx passes",
               main._tx_shape_problem({"version": chain.consensus.TX_VERSION,
-                                      "type": "transfer", "chain": "Cu",
+                                      "type": "transfer",
+                                      "chain_id": TEST_CHAIN_ID,
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1, "policy": {
                                           "type": "p2pkh", "address": bech("1")}}]})
@@ -3489,20 +3501,18 @@ def chain_utxo_index_tests():
                      "species": ["Cu"] * n_atoms},
                 nonce=nonce, atom_diameter=2.56, composition={"Cu": 1})
 
-        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE,
-                                  chain="Cu")
+        cb1 = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         p1 = block(1, 21, chain.ZERO_HASH, [cb1])
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain=chain.chain_name(tmp))
+                                 chain_id=chain.chain_id(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
             i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
         tx["txid"] = chain.txid_of(tx)
-        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100,
-                                  chain="Cu")
+        cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
         p2 = block(2, 22, h1, [cb2, tx])
 
         idx = chain.utxo_set(tmp)
@@ -3845,7 +3855,7 @@ def audit6_batch3_tests():
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain=chain.chain_name(tmp))
+                                 chain_id=chain.chain_id(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -4064,7 +4074,7 @@ def audit7_tests():
 
         def signed(inputs, outputs):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain=chain.chain_name(edir))
+                                     chain_id=chain.chain_id(edir))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -4103,7 +4113,8 @@ def audit7_tests():
         check("H1: and verify_chain agrees with it", vc["ok"], vc["problems"][:2])
 
         # ---------- L1: empty transfer and duplicate txids ----------
-        empty = {"type": "transfer", "chain": "Cu", "inputs": [], "outputs": []}
+        empty = {"type": "transfer", "chain_id": chain.chain_id(edir),
+                 "inputs": [], "outputs": []}
         empty["txid"] = chain.txid_of(empty)
         p3 = block(3, 73, chain.read_block(p2)[0]["block_id"],
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), empty])
@@ -4273,7 +4284,7 @@ def audit8_tests():
 
         def signed(inputs, outputs, path):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain=chain.chain_name(path))
+                                     chain_id=chain.chain_id(path))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -4849,7 +4860,7 @@ def mempool_policy_tests():
             tx = chain.make_transfer(
                 [{"txid": chain.txid_of(cb), "vout": 0}],
                 [{"value": chain.COINBASE_VALUE - fee, "address": addr}],
-                chain="Cu")
+                chain_id=chain.chain_id(tmp))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -5357,7 +5368,7 @@ def audit19_tests():
             with open(wfn, "wb") as f:
                 f.write(b"C01" * 500)
             sha, rel = chain.store_blob(d, wfn)
-            cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE, chain=name)
+            cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
             chain.write_block(d, name, 2, sha, rel, [cb],
                               dft=block_dft(d, system=name),
                               cp2k_version="x", cp2k_build="",
@@ -5371,7 +5382,7 @@ def audit19_tests():
 
         tx = chain.make_transfer([{"txid": chain.txid_of(cb_cu), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain="Cu")
+                                 chain_id=chain.chain_id(cu))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -5384,7 +5395,7 @@ def audit19_tests():
         check("C-01: the same signed transfer is rejected on Fe",
               not ok_fe and any("from another chain" in x for x in pr_fe), pr_fe[:2])
 
-        no_tag = {k: v for k, v in tx.items() if k != "chain"}
+        no_tag = {k: v for k, v in tx.items() if k != "chain_id"}
         no_tag["txid"] = chain.txid_of(no_tag)
         ok_none, pr_none = chain.validate_tx(no_tag, cu, height=2, confirmations=0)
         check("C-01: a transfer without a chain tag is rejected", not ok_none, pr_none[:2])
@@ -5605,7 +5616,7 @@ def wave_b_tests():
 
     # M-01: invalid tx do not enter the mempool
     master_state.MEMPOOL.clear()
-    bad_tx = {"version": 1, "type": "transfer", "chain": "Cu",
+    bad_tx = {"version": 1, "type": "transfer", "chain_id": TEST_CHAIN_ID,
               "inputs": [{"txid": "ab" * 32, "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}],
               "outputs": [{"value": 1, "address": bech("cd")}]}
@@ -5647,7 +5658,7 @@ def wave_c_tests():
             sha, rel = chain.store_blob(tmp, p)
             return chain.write_block(
                 tmp, "Cu", 2, sha, rel,
-                [chain.make_coinbase(seq, addr, chain.COINBASE_VALUE, chain="Cu")],
+                [chain.make_coinbase(seq, addr, chain.COINBASE_VALUE)],
                 cp2k_version="x", cp2k_build="",
                 cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
@@ -5779,7 +5790,6 @@ def policy_tests():
                 d, name, 2, sha, rel,
                 [chain.make_coinbase_outputs(
                     1, [{"value": chain.COINBASE_VALUE, "policy": policy}])],
-                cp2k_version="x", cp2k_build="",
                 cp2k_params=dict(chain.consensus.CP2K_PROFILE),
                 dft={"energy_ev": -1.0,
                      "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
@@ -5803,7 +5813,7 @@ def policy_tests():
 
         tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                  [{"value": 1000, "address": owners[0]}],
-                                 chain="Ms")
+                                 chain_id=chain.chain_id(d))
         chain.sign_transaction(tx, wallet, utxo)
         tx["txid"] = chain.txid_of(tx)
         check("2-of-3: the wallet assembled 2 signatures",
@@ -5849,7 +5859,7 @@ def policy_tests():
 
         tx2 = chain.make_transfer([{"txid": k2[0], "vout": 0}],
                                   [{"value": 1000, "address": owners[0]}],
-                                  chain="Tl")
+                                  chain_id=chain.chain_id(d2))
         chain.sign_transaction(tx2, wallet, u2)
         tx2["txid"] = chain.txid_of(tx2)
         early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
@@ -5989,7 +5999,7 @@ def htlc_tests():
         # or: a branch out of range
         bad_tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                      [{"value": 1000, "address": b_addr}],
-                                     chain="Cu")
+                                     chain_id=chain.chain_id(d))
         chain.sign_transaction(bad_tx, buyer,
                                chain.utxo_set(d), height=5, secrets=secrets)
         bad_tx["txid"] = chain.txid_of(bad_tx)
@@ -6191,7 +6201,7 @@ def audit20_tests():
         tx2 = chain.make_transfer(
             [{"txid": cb_txid, "vout": 0}],
             [{"value": chain.COINBASE_VALUE - 1000, "address": addr_c}],
-            chain="Cu")
+            chain_id=chain.chain_id(d))
         msg = bytes.fromhex(chain.txid_of(tx2))
         tx2["inputs"][0]["witness"] = [
             {"key": pubs[0].hex(),

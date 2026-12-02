@@ -101,9 +101,14 @@ def coinbase_outputs(n_atoms: int, worker_address: str | None,
     return outputs, subsidy, worker_share, total
 
 
-def make_coinbase(seq: int, chain_name: str, outputs: list) -> dict:
-    """The coinbase transaction with the given outputs."""
-    return chain.make_coinbase_outputs(seq, outputs, chain_name)
+def make_coinbase(seq: int, chain_id: str | None, outputs: list) -> dict:
+    """The coinbase transaction with the given outputs.
+
+    chain_id - the identity of THIS chain (CONFIG["chain_id"]), not the element
+    name: a coinbase of another chain has another txid (audit 6e0b05f, M-01).
+    None is allowed for block 1 of an empty chain: write_block fills it in.
+    """
+    return chain.make_coinbase_outputs(seq, outputs, chain_id)
 
 
 def dft_payload(verdict: dict, payload: dict, cfg: dict,
@@ -315,7 +320,14 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
 
     outputs, _subsidy, worker_share, total = coinbase_outputs(
         n_atoms, worker_address, latest["address"], mem_fee)
-    coinbase = make_coinbase(seq, chain_mod.chain_name(cfg["output_dir"]), outputs)
+    # The chain is the truth: if the local chain already has block 1 (our own, or
+    # one caught up from a peer), its identity decides. cfg["chain_id"] is only
+    # what an EMPTY chain was started with (generated at load, or pinned in
+    # config.json), so it is refreshed here - otherwise a master that bootstrapped
+    # from a peer would sign its blocks with an id of a chain that does not exist
+    # (audit 6e0b05f, M-01).
+    cfg["chain_id"] = chain_mod.chain_id(cfg["output_dir"]) or cfg.get("chain_id")
+    coinbase = make_coinbase(seq, cfg["chain_id"], outputs)
     txs = [coinbase] + mem_txs
 
     dft = dft_payload(verdict, payload, cfg, multiplicity)
@@ -336,6 +348,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         chemistry=cfg.get("chemistry"),
         charge=int(cfg.get("charge") or 0),
         multiplicity=int(multiplicity),
+        chain_id=cfg["chain_id"],
     )
 
     v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,

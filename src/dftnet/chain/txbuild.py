@@ -4,7 +4,6 @@
 the spendable set comes from (index, files, or a test fixture).
 """
 
-import os
 
 from ..core.money import DEFAULT_FEE
 from ..protocol import consensus, crypto
@@ -28,14 +27,11 @@ from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
     sum_outputs,
     witness_problems,
 )
+from . import identity
 from . import index as chain_index
 from .files_views import _input_key
-from .paths import blocks_dir
 from .queries import available_utxos, next_seq, utxo_set
-from .store import BLOCK_NAME_RE
 from .verify import MAX_BAD_SIGNATURES
-
-_CHAIN_NAMES: dict[str, str] = {}
 
 
 def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
@@ -124,14 +120,19 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
 
 
 def make_coinbase(height: int, address: str, value: int = COINBASE_VALUE,
-                  chain: str | None = None) -> dict:
+                  chain_id: str | None = None) -> dict:
     return make_coinbase_outputs(height, [{"value": value, "address": address}],
-                                 chain=chain)
+                                 chain_id=chain_id)
 
 
 def make_coinbase_outputs(height: int, outputs: list[dict],
-                          chain: str | None = None) -> dict:
-    """Coinbase with an arbitrary set of outputs (master + worker)."""
+                          chain_id: str | None = None) -> dict:
+    """Coinbase with an arbitrary set of outputs (master + worker).
+
+    chain_id - the identity of the chain this coinbase belongs to. None is
+    allowed for an unsigned coinbase that a block carries into its own chain
+    (write_block fills it in).
+    """
     tx = {
         "version": consensus.TX_VERSION,
         "type": "coinbase",
@@ -142,57 +143,33 @@ def make_coinbase_outputs(height: int, outputs: list[dict],
             {"value": int(o["value"]), "address": o["address"]})
             for o in outputs],
     }
-    if chain is not None:
-        tx["chain"] = str(chain)
+    if chain_id is not None:
+        tx["chain_id"] = str(chain_id)
     return tx
 
 
 def make_transfer(inputs: list[dict], outputs: list[dict],
-                  chain: str | None = None) -> dict:
+                  chain_id: str | None = None) -> dict:
+    """Transfer body. chain_id is part of txid, hence of the signature."""
     tx = {
         "version": consensus.TX_VERSION,
         "type": "transfer",
         "inputs": [{"txid": i["txid"], "vout": int(i["vout"])} for i in inputs],
         "outputs": [canonical_output(o) for o in outputs],
     }
-    if chain is not None:
-        tx["chain"] = str(chain)
+    if chain_id is not None:
+        tx["chain_id"] = str(chain_id)
     return tx
 
 
 def chain_name(element_dir: str) -> str:
-    """Chain name - the system fixed by the first block.
+    """System name of the chain (facade over dftnet.chain.identity)."""
+    return identity.chain_name(element_dir)
 
-    One key store per node, so the address is one across all chains. Without a
-    chain tag in the transaction body a signed transfer valid on Cu was also
-    valid on Fe: a coinbase of the same height matches byte for byte, and a UTXO
-    with the same txid exists on both chains (audit 19, C-01).
 
-    The name is taken from the block file name (`NNNNNN_<system>_<n>.zip`), not
-    from the directory: the directory is storage, while the system is written
-    into the header and block_id. While the chain is empty - the directory name
-    (for the master that is results/<system>). The result is cached: the chain system never changes.
-    """
-    key = os.path.abspath(str(element_dir))
-    cached = _CHAIN_NAMES.get(key)
-    if cached:
-        return cached
-    value = None
-    try:
-        with os.scandir(blocks_dir(str(element_dir))) as it:
-            for entry in it:
-                m = BLOCK_NAME_RE.match(entry.name)
-                if m:
-                    value = m.group(2)
-                    break
-    except OSError:
-        pass
-    if not value:
-        # While the chain is empty the name is temporary: do NOT cache it, otherwise
-        # the first block with another system would leave the directory name in cache forever.
-        return os.path.basename(os.path.normpath(str(element_dir)))
-    _CHAIN_NAMES[key] = value
-    return value
+def chain_id(element_dir: str) -> str | None:
+    """Identity of the chain fixed by block 1 (None - the chain is empty)."""
+    return identity.chain_id(element_dir)
 
 
 def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
@@ -250,7 +227,7 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     change = int(total - value - fee)
     if change > 0:
         outputs.append({"value": change, "address": change_address})
-    return make_transfer(chosen, outputs, chain=chain_name(element_dir))
+    return make_transfer(chosen, outputs, chain_id=chain_id(element_dir))
 
 
 def build_wallet_transfer(wallet, element_dir: str, to_address: str,
@@ -280,22 +257,35 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
 
 def validate_tx(tx: dict, element_dir: str, height: int | None = None,
                 confirmations: int = DEFAULT_CONFIRMATIONS,
-                utxo: dict | None = None) -> tuple[bool, list[str]]:
-    """Checks a transfer: UTXO, confirmations, signatures, sums."""
+                utxo: dict | None = None,
+                chain_id: str | None = None) -> tuple[bool, list[str]]:
+    """Checks a transfer: chain identity, UTXO, confirmations, signatures, sums.
+
+    chain_id - the identity to check against. None means "the chain in
+    element_dir" (what the master always does); an explicit value is for an
+    offline check of a transaction against a UTXO snapshot of a chain that is not
+    on this disk (tests, tools).
+    """
     problems = []
     if tx.get("type") != "transfer":
         return False, ["transaction is not a transfer"]
-    expected_chain = chain_name(element_dir)
-    if tx.get("chain") != expected_chain:
-        # The signature hangs on txid, and txid on the body; without a chain tag the
-        # same signed transfer passes on any chain that has such a UTXO.
-        return False, [f"transaction from another chain: chain={tx.get('chain')!r}, "
-                       f"expected {expected_chain!r}"]
+    expected = chain_id if chain_id is not None else identity.chain_id(element_dir)
+    if expected is None:
+        return False, ["the chain in " + str(element_dir) + " has no identity yet "
+                       "(block 1 is missing)"]
+    if tx.get("chain_id") != expected:
+        # The signature hangs on txid, and txid on the body: a transaction of
+        # another chain must not be spendable here, even another chain of the
+        # same element (audit 6e0b05f, M-01).
+        return False, [f"transaction from another chain: chain_id="
+                       f"{str(tx.get('chain_id'))[:16]}..., "
+                       f"expected {expected[:16]}..."]
     height = height if height is not None else next_seq(element_dir)
     if utxo is None:
         # The view lives only during the check; closed on exit.
         with chain_index.utxo_view(element_dir) as view:
-            return validate_tx(tx, element_dir, height, confirmations, utxo=view)
+            return validate_tx(tx, element_dir, height, confirmations,
+                               utxo=view, chain_id=expected)
 
     # txid is a commitment to the body: the signature is checked against it, so
     # the submitted value must equal the canonical hash.

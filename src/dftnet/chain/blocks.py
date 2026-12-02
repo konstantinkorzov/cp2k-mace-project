@@ -19,12 +19,12 @@ from ..protocol.consensus import (
 from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
+from . import identity
 from . import index as chain_index
 from . import schedule as chain_schedule
 from .paths import blocks_dir
 from .queries import list_blocks, next_seq, previous_hash, utxo_set
 from .store import _BLOCK_ID_CACHE, DFT_NAME, HEADER_NAME, read_block, read_block_txs
-from .txbuild import _CHAIN_NAMES
 
 _DIAMETER_CACHE: dict[tuple, object] = {}
 
@@ -83,7 +83,7 @@ def height_of_hash(element_dir: str, sha: str) -> int | None:
 
 def reset_chain_name(element_dir: str) -> None:
     """Forget the cached chain name (after clearing the directory)."""
-    _CHAIN_NAMES.pop(os.path.abspath(str(element_dir)), None)
+    identity.reset_chain_name(element_dir)
 
 
 def chain_diameter(element_dir: str):
@@ -193,15 +193,40 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 composition: dict | None = None,
                 chemistry: dict | None = None,
                 charge: int = 0,
-                multiplicity: int = 1) -> str:
-    """Creates the next block of the element chain (protocol v2).
+                multiplicity: int = 1,
+                chain_id: str | None = None) -> str:
+    """Creates the next block of the element chain (protocol v18).
 
     block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
     prev_id). Block geometry must be a function of (prev_id, nonce).
+
+    chain_id - the identity of the chain. For block 1 of an empty chain None
+    means "generate one" (32 random bytes): the block then DEFINES the chain.
+    Every later block repeats block 1's id, and a different value is refused - a
+    chain cannot change its identity mid-way.
     """
 
     if geom_version is None:
         geom_version = consensus.GEOM_VERSION
+
+    # Chain identity: fixed by block 1, generated for an empty chain.
+    first = list_blocks(element_dir)
+    if first:
+        fixed = identity.chain_id(element_dir)
+        if fixed is None:
+            raise ValueError(
+                f"the chain in {element_dir} has no chain_id (built before "
+                f"protocol v18): it cannot be continued - rebuild it")
+        if chain_id is not None and str(chain_id) != fixed:
+            raise ValueError(f"chain_id {str(chain_id)[:16]}... != chain identity "
+                             f"{fixed[:16]}... (a chain keeps its id)")
+        chain_id = fixed
+    elif chain_id is None:
+        chain_id = identity.new_chain_id()
+    elif not identity.is_chain_id(chain_id):
+        raise ValueError(f"chain_id {str(chain_id)[:32]!r} is not 64 hex: the "
+                         f"chain identity is 32 bytes, not an element name")
+
 
     if composition is None:
         if not SYMBOL_RE.match(str(system)):
@@ -221,8 +246,18 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     for tx in transactions:
         # The tag is set on the SAME dict that came from the caller: otherwise the
         # txid computed outside (tests, wallet) diverges from the written one.
-        if tx.get("type") == "coinbase" and "chain" not in tx:
-            tx["chain"] = str(system)
+        # Only a coinbase is tagged silently: it is not signed, and the block is
+        # what puts it into a chain. A missing id on a transfer is NOT repaired
+        # here - its chain_id is inside txid, so filling it after signing would
+        # only invalidate the signature. Such a transaction is refused by
+        # verification (tx_shape_problems), which is also the repair tool's view.
+        if "chain_id" not in tx and tx.get("type") == "coinbase":
+            tx["chain_id"] = str(chain_id)
+        elif "chain_id" in tx and tx["chain_id"] != chain_id:
+            raise ValueError(
+                f"transaction {str(tx.get('txid') or tx.get('type'))[:16]} belongs "
+                f"to another chain ({str(tx['chain_id'])[:16]}... != "
+                f"{str(chain_id)[:16]}...)")
         # A block has exactly one output form ({value, policy}) and exactly one version.
         tx["version"] = consensus.TX_VERSION
         if isinstance(tx.get("outputs"), list):
@@ -254,6 +289,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "version": BLOCK_VERSION,
         "seq": seq,
         "system": system,
+        "chain_id": chain_id,
         "composition": composition,
         "chemistry": chemistry,
         "charge": int(charge),

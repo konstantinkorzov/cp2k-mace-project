@@ -129,7 +129,9 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                          else (prev_time or 0), n_atoms)
             # Outputs are needed by the next branch block (UTXO grows along the way).
             chain._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
-                             height=seq, n_atoms=n_atoms)
+                             height=seq, n_atoms=n_atoms,
+                             chain_id=header.get("chain_id")
+                             if isinstance(header.get("chain_id"), str) else None)
             prev = str(header.get("block_id") or prev)
     except Exception:
         # The branch failed - downloaded states are not needed (audit 15, H-01).

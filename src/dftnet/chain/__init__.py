@@ -15,6 +15,7 @@ from .blobs import *          # noqa: F401,F403
 from .store import *          # noqa: F401,F403
 from .schedule import *       # noqa: F401,F403
 from .files_views import *    # noqa: F401,F403
+from .identity import *       # noqa: F401,F403
 from .txbuild import *        # noqa: F401,F403
 from .queries import *        # noqa: F401,F403
 from .verify import *         # noqa: F401,F403
@@ -51,5 +52,6 @@ from .verify import (  # noqa: F401
 from .store import (  # noqa: F401
     _BLOCK_ID_CACHE, _block_id_of_file, _member_limit, _read_member, _zip_guard,
 )
-from .txbuild import _CHAIN_NAMES, _witness_for  # noqa: F401
+from .txbuild import _witness_for  # noqa: F401
+from .identity import _CHAIN_IDS, _CHAIN_NAMES  # noqa: F401
 from .files_views import _input_key  # noqa: F401

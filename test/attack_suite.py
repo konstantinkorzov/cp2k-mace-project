@@ -110,12 +110,13 @@ def sign_tx(tx, seed, pub):
     return tx
 
 
-def transfer(inputs, outputs):
-    """A transfer with CANONICAL outputs and a chain tag.
+def transfer(element_dir, inputs, outputs):
+    """A transfer with CANONICAL outputs and the chain identity of element_dir.
 
-    There used to be neither `chain` nor a canonical output shape: the block was
-    rejected as "transaction from another chain"/"not a system name" BEFORE the
-    money rules, and regressions of the rules were not caught (audit-20, L-02).
+    There used to be neither a chain tag nor a canonical output shape: the block
+    was rejected as "transaction from another chain"/"not a system name" BEFORE
+    the money rules, and regressions of the rules were not caught (audit-20,
+    L-02). The tag is the chain_id of the chain (v18), not the element name.
     """
     outs = []
     for o in outputs:
@@ -123,7 +124,7 @@ def transfer(inputs, outputs):
             dict(o) if "policy" in o else
             {"value": o["value"], "address": o["address"]}))
     return {"version": chain.consensus.TX_VERSION, "type": "transfer",
-            "chain": "Cu",
+            "chain_id": chain.chain_id(element_dir),
             "inputs": [{"txid": t, "vout": v} for t, v in inputs],
             "outputs": outs}
 
@@ -173,7 +174,7 @@ def test_negative_output_inflation():
         seed, pub, addr = keypair()
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
-        tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        tx = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": -1_000_000, "address": addr},
                                {"value": chain.COINBASE_VALUE + 1_000_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
@@ -190,7 +191,7 @@ def test_nan_output():
         seed, pub, addr = keypair()
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
-        tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        tx = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": float("nan"), "address": addr},
                                {"value": chain.COINBASE_VALUE, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
@@ -207,7 +208,7 @@ def test_coinbase_maturity_policy():
         seed, pub, addr = keypair()
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
-        tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        tx = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr}]), seed, pub)
         ok, probs = chain.validate_tx(tx, d, height=1, confirmations=0)
         # A coinbase needs COINBASE_MATURITY (the message says "not confirmed");
@@ -229,9 +230,9 @@ def test_double_spend_same_block():
         seed, pub, addr = keypair()
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
-        t1 = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        t1 = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": 49_900_000, "address": addr}]), seed, pub)
-        t2 = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        t2 = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": 49_800_000, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), t1, t2])
         v = chain.verify_chain(d, "Cu")
@@ -248,7 +249,7 @@ def test_wrong_key_signature():
         seed_b, pub_b, _ = keypair()
         cb = chain.make_coinbase(1, addr_a, 50.0)
         write_block(d, [cb])
-        tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        tx = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr_a}]), seed_b, pub_b)
         write_block(d, [chain.make_coinbase(2, addr_a, 50.0), tx])
         v = chain.verify_chain(d, "Cu")
@@ -263,7 +264,7 @@ def test_tampered_tx_after_signature():
         seed, pub, addr = keypair()
         cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
         write_block(d, [cb])
-        tx = sign_tx(transfer([(chain.txid_of(cb), 0)],
+        tx = sign_tx(transfer(d, [(chain.txid_of(cb), 0)],
                               [{"value": 40_000_000, "address": addr}]), seed, pub)
         tx["outputs"][0]["value"] = 49_900_000        # the amount was changed after signing
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])

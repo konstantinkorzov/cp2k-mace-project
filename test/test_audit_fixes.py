@@ -17,14 +17,19 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+from mace_pipeline.light import client as light  # noqa: E402
+
 from dftnet import chain  # noqa: E402
 from dftnet.core.elements import chemistry_for  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
-from dftnet.protocol.block import format_block_time, validate_header  # noqa: E402
+from dftnet.protocol.block import format_block_time  # noqa: E402
 from dftnet.protocol.geometry import assign_species, expected_geometry  # noqa: E402
-from dftnet.protocol.hashing import (block_id_of, dft_sha256, geometry_seed,
-                                     tx_root_of)  # noqa: E402
-from mace_pipeline.light import client as light  # noqa: E402
+from dftnet.protocol.hashing import (
+    block_id_of,
+    dft_sha256,
+    geometry_seed,
+    tx_root_of,  # noqa: E402
+)
 
 RESULTS = []
 
@@ -67,8 +72,7 @@ def l01(tmp):
             d, e, 2, sha, rel,
             [chain.make_coinbase_outputs(
                 seq, [{"value": chain.COINBASE_VALUE,
-                       "address": "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"}],
-                chain=e)],
+                       "address": "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"}])],
             cp2k_version="audit", cp2k_build="",
             cp2k_params=dict(consensus.CP2K_PROFILE),
             dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
@@ -96,6 +100,7 @@ def h01():
     seq = boot + 1
     hdr = {
         "version": consensus.BLOCK_VERSION, "seq": seq, "system": e,
+        "chain_id": "ab" * 32,
         "composition": {e: 1}, "chemistry": chemistry_for({e: 1}),
         "charge": 0, "multiplicity": 2, "n_atoms": n17,
         "dim": consensus.dim_for_height(seq - 1, 2.56, 1, n_atoms=n17),

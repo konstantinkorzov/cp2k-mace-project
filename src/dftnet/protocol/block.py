@@ -18,7 +18,7 @@ from .tx import KEY_RE, SHA_RE
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
 
 HEADER_FIELDS = frozenset({
-    "version", "seq", "system", "composition", "chemistry", "charge",
+    "version", "seq", "system", "chain_id", "composition", "chemistry", "charge",
     "multiplicity", "n_atoms", "dim", "atom_diameter",
     "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
     "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
@@ -31,12 +31,19 @@ REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
 
 SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 
+# Chain identity: 32 bytes, lowercase hex (v18). It is written into every header
+# (so into block_id) and into every transaction body (so into txid, and through
+# it into the signature). The system name stays in `system` as a human label; it
+# is NOT the identity: two chains of Cu share it (audit 6e0b05f, M-01).
+CHAIN_ID_RE = re.compile(r"^[0-9a-f]{64}$")
+CHAIN_ID_BYTES = 32
+
 SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 MAX_NONCE = 2 ** 64 - 1
 
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
-                             "height", "chain"})
+                             "height", "chain_id"})
 
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
                            "witness", "branch", "preimage", "coinbase"})
@@ -119,9 +126,10 @@ def tx_shape_problems(tx) -> list[str]:
             extra_o = set(o) - TX_OUTPUT_KEYS
             if extra_o:
                 problems.append(f"unknown output fields: {sorted(extra_o)}")
-    chain_id = tx.get("chain")
-    if not isinstance(chain_id, str) or not SYSTEM_RE.fullmatch(chain_id):
-        problems.append(f"chain {chain_id!r} is not a system name")
+    chain_id = tx.get("chain_id")
+    if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
+        problems.append(f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a "
+                        f"chain identity (not the element name)")
     return problems
 
 
@@ -247,6 +255,14 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         problems.append(f"system {system!r} is not a slug ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$")
     elif expected_system is not None and system != expected_system:
         problems.append(f"block system {system} != {expected_system}")
+
+    # v18: the chain's own identity. Its VALUE is not checked here (block 1 sets
+    # it); only the form is, plus "every block after the first repeats block 1"
+    # in verify_chain/_verify_block, which need the chain to compare against.
+    chain_id = header.get("chain_id")
+    if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
+        problems.append(f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a "
+                        f"chain identity")
 
     n_atoms = header.get("n_atoms")
     if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:

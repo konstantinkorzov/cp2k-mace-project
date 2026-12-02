@@ -26,7 +26,13 @@ import re
 # a function of measured block times, not of height. The header field set is
 # v16's; the block_id domain is unchanged, but every id differs because the
 # rules (and this number) do.
-BLOCK_VERSION = 17
+# v18: `chain_id` (32 bytes of the chain's own identity) is a header field, so it
+# is part of block_id. Before it, two independent chains of one element were
+# indistinguishable: block 1 of Cu on one machine and block 1 of Cu on another
+# had the same txid for their coinbases, and a transfer signed on one chain was
+# valid on the other (audit 6e0b05f, M-01). The field set changed, so the version
+# did too.
+BLOCK_VERSION = 18
 GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
@@ -55,11 +61,15 @@ COINBASE_MATURITY = 1
 # 10^30 is rejected by consensus, not by an index exception (audit 7, I2).
 MAX_OUTPUT_VALUE = 10 ** 15
 
-# ---------- transactions v2/v3: policy outputs ----------
+# ---------- transactions v2-v4: policy outputs, chain identity ----------
 # Transaction format version. The version field in the body is mandatory and
 # part of txid: otherwise the old and the new format of one payment would give
 # the same txid.
-TX_VERSION = 3
+# v4: the body carries `chain_id` instead of the element name `chain` (v3). The
+# name was not an identity - every chain of Cu has it - so a transfer signed for
+# one chain was replayable on another one of the same element. The id is 32
+# bytes fixed by block 1 (see dftnet/protocol/block.py::validate_header).
+TX_VERSION = 4
 # m_of_n: maximum number of keys and maximum nesting depth for timelock.
 POLICY_MAX_KEYS = 15
 POLICY_MAX_DEPTH = 4

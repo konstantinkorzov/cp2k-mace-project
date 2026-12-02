@@ -21,8 +21,8 @@ from dftnet.protocol.geometry import assign_species, generate_for_seed  # noqa: 
 from dftnet.protocol.hashing import geometry_seed  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "mace_pipeline", "light"))
-import client  # noqa: E402
 import cache_frames  # noqa: E402
+import client  # noqa: E402
 
 RESULTS = []
 DIAM = 2.56
