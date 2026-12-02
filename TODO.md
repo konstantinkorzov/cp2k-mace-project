@@ -92,11 +92,13 @@
       `MasterContext.verify`. `main.py` −180 строк; 22 ссылки в тестах →
       `verification.*`, там же нашли две ошибки типов (`state_file` может
       вернуть `None`) — закрыты проверкой, а не assert.
-- [ ] Остаток `main.*` в тестах (~118 имён / 406 ссылок): это почти целиком
-      функции-обёртки (`_verify_quota_ok` 25, `_register_worker` 22,
-      `_reset_ready_quota` 21, `_state_quota_ok` 15, `_accept_peer_block` 11).
-      Дальше по одному владельцу: квоты → `quotas`/`state_quota`, регистрация →
-      `master/workers.py`, приём блока → `master/sync.py`.
+- [ ] Остаток `main.*` в тестах (~114 имён / 340 ссылок). Крупные обёртки ушли:
+      квоты приёма (`quotas.allow_for`), квоты state (`state_quota.check`),
+      проверка state (`verification`), приём блока пира (`peer_blocks`). Осталось
+      больше про состояние, чем про правила: `_register_worker` 22,
+      `_reset_ready_quota` 21, `sync_from_peer` 10, `_write_chain_block` 8.
+      Следующее по размеру — регистрация: ей нужен контекст (реестр, история,
+      лимиты, requeue/drop), как у остальных модулей.
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —
