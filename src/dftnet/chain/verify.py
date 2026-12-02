@@ -45,10 +45,11 @@ from ..protocol.tx import (
 )
 from . import index as chain_index
 from . import schedule as chain_schedule
+from .queries import list_blocks
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
-from .store import _block_id_of_file, read_block
+from .store import _block_id_of_file, read_block, read_header
 
 VERIFIED_MARKER = ".verified.json"
 
@@ -388,6 +389,14 @@ def _verify_block(element_dir: str, block_path: str,
     comp = header.get("composition")
     fsize = (sum(v for v in comp.values() if type(v) is int and v > 0)
              if isinstance(comp, dict) else 1) or 1
+    # A chain is one composition: refuse a mid-chain change at the single-block
+    # gate too, so it cannot publish a block that verify_chain rejects later
+    # (audit L-01).
+    first = list_blocks(element_dir)
+    if first and os.path.abspath(first[0]["path"]) != os.path.abspath(block_path):
+        first_comp = read_header(first[0]["path"]).get("composition")
+        if first_comp is not None and comp != first_comp:
+            problems.append(f"composition {comp} != chain composition {first_comp}")
     if type(seq_hint) is int and seq_hint >= 1:
         if expected_n_atoms is None:
             expected_n_atoms = chain_schedule.expected_n_at(

@@ -304,8 +304,12 @@ def _closeness(n_atoms: int, base: int, mean_sec: float) -> float:
 
 
 def decide_atoms(base: int, mean_sec: float | None,
-                 prev_mean_sec: float | None) -> int:
+                 prev_mean_sec: float | None, step: int = 1) -> int:
     """The atom count for the next epoch: at most one step from `base`.
+
+    `step` is the formula size: n_atoms must stay a multiple of the formula
+    (Al2O3 is 5 atoms), otherwise the generator refuses the size and the header
+    is invalid (audit C-01).
 
     A neighbour is taken only when it is at least V17_STEP_MARGIN closer to the
     target in log terms. A decrease also needs the previous epoch to be slow:
@@ -319,16 +323,20 @@ def decide_atoms(base: int, mean_sec: float | None,
     """
     if mean_sec is None:
         return base
+    step = max(1, int(step))
+    low = max(V17_MIN_ATOMS, step)
+    if low % step:
+        low += step - low % step
     best, best_dist = base, _closeness(base, base, mean_sec)
-    for m in (base - 1, base + 1):
-        if not V17_MIN_ATOMS <= m <= V17_MAX_ATOMS:
+    for m in (base - step, base + step):
+        if not low <= m <= V17_MAX_ATOMS:
             continue
         dist = _closeness(m, base, mean_sec)
         if dist <= best_dist * (1.0 - V17_STEP_MARGIN):
             best, best_dist = m, dist
     if best < base:
         slow_before = (prev_mean_sec is not None
-                       and _closeness(base - 1, base, prev_mean_sec)
+                       and _closeness(base - step, base, prev_mean_sec)
                        <= _closeness(base, base, prev_mean_sec) * (1.0 - V17_STEP_MARGIN))
         if not slow_before:
             return base
@@ -422,7 +430,8 @@ class Schedule:
                 base = self._n[k - 1]
             start = self.bootstrap - V17_EPOCH_BLOCKS + k * V17_EPOCH_BLOCKS
             self._n.append(decide_atoms(base, self._mean(start, base),
-                                        self._mean(start - V17_EPOCH_BLOCKS, base)))
+                                        self._mean(start - V17_EPOCH_BLOCKS, base),
+                                        step=self.unit))
 
 
 # Must equal structure_generator.DIM2_BOX_FACTOR; the parity is checked by

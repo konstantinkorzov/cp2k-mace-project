@@ -25,6 +25,7 @@ import random
 import sys
 import time
 import zipfile
+from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.dirname(os.path.dirname(HERE))
@@ -33,6 +34,7 @@ sys.path.insert(0, SRC)
 import numpy as np  # noqa: E402
 
 from dftnet.protocol.block import validate_header  # noqa: E402
+from dftnet.protocol.consensus import Schedule, V17_TARGET_SEC  # noqa: E402
 from dftnet.protocol.geometry import assign_species, expected_geometry  # noqa: E402
 from dftnet.protocol.hashing import (  # noqa: E402
     ZERO_HASH, block_id_of, dft_sha256, geometry_seed, tx_root_of,
@@ -92,10 +94,26 @@ def read_zip_bytes(data: bytes) -> tuple[dict, dict, list[dict]]:
     return header, dft, txs
 
 
+def _iso_sec(text) -> int | None:
+    """created_at (canonical ISO 8601 UTC) as epoch seconds, or None."""
+    try:
+        return int(datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ")
+                   .replace(tzinfo=timezone.utc).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
 def verify_block(header: dict, dft: dict, txs: list[dict], *,
-                 expected_seq: int, expected_prev: str, element: str) -> list[str]:
-    """Hash-level checks: nothing here needs CP2K."""
-    problems = list(validate_header(header, expected_seq=expected_seq))
+                 expected_seq: int, expected_prev: str, element: str,
+                 expected_n_atoms: int | None = None) -> list[str]:
+    """Hash-level checks: nothing here needs CP2K.
+
+    `expected_n_atoms` comes from the v17 schedule built over the verified
+    prefix; without it validate_header falls back to the v16 staircase and
+    rejects a legitimate post-bootstrap block (audit H-01).
+    """
+    problems = list(validate_header(header, expected_seq=expected_seq,
+                                    expected_n_atoms=expected_n_atoms))
     if header.get("prev_id") != expected_prev:
         problems.append(f"prev_id {str(header.get('prev_id'))[:12]}... != local "
                         f"{str(expected_prev)[:12]}...")
@@ -300,6 +318,8 @@ def sync(sources: list, element: str, cache: str, *,
     verified = 0
     stop = False
     limit = height if max_blocks is None else min(height, int(max_blocks))
+    schedule = None
+    last_time = 0
     for seq in range(1, limit + 1):
         path = os.path.join(cache, "blocks", f"{seq:06d}.zip")
         data = None
@@ -321,8 +341,14 @@ def sync(sources: list, element: str, cache: str, *,
                 time.sleep(delay)
         try:
             header, dft, txs = read_zip_bytes(data)
+            if schedule is None:
+                comp = header.get("composition") or {}
+                unit = sum(v for v in comp.values()
+                           if isinstance(v, int) and not isinstance(v, bool) and v > 0)
+                schedule = Schedule(unit or 1)
             problems = verify_block(header, dft, txs, expected_seq=seq,
-                                    expected_prev=prev, element=element)
+                                    expected_prev=prev, element=element,
+                                    expected_n_atoms=schedule.n_at(seq - 1))
         except Exception as e:  # noqa: BLE001
             header, dft, problems = {}, {}, [f"unreadable: {e}"]
         if problems:
@@ -337,6 +363,13 @@ def sync(sources: list, element: str, cache: str, *,
             break
         with open(path, "wb") as f:
             f.write(data)
+        stamp = _iso_sec(header.get("created_at"))
+        if stamp is None:
+            # The header is validated as ISO; this is a safety net for a
+            # hand-made block: keep the schedule monotone instead of crashing.
+            stamp = last_time + V17_TARGET_SEC
+        schedule.record(stamp, int(header.get("n_atoms") or 0))
+        last_time = stamp
         prev = str(header["block_id"])
         manifest["blocks"][str(seq)] = {
             "status": "ok",
