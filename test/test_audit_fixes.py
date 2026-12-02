@@ -4,6 +4,7 @@
 C-01: the v17 epoch step must keep n_atoms a multiple of the formula.
 H-01: the light client must use the v17 schedule, not the v16 staircase.
 L-01: the single-block gate must refuse a mid-chain composition change.
+M-01: two chains of one element are different chains (chain_id, v18/tx v4).
 No CP2K, no network.
 
 Run: python3 test/test_audit_fixes.py
@@ -21,7 +22,7 @@ from mace_pipeline.light import client as light  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.core.elements import chemistry_for  # noqa: E402
-from dftnet.protocol import consensus  # noqa: E402
+from dftnet.protocol import consensus, crypto  # noqa: E402
 from dftnet.protocol.block import format_block_time  # noqa: E402
 from dftnet.protocol.geometry import assign_species, expected_geometry  # noqa: E402
 from dftnet.protocol.hashing import (
@@ -129,12 +130,117 @@ def h01():
           any("schedule" in p for p in without), without[:1])
 
 
+def m01(tmp):
+    """M-01: two chains of one element are different chains.
+
+    Before v18 the only chain tag in a transaction was `chain` - the element
+    name, which every chain of that element shares. A transfer signed on one Cu
+    chain was therefore valid on another Cu chain: same body, same txid, same
+    signature, same UTXO. The identity is now `chain_id` - 32 bytes fixed by
+    block 1 - and it is in the header (block_id) and in the body (txid, hence
+    the signature).
+    """
+    e = "Cu"
+    seed = bytes(range(32))
+    pub = crypto.public_key_from_seed(seed)
+    addr = crypto.address_from_public(pub)
+
+    def make_chain(name, nonce):
+        d = os.path.join(tmp, name)
+        os.makedirs(d, exist_ok=True)
+        wfn = os.path.join(tempfile.mkdtemp(prefix="wfn_"), "s.wfn")
+        with open(wfn, "wb") as f:
+            f.write(b"x" * 1200)
+        sha, rel = chain.store_blob(d, wfn)
+        h = {"prev_id": chain.ZERO_HASH, "nonce": nonce, "n_atoms": 2,
+             "dim": consensus.dim_for_height(0),
+             "atom_diameter": 2.56, "system": e, "composition": {e: 1}}
+        cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+        chain.write_block(
+            d, e, 2, sha, rel, [cb], cp2k_version="audit", cp2k_build="",
+            cp2k_params=dict(consensus.CP2K_PROFILE),
+            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                 "geometry": chain.expected_geometry(h).tolist(),
+                 "species": [e, e]},
+            nonce=nonce, atom_diameter=2.56, composition={e: 1})
+        return d, cb
+
+    a, cb_a = make_chain("a", 11)
+    b, cb_b = make_chain("b", 12)
+    id_a, id_b = chain.chain_id(a), chain.chain_id(b)
+    check("M-01: two chains of one element have different identities",
+          bool(id_a) and bool(id_b) and id_a != id_b, (id_a, id_b))
+    check("M-01: their first coinbases have different txids",
+          chain.txid_of(cb_a) != chain.txid_of(cb_b))
+
+    h_a = chain.read_header(chain.list_blocks(a)[0]["path"])
+    check("M-01: chain_id is in the header and in block_id",
+          h_a.get("chain_id") == id_a
+          and chain.block_id_of(dict(h_a, chain_id="ab" * 32))
+          != h_a["block_id"])
+    check("M-01: an element name is not a chain identity",
+          any("chain_id" in p for p in chain.tx_shape_problems(
+              {"version": consensus.TX_VERSION, "type": "coinbase",
+               "chain_id": "Cu", "inputs": [{"coinbase": "block-000001"}],
+               "outputs": [{"value": 1, "policy": {"type": "p2pkh",
+                                                   "address": addr}}]})))
+
+    # A signed transfer of chain A, spending the coinbase of chain A.
+    tx = chain.make_transfer([{"txid": chain.txid_of(cb_a), "vout": 0}],
+                             [{"value": 1_000, "address": addr}],
+                             chain_id=id_a)
+    tid = chain.txid_of(tx)
+    for i in tx["inputs"]:
+        i["public_key"] = pub.hex()
+        i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+    tx["txid"] = chain.txid_of(tx)
+
+    ok_a, pr_a = chain.validate_tx(tx, a, height=2, confirmations=0)
+    check("M-01: the transfer passes on its own chain", ok_a, pr_a[:2])
+    ok_b, pr_b = chain.validate_tx(tx, b, height=2, confirmations=0)
+    check("M-01: the same signed transfer is rejected on the other chain",
+          (not ok_b) and any("another chain" in p for p in pr_b), pr_b[:2])
+    check("M-01: and it does not pass through the block gate",
+          bool(chain._check_txs([chain.make_coinbase(2, addr), tx], {}, "t",
+                                 height=2, n_atoms=2, chain_id=id_b)[1]))
+
+    # A block of chain A is not a block of chain B (a peer cannot append it).
+    v = chain.verify_block(b, chain.list_blocks(a)[0]["path"], expected_seq=2)
+    check("M-01: the block gate refuses a block of another chain",
+          (not v["ok"]) and any("chain_id" in p for p in v["problems"]),
+          v["problems"][:2])
+
+    # Assembling a block of chain B with a transaction of chain A is refused
+    # before anything is written: the master must not publish such a block.
+    wfn = os.path.join(tempfile.mkdtemp(prefix="wfn_"), "s.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"y" * 1200)
+    sha, rel = chain.store_blob(b, wfn)
+    raised = ""
+    try:
+        chain.write_block(
+            b, e, 2, sha, rel,
+            [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx],
+            cp2k_version="audit", cp2k_build="",
+            cp2k_params=dict(consensus.CP2K_PROFILE),
+            nonce=13, atom_diameter=2.56, composition={e: 1})
+    except ValueError as err:
+        raised = str(err)
+    check("M-01: a block with a transaction of another chain is not written",
+          "another chain" in raised, raised)
+
+
 def main():
     c01()
     h01()
     tmp = tempfile.mkdtemp(prefix="audit_fix_")
     try:
         l01(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    tmp = tempfile.mkdtemp(prefix="audit_m01_")
+    try:
+        m01(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     passed = sum(RESULTS)
