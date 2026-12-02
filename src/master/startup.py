@@ -1,0 +1,255 @@
+"""Startup gates and report: what must hold before the master serves requests.
+
+These functions are the entry layer's UI: they check the chain against the node
+configuration (charge, chemistry, CP2K build), open the wallet, look at the chain
+integrity, and print what the operator sees. They do not run per request; the
+runtime events are logged from the modules that own them.
+
+Everything the checks need arrives in StartupContext (config, secure-transport
+state, bind address, blobs, worker state, the quarantine sweep, the password
+prompt): the entry point wires it once and the checks stay testable.
+"""
+
+import os
+import sys
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from dftnet import chain as chain_mod
+from dftnet.master import blocks as block_assembly
+from dftnet.wallet import store as wallet_store
+from dftnet.worker import cp2k as cp2k_runner
+from i18n import tr
+
+
+@dataclass(frozen=True)
+class StartupContext:
+    """What the startup checks need from the master, wired once in main.
+
+    Attributes:
+        cfg: the loaded config (paths, chemistry, charge, CP2K build).
+        secure: transport encryption is installed and connected.
+        bind: master bind address; loopback means no encryption is acceptable.
+        loopback_hosts: addresses treated as local.
+        blobs: blob bookkeeping (`app_blobs()`).
+        state: the master state (`app_state()`).
+        args: parsed command line (wallet name, password, port).
+        password: callable returning the master wallet password.
+        quarantine_sweep: callable removing old quarantined blocks.
+    """
+
+    cfg: dict
+    secure: bool
+    bind: str
+    loopback_hosts: Any
+    blobs: Any
+    state: Any
+    password: Callable[[], str | None]
+    quarantine_sweep: Callable[[], int]
+    load_id_set: Callable[[str], set]
+    queue_lock: Any
+    sync_stage: Callable[[str], None]
+    args: Any = None
+
+
+def chemistry_brief(chem: dict) -> str:
+    return ", ".join(f"{sym}: {rec.get('basis')}/{rec.get('potential')}"
+                     for sym, rec in sorted((chem or {}).items()))
+
+
+def check_chain_charge(ctx: StartupContext) -> None:
+    """Charge is an input of the calculation: it cannot change mid-chain."""
+    local = int(ctx.cfg.get("charge") or 0)
+    pinned = chain_mod.chain_header(ctx.cfg["output_dir"]).get("charge")
+    if pinned is None:
+        print(f"[Master] {tr('System charge')}: {local}")
+        return
+    if int(pinned) != local:
+        print(f"[Master] FAIL {tr('chain charge')} {pinned} != {tr('configuration')} {local}:")
+        print(f"[Master]   {tr('charge is part of block_id and changes the electrons of the system.')}")
+        sys.exit(3)
+    print(f"[Master] {tr('Charge matches the chain')}: {local}")
+
+
+def check_chain_chemistry(ctx: StartupContext) -> None:
+    """Chemistry is a chain property: change basis/potential and it is another chain.
+
+    Otherwise the master would append blocks with another basis to a chain computed
+    others, and peers (and the master itself via verify_chain) rejected such a block.
+    """
+    local = ctx.cfg.get("chemistry") or {}
+    pinned = chain_mod.chain_chemistry(ctx.cfg["output_dir"])
+    if pinned is None:
+        print(f"[Master] Chemistry: {chemistry_brief(local)}")
+        return
+    if pinned != local:
+        print("[Master] FAIL element catalogue does not match the chain:")
+        for sym in sorted(set(pinned) | set(local)):
+            if pinned.get(sym) != local.get(sym):
+                print(f"  - {sym}: chain {pinned.get(sym)}, "
+                      f"node {local.get(sym)}")
+        print("[Master]   Basis/potential are part of block_id: this is another chain.")
+        print("[Master]   Restore the catalogue or run the chain under another system.name.")
+        sys.exit(3)
+    print(f"[Master] Chemistry matches the chain: {chemistry_brief(local)}")
+
+
+def dry_run_cp2k_input(ctx: StartupContext) -> None:
+    """Dry-run .inp of the current system without CP2K + check against image data."""
+    problems = cp2k_runner.check_data_files(ctx.cfg.get("chemistry") or {})
+    if problems:
+        print("[Master] FAIL element catalogue diverges from CP2K data:")
+        for p in problems:
+            print(f"  - {p}")
+        sys.exit(2)
+    path = os.path.join(ctx.cfg["output_dir"], "dry_run",
+                        f"{ctx.cfg['element']}_formula.inp")
+    try:
+        cp2k_runner.dry_run_input(ctx.cfg, ctx.cfg["composition"], path)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Master] FAIL dry-run .inp was not built: {e}")
+        sys.exit(2)
+    print(f"[Master] Dry-run CP2K input built without a run: {path}")
+
+
+def check_cp2k_build(ctx: StartupContext) -> None:
+    """CP2K build: a reproducibility label, not a participation condition.
+
+    A node with a local build (local CP2K, cluster image) used to either not
+    start or fail to read its own blocks. The build is now in block_id (it makes
+    the block byte-reproducible), but it does not pin the chain: a foreign block is
+    verified by its own run from its .wfn, and numbers within tolerances decide.
+    The function only reports which build computed the chain.
+    """
+    build = ctx.cfg["cp2k_build"]
+    pinned = chain_mod.chain_build(ctx.cfg["output_dir"])
+    # Build is a reproducibility label, not a tolerance: cp2k_build is in block_id,
+    # but a block is verified by recomputation from its .wfn, so the chain can be
+    # continued by another build - numbers are still compared. Here we only say
+    # which build computed the chain.
+    if pinned:
+        if pinned != build:
+            print(f"[Master] WARN chain {ctx.cfg['element']} was started by build:")
+            print(f"          {pinned}")
+            print(f"          this node computes with build {build!r}")
+            print("[Master]   The build is in block_id for byte reproducibility;")
+            print("[Master]   blocks are verified by recomputation, differences within")
+            print("[Master]   tolerances (E 0.02 eV) are normal. Your own CP2K is not required.")
+        else:
+            print(f"[Master] CP2K build matches the chain: {pinned}")
+        return
+    if cp2k_runner.cp2k_build_allowed(build):
+        print(f"[Master] CP2K build: {build}")
+        return
+    if not cp2k_runner.cp2k_build_identified(build):
+        print("[Master] WARN CP2K_BUILD is not set (old image or run outside the "
+              "image): the block will say 'build not specified'")
+        return
+    print(f"[Master] WARN CP2K build {build} is not in the network build list.")
+    print("[Master]   This does not prevent computing: the build is written to block_id for")
+    print("          reproducibility, and blocks are verified by recomputation.")
+    print("          Add the build to the network list with: CP2K_ALLOW_BUILD=<digest>")
+    for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
+        print(f"  - {allowed}")
+
+
+def check_secure_transport(ctx: StartupContext) -> None:
+    """Fail-closed: without encryption listen on loopback only.
+
+    Otherwise (audit, H1), without cryptography the master would silently run
+    in clear text, and worker sessions, the admin token and task contents
+    would travel over the LAN openly.
+    """
+    if ctx.secure:
+        return
+    if ctx.bind not in ctx.loopback_hosts:
+        print(f"[Master] FAIL transport encryption is not connected (no cryptography "
+              f"or the middleware did not install), while the master listens on {ctx.bind}.")
+        print("[Master] FAIL refusing to start: sessions and the admin token would go in clear "
+              "text. Install cryptography or run with "
+              "ctx.bind=127.0.0.1 (local workers only).")
+        raise SystemExit(2)
+    print(f"[Master] ! transport encryption unavailable: the master listens only on "
+          f"{ctx.bind}, network workers cannot connect")
+
+
+def open_wallet(ctx: StartupContext) -> None:
+    """Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
+
+    A wallet is a separate entity and is NOT created on the fly: only explicitly
+    (wallet.py create / the "Create" button in the panel). A typo in the name must
+    not silently create an empty wallet and divert the emission there.
+    """
+    conn = wallet_store.open_db(ctx.cfg["wallet_store_db"])
+    ctx.cfg["wallet_conn"] = conn
+    wallet_name = ctx.args.wallet or os.environ.get("MASTER_WALLET")
+    try:
+        wallet = wallet_store.open_wallet(conn, wallet_name, ctx.password())
+    except wallet_store.WalletError as e:
+        print(f"[Master] FAIL {e}")
+        sys.exit(2)
+    ctx.cfg["wallet"] = wallet
+    mkey = wallet.latest_key()
+    print(f"[Master] Wallet \"{wallet.name}\": addresses {len(wallet.keys())}, "
+          f"key #{mkey['id']}: {mkey['address']}")
+    print(f"[Master] Confirmations before the balance is available: "
+          f"{ctx.cfg.get('coinbase_confirmations')}")
+
+
+def check_chain_at_startup(ctx: StartupContext) -> None:
+    """We work only with an intact chain; a diverged UTXO index is rebuilt."""
+    chk = block_assembly.check_chain_integrity(ctx.cfg, chain_mod, tr=tr)
+    if not chk["ok"]:
+        print("[Master] FAIL chain is damaged:")
+        for p in chk["problems"][:10]:
+            print(f"  - {p}")
+        sys.exit(3)
+    print(f"[Master] Chain: {chk['blocks']} block(s), intact")
+    with ctx.blobs.lock:
+        ctx.blobs.used.update(chk.get("used_blobs") or ())
+    print(f"[Master] Blobs: in use {len(ctx.blobs.used)}, "
+          f"garbage collection every 10 min")
+    if ctx.quarantine_sweep():
+        print("[Master] quarantine: old quarantined blocks removed")
+    # The index is derived: compare COUNT/SUM of UTXO with the files (O(n), at
+    # startup only). A mismatch means a rebuild, not silently wrong balances.
+    try:
+        from dftnet.chain import index as chain_index_mod
+        parity = chain_index_mod.assert_parity(ctx.cfg["output_dir"])
+        if parity["ok"]:
+            print(f"[Master] UTXO index: {parity['index_count']} outputs - "
+                  f"matches the files (as a set)")
+        else:
+            print(f"[Master] ! UTXO index diverged from the files "
+                  f"({parity['reason']}) - rebuilt from blocks")
+    except Exception as e:  # noqa: BLE001
+        print(f"[Master] ! index parity check failed: {e}")
+
+
+def check_runtime(ctx: StartupContext) -> None:
+    """CP2K build, chemistry and charge gates, then one dry run of the input."""
+    ctx.cfg["cp2k_version"] = cp2k_runner.cp2k_version(ctx.cfg)
+    ctx.cfg["cp2k_build"] = cp2k_runner.cp2k_build(ctx.cfg)
+    print(f"[Master] CP2K {ctx.cfg['cp2k_version']}")
+    check_cp2k_build(ctx)
+    check_chain_chemistry(ctx)
+    check_chain_charge(ctx)
+    dry_run_cp2k_input(ctx)
+
+
+def prepare_tasks(ctx: StartupContext) -> None:
+    """Failed ids from disk, then the queue of the current stage."""
+    print("\n" + "=" * 60)
+    print("TASK SETUP (no structure generation by the master)")
+    print("=" * 60)
+
+    failed_ids = ctx.load_id_set(ctx.cfg["failed_ids_file"])
+    with ctx.queue_lock:
+        ctx.state.failed_tasks.update(failed_ids)
+
+    ctx.sync_stage("start")
+    stage = ctx.cfg["_stage_info"]
+    print(f"[Master] Schedule: stage {stage['stage']}, cluster n={stage['n_atoms']}, "
+          f"{stage['blocks']} blocks per stage ({stage['done']} done)")
+    with ctx.queue_lock:
+        print(f"[Server] Queue filled. Total tasks: {len(ctx.state.pending_tasks)}")

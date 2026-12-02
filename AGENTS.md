@@ -77,6 +77,7 @@ against it, so do not assume the host interpreter is the same.
 | HTTP routes | `dftnet/master/http/{admin,chain,worker,session,task,submit}_routes.py` |
 | Middleware guards | `dftnet/master/http/guards.py` |
 | Wiring, bootstrap, CLI | `src/master/main.py` (shrinking) |
+| Startup gates and report (charge, chemistry, build, wallet, chain) | `src/master/startup.py` |
 
 Full map: `doc/en/ARCHITECTURE.md`. Trust boundaries and attack surfaces:
 `doc/en/THREAT_MODEL.md` (every rule there has a test; a finding without a

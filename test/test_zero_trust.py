@@ -3050,25 +3050,25 @@ def transport_ticket_tests():
               types.SimpleNamespace(client=types.SimpleNamespace(host="172.17.0.1"))))
 
     # ---------- fail-closed ----------
-    saved = (main._SECURE_TRANSPORT, main.MASTER_BIND)
-    try:
-        def dies() -> bool:
-            try:
-                main._check_secure_transport()
-                return False
-            except SystemExit:
-                return True
+    def dies(secure_flag: bool, bind: str) -> bool:
+        ctx = startup.StartupContext(
+            cfg=app_cfg, secure=secure_flag, bind=bind,
+            loopback_hosts=main._LOOPBACK_HOSTS, blobs=main._BLOBS,
+            state=master_state, password=lambda: None,
+            quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
+            queue_lock=main.task_queue_lock, sync_stage=lambda why: None)
+        try:
+            startup.check_secure_transport(ctx)
+            return False
+        except SystemExit:
+            return True
 
-        main._SECURE_TRANSPORT = False
-        main.MASTER_BIND = "0.0.0.0"
-        check("B: without encryption the master on 0.0.0.0 does not start", dies())
-        main.MASTER_BIND = "127.0.0.1"
-        check("B: without encryption it starts on loopback (local mode)", not dies())
-        main._SECURE_TRANSPORT = True
-        main.MASTER_BIND = "0.0.0.0"
-        check("B: with encryption we listen on the network", not dies())
-    finally:
-        main._SECURE_TRANSPORT, main.MASTER_BIND = saved
+    check("B: without encryption the master on 0.0.0.0 does not start",
+          dies(False, "0.0.0.0"))
+    check("B: without encryption it starts on loopback (local mode)",
+          not dies(False, "127.0.0.1"))
+    check("B: with encryption we listen on the network",
+          not dies(True, "0.0.0.0"))
 
     # ---------- route /submit-state ----------
     master_state.registered_workers.clear()
@@ -6343,8 +6343,10 @@ def run(argv: list[str] | None = None) -> int:
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers
+    global startup
     global TaskResult, TxSubmit, WorkerRegistration
     import main
+    import startup
 
     from dftnet import chain
     from dftnet.core import identity, money, netpolicy, reasons

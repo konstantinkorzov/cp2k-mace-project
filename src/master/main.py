@@ -76,7 +76,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from dftnet.core import netpolicy
+from dftnet.core import log, netpolicy
 from dftnet.core import reasons as rc
 from dftnet.master import (
     acceptance,
@@ -110,8 +110,10 @@ try:                     # transport encryption requires cryptography
     from dftnet.transport import secure
 except Exception as _e:  # noqa: BLE001
     secure = None
-    print(f"[Master] ! transport encryption unavailable: {_e}")
+    log.event(f"[Master] ! transport encryption unavailable: {_e}",
+              event="transport.unavailable", level="warn")
 import requests
+import startup
 
 import archive_maker
 from config_loader import Config
@@ -127,7 +129,6 @@ from dftnet.master.http import (
 )
 from dftnet.master.http.app import app
 from dftnet.protocol import crypto
-from dftnet.wallet import store as wallet_store
 from i18n import tr, trf
 
 # The single master state object: task queues, worker registries, locks and
@@ -324,108 +325,6 @@ CONFIG = config_load.load(Config.load(CONFIG_PATH), RESULTS_ROOT, tr=tr)
 LIMITS = node_policy.app_limits(CONFIG)
 
 
-def _chemistry_brief(chem: dict) -> str:
-    return ", ".join(f"{sym}: {rec.get('basis')}/{rec.get('potential')}"
-                     for sym, rec in sorted((chem or {}).items()))
-
-
-def _check_chain_charge() -> None:
-    """Charge is an input of the calculation: it cannot change mid-chain."""
-    local = int(CONFIG.get("charge") or 0)
-    pinned = chain_mod.chain_header(CONFIG["output_dir"]).get("charge")
-    if pinned is None:
-        print(f"[Master] {tr('System charge')}: {local}")
-        return
-    if int(pinned) != local:
-        print(f"[Master] FAIL {tr('chain charge')} {pinned} != {tr('configuration')} {local}:")
-        print(f"[Master]   {tr('charge is part of block_id and changes the electrons of the system.')}")
-        sys.exit(3)
-    print(f"[Master] {tr('Charge matches the chain')}: {local}")
-
-
-def _check_chain_chemistry() -> None:
-    """Chemistry is a chain property: change basis/potential and it is another chain.
-
-    Otherwise the master would append blocks with another basis to a chain computed
-    others, and peers (and the master itself via verify_chain) rejected such a block.
-    """
-    local = CONFIG.get("chemistry") or {}
-    pinned = chain_mod.chain_chemistry(CONFIG["output_dir"])
-    if pinned is None:
-        print(f"[Master] Chemistry: {_chemistry_brief(local)}")
-        return
-    if pinned != local:
-        print("[Master] FAIL element catalogue does not match the chain:")
-        for sym in sorted(set(pinned) | set(local)):
-            if pinned.get(sym) != local.get(sym):
-                print(f"  - {sym}: chain {pinned.get(sym)}, "
-                      f"node {local.get(sym)}")
-        print("[Master]   Basis/potential are part of block_id: this is another chain.")
-        print("[Master]   Restore the catalogue or run the chain under another system.name.")
-        sys.exit(3)
-    print(f"[Master] Chemistry matches the chain: {_chemistry_brief(local)}")
-
-
-def _dry_run_cp2k_input() -> None:
-    """Dry-run .inp of the current system without CP2K + check against image data."""
-    problems = cp2k_runner.check_data_files(CONFIG.get("chemistry") or {})
-    if problems:
-        print("[Master] FAIL element catalogue diverges from CP2K data:")
-        for p in problems:
-            print(f"  - {p}")
-        sys.exit(2)
-    path = os.path.join(CONFIG["output_dir"], "dry_run",
-                        f"{CONFIG['element']}_formula.inp")
-    try:
-        cp2k_runner.dry_run_input(CONFIG, CONFIG["composition"], path)
-    except Exception as e:  # noqa: BLE001
-        print(f"[Master] FAIL dry-run .inp was not built: {e}")
-        sys.exit(2)
-    print(f"[Master] Dry-run CP2K input built without a run: {path}")
-
-
-def _check_cp2k_build() -> None:
-    """CP2K build: a reproducibility label, not a participation condition.
-
-    A node with a local build (local CP2K, cluster image) used to either not
-    start or fail to read its own blocks. The build is now in block_id (it makes
-    the block byte-reproducible), but it does not pin the chain: a foreign block is
-    verified by its own run from its .wfn, and numbers within tolerances decide.
-    The function only reports which build computed the chain.
-    """
-    build = CONFIG["cp2k_build"]
-    pinned = chain_mod.chain_build(CONFIG["output_dir"])
-    # Build is a reproducibility label, not a tolerance: cp2k_build is in block_id,
-    # but a block is verified by recomputation from its .wfn, so the chain can be
-    # continued by another build - numbers are still compared. Here we only say
-    # which build computed the chain.
-    if pinned:
-        if pinned != build:
-            print(f"[Master] WARN chain {CONFIG['element']} was started by build:")
-            print(f"          {pinned}")
-            print(f"          this node computes with build {build!r}")
-            print("[Master]   The build is in block_id for byte reproducibility;")
-            print("[Master]   blocks are verified by recomputation, differences within")
-            print("[Master]   tolerances (E 0.02 eV) are normal. Your own CP2K is not required.")
-        else:
-            print(f"[Master] CP2K build matches the chain: {pinned}")
-        return
-    if cp2k_runner.cp2k_build_allowed(build):
-        print(f"[Master] CP2K build: {build}")
-        return
-    if not cp2k_runner.cp2k_build_identified(build):
-        print("[Master] WARN CP2K_BUILD is not set (old image or run outside the "
-              "image): the block will say 'build not specified'")
-        return
-    print(f"[Master] WARN CP2K build {build} is not in the network build list.")
-    print("[Master]   This does not prevent computing: the build is written to block_id for")
-    print("          reproducibility, and blocks are verified by recomputation.")
-    print("          Add the build to the network list with: CP2K_ALLOW_BUILD=<digest>")
-    for allowed in cp2k_runner.CP2K_BUILD_EXPECTED:
-        print(f"  - {allowed}")
-
-
-
 # ---------- CLI / Port ----------
 def get_args():
     parser = argparse.ArgumentParser(add_help=False)
@@ -601,13 +500,15 @@ def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
     """
     cu = sync if sync is not None else _catch_up_quick()
     if not cu.get("ok", True):
-        print("[Master] FAIL could not catch up with the longest chain - not creating my block")
+        log.event("[Master] FAIL could not catch up with the longest chain - not creating my block",
+                  event="sync.catchup_failed", level="warn")
         if info is not None:
             info["reason"] = tr("could not catch up with the chain")
         return None
     if cu.get("accepted"):
-        print(f"[Master] caught up with the network: height {cu.get('height')} "
-              f"(accepted {cu['accepted']} blocks)")
+        log.event(f"[Master] caught up with the network: height {cu.get('height')} "
+                  f"(accepted {cu['accepted']} blocks)",
+                  event="sync.catchup_done", level="info")
 
     with CHAIN_LOCK:
         path = _write_chain_block_inner(task_data, payload, verdict, info=info)
@@ -698,8 +599,9 @@ def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
     # the full acceptance quota, not the Sybil pool of new keys (audit 20, M-01).
     _note_worker_accepted(str(payload.get("worker_id") or ""))
 
-    print(f"[Master] OK {struct_id}: frame accepted for MACE (E={energy_ev:.6f} eV, "
-          f"{n_frames} frames total)")
+    log.event(f"[Master] OK {struct_id}: frame accepted for MACE (E={energy_ev:.6f} eV, "
+              f"{n_frames} frames total)",
+              event="frame.accepted", level="info")
     return "accepted"
 
 
@@ -729,35 +631,17 @@ try:                       # in offline tests the fastapi stub has no add_middle
     app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed)
     _SECURE_TRANSPORT = secure is not None
     if not _SECURE_TRANSPORT:
-        print("[Master] ! transport middleware installed, but secure is empty "
-              "(cryptography does not import)")
+        log.event("[Master] ! transport middleware installed, but secure is empty "
+                  "(cryptography does not import)",
+                  event="transport.middleware_empty", level="warn")
 except Exception as _e:    # noqa: BLE001
-    print(f"[Master] ! encrypted transport is not connected: {_e}")
+    log.event(f"[Master] ! encrypted transport is not connected: {_e}",
+              event="transport.not_connected", level="warn")
 
 # Which address the master API listens on. 0.0.0.0 accepts workers
 # from other machines (traffic is encrypted). MASTER_BIND=127.0.0.1 is
 # local mode, the only one allowed without encryption.
 MASTER_BIND = (os.environ.get("MASTER_BIND") or "0.0.0.0").strip() or "0.0.0.0"
-
-
-def _check_secure_transport() -> None:
-    """Fail-closed: without encryption listen on loopback only.
-
-    Otherwise (audit, H1), without cryptography the master would silently run
-    in clear text, and worker sessions, the admin token and task contents
-    would travel over the LAN openly.
-    """
-    if _SECURE_TRANSPORT:
-        return
-    if MASTER_BIND not in _LOOPBACK_HOSTS:
-        print(f"[Master] FAIL transport encryption is not connected (no cryptography "
-              f"or the middleware did not install), while the master listens on {MASTER_BIND}.")
-        print("[Master] FAIL refusing to start: sessions and the admin token would go in clear "
-              "text. Install cryptography or run with "
-              "MASTER_BIND=127.0.0.1 (local workers only).")
-        raise SystemExit(2)
-    print(f"[Master] ! transport encryption unavailable: the master listens only on "
-          f"{MASTER_BIND}, network workers cannot connect")
 
 
 # one-time tickets for state upload (so the session never appears in a URL)
@@ -892,7 +776,8 @@ def _catch_up_quick(force: bool = False) -> dict:
             sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS)
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! network catch-up: {e}")
+        log.event(f"[Master] ! network catch-up: {e}",
+                  event="sync.catchup_error", level="warn")
         return {"ok": False, "accepted": 0, "error": str(e)}
 
 
@@ -902,12 +787,14 @@ def _after_block_write() -> None:
         try:
             _sync_stage("own block")
         except Exception as e:  # noqa: BLE001
-            print(f"[Master] ! stage after block: {e}")
+            log.event(f"[Master] ! stage after block: {e}",
+                      event="sync.stage_error", level="warn")
         try:
             seq = chain_mod.next_seq(CONFIG["output_dir"]) - 1
             _announce_to_peers(seq)
         except Exception as e:  # noqa: BLE001
-            print(f"[Master] ! block announce: {e}")
+            log.event(f"[Master] ! block announce: {e}",
+                      event="sync.announce_error", level="warn")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
 # The master is building/catching up the chain: no new work is accepted
@@ -1110,8 +997,9 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                          "keyless": tr("no key, master overloaded"),
                          "idle": tr("idle, master overloaded")}))
     except workers.Overloaded as e:
-        print(f"[Master] FAIL registration refused: {e.count} workers, "
-              f"limit {e.limit}")
+        log.event(f"[Master] FAIL registration refused: {e.count} workers, "
+                  f"limit {e.limit}",
+                  event="worker.registration_refused", level="warn")
         raise HTTPException(
             status_code=503,
             detail=tr("master is overloaded with workers: retry later"))
@@ -1131,7 +1019,8 @@ def _forget_dead_workers(now: float | None = None) -> list[str]:
     with task_queue_lock:
         gone = _WORKERS.forget_dead(now, WORKER_FORGET_SEC)
     for wid, silent in gone:
-        print(f"[Master] Worker {wid} forgotten: no contact for {silent} s")
+        log.event(f"[Master] Worker {wid} forgotten: no contact for {silent} s",
+                  event="worker.forgotten", level="info")
     return [wid for wid, _silent in gone]
 
 
@@ -1143,7 +1032,8 @@ def _watchdog_loop(interval: int = 30):
             _expire_tasks()
             _forget_dead_workers()
         except Exception as e:  # noqa: BLE001
-            print(f"[Master Watchdog] error: {e}")
+            log.event(f"[Master Watchdog] error: {e}", event="watchdog.error",
+                      level="error")
 
 
 # Rate limit: one task to a worker and one result from a worker - at most
@@ -1333,7 +1223,8 @@ def _save_worker_history(data: dict[str, dict]) -> None:
             json.dump(data, f, ensure_ascii=False, sort_keys=True)
         os.replace(tmp, path)
     except OSError as e:
-        print(f"[Master] ! worker history is not saved: {e}")
+        log.event(f"[Master] ! worker history is not saved: {e}",
+                  event="history.save_failed", level="warn")
         return
     global _WORKER_HISTORY_STAMP
     _WORKER_HISTORY_STAMP = _history_stamp()
@@ -1578,7 +1469,8 @@ def _peer_client():
                 _PEER_CLIENT = SecureClient(
                     wallet.private_seed(latest["address"]), trust)
             except Exception as e:  # noqa: BLE001
-                print(f"[Master] ! encrypted peer client unavailable: {e}")
+                log.event(f"[Master] ! encrypted peer client unavailable: {e}",
+                          event="peer.client_unavailable", level="warn")
                 return None
         return _PEER_CLIENT
 
@@ -1599,7 +1491,8 @@ def _collect_peers(args) -> list[str]:
         # netpolicy applies to configured peers too: otherwise a substituted peers.json
         # pointed the node at metadata/service addresses (audit 19, L-05).
         if not netpolicy.url_allowed(p):
-            print(f"[Master] ! peer {p} is forbidden by netpolicy - skipping")
+            log.event(f"[Master] ! peer {p} is forbidden by netpolicy - skipping",
+                      event="peer.forbidden", level="warn")
             continue
         out.append(p)
     return out
@@ -1625,8 +1518,9 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
     # the disk is not burned; the GC frees unreferenced blobs.
     used_bytes = _BLOBS.size(chain_mod.blobs_dir(CONFIG["output_dir"]))
     if used_bytes >= BLOBS_MAX_BYTES:
-        print(f"[Blobs] budget {BLOBS_MAX_BYTES // (1024**2)} MB exhausted - "
-              f"not downloading the blob")
+        log.event(f"[Blobs] budget {BLOBS_MAX_BYTES // (1024**2)} MB exhausted - "
+                  f"not downloading the blob",
+                  event="blobs.budget_exhausted", level="warn")
         return None
     dst = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1682,10 +1576,11 @@ def _peer_run(peer: str, seq: int, coords, raw_wfn: str, run_cfg: dict) -> dict:
     """
     with _verify_slot():
         if not _peer_verify_budget_ok(peer):
-            print(f"[Master] ! peer block recompute budget exhausted "
-                  f"({PEER_VERIFY_PER_HOUR}/hour per node, "
-                  f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
-                  f"not verifying block {seq} from {peer}")
+            log.event(f"[Master] ! peer block recompute budget exhausted "
+                      f"({PEER_VERIFY_PER_HOUR}/hour per node, "
+                      f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
+                      f"not verifying block {seq} from {peer}",
+                      event="peer.budget_exhausted", level="warn")
             raise _PeerVerifyBudget(trf(
                 "peer block recompute budget exhausted "
                 "({node}/hour per node, {peer}/hour per peer)",
@@ -1739,7 +1634,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
 def _bad_peer(peer: str, why: str) -> None:
     """A peer sent a block that did not match recomputation - quarantine."""
     _BAD_PEERS.mark(_normalize_peer(peer), BAD_PEER_COOLDOWN)
-    print(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s")
+    log.event(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s",
+              event="peer.quarantined", level="warn")
 
 
 def sync_from_peer(peer: str) -> dict:
@@ -1843,10 +1739,11 @@ def _peer_ping_loop(interval: int = PEER_PING_INTERVAL):
         time.sleep(interval)
         try:
             res = _ping_peers()
-            print(f"[Peer] ping: alive {res['alive']}/{res['total']}",
-                  flush=True)
+            log.event(f"[Peer] ping: alive {res['alive']}/{res['total']}",
+                      event="peer.ping", level="info")
         except Exception as e:  # noqa: BLE001
-            print(f"[Peer] ping error: {e}")
+            log.event(f"[Peer] ping error: {e}", event="peer.ping_error",
+                      level="warn")
 
 
 def _absorb_worker_masters(urls, worker_id: str) -> None:
@@ -1879,7 +1776,8 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
     _persist_candidates(add)
     with _GOSSIP_LOCK:
         _WORKER_GOSSIP_HITS.extend([now] * len(add))
-    print(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}")
+    log.event(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}",
+              event="worker.candidates", level="info")
 
 
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
@@ -1965,7 +1863,8 @@ def _persist_candidates(urls: list[str]) -> None:
         with open(_candidates_file(), "w", encoding="utf-8") as f:
             json.dump(merged, f, ensure_ascii=False, indent=2)
     except OSError as e:
-        print(f"[Peer] ! failed to save candidates: {e}")
+        log.event(f"[Peer] ! failed to save candidates: {e}",
+                  event="peer.candidates_save_failed", level="warn")
 
 
 def _gossip_peers() -> list[str]:
@@ -1999,8 +1898,8 @@ def _gossip_peers() -> list[str]:
     if added:
         CONFIG["peers"] = list(CONFIG.get("peers") or []) + added
         _persist_peers(CONFIG["peers"])
-        print(f"[Peer] learned new master addresses: {', '.join(added)}",
-              flush=True)
+        log.event(f"[Peer] learned new master addresses: {', '.join(added)}",
+                  event="peer.learned", level="info")
     if candidates:
         _persist_candidates(candidates)
     _order_peers()
@@ -2016,7 +1915,8 @@ def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
             if CONFIG.get("peers"):
                 _start_sync("gossip")
         except Exception as e:  # noqa: BLE001
-            print(f"[Peer] gossip error: {e}")
+            log.event(f"[Peer] gossip error: {e}", event="peer.gossip_error",
+                      level="warn")
 
 
 def sync_all_peers() -> list[dict]:
@@ -2033,7 +1933,8 @@ def sync_all_peers() -> list[dict]:
         res = sync_from_peer(peer)
         out.append({"peer": peer, **res})
         if res["accepted"]:
-            print(f"[Peer] {peer}: accepted blocks {res['accepted']}")
+            log.event(f"[Peer] {peer}: accepted blocks {res['accepted']}",
+                      event="peer.sync_result", level="info")
             continue
         # Failure - quarantine, so as not to hammer the address every cycle and
         # not to flood the log.
@@ -2329,8 +2230,9 @@ def main():
     if ADMIN_TOKEN:
         # The admin token goes over plain HTTP: it can be intercepted in a LAN.
         # The full solution is TLS or an envelope (see AUDIT section 31/L-04).
-        print("[main] ! MASTER_ADMIN_TOKEN is set: /admin accepts X-Admin-Token "
-              "over plain HTTP. Keep the node in a trusted network or enable TLS.")
+        log.event("[main] ! MASTER_ADMIN_TOKEN is set: /admin accepts X-Admin-Token "
+                  "over plain HTTP. Keep the node in a trusted network or enable TLS.",
+                  event="admin.token_warning", level="warn")
     install_signal_handlers()
     write_pid()
     write_status("running")
@@ -2340,7 +2242,8 @@ def main():
     try:
         _main_impl()
     except _Terminated as e:
-        print(f"\n[main] stopped: {e}")
+        log.event(f"\n[main] stopped: {e}",
+                  event="master.stopped", level="info")
         exit_code = 130
         final_state = "stopped"
     except SystemExit as e:
@@ -2349,16 +2252,19 @@ def main():
         final_state = "failed" if code != 0 else "finished"
         raise
     except Exception as e:
-        print(f"\n[main] error: {e}")
+        log.event(f"\n[main] error: {e}",
+                  event="master.error", level="error")
         traceback.print_exc()
         exit_code = 1
         final_state = "failed"
     finally:
         try:
-            print("\n[main] Building the artifacts archive...")
+            log.event("\n[main] Building the artifacts archive...",
+                      event="master.archive", level="info")
             archive_maker.make_artifacts_archive(CONFIG)
         except Exception as e:
-            print(f"[main] archive error: {e}")
+            log.event(f"[main] archive error: {e}", event="master.archive_error",
+                      level="error")
         try:
             _save_mempool(force=True)
         except Exception:  # noqa: BLE001
@@ -2384,102 +2290,47 @@ def _bootstrap_config(args) -> int:
     # Node limits: config.json -> "cluster" (env wins). Automatic verification
     # concurrency unless set explicitly (R2/R3).
     cluster_info = _apply_cluster_settings()
-    print(f"[Master] Cluster: concurrent verifications "
-          f"{cluster_info['verify_max_concurrent']}"
-          f"{' (auto)' if cluster_info['auto'] else ''}, "
-          f"workers up to {cluster_info['max_registered_workers']}, "
-          f"verifications/hour per worker {cluster_info['verify_quota_per_hour']}, "
-          f"per node {cluster_info['ready_quota_total_per_hour']}")
+    log.event(f"[Master] Cluster: concurrent verifications "
+              f"{cluster_info['verify_max_concurrent']}"
+              f"{' (auto)' if cluster_info['auto'] else ''}, "
+              f"workers up to {cluster_info['max_registered_workers']}, "
+              f"verifications/hour per worker {cluster_info['verify_quota_per_hour']}, "
+              f"per node {cluster_info['ready_quota_total_per_hour']}",
+              event="master.banner", level="info")
 
     port = args.port
     if port is None:
         port = int(CONFIG.get("port") or 8000)
 
-    print("=" * 60)
-    print(f"STARTING IN SERVER MODE (PORT: {port})")
-    print(f"Element: {CONFIG['element']} | Potential: {CONFIG['potential']} "
-          f"(q={CONFIG['n_valence']})")
-    print("The master hands out ONLY the atom count - the worker generates the "
-          "structure")
-    print(f"Acceptance: one CP2K run from -RESTART.wfn, SCF within "
-          f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the "
-          f"master")
-    print(f"Working directory: {CONFIG['output_dir']}")
-    print("=" * 60)
+    log.event("=" * 60,
+              event="master.banner", level="info")
+    log.event(f"STARTING IN SERVER MODE (PORT: {port})",
+              event="master.banner", level="info")
+    log.event(f"Element: {CONFIG['element']} | Potential: {CONFIG['potential']} "
+              f"(q={CONFIG['n_valence']})",
+              event="master.banner", level="info")
+    log.event("The master hands out ONLY the atom count - the worker generates the "
+              "structure",
+              event="master.banner", level="info")
+    log.event(f"Acceptance: one CP2K run from -RESTART.wfn, SCF within "
+              f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the "
+              f"master",
+              event="master.banner", level="info")
+    log.event(f"Working directory: {CONFIG['output_dir']}",
+              event="master.banner", level="info")
+    log.event("=" * 60,
+              event="master.banner", level="info")
 
     os.makedirs(CONFIG["output_dir"], exist_ok=True)
     _load_mempool()
     return port
 
 
-def _open_wallet(args) -> None:
-    """Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
-
-    A wallet is a separate entity and is NOT created on the fly: only explicitly
-    (wallet.py create / the "Create" button in the panel). A typo in the name must
-    not silently create an empty wallet and divert the emission there.
-    """
-    conn = wallet_store.open_db(CONFIG["wallet_store_db"])
-    CONFIG["wallet_conn"] = conn
-    wallet_name = args.wallet or os.environ.get("MASTER_WALLET")
-    try:
-        wallet = wallet_store.open_wallet(conn, wallet_name, _master_password())
-    except wallet_store.WalletError as e:
-        print(f"[Master] FAIL {e}")
-        sys.exit(2)
-    CONFIG["wallet"] = wallet
-    mkey = wallet.latest_key()
-    print(f"[Master] Wallet \"{wallet.name}\": addresses {len(wallet.keys())}, "
-          f"key #{mkey['id']}: {mkey['address']}")
-    print(f"[Master] Confirmations before the balance is available: "
-          f"{CONFIG.get('coinbase_confirmations')}")
-
-
-def _check_chain_at_startup() -> None:
-    """We work only with an intact chain; a diverged UTXO index is rebuilt."""
-    chk = block_assembly.check_chain_integrity(CONFIG, chain_mod, tr=tr)
-    if not chk["ok"]:
-        print("[Master] FAIL chain is damaged:")
-        for p in chk["problems"][:10]:
-            print(f"  - {p}")
-        sys.exit(3)
-    print(f"[Master] Chain: {chk['blocks']} block(s), intact")
-    with _BLOBS.lock:
-        _BLOBS.used.update(chk.get("used_blobs") or ())
-    print(f"[Master] Blobs: in use {len(_BLOBS.used)}, "
-          f"garbage collection every 10 min")
-    if _quarantine_sweep():
-        print("[Master] quarantine: old quarantined blocks removed")
-    # The index is derived: compare COUNT/SUM of UTXO with the files (O(n), at
-    # startup only). A mismatch means a rebuild, not silently wrong balances.
-    try:
-        from dftnet.chain import index as chain_index_mod
-        parity = chain_index_mod.assert_parity(CONFIG["output_dir"])
-        if parity["ok"]:
-            print(f"[Master] UTXO index: {parity['index_count']} outputs - "
-                  f"matches the files (as a set)")
-        else:
-            print(f"[Master] ! UTXO index diverged from the files "
-                  f"({parity['reason']}) - rebuilt from blocks")
-    except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! index parity check failed: {e}")
-
-
-def _check_runtime() -> None:
-    """CP2K build, chemistry and charge gates, then one dry run of the input."""
-    CONFIG["cp2k_version"] = cp2k_runner.cp2k_version(CONFIG)
-    CONFIG["cp2k_build"] = cp2k_runner.cp2k_build(CONFIG)
-    print(f"[Master] CP2K {CONFIG['cp2k_version']}")
-    _check_cp2k_build()
-    _check_chain_chemistry()
-    _check_chain_charge()
-    _dry_run_cp2k_input()
-
-
 def _start_background_threads() -> None:
     """Catch-up first (peers may be ahead), then the periodic loops."""
     if CONFIG["peers"]:
-        print(f"[Master] Peers: {', '.join(CONFIG['peers'])}")
+        log.event(f"[Master] Peers: {', '.join(CONFIG['peers'])}",
+                  event="master.peers", level="info")
         threading.Thread(target=functools.partial(
             sync.catch_up_chain, busy=BUSY, local_head=_local_head,
             peer_heights=_peer_heights, sync_from_peer=sync_from_peer,
@@ -2491,7 +2342,8 @@ def _start_background_threads() -> None:
     try:
         frames.export_from_chain(CONFIG, chain_mod)
     except Exception as e:  # noqa: BLE001
-        print(f"[Master] ! frame export from the chain: {e}")
+        log.event(f"[Master] ! frame export from the chain: {e}",
+                  event="frames.export_failed", level="warn")
 
 
 def _compute_e_isolated_atom() -> None:
@@ -2499,53 +2351,49 @@ def _compute_e_isolated_atom() -> None:
     CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
 
 
-def _prepare_tasks() -> None:
-    """Failed ids from disk, then the queue of the current stage."""
-    print("\n" + "=" * 60)
-    print("TASK SETUP (no structure generation by the master)")
-    print("=" * 60)
-
-    failed_ids = _load_id_set(CONFIG["failed_ids_file"])
-    with task_queue_lock:
-        _STATE.failed_tasks.update(failed_ids)
-
-    _sync_stage("start")
-    stage = CONFIG["_stage_info"]
-    print(f"[Master] Schedule: stage {stage['stage']}, cluster n={stage['n_atoms']}, "
-          f"{stage['blocks']} blocks per stage ({stage['done']} done)")
-    with task_queue_lock:
-        print(f"[Server] Queue filled. Total tasks: {len(_STATE.pending_tasks)}")
+def _startup_ctx(args=None) -> "startup.StartupContext":
+    """The entry layer's wiring for the startup gates (see src/master/startup.py)."""
+    return startup.StartupContext(
+        cfg=CONFIG, secure=bool(_SECURE_TRANSPORT), bind=MASTER_BIND,
+        loopback_hosts=_LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
+        args=args, password=_master_password,
+        quarantine_sweep=_quarantine_sweep, load_id_set=_load_id_set,
+        queue_lock=task_queue_lock, sync_stage=_sync_stage)
 
 
 def _main_impl():
     """Bootstrap in phases, then the HTTP server (routes are defined above)."""
     # Before anything else: without encryption we do not open to the network
     # (audit, H1).
-    _check_secure_transport()
+    startup.check_secure_transport(_startup_ctx())
 
     args = get_args()
     _master_password.override = args.password
     if args.password:
-        print("[Master] ! password passed via --password: it is visible in ps and "
-              "/proc/<pid>/cmdline. Use MASTER_PASSWORD.")
+        log.event("[Master] ! password passed via --password: it is visible in ps and "
+                  "/proc/<pid>/cmdline. Use MASTER_PASSWORD.",
+                  event="master.password_flag", level="warn")
 
     port = _bootstrap_config(args)
-    _open_wallet(args)
-    _check_chain_at_startup()
-    _check_runtime()
+    startup.open_wallet(_startup_ctx(args))
+    startup.check_chain_at_startup(_startup_ctx())
+    startup.check_runtime(_startup_ctx())
     _start_background_threads()
     _compute_e_isolated_atom()
-    _prepare_tasks()
+    startup.prepare_tasks(_startup_ctx())
 
-    print(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...")
+    log.event(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...",
+              event="server.starting", level="info")
     threading.Thread(target=run_fastapi_server, args=(port,), daemon=True).start()
-    print("\n[Worker step] The server is ready to accept registrations and hand "
-          "out tasks. Press Ctrl+C to exit.")
+    log.event("\n[Worker step] The server is ready to accept registrations and hand "
+              "out tasks. Press Ctrl+C to exit.",
+              event="server.ready", level="info")
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
-        print("\n[Server] Stopping the server.")
+        log.event("\n[Server] Stopping the server.",
+                  event="server.stopping", level="info")
 
 
 if __name__ == "__main__":

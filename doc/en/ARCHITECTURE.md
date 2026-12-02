@@ -47,6 +47,7 @@ only place importing `fastapi`.
 | Acceptance rules (multiplicity, ready keys) | `dftnet/master/acceptance.py` |
 | State-file verification: master rerun, geometry binding, nao, verdict | `dftnet/master/verification.py` |
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
+| Startup gates and report (charge, chemistry, build, wallet, chain) | `src/master/startup.py` (`StartupContext`) |
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
 | Public chain routes (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |

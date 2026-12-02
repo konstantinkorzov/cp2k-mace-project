@@ -47,6 +47,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |
 | Проверка state-файла: пересчёт мастером, привязка геометрии, nao, вердикт | `dftnet/master/verification.py` |
 | HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
+| Стартовые проверки и отчёт (заряд, химия, сборка, кошелёк, цепь) | `src/master/startup.py` (`StartupContext`) |
 | Живость пиров (последний ответ, ошибки) | `dftnet/master/peers.py` (`app_peers()`) |
 | HTTP к пирам и проверка подписи hello | `dftnet/master/peer_http.py` |
 | Публичные роуты цепи (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
