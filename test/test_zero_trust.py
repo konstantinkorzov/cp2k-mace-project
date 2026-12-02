@@ -121,6 +121,18 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
                      "idle": main.tr("idle, master overloaded")}),
         **kw)
 
+
+def incoming_trim(max_bytes, min_age=None):
+    """Evict old uploads past the directory limit (master.states rule)."""
+    return state_files.trim_incoming(
+        app_cfg, max_bytes=int(max_bytes),
+        min_age=main.INCOMING_MIN_AGE_SEC if min_age is None else min_age)
+
+
+def incoming_sweep(max_age_sec=6 * 3600):
+    """Remove abandoned uploads (master.states rule)."""
+    return state_files.sweep_incoming(app_cfg, max_age_sec=max_age_sec)
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -1788,7 +1800,7 @@ def audit3_tests():
                 f.write(b"x" * 1000)
             old = time.time() - main.INCOMING_MIN_AGE_SEC - 100 + i
             os.utime(p, (old, old))
-        removed = main._incoming_trim(max_bytes=1500)
+        removed = incoming_trim(max_bytes=1500)
         check("F4: the directory is trimmed by size", removed >= 1 and
               sum(os.path.getsize(os.path.join(d, n)) for n in os.listdir(d)) <= 1500,
               removed)
@@ -4366,7 +4378,7 @@ def audit8_tests():
         fresh = os.path.join(d, "fresh.wfn")
         with open(fresh, "wb") as f:
             f.write(b"x" * 1000)
-        main._incoming_trim(max_bytes=1)
+        incoming_trim(max_bytes=1)
         check("M3: a fresh upload is not evicted", os.path.exists(fresh))
         os.remove(fresh)
 
@@ -4635,7 +4647,7 @@ def state_storage_tests():
         check("incoming does not accept a non-sha name", passed is None)
         old = time.time() - 7 * 3600
         os.utime(dst, (old, old))
-        main._incoming_sweep()
+        incoming_sweep()
         check("incoming cleans abandoned uploads", not os.path.exists(dst))
     finally:
         app_cfg.update(saved)

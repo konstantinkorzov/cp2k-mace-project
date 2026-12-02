@@ -549,89 +549,6 @@ def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
                              dry_run=dry_run)
 
 
-
-
-
-
-
-def _incoming_trim(max_bytes: int | None = None,
-                   min_age: float = INCOMING_MIN_AGE_SEC) -> int:
-    """Deletes OLD uploads until the directory fits the limit.
-
-    Files younger than min_age are not touched: between a state upload and
-    submit-result take minutes, and evicting a "fresh" file
-    breaks honest acceptance (audit 8, M3).
-    """
-    if max_bytes is None:
-        max_bytes = LIMITS.incoming_max_bytes
-    d = state_files.incoming_dir(CONFIG["output_dir"])
-    now = time.time()
-    files = []
-    for name in os.listdir(d):
-        p = os.path.join(d, name)
-        try:
-            mtime = os.path.getmtime(p)
-            files.append((mtime, os.path.getsize(p), p))
-        except OSError:
-            pass
-    total = sum(size for _m, size, _p in files)
-    removed = 0
-    for mtime, size, p in sorted(files):
-        if total <= max_bytes:
-            break
-        if now - mtime < min_age:
-            continue
-        try:
-            os.remove(p)
-            total -= size
-            removed += 1
-        except OSError:
-            pass
-    if total > max_bytes:
-        # Emergency mode: fresh files are not touched up to 2x the limit (protection
-        # of honest acceptance), above that the disk wins: evict the oldest (audit 10, M4).
-        # The emergency threshold is twice the limit, but not closer than a gigabyte to it:
-        # with test/tiny limits "twice" would mean deleting fresh files almost
-        # immediately (audit 10, M4; the audit 8 test checks this).
-        hard = max(2 * max_bytes, max_bytes + 1024 ** 3)
-        if total > hard:
-            for mtime, size, p in sorted(files):
-                if total <= max_bytes:
-                    break
-                if not os.path.exists(p):
-                    continue
-                try:
-                    os.remove(p)
-                    total -= size
-                    removed += 1
-                except OSError:
-                    pass
-            print(f"[Master] WARN incoming: emergency limit exceeded "
-                  f"{hard // (1024*1024)} MB - evicted the oldest "
-                  f"uploads (fresh ones too)")
-        if total > max_bytes:
-            print(f"[Master] WARN incoming: {total // (1024*1024)} MB > limit "
-                  f"{max_bytes // (1024*1024)} MB, but all files are fresh - "
-                  f"not evicting")
-    return removed
-
-
-def _incoming_sweep(max_age_sec: int = 6 * 3600) -> int:
-    """Cleans abandoned uploads: otherwise they pile up by gigabytes."""
-    d = state_files.incoming_dir(CONFIG["output_dir"])
-    now = time.time()
-    removed = 0
-    for name in os.listdir(d):
-        p = os.path.join(d, name)
-        try:
-            if now - os.path.getmtime(p) > max_age_sec:
-                os.remove(p)
-                removed += 1
-        except OSError:
-            pass
-    return removed
-
-
 QUARANTINE_TTL_DAYS = 7
 
 
@@ -2307,7 +2224,12 @@ submit_routes.use(submit_routes.SubmitContext(
     client_ip=_client_ip, state_rate_sec=STATE_RATE_SEC,
     state_limits=_state_limits, quota_left=_state_quota_left,
     quota_ok=_state_quota_ok, quota_refund=_state_quota_refund,
-    incoming_sweep=_incoming_sweep, incoming_trim=_incoming_trim,
+    incoming_sweep=lambda max_age_sec=6 * 3600: state_files.sweep_incoming(
+        CONFIG, max_age_sec=max_age_sec),
+    incoming_trim=lambda max_bytes=None: state_files.trim_incoming(
+        CONFIG,
+        max_bytes=LIMITS.incoming_max_bytes if max_bytes is None else int(max_bytes),
+        min_age=INCOMING_MIN_AGE_SEC),
     tr=tr, trf=trf))
 
 

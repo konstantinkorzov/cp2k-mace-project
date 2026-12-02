@@ -12,6 +12,7 @@ import base64
 import hashlib
 import os
 import re
+import time
 
 from ..core import log
 
@@ -99,3 +100,90 @@ def decode_wfn_b64(payload: dict, max_bytes: int) -> bytes | None:
                   event="state.inline_too_large", level="warn", size=len(data))
         return None
     return data
+
+
+def trim_incoming(cfg: dict, *, max_bytes: int, min_age: float,
+                  now: float | None = None) -> int:
+    """Delete OLD uploads until incoming/ fits max_bytes; returns how many went.
+
+    Files younger than `min_age` are not touched: a state upload and
+    submit-result are minutes apart, and evicting a fresh file breaks honest
+    acceptance (audit 8, M3). Above the emergency threshold the disk wins and
+    the oldest files go even if fresh (audit 10, M4).
+
+    Args:
+        cfg: the master config (chain directory).
+        max_bytes: the directory limit for incoming/.
+        min_age: seconds a file must live before it may be evicted.
+        now: clock override for tests.
+    """
+    d = incoming_dir(cfg["output_dir"])
+    now = time.time() if now is None else now
+    files = []
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        try:
+            mtime = os.path.getmtime(p)
+            files.append((mtime, os.path.getsize(p), p))
+        except OSError:
+            pass
+    total = sum(size for _m, size, _p in files)
+    removed = 0
+    for mtime, size, p in sorted(files):
+        if total <= max_bytes:
+            break
+        if now - mtime < min_age:
+            continue
+        try:
+            os.remove(p)
+            total -= size
+            removed += 1
+        except OSError:
+            pass
+    if total > max_bytes:
+        # Emergency mode: fresh files are not touched up to 2x the limit
+        # (protection of honest acceptance); above that the disk wins and the
+        # oldest go (audit 10, M4). The threshold is twice the limit, but not
+        # closer than a gigabyte to it: with test/tiny limits "twice" would
+        # mean deleting fresh files almost immediately (audit 8 test).
+        hard = max(2 * max_bytes, max_bytes + 1024 ** 3)
+        if total > hard:
+            for mtime, size, p in sorted(files):
+                if total <= max_bytes:
+                    break
+                if not os.path.exists(p):
+                    continue
+                try:
+                    os.remove(p)
+                    total -= size
+                    removed += 1
+                except OSError:
+                    pass
+            log.event(f"[Master] WARN incoming: emergency limit exceeded "
+                      f"{hard // (1024 * 1024)} MB - evicted the oldest "
+                      f"uploads (fresh ones too)",
+                      event="incoming.emergency_evict", level="warn",
+                      bytes=total, limit=max_bytes)
+        if total > max_bytes:
+            log.event(f"[Master] WARN incoming: {total // (1024 * 1024)} MB > limit "
+                      f"{max_bytes // (1024 * 1024)} MB, but all files are fresh - "
+                      f"not evicting",
+                      event="incoming.over_limit", level="warn",
+                      bytes=total, limit=max_bytes)
+    return removed
+
+
+def sweep_incoming(cfg: dict, *, max_age_sec: int, now: float | None = None) -> int:
+    """Remove abandoned uploads older than max_age_sec; returns how many."""
+    d = incoming_dir(cfg["output_dir"])
+    now = time.time() if now is None else now
+    removed = 0
+    for name in os.listdir(d):
+        p = os.path.join(d, name)
+        try:
+            if now - os.path.getmtime(p) > max_age_sec:
+                os.remove(p)
+                removed += 1
+        except OSError:
+            pass
+    return removed
