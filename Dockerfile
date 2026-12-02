@@ -2,7 +2,7 @@
 # пересобрать, и тогда у узлов сети окажутся разные бинарники (другая
 # арифметика и другой формат лога). Digest меняется только вместе с версией
 # протокола: см. CP2K_BUILD_EXPECTED в src/dftnet/worker/cp2k.py.
-ARG CP2K_IMAGE=cp2k/cp2k:2024.3_mpich_generic_psmp@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443
+ARG CP2K_IMAGE=cp2k/cp2k:2026.2_mpich_generic_psmp@sha256:28e35f63a5253b95cc0f50e786370669185ad9f58eacacf33170cb1257216f36
 FROM ${CP2K_IMAGE}
 
 # ARG не переживает FROM — объявляем снова, чтобы подставить в ENV.
@@ -21,16 +21,17 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # --- Рантайм Python ---
-# В образе CP2K стоит Ubuntu 22.04, где python3 — это 3.10: она уже вне
-# поддержки (октябрь 2026), и на ней нельзя поставить исправленные wheel'ы
-# pillow/filelock (требуют >= 3.11) — pip-audit держал 59 CVE в этих двух
-# транзитивных пакетах. База не может сменить libc, поэтому самостоятельный
-# CPython (python-build-standalone, качает uv) ставится рядом, а рантайм
-# живёт в venv на PATH. Версия интерпретатора закреплена: она тоже часть
-# того, что даёт числа.
+# База CP2K 2026.2 — Ubuntu 26.04 с python3 = 3.14. Зависимости проекта к ней
+# не привязаны: torch 2.5.1 (закреплён ниже) колёс на 3.14 не имеет, и сам
+# интерпретатор — часть того, что даёт числа. Поэтому самостоятельный CPython
+# (python-build-standalone через uv) ставится рядом, а рантайм живёт в
+# /opt/venv. Системный python в 26.04 помечен PEP 668 (externally managed):
+# туда ставится только uv, с --break-system-packages.
 ARG PYTHON_VERSION=3.12.16
 ARG UV_VERSION=0.13.12
-RUN pip3 install "uv==${UV_VERSION}"
+# Ubuntu 24.04+/26.04 marks the system Python as externally managed (PEP 668).
+# Only uv goes there: the runtime and every package live in /opt/venv below.
+RUN pip3 install --break-system-packages "uv==${UV_VERSION}"
 RUN --mount=type=cache,target=/root/.cache/uv \
     export UV_PYTHON_INSTALL_DIR=/opt/python \
     && uv python install "${PYTHON_VERSION}" \
@@ -70,6 +71,44 @@ RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
 # Устанавливаем Midnight Commander (и другие утилиты) в самом конце
 RUN apt-get update && apt-get install -y mc git ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
+
+# CP2K 2026 base: its entrypoint (launch) HARD-SETS PATH and login shells
+# rebuild it, both dropping /opt/venv. The project runtime is that venv
+# (Python 3.12 + torch + mace), so put it back for docker run (entrypoint
+# wrapper) and for docker exec / bash -l (profile.d).
+# Base image layouts differ:
+#   2024.x - /usr/local/bin/entrypoint.sh sources the toolchain, PATH += exe/local*;
+#   2026.x - /opt/cp2k/install/bin/launch sets PATH/LD_LIBRARY_PATH from spack
+#            and execs its argument.
+# Both rebuild PATH and drop /opt/venv, where the project runtime lives
+# (Python 3.12 + torch + mace). One wrapper calls the base entrypoint of either
+# layout and puts the venv back; the profile does the same for docker exec and
+# login shells.
+RUN printf '%s\n' \
+        'export PATH=/opt/venv/bin:$PATH' \
+        'for _d in /opt/cp2k/exe/local_cuda /opt/cp2k/exe/local; do' \
+        '    [ -d "$_d" ] && export PATH="$_d:$PATH"' \
+        'done' \
+        'unset _d' \
+        > /etc/profile.d/99-dftnet-venv.sh \
+    && printf '%s\n' \
+        '#!/bin/bash' \
+        'if [ -x /opt/cp2k/install/bin/launch ]; then' \
+        '    exec /opt/cp2k/install/bin/launch /usr/local/bin/dftnet-venv "$@"' \
+        'fi' \
+        'if [ -x /usr/local/bin/entrypoint.sh ]; then' \
+        '    exec /usr/local/bin/entrypoint.sh /usr/local/bin/dftnet-venv "$@"' \
+        'fi' \
+        'exec /usr/local/bin/dftnet-venv "$@"' \
+        > /usr/local/bin/dftnet-entry \
+    && printf '%s\n' \
+        '#!/bin/bash' \
+        'export PATH=/opt/venv/bin:$PATH' \
+        'exec "$@"' \
+        > /usr/local/bin/dftnet-venv \
+    && chmod +x /usr/local/bin/dftnet-entry /usr/local/bin/dftnet-venv
+ENV PATH=/opt/venv/bin:/opt/cp2k/install/bin:/opt/cp2k/spack/spack/opt/spack/view/bin:/opt/cp2k/spack/venv/bin:/opt/cp2k/spack/spack/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENTRYPOINT ["/usr/local/bin/dftnet-entry"]
 
 # Предобученная MACE-MP-0 (small) — универсальная модель на все элементы
 # (Materials Project, ~89 элементов), 32.6 МБ. Нужна офлайн: без неё MACE при

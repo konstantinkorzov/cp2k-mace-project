@@ -13,8 +13,8 @@
 
 | Тег | База | Размер (несжатый) |
 |---|---|---|
-| `latest-cpu` | `cp2k/cp2k:2024.3_mpich_generic_psmp` | ~12.7 ГБ |
-| `latest-gpu` | `cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp` | ~21.5 ГБ |
+| `latest-cpu` | `cp2k/cp2k:2026.2_mpich_generic_psmp` | ~15.2 ГБ |
+| `latest-gpu` | `cp2k/cp2k:2025.1_mpich_generic_cuda_P100_psmp` | ~22 ГБ |
 
 Образ содержит всё окружение (CP2K, Python, PyTorch, MACE, Node) — **код в него не
 копируется**, он монтируется из репозитория при запуске.

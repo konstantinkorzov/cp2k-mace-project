@@ -13,8 +13,8 @@ published separately.
 
 | Tag | Base | Size (uncompressed) |
 |---|---|---|
-| `latest-cpu` | `cp2k/cp2k:2024.3_mpich_generic_psmp` | ~12.7 GB |
-| `latest-gpu` | `cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp` | ~21.5 GB |
+| `latest-cpu` | `cp2k/cp2k:2026.2_mpich_generic_psmp` | ~15.2 GB |
+| `latest-gpu` | `cp2k/cp2k:2025.1_mpich_generic_cuda_P100_psmp` | ~22 GB |
 
 The image contains the whole environment (CP2K, Python, PyTorch, MACE, Node) - **the
 code is not copied into it**, it is mounted from the repository at run time.

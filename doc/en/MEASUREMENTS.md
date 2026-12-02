@@ -3,7 +3,7 @@
 > Back: [README](../../README.md) · [Whitepaper](WHITEPAPER.md) · [Publishing](PUBLISHING.md)
 
 This page collects the numbers behind the project constants. Everything was measured on
-a live CP2K 2024.3 in the `cp2k-mace-cpu` container (6 cores, `mpi_ranks = 1`) on Cu2,
+a live CP2K 2024.3/2026.2 in the `cp2k-mace-cpu` container (6 cores, `mpi_ranks = 1`) on Cu2,
 unless stated otherwise. Since v8 `mpi_ranks`/`omp_threads` are local node settings
 (`config.json -> cluster.execution`) and are not part of a block or consensus.
 

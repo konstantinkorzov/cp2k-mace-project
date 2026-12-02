@@ -844,7 +844,7 @@ python3 src/wallet/wallet.py --wallet master --password old --change-to new
 
 ```text
 cp2k-mace-project/
-├── Dockerfile                 # CP2K 2024.3 + Python + Node + MACE
+├── Dockerfile                 # CP2K 2026.2 + Python + Node + MACE
 ├── Makefile                   # build/publish images to GHCR
 ├── run.sh                     # container launcher (Docker)
 ├── README.md                  # this file (English)

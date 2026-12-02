@@ -425,7 +425,7 @@ def render_cp2k_input(
 
     wfn_line = ""
     if wfn_restart_file:
-        # In CP2K 2024.3 this is a &DFT key, not &SCF (in &SCF -> ABORT unknown keyword).
+        # In CP2K 2024.3+/2026.2 this is a &DFT key, not &SCF (&SCF -> ABORT).
         wfn_line = f"    WFN_RESTART_FILE_NAME {wfn_restart_file}\n"
 
     ignore_kw = "IGNORE_CONVERGENCE_FAILURE T" if ignore_convergence else ""
@@ -553,8 +553,11 @@ def dry_run_input(cfg: dict, composition: dict, out_path: str) -> str:
 # Parsing
 # ============================================================
 def parse_energy(outfile: str) -> float:
+    # 2024.3: "ENERGY| Total FORCE_EVAL ( QS ) energy [a.u.]:   -96.04..."
+    # 2026.2: "ENERGY| Total FORCE_EVAL ( QS ) energy [hartree] -47.99..."
+    # The unit label and the colon moved; both spellings are accepted.
     pattern = re.compile(
-        r"ENERGY\|\s+Total FORCE_EVAL.*?energy\s+\[(?:hartree|a\.u\.)\]\s*:\s*(-?\d+\.\d+(?:[Ee][-+]?\d+)?)"
+        r"ENERGY\|\s+Total FORCE_EVAL.*?energy\s+\[(?:hartree|a\.u\.)\]\s*:?\s*(-?\d+\.\d+(?:[Ee][-+]?\d+)?)"
     )
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -565,9 +568,35 @@ def parse_energy(outfile: str) -> float:
 
 
 def parse_forces(forcefile: str):
-    forces = []
+    forces: list[list[float]] = []
     with open(forcefile, "r", encoding="utf-8", errors="replace") as f:
         lines = f.readlines()
+    # CP2K 2026.2 prints the block in the log itself (no .forces file):
+    #   FORCES| Atomic forces [hartree/bohr]
+    #   FORCES|   Atom     x               y               z               |f|
+    #   FORCES|      1  1.12222125E-12  1.12246480E-12  1.12540421E-12   1.94572413E-12
+    in_new = False
+    for line in lines:
+        s = line.strip()
+        if s.startswith("FORCES| Atomic forces ["):
+            in_new = True
+            continue
+        if not in_new:
+            continue
+        if not s.startswith("FORCES|"):
+            if forces:
+                break
+            continue
+        body = s[len("FORCES|"):].strip()
+        if body.startswith(("Atom", "Sum", "Total")):
+            continue
+        parts = body.split()
+        if len(parts) < 4 or not all(_FORCES_NUMBER_RE.match(p)
+                                     for p in parts[1:4]):
+            continue
+        forces.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    if forces:
+        return forces
     start = None
     for i, line in enumerate(lines):
         if "ATOMIC FORCES in [a.u.]" in line:
@@ -705,16 +734,27 @@ def cp2k_version(cfg: dict) -> str:
     return "unknown"
 
 
-# ---------- CP2K build fingerprint (consensus) ----------
-# A string like "cp2k/cp2k:<tag>@sha256:<digest>" - the build the network
-# computes with. Another build (MPI/flags/cores) means different arithmetic and
-# a different log format, so the fingerprint is written to header.json and checked
-# at startup. Changing this list means changing the protocol version (old blocks
-CP2K_BUILD_CPU = ("cp2k/cp2k:2024.3_mpich_generic_psmp"
-                  "@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443")
-CP2K_BUILD_GPU = ("cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp"
-                  "@sha256:e18b06ef11df6593b88f4cc35e52678b80e9edebfc56de70e7bc5e3215625d3d")
-CP2K_BUILD_EXPECTED = (CP2K_BUILD_CPU, CP2K_BUILD_GPU)
+# ---------- CP2K build fingerprint ----------
+# A string like "cp2k/cp2k:<tag>@sha256:<digest>" - the build the node computes
+# with. Another build (MPI/flags/cores) means different arithmetic and a
+# different log format, so the fingerprint is written to header.json and checked
+# at startup. Blocks are verified by recomputation, not by this string: the list
+# below is "builds this node accepts". Adding a build does not fork the chain;
+# removing the build the network runs on does.
+CP2K_BUILD_CPU = ("cp2k/cp2k:2026.2_mpich_generic_psmp"
+                  "@sha256:28e35f63a5253b95cc0f50e786370669185ad9f58eacacf33170cb1257216f36")
+# There is no CUDA P100 image for 2026.x (the newest is 2025.1); the GPU node
+# runs it, and blocks of either build verify by recomputation.
+CP2K_BUILD_GPU = ("cp2k/cp2k:2025.1_mpich_generic_cuda_P100_psmp"
+                  "@sha256:e2912cc9500a42a08b3e057e383182b96f395b7477c8eb55e93db6e29cb1c2ae")
+# The previous pair stays accepted: on Cu2 the 2024.3 and 2026.2 runs agree to
+# 1e-6 eV in E, E_iso and the observables (only the log format moved).
+CP2K_BUILD_PREV_CPU = ("cp2k/cp2k:2024.3_mpich_generic_psmp"
+                       "@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443")
+CP2K_BUILD_PREV_GPU = ("cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp"
+                       "@sha256:e18b06ef11df6593b88f4cc35e52678b80e9edebfc56de70e7bc5e3215625d3d")
+CP2K_BUILD_EXPECTED = (CP2K_BUILD_CPU, CP2K_BUILD_GPU,
+                       CP2K_BUILD_PREV_CPU, CP2K_BUILD_PREV_GPU)
 
 
 def cp2k_build(cfg: dict | None = None) -> str:
@@ -967,6 +1007,10 @@ def parse_mulliken(outfile: str) -> dict | None:
 
 _DIPOLE_RE = re.compile(r"X=\s*(\S+)\s+Y=\s*(\S+)\s+Z=\s*(\S+)\s+Total=\s*(\S+)")
 
+# Fortran "E" or decimal, e.g. -1.12222125E-12 / 0.001000.
+_FORCES_NUMBER_RE = re.compile(
+    r"^[-+]?(\d+(\.\d*)?|\.\d+)([Ee][-+]?\d+)?$")
+
 
 def parse_dipole(outfile: str) -> dict | None:
     """
@@ -1133,7 +1177,8 @@ def collect_physical_props(outfile: str, forces_ev_ang=None,
 # ============================================================
 # Parsing the CP2K wavefunction file (-RESTART.wfn)
 # ============================================================
-# The format was established by the probe test/probe_wfn.py on CP2K 2024.3:
+# The format was established by the probe test/probe_wfn.py on CP2K 2024.3 and
+# confirmed unchanged on 2026.2 (nao/nspin/columns read from the same records):
 #   * Fortran unformatted, 4-byte length markers;
 #   * a 20-byte record (5 int32): nspin, ?, nao, ?, ?
 #   * 8*nao-byte blocks - columns of the coefficient matrix, nspin*n_occ of them;
@@ -1206,7 +1251,7 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     Checks that CP2K REALLY read the submitted restart and did not fall back
     to the ATOMIC guess. Otherwise the master would "verify" not the worker state.
 
-    What CP2K 2024.3 prints (verified by a live run):
+    What CP2K 2024.3/2026.2 print (verified by live runs):
         * on a successful QS state read - NOTHING (even at PRINT_LEVEL DEBUG);
         * on failure - `WARNING ... wavefunction from the file named: X ...
         does not exist ... continues using ATOMIC GUESS`.

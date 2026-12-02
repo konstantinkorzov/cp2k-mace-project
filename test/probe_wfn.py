@@ -2,7 +2,7 @@
 """
 CP2K -RESTART.wfn format probe (diagnostics, read-only).
 
-Goal: on your CP2K 2024.3 record exactly what the wavefunction file contains,
+Goal: on your CP2K (2024.3/2026.2) record exactly what the wavefunction file contains,
 so the master can do a MECHANICAL check (number of basis functions, number of
 MOs, spin channels) before the physical check (gradient/energy).
 

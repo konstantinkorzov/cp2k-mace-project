@@ -6896,6 +6896,49 @@ def paths_tests():
         shutil.rmtree(box, ignore_errors=True)
 
 
+def cp2k_parsers_tests():
+    print("\n--- 66. CP2K log formats: 2024.3 and 2026.2 ---")
+    tmp = tempfile.mkdtemp(prefix="cp2k_log_")
+    try:
+        cases = [
+            (" ENERGY| Total FORCE_EVAL ( QS ) energy [a.u.]:              -96.0199804142\n",
+             -96.0199804142),
+            (" ENERGY| Total FORCE_EVAL ( QS ) energy [hartree]            -47.999774413242449\n",
+             -47.999774413242449),
+        ]
+        for i, (line, want) in enumerate(cases):
+            p = os.path.join(tmp, f"energy{i}.out")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(line)
+            got = cp2k_runner.parse_energy(p)
+            check(f"energy line {i + 1} is parsed", abs(got - want) < 1e-12, got)
+
+        p = os.path.join(tmp, "forces2026.out")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(
+                " FORCES| Atomic forces [hartree/bohr]\n"
+                " FORCES|   Atom     x               y               z               |f|\n"
+                " FORCES|      1  1.12222125E-12  1.12246480E-12  1.12540421E-12   1.94572413E-12\n"
+                " FORCES|      2 -1.00000000E-02  2.00000000E-02 -3.00000000E-02   3.74165739E-02\n"
+                " FORCES| Sum     1.12222125E-12  1.12246480E-12  1.12540421E-12\n")
+        got = cp2k_runner.parse_forces(p)
+        check("2026.2 forces block is parsed",
+              len(got) == 2 and abs(got[1][0] + 0.01) < 1e-12, got)
+
+        p = os.path.join(tmp, "forces2024.out")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(
+                " ATOMIC FORCES in [a.u.]\n"
+                " # Atom   Kind   Element       X           Y           Z          |F|\n"
+                "      1      1      Cu       0.001000   -0.002000    0.003000     0.003742\n"
+                " SUM OF ATOMIC FORCES           0.001000   -0.002000    0.003000\n")
+        got = cp2k_runner.parse_forces(p)
+        check("2024.3 forces block is parsed",
+              len(got) == 1 and abs(got[0][2] - 0.003) < 1e-12, got)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def startup_smoke_tests():
     print("\n--- 61. Startup gates moved to src/master/startup.py ---")
     tmp = tempfile.mkdtemp(prefix="startup_")
@@ -6983,6 +7026,7 @@ TEST_GROUPS = (
     e_iso_block1_tests,
     reorg_v17_tests,
     paths_tests,
+    cp2k_parsers_tests,
     schedule_v17_tests,
 )
 

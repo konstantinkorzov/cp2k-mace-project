@@ -3,7 +3,7 @@
 > Назад: [README](../../README_RU.md) · [Whitepaper](../ru/WHITEPAPER.md) · [Публикация](PUBLISHING.md)
 
 Здесь собраны числа, на которых стоят константы проекта. Всё измерено на живом CP2K
-2024.3 в контейнере `cp2k-mace-cpu` (6 ядер, `mpi_ranks = 1`) на Cu₂, если не указано иное.
+2024.3/2026.2 в контейнере `cp2k-mace-cpu` (6 ядер, `mpi_ranks = 1`) на Cu₂, если не указано иное.
 С v8 `mpi_ranks`/`omp_threads` — локальные настройки узла (`config.json -> cluster.execution`), в блок и консенсус не входят.
 
 ---
