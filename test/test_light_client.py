@@ -201,6 +201,25 @@ def main():
         check("missing forces in the recompute are caught",
               not ok_s and any("shape" in p for p in why_s), why_s)
 
+        dft_props = {"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "homo_lumo_gap_ev": 1.5, "magnetic_moment": 0.5}
+        check("matching observables pass",
+              client.compare_recompute(good, dft_props, {
+                  "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                  "gap": 1.5, "mag": 0.5}) == (True, []))
+        ok_p, why_p = client.compare_recompute(good, dft_props, {
+            "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+            "gap": 1.8, "mag": 0.5})
+        check("a gap mismatch is caught", not ok_p and any("homo_lumo_gap_ev" in x for x in why_p), why_p)
+        ok_m, why_m = client.compare_recompute(good, dft_props, {
+            "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+            "gap": 1.5, "mag": 0.9})
+        check("a magnetic moment mismatch is caught",
+              not ok_m and any("magnetic_moment" in x for x in why_m), why_m)
+        check("absent observables are skipped",
+              client.compare_recompute(good, dft0, {
+                  "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2}) == (True, []))
+
         fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
         res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),
                            fetch_height=fh3, fetch_block=fb)

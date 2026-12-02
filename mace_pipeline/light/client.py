@@ -133,6 +133,20 @@ def verify_block(header: dict, dft: dict, txs: list[dict], *,
 
 # Same tolerance the master uses for peer blocks (eV/Å per component).
 FORCE_TOL_EV_ANG = 0.02
+# Observables the recompute can compare; the values are the master's
+# PEER_TOL_* (main.py). A block that lacks a field, or a recompute that does
+# not produce it, is not a reason to distrust the block (old format).
+PROP_TOLERANCES = {
+    "homo_lumo_gap_ev": 0.01,     # eV
+    "magnetic_moment": 0.05,      # μB
+    "ip_koopmans_ev": 0.01,
+    "ea_koopmans_ev": 0.01,
+    "homo_ev": 0.01,
+    "lumo_ev": 0.01,
+    "dipole_total_debye": 0.01,   # D
+    "max_force_ev_ang": FORCE_TOL_EV_ANG,
+    "rms_force_ev_ang": FORCE_TOL_EV_ANG,
+}
 
 
 def compare_recompute(header: dict, dft: dict, res: dict,
@@ -167,6 +181,21 @@ def compare_recompute(header: dict, dft: dict, res: dict,
                                     f"> tol {force_tol}")
         except (TypeError, ValueError):
             problems.append("forces are not numbers")
+
+    mine = dict(res.get("props") or {})
+    mine.setdefault("homo_lumo_gap_ev", res.get("gap"))
+    mine.setdefault("magnetic_moment", res.get("mag"))
+    for key, tol in PROP_TOLERANCES.items():
+        claimed = dft.get(key)
+        got = mine.get(key)
+        if claimed is None or got is None:
+            continue
+        try:
+            if abs(float(claimed) - float(got)) > tol:
+                problems.append(f"{key} {float(claimed):.4f} != recompute "
+                                f"{float(got):.4f} (tol {tol})")
+        except (TypeError, ValueError):
+            problems.append(f"{key} is not comparable")
     return (not problems), problems
 
 
