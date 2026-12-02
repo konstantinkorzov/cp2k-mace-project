@@ -220,6 +220,37 @@ def main():
               client.compare_recompute(good, dft0, {
                   "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2}) == (True, []))
 
+        # partial sync must not prune: max_blocks is not a full view
+        res_partial = client.sync(["fake"], "Cu", cache, fetch_height=fh,
+                                  fetch_block=fb, fetch_blob=fblob, max_blocks=1)
+        check("a partial sync does not prune", res_partial["pruned"] == [], res_partial)
+
+        # a shorter chain (reorg) drops the blocks above the new head
+        with open(blocks[0]["path"], "rb") as f:
+            head1 = client.read_zip_bytes(f.read())[0]["block_id"]
+        fh_short = lambda _s: {"element": "Cu", "height": 1,
+                               "head_sha256": head1}
+        def fb_short(_src, seq):
+            return fb(_src, seq) if seq == 1 else None
+        res_prune = client.sync(["fake"], "Cu", cache, fetch_height=fh_short,
+                                fetch_block=fb_short, fetch_blob=fblob)
+        m_prune = json.load(open(os.path.join(cache, "manifest.json"),
+                                 encoding="utf-8"))
+        check("a shorter chain drops blocks above the head",
+              res_prune["pruned"] == [2]
+              and m_prune["blocks"]["2"]["status"] == "stale"
+              and not os.path.exists(os.path.join(cache, "blocks", "000002.zip")),
+              res_prune.get("pruned"))
+        check("stale frames never reach the dataset",
+              len(cache_frames.load_cache_frames(cache, "Cu")) == 1)
+
+        # a later full sync restores the missing block
+        res_back = client.sync(["fake"], "Cu", cache, fetch_height=fh,
+                               fetch_block=fb, fetch_blob=fblob)
+        check("a later full sync restores the dropped block",
+              res_back["ok"] and res_back["height"] == 2
+              and os.path.exists(os.path.join(cache, "blocks", "000002.zip")))
+
         fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
         res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),
                            fetch_height=fh3, fetch_block=fb)

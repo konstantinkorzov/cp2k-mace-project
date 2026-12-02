@@ -399,6 +399,24 @@ def sync(sources: list, element: str, cache: str, *,
         _save_manifest(manifest_path, manifest)
 
     ok_chain = not stop and verified == limit
+    pruned: list[int] = []
+    if ok_chain and max_blocks is None and verified == height:
+        # Full sync confirmed the canonical height: anything higher is not in
+        # the chain any more (reorg or a shorter chain). Drop it from the cache
+        # so the dataset cannot train on frames that left the chain.
+        for key in list(manifest["blocks"]):
+            seq = int(key)
+            if seq <= verified:
+                continue
+            path = os.path.join(cache, "blocks", f"{seq:06d}.zip")
+            if os.path.exists(path):
+                os.remove(path)
+            manifest["blocks"][key] = {"status": "stale",
+                                       "reason": "not in the current chain"}
+            pruned.append(seq)
+        if pruned:
+            log(f"  ! reorg: {len(pruned)} block(s) above the new head dropped "
+                f"({', '.join(str(x) for x in sorted(pruned))})")
     manifest.update({
         "height": verified, "head_sha256": prev,
         "sources": [str(getattr(s, "base", s)) for s in sources],
@@ -406,6 +424,7 @@ def sync(sources: list, element: str, cache: str, *,
     })
     _save_manifest(manifest_path, manifest)
     return {"ok": ok_chain, "height": verified, "head_sha256": prev,
+            "pruned": sorted(pruned),
             "cached": manifest_path, "rejected": os.path.join(cache, "rejected")}
 
 

@@ -75,5 +75,14 @@ observables the master compares for peer blocks - gap and Koopmans/HOMO/LUMO
 a failure. Run this inside the CP2K image (`--cp2k` selects the command,
 default `cp2k`), otherwise the client reports that the recompute failed.
 
-Next step: reorg-aware pruning by block_id (drop frames whose block left the
-chain).
+## Reorgs
+
+A full sync that confirms a shorter chain treats every cached block above the
+new head as stale: the zip is deleted and the manifest entry becomes
+`status: "stale"`. The dataset exporter uses only `status: "ok"` blocks, so
+frames that left the chain cannot be trained on. A later full sync simply
+re-downloads the missing blocks. A partial sync (`--max-blocks`) never prunes:
+it is not a full view of the chain.
+
+Head change at the same height triggers a full re-verification of the cache
+before anything is trusted.
