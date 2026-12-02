@@ -41,12 +41,14 @@ The code is only as trustworthy as what `pip` puts into the image and into CI.
    changes the arithmetic behind every energy in the ledger.
 3. **The base image is pinned by digest** (`CP2K_IMAGE`); the digest reaches
    `header.json` through `CP2K_BUILD`, so a frame names the build that produced it.
-4. **`pip-audit` gates the declared pins** (`make audit-deps`, CI step). The gate
-   deliberately covers what we declare, not the whole closure: `mace-torch` pulls
-   `pillow` and `torch` pulls `filelock`, and the fixes for their known CVEs need
-   Python >= 3.11 while the image ships 3.10 (Debian jammy).
-   `make audit-deps-env` prints the full picture; the state is tracked in
-   `TODO.md` section 3.
+4. **`pip-audit` gates the declared pins** (`make audit-deps`, CI step). The
+   runtime is Python 3.12: the CP2K base image (Ubuntu 22.04) only ships 3.10,
+   which is past end of life and cannot install the fixed `pillow`/`filelock`
+   wheels, so a self-contained CPython is installed next to it (via uv,
+   python-build-standalone) and the runtime lives in a venv on `PATH`. Those two
+   transitives are pinned to the releases that clear the audit
+   (`pillow==13.0.0`, `filelock==4.2.4`).
+   `make audit-deps-env` prints the full picture.
 5. Neither of those two packages is on our data path: nothing in `src/` imports
    `PIL` (MACE uses it for visualisation only) and `filelock` is used by
    `torch.hub`, not by the pipeline.

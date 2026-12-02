@@ -8,3 +8,8 @@
 -r requirements.txt
 mace-torch==0.3.16
 ase==3.29.0
+# Transitive (mace-torch -> pillow, torch -> filelock) but pinned on purpose:
+# older releases of both carry CVEs, and an unpinned build could silently pick
+# them up again. These are the versions that clear pip-audit on Python 3.12.
+pillow==13.0.0
+filelock==4.2.4

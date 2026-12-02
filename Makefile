@@ -113,10 +113,8 @@ audit-deps:          ## pip-audit по закреплённым зависимо
 		--requirement requirements.txt \
 		--progress-spinner off --strict'
 
-audit-deps-env:      ## полный аудит окружения; находки по mace/torch — в TODO §3
-	-$(RUN) 'cd /workspace && python3 -m pip_audit --progress-spinner off'
-	@echo "INFO: падения этого таргета по pillow/filelock ожидаемы: исправления"
-	@echo "      требуют Python >= 3.11, а в образе 3.10 (см. TODO §3)."
+audit-deps-env:      ## полный аудит окружения образа (закрывает транзитивы)
+	$(RUN) 'cd /workspace && python3 -m pip_audit --progress-spinner off'
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)
 	$(RUN) 'cd /workspace && ruff check src test'

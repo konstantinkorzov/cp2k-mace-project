@@ -27,13 +27,17 @@
       `make audit-deps-env` — полная картина окружения.
       В образ добавлен `python3-venv`: без ensurepip pip-audit не может
       разрешить requirements.txt.
-- [ ] Перевести образ на Python 3.11+: в образе 3.10 (Debian jammy) — она уже
-      EOL (октябрь 2026), и из-за неё `pillow`/`filelock` (транзитивы mace/torch)
-      нельзя поднять до версий с исправлениями: они требуют >=3.11. Сейчас
-      `make audit-deps-env` даёт 59 находок в этих двух пакетах; путь данных их
-      не задевает (`PIL` — только визуализация MACE, `filelock` — torch.hub).
-      Цена вопроса: `cp2k/cp2k` — Debian jammy, нужен либо PPA deadsnakes, либо
-      multi-stage с python:3.12-slim и копированием `/opt/cp2k` + библиотек.
+- [x] Python 3.12 в образе: база CP2K (Ubuntu 22.04) даёт только 3.10 — она EOL
+      (октябрь 2026), и на ней не встают исправленные `pillow`/`filelock` (+59 CVE
+      в аудите). Deadsnakes недоступен, а копировать CP2K-бинарники в другой
+      libc (python:3.12-slim) — риск для чисел. Выбран самостоятельный CPython:
+      python-build-standalone через uv (`PYTHON_VERSION=3.12.16`,
+      `UV_VERSION=0.13.12`), venv на `PATH`. `pillow==13.0.0` и
+      `filelock==4.2.4` закреплены в `requirements-worker.txt`;
+      `pip-audit` по окружению — 0 находок. Проверки: полный `check_project` с
+      CP2K под 3.12 — PASS=26, E=-2612.8368 эВ и ΔE=0.0000 совпали с 3.10;
+      образ `cp2k-mace-cpu:py312` собран, офлайн-набор в нём PASS=20.
+      CI и `requires-python` переведены на 3.12.
 - [ ] Лок транзитивов (`pip-compile --generate-hashes`): сейчас пины держат
       только заявленное; остальное может дрейфовать в пределах диапазонов (на
       числа не влияет, но меняет содержимое образа).

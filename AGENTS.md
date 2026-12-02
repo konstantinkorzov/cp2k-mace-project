@@ -55,6 +55,11 @@ Without the container, the same scripts run if `fastapi`, `pydantic`,
 `numpy`, `requests` are importable: `python3 test/check_project.py --no-cp2k`.
 Tests write only into temp dirs; `results/` stays untouched.
 
+The container's runtime is Python 3.12, not the base image's 3.10: a
+self-contained CPython lives in a venv on `PATH` (see `Dockerfile`, `PYTHON_VERSION`).
+`python3` inside the container means 3.12; the code and the pins are tested
+against it, so do not assume the host interpreter is the same.
+
 ## Where to change what
 
 | Task | File |

@@ -11,25 +11,40 @@ FROM ${CP2K_IMAGE}
 ARG CP2K_IMAGE
 ENV CP2K_BUILD=${CP2K_IMAGE}
 
-# Устанавливаем Python и pip (без mc, чтобы не ломать кэш). python3-venv нужен
-# pip-audit: он разрешает requirements.txt в одноразовом venv, а без ensurepip
-# проверка зависимостей падает ещё до аудита.
+# Устанавливаем Python и pip (без mc, чтобы не ломать кэш). Системный
+# python3 остаётся только для загрузки uv; рабочий интерпретатор — отдельно,
+# см. следующий слой.
 RUN apt-get update && apt-get install -y \
     python3 \
     python3-pip \
     python3-venv \
     && rm -rf /var/lib/apt/lists/*
-	
-# Обновляем pip и setuptools: editable install (PEP 660) требует новый
-# setuptools. Версии закреплены: apt приносит setuptools 59.6 и wheel 0.37, у
-# обоих есть известные CVE, а `--upgrade` без пина тихо подтянет любую новую
-# версию и сломает воспроизводимость сборки. PYTHONPATH — офлайн-запасной путь
-# для пакета dftnet.
-RUN pip3 install --upgrade \
+
+# --- Рантайм Python ---
+# В образе CP2K стоит Ubuntu 22.04, где python3 — это 3.10: она уже вне
+# поддержки (октябрь 2026), и на ней нельзя поставить исправленные wheel'ы
+# pillow/filelock (требуют >= 3.11) — pip-audit держал 59 CVE в этих двух
+# транзитивных пакетах. База не может сменить libc, поэтому самостоятельный
+# CPython (python-build-standalone, качает uv) ставится рядом, а рантайм
+# живёт в venv на PATH. Версия интерпретатора закреплена: она тоже часть
+# того, что даёт числа.
+ARG PYTHON_VERSION=3.12.16
+ARG UV_VERSION=0.13.12
+RUN pip3 install "uv==${UV_VERSION}"
+RUN --mount=type=cache,target=/root/.cache/uv \
+    export UV_PYTHON_INSTALL_DIR=/opt/python \
+    && uv python install "${PYTHON_VERSION}" \
+    && uv venv /opt/venv --python "${PYTHON_VERSION}" --seed
+ENV PATH=/opt/venv/bin:$PATH
+ENV PYTHONPATH=/workspace/src
+
+# pip/setuptools/wheel версии закреплены: apt приносит setuptools 59.6 и wheel
+# 0.37 с известными CVE, а `--upgrade` без пина тихо подтянет любую новую
+# версию и сломает воспроизводимость сборки.
+RUN pip install --upgrade \
     "pip==26.3" \
     "setuptools==84.2.1" \
     "wheel==0.48.0"
-ENV PYTHONPATH=/workspace/src
 
 # Устанавливаем PyTorch (тяжелый слой, кэшируется). Версия закреплена здесь, а
 # не в requirements-worker.txt: колесо приходит с download.pytorch.org, и
@@ -37,14 +52,14 @@ ENV PYTHONPATH=/workspace/src
 # энергии в журнале. Меняется только вместе с версией протокола.
 ARG TORCH_VERSION=2.5.1
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install "torch==${TORCH_VERSION}" \
+    pip install "torch==${TORCH_VERSION}" \
         --index-url https://download.pytorch.org/whl/cu121
 
 # Остальные зависимости — из пинованных файлов (см. комментарии внутри).
 # COPY отдельно от кода: правка исходников не пересобирает тяжёлый слой.
 COPY requirements.txt requirements-worker.txt /tmp/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip3 install --requirement /tmp/requirements-worker.txt
+    pip install --requirement /tmp/requirements-worker.txt
 	
 # Устанавливаем Node.js (LTS 20.x) через официальный скрипт
 RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
