@@ -5,8 +5,13 @@ data source for the MACE experiments; it is not part of the network protocol.
 
 ```
 python3 mace_pipeline/light/client.py --element Cu \
-    --master http://127.0.0.1:8000 --cache mace_pipeline/light/cache
+    --master 127.0.0.1:8000 --cache mace_pipeline/light/cache
 ```
+
+`--master` is the address of a master that serves this element (repeatable for
+several masters; `http://` is added when the scheme is missing; the default is
+`127.0.0.1:8000`). The client asks it for `/chain/height` and
+`/chain/block/<seq>`.
 
 What it downloads: `/chain/height` and `/chain/block/<seq>` (a zip of tens of
 KB). The state blob is **not** downloaded - training needs `dft.json` only.
@@ -50,5 +55,21 @@ plus what E_form needs); blocks with status != "ok" never reach the dataset.
 level there are none yet, so it refuses instead of silently training on
 unverified numbers.
 
-Next steps: `--verify-sample` (blob download + CP2K recompute, sets
-physics_verified=true) and reorg-aware pruning by block_id.
+## Sampling the physics
+
+```
+python3 mace_pipeline/light/client.py --element Cu --master 127.0.0.1:8000 \
+    --verify-sample 3
+```
+
+For N random blocks the state blob is downloaded (`/chain/blob/<sha>`, its
+sha256 is checked) and E/F are recomputed by a local CP2K with the config
+rebuilt from the header (composition, chemistry, charge, multiplicity, network
+profile). A block whose energy disagrees (tolerance
+`consensus.peer_tol_energy_ev`) is recorded with `physics_problems`, not
+trusted; a match sets `physics_verified: true`. Run this inside the CP2K image
+(`--cp2k` selects the command, default `cp2k`), otherwise the client reports
+that the recompute failed. Forces/observables are not compared yet.
+
+Next steps: compare forces and observables in the sampler, and reorg-aware
+pruning by block_id.

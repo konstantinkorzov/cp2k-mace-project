@@ -17,8 +17,11 @@ The state blob is not downloaded: training needs dft.json only. A later
 """
 
 import argparse
+import gzip
+import hashlib
 import json
 import os
+import random
 import sys
 import time
 import zipfile
@@ -45,7 +48,10 @@ class HttpSource:
     """A master over HTTP (public read endpoints, rate limited by the node)."""
 
     def __init__(self, base: str, timeout: float = 20.0) -> None:
-        self.base = base.rstrip("/")
+        base = str(base).strip().rstrip("/")
+        if not base.startswith(("http://", "https://")):
+            base = "http://" + base
+        self.base = base
         self.timeout = timeout
 
     def height(self) -> dict:
@@ -57,6 +63,14 @@ class HttpSource:
     def block(self, seq: int) -> bytes | None:
         import requests
         r = requests.get(self.base + f"/chain/block/{int(seq)}", timeout=self.timeout)
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.content
+
+    def blob(self, sha: str) -> bytes | None:
+        import requests
+        r = requests.get(self.base + f"/chain/blob/{sha}", timeout=self.timeout)
         if r.status_code == 404:
             return None
         r.raise_for_status()
@@ -117,6 +131,52 @@ def verify_block(header: dict, dft: dict, txs: list[dict], *,
     return problems
 
 
+class LocalVerifier:
+    """Recount E/F of one block with a local CP2K (run inside the image).
+
+    The run config is rebuilt from the header (composition, chemistry, charge,
+    multiplicity, the network profile) - the same inputs the master used, so no
+    master config file is needed. Energy only: forces and observables are the
+    next step.
+    """
+
+    def __init__(self, cp2k_cmd: str = "cp2k", timeout: int = 600) -> None:
+        self.cp2k_cmd = cp2k_cmd
+        self.timeout = timeout
+
+    def __call__(self, header: dict, dft: dict, wfn_path: str):
+        from dftnet.protocol import consensus as cons
+        from dftnet.worker import cp2k as runner
+
+        cfg = dict(cons.PROFILE if hasattr(cons, "PROFILE") else cons.CP2K_PROFILE)
+        cfg.update({
+            "element": str(header.get("system")),
+            "composition": header.get("composition") or {},
+            "chemistry": header.get("chemistry") or {},
+            "charge": int(header.get("charge") or 0),
+            "multiplicity": int(header.get("multiplicity") or 1),
+            "species": dft.get("species"),
+            "atom_diameter": float(str(header.get("atom_diameter"))),
+            "cp2k_cmd": self.cp2k_cmd,
+            "cp2k_timeout_sec": self.timeout,
+        })
+        res = runner.verify_state_from_wfn(dft.get("geometry"), wfn_path, cfg,
+                                           project="light_check")
+        if not res.get("ok"):
+            return False, [f"CP2K: {res.get('reason')}"], res
+        got = res.get("energy_ev")
+        want = dft.get("energy_ev")
+        try:
+            tol = cons.peer_tol_energy_ev(int(header.get("n_atoms") or 1))
+            diff = abs(float(got) - float(want))
+        except (TypeError, ValueError):
+            return False, ["energy is not comparable"], res
+        if diff > tol:
+            return False, [f"energy {float(want):.6f} != recompute {float(got):.6f} "
+                           f"(tol {tol})"], res
+        return True, [], res
+
+
 def _load_manifest(path: str, element: str) -> dict:
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -137,11 +197,13 @@ def _save_manifest(path: str, data: dict) -> None:
 
 
 def sync(sources: list, element: str, cache: str, *,
-         fetch_height=None, fetch_block=None, max_blocks: int | None = None,
-         delay: float = 0.0, log=print) -> dict:
+         fetch_height=None, fetch_block=None, fetch_blob=None,
+         verify=None, verify_sample: int = 0,
+         max_blocks: int | None = None, delay: float = 0.0, log=print) -> dict:
     """Download and verify the chain of one element into a local cache."""
     fetch_height = fetch_height or (lambda src: src.height())
     fetch_block = fetch_block or (lambda src, seq: src.block(seq))
+    fetch_blob = fetch_blob or (lambda src, sha: getattr(src, "blob", lambda _s: None)(sha))
 
     heights = []
     for src in sources:
@@ -230,6 +292,53 @@ def sync(sources: list, element: str, cache: str, *,
         }
         verified += 1
 
+    sampled = 0
+    if verify is not None and verify_sample > 0 and not stop:
+        seqs = [int(s) for s, b in manifest["blocks"].items()
+                if b.get("status") == "ok"]
+        picks = sorted(random.Random(2026).sample(
+            seqs, min(int(verify_sample), len(seqs))))
+        for seq in picks:
+            info = manifest["blocks"][str(seq)]
+            try:
+                with open(os.path.join(cache, info["file"]), "rb") as f:
+                    header, dft, _txs = read_zip_bytes(f.read())
+            except Exception as e:  # noqa: BLE001
+                info["physics_problems"] = [f"block unreadable: {e}"]
+                continue
+            sha = str(header.get("state_sha256") or "")
+            try:
+                data = fetch_blob(src, sha) if fetch_blob else None
+            except Exception as e:  # noqa: BLE001
+                info["physics_problems"] = [f"blob: {e}"]
+                continue
+            if not data:
+                info["physics_problems"] = ["the source has no state blob"]
+                continue
+            if data[:2] == b"\x1f\x8b":
+                try:
+                    data = gzip.decompress(data)
+                except OSError:
+                    pass
+            if hashlib.sha256(data).hexdigest() != sha:
+                info["physics_problems"] = ["state blob sha256 mismatch"]
+                continue
+            os.makedirs(os.path.join(cache, "blobs"), exist_ok=True)
+            wfn = os.path.join(cache, "blobs", f"{sha}.wfn")
+            with open(wfn, "wb") as f:
+                f.write(data)
+            ok, why, res = verify(header, dft, wfn)
+            if ok:
+                info["physics_verified"] = True
+                info["recomputed"] = {"energy_ev": (res or {}).get("energy_ev")}
+                sampled += 1
+            else:
+                info["physics_problems"] = list(why)[:3]
+            log(f"  {'✓' if ok else '✗'} block {seq}: "
+                f"{'E/F recomputed' if ok else (list(why) or ['mismatch'])[0]}")
+        manifest["physics_checked"] = sampled
+        _save_manifest(manifest_path, manifest)
+
     ok_chain = not stop and verified == limit
     manifest.update({
         "height": verified, "head_sha256": prev,
@@ -251,12 +360,21 @@ def main(argv=None) -> int:
                     help="stop after N blocks (default: the whole chain)")
     ap.add_argument("--delay", type=float, default=0.2,
                     help="seconds between two block downloads (node rate limits)")
+    ap.add_argument("--verify-sample", type=int, default=0,
+                    help="recompute E/F for N random blocks with a local CP2K "
+                         "(needs cp2k in PATH; blobs are downloaded)")
+    ap.add_argument("--cp2k", default="cp2k", help="CP2K command for --verify-sample")
+    ap.add_argument("--cp2k-timeout", type=int, default=600)
     args = ap.parse_args(argv)
 
     masters = args.master or ["http://127.0.0.1:8000"]
     sources = [HttpSource(m) for m in masters]
+    verifier = None
+    if args.verify_sample > 0:
+        verifier = LocalVerifier(args.cp2k, args.cp2k_timeout)
     res = sync(sources, args.element, args.cache, max_blocks=args.max_blocks,
-               delay=args.delay)
+               delay=args.delay, verify=verifier,
+               verify_sample=args.verify_sample)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res.get("ok") else 1
 

@@ -38,6 +38,7 @@ def build_chain(element_dir, count=2):
     seed_key = bytes(range(32))
     pub = crypto.public_key_from_seed(seed_key)
     addr = crypto.address_from_public(pub)
+    blobs = {}
     for _ in range(count):
         seq = chain.next_seq(element_dir)
         prev = chain.previous_hash(element_dir, seq)
@@ -53,6 +54,8 @@ def build_chain(element_dir, count=2):
         with open(state, "wb") as f:
             f.write(b"wfn-" + bytes([seq]) * 64)
         sha, rel = chain.store_blob(element_dir, state)
+        with open(state, "rb") as f:
+            blobs[sha] = f.read()
         dft = {
             "geometry": coords.tolist(),
             "species": [str(x) for x in species],
@@ -69,11 +72,11 @@ def build_chain(element_dir, count=2):
                           cp2k_params=dict(consensus.CP2K_PROFILE))
     blocks = chain.list_blocks(element_dir)
     head = chain.read_block(blocks[-1]["path"])[0]["block_id"]
-    return blocks, head
+    return blocks, head, blobs
 
 
-def serve(blocks, head, element="Cu"):
-    """(height, block) fetchers over a local chain directory."""
+def serve(blocks, head, element="Cu", blobs=None):
+    """(height, block, blob) fetchers over a local chain directory."""
     def fetch_height(_src):
         return {"element": element, "height": len(blocks), "head_sha256": head}
 
@@ -83,7 +86,10 @@ def serve(blocks, head, element="Cu"):
                 with open(b["path"], "rb") as f:
                     return f.read()
         return None
-    return fetch_height, fetch_block
+
+    def fetch_blob(_src, sha):
+        return (blobs or {}).get(sha)
+    return fetch_height, fetch_block, fetch_blob
 
 
 def tamper(path):
@@ -104,11 +110,12 @@ def main():
     try:
         element_dir = os.path.join(tmp, "results", "Cu")
         os.makedirs(element_dir)
-        blocks, head = build_chain(element_dir, 2)
-        fh, fb = serve(blocks, head)
+        blocks, head, blobs = build_chain(element_dir, 2)
+        fh, fb, fblob = serve(blocks, head, blobs=blobs)
 
         cache = os.path.join(tmp, "cache")
-        res = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=fb)
+        res = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=fb,
+                          fetch_blob=fblob)
         check("two blocks sync and verify", res["ok"] and res["height"] == 2, res)
         manifest = json.load(open(os.path.join(cache, "manifest.json"), encoding="utf-8"))
         check("manifest has both blocks",
@@ -120,14 +127,15 @@ def main():
         def counting(_src, seq):
             calls["n"] += 1
             return fb(_src, seq)
-        res2 = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=counting)
+        res2 = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=counting,
+                           fetch_blob=fblob)
         check("a second sync reuses the cache", res2["ok"] and calls["n"] == 0, calls)
 
         bad_dir = os.path.join(tmp, "bad", "Cu")
         os.makedirs(bad_dir)
-        bad_blocks, bad_head = build_chain(bad_dir, 2)
+        bad_blocks, bad_head, _bad_blobs = build_chain(bad_dir, 2)
         tamper(bad_blocks[1]["path"])
-        fh2, fb2 = serve(bad_blocks, bad_head)
+        fh2, fb2, _fblob2 = serve(bad_blocks, bad_head)
         cache2 = os.path.join(tmp, "cache2")
         res3 = client.sync(["fake"], "Cu", cache2, fetch_height=fh2, fetch_block=fb2)
         rejected = os.listdir(os.path.join(cache2, "rejected"))
@@ -151,6 +159,32 @@ def main():
         frames_bad = cache_frames.load_cache_frames(cache2, "Cu")
         check("rejected blocks never reach the dataset",
               len(frames_bad) == 1 and frames_bad[0]["seq"] == 1)
+
+        def ok_verify(header, dft, wfn_path):
+            return True, [], {"energy_ev": dft.get("energy_ev")}
+
+        client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=fb,
+                    fetch_blob=fblob, verify=ok_verify, verify_sample=2)
+        m_ok = json.load(open(os.path.join(cache, "manifest.json"), encoding="utf-8"))
+        check("--verify-sample marks sampled blocks as physics verified",
+              m_ok.get("physics_checked") == 2
+              and all(b["physics_verified"] for b in m_ok["blocks"].values()),
+              m_ok.get("physics_checked"))
+        frames_ok = cache_frames.load_cache_frames(cache, "Cu", require_verified=True)
+        check("require-verified works after a successful sample",
+              len(frames_ok) == 2)
+
+        bad_cache = os.path.join(tmp, "cache_badverify")
+        client.sync(["fake"], "Cu", bad_cache, fetch_height=fh, fetch_block=fb,
+                    fetch_blob=fblob,
+                    verify=lambda h, d, p: (False, ["energy does not match"], {}),
+                    verify_sample=2)
+        m_bad = json.load(open(os.path.join(bad_cache, "manifest.json"),
+                               encoding="utf-8"))
+        check("a failed recompute is recorded and not trusted",
+              m_bad["physics_checked"] == 0
+              and any("physics_problems" in b for b in m_bad["blocks"].values()),
+              m_bad["blocks"]["1"])
 
         fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
         res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),
