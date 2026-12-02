@@ -776,6 +776,13 @@ def chain_tests():
         sha2, rel2 = chain.store_blob(tmp, wfn)
         check("a blob is deduplicated by sha256",
               sha1 == sha2 and rel1 == rel2 == f"blobs/{sha1}.wfn")
+        # Two-node run: /chain/blob serves the blob AS STORED (gzip), so a peer
+        # must hash the unpacked content - the raw bytes never match.
+        gz = os.path.join(tmp, "gz.wfn")
+        with gzip.open(gz, "wb") as f:
+            f.write(b"state" * 1000)
+        check("blob: a gzip blob hashes as the unpacked file",
+              chain.state_digest(gz) == hashlib.sha256(b"state" * 1000).hexdigest())
 
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "master", "root")
@@ -6857,6 +6864,38 @@ def reorg_v17_tests():
           fast.n_at(170) == 5, fast.n_at(170))
 
 
+def paths_tests():
+    print("\n--- 65. project root: repo vs sandbox ---")
+    from dftnet.core.paths import project_root
+
+    repo = tempfile.mkdtemp(prefix="repo_")
+    try:
+        os.makedirs(os.path.join(repo, "src", "dftnet", "worker"))
+        with open(os.path.join(repo, "src", "config.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        with open(os.path.join(repo, "src", "dftnet", "__init__.py"), "w",
+                  encoding="utf-8") as f:
+            f.write("")
+        inner = os.path.join(repo, "src", "dftnet", "worker")
+        # <repo>/src also looks like a sandbox (config.json + dftnet/) - the
+        # worker used to keep its wallet and logs in src/results because of it.
+        check("paths: a nested repo dir resolves to the repo root",
+              project_root(inner) == repo, project_root(inner))
+    finally:
+        shutil.rmtree(repo, ignore_errors=True)
+
+    box = tempfile.mkdtemp(prefix="box_")
+    try:
+        os.makedirs(os.path.join(box, "dftnet"))
+        with open(os.path.join(box, "config.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        check("paths: a sandbox layout resolves to the sandbox root",
+              project_root(os.path.join(box, "dftnet")) == box,
+              project_root(os.path.join(box, "dftnet")))
+    finally:
+        shutil.rmtree(box, ignore_errors=True)
+
+
 def startup_smoke_tests():
     print("\n--- 61. Startup gates moved to src/master/startup.py ---")
     tmp = tempfile.mkdtemp(prefix="startup_")
@@ -6943,6 +6982,7 @@ TEST_GROUPS = (
     startup_smoke_tests,
     e_iso_block1_tests,
     reorg_v17_tests,
+    paths_tests,
     schedule_v17_tests,
 )
 

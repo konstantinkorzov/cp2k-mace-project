@@ -1537,17 +1537,14 @@ def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
             if declared and declared.isdigit() and int(declared) > limit:
                 return None
             total = 0
-            digest = hashlib.sha256()
             with open(part, "wb") as f:
                 for chunk in r.iter_content(1 << 20):
                     total += len(chunk)
                     if total > limit:
                         raise ValueError("blob is larger than the limit")
-                    digest.update(chunk)
                     f.write(chunk)
-        # Publish ONLY after the content check: before that there is no file
-        # under the name /chain/blob serves.
-        if digest.hexdigest() != sha:
+        # Publish after the check; the blob is served AS STORED (gzip): hash unpacked.
+        if chain_mod.state_digest(part, limit) != sha:
             raise ValueError("downloaded state sha256 does not match")
         os.replace(part, dst)
         return dst
@@ -1609,8 +1606,8 @@ def _accept_peer_block(peer: str, seq: int, head: str,
 
 
 def sha256_bytes(data: bytes) -> str:
-    import hashlib
-    return hashlib.sha256(data).hexdigest()
+    digest = hashlib.sha256(data)
+    return digest.hexdigest()
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
@@ -2279,12 +2276,14 @@ def _bootstrap_config(args) -> int:
     global CONFIG, RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")
     if results_dir:
-        CONFIG = config_load.load(Config.load(CONFIG_PATH), results_dir, tr=tr)
-        RESULTS_ROOT = CONFIG["results_root"]
-        LOG_FILE = CONFIG["log_file"]
-        PID_FILE = CONFIG["pid_file"]
-        STATUS_FILE = CONFIG["status_file"]
-        ARCHIVE_FILE = CONFIG["archive_file"]
+        # Update the LIVE dict: the HTTP contexts hold this object (a new dict
+        # made the upload and the check use different dirs - two-node run).
+        CONFIG.clear()
+        CONFIG.update(Config.load(CONFIG_PATH))
+        config_load.load(CONFIG, results_dir, tr=tr)
+        RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE = (
+            CONFIG[k] for k in ("results_root", "log_file", "pid_file",
+                                "status_file", "archive_file"))
     CONFIG["peers"] = _collect_peers(args)
 
     # Node limits: config.json -> "cluster" (env wins). Automatic verification
@@ -2378,8 +2377,9 @@ def _main_impl():
     startup.open_wallet(_startup_ctx(args))
     startup.check_chain_at_startup(_startup_ctx())
     startup.check_runtime(_startup_ctx())
-    _start_background_threads()
+    # v17: E_iso before peers are polled - block 1 carries the map (two-node run).
     _compute_e_isolated_atom()
+    _start_background_threads()
     startup.prepare_tasks(_startup_ctx())
 
     log.event(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...",

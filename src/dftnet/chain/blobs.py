@@ -100,14 +100,18 @@ def _blob_size_guard(path: str, rel: str, max_bytes: int | None) -> None:
                          f"while the state limit is {int(max_bytes)}")
 
 
-def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str:
-    """sha256 of the UNCOMPRESSED blob content (streamed, not loaded into memory).
+def state_digest(path: str, max_bytes: int | None = None) -> str:
+    """sha256 of the UNCOMPRESSED content of a state file (gzip aware).
+
+    The blob name always refers to the unpacked file, while on disk it may be
+    gzip-compressed (store_blob, 5 % threshold). A peer downloading a blob gets
+    the file AS STORED, so it must hash the unpacked content with the same cap:
+    hashing the raw bytes made every compressed blob look like a sha mismatch
+    (found by the two-node run).
 
     max_bytes is the unpacking cap (usually `consensus.max_state_bytes(n)`):
     without it a peer blob could be a gzip bomb.
     """
-    path = blob_path(element_dir, rel)
-    _blob_size_guard(path, rel, max_bytes)
     h = hashlib.sha256()
     opener = gzip.open if _is_gzip(path) else open
     total = 0
@@ -115,10 +119,21 @@ def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str
         for chunk in iter(lambda: f.read(1 << 20), b""):
             total += len(chunk)
             if max_bytes is not None and total > int(max_bytes):
-                raise BlobTooBig(f"blob {rel} exceeds the state limit "
+                raise BlobTooBig(f"state exceeds the limit "
                                  f"{int(max_bytes)} bytes while hashing")
             h.update(chunk)
     return h.hexdigest()
+
+
+def blob_sha256(element_dir: str, rel: str, max_bytes: int | None = None) -> str:
+    """sha256 of the UNCOMPRESSED blob content (streamed, not loaded into memory)."""
+    path = blob_path(element_dir, rel)
+    _blob_size_guard(path, rel, max_bytes)
+    try:
+        return state_digest(path, max_bytes)
+    except BlobTooBig:
+        raise BlobTooBig(f"blob {rel} exceeds the state limit "
+                         f"{max_bytes} bytes while hashing") from None
 
 
 def materialize_blob(element_dir: str, rel: str, dst_path: str,

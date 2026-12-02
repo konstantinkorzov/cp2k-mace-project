@@ -652,7 +652,10 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
     if not height:
         return None
     try:
-        r = _http().get(f"{url}/chain/block/{int(height)}", timeout=30)
+        # Public chain data goes in the CLEAR: the secure client speaks JSON
+        # envelopes and cannot carry the zip (it read a JSON error instead of
+        # the block - "File is not a zip file"). Integrity is the block hash.
+        r = requests.get(f"{url}/chain/block/{int(height)}", timeout=30)
         if r.status_code != 200:
             return None
         import io as _io
