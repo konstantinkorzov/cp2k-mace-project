@@ -179,10 +179,15 @@ def _prompt(label: str) -> str:
 def show(wallet, element_dir: str, confirmations: int,
          element_name: str = "") -> int:
     chain_name = element_name or os.path.basename(os.path.abspath(element_dir))
+    chain_identity = chain.chain_id(element_dir)
     keys = wallet.keys()
     addrs = wallet.addresses()
     print("=" * 70)
-    print(f"Wallet '{wallet.name}'   |   chain: {chain_name}")
+    # The identity, not only the name: two chains of Cu are different chains,
+    # and their coins are not interchangeable (audit 6e0b05f, M-01).
+    print(f"Wallet '{wallet.name}'   |   chain: {chain_name}"
+          + (f" [id {chain_identity[:16]}]" if chain_identity else
+             " [no genesis yet]"))
     print(f"Addresses: {len(keys)}")
     for k in keys:
         print(f"  {k['address']}  (created {k['created_at']})")

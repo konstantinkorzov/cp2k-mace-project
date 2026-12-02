@@ -57,33 +57,41 @@ def _password(args) -> str:
     return os.environ.get(env_name, "")
 
 
-def _master_chain(url: str) -> str | None:
-    """Chain (element) name of the master, or None if it did not answer."""
+def _master_chain(url: str) -> dict | None:
+    """Element and chain identity of the master, or None if it did not answer."""
     try:
         r = requests.get(url + "/chain/height", timeout=3)
         if r.status_code != 200:
             return None
-        return (r.json() or {}).get("element") or None
+        data = r.json() or {}
+        return {"element": data.get("element"),
+                "chain_id": data.get("chain_id")}
     except Exception:  # noqa: BLE001
         return None
 
 
-def _mempool(masters: list[str] | None, element: str | None = None) -> dict:
+def _mempool(masters: list[str] | None, element: str | None = None,
+             chain_id: str | None = None) -> dict:
     """
     Merged mempool of masters of ONE chain: txid -> tx.
 
     One address lives in every chain (Cu, Fe, Al2O3), so without the element
     filter unconfirmed transfers from the iron chain would land in the copper
-    wallet - as if copper could be spent as iron.
+    wallet - as if copper could be spent as iron. Since v18 the element name is
+    not enough: two chains of Cu have their own genesis and their own UTXO, so a
+    master of another chain_id is skipped as well (audit 6e0b05f, M-01).
     """
     out = {}
     for url in masters or []:
         url = str(url).rstrip("/")
         if not url:
             continue
-        if element is not None:
-            remote = _master_chain(url)
-            if remote is not None and remote != element:
+        if element is not None or chain_id is not None:
+            remote = _master_chain(url) or {}
+            if element is not None and remote.get("element") not in (None, element):
+                continue
+            remote_id = remote.get("chain_id")
+            if chain_id is not None and remote_id and remote_id != chain_id:
                 continue
         try:
             # full=1: the client is local (the panel on the same node), and
@@ -252,7 +260,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
     addresses = wallet.addresses()
 
     balances, txs = {}, []
-    mempool = _mempool(masters, element)
+    mempool = _mempool(masters, element, chain.chain_id(element_dir))
     index = _outputs_index(element_dir) if mempool else {}
     if addresses and os.path.isdir(element_dir):
         try:
@@ -378,7 +386,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             return _tx_payload(tx, index, b["seq"], max(0, tip - b["seq"] + 1))
 
     # not found in blocks - look in the mempools of known masters
-    for tid, tx in _mempool(masters, element).items():
+    for tid, tx in _mempool(masters, element, chain.chain_id(element_dir)).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
             payload["element"] = element
@@ -390,10 +398,12 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
 
 
 def locked_utxos(masters: list[str] | None,
-                 element: str | None = None) -> set[tuple[str, int]]:
+                 element: str | None = None,
+                 element_dir: str | None = None) -> set[tuple[str, int]]:
     """Outputs already spent in mempools: they must not be spent again."""
     locked = set()
-    for tx in _mempool(masters, element).values():
+    identity = chain.chain_id(element_dir) if element_dir else None
+    for tx in _mempool(masters, element, identity).values():
         for i in tx.get("inputs", []):
             if i.get("coinbase"):
                 continue
@@ -441,7 +451,8 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
     tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
-                                     exclude=locked_utxos(masters, element),
+                                     exclude=locked_utxos(masters, element,
+                                                           element_dir),
                                      to_policy=policy, secrets=secrets,
                                      include=spend)
     if tx is None:
