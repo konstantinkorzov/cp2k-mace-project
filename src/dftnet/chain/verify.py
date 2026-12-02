@@ -7,11 +7,17 @@ seed, transactions/UTXO, the blob hash, and only then the DFT run.
 import hashlib
 import json
 import os
+import time
 
 import numpy as np
 
 from ..protocol import consensus
-from ..protocol.block import STATE_PATH_RE, tx_shape_problems, validate_header
+from ..protocol.block import (
+    STATE_PATH_RE,
+    parse_block_time,
+    tx_shape_problems,
+    validate_header,
+)
 from ..protocol.consensus import (
     COINBASE_MATURITY,
     MAX_INPUTS_PER_TX,
@@ -37,6 +43,7 @@ from ..protocol.tx import (
     witness_problems,
 )
 from . import index as chain_index
+from . import schedule as chain_schedule
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
@@ -289,16 +296,25 @@ def verify_block(element_dir: str, block_path: str,
                  expected_prev: str | None = None,
                  utxo: dict | None = None,
                  parsed: tuple | None = None,
-                 expected_n_atoms: int | None = None) -> dict:
+                 expected_n_atoms: int | None = None,
+                 prev_time: int | None = None,
+                 time_window: list[int] | None = None,
+                 now_sec: int | None = None) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
     foreign block must not unpack the zip twice (2x memory peak, audit 10, H1).
+
+    The v17 schedule size and the block-time context are DERIVED from the chain
+    in `element_dir` unless the caller passes them: a branch precheck must pass
+    its own `prev_time`/`time_window`, because the local chain is not the branch.
     """
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
                              expected_prev=expected_prev, utxo=utxo,
-                             parsed=parsed, expected_n_atoms=expected_n_atoms)
+                             parsed=parsed, expected_n_atoms=expected_n_atoms,
+                             prev_time=prev_time, time_window=time_window,
+                             now_sec=now_sec)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -310,7 +326,10 @@ def _verify_block(element_dir: str, block_path: str,
                   expected_prev: str | None = None,
                   utxo: dict | None = None,
                   parsed: tuple | None = None,
-                  expected_n_atoms: int | None = None) -> dict:
+                  expected_n_atoms: int | None = None,
+                  prev_time: int | None = None,
+                  time_window: list[int] | None = None,
+                  now_sec: int | None = None) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -327,9 +346,27 @@ def _verify_block(element_dir: str, block_path: str,
                     "header": {}, "dft": {}, "txs": []}
 
     system = os.path.basename(os.path.normpath(element_dir))
+    # v17: the schedule size and the block-time bounds follow from the chain
+    # prefix (the local one - a branch precheck passes its own context).
+    seq_hint = expected_seq if type(expected_seq) is int else header.get("seq")
+    comp = header.get("composition")
+    fsize = (sum(v for v in comp.values() if type(v) is int and v > 0)
+             if isinstance(comp, dict) else 1) or 1
+    if type(seq_hint) is int and seq_hint >= 1:
+        if expected_n_atoms is None:
+            expected_n_atoms = chain_schedule.expected_n_at(
+                element_dir, seq_hint - 1, fsize)
+        if time_window is None:
+            prev_time, time_window = chain_schedule.time_window_before(
+                element_dir, seq_hint - 1)
+    if now_sec is None:
+        now_sec = int(time.time())
     problems.extend(validate_header(header, expected_seq=expected_seq,
                                     expected_system=system,
-                                    expected_n_atoms=expected_n_atoms))
+                                    expected_n_atoms=expected_n_atoms,
+                                    prev_time=prev_time,
+                                    time_window=time_window,
+                                    now_sec=now_sec))
     if expected_prev is not None and header.get("prev_id") != expected_prev:
         problems.append("prev_id does not match the local chain head")
     seq = header.get("seq") if type(header.get("seq")) is int else -1
@@ -479,6 +516,10 @@ def verify_chain(element_dir: str, system: str | None = None,
     chain_chemistry = None
     chain_charge = None
     used_blobs: set[str] = set()
+    # v17: expected size from the chain's own times, block by block.
+    sched: consensus.Schedule | None = None
+    times: list[int] = []
+    now_sec = int(time.time())
 
     for b in blocks:
         if b["seq"] != expected_seq:
@@ -493,13 +534,24 @@ def verify_chain(element_dir: str, system: str | None = None,
             expected_seq += 1
             continue
 
+        if sched is None:
+            comp = header.get("composition")
+            fsize = (sum(v for v in comp.values()
+                         if type(v) is int and v > 0)
+                     if isinstance(comp, dict) else 1) or 1
+            sched = consensus.Schedule(fsize)
+        expected_n = sched.n_at(b["seq"] - 1)
+        prev_t = times[-1] if times else None
+
         # Any garbage in a block is a problems entry, not an exception:
         # verify_chain is the only repair tool after disk corruption
         # (audit 8, M1).
         try:
             problems.extend(f"{b['name']}: {p}" for p in validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
-                expected_n_atoms=b["n_atoms"]))
+                expected_n_atoms=expected_n, prev_time=prev_t,
+                time_window=times[-consensus.V17_MTP_WINDOW:],
+                now_sec=now_sec))
             if multiplicity_check is not None:
                 try:
                     want_mult = int(multiplicity_check(int(header.get("n_atoms") or 0)))
@@ -593,6 +645,10 @@ def verify_chain(element_dir: str, system: str | None = None,
         except Exception as e:  # noqa: BLE001
             problems.append(f"{b['name']}: block check failed: "
                             f"{type(e).__name__}: {e}")
+        created = parse_block_time(header.get("created_at"))
+        rec_time = created if created is not None else (times[-1] if times else 0)
+        times.append(rec_time)
+        sched.record(rec_time, int(header.get("n_atoms") or 0))
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
 

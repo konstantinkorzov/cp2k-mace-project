@@ -84,7 +84,7 @@ def stale_reason(cfg: dict, n_atoms: int, *, trf) -> str | None:
     """In schedule mode work of an old size is not accepted."""
     if not taskqueue.schedule_enabled(cfg):
         return None
-    stage = taskqueue.stage_for_height(
+    stage = taskqueue.stage_at_height(
         chain_mod.next_seq(cfg["output_dir"]) - 1, cfg)
     if int(n_atoms) != int(stage["n_atoms"]):
         return trf("stage {stage}: n={expected} - work for n={got} is no longer "

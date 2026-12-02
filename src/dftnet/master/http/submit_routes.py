@@ -109,8 +109,8 @@ async def submit_state(request: Request, worker_id: str | None = None,
     # n is the SAME function that issues tasks: with a composite system
     # (formula_size = 5 for Al2O3) consensus without formula_size gives n 5 times
     # smaller, and the upload limit (~n^2) is 25 times smaller than needed (audit 19, F-03).
-    n = int(taskqueue.stage_for_height(
-        chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1, _CTX.cfg)["n_atoms"])
+    n = taskqueue.stage_at_height(
+        chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1, _CTX.cfg)["n_atoms"]
     client_ip = _CTX.client_ip(request)
     # The quota remainder limits the stream BEFORE writing: otherwise a chunked upload
     # without Content-Length wrote up to 15 GiB to disk and refused afterwards

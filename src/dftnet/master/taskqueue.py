@@ -10,6 +10,7 @@ No state here: the caller keeps the queue and passes the run tag.
 
 import time
 
+from ..chain import schedule as chain_schedule
 from ..core import log
 from ..protocol import consensus
 
@@ -32,9 +33,34 @@ def stage_for_height(height: int, cfg) -> dict:
     master and block verification use one and the same function.
 
     Height - how many blocks are already accepted; stage s covers
-    [C(s-1), C(s)), where C is the sum of blocks of previous stages.
+    [C(s-1), C(s)), where C is the sum of blocks of previous stages. This is the
+    v16 bootstrap staircase; after it `stage_at_height` reads the v17 schedule.
     """
     return consensus.stage_for_height(height, int(cfg.get("formula_size") or 1))
+
+
+def stage_at_height(height: int, cfg) -> dict:
+    """Stage of the NEXT block (height blocks already accepted).
+
+    Before the v17 bootstrap this is the old staircase. After it the size is a
+    function of the chain's block times, so it can only be read from the chain:
+    issuing the height-only size would build a block every peer rejects.
+
+    The ten-block epoch plays the role of a stage for the queue: a new epoch
+    means a new size (possibly the same) and a rebuilt queue. `stage` gets a
+    string id there, so it cannot collide with the staircase ids 1..4.
+    """
+    formula_size = int(cfg.get("formula_size") or 1)
+    height = max(0, int(height))
+    bootstrap = consensus.bootstrap_height(formula_size)
+    if height < bootstrap:
+        return stage_for_height(height, cfg)
+    n_atoms = chain_schedule.expected_n_at(cfg["output_dir"], height, formula_size)
+    epoch = (height - bootstrap) // consensus.V17_EPOCH_BLOCKS
+    return {"stage": f"e{epoch}", "n_atoms": n_atoms,
+            "blocks": consensus.V17_EPOCH_BLOCKS,
+            "done": (height - bootstrap) % consensus.V17_EPOCH_BLOCKS,
+            "height": height}
 
 
 def task_seed(task_index: int) -> int:
@@ -117,12 +143,16 @@ class TaskQueue:
         return tasks_for_stage(stage, self.run_tag, start_index=start_index,
                                count=count, seed_fn=seed_fn)
 
+    def stage_now(self, cfg) -> dict:
+        """The stage of the next block on this master's chain."""
+        height = self.chain.next_seq(cfg["output_dir"]) - 1
+        return stage_at_height(height, cfg)
+
     def sync_stage(self, cfg, reason: str = "") -> dict | None:
         """Rebuild the queue when the height moved to a new stage (size)."""
         if not schedule_enabled(cfg):
             return None
-        height = self.chain.next_seq(cfg["output_dir"]) - 1
-        stage = stage_for_height(height, cfg)
+        stage = self.stage_now(cfg)
         if cfg.get("_stage") == stage["stage"]:
             cfg["_stage_info"] = stage
             return stage

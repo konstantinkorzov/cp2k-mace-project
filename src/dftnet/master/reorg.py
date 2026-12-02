@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable
 
 from ..protocol import consensus
+from ..protocol.block import parse_block_time
 
 
 def find_fork_ancestor(cfg: dict, chain: Any, peer: str, local_height: int, *,
@@ -67,6 +68,12 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     prev = chain.previous_hash(element_dir, start)
     td = tempfile.mkdtemp(prefix="precheck_")
     fetched: list[str] = []
+    # v17 block times come from the BRANCH, not from the local chain above the
+    # ancestor: the first branch block follows the ancestor, the rest follow
+    # each other. The 11-block median window starts with the local prefix.
+    known = [t for t, _n in chain.block_times(element_dir)[:int(ancestor)]]
+    window = known[-consensus.V17_MTP_WINDOW:]
+    prev_time = window[-1] if window else None
     try:
         for seq, data in branch:
             path = os.path.join(td, f"{seq}.zip")
@@ -82,9 +89,9 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
                 raise RuntimeError(f"block {seq}: n_atoms {n_atoms} outside "
                                    f"1..{consensus.MAX_N_ATOMS}")
-            if n_atoms != want_n:
+            if n_atoms not in (want_n, want_n + 1):
                 raise RuntimeError(f"block {seq}: n_atoms {n_atoms} != schedule "
-                                   f"{want_n}")
+                                   f"{want_n} (at most one atom more)")
             blob_abs = os.path.join(chain.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if fetch_blob(peer, sha, n_atoms) is None:
@@ -93,9 +100,14 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                 fetched.append(f"blobs/{sha}.wfn")
             v = chain.verify_block(element_dir, path, expected_seq=seq,
                                    expected_prev=prev, utxo=utxo,
-                                   expected_n_atoms=want_n)
+                                   expected_n_atoms=want_n,
+                                   prev_time=prev_time, time_window=window)
             if not v["ok"]:
                 raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
+            branch_time = parse_block_time(header.get("created_at"))
+            if branch_time is not None:
+                prev_time = branch_time
+                window = (window + [branch_time])[-consensus.V17_MTP_WINDOW:]
             # Outputs are needed by the next branch block (UTXO grows along the way).
             chain._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                              height=seq, n_atoms=n_atoms)

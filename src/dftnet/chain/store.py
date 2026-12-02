@@ -100,6 +100,18 @@ def read_block(path: str) -> tuple[dict, dict, list[dict], set]:
         return read_block_bytes(f.read())
 
 
+def read_header(path: str) -> dict:
+    """header.json only: the cheap read of the schedule (no dft, no txs).
+
+    A block's time and size are in the header; the index and the v17 schedule
+    need them per height and must not unpack megabytes of dft.json for that.
+    """
+    with zipfile.ZipFile(path) as z:
+        if HEADER_NAME not in set(z.namelist()):
+            return {}
+        return json.loads(_read_member(z, HEADER_NAME).decode("utf-8"))
+
+
 BLOCK_NAME_RE = re.compile(r"^(\d{6,})_(.+)_(\d+)\.zip$")
 
 
@@ -112,9 +124,7 @@ def _block_id_of_file(path: str) -> str:
     if key in _BLOCK_ID_CACHE:
         return _BLOCK_ID_CACHE[key]
     try:
-        with zipfile.ZipFile(path) as z:
-            header = (json.loads(z.read(HEADER_NAME).decode("utf-8"))
-                      if HEADER_NAME in set(z.namelist()) else {})
+        header = read_header(path)
         bid = str(header.get("block_id") or "")
     except Exception:  # noqa: BLE001
         bid = ""

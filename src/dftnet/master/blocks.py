@@ -41,9 +41,13 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
     numbers agree.
     """
     problems = []
-    if int(header.get("n_atoms", -1)) != expected_n:
-        problems.append(f"n_atoms {header.get('n_atoms')} != {expected_n} "
-                        f"(stage for height {seq})")
+    n_block = header.get("n_atoms")
+    # v17: a harder block (one atom more) is accepted - the network must not
+    # reject a peer that did more work. Anything else is off the schedule.
+    if type(n_block) is not int or n_block not in (expected_n, expected_n + 1):
+        problems.append(f"n_atoms {n_block} != schedule {expected_n} "
+                        f"(at most one atom more) for height {seq}")
+    n_for_mult = n_block if type(n_block) is int else expected_n
     local_comp = cfg.get("composition") or {str(cfg.get("element")): 1}
     if header.get("composition") != local_comp:
         problems.append(f"block composition {header.get('composition')} "
@@ -61,10 +65,10 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
     if int(header.get("charge", -999)) != int(pinned_charge):
         problems.append(f"block charge {header.get('charge')} != "
                         f"{pinned_charge} (chain/config)")
-    want_mult = acceptance.effective_multiplicity(expected_n, cfg)
+    want_mult = acceptance.effective_multiplicity(n_for_mult, cfg)
     if int(header.get("multiplicity", -1)) != want_mult:
         problems.append(f"multiplicity {header.get('multiplicity')} != "
-                        f"{want_mult} for n={expected_n} (calculation input, "
+                        f"{want_mult} for n={n_for_mult} (calculation input, "
                         f"not a node setting)")
     pinned_chem = chain.chain_chemistry(element_dir) or cfg.get("chemistry")
     if pinned_chem and header.get("chemistry") != pinned_chem:
@@ -505,7 +509,7 @@ def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
 
 
 def write_peer_block(cfg: dict, chain_mod: Any, path: str, blocks_dir: str,
-                     seq: int, expected_n: int, lock: Any) -> list[str]:
+                     seq: int, n_atoms: int, lock: Any) -> list[str]:
     """Move a verified peer block into the chain; an empty list means written.
 
     The check and the move happen under the caller's chain lock: otherwise a
@@ -516,7 +520,7 @@ def write_peer_block(cfg: dict, chain_mod: Any, path: str, blocks_dir: str,
         if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
             return [f"a block with seq {seq} already exists"]
         dst = os.path.join(blocks_dir,
-                           chain_mod.block_name(seq, cfg["element"], expected_n))
+                           chain_mod.block_name(seq, cfg["element"], n_atoms))
         shutil.move(path, dst)
         from ..chain import index as chain_index
         chain_index.invalidate(element_dir)

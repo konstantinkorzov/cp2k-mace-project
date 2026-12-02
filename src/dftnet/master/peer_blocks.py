@@ -25,8 +25,8 @@ from . import blocks as block_assembly
 
 
 def expected_n_atoms(cfg: dict, seq: int) -> int:
-    """Cluster size for height `seq` by the schedule (consensus)."""
-    return int(taskqueue.stage_for_height(max(0, seq - 1), cfg)["n_atoms"])
+    """Cluster size for height `seq` by the v17 schedule of this chain."""
+    return int(taskqueue.stage_at_height(max(0, seq - 1), cfg)["n_atoms"])
 
 
 @dataclass(frozen=True)
@@ -89,6 +89,10 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                                                        header, seq, expected_n)
         if problems:
             return False, problems[:3]
+        # A harder block (expected + 1) is legal but its size is the ACTUAL
+        # one: blob limits, species list and binding energy use n, not the
+        # schedule value.
+        n_atoms = int(header.get("n_atoms") or expected_n)
 
         # Non-numeric/non-finite values - before blob download and DFT:
         # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
@@ -105,7 +109,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         accepted = False
         try:
             if not os.path.exists(blob_path):
-                if ctx.fetch_blob(peer, sha, expected_n) is None:
+                if ctx.fetch_blob(peer, sha, n_atoms) is None:
                     return False, [f"peer did not give blob {sha[:12]}..."]
                 created_blob = True
 
@@ -122,7 +126,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             try:
                 res = acceptance.peer_recompute(
                     cfg, chain_mod, dft, header, element_dir=element_dir,
-                    expected_n=expected_n,
+                    expected_n=n_atoms,
                     verify=lambda coords, raw, run_cfg: ctx.peer_run(
                         peer, seq, coords, raw, run_cfg))
             except chain_mod.BlobTooBig as e:
@@ -136,8 +140,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
 
             problems, bad = acceptance.recompute_mismatch(
                 dft, res, e_iso=cfg.get("e_isolated_atom"),
-                expected_n=expected_n,
-                tol_energy_ev=consensus.peer_tol_energy_ev(expected_n),
+                expected_n=n_atoms,
+                tol_energy_ev=consensus.peer_tol_energy_ev(n_atoms),
                 tol_prop=ctx.tol_prop,
                 tol_force_ev_ang=ctx.tol_force_ev_ang)
             if problems:
@@ -146,7 +150,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, problems
 
             problems = block_assembly.write_peer_block(
-                cfg, chain_mod, path, blocks_dir, seq, expected_n, ctx.chain_lock)
+                cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
             if problems:
                 return False, problems
             accepted = True
@@ -156,6 +160,14 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Master] ! frame export of block {seq}: {e}",
                           event="frames.export_failed", level="warn", seq=seq)
+            if n_atoms > expected_n:
+                # v17: a peer that did one atom more than the schedule is not
+                # rejected, but its block is NOT part of the epoch measurement
+                # (consensus.Schedule skips a size other than the expected one).
+                log.event(f"[Peer] block {seq} from {peer} is harder than the "
+                          f"schedule: n={n_atoms} > {expected_n} (accepted, not "
+                          f"measured)", event="block.harder_accepted", peer=peer,
+                          seq=seq, n_atoms=n_atoms, expected_n=expected_n)
             log.event(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
                       f"(E={res['energy_ev']:.6f} eV), block written",
                       event="peer.block_accepted", peer=peer, seq=seq,

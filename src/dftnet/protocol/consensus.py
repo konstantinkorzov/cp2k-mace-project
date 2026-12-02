@@ -451,16 +451,18 @@ def dim2_fits_cell(n_atoms: int, atom_diameter: float | None) -> bool:
 
 
 def dim_for_height(height: int, atom_diameter: float | None = None,
-                   formula_size: int = 1) -> int:
+                   formula_size: int = 1, n_atoms: int | None = None) -> int:
     """Block dimension is set by height: 3D, 2D, 3D, 2D...
 
     If a 2D cluster of this size does not fit the cell - 3D. The rule is
-    deterministic (height + diameter + composition), so two masters of one
-    chain choose the same.
+    deterministic (height + diameter + size), so two masters of one chain choose
+    the same. `n_atoms` is the v17 schedule size for this height; without it the
+    old staircase decides (tools and direct header checks).
     """
     dim = int(DIM_CYCLE[int(height) % len(DIM_CYCLE)])
     if dim == 2 and atom_diameter is not None:
-        n = expected_n_atoms(int(height), int(formula_size or 1))
+        n = (int(n_atoms) if n_atoms is not None
+             else expected_n_atoms(int(height), int(formula_size or 1)))
         if not dim2_fits_cell(n, atom_diameter):
             return 3
     return dim

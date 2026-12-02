@@ -998,21 +998,33 @@ def chain_tests():
             vb = chain.verify_block(edir, p3, expected_seq=1,
                                     expected_prev=chain.ZERO_HASH)
             check("verify_block accepts a correct block", vb["ok"], vb["problems"])
+            with zipfile.ZipFile(p3) as z:
+                h_local = json.loads(z.read("header.json"))
 
             vb2 = chain.verify_block(edir, p3, expected_seq=2,
                                      expected_prev=chain.ZERO_HASH)
             check("verify_block rejects a wrong seq", not vb2["ok"])
 
-            # a block whose size is not by the schedule (height 1 -> 3 atoms is not allowed)
-            p_off3 = chain.write_block(edir, "Cu", 3, sha4, rel4,
+            # v17: one atom above the schedule is a legal "harder block"
+            p_hard = chain.write_block(edir, "Cu", 3, sha4, rel4,
                                        [chain.make_coinbase(2, master)],
                                        dft=block_dft(edir, n_atoms=3), **cp2k)
-            vb3 = chain.verify_block(edir, p_off3, expected_seq=2,
-                                     expected_prev=h1["block_id"])
-            check("verify_block rejects a block not by the schedule",
-                  (not vb3["ok"])
-                  and any("schedule" in p for p in vb3["problems"]),
-                  vb3["problems"][:2])
+            vb_h = chain.verify_block(edir, p_hard, expected_seq=2,
+                                      expected_prev=h_local["block_id"])
+            check("v17: a block one atom harder is accepted",
+                  vb_h["ok"], vb_h["problems"][:2])
+            os.remove(p_hard)
+
+            # two atoms more - off the schedule
+            p_off4 = chain.write_block(edir, "Cu", 4, sha4, rel4,
+                                       [chain.make_coinbase(2, master)],
+                                       dft=block_dft(edir, n_atoms=4), **cp2k)
+            vb4 = chain.verify_block(edir, p_off4, expected_seq=2,
+                                     expected_prev=h_local["block_id"])
+            check("verify_block rejects a block two atoms above the schedule",
+                  (not vb4["ok"])
+                  and any("schedule" in p for p in vb4["problems"]),
+                  vb4["problems"][:2])
         finally:
             shutil.rmtree(tmp3, ignore_errors=True)
 
@@ -6540,6 +6552,10 @@ def registration_guard_tests():
 
 def schedule_v17_tests():
     print("\n--- 62. v17 schedule: staircase, 10-block epochs, nearest step ---")
+    import zipfile
+
+    from dftnet.master import blocks as block_assembly
+
     C = chain.consensus
 
     check("v17: the bootstrap ends at height 170",
@@ -6599,6 +6615,102 @@ def schedule_v17_tests():
     mixed, _ = synthetic(lambda h: 1200 if h >= 150 else 60)
     check("v17: one slow window after a fast one holds",
           mixed.n_at(170) == 5, mixed.n_at(170))
+
+    # --- stage 2 wiring: the chain on disk supplies times and size ---
+    tmp = tempfile.mkdtemp(prefix="v17_wire_")
+    try:
+        addr = bech("ab")
+        wfn = os.path.join(tmp, "state.wfn")
+        make_wfn(wfn)
+        sha, rel = chain.store_blob(tmp, wfn)
+        cp2k = {"cp2k_version": "2024.3",
+                "cp2k_build": cp2k_runner.CP2K_BUILD_CPU,
+                "cp2k_params": dict(C.CP2K_PROFILE)}
+        chain.write_block(tmp, "Cu", 2, sha, rel,
+                          [chain.make_coinbase(1, addr)],
+                          dft=block_dft(tmp), **cp2k)
+        p2 = chain.write_block(tmp, "Cu", 2, sha, rel,
+                               [chain.make_coinbase(2, addr)],
+                               dft=block_dft(tmp), **cp2k)
+        times = [t for t, _n in chain.block_times(tmp)]
+        check("v17: block_times reads the chain", len(times) == 2, times)
+        check("v17: two blocks in one second are separated",
+              times[1] > times[0], times)
+        check("v17: the expected size comes from the chain",
+              chain.expected_n_at(tmp, 2, 1) == 2, chain.expected_n_at(tmp, 2, 1))
+        with zipfile.ZipFile(p2) as z:
+            h2 = json.loads(z.read("header.json"))
+        def stamp(sec):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec))
+        win = [times[0]]
+        good = chain.validate_header(dict(h2, created_at=stamp(times[0] + 60)),
+                                     expected_n_atoms=2, prev_time=times[0],
+                                     time_window=win, now_sec=times[0] + 600)
+        check("v17: a normal block time passes",
+              not any("created_at" in p for p in good), good[:2])
+        early = chain.validate_header(dict(h2, created_at=stamp(times[0])),
+                                      expected_n_atoms=2, prev_time=times[0],
+                                      time_window=win, now_sec=times[0] + 600)
+        check("v17: a time not later than the MTP is refused",
+              any("median-time-past" in p for p in early), early[:2])
+        future = chain.validate_header(dict(h2, created_at=stamp(times[0] + 10_000)),
+                                       expected_n_atoms=2, prev_time=times[0],
+                                       time_window=win, now_sec=times[0] + 600)
+        check("v17: a block more than two hours ahead is refused",
+              any("future" in p for p in future), future[:2])
+        harder = chain.validate_header(dict(h2, n_atoms=3),
+                                       expected_n_atoms=2, prev_time=times[0],
+                                       time_window=win, now_sec=times[0] + 600)
+        check("v17: the header check takes expected + 1",
+              not any("n_atoms" in p for p in harder), harder[:2])
+        harder2 = chain.validate_header(dict(h2, n_atoms=4),
+                                        expected_n_atoms=2, prev_time=times[0],
+                                        time_window=win, now_sec=times[0] + 600)
+        check("v17: expected + 2 is refused by the header check",
+              any("schedule" in p for p in harder2), harder2[:2])
+        vc = chain.verify_chain(tmp, "Cu")
+        check("v17: a chain built now passes verification", vc["ok"],
+              vc["problems"][:2])
+        pcfg = dict(app_cfg)
+        pcfg.update({"output_dir": tmp, "element": "Cu",
+                     "composition": {"Cu": 1}, "formula_size": 1,
+                     "atom_diameter": 2.0, "charge": 0, "multiplicity": 1})
+        pb = block_assembly.peer_header_problems(tmp, pcfg, h2, 2, 2)
+        check("v17: a peer header accepts expected + 1", not pb, pb[:2])
+        pb2 = block_assembly.peer_header_problems(
+            tmp, pcfg, dict(h2, n_atoms=4), 2, 2)
+        check("v17: a peer header rejects expected + 2",
+              any("schedule" in p for p in pb2), pb2[:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # A chain past the bootstrap: times decide the size, not the height.
+    big = tempfile.mkdtemp(prefix="v17_big_")
+    try:
+        addr = bech("cd")
+        sha = "a" * 64
+        for h in range(C.bootstrap_height(1)):
+            chain.write_block(big, "Cu", C.stage_for_height(h)["n_atoms"],
+                              sha, "blobs/" + sha + ".wfn",
+                              [chain.make_coinbase(h + 1, addr)])
+        # The decision (60 s -> 6, 1200 s -> 4) is the synthetic test above; here
+        # the point is that the on-disk chain reaches it at all. One-second
+        # blocks are far from the 600 s target, so one step per epoch cannot be
+        # 15 % closer and the size is held - the schedule value, not the height.
+        s = C.Schedule(1)
+        for created, n_atoms in chain.block_times(big):
+            s.record(created, n_atoms)
+        check("v17: expected_n_at follows the chain's own records",
+              chain.expected_n_at(big, 170, 1) == s.n_at(170) == 5,
+              (chain.expected_n_at(big, 170, 1), s.n_at(170)))
+        cfg = dict(app_cfg)
+        cfg.update({"output_dir": big, "formula_size": 1})
+        st = taskqueue.stage_at_height(170, cfg)
+        check("v17: the master issues the chain's size after the bootstrap",
+              st["n_atoms"] == s.n_at(170) and st["stage"] == "e0",
+              (st["n_atoms"], st["stage"]))
+    finally:
+        shutil.rmtree(big, ignore_errors=True)
 
 
 def startup_smoke_tests():

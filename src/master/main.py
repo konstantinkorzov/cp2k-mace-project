@@ -1328,8 +1328,8 @@ def _ready_binding(payload: dict, sid: str):
     # worker sends geometry, and which one the network expects is decided by height.
     dim = consensus.dim_for_height(
         chain_mod.next_seq(CONFIG["output_dir"]) - 1,
-        CONFIG.get("atom_diameter"),
-        int(CONFIG.get("formula_size") or 1))
+        CONFIG.get("atom_diameter"), int(CONFIG.get("formula_size") or 1),
+        n_atoms=_QUEUE.stage_now(CONFIG)["n_atoms"])
     geometry = payload.get("geometry")
     if not geometry:
         return None, None, tr("no geometry in the ready result"), \

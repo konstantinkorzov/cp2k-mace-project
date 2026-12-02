@@ -80,7 +80,7 @@ def get_task(worker_id: str, session: str | None = None):
 
         if not _CTX.state.pending_tasks and taskqueue.schedule_enabled(_CTX.cfg):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
-            stage = taskqueue.stage_for_height(chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1, _CTX.cfg)
+            stage = _CTX.queue.stage_now(_CTX.cfg)
             if stage["done"] < stage["blocks"]:
                 _CTX.queue.refill(_CTX.cfg, stage, len(_CTX.state.registered_workers))
 
@@ -97,10 +97,12 @@ def get_task(worker_id: str, session: str | None = None):
         # Block dimension is set by height (v6): 3D, 2D, 3D, 2D...
         # It used to depend on a local task counter, and two masters issued
         # different dims at one height - impossible to check.
+        height = chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1
         task["dim"] = consensus.dim_for_height(
-            chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1,
+            height,
             _CTX.cfg.get("atom_diameter"),
-            int(_CTX.cfg.get("formula_size") or 1))
+            int(_CTX.cfg.get("formula_size") or 1),
+            n_atoms=_CTX.queue.stage_now(_CTX.cfg)["n_atoms"])
         try:
             issued = master_geometry.issue_geometry(task, _CTX.cfg["output_dir"],
                                                     _CTX.cfg)

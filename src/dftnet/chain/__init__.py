@@ -13,6 +13,7 @@ from . import index  # noqa: F401
 from .paths import *          # noqa: F401,F403
 from .blobs import *          # noqa: F401,F403
 from .store import *          # noqa: F401,F403
+from .schedule import *       # noqa: F401,F403
 from .files_views import *    # noqa: F401,F403
 from .txbuild import *        # noqa: F401,F403
 from .queries import *        # noqa: F401,F403
@@ -36,7 +37,7 @@ from .verify import _check_txs, _dft_problems  # noqa: F401
 from ..protocol.block import (  # noqa: F401
     CHEMISTRY_KEYS, HEADER_FIELDS, MAX_NONCE, REQUIRED_CP2K_PARAMS,
     SYSTEM_RE, TX_ALLOWED_KEYS, TX_INPUT_KEYS, TX_OUTPUT_KEYS, TX_WITNESS_KEYS,
-    _CHEM_STR_RE, _build_text_ok, _header_diameter_value, _is_number, _parse_iso,
+    _CHEM_STR_RE, _build_text_ok, _header_diameter_value, _is_number,
     chemistry_problems, tx_shape_problems, tx_wire_size,
 )
 from ..protocol.tx import (  # noqa: F401

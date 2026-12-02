@@ -4,8 +4,10 @@
 the network, so the master, a peer and the tests share the same verdict.
 """
 
+import calendar
 import json
 import re
+import time
 from datetime import datetime
 
 from . import consensus, wire  # noqa: F401 - re-exported by dftnet.chain
@@ -48,12 +50,27 @@ _CHEM_STR_RE = re.compile(r"^[A-Za-z0-9_.+/-]{1,64}$")
 CHEMISTRY_KEYS = frozenset({"basis", "potential", "valence"})
 
 
-def _parse_iso(value: str) -> bool:
+BLOCK_TIME_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def parse_block_time(value) -> int | None:
+    """Block time as epoch seconds; None when it is not ISO 8601 UTC.
+
+    The one parser for `created_at`: the header check and the schedule both use
+    it, so "which strings are a valid block time" has a single answer.
+    """
+    if not isinstance(value, str):
+        return None
     try:
-        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
-        return True
+        stamp = datetime.strptime(value, BLOCK_TIME_FMT)
     except (TypeError, ValueError):
-        return False
+        return None
+    return int(calendar.timegm(stamp.timetuple()))
+
+
+def format_block_time(sec: int) -> str:
+    """Epoch seconds as the canonical block time string."""
+    return time.strftime(BLOCK_TIME_FMT, time.gmtime(int(sec)))
 
 
 def tx_shape_problems(tx) -> list[str]:
@@ -191,8 +208,21 @@ def _header_diameter_value(header: dict) -> float | None:
 
 def validate_header(header: dict, *, expected_seq: int | None = None,
                     expected_system: str | None = None,
-                    expected_n_atoms: int | None = None) -> list[str]:
-    """Strict check of header.json v2. Returns a list of problems."""
+                    expected_n_atoms: int | None = None,
+                    prev_time: int | None = None,
+                    time_window: list[int] | None = None,
+                    now_sec: int | None = None) -> list[str]:
+    """Strict check of header.json v2. Returns a list of problems.
+
+    `expected_n_atoms` is the v17 schedule value for this height. When given,
+    `n_atoms` may be the expected size or one atom more ("a harder block"): the
+    network must not reject a peer that did more work, as long as the size stays
+    bounded. Without it the old strict staircase applies (tests, tools).
+
+    `time_window` switches on the v17 block-time bounds: the previous block's
+    time, the last (up to) 11 times and the local clock. None means "the caller
+    has no chain context" (a values-only check).
+    """
     problems: list[str] = []
     if not isinstance(header, dict):
         return ["header is not an object"]
@@ -221,8 +251,11 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     n_atoms = header.get("n_atoms")
     if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
         problems.append(f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}")
-    elif expected_n_atoms is not None and n_atoms != expected_n_atoms:
-        problems.append(f"n_atoms {n_atoms} != expected {expected_n_atoms}")
+    elif expected_n_atoms is not None:
+        # v17: a harder block (one atom more) is accepted; anything else is not.
+        if n_atoms not in (int(expected_n_atoms), int(expected_n_atoms) + 1):
+            problems.append(f"n_atoms {n_atoms} != schedule {expected_n_atoms} "
+                            f"(at most one atom more is allowed)")
 
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
@@ -242,12 +275,13 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             # composition is the formula unit (Cu:1, Al2O3:5); n_atoms is a multiple of it
             if n_atoms % total:
                 problems.append(f"n_atoms {n_atoms} is not a multiple of the formula ({total} atoms)")
-            elif (type(seq) is int and seq >= 1 and type(n_atoms) is int
+            elif (expected_n_atoms is None and type(seq) is int and seq >= 1
+                  and type(n_atoms) is int
                   and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
-                # The cluster size is set by the network schedule, not by the block builder.
-                # Without this check the "strict schedule" held only on the master: a peer
-                # accepted any n (up to MAX_N_ATOMS) and the network could accumulate work
-                # nobody else would reproduce.
+                # Without a schedule context the staircase above decides. The
+                # chain-aware callers pass `expected_n_atoms` (v17), because
+                # after the bootstrap the size is a function of block times,
+                # not of height alone.
                 want = consensus.expected_n_atoms(seq - 1, total)
                 if n_atoms != want:
                     problems.append(
@@ -282,7 +316,7 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                  if isinstance(comp, dict) else 1) or 1
         want_dim = consensus.dim_for_height(seq - 1,
                                             _header_diameter_value(header),
-                                            fsize)
+                                            fsize, n_atoms=expected_n_atoms)
         if dim != want_dim:
             problems.append(f"dim {dim} != schedule {want_dim} for height {seq}")
     # Diameter is a STRING with exactly DIAMETER_DECIMALS digits: "2.560". A JSON
@@ -306,8 +340,14 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if not isinstance(prev, str) or not SHA_RE.match(prev):
         problems.append("prev_id is not 64 hex")
 
-    if not _parse_iso(header.get("created_at") or ""):
+    created_sec = parse_block_time(header.get("created_at"))
+    if created_sec is None:
         problems.append("created_at is not ISO 8601 UTC")
+    elif time_window is not None:
+        why = consensus.block_time_problem(created_sec, prev_sec=prev_time,
+                                           window=time_window, now_sec=now_sec)
+        if why:
+            problems.append(f"created_at: {why}")
 
     sha = header.get("state_sha256")
     if not isinstance(sha, str) or not SHA_RE.match(sha):

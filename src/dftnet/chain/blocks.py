@@ -10,7 +10,7 @@ import numpy as np
 
 from ..core.elements import chemistry_for
 from ..protocol import consensus
-from ..protocol.block import SYMBOL_RE
+from ..protocol.block import SYMBOL_RE, format_block_time
 from ..protocol.consensus import (
     BLOCK_VERSION,
     COINBASE_MATURITY,
@@ -20,7 +20,8 @@ from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
 from . import index as chain_index
-from .paths import blocks_dir, now_iso
+from . import schedule as chain_schedule
+from .paths import blocks_dir
 from .queries import list_blocks, next_seq, previous_hash, utxo_set
 from .store import _BLOCK_ID_CACHE, DFT_NAME, HEADER_NAME, read_block, read_block_txs
 from .txbuild import _CHAIN_NAMES
@@ -233,9 +234,19 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     d = blocks_dir(element_dir)
     os.makedirs(d, exist_ok=True)
     seq = next_seq(element_dir)
+    fsize = sum(composition.values()) or 1
     if dim is None:
-        dim = consensus.dim_for_height(seq - 1, atom_diameter,
-                                       sum(composition.values()) or 1)
+        # v17: the size for this height comes from the chain's times, not from
+        # the height alone; the dimension follows the expected size.
+        want_n = chain_schedule.expected_n_at(element_dir, seq - 1, fsize)
+        dim = consensus.dim_for_height(seq - 1, atom_diameter, fsize,
+                                       n_atoms=want_n)
+    # Two blocks in one second would make the block-time check ambiguous
+    # (strictly later than the median-time-past): bump to prev + 1.
+    prev_sec, _window = chain_schedule.time_window_before(element_dir, seq - 1)
+    created = int(time.time())
+    if prev_sec is not None:
+        created = max(created, int(prev_sec) + 1)
     prev_id = previous_hash(element_dir, seq)
     path = os.path.join(d, block_name(seq, system, n_atoms))
 
@@ -251,7 +262,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "dim": int(dim),
         "atom_diameter": consensus.canonical_diameter_text(atom_diameter),
         "prev_id": prev_id,
-        "created_at": now_iso(),
+        "created_at": format_block_time(created),
         "state_sha256": state_sha256,
         "state_path": state_path,
         "cp2k_version": cp2k_version,
