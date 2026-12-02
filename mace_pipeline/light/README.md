@@ -1,0 +1,41 @@
+# Light client (hash trust level)
+
+Fetches the chain of one element and verifies it **without CP2K**. This is the
+data source for the MACE experiments; it is not part of the network protocol.
+
+```
+python3 mace_pipeline/light/client.py --element Cu \
+    --master http://127.0.0.1:8000 --cache mace_pipeline/light/cache
+```
+
+What it downloads: `/chain/height` and `/chain/block/<seq>` (a zip of tens of
+KB). The state blob is **not** downloaded - training needs `dft.json` only.
+
+What it checks:
+
+- `validate_header` (schedule, dim, chemistry, canonical diameter, ...);
+- `prev_id` chain and `block_id` (canonical wire hash);
+- `dft_sha256` of `dft.json` and `tx_root` of the transactions;
+- finite numbers in `dft.json`;
+- geometry and species re-derived from `seed(prev_id, nonce)`.
+
+**Trust level: hash.** These checks prove integrity and that the geometry is
+the one the chain dictates. They do **not** prove that E/F came from CP2K: a
+forged block with invented energies passes all of them. Frames are therefore
+stored with `physics_verified: false`. A later `--verify-sample` mode will
+download blobs for a sample and recompute E/F locally.
+
+Layout:
+
+```
+cache/blocks/000001.zip      verified blocks, one file per seq
+cache/rejected/<seq>.zip     blocks that failed a check (with the reason)
+cache/manifest.json          height, head, per-block facts, sources
+```
+
+A head change at the same height triggers a full re-verification of the cache.
+If two masters disagree on the head, the client warns and continues with the
+first - data may be stale, and that is visible in the manifest.
+
+Next steps: `--verify-sample`, a dataset exporter for `run_mace.py`, and
+reorg-aware pruning by block_id.

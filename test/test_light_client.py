@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Light client against a locally built mini chain (no CP2K, no network).
+
+Run: python3 test/test_light_client.py
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.path.insert(0, os.path.join(ROOT, "mace_pipeline"))
+
+from dftnet import chain  # noqa: E402
+from dftnet.protocol import consensus, crypto  # noqa: E402
+from dftnet.protocol.geometry import assign_species, generate_for_seed  # noqa: E402
+from dftnet.protocol.hashing import geometry_seed  # noqa: E402
+
+sys.path.insert(0, os.path.join(ROOT, "mace_pipeline", "light"))
+import client  # noqa: E402
+
+RESULTS = []
+DIAM = 2.56
+COMP = {"Cu": 2}
+
+
+def check(name, ok, extra=""):
+    RESULTS.append(bool(ok))
+    print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
+
+
+def build_chain(element_dir, count=2):
+    seed_key = bytes(range(32))
+    pub = crypto.public_key_from_seed(seed_key)
+    addr = crypto.address_from_public(pub)
+    for _ in range(count):
+        seq = chain.next_seq(element_dir)
+        prev = chain.previous_hash(element_dir, seq)
+        n_atoms = int(consensus.expected_n_atoms(seq - 1, sum(COMP.values())))
+        dim = int(consensus.dim_for_height(seq - 1, DIAM, sum(COMP.values()),
+                                           n_atoms=n_atoms))
+        nonce = 1000 + seq
+        seed = geometry_seed(prev, nonce)
+        cfg = {"atom_diameter": DIAM, "composition": COMP}
+        coords = generate_for_seed(seed, n_atoms, dim, cfg)
+        species = assign_species(n_atoms, cfg, seed=seed)
+        state = os.path.join(element_dir, f"state_{seq}.wfn")
+        with open(state, "wb") as f:
+            f.write(b"wfn-" + bytes([seq]) * 64)
+        sha, rel = chain.store_blob(element_dir, state)
+        dft = {
+            "geometry": coords.tolist(),
+            "species": [str(x) for x in species],
+            "energy_ev": -10.0 * n_atoms,
+            "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
+            "charge": 0,
+            "multiplicity": 1,
+        }
+        cb = chain.make_coinbase(seq, addr, chain.COINBASE_VALUE)
+        chain.write_block(element_dir, "Cu", n_atoms, sha, rel, [cb], dft=dft,
+                          nonce=nonce, dim=dim, atom_diameter=DIAM,
+                          composition=COMP, charge=0, multiplicity=1,
+                          cp2k_version="2024.3", cp2k_build="test-build",
+                          cp2k_params=dict(consensus.CP2K_PROFILE))
+    blocks = chain.list_blocks(element_dir)
+    head = chain.read_block(blocks[-1]["path"])[0]["block_id"]
+    return blocks, head
+
+
+def serve(blocks, head, element="Cu"):
+    """(height, block) fetchers over a local chain directory."""
+    def fetch_height(_src):
+        return {"element": element, "height": len(blocks), "head_sha256": head}
+
+    def fetch_block(_src, seq):
+        for b in blocks:
+            if b["seq"] == seq:
+                with open(b["path"], "rb") as f:
+                    return f.read()
+        return None
+    return fetch_height, fetch_block
+
+
+def tamper(path):
+    tmp = path + ".x"
+    with zipfile.ZipFile(path) as src, zipfile.ZipFile(tmp, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "dft.json":
+                dft = json.loads(data)
+                dft["energy_ev"] = -999.0
+                data = json.dumps(dft).encode()
+            dst.writestr(name, data)
+    os.replace(tmp, path)
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="light_")
+    try:
+        element_dir = os.path.join(tmp, "results", "Cu")
+        os.makedirs(element_dir)
+        blocks, head = build_chain(element_dir, 2)
+        fh, fb = serve(blocks, head)
+
+        cache = os.path.join(tmp, "cache")
+        res = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=fb)
+        check("two blocks sync and verify", res["ok"] and res["height"] == 2, res)
+        manifest = json.load(open(os.path.join(cache, "manifest.json"), encoding="utf-8"))
+        check("manifest has both blocks",
+              manifest.get("height") == 2 and len(manifest.get("blocks", {})) == 2)
+        check("hash level marks physics unverified",
+              all(b["physics_verified"] is False for b in manifest["blocks"].values()))
+
+        calls = {"n": 0}
+        def counting(_src, seq):
+            calls["n"] += 1
+            return fb(_src, seq)
+        res2 = client.sync(["fake"], "Cu", cache, fetch_height=fh, fetch_block=counting)
+        check("a second sync reuses the cache", res2["ok"] and calls["n"] == 0, calls)
+
+        bad_dir = os.path.join(tmp, "bad", "Cu")
+        os.makedirs(bad_dir)
+        bad_blocks, bad_head = build_chain(bad_dir, 2)
+        tamper(bad_blocks[1]["path"])
+        fh2, fb2 = serve(bad_blocks, bad_head)
+        cache2 = os.path.join(tmp, "cache2")
+        res3 = client.sync(["fake"], "Cu", cache2, fetch_height=fh2, fetch_block=fb2)
+        rejected = os.listdir(os.path.join(cache2, "rejected"))
+        check("a tampered dft.json stops the sync",
+              not res3["ok"] and res3["height"] == 1 and rejected, res3)
+        m3 = json.load(open(os.path.join(cache2, "manifest.json"), encoding="utf-8"))
+        check("the bad block is recorded with a reason",
+              m3["blocks"]["2"]["status"] == "bad"
+              and any("dft_sha256" in p for p in m3["blocks"]["2"]["problems"]),
+              m3["blocks"]["2"]["problems"][:1])
+
+        fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
+        res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),
+                           fetch_height=fh3, fetch_block=fb)
+        check("a source for another element is refused", not res4["ok"], res4)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    passed = sum(RESULTS)
+    print("\n" + "=" * 60)
+    print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")
+    print("=" * 60)
+    return 0 if passed == len(RESULTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

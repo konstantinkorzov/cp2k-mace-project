@@ -576,6 +576,22 @@ src/entrypoints/     # тонкие запускалки
 Если что-то сломалось: `git status` → откатить рабочее дерево, baseline ratchet
 не трогать вниз, пока тесты не зелёные.
 
+### 2.7. Лёгкий клиент для MACE (отдельная папка, не протокол)
+
+Отдельный проект живёт в `mace_pipeline/light/`: тянет цепь одного элемента по
+HTTP и проверяет её **без CP2K** (уровень доверия `hash`). Протокол не меняется.
+
+- [x] `mace_pipeline/light/client.py`: `/chain/height` + `/chain/block/<seq>`,
+      кэш `cache/blocks/*.zip`, манифест с фактами по блокам и
+      `physics_verified=false`; проверки `validate_header`, `prev_id`,
+      `block_id`, `dft_sha256`, `tx_root`, конечность чисел, геометрия и виды
+      из `seed(prev_id, nonce)`; отбраковка в `cache/rejected/` с причиной.
+- [x] `test/test_light_client.py` (7 проверок, без сети и CP2K): синк, кэш,
+      подмена `dft.json`, чужой элемент; встроен в `check_project`.
+- [ ] `--verify-sample`: скачать блоб выборочных блоков и пересчитать E/F.
+- [ ] Экспорт кадров из кэша в `run_mace.py` (species, multiplicity, E_form, сплит).
+- [ ] Учёт реорга: удалять кадры блоков, которых нет в новой цепи.
+
 ### 2.4. README
 - `README.md` в корне — **на английском** (основной для аудита/публикации).
 - `README_RU.md` в корне — **на русском**, та же структура и команды.
