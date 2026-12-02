@@ -257,7 +257,8 @@ def step_offline_tests():
                           ("test_architecture.py", 60),
                           ("test_docs.py", 60),
                           ("test_logs.py", 60),
-                          ("test_types.py", 600)):
+                          ("test_types.py", 600),
+                          ("test_light_client.py", 120)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")
