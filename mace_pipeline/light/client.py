@@ -131,6 +131,45 @@ def verify_block(header: dict, dft: dict, txs: list[dict], *,
     return problems
 
 
+# Same tolerance the master uses for peer blocks (eV/Å per component).
+FORCE_TOL_EV_ANG = 0.02
+
+
+def compare_recompute(header: dict, dft: dict, res: dict,
+                      *, force_tol: float = FORCE_TOL_EV_ANG) -> tuple[bool, list[str]]:
+    """Energy and forces of a block against a local recompute (pure)."""
+    from dftnet.protocol import consensus as cons
+
+    problems: list[str] = []
+    n = int(header.get("n_atoms") or 1)
+    want_e, got_e = dft.get("energy_ev"), res.get("energy_ev")
+    try:
+        tol = cons.peer_tol_energy_ev(n)
+        if abs(float(want_e) - float(got_e)) > tol:
+            problems.append(f"energy {float(want_e):.6f} != recompute "
+                            f"{float(got_e):.6f} (tol {tol})")
+    except (TypeError, ValueError):
+        problems.append("energy is not comparable")
+
+    want_f, got_f = dft.get("forces_ev_ang"), res.get("forces_ev_ang")
+    if want_f is not None:
+        try:
+            a = np.asarray(want_f, dtype=float)
+            b = np.asarray(got_f, dtype=float)
+            if a.shape != b.shape or a.shape != (n, 3):
+                problems.append(f"forces shape {a.shape} / {b.shape} != ({n}, 3)")
+            else:
+                diff = float(np.max(np.abs(a - b))) if a.size else 0.0
+                if not np.isfinite(diff):
+                    problems.append("forces are not finite")
+                elif diff > force_tol:
+                    problems.append(f"forces differ by {diff:.4f} eV/A "
+                                    f"> tol {force_tol}")
+        except (TypeError, ValueError):
+            problems.append("forces are not numbers")
+    return (not problems), problems
+
+
 class LocalVerifier:
     """Recount E/F of one block with a local CP2K (run inside the image).
 
@@ -164,17 +203,8 @@ class LocalVerifier:
                                            project="light_check")
         if not res.get("ok"):
             return False, [f"CP2K: {res.get('reason')}"], res
-        got = res.get("energy_ev")
-        want = dft.get("energy_ev")
-        try:
-            tol = cons.peer_tol_energy_ev(int(header.get("n_atoms") or 1))
-            diff = abs(float(got) - float(want))
-        except (TypeError, ValueError):
-            return False, ["energy is not comparable"], res
-        if diff > tol:
-            return False, [f"energy {float(want):.6f} != recompute {float(got):.6f} "
-                           f"(tol {tol})"], res
-        return True, [], res
+        ok, problems = compare_recompute(header, dft, res)
+        return ok, problems, res
 
 
 def _load_manifest(path: str, element: str) -> dict:

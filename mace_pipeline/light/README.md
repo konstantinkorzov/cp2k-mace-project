@@ -67,9 +67,11 @@ sha256 is checked) and E/F are recomputed by a local CP2K with the config
 rebuilt from the header (composition, chemistry, charge, multiplicity, network
 profile). A block whose energy disagrees (tolerance
 `consensus.peer_tol_energy_ev`) is recorded with `physics_problems`, not
-trusted; a match sets `physics_verified: true`. Run this inside the CP2K image
-(`--cp2k` selects the command, default `cp2k`), otherwise the client reports
-that the recompute failed. Forces/observables are not compared yet.
+trusted; a match sets `physics_verified: true`. Energy (tolerance
+`consensus.peer_tol_energy_ev`) and per-component forces (0.02 eV/A, the same
+number the master uses for peer blocks) are compared; observables are the next
+step. Run this inside the CP2K image (`--cp2k` selects the command, default
+`cp2k`), otherwise the client reports that the recompute failed.
 
-Next steps: compare forces and observables in the sampler, and reorg-aware
+Next steps: compare the physical observables in the sampler, and reorg-aware
 pruning by block_id.

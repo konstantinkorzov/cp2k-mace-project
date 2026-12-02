@@ -186,6 +186,21 @@ def main():
               and any("physics_problems" in b for b in m_bad["blocks"].values()),
               m_bad["blocks"]["1"])
 
+        good = {"n_atoms": 2}
+        dft0 = {"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2}
+        check("a matching recompute passes",
+              client.compare_recompute(good, dft0, {
+                  "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2}) == (True, []))
+        ok_e, why_e = client.compare_recompute(good, dft0, {
+            "energy_ev": -1.5, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2})
+        check("an energy mismatch is caught", not ok_e and any("energy" in p for p in why_e), why_e)
+        ok_f, why_f = client.compare_recompute(good, dft0, {
+            "energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]]})
+        check("a force mismatch is caught", not ok_f and any("forces differ" in p for p in why_f), why_f)
+        ok_s, why_s = client.compare_recompute(good, dft0, {"energy_ev": -1.0})
+        check("missing forces in the recompute are caught",
+              not ok_s and any("shape" in p for p in why_s), why_s)
+
         fh3 = lambda _s: {"element": "Fe", "height": 1, "head_sha256": head}
         res4 = client.sync(["fake"], "Cu", os.path.join(tmp, "cache3"),
                            fetch_height=fh3, fetch_block=fb)
