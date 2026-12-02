@@ -86,3 +86,11 @@ _APP_BAD_PEERS = BadPeers()
 def app_bad_peers() -> BadPeers:
     """The single quarantine table of this master."""
     return _APP_BAD_PEERS
+
+
+_APP_BUDGET = PeerBudget()
+
+
+def app_budget() -> PeerBudget:
+    """The single peer-verification budget of this master."""
+    return _APP_BUDGET

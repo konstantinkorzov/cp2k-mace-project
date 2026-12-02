@@ -97,6 +97,12 @@ def accept_peer(peer, seq, head, data):
             tol_prop=main.PEER_TOL_PROP,
             tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
 
+
+def reset_quota():
+    """Clear the acceptance windows and the ready dedup (both live singletons)."""
+    quota.reset()
+    master_state.reset_ready()
+
 def check(name, ok, extra=""):
     RESULTS.append((name, bool(ok), extra))
     print(f"[{'OK ' if ok else 'FAIL'}] {name} {extra}")
@@ -1242,7 +1248,7 @@ def busy_tests():
             "valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
             "state": {"scf": {"steps": 1}}}
         main._persist_verified_state = lambda t, p, v, block_info=None, sync=None: "accepted"
-        main._reset_ready_quota()
+        reset_quota()
 
         # a ready result is work for the master head: (prev_id, nonce)
         issued_r = master_geometry.issue_geometry({"n_atoms": 2, "dim": 3, "nonce": 31337}, app_cfg["output_dir"], app_cfg)
@@ -1270,7 +1276,7 @@ def busy_tests():
         check("ready on a busy master -> busy",
               ready_busy.get("status") == "busy", ready_busy)
         main.BUSY.clear()
-        main._reset_ready_quota()
+        reset_quota()
 
         try:
             chain_routes.work_height(element="Fe")
@@ -1324,7 +1330,7 @@ def busy_tests():
               target == "http://p2" and res.get("status") == "accepted", target)
     finally:
         verification.verify_state_payload, main._persist_verified_state = old_verify, old_persist
-        main._reset_ready_quota()
+        reset_quota()
         worker.requests.get, worker.requests.post = old_get, old_post
         main.BUSY.clear()
         master_state.active_tasks.clear()
@@ -1500,7 +1506,7 @@ def ready_binding_tests():
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
         main.BUSY.clear()
-        main._reset_ready_quota()
+        reset_quota()
         reg = main._register_worker("ready_t", "hash_ready", None)
         wid, sess = reg["worker_id"], reg["session"]
 
@@ -1569,7 +1575,7 @@ def ready_binding_tests():
               r.get("status") == "accepted" and len(blocks) == n_blocks, r)
 
         limits.ready_quota_per_hour = 2
-        main._reset_ready_quota()
+        reset_quota()
         master_state.completed_tasks.clear()
         last = None
         for i, nonce in enumerate((5, 6, 7), start=1):
@@ -1585,7 +1591,7 @@ def ready_binding_tests():
         main._write_chain_block = old_write
         verification.verify_state_payload = old_verify
         limits.ready_quota_per_hour = old_quota
-        main._reset_ready_quota()
+        reset_quota()
         master_state.completed_tasks.clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
@@ -3218,15 +3224,15 @@ def audit5_d_tests():
         check("D5: /tx/submit is buffered with a limit", guards.needs_body_guard("/tx/submit"))
         check("D5: an unknown path is not buffered", not guards.needs_body_guard("/nope"))
 
-        main._reset_ip_rate()
+        rate.reset()
         check("D5: the first request from an IP passes",
-              main._ip_rate_ok("t", "10.0.0.1", 1))
+              rate.ip_ok("t", "10.0.0.1", 1))
         check("D5: the second immediately is a refusal",
-              not main._ip_rate_ok("t", "10.0.0.1", 1))
-        check("D5: another IP is not affected", main._ip_rate_ok("t", "10.0.0.2", 1))
+              not rate.ip_ok("t", "10.0.0.1", 1))
+        check("D5: another IP is not affected", rate.ip_ok("t", "10.0.0.2", 1))
         check("D5: a limit of 0 disables the check",
-              main._ip_rate_ok("t", "10.0.0.1", 0) and main._ip_rate_ok("t", "10.0.0.1", 0))
-        main._reset_ip_rate()
+              rate.ip_ok("t", "10.0.0.1", 0) and rate.ip_ok("t", "10.0.0.1", 0))
+        rate.reset()
 
         check("D5: a garbage tx is rejected by shape, not by the chain",
               main._tx_shape_problem({"type": "transfer", "inputs": [
@@ -3245,7 +3251,7 @@ def audit5_d_tests():
                                                    "address": bech("1")}]}) is not None)
     finally:
         app_cfg["output_dir"] = saved_dir
-        main._reset_ip_rate()
+        rate.reset()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -3262,7 +3268,7 @@ def ready_quota_v2_tests():
         limits.ready_quota_per_hour = 100
         limits.ready_quota_per_ip_per_hour = 100
         limits.ready_quota_total_per_hour = 2
-        main._reset_ready_quota()
+        reset_quota()
         w1 = reg("q1", "10.0.0.1")
         w2 = reg("q2", "10.0.0.2")
         w3 = reg("q3", "10.0.0.3")
@@ -3278,7 +3284,7 @@ def ready_quota_v2_tests():
         # --- per-IP quota ---
         limits.ready_quota_total_per_hour = 100
         limits.ready_quota_per_ip_per_hour = 2
-        main._reset_ready_quota()
+        reset_quota()
         a = reg("q4", "10.1.0.1")
         b = reg("q5", "10.1.0.1")          # another key, the same IP
         c = reg("q6", "10.1.0.2")
@@ -3292,7 +3298,7 @@ def ready_quota_v2_tests():
         limits.ready_quota_total_per_hour = 100
         limits.ready_quota_per_ip_per_hour = 100
         limits.ready_quota_per_hour = 1
-        main._reset_ready_quota()
+        reset_quota()
         master_state.MEMPOOL.clear() if hasattr(main, "MEMPOOL") else None
         check("D2: the per-worker quota works",
               quota_ok(a, "ready") and not quota_ok(a, "ready"))
@@ -3304,7 +3310,7 @@ def ready_quota_v2_tests():
             limits.ready_quota_per_ip_per_hour = saved
         master_state.registered_workers.clear()
         master_state.registered_workers.update(saved_workers)
-        main._reset_ready_quota()
+        reset_quota()
 
 
 def chain_index_tests():
@@ -3581,7 +3587,7 @@ def audit6_tests():
         check("F2: the slot is released", True)
 
         # ---------- F2: normal-path quota ----------
-        main._reset_ready_quota()
+        reset_quota()
         limits.verify_quota_per_hour = 2
         limits.ready_quota_total_per_hour = 100
         limits.ready_quota_per_ip_per_hour = 100
@@ -3593,7 +3599,7 @@ def audit6_tests():
         check("F2: the ready path has its own (stricter) quota",
               quota_ok(w, "ready"))
         limits.ready_quota_total_per_hour = 1
-        main._reset_ready_quota()
+        reset_quota()
         w2 = main._register_worker("quota6b", None, None)["worker_id"]
         check("F2: the node-wide budget is shared between paths",
               quota_ok(w, "normal")
@@ -3652,20 +3658,20 @@ def audit6_tests():
         os.remove(p)
 
         # ---------- F6: the limits dictionary does not grow ----------
-        main._reset_ip_rate()
-        for i in range(main.IP_RATE_MAX_KEYS + 300):
-            main._ip_rate_ok("t", f"10.{(i // 65536) % 256}.{(i // 256) % 256}.{i % 256}", 60)
+        rate.reset()
+        for i in range(rate.IP_RATE_MAX_KEYS + 300):
+            rate.ip_ok("t", f"10.{(i // 65536) % 256}.{(i // 256) % 256}.{i % 256}", 60)
         check("F6: the limits dictionary stays within the cap",
-              len(main._IP_RATE) <= main.IP_RATE_MAX_KEYS,
-              len(main._IP_RATE))
-        main._reset_ip_rate()
+              rate.size() <= rate.IP_RATE_MAX_KEYS,
+              rate.size())
+        rate.reset()
 
         # ---------- F7: "accepted" but no block ----------
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.completed_tasks.clear()
         master_state.registered_workers.clear()
-        main._reset_ready_quota()
+        reset_quota()
         limits.verify_quota_per_hour = saved_q[3]
         reg = main._register_worker("f7", None, None)
         wid, sess = reg["worker_id"], reg["session"]
@@ -3730,8 +3736,8 @@ def audit6_tests():
         app_cfg["output_dir"] = old_dir
         (limits.ready_quota_per_hour, limits.ready_quota_total_per_hour,
          limits.ready_quota_per_ip_per_hour, limits.verify_quota_per_hour) = saved_q
-        main._reset_ready_quota()
-        main._reset_ip_rate()
+        reset_quota()
+        rate.reset()
         master_state.registered_workers.clear()
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
@@ -4127,7 +4133,7 @@ def audit7_tests():
         check("L5: /admin/chain works on a non-empty chain", ok, keys)
 
         # ---------- L4: quota dictionaries do not grow ----------
-        main._reset_ready_quota()
+        reset_quota()
         now = time.time()
         with main._READY_LOCK:
             quota.hits["normal:old"] = [now - 7200]
@@ -4138,7 +4144,7 @@ def audit7_tests():
             stale_ip = "10.9.9.9" in quota.ip_hits
         check("L4: expired quota windows are removed",
               not stale_worker and not stale_ip, (stale_worker, stale_ip))
-        main._reset_ready_quota()
+        reset_quota()
 
         # ---------- I1: index parity ----------
         chain_index.rebuild_utxo(edir)
@@ -4154,7 +4160,7 @@ def audit7_tests():
     finally:
         app_cfg["output_dir"] = saved_dir
         master_state.MEMPOOL.clear()
-        main._reset_ready_quota()
+        reset_quota()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -5249,7 +5255,7 @@ def format_vector_tests():
 
 def peer_budget_tests():
     print("\n--- 50. Peer block recompute budget (audit 19) ---")
-    main._reset_peer_verify_budget()
+    peer_budget.app_budget().reset()
     allowed = sum(1 for _ in range(main.PEER_VERIFY_PER_HOUR)
                   if main._peer_verify_budget_ok())
     check("peer: the budget allows exactly N checks",
@@ -5257,12 +5263,12 @@ def peer_budget_tests():
           f"{allowed}/{main.PEER_VERIFY_PER_HOUR}")
     check("peer: the N+1-th check is rejected",
           main._peer_verify_budget_ok() is False)
-    main._reset_peer_verify_budget()
+    peer_budget.app_budget().reset()
     check("peer: reset returns the budget", main._peer_verify_budget_ok() is True)
     check("peer: the recompute timeout is limited to 600 s",
           main.PEER_VERIFY_TIMEOUT == 600
           and main.PEER_VERIFY_TIMEOUT < 86400)
-    main._reset_peer_verify_budget()
+    peer_budget.app_budget().reset()
 
 
 def audit19_tests():
@@ -5406,7 +5412,7 @@ def audit19_tests():
         master_geometry.issue_geometry = fake_issue
         verification.verify_state_payload = lambda *a, **k: {"valid": False,
                                                      "reason": "stub"}
-        main._reset_ready_quota()
+        reset_quota()
         try:
             reg = main._register_worker("a19", "hash_a19", None, verified=True)
             payload = {"prev_id": chain.ZERO_HASH, "nonce": 7, "n_atoms": 2,
@@ -5428,7 +5434,7 @@ def audit19_tests():
         finally:
             master_geometry.issue_geometry = saved_issue
             verification.verify_state_payload = saved_vsp
-            main._reset_ready_quota()
+            reset_quota()
     finally:
         app_cfg["output_dir"] = saved_dir
         shutil.rmtree(tmp, ignore_errors=True)
@@ -5514,7 +5520,7 @@ def wave_b_tests():
         slow_ok = True
     check("H-03: a slow body is cut off by timeout", slow_ok)
 
-    main._reset_peer_verify_budget()
+    peer_budget.app_budget().reset()
     a_ok = sum(1 for _ in range(main.PEER_VERIFY_PER_PEER)
                if main._peer_verify_budget_ok("http://a:1"))
     check("H-06: a peer gets exactly its limit", a_ok == main.PEER_VERIFY_PER_PEER,
@@ -5525,7 +5531,7 @@ def wave_b_tests():
           main._peer_verify_budget_ok("http://b:1") is True)
     check("H-06: the budget is configurable (env/constants)",
           main.PEER_VERIFY_PER_HOUR >= 1 and main.PEER_VERIFY_PER_PEER >= 1)
-    main._reset_peer_verify_budget()
+    peer_budget.app_budget().reset()
 
     # M-01: invalid tx do not enter the mempool
     master_state.MEMPOOL.clear()
@@ -6205,7 +6211,7 @@ def audit20_tests():
             limits.ready_quota_per_hour = 12
             limits.ready_quota_total_per_hour = 60
             limits.ready_quota_per_ip_per_hour = 24
-            main._reset_ready_quota()
+            reset_quota()
 
             def reg(name, ip):
                 return main._register_worker(name, None, None, ip=ip)["worker_id"]
@@ -6246,7 +6252,7 @@ def audit20_tests():
             app_cfg["results_root"] = saved_root
             master_state.registered_workers.clear()
             master_state.registered_workers.update(saved_workers)
-            main._reset_ready_quota()
+            reset_quota()
 
         # ---------- L-01: "printed the input" != "read the restart" ----------
         def _log(text):
@@ -6299,7 +6305,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks
+    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate
     global TaskResult, TxSubmit, WorkerRegistration
     import main
 
@@ -6317,6 +6323,7 @@ def run(argv: list[str] | None = None) -> int:
         peers,
         policy,
         quotas,
+        rate,
         reorg,
         state_quota,
         sync,

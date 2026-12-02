@@ -88,6 +88,7 @@ from dftnet.master import (
     peer_budget,
     peer_http,
     quotas,
+    rate,
     state,
     state_quota,
     sync,
@@ -906,74 +907,14 @@ def _consume_state_ticket(ticket: str) -> str | None:
 # O(height) on disk (audit 5, H3). A token bucket per IP: cheap and fair to peers.
 HELLO_PER_MIN = 120          # /secure/hello: signature ~10 ms CPU
 
-_IP_RATE_LOCK = threading.Lock()
 _BODY_SLOTS = threading.BoundedSemaphore(8)
 BODY_READ_TIMEOUT = 60.0     # a slow client must not hold a slot forever
-_BYTES_RATE: dict[tuple[str, str], tuple[float, float]] = {}
-# Byte budget per IP: 120 requests/min x a blob up to 2.4 GB means traffic
-# amplification. A large file is allowed only when the bucket is empty (audit 14, L-01).
-CHAIN_BYTES_PER_MIN = 4 * 1024 ** 3
-_IP_RATE: dict[tuple[str, str], tuple[float, float]] = {}
-IP_RATE_MAX_KEYS = 4096
+# Per-IP token buckets and the byte budget live in dftnet/master/rate.py: the
+# state is a singleton there, and the route contexts receive the two functions.
 
 
 def _client_ip(request) -> str:
     return str(getattr(getattr(request, "client", None), "host", "") or "?")
-
-
-def _bytes_rate_ok(kind: str, ip: str, size: int,
-                   per_min_bytes: int = CHAIN_BYTES_PER_MIN) -> bool:
-    """Token bucket in bytes (for /chain/blob and /chain/block)."""
-    size = int(size)
-    if size <= 0 or per_min_bytes <= 0:
-        return True
-    now = time.time()
-    with _IP_RATE_LOCK:
-        used, ts = _BYTES_RATE.get((kind, ip), (0.0, now))
-        used = max(0.0, used - (now - ts) * (per_min_bytes / 60.0))
-        if used > 0 and used + size > per_min_bytes:
-            _BYTES_RATE[(kind, ip)] = (used, now)
-            return False
-        _BYTES_RATE[(kind, ip)] = (used + size, now)
-        return True
-
-
-def _ip_rate_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
-                dry_run: bool = False) -> bool:
-    """Token bucket (kind, ip). per_min <= 0 disables the limit.
-
-    dry_run=True - only check without charging a token (middleware before
-    reading the body; the handler charges it).
-    """
-    if int(per_min) <= 0:
-        return True
-    burst = int(burst or per_min)
-    rate = float(per_min) / 60.0
-    now = time.time()
-    with _IP_RATE_LOCK:
-        tokens, ts = _IP_RATE.get((kind, ip), (float(burst), now))
-        tokens = min(float(burst), tokens + (now - ts) * rate)
-        if tokens < 1.0:
-            _IP_RATE[(kind, ip)] = (tokens, now)
-            return False
-        if dry_run:
-            return True
-        _IP_RATE[(kind, ip)] = (tokens - 1.0, now)
-        if len(_IP_RATE) > IP_RATE_MAX_KEYS:
-            # Clean old entries first; if everything is fresh (flood from new addresses,
-            # especially IPv6) - evict the oldest records so the dict does not grow unbounded
-            # (audit 6, F6).
-            for k, (_t, when) in list(_IP_RATE.items()):
-                if now - when > 600:
-                    _IP_RATE.pop(k, None)
-            while len(_IP_RATE) > IP_RATE_MAX_KEYS:
-                _IP_RATE.pop(next(iter(_IP_RATE)), None)
-        return True
-
-
-def _reset_ip_rate() -> None:
-    with _IP_RATE_LOCK:
-        _IP_RATE.clear()
 
 
 # /submit-result body: JSON only (state_sha256 + telemetry) and, for compatibility,
@@ -1391,14 +1332,6 @@ QUOTA_WINDOW_SEC = 3600
 QUOTA_MAX_KEYS = 4096
 
 
-def _reset_ready_quota():
-    """Reset quotas and ready dedup (tests, diagnostics)."""
-    _QUOTA.reset()
-    _STATE.reset_ready()
-
-
-
-
 # Peer block recomputation is the most expensive node check: a peer is self-
 # signed (keys are free), it only needs to announce height+1 and hand a block that
 # fails on recomputation. While it runs, BUSY prevents workers from taking
@@ -1411,17 +1344,12 @@ def _reset_ready_quota():
 PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
 PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
 PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
-_PEER_BUDGET = peer_budget.PeerBudget()
+_PEER_BUDGET = peer_budget.app_budget()
 
 
 def _peer_verify_budget_ok(peer: str = "") -> bool:
     """Is there budget left for peer block recomputation (node and per peer)."""
     return _PEER_BUDGET.allow(peer, PEER_VERIFY_PER_HOUR, PEER_VERIFY_PER_PEER)
-
-
-def _reset_peer_verify_budget() -> None:
-    """Reset the budget (tests, diagnostics)."""
-    _PEER_BUDGET.reset()
 
 
 # ---------- key history: Sybil budget (audit 20, M-01) ----------
@@ -2393,7 +2321,7 @@ task_routes.use(task_routes.TaskContext(
 session_routes.use(session_routes.SessionContext(
     secure=secure,
     hello_payload=lambda: secure.hello_payload(_transport_seed()),
-    ip_rate_ok=_ip_rate_ok, client_ip=_client_ip,
+    ip_rate_ok=rate.ip_ok, client_ip=_client_ip,
     hello_per_min=lambda: HELLO_PER_MIN, auth_worker=_auth_worker,
     rate_limit=_rate_limit, issue_ticket=_issue_state_ticket,
     ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=task_queue_lock,
@@ -2402,7 +2330,7 @@ session_routes.use(session_routes.SessionContext(
 
 # The HTTP guards (body, registration rate, admin) live in guards.py.
 guards.use(guards.GuardContext(
-    client_ip=_client_ip, ip_rate_ok=_ip_rate_ok,
+    client_ip=_client_ip, ip_rate_ok=rate.ip_ok,
     body_limit=_body_limit_bytes, body_slots=_BODY_SLOTS,
     read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
     reg_rate_ok=_reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
@@ -2422,8 +2350,8 @@ worker_routes.use(worker_routes.WorkerContext(
 chain_routes.use(chain_routes.ChainContext(
     cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
     mempool_lock=MEMPOOL_LOCK, client_ip=_client_ip,
-    is_loopback=_is_loopback_client, ip_rate_ok=_ip_rate_ok,
-    bytes_rate_ok=_bytes_rate_ok, local_head=_local_head,
+    is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
+    bytes_rate_ok=rate.bytes_ok, local_head=_local_head,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=_start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
