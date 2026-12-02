@@ -68,9 +68,6 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             # compound block into the wrong structure
             "species": dft.get("species"),
             "multiplicity": dft.get("multiplicity"),
-            # geometry provenance: old blocks have no label = random cluster
-            "kind": dft.get("geometry_kind") or "random",
-            "temperature": dft.get("temperature"),
             "seed": dft.get("geometry_seed"),
             # binding per atom is peer-verified; the E_iso map lives in block 1
             "binding_per_atom": dft.get("e_binding_per_atom_ev"),
@@ -141,20 +138,14 @@ def resolve_target(frames: list[dict], mode: str, log=print):
     return mode, frames
 
 
-def select_frames(frames: list[dict], multiplicity="auto", kinds=("random",),
-                  log=print) -> list[dict]:
-    """Which frames go into one model: one geometry kind set, one spin state.
+def select_frames(frames: list[dict], multiplicity="auto", log=print) -> list[dict]:
+    """One spin state per model.
 
     Mixing multiplicities teaches one model a blend of two potential energy
-    surfaces; mixing kinds is allowed for training but not for validation.
-    multiplicity="auto" takes the most common value and reports what it dropped.
-    kinds=() or ("all",) means no kind filter.
+    surfaces. multiplicity="auto" takes the most common value and reports what
+    it dropped; an explicit number pins the choice.
     """
-    if kinds and "all" not in kinds:
-        want = {str(k) for k in kinds}
-        by_kind = [fr for fr in frames if str(fr.get("kind") or "random") in want]
-    else:
-        by_kind = list(frames)
+    by_kind = list(frames)
     counts = {}
     for fr in by_kind:
         mult = fr.get("multiplicity")
@@ -175,9 +166,8 @@ def select_frames(frames: list[dict], multiplicity="auto", kinds=("random",),
     out = by_kind if chosen is None else [
         fr for fr in by_kind if fr.get("multiplicity") is not None
         and int(fr["multiplicity"]) == chosen]
-    log(f"  dataset frames: {len(out)} / {len(frames)} (kind="
-        f"{'all' if not kinds or 'all' in kinds else ','.join(map(str, kinds))}, "
-        f"multiplicity={chosen if chosen is not None else 'any'})")
+    log(f"  dataset frames: {len(out)} / {len(frames)} "
+        f"(multiplicity={chosen if chosen is not None else 'any'})")
     return out
 
 
@@ -242,7 +232,6 @@ def write_dataset(frames: list[dict], element: str, path: str):
         atoms.info["energy_absolute_ev"] = float(fr["energy"])
         if fr.get("e_form_per_atom_ev") is not None:
             atoms.info["e_form_per_atom_ev"] = float(fr["e_form_per_atom_ev"])
-        atoms.info["geometry_kind"] = str(fr.get("kind") or "random")
         if fr.get("multiplicity") is not None:
             atoms.info["multiplicity"] = int(fr["multiplicity"])
         if fr.get("forces") and len(fr["forces"]) == len(fr["geometry"]):
@@ -350,8 +339,6 @@ def main():
     ap.add_argument("--multiplicity", default=None,
                     help="1|2|... или auto: по умолчанию берётся самое частое "
                          "значение, смесь спиновых состояний не обучается")
-    ap.add_argument("--geometry-kind", default=None,
-                    help="random|minimized|md|dimer|all (по умолчанию из конфига)")
     ap.add_argument("--target", default=None,
                     choices=["auto", "formation", "absolute"],
                     help="MACE target: formation energy (E - sum n_i E_i) or the "
@@ -390,14 +377,9 @@ def main():
     os.makedirs(cfg["output_dir"], exist_ok=True)
     multiplicity = args.multiplicity if args.multiplicity is not None \
         else cfg.get("multiplicity", "auto")
-    kinds = args.geometry_kind if args.geometry_kind is not None \
-        else cfg.get("geometry_kind", "random")
-    kinds = tuple(kinds) if isinstance(kinds, (list, tuple)) else (str(kinds),)
-    if "all" in kinds:
-        kinds = ()
-    frames = select_frames(frames, multiplicity=multiplicity, kinds=kinds)
+    frames = select_frames(frames, multiplicity=multiplicity)
     if not frames:
-        print("✗ после фильтра не осталось кадров (multiplicity/geometry_kind)")
+        print("✗ после фильтра не осталось кадров (multiplicity)")
         return 1
     target_mode, frames = resolve_target(
         frames, args.target or cfg.get("target", "auto"))

@@ -25,7 +25,6 @@
   "html_name": "structures.html",
   "E0s": "average",
   "multiplicity": "auto",
-  "geometry_kind": "random",
   "split": "group",
   "target": "auto"
 }
