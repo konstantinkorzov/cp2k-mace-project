@@ -19,6 +19,7 @@ MACE-пайплайн, отдельно от мастера.
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import random
@@ -67,9 +68,82 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             # compound block into the wrong structure
             "species": dft.get("species"),
             "multiplicity": dft.get("multiplicity"),
+            # geometry provenance: old blocks have no label = random cluster
+            "kind": dft.get("geometry_kind") or "random",
+            "temperature": dft.get("temperature"),
+            "seed": dft.get("geometry_seed"),
             "seq": b["seq"],
         })
     return frames
+
+
+def select_frames(frames: list[dict], multiplicity="auto", kinds=("random",),
+                  log=print) -> list[dict]:
+    """Which frames go into one model: one geometry kind set, one spin state.
+
+    Mixing multiplicities teaches one model a blend of two potential energy
+    surfaces; mixing kinds is allowed for training but not for validation.
+    multiplicity="auto" takes the most common value and reports what it dropped.
+    kinds=() or ("all",) means no kind filter.
+    """
+    if kinds and "all" not in kinds:
+        want = {str(k) for k in kinds}
+        by_kind = [fr for fr in frames if str(fr.get("kind") or "random") in want]
+    else:
+        by_kind = list(frames)
+    counts = {}
+    for fr in by_kind:
+        mult = fr.get("multiplicity")
+        if mult is not None:
+            counts[int(mult)] = counts.get(int(mult), 0) + 1
+    if multiplicity in (None, "auto", "Auto"):
+        if not counts:
+            chosen = None
+        elif len(counts) == 1:
+            chosen = next(iter(counts))
+        else:
+            chosen = max(counts, key=lambda k: (counts[k], -k))
+            dropped = sum(v for k, v in counts.items() if k != chosen)
+            log(f"  ! multiplicity mixed {counts} -> using {chosen}, "
+                f"excluded {dropped} frames; use --multiplicity N for another one")
+    else:
+        chosen = int(multiplicity)
+    out = by_kind if chosen is None else [
+        fr for fr in by_kind if fr.get("multiplicity") is not None
+        and int(fr["multiplicity"]) == chosen]
+    log(f"  dataset frames: {len(out)} / {len(frames)} (kind="
+        f"{'all' if not kinds or 'all' in kinds else ','.join(map(str, kinds))}, "
+        f"multiplicity={chosen if chosen is not None else 'any'})")
+    return out
+
+
+def split_by_group(frames: list[dict], fraction: float, log=print):
+    """(train, valid) split that never breaks a structure group.
+
+    A group is one geometry: the same seed (or seq for old frames). Rattled and
+    MD frames of one minimum will share a parent seed later, so near-duplicates
+    do not leak into validation and inflate the metrics.
+    """
+    fraction = max(0.0, min(0.9, float(fraction)))
+    groups = {}
+    for fr in frames:
+        key = fr.get("seed")
+        if key is None:
+            key = fr.get("seq")
+        if key is None:
+            key = hash(tuple(map(tuple, fr["geometry"])))
+        groups.setdefault(str(key), []).append(fr)
+    train, valid = [], []
+    for key, items in groups.items():
+        bucket = int(hashlib.sha256(key.encode("utf-8")).hexdigest()[:8], 16) % 10000
+        (valid if bucket < fraction * 10000 else train).extend(items)
+    if not valid and len(train) > 1 and fraction > 0:
+        key = next(iter(groups))
+        valid = groups[key]
+        train = [fr for fr in train if fr.get("seq") not in
+                 {x.get("seq") for x in valid}]
+    log(f"  split: {len(train)} train / {len(valid)} valid, grouped by seed")
+    return train, valid
 
 
 def write_dataset(frames: list[dict], element: str, path: str):
@@ -100,6 +174,9 @@ def write_dataset(frames: list[dict], element: str, path: str):
                       positions=np.asarray(fr["geometry"], dtype=float))
         atoms.info["REF_energy"] = float(fr["energy"])
         atoms.info["energy"] = float(fr["energy"])      # для чтения глазами
+        atoms.info["geometry_kind"] = str(fr.get("kind") or "random")
+        if fr.get("multiplicity") is not None:
+            atoms.info["multiplicity"] = int(fr["multiplicity"])
         if fr.get("forces") and len(fr["forces"]) == len(fr["geometry"]):
             f = np.asarray(fr["forces"], dtype=float)
             atoms.arrays["REF_forces"] = f
@@ -108,7 +185,8 @@ def write_dataset(frames: list[dict], element: str, path: str):
     write(path, atoms_list, format="extxyz")
 
 
-def train_model(cfg: dict, dataset: str, output_dir: str) -> str | None:
+def train_model(cfg: dict, dataset: str, output_dir: str,
+                valid_dataset: str | None = None) -> str | None:
     os.makedirs(output_dir, exist_ok=True)
     name = f"mace_{cfg['element']}"
     cmd = [
@@ -123,13 +201,18 @@ def train_model(cfg: dict, dataset: str, output_dir: str) -> str | None:
         "--max_num_epochs", str(cfg["max_num_epochs"]),
         "--lr", str(cfg["lr"]),
         "--batch_size", str(cfg["batch_size"]),
-        "--valid_fraction", str(cfg["valid_fraction"]),
         "--eval_interval", str(cfg["eval_interval"]),
         "--energy_weight", str(cfg["energy_weight"]),
         "--forces_weight", str(cfg["forces_weight"]),
         "--work_dir", output_dir,
         "--log_dir", os.path.join(output_dir, "logs"),
     ]
+    if valid_dataset:
+        # our own grouped split: mace_run_train must not re-shuffle frames of one
+        # structure into both sides
+        cmd += ["--valid_file", valid_dataset]
+    else:
+        cmd += ["--valid_fraction", str(cfg["valid_fraction"])]
     foundation = str(cfg.get("foundation_model") or "").strip()
     if foundation:
         cmd += ["--foundation_model", foundation]
@@ -196,6 +279,13 @@ def main():
     ap.add_argument("--model", default=None, help="готовая .model (пропустить обучение)")
     ap.add_argument("--skip-train", action="store_true")
     ap.add_argument("--skip-search", action="store_true")
+    ap.add_argument("--multiplicity", default=None,
+                    help="1|2|... или auto: по умолчанию берётся самое частое "
+                         "значение, смесь спиновых состояний не обучается")
+    ap.add_argument("--geometry-kind", default=None,
+                    help="random|minimized|md|dimer|all (по умолчанию из конфига)")
+    ap.add_argument("--split", default=None, choices=["group", "random"],
+                    help="group: делить по seed, чтобы дубликаты не утекли в valid")
     args = ap.parse_args()
 
     cfg = load_config(args.config)
@@ -225,13 +315,38 @@ def main():
     print(f"Кадров из блокчейна: {len(frames)} (блоки {frames[0]['seq']}..{frames[-1]['seq']})")
 
     os.makedirs(cfg["output_dir"], exist_ok=True)
+    multiplicity = args.multiplicity if args.multiplicity is not None \
+        else cfg.get("multiplicity", "auto")
+    kinds = args.geometry_kind if args.geometry_kind is not None \
+        else cfg.get("geometry_kind", "random")
+    kinds = tuple(kinds) if isinstance(kinds, (list, tuple)) else (str(kinds),)
+    if "all" in kinds:
+        kinds = ()
+    frames = select_frames(frames, multiplicity=multiplicity, kinds=kinds)
+    if not frames:
+        print("✗ после фильтра не осталось кадров (multiplicity/geometry_kind)")
+        return 1
+
+    split = args.split or cfg.get("split", "group")
+    if split == "group":
+        train_frames, valid_frames = split_by_group(
+            frames, float(cfg.get("valid_fraction", 0.1)))
+    else:
+        train_frames, valid_frames = frames, []
+
     dataset = os.path.join(cfg["output_dir"], f"{element}_train.xyz")
-    write_dataset(frames, element, dataset)
-    print(f"Датасет: {dataset}")
+    write_dataset(train_frames, element, dataset)
+    valid_dataset = None
+    if valid_frames:
+        valid_dataset = os.path.join(cfg["output_dir"], f"{element}_valid.xyz")
+        write_dataset(valid_frames, element, valid_dataset)
+    print(f"Датасет: {dataset}" +
+          (f" (+ {valid_dataset})" if valid_dataset else ""))
 
     model = args.model
     if not model and not args.skip_train:
-        model = train_model(cfg, dataset, cfg["output_dir"])
+        model = train_model(cfg, dataset, cfg["output_dir"],
+                            valid_dataset=valid_dataset)
         if not model:
             return 1
         print(f"Модель: {model}")

@@ -23,5 +23,8 @@
     "steps": 200
   },
   "html_name": "structures.html",
-  "E0s": "average"
+  "E0s": "average",
+  "multiplicity": "auto",
+  "geometry_kind": "random",
+  "split": "group"
 }

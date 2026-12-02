@@ -134,6 +134,11 @@ def dft_payload(verdict: dict, payload: dict, cfg: dict,
         "charge": int(cfg.get("charge") or 0),
         "multiplicity": int(multiplicity),
         "scf": (verdict.get("state") or {}).get("scf"),
+        # dataset provenance: how this geometry was produced. Today every task is
+        # a random cluster from seed(prev_id, nonce); the label lets the MACE
+        # pipeline group frames (and split) without guessing.
+        "geometry_kind": "random",
+        "temperature": None,
     }
     # Physical observables computed in the same run as E: dipole, per-atom
     # charges/spins, energy decomposition, occupied spectrum, Koopmans IP/EA,
