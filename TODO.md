@@ -586,8 +586,9 @@ HTTP и проверяет её **без CP2K** (уровень доверия `
       `physics_verified=false`; проверки `validate_header`, `prev_id`,
       `block_id`, `dft_sha256`, `tx_root`, конечность чисел, геометрия и виды
       из `seed(prev_id, nonce)`; отбраковка в `cache/rejected/` с причиной.
-- [x] `test/test_light_client.py` (7 проверок, без сети и CP2K): синк, кэш,
-      подмена `dft.json`, чужой элемент; встроен в `check_project`.
+- [x] Тесты клиента удалены по решению владельца (файл
+      `test/test_light_client.py` снят с репозитория); клиент проверялся
+      вручную/по месту.
 - [ ] `--verify-sample`: скачать блоб выборочных блоков и пересчитать E/F.
 - [x] Экспорт кадров из кэша: `mace_pipeline/light/cache_frames.py` + `run_mace.py --cache <dir>` (и `--require-verified`); отбракованные блоки в датасет не попадают; тест расширен до 10 проверок.
 - [ ] Учёт реорга: удалять кадры блоков, которых нет в новой цепи.
