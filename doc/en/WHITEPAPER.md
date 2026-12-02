@@ -1,6 +1,6 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-**Whitepaper · protocol v17 · November 2026**
+**Whitepaper · protocol v18 · November 2026**
 
 > [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
@@ -120,7 +120,7 @@ on write (truncation, not rounding); a block with a foreign diameter is a foreig
 
 ## 5. Chain and history binding
 
-### 5.1 Block v17
+### 5.1 Block v18
 
 ```
 block_id   = sha256("cp2k-block-v3\0" || Wire(header without block_id))
@@ -177,11 +177,12 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ### 5.4 Header format
 
-22 fields with fixed types; an extra or missing field makes the block invalid.
+23 fields with fixed types; an extra or missing field makes the block invalid.
 
 | Field | Purpose |
 |---|---|
 | `version`, `seq`, `system`, `composition`, `dim`, `n_atoms`, `atom_diameter` | block and generation parameters |
+| `chain_id` | identity of the chain: 32 bytes fixed by block 1, repeated by every later block (v18); it is in `block_id` and in every `txid`, so two chains of one element are different chains |
 | `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain (v9) |
 | `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting (v10) |
 | `prev_id`, `block_id` | link and identity |
@@ -313,15 +314,17 @@ Ed25519 keys are stored encrypted (scrypt + encrypt-then-MAC); a transaction sig
 is computed over `txid`, which does not include signatures, so substituting an output
 after signing is impossible.
 
-The transaction body carries the **chain name** (`chain`), and it is part of `txid`, hence
-part of the signature. A node has one wallet and one address for all systems, so without
-this tag a transfer signed for Cu would be valid on Fe: the coinbase of one height
-matched byte for byte and a UTXO with the same `txid` existed on both chains. Since
-protocol version 12 such a transfer is rejected on a foreign chain.
+The transaction body carries the **chain identity** (`chain_id`): 32 bytes fixed by
+block 1 and repeated by every header, so it is part of `block_id`, of `txid` and of the
+signature. A node has one wallet and one address for all systems, so without this field a
+transfer signed on one chain was valid on any other chain with the same UTXO. The element
+name (`chain`, tx v3) was not an identity: every chain of Cu has it, so two independent Cu
+chains accepted each other's signatures (audit 6e0b05f, M-01). Since protocol v18 the id
+decides, and an element name in `chain_id` is refused.
 
 ### 9.1 Transactions v2: policy outputs
 
-The `version` field in the body is mandatory (`TX_VERSION = 3`) and is part of `txid`:
+The `version` field in the body is mandatory (`TX_VERSION = 4`) and is part of `txid`:
 two formats of one payment cannot give one txid.
 
 An output is `{value, policy}`, where `policy` is a small descriptor with these types:
@@ -435,7 +438,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 17 |
+| `BLOCK_VERSION` | 18 |
 | `GEOM_VERSION` | 3 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |

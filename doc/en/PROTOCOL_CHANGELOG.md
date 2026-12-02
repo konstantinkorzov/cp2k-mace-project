@@ -39,7 +39,8 @@ Russian version: [ru/PROTOCOL_CHANGELOG.md](../ru/PROTOCOL_CHANGELOG.md).
 | 11 | Strict binary canon (`dftnet/protocol/wire.py`): key order and float noise no longer change hashes, `-0.0` equals `0.0`, integer and float stay distinguishable. | Every hash computed from JSON text, and any vector in FORMAT.md before the fix. |
 | 12 | `chain` in the transaction body (see `TX_VERSION` 3) and 3D fallback when a flat cluster does not fit the cell. | A transfer signed for one system became valid on another; generation of large 2D clusters failed or left atoms outside the cell (audit 19, H-04). |
 | 16 | The schema in FORMAT.md and WHITEPAPER.md §5.1 - policy outputs under `TX_VERSION` 2/3 and the header checks of `protocol/block.py`. | Everything older: header version, hash domains, transaction version. |
-| 17 | Current: `created_at` is consensus data (within a day of the previous block, strictly after the median of the last 11, at most 2 h ahead), and after block 170 the atom count follows measured block times (epochs of 10, `expected <= n <= expected+1`). Block 1 also carries the per-element `e_isolated_atom` map in `dft.json` (the first task is composite). Header field set unchanged. | Every `block_id` (the version is in the hash), the old height-only schedule, and `dft_sha256` of the first block: a v16 node accepts blocks a v17 node rejects, and after height 170 the sizes diverge. |
+| 17 | `created_at` is consensus data (within a day of the previous block, strictly after the median of the last 11, at most 2 h ahead), and after block 170 the atom count follows measured block times (epochs of 10, `expected <= n <= expected+1`). Block 1 also carries the per-element `e_isolated_atom` map in `dft.json` (the first task is composite). Header field set unchanged. | Every `block_id` (the version is in the hash), the old height-only schedule, and `dft_sha256` of the first block: a v16 node accepts blocks a v17 node rejects, and after height 170 the sizes diverge. |
+| 18 | Current: `chain_id` is a header field - 32 bytes fixed by block 1, repeated by every later block (see `TX_VERSION` 4). | Every `block_id` (the field set and the version are in the hash), any block of another chain appended to this one, and the meaning of the system name as a chain tag: two chains of one element are now different chains (audit 6e0b05f, M-01). |
 
 Not described anywhere in the code: versions 2-5, 7, 10 and 13-15. They were
 superseded before the chain carried value; the header check rejects them, and
@@ -52,7 +53,8 @@ separately, as `GEOM_VERSION` (below).
 |---|---|
 | 1 | Outputs are `{value, address}`; on read they are converted to `p2pkh`. |
 | 2 | Outputs are policies: `p2pkh`, `m_of_n`, `timelock`, `hashlock`, `or` - one verification rule each, no interpreter, no loops. |
-| 3 | Current: the body carries `chain`, and it is part of `txid`, so a signature over a transfer on one system is invalid on another (added with block v12). |
+| 3 | The body carries `chain` (the system name), part of `txid`, so a signature over a transfer on one system is invalid on another (added with block v12). |
+| 4 | Current: the body carries `chain_id` (32 bytes of the chain's identity, see block v18) instead of the name `chain`, part of `txid` and of the signature. | Every `txid` and every signature; the name was not an identity, so a transfer signed on one Cu chain was replayable on another Cu chain (audit 6e0b05f, M-01). |
 
 `version` is mandatory and part of `txid`: two formats of one payment cannot
 produce one `txid`.

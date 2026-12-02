@@ -1,4 +1,4 @@
-# Hash format (protocol v17, tx v3)
+# Hash format (protocol v18, tx v4)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -6,7 +6,8 @@ storage format only (human-readable, convenient for debugging); it is not
 hashed.
 
 Block time, the adaptive atom count and acceptance of a harder block (v17) are
-specified at the end: [Protocol v17](#protocol-v17-current).
+specified at the end: [Protocol v17](#protocol-v17), and the chain identity
+(v18) right after it: [Protocol v18](#protocol-v18-chain-identity-current).
 
 Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
@@ -64,11 +65,17 @@ dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 ```
 
-The transaction body carries `version` (=`TX_VERSION` = 3) and `chain` (the
-system name). Both are part of `txid` and of the signature: a transfer signed
-for Cu is invalid on Fe (otherwise one signed transfer was valid on any chain
-with the same UTXO — audit 19, C-01); a transaction with an older version is
-rejected.
+The transaction body carries `version` (=`TX_VERSION` = 4) and `chain_id` (the
+identity of the chain: 32 bytes of hex), and a coinbase also carries `height`.
+Both `version` and `chain_id` are part of `txid` and of the signature.
+
+`chain_id` replaced the element name `chain` of tx v3. The name is not an
+identity: every chain of Cu has it, so a transfer signed on one Cu chain was
+valid on another Cu chain (same body, same `txid`, same signature, same UTXO).
+The id is fixed by block 1 and is in every header (`block_id`) and in every
+body (`txid`), so a signature belongs to exactly one chain, whatever the
+element (audit 6e0b05f, M-01). An element name in `chain_id` is refused, and so
+is a transaction with an older version.
 
 Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
 `m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
@@ -132,7 +139,7 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 17`, `TX_VERSION = 3`. Blocks and transactions of older
+- `BLOCK_VERSION = 18`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
 - `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
@@ -144,7 +151,7 @@ what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
 
-## Protocol v17 (current)
+## Protocol v17
 
 The header field set is the v16 one; what changed is the meaning of
 `created_at`, the atom-count rule after the bootstrap and the acceptance band.
@@ -206,6 +213,47 @@ cache. The map must match the composition, and `e_binding_per_atom_ev` must
 follow from it and `energy_ev` - both are checked without CP2K.
 ### 5. Compatibility
 
-`TX_VERSION` and `GEOM_VERSION` do not change; the header field set does not
-change either (time is the existing `created_at`); `BLOCK_VERSION = 17`. The
+`TX_VERSION` and `GEOM_VERSION` did not change in v17; the header field set did
+not change either (time is the existing `created_at`); `BLOCK_VERSION = 17`. The
 chain was empty at the switch, so no migration was needed.
+
+## Protocol v18: chain identity (current)
+
+A chain of Cu and another chain of Cu are two different chains. Until v18 the
+protocol had no field that said so: the only chain tag was `chain` - the
+element name - and two independent chains of one element produced the same
+`txid` for their genesis coinbases and accepted each other's signed transfers
+(audit 6e0b05f, M-01).
+
+### 1. `chain_id` in the header
+
+The header carries `chain_id`: 32 bytes, lowercase hex, exactly 64 characters.
+It is written by block 1 - the block that defines the chain, like the diameter
+and the chemistry profile - and every later block repeats it. A block with
+another id is refused by the single-block gate and by `verify_chain`, even when
+its `prev_id` matches: a master cannot rebrand its chain mid-way.
+
+Where the value comes from is not consensus: an empty chain gets 32 random
+bytes from the master (`os.urandom`), or the value pinned in `config.json`
+(`chain_id`) when a cluster must start together. A node pointed at another
+chain stops at start-up instead of publishing blocks with a foreign identity.
+
+### 2. `chain_id` in the transaction
+
+The body carries the same value (`TX_VERSION = 4`), so it is part of `txid` and
+of the signature. Every transaction of a block must carry that block's id; a
+missing or foreign id makes the block invalid. A coinbase is the one exception
+that is not signed: `write_block` fills its id in, because nothing can be spent
+before block 1 exists and there is no transaction to replay.
+
+### 3. Compatibility
+
+`GEOM_VERSION` does not change. `BLOCK_VERSION = 18`, `TX_VERSION = 4`: the
+header field set changed and the transaction body lost `chain`, so a v17 block
+and a tx v3 transaction are invalid under these rules. The chain was empty at
+the switch, so no migration was needed.
+
+The `block_id` and `txid` domains are unchanged (`cp2k-block-v3\0`,
+`cp2k-tx-v1\0`); the new field is hashed because `Wire` walks the whole object.
+The route `/chain/height` reports `chain_id` besides `element`, so a wallet
+merges only the mempools of its own chain.
