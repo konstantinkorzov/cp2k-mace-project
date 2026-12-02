@@ -1,12 +1,12 @@
-# Hash format (protocol v16, tx v3)
+# Hash format (protocol v17, tx v3)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
 storage format only (human-readable, convenient for debugging); it is not
 hashed.
 
-The next version - block time, adaptive atom count, acceptance of a harder block -
-is specified at the end: [Draft: protocol v17](#draft-protocol-v17-rules-wired-version-still-16).
+Block time, the adaptive atom count and acceptance of a harder block (v17) are
+specified at the end: [Protocol v17](#protocol-v17-current).
 
 Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
@@ -132,7 +132,7 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 16`, `TX_VERSION = 3`. Blocks and transactions of older
+- `BLOCK_VERSION = 17`, `TX_VERSION = 3`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
 - `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
@@ -144,18 +144,18 @@ what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
 
-## Draft: protocol v17 (rules wired, version still 16)
+## Protocol v17 (current)
 
-Specification of the next version. The block-time rules, the adaptive schedule and
-the `expected + 1` acceptance are already wired into block writing and checking
-(stage 2), but `BLOCK_VERSION` is still 16: the switch is a separate step, and it
-changes every `block_id`.
+The header field set is the v16 one; what changed is the meaning of
+`created_at`, the atom-count rule after the bootstrap and the acceptance band.
+`block_id` is computed exactly as above, so v16 and v17 blocks have different
+ids even when every value but `version` matches.
 
 ### 1. Block time
 
-The header already carries `created_at` (ISO 8601 UTC, seconds) and it is part
-of `block_id`; until v17 only its syntax is checked. v17 makes it the time
-source for consensus and validates it:
+The header carries `created_at` (ISO 8601 UTC, seconds) and it is part of
+`block_id`; before v17 only its syntax was checked. Since v17 it is the time
+source for consensus and is validated:
 
 - strictly later than the median of the last (up to) 11 block times;
 - within one day of the previous block: `prev - 86400 s <= created_at <= prev + 86400 s`;
@@ -202,5 +202,5 @@ The value is no longer a node-local cache.
 ### 5. Compatibility
 
 `TX_VERSION` and `GEOM_VERSION` do not change; the header field set does not
-change either (time is the existing `created_at`); `BLOCK_VERSION` becomes 17.
-The chain is empty at the switch, so no migration is planned.
+change either (time is the existing `created_at`); `BLOCK_VERSION = 17`. The
+chain was empty at the switch, so no migration was needed.

@@ -1,6 +1,6 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-**Whitepaper · protocol v16 · November 2026**
+**Whitepaper · protocol v17 · November 2026**
 
 > [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
@@ -120,7 +120,7 @@ on write (truncation, not rounding); a block with a foreign diameter is a foreig
 
 ## 5. Chain and history binding
 
-### 5.1 Block v16
+### 5.1 Block v17
 
 ```
 block_id   = sha256("cp2k-block-v3\0" || Wire(header without block_id))
@@ -435,7 +435,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 16 |
+| `BLOCK_VERSION` | 17 |
 | `GEOM_VERSION` | 3 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |

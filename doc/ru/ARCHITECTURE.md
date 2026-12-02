@@ -28,6 +28,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Запись блока, откат, балансы | `dftnet/chain/blocks.py` |
 | UTXO-вью и запросы | `dftnet/chain/{queries,files_views}.py` |
 | Проверка цепочки | `dftnet/chain/verify.py` |
+| Времена блоков и расписание размера | `dftnet/chain/schedule.py` |
 | SQLite-индекс | `dftnet/chain/index.py` |
 | Сборка и подпись транзакций | `dftnet/chain/txbuild.py` |
 | Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |

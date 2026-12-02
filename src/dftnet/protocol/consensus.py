@@ -21,7 +21,12 @@ import re
 # (src/wire.py, doc/en/FORMAT.md), not from JSON text: key order and float noise
 # no longer change the hash, and -0.0 is unified with 0.0. Integer and float
 # values stay distinct: 400 and 400.0 carry different type tags (0x03/0x04).
-BLOCK_VERSION = 16
+# v17: created_at became consensus data (bounds against the previous block, the
+# median-time-past and the local clock), and the atom count after block 170 is
+# a function of measured block times, not of height. The header field set is
+# v16's; the block_id domain is unchanged, but every id differs because the
+# rules (and this number) do.
+BLOCK_VERSION = 17
 GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev

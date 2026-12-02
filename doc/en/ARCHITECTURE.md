@@ -28,6 +28,7 @@ only place importing `fastapi`.
 | Block write, rollback, balances | `dftnet/chain/blocks.py` |
 | UTXO views and queries | `dftnet/chain/{queries,files_views}.py` |
 | Chain verification | `dftnet/chain/verify.py` |
+| Block times and the atom-count schedule | `dftnet/chain/schedule.py` |
 | SQLite index | `dftnet/chain/index.py` |
 | Tx builders and signing | `dftnet/chain/txbuild.py` |
 | Public chain API | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |

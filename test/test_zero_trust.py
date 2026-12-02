@@ -797,6 +797,10 @@ def chain_tests():
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
         check("version = BLOCK_VERSION",
               h1["version"] == chain.consensus.BLOCK_VERSION)
+        p_ver = chain.validate_header(
+            dict(h1, version=chain.consensus.BLOCK_VERSION - 1))
+        check("v17: the previous block version is rejected",
+              any("version" in p for p in p_ver), p_ver[:2])
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version and params in the block",
