@@ -192,7 +192,7 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ---
 
-### 5.5 Block time and the adaptive schedule (draft v17)
+### 5.5 Block time and the adaptive schedule (v17, rules wired)
 
 The history already has a per-block timestamp (`created_at`, part of `block_id`),
 but nothing checked it. v17 makes it consensus data:

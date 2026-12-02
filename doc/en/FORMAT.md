@@ -6,7 +6,7 @@ storage format only (human-readable, convenient for debugging); it is not
 hashed.
 
 The next version - block time, adaptive atom count, acceptance of a harder block -
-is specified as a draft at the end: [Draft: protocol v17](#draft-protocol-v17-planned-not-implemented).
+is specified at the end: [Draft: protocol v17](#draft-protocol-v17-rules-wired-version-still-16).
 
 Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
@@ -144,10 +144,12 @@ what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
 
-## Draft: protocol v17 (planned, not implemented)
+## Draft: protocol v17 (rules wired, version still 16)
 
-Specification of the next version. Nothing here is in force: the live format is
-v16 above, and the code rejects v17 until the constants change.
+Specification of the next version. The block-time rules, the adaptive schedule and
+the `expected + 1` acceptance are already wired into block writing and checking
+(stage 2), but `BLOCK_VERSION` is still 16: the switch is a separate step, and it
+changes every `block_id`.
 
 ### 1. Block time
 
