@@ -29,9 +29,15 @@ RUN apt-get update && apt-get install -y \
 # туда ставится только uv, с --break-system-packages.
 ARG PYTHON_VERSION=3.12.16
 ARG UV_VERSION=0.13.12
-# Ubuntu 24.04+/26.04 marks the system Python as externally managed (PEP 668).
-# Only uv goes there: the runtime and every package live in /opt/venv below.
-RUN pip3 install --break-system-packages "uv==${UV_VERSION}"
+# Ubuntu 24.04+/26.04 marks the system Python as externally managed (PEP 668):
+# only uv goes there, and it needs --break-system-packages. The GPU base is
+# CP2K 2025.1 (Ubuntu 22.04), whose pip predates the flag and exits on it, so
+# the option is applied only when this pip knows it - one layer for both bases.
+RUN if pip3 install --help 2>/dev/null | grep -q -- "--break-system-packages"; then \
+        pip3 install --break-system-packages "uv==${UV_VERSION}"; \
+    else \
+        pip3 install "uv==${UV_VERSION}"; \
+    fi
 RUN --mount=type=cache,target=/root/.cache/uv \
     export UV_PYTHON_INSTALL_DIR=/opt/python \
     && uv python install "${PYTHON_VERSION}" \
