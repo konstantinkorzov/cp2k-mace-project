@@ -1838,6 +1838,44 @@ def audit3_tests():
               comp_cfg["element"] == "Al2O3"
               and comp_cfg["output_dir"] == os.path.join(tmp, "res", "Al2O3"),
               comp_cfg.get("potential"))
+        # ---------- v21: E_iso is the ground-state neutral atom ----------
+        from dftnet.core import elements as _elements
+        missing_mult = [s for s in _elements.PSEUDOPOTENTIALS
+                        if s not in _elements.ATOM_GROUND_MULTIPLICITY]
+        check("v21: every element has a ground-state multiplicity",
+              not missing_mult, missing_mult)
+        check("v21: O is a triplet",
+              _elements.ground_state_multiplicity("O") == 3)
+        iso = cp2k_runner.isolated_atom_config(
+            {"charge": 1, "multiplicity": 1, "element": "Cu"}, "O")
+        check("v21: the E_iso reference is neutral and in the ground state",
+              iso["charge"] == 0 and iso["multiplicity"] == 3, iso)
+
+        # Both call sites (master and worker) must take the rule from the
+        # helper; the regression is on the cfg they hand to CP2K.
+        seen_master, seen_worker = [], []
+        old_calc = cp2k_runner.calculate_isolated_atom_energy
+        try:
+            cp2k_runner.calculate_isolated_atom_energy = (
+                lambda piece: seen_master.append(dict(piece)) or -1.0)
+            from dftnet.master import blocks as _blocks
+            _blocks.isolated_atom_energy(
+                {"composition": {"O": 1}, "formula_size": 1,
+                 "isolated_atom_energy_files": {"O": os.path.join(tmp, "o.txt")},
+                 "charge": 1, "multiplicity": 1})
+            cp2k_runner.calculate_isolated_atom_energy = (
+                lambda piece: seen_worker.append(dict(piece)) or -2.0)
+            worker.compute_isolated_atoms(
+                [{"element": "O", "potential": "GTH-PBE-q6"}],
+                dict(app_cfg, output_dir=tmp), logging.getLogger("iso"))
+        finally:
+            cp2k_runner.calculate_isolated_atom_energy = old_calc
+        check("v21: the master runs E_iso on the atomic reference",
+              bool(seen_master) and seen_master[0]["charge"] == 0
+              and seen_master[0]["multiplicity"] == 3, seen_master[:1])
+        check("v21: the worker runs E_iso on the atomic reference",
+              bool(seen_worker) and seen_worker[0]["charge"] == 0
+              and seen_worker[0]["multiplicity"] == 3, seen_worker[:1])
         for bad_cfg, name in (
             ({"element": "Cu", "potential": "GTH; &END"}, "potential injection"),
             ({"element": "../../etc", "potential": "GTH-PBE-q11"}, "system name with .."),

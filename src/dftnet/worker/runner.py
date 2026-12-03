@@ -355,10 +355,8 @@ def compute_isolated_atoms(spec: list | None, cfg: dict, logger
         sym = str((item or {}).get("element") or "")
         if not _SYMBOL_RE.match(sym):
             return None, ("task", f"invalid isolated atom element: {sym!r}")
-        piece = dict(cfg)
-        piece["element"] = sym
+        piece = cp2k_runner.isolated_atom_config(cfg, sym)
         piece["species"] = [sym]
-        piece["potential"] = str((item or {}).get("potential") or "")
         piece["isolated_atom_energy_file"] = os.path.join(
             cfg["output_dir"], f"{sym}_isolated_atom_energy.txt")
         value = cp2k_runner.calculate_isolated_atom_energy(piece)

@@ -43,6 +43,7 @@ from ..core.elements import (  # element catalogue and chemistry, re-exported
     get_basis,
     get_potential,
     get_valence,
+    ground_state_multiplicity,
     load_elements,
 )
 from ..protocol import consensus
@@ -69,7 +70,8 @@ from .wfn import (
 __all__ = [
     "BASIS_BY_ELEMENT", "DEFAULT_BASIS", "ELEMENT_DEFAULTS", "ELEMENTS",
     "ELEMENTS_JSON", "PSEUDOPOTENTIALS", "chemistry_for", "get_basis",
-    "get_potential", "get_valence", "load_elements",
+    "get_potential", "get_valence", "ground_state_multiplicity",
+    "isolated_atom_config", "load_elements",
     "WFN_MAX_RECORDS", "WfnError", "parse_wfn_header", "read_fortran_records",
 ]
 
@@ -1315,6 +1317,22 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
 
 
 # ---------- Isolated atom energy ----------
+def isolated_atom_config(cfg: dict, sym: str) -> dict:
+    """Config of the E_iso reference: the neutral atom in its ground state.
+
+    The system's charge and multiplicity must not leak in: a charged chain
+    would compute an ion, and multiplicity=0 lets CP2K pick a closed shell by
+    electron parity (O became a singlet and did not converge - live probe,
+    BLOCK_VERSION 21).
+    """
+    piece = dict(cfg)
+    piece["element"] = sym
+    piece["potential"] = get_potential(sym)
+    piece["charge"] = 0
+    piece["multiplicity"] = ground_state_multiplicity(sym)
+    return piece
+
+
 def calculate_isolated_atom_energy(cfg: dict):
     """Computes (or takes from cache) the isolated atom energy, eV."""
     _emit(cfg, "\n" + "=" * 60)

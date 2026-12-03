@@ -1,4 +1,4 @@
-# Hash format (protocol v20, tx v4)
+# Hash format (protocol v21, tx v4)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -148,7 +148,7 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 20`, `TX_VERSION = 4`. Blocks and transactions of older
+- `BLOCK_VERSION = 21`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
 - `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
@@ -220,6 +220,11 @@ own start-up runs within the energy tolerance before writing the block. Later
 blocks take `E_binding` from block 1, so the value is no longer a node-local
 cache. The map must match the composition, and `e_binding_per_atom_ev` must
 follow from it and `energy_ev` - both are checked without CP2K.
+
+The reference is the NEUTRAL atom in its ground state (v21): the
+multiplicity is the tabulated 2S+1 (`elements.ATOM_GROUND_MULTIPLICITY`),
+and the chain's charge does not leak into the isolated-atom run. A missing
+entry is a startup error, not a parity guess.
 ### 5. Compatibility
 
 `TX_VERSION` and `GEOM_VERSION` did not change in v17; the header field set did
@@ -295,7 +300,7 @@ contains no such output is unchanged for the same values - the version is in
 the hash, so every id differs anyway (and a v18 node would accept the outputs a
 v19 node refuses).
 
-## Protocol v20: a second `or` anywhere (current)
+## Protocol v20: a second `or` anywhere
 
 v19 refused `or` directly inside `or`, but the same hole stayed open one wrapper
 deeper: `or[a, timelock{n, or[b, c]}]` (and the `hashlock` form) is a valid path
@@ -315,3 +320,17 @@ locked.
 was empty at the switch. Repro: `audit_20261203_repro.py` (`repro_wrapped_or.py`),
 regression: `test/test_audit_repro.py` (`A-01: ...`).
 
+
+## Protocol v21: the isolated-atom reference state (current)
+
+Block 1's `e_isolated_atom` is the neutral atom in its ground state. The
+multiplicity is the tabulated 2S+1 (`core/elements.py`), not the parity of
+the valence electron count, and the run's charge is 0 whatever the chain's
+charge is. With the parity guess an even electron count got a closed shell
+(O: 6 valence electrons -> singlet), which is not the physical atom and did
+not converge in the live Al2O3 probe.
+
+`TX_VERSION` and `GEOM_VERSION` do not change; `BLOCK_VERSION = 21`. Al and
+Cu keep their values (parity already matched the ground state); C, N, O,
+Si, P, S, Ti, V, Cr, Mn, Fe, Co and Ni change theirs. The chain was empty at
+the switch. Regression: `test/test_zero_trust.py` (v21 checks).

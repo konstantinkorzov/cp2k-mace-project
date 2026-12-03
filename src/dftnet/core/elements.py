@@ -27,6 +27,31 @@ PSEUDOPOTENTIALS = {
     "Au": "GTH-PBE-q11",
 }
 
+# Ground-state multiplicity (2S+1) of the neutral atom for the valence
+# configuration the pseudopotential keeps. E_iso is the physical reference of
+# E_binding, so an isolated atom must be the real atom: with multiplicity=0
+# CP2K picks a closed shell for an even electron count (O: 6 -> singlet),
+# which is not the ground state and did not converge (live probe, v21). A
+# missing element is an error: the parity guess would change E_iso silently.
+ATOM_GROUND_MULTIPLICITY = {
+    "H": 2, "He": 1, "Li": 2, "Be": 1, "B": 2, "C": 3, "N": 4, "O": 3,
+    "F": 2, "Ne": 1, "Na": 2, "Mg": 1, "Al": 2, "Si": 3, "P": 4, "S": 3,
+    "Cl": 2, "Ar": 1, "K": 2, "Ca": 1, "Ti": 3, "V": 4, "Cr": 7, "Mn": 6,
+    "Fe": 5, "Co": 4, "Ni": 3, "Cu": 2, "Zn": 1, "Br": 2, "Kr": 1,
+    "Ag": 2, "Cd": 1, "I": 2, "Au": 2,
+}
+
+
+def ground_state_multiplicity(element: str) -> int:
+    """Ground-state 2S+1 of the neutral atom; a missing entry is an error."""
+    try:
+        return int(ATOM_GROUND_MULTIPLICITY[element])
+    except KeyError:
+        raise KeyError(
+            f"no ground-state multiplicity for {element!r}: add it to "
+            "elements.ATOM_GROUND_MULTIPLICITY (the parity guess is not a rule)"
+        ) from None
+
 
 ELEMENTS_JSON = data_file(os.path.dirname(os.path.abspath(__file__)),
                          "elements.json")

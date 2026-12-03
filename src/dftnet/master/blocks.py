@@ -433,9 +433,7 @@ def isolated_atom_energy(cfg: dict) -> float | None:
     log.event("=" * 60, event="iso.banner")
     per_element = {}
     for sym, cnt in cfg["composition"].items():
-        piece = dict(cfg)
-        piece["element"] = sym
-        piece["potential"] = cp2k.get_potential(sym)
+        piece = cp2k.isolated_atom_config(cfg, sym)
         piece["isolated_atom_energy_file"] = cfg["isolated_atom_energy_files"][sym]
         per_element[sym] = cp2k.calculate_isolated_atom_energy(piece)
     if not all(v is not None for v in per_element.values()):

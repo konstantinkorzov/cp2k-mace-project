@@ -43,7 +43,13 @@ import re
 # b's witness into c (audit 2026-12-03, A-01: policy valid, block accepted,
 # b's branch unreachable and spendable by c). The schema now tracks "an `or`
 # was already seen on this path".
-BLOCK_VERSION = 20
+# v21: E_iso of an isolated atom is the NEUTRAL atom in its ground state
+# (multiplicity from elements.ATOM_GROUND_MULTIPLICITY), not the parity guess.
+# Block 1 carries that map, so the rule is protocol data: with multiplicity=0
+# an even electron count got a closed shell (O: singlet) and did not converge
+# (live Al2O3 probe). Al and Cu keep their values; C, N, O, S, P, Si and the
+# 3d metals change theirs.
+BLOCK_VERSION = 21
 GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
