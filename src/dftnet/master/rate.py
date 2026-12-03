@@ -35,11 +35,13 @@ def size() -> int:
 
 
 def ip_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
-          dry_run: bool = False, now: float | None = None) -> bool:
+          dry_run: bool = False, now: float | None = None,
+          cost: float = 1.0) -> bool:
     """Token bucket per (kind, IP). per_min <= 0 disables the limit.
 
     dry_run=True only checks without charging a token (the guards check before
-    reading a body; the handler charges it).
+    reading a body; the handler charges it). cost>1 charges several tokens for
+    one call: a transaction with 512 inputs costs 512 signature verifications.
 
     Args:
         kind: route group ("tx", "blob", "height", "submit-body", ...).
@@ -48,21 +50,23 @@ def ip_ok(kind: str, ip: str, per_min: int, burst: int | None = None,
         burst: bucket size.
         dry_run: check without spending a token.
         now: clock override for tests.
+        cost: tokens spent by this call (default 1).
     """
     if int(per_min) <= 0:
         return True
+    cost = max(1.0, float(cost))
     burst = int(burst or per_min)
     rate = float(per_min) / 60.0
     now = time.time() if now is None else now
     with _LOCK:
         tokens, ts = _TOKENS.get((kind, ip), (float(burst), now))
         tokens = min(float(burst), tokens + (now - ts) * rate)
-        if tokens < 1.0:
+        if tokens < cost:
             _TOKENS[(kind, ip)] = (tokens, now)
             return False
         if dry_run:
             return True
-        _TOKENS[(kind, ip)] = (tokens - 1.0, now)
+        _TOKENS[(kind, ip)] = (tokens - cost, now)
         if len(_TOKENS) > IP_RATE_MAX_KEYS:
             # Clean old entries first; if everything is fresh (a flood from new
             # addresses, especially IPv6) evict the oldest records so the dict

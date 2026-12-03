@@ -68,6 +68,7 @@
         "new_key_total_per_hour": 15,
         "new_key_ip_per_hour": 4,
         "tx_submit_per_min": 60,
+        "sig_per_min": 20000,
         "chain_read_per_min": 120,
         "peers_per_min": 30
       },
@@ -90,6 +91,7 @@
           "new_key_total_per_hour": "Total hourly budget of new keys on the node - the rest is reserved for keys with history.",
           "new_key_ip_per_hour": "Acceptances of new keys from one IP per hour.",
           "tx_submit_per_min": "Transactions per minute accepted from one IP.",
+          "sig_per_min": "Signature checks per minute from one IP. The request limit alone is not a CPU limit: 60 requests x 512 inputs is 30k Ed25519 verifications with VALID signatures. Env MASTER_SIG_PER_MIN; 0 disables.",
           "chain_read_per_min": "Requests to /chain/block and /chain/blob per minute from one IP.",
           "peers_per_min": "Requests to /peers per minute from one IP."
         },

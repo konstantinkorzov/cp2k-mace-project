@@ -34,7 +34,8 @@ class PeerBudget:
         """Charge an attempt if both windows allow it.
 
         blocks - how many recomputations the attempt costs the NODE (a branch
-        pays for every block it will verify); peer_units - how many it costs
+        pays for every block it will verify; 0 = "no CPU paid yet", the peer is
+        charged for a cheap structural attempt); peer_units - how many it costs
         the PER-PEER window (a branch is one decision by one peer).
 
                 The attempt is charged when it is issued: a peer must not
@@ -42,8 +43,8 @@ class PeerBudget:
                 """
         now = time.time() if now is None else now
         key = str(peer or "")
-        blocks = max(1, int(blocks))
-        peer_units = max(1, int(peer_units))
+        blocks = max(0, int(blocks))
+        peer_units = max(0, int(peer_units))
         with self._lock:
             hits = [t for t in self._hits if now - t < 3600]
             per_peer = [t for t in self._by_peer.get(key, []) if now - t < 3600]

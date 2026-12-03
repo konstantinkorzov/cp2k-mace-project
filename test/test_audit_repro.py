@@ -261,9 +261,9 @@ def reorg_two_pass():
 
     charged = []
 
-    def charge(peer, blocks):
-        charged.append((peer, blocks))
-        order.append("charge")
+    def charge(peer, blocks, *, peer_units=1):
+        charged.append((peer, blocks, peer_units))
+        order.append("attempt" if blocks == 0 else "charge")
         return True
 
     try:
@@ -285,11 +285,13 @@ def reorg_two_pass():
         sync.frames.drop_orphan = real_frames
         sync.chain_handle = real_chain
 
-    check("P-06: a branch is charged once (peer) for all its blocks",
-          charged == [("http://peer:1", 2)], charged)
+    check("P-06: a branch costs one attempt before the hashes and once for the CPU",
+          charged == [("http://peer:1", 0, 1), ("http://peer:1", 2, 0)],
+          charged)
     check("reorg: the branch is applied after the deep pass",
-          order == ["precheck", "charge", "deep:2", "deep:3", "rollback",
-                    "store:2", "store:3"] and res.get("accepted") == 2,
+          order == ["attempt", "precheck", "charge", "deep:2", "deep:3",
+                    "rollback", "store:2", "store:3"]
+          and res.get("accepted") == 2,
           (order, res))
     check("reorg: the deep pass runs without BUSY (the node keeps working)",
           busy_seen == [False, False, True, True], busy_seen)
@@ -319,7 +321,8 @@ def reorg_two_pass():
             deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
             fetch_blob=lambda *a, **k: None,
             branch_check=deep_fail, store_block=lambda p, s, d: order.append("store"),
-            charge_branch=lambda p, n: True, deep_deadline_sec=60)
+            charge_branch=lambda p, n, peer_units=1: True,
+            deep_deadline_sec=60)
     finally:
         sync.reorg.precheck_branch = real_precheck
         peer_http.fetch_block = real_fetch
@@ -344,7 +347,8 @@ def reorg_two_pass():
             deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
             fetch_blob=lambda *a, **k: None,
             branch_check=lambda *a: (True, []), store_block=lambda *a: [],
-            charge_branch=lambda p, n: True, deep_deadline_sec=60)
+            charge_branch=lambda p, n, peer_units=1: True,
+            deep_deadline_sec=60)
     finally:
         sync.reorg.precheck_branch = real_precheck
         peer_http.fetch_block = real_fetch

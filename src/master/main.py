@@ -1153,15 +1153,14 @@ QUOTA_MAX_KEYS = 4096
 PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
 PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
 PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
-# The reorg deep pass runs unlocked (the node keeps serving), so it has its own
-# clock; without a cap one peer would hold the recompute slot for hours.
+# The reorg deep pass runs unlocked, so it has its own clock and a cap.
 REORG_DEEP_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEEP_DEADLINE_SEC")
                               or REORG_MAX_BLOCKS * PEER_VERIFY_TIMEOUT // 4)
 _PEER_BUDGET = peer_budget.app_budget()
 
 
-def _peer_verify_budget_ok(peer: str = "", *, blocks: int = 1,
-                           peer_units: int = 1) -> bool:
+def _peer_verify_budget_ok(peer: str = "", blocks: int = 1,
+                           *, peer_units: int = 1) -> bool:
     """Is there budget left for peer recomputation (node and per peer).
 
     A branch charges `blocks` recomputations to the node and ONE attempt to the
@@ -1577,11 +1576,12 @@ def _block_max_bytes() -> int:
 
 def _peer_budget_error(seq: int, peer: str) -> BaseException:
     """The exception of an exhausted recompute budget (logged, then raised)."""
-    log.event(f"[Master] ! peer recompute budget exhausted ({seq} from {peer})",
+    log.event(f"[Master] ! peer budget exhausted ({seq} from {peer})",
               event="peer.budget_exhausted", level="warn")
-    return _PeerVerifyBudget(trf(
-        "peer recompute budget exhausted ({node}/node, {peer}/peer)",
-        node=PEER_VERIFY_PER_HOUR, peer=PEER_VERIFY_PER_PEER))
+    return _PeerVerifyBudget(trf("peer recompute budget exhausted "
+                                 "({node}/node, {peer}/peer)",
+                                 node=PEER_VERIFY_PER_HOUR,
+                                 peer=PEER_VERIFY_PER_PEER))
 
 
 def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
@@ -1615,8 +1615,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         bad_peer=_bad_peer, local_head=_local_head,
         branch_check=wiring.check_branch_block,
         store_block=wiring.store_branch_block,
-        # One attempt for the peer, `span` recomputations for the node.
-        charge_branch=functools.partial(_peer_verify_budget_ok, peer_units=1),
+        charge_branch=_peer_verify_budget_ok,  # one peer attempt, node per block
         requeue_orphan_txs=functools.partial(
             _MEMPOOL.requeue_orphan, cfg=CONFIG,
             max_tx=MEMPOOL_MAX_TX, max_bytes=MEMPOOL_MAX_BYTES),
@@ -2161,6 +2160,7 @@ chain_routes.use(chain_routes.ChainContext(
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
     tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,
     tx_per_min=lambda: LIMITS.tx_submit_per_min,
+    sig_rate_ok=lambda ip, n: rate.ip_ok("sig", ip, LIMITS.sig_per_min, cost=n),
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
     mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
     peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=_peer_is_alive,

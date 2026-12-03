@@ -32,6 +32,11 @@ CLUSTER_LIMIT_DEFAULTS = {
     "new_key_total_per_hour": NEW_KEY_TOTAL_PER_HOUR,
     "new_key_ip_per_hour": NEW_KEY_IP_PER_HOUR,
     "tx_submit_per_min": 60,
+    # Signature checks per minute from one IP. A request limit alone is not a CPU
+    # limit: 60 requests x 512 inputs = 30k Ed25519 verifications per minute with
+    # VALID signatures - the early exit (MAX_BAD_SIGNATURES) only helps against bad
+    # ones (audit 2026-12-03, section 7.5).
+    "sig_per_min": 20000,
     "chain_read_per_min": 120,
     "peers_per_min": 30,
 }
@@ -50,6 +55,7 @@ CLUSTER_ENV = {
     "new_key_total_per_hour": "MASTER_NEW_KEY_TOTAL_PER_HOUR",
     "new_key_ip_per_hour": "MASTER_NEW_KEY_IP_PER_HOUR",
     "tx_submit_per_min": "MASTER_TX_PER_MIN",
+    "sig_per_min": "MASTER_SIG_PER_MIN",
     "chain_read_per_min": "MASTER_CHAIN_PER_MIN",
     "peers_per_min": "MASTER_PEERS_PER_MIN",
 }
@@ -181,6 +187,7 @@ class NodeLimits:
     new_key_total_per_hour: int
     new_key_ip_per_hour: int
     tx_submit_per_min: int
+    sig_per_min: int
     chain_read_per_min: int
     peers_per_min: int
 

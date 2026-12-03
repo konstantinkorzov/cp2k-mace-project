@@ -324,6 +324,15 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
         branch.append((seq, data))
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
+    # The attempt itself is charged first (peer unit, no node units yet): the
+    # structural pass is CPU too, so a peer feeding broken branches must not get
+    # it for free (audit 20, I-03).
+    if charge_branch is not None and not charge_branch(peer, 0, peer_units=1):
+        log.event(f"[Reorg] {peer}: branch attempt budget exhausted - "
+                  f"not even looked at, peer not quarantined",
+                  event="reorg.budget_exhausted", level="warn", peer=peer)
+        return {"accepted": 0, "budget_exceeded": True,
+                "errors": [tr("peer block recompute budget exhausted")]}
     try:
         reorg.precheck_branch(cfg, chain_handle, peer, ancestor, branch,
                                   fetch_blob=fetch_blob,
@@ -343,7 +352,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # so a refusal costs the same as a success (and the per-peer window does not
     # make a deep reorg impossible within an hour).
     if branch_check is not None:
-        if charge_branch is not None and not charge_branch(peer, span):
+        if charge_branch is not None and not charge_branch(peer, span, peer_units=0):
             log.event(f"[Reorg] {peer}: branch budget exhausted ({span} blocks) - "
                       f"reorg postponed, peer not quarantined",
                       event="reorg.budget_exhausted", level="warn", peer=peer,
