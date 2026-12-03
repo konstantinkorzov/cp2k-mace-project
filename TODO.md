@@ -284,10 +284,13 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       реестр стал синглтоном `workers.app_workers(state)`. HTTP-маппинг
       `Overloaded → 503` остался в точке входа и проверяется отдельным чеком;
       22 ссылки в тестах → `register_worker()`.
-- [ ] Остаток `main.*` в тестах: ~112 имён / 286 ссылок — это уже не правила, а
-      чтение и настройка состояния (`BUSY` 12, `sync_from_peer` 10,
-      `_write_chain_block` 8, `ADMIN_TOKEN` 7). Часть из них — сценарии,
-      которым нужен именно живой мастер, а не модуль.
+- [ ] Остаток `main.*` в тестах: 109 имён / 291 ссылка. Первая партия
+      переведена (i18n: `tr`/`trf`; `consensus` → `chain.consensus`).
+      Дальше — чтение и настройка состояния: `BUSY` 12, `ADMIN_TOKEN` 11,
+      `sync_from_peer` 10, `_admin_allowed` 10, `_write_chain_block` 8,
+      `requests` 6. Часть — сценарии, которым нужен именно живой мастер,
+      а не модуль; `BUSY`/`ADMIN_TOKEN` требуют переноса владения
+      состоянием, а не импорта.
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —

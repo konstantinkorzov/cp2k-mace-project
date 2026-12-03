@@ -119,10 +119,10 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
             forget_sec=main.WORKER_FORGET_SEC,
             requeue=main._requeue_worker_tasks,
             drop=main._drop_worker_locked,
-            reasons={"restarted": main.tr("worker restarted"),
-                     "silent": main.tr("no connection"),
-                     "keyless": main.tr("no key, master overloaded"),
-                     "idle": main.tr("idle, master overloaded")}),
+            reasons={"restarted": tr("worker restarted"),
+                     "silent": tr("no connection"),
+                     "keyless": tr("no key, master overloaded"),
+                     "idle": tr("idle, master overloaded")}),
         **kw)
 
 
@@ -389,7 +389,7 @@ def queue_tests():
     # it is not a "choice knob" but a requirement to compute with the same numbers.
     check("the network profile is passed to the worker (not a physics choice)",
           all(payload_cfg.get(k) == v
-              for k, v in main.consensus.CP2K_PROFILE.items())
+              for k, v in chain.consensus.CP2K_PROFILE.items())
           and not any(k in payload_cfg for k in (
               "verify_mode", "box_size_margin", "min_dist", "max_dist",
               "random_seed", "max_attempts_per_atom")),
@@ -525,10 +525,10 @@ def restart_tests():
         STATE_CONTROL["warnings"] = []
 
         # 8) the file size limit - the budget depends on n (consensus.max_state_bytes)
-        _budget = main.consensus.max_state_bytes
-        main.consensus.max_state_bytes = lambda n: 10
+        _budget = chain.consensus.max_state_bytes
+        chain.consensus.max_state_bytes = lambda n: 10
         v5 = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
-        main.consensus.max_state_bytes = _budget
+        chain.consensus.max_state_bytes = _budget
         check("an oversized file is rejected", not v5["valid"], v5.get("reason", ""))
 
         print("\n--- 16. Keep-best by geometry (MACE set) ---")
@@ -2464,7 +2464,7 @@ def frames_drop_orphan_tests():
             local_head=lambda: (0, chain.ZERO_HASH),
             requeue_orphan_txs=lambda txs: calls.__setitem__(
                 "requeue", calls["requeue"] + 1),
-            deadline_sec=5, trf=main.trf)
+            deadline_sec=5, trf=trf)
         check("the branch is applied", res == {"accepted": 1, "errors": []}, res)
         check("the rolled-back frame is gone after a successful reorg",
               not os.path.exists(xyz))
@@ -6410,6 +6410,7 @@ def run(argv: list[str] | None = None) -> int:
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers
     global startup
+    global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
     import main
     import startup
@@ -6454,6 +6455,7 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.wallet import store as wallet_store
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.worker import runner as worker
+    from i18n import tr, trf
     app_cfg = config_load.app_config()
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()
@@ -6464,7 +6466,7 @@ def run(argv: list[str] | None = None) -> int:
     # State verification lives in dftnet/master/verification.py; the master's
     # callbacks (quota, translations) are wired here the same way main does it.
     VERIFY = verification.VerificationContext(
-        tr=main.tr, trf=main.trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
+        tr=main.tr, trf=trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
         tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=quota_ok,
         quota_reason=main._ready_quota_reason)
 
