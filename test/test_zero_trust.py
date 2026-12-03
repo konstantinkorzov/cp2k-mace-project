@@ -1820,6 +1820,17 @@ def audit3_tests():
         check("F2: output_dir under the worker results",
               cfg["output_dir"] == os.path.join(tmp, "res", "Cu"), cfg["output_dir"])
         check("F2: the timeout is local", cfg["cp2k_timeout_sec"] != 1)
+        # A composite system sends the display string, not a catalogue name:
+        # the worker used to reject the whole task (Al2O3 live probe).
+        comp_cfg = worker._local_cfg(
+            {"element": "Al2O3", "potential": "Al:GTH-PBE-q3, O:GTH-PBE-q6",
+             "composition": {"Al": 2, "O": 3},
+             "species": ["Al", "Al", "O", "O", "O"]},
+            tmp, os.path.join(tmp, "res"))
+        check("F2b: a composite task is accepted",
+              comp_cfg["element"] == "Al2O3"
+              and comp_cfg["output_dir"] == os.path.join(tmp, "res", "Al2O3"),
+              comp_cfg.get("potential"))
         for bad_cfg, name in (
             ({"element": "Cu", "potential": "GTH; &END"}, "potential injection"),
             ({"element": "../../etc", "potential": "GTH-PBE-q11"}, "system name with .."),

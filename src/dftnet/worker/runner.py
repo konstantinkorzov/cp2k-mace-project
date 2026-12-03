@@ -129,9 +129,17 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]{0,63}", element):
         raise ValueError(f"invalid system name: {element!r}")
 
-    # pseudopotential: catalogue only (the string goes into the CP2K input)
+    # Pseudopotential: catalogue only. A single element carries the name
+    # ("GTH-PBE-q11"); a composite system carries the master's display string
+    # ("Al:GTH-PBE-q3, O:GTH-PBE-q6"), and each piece must be a catalogue
+    # potential. The CP2K input is written per species from the catalogue
+    # anyway, so this is a check, not a value that reaches the file.
     potential = str(cfg.get("potential") or "")
-    if potential not in set(cp2k_runner.PSEUDOPOTENTIALS.values()):
+    known = set(cp2k_runner.PSEUDOPOTENTIALS.values())
+    pieces = [p.strip() for p in potential.split(",") if p.strip()]
+    if not pieces or not all(
+            (p.split(":", 1)[1] if ":" in p else p).strip() in known
+            for p in pieces):
         raise ValueError(f"unknown pseudopotential: {potential!r}")
 
     # atom species: only chemical symbols from the catalogue
