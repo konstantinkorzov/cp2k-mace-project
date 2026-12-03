@@ -17,9 +17,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
+from dftnet.chain.verify import _check_txs  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 from dftnet.protocol.block import tx_shape_problems  # noqa: E402
+from dftnet.protocol.tx import dft_number_problems  # noqa: E402
 
 RESULTS = []
 
@@ -48,6 +50,14 @@ def shape_and_outputs():
     probs = tx_shape_problems(_tx(pad="x"))
     check("TX_SHAPE: an unknown field", rc.has_code(probs, rc.TX_SHAPE),
           rc.codes_of(probs))
+    for label, inp in (
+            ("an unknown input field", {"pad": 1}),
+            ("a branch that is not an integer", {"branch": "1"}),
+            ("a witness item that is not an object", {"witness": ["x"]})):
+        probs = tx_shape_problems(
+            _tx(inputs=[dict({"txid": "a" * 64, "vout": 0}, **inp)]))
+        check(f"TX_SHAPE: {label}", rc.has_code(probs, rc.TX_SHAPE),
+              rc.codes_of(probs))
 
     pol = {"type": "p2pkh", "address": ADDR}
     cases = [
@@ -89,6 +99,9 @@ def header():
     probs = chain.validate_header(dict(good, n_atoms=3))
     check("BLOCK_SCHEDULE: n_atoms outside the formula",
           rc.has_code(probs, rc.BLOCK_SCHEDULE), rc.codes_of(probs))
+    probs = chain.validate_header(dict(good, nonce="1"))
+    check("BLOCK_HEADER_FIELDS: a nonce that is not an integer",
+          rc.has_code(probs, rc.BLOCK_HEADER_FIELDS), rc.codes_of(probs))
 
 
 def transactions(tmp):
@@ -141,6 +154,23 @@ def transactions(tmp):
           (not ok) and rc.has_code(probs, rc.TX_SUM), rc.codes_of(probs))
 
 
+def dft_and_history():
+    probs = dft_number_problems({"dipole_debye": [1.0, 2.0]})
+    check("DFT_NUMBER: a dipole that is not 3 numbers",
+          rc.has_code(probs, rc.DFT_NUMBER), rc.codes_of(probs))
+    probs = dft_number_problems({"e_isolated_atom": {}})
+    check("DFT_NUMBER: an empty e_isolated_atom map",
+          rc.has_code(probs, rc.DFT_NUMBER), rc.codes_of(probs))
+
+    _, probs = _check_txs([], {}, "b0")
+    check("BLOCK_COINBASE: a block with no coinbase",
+          rc.has_code(probs, rc.BLOCK_COINBASE), rc.codes_of(probs))
+    many = [{"type": "transfer"}] * (consensus.MAX_TXS_PER_BLOCK + 1)
+    _, probs = _check_txs(many, {}, "b0")
+    check("BLOCK_TX_COUNT: too many transfers in a block",
+          rc.has_code(probs, rc.BLOCK_TX_COUNT), rc.codes_of(probs)[:6])
+
+
 def compatibility():
     p = rc.problem(rc.TX_SUM, "sum of inputs 1 < sum of outputs 2")
     check("a Problem is still a string (old callers keep working)",
@@ -158,6 +188,7 @@ def main():
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
+    dft_and_history()
     compatibility()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)

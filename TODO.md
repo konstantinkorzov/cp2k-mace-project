@@ -334,10 +334,20 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       code=...)` — все 6 денежных/подписных проверок; `test_zero_trust` —
       версия, расписание, dim, профиль, system, TXID, сумма, дубль tx,
       coinbase-потолок, chain, witness, слишком много входов.
-- [ ] Дальше (по мере правок): осташиеся без кода `append` в `verify.py`
-      (мелочи истории/квот), причины квот узла (`_ready_quota_reason` уже
-      отдаёт `code=QUOTA` на уровне HTTP, текст без кода — решено оставить);
-      длинный хвост «игл» в тестах переводить на `reasons.has_code`.
+- [x] Кодами закрыты и остальные пути правил: счётчики блока (coinbase,
+      transfers), `state_path`, сбой проверки блока целиком (`BLOCK_CHECK`);
+      поля заголовка `nonce`/`dft_sha256`/`geom_version` →
+      `BLOCK_HEADER_FIELDS`; форма входа/выхода/witness (`branch`,
+      `preimage`, лишние поля) → `TX_SHAPE`; структура `dft.json`
+      (dipole/forces/e_isolated_atom) → `DFT_NUMBER`;
+      `dft.json: atom_diameter` → `DFT_DIAMETER`; гейты чужого заголовка в
+      `master/blocks.py` → `BLOCK_SCHEDULE/COMPOSITION/DIAMETER/CHARGE/`
+      `MULTIPLICITY/CHEMISTRY`. Новые коды: 4025 `BLOCK_TX_COUNT`,
+      4026 `BLOCK_CHECK`, 4027 `DFT_DIAMETER`; `test_reasons` — 27 проверок.
+- [ ] Дальше (по мере правок): квоты узла оставлены текстом по решению
+      владельца (`_ready_quota_reason` отдаёт `code=QUOTA` на уровне HTTP);
+      длинный хвост «игл» в тестах переводить на `reasons.has_code`;
+      сообщения загрузки блоков в `master/sync.py` — это отчёт, не вердикт.
 - [x] `test/test_reasons.py` (19 проверок) — коды закреплены, текст можно менять;
       входит в `check_project`.
 

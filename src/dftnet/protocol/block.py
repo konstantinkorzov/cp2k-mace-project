@@ -114,33 +114,40 @@ def tx_shape_problems(tx) -> list[str]:
         if isinstance(i, dict):
             extra_i = set(i) - TX_INPUT_KEYS
             if extra_i:
-                problems.append(f"unknown input fields: {sorted(extra_i)}")
+                problems.append(rc.problem(
+                    rc.TX_SHAPE, f"unknown input fields: {sorted(extra_i)}"))
             witness = i.get("witness")
             if witness is not None:
                 if not isinstance(witness, list) or len(witness) > consensus.POLICY_MAX_KEYS:
-                    problems.append("witness: a list of signatures is required")
+                    problems.append(rc.problem(
+                        rc.TX_SHAPE, "witness: a list of signatures is required"))
                 else:
                     for w in witness:
                         if not isinstance(w, dict):
-                            problems.append("witness: item is not an object")
+                            problems.append(rc.problem(
+                                rc.TX_SHAPE, "witness: item is not an object"))
                             continue
                         extra_w = set(w) - TX_WITNESS_KEYS
                         if extra_w:
-                            problems.append(
-                                f"unknown witness fields: {sorted(extra_w)}")
+                            problems.append(rc.problem(
+                                rc.TX_SHAPE,
+                                f"unknown witness fields: {sorted(extra_w)}"))
             branch = i.get("branch")
             if branch is not None and type(branch) is not int:
-                problems.append("branch is not an integer")
+                problems.append(rc.problem(
+                    rc.TX_SHAPE, "branch is not an integer"))
             preimage = i.get("preimage")
             if preimage is not None and (
                     not isinstance(preimage, str)
                     or not KEY_RE.match(preimage.lower())):
-                problems.append("preimage must be 32 bytes hex")
+                problems.append(rc.problem(
+                    rc.TX_SHAPE, "preimage must be 32 bytes hex"))
     for o in tx.get("outputs") or []:
         if isinstance(o, dict):
             extra_o = set(o) - TX_OUTPUT_KEYS
             if extra_o:
-                problems.append(f"unknown output fields: {sorted(extra_o)}")
+                problems.append(rc.problem(
+                    rc.TX_SHAPE, f"unknown output fields: {sorted(extra_o)}"))
     chain_id = tx.get("chain_id")
     if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
         problems.append(rc.problem(
@@ -477,22 +484,27 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     nonce = header.get("nonce")
     if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
-        problems.append(f"nonce {nonce!r} is not an integer 0..2^64-1")
+        problems.append(rc.problem(
+            rc.BLOCK_HEADER_FIELDS,
+            f"nonce {nonce!r} is not an integer 0..2^64-1"))
 
     dsha = header.get("dft_sha256")
     if not isinstance(dsha, str) or not SHA_RE.match(dsha):
-        problems.append("dft_sha256 is not 64 hex")
+        problems.append(rc.problem(
+            rc.BLOCK_HEADER_FIELDS, "dft_sha256 is not 64 hex"))
 
     gv = header.get("geom_version")
     if type(gv) is not int:
-        problems.append("geom_version is not an integer")
+        problems.append(rc.problem(
+            rc.BLOCK_HEADER_FIELDS, "geom_version is not an integer"))
     else:
         # The generator is the only source of geometry: a block computed by another
         # generation of it cannot be reproduced (audit 10, L4).
         try:
             if gv != consensus.GEOM_VERSION:
-                problems.append(f"geom_version {gv} != generator "
-                                f"{consensus.GEOM_VERSION}")
+                problems.append(rc.problem(
+                    rc.BLOCK_HEADER_FIELDS,
+                    f"geom_version {gv} != generator {consensus.GEOM_VERSION}"))
         except Exception:  # noqa: BLE001
             pass
 

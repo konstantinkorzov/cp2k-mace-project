@@ -21,6 +21,7 @@ from typing import Any
 
 from .. import chain
 from ..core import log
+from ..core import reasons as rc
 from ..protocol import consensus
 from ..worker import cp2k
 from . import acceptance, states
@@ -45,35 +46,46 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
     # v17: a harder block (one atom more) is accepted - the network must not
     # reject a peer that did more work. Anything else is off the schedule.
     if type(n_block) is not int or n_block not in (expected_n, expected_n + 1):
-        problems.append(f"n_atoms {n_block} != schedule {expected_n} "
-                        f"(at most one atom more) for height {seq}")
+        problems.append(rc.problem(
+            rc.BLOCK_SCHEDULE,
+            f"n_atoms {n_block} != schedule {expected_n} "
+            f"(at most one atom more) for height {seq}"))
     n_for_mult = n_block if type(n_block) is int else expected_n
     local_comp = cfg.get("composition") or {str(cfg.get("element")): 1}
     if header.get("composition") != local_comp:
-        problems.append(f"block composition {header.get('composition')} "
-                        f"!= {local_comp}")
+        problems.append(rc.problem(
+            rc.BLOCK_COMPOSITION,
+            f"block composition {header.get('composition')} != {local_comp}"))
     pinned_diameter = chain.chain_diameter(element_dir)
     if pinned_diameter is None:
         pinned_diameter = consensus.canonical_diameter_text(
             cfg.get("atom_diameter") or 2.0)
     if header.get("atom_diameter") != pinned_diameter:
-        problems.append(f"atom_diameter {header.get('atom_diameter')} != "
-                        f"{pinned_diameter} (as in the chain/config)")
+        problems.append(rc.problem(
+            rc.BLOCK_DIAMETER,
+            f"atom_diameter {header.get('atom_diameter')} != "
+            f"{pinned_diameter} (as in the chain/config)"))
     pinned_charge = chain.chain_header(element_dir).get("charge")
     if pinned_charge is None:
         pinned_charge = int(cfg.get("charge") or 0)
     if int(header.get("charge", -999)) != int(pinned_charge):
-        problems.append(f"block charge {header.get('charge')} != "
-                        f"{pinned_charge} (chain/config)")
+        problems.append(rc.problem(
+            rc.BLOCK_CHARGE,
+            f"block charge {header.get('charge')} != "
+            f"{pinned_charge} (chain/config)"))
     want_mult = acceptance.effective_multiplicity(n_for_mult, cfg)
     if int(header.get("multiplicity", -1)) != want_mult:
-        problems.append(f"multiplicity {header.get('multiplicity')} != "
-                        f"{want_mult} for n={n_for_mult} (calculation input, "
-                        f"not a node setting)")
+        problems.append(rc.problem(
+            rc.BLOCK_MULTIPLICITY,
+            f"multiplicity {header.get('multiplicity')} != "
+            f"{want_mult} for n={n_for_mult} (calculation input, "
+            f"not a node setting)"))
     pinned_chem = chain.chain_chemistry(element_dir) or cfg.get("chemistry")
     if pinned_chem and header.get("chemistry") != pinned_chem:
-        problems.append("block chemistry (basis/potential/valence) does not "
-                        "match the chain - this is another chain")
+        problems.append(rc.problem(
+            rc.BLOCK_CHEMISTRY,
+            "block chemistry (basis/potential/valence) does not "
+            "match the chain - this is another chain"))
     block_build = header.get("cp2k_build")
     if block_build != cfg.get("cp2k_build"):
         log.event(f"[Master] block {seq} was computed by build {block_build!r}; "

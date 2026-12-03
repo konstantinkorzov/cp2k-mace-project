@@ -520,7 +520,7 @@ def _is_finite_number(value) -> bool:
 def dft_number_problems(dft: dict) -> list[str]:
     """Non-numeric/non-finite values in dft.json: energy, observables, forces."""
     if not isinstance(dft, dict):
-        return ["dft.json is not an object"]
+        return [rc.problem(rc.DFT_NUMBER, "dft.json is not an object")]
     problems = []
     for key in DFT_FINITE_FIELDS:
         value = dft.get(key)
@@ -541,28 +541,36 @@ def dft_number_problems(dft: dict) -> list[str]:
     if dipole is not None:
         if not isinstance(dipole, list) or len(dipole) != 3 \
                 or not all(_is_finite_number(x) for x in dipole):
-            problems.append("dft.json: dipole_debye is not 3 finite numbers")
+            problems.append(rc.problem(
+                rc.DFT_NUMBER,
+                "dft.json: dipole_debye is not 3 finite numbers"))
     forces = dft.get("forces_ev_ang")
     if forces is not None:
         if not isinstance(forces, list):
-            problems.append("dft.json: forces_ev_ang is not a list")
+            problems.append(rc.problem(
+                rc.DFT_NUMBER, "dft.json: forces_ev_ang is not a list"))
         else:
             for idx, row in enumerate(forces):
                 if not isinstance(row, list) or len(row) != 3 \
                         or not all(_is_finite_number(x) for x in row):
-                    problems.append(f"dft.json: forces of atom {idx} are not 3 finite numbers")
+                    problems.append(rc.problem(
+                        rc.DFT_NUMBER,
+                        f"dft.json: forces of atom {idx} are not 3 finite numbers"))
                     break
     # v17: block 1 carries one isolated-atom energy per element (a map), so
     # E_binding can be recomputed by anyone instead of trusting a node cache.
     iso = dft.get("e_isolated_atom")
     if iso is not None:
         if not isinstance(iso, dict) or not iso:
-            problems.append("dft.json: e_isolated_atom is not a non-empty object")
+            problems.append(rc.problem(
+                rc.DFT_NUMBER,
+                "dft.json: e_isolated_atom is not a non-empty object"))
         else:
             for sym, value in iso.items():
                 if not isinstance(sym, str) or not _is_finite_number(value):
-                    problems.append(
-                        f"dft.json: e_isolated_atom[{sym!r}] is not a finite number")
+                    problems.append(rc.problem(
+                        rc.DFT_NUMBER,
+                        f"dft.json: e_isolated_atom[{sym!r}] is not a finite number"))
                     break
     return problems
 

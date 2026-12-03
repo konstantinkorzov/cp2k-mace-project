@@ -75,6 +75,9 @@ DFT_NUMBER = 4019             # a non-finite / non-numeric value
 DFT_ENERGY = 4020             # E_hartree vs E_ev
 DFT_SPECIES = 4021
 DFT_BINDING = 4022            # E_binding vs E and E_iso
+BLOCK_TX_COUNT = 4025         # transfers per block
+BLOCK_CHECK = 4026            # a block that could not be checked at all
+DFT_DIAMETER = 4027           # dft.json atom_diameter vs the header
 
 
 class Problem(str):

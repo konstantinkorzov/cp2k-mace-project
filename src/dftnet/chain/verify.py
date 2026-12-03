@@ -106,10 +106,14 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     problems = []
     coinbases = [t for t in txs if t.get("type") == "coinbase"]
     if len(coinbases) != 1:
-        problems.append(f"{label}: {len(coinbases)} coinbase transactions, 1 expected")
+        problems.append(rc.problem(
+            rc.BLOCK_COINBASE,
+            f"{label}: {len(coinbases)} coinbase transactions, 1 expected"))
     transfers = [t for t in txs if t.get("type") != "coinbase"]
     if len(transfers) > MAX_TXS_PER_BLOCK:
-        problems.append(f"{label}: {len(transfers)} transfers > {MAX_TXS_PER_BLOCK}")
+        problems.append(rc.problem(
+            rc.BLOCK_TX_COUNT,
+            f"{label}: {len(transfers)} transfers > {MAX_TXS_PER_BLOCK}"))
 
     # Outputs are applied DURING the loop: a transaction may spend an output
     # of the previous transaction of THIS block (normal in Bitcoin). They used
@@ -356,8 +360,9 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
         except Exception:  # noqa: BLE001
             want_d, got_d = None, None
         if want_d is not None and got_d != want_d:
-            problems.append(f"dft.json: atom_diameter {got_d} != "
-                            f"header {want_d}")
+            problems.append(rc.problem(
+                rc.DFT_DIAMETER,
+                f"dft.json: atom_diameter {got_d} != header {want_d}"))
     if dft_sha256(dft) != header.get("dft_sha256"):
         problems.append(rc.problem(rc.DFT_NUMBER,
                                    "dft_sha256 does not match dft.json"))
@@ -379,7 +384,9 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     species = dft.get("species")
     comp = header.get("composition")
     if isinstance(comp, dict) and len(comp) > 1 and not species:
-        problems.append("dft.json: no species for a multi-component system")
+        problems.append(rc.problem(
+            rc.DFT_SPECIES,
+            "dft.json: no species for a multi-component system"))
     elif species is not None:
         try:
             want = assign_species(
@@ -508,8 +515,10 @@ def _verify_block(element_dir: str, block_path: str,
     elif str(rel) != f"blobs/{sha}.wfn":
         # Otherwise the block references one file while another is downloaded/removed
         # (audit 19, H-01/L-02).
-        problems.append(f"state_path {rel!r} does not match state_sha256 "
-                        f"(blobs/{sha}.wfn required)")
+        problems.append(rc.problem(
+            rc.BLOCK_STATE,
+            f"state_path {rel!r} does not match state_sha256 "
+            f"(blobs/{sha}.wfn required)"))
     else:
         blob = blob_path(element_dir, str(rel))
         if not os.path.exists(blob):
@@ -819,8 +828,9 @@ def verify_chain(element_dir: str, system: str | None = None,
             problems.extend(tx_problems)
 
         except Exception as e:  # noqa: BLE001
-            problems.append(f"{b['name']}: block check failed: "
-                            f"{type(e).__name__}: {e}")
+            problems.append(rc.problem(
+                rc.BLOCK_CHECK,
+                f"{b['name']}: block check failed: {type(e).__name__}: {e}"))
         created = parse_block_time(header.get("created_at"))
         rec_time = created if created is not None else (times[-1] if times else 0)
         times.append(rec_time)
