@@ -89,8 +89,15 @@ def htlc_hash(preimage: bytes) -> str:
     return hashlib.sha256(HTLC_DOMAIN + preimage).hexdigest()
 
 
-def policy_problems(policy, depth: int = 0) -> list[str]:
-    """Policy schema. Everything unknown is rejected - there are no "non-standard" outputs."""
+def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str]:
+    """Policy schema. Everything unknown is rejected - there are no "non-standard" outputs.
+
+    inside_or - an `or` was already met on this path. The witness carries ONE
+    branch index per input, so a second `or` at ANY depth (not only a directly
+    nested one) would silently reuse that index: `or[a, timelock{n, or[b, c]}]`
+    read `branch=1` twice, sent b's witness into c and locked b's branch (audit
+    2026-12-03, A-01).
+    """
     if not isinstance(policy, dict):
         return ["output without policy"]
     if depth > consensus.POLICY_MAX_DEPTH:
@@ -140,7 +147,7 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
         if (type(nb) is not int or not 0 <= nb <= consensus.POLICY_MAX_NOT_BEFORE):
             return [f"policy timelock: not_before {nb!r} outside "
                     f"0..{consensus.POLICY_MAX_NOT_BEFORE}"]
-        return policy_problems(policy.get("inner"), depth + 1)
+        return policy_problems(policy.get("inner"), depth + 1, inside_or)
     if kind == "hashlock":
         extra = set(policy) - {"type", "hash", "inner"}
         if extra:
@@ -148,11 +155,14 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
         digest = policy.get("hash")
         if not isinstance(digest, str) or not SHA_RE.match(digest.lower()):
             return ["policy hashlock: hash must be sha256 (64 hex)"]
-        return policy_problems(policy.get("inner"), depth + 1)
+        return policy_problems(policy.get("inner"), depth + 1, inside_or)
     if kind == "or":
         extra = set(policy) - {"type", "branches"}
         if extra:
             return [f"policy or: extra fields {sorted(extra)}"]
+        if inside_or:
+            return ["policy or: a second or on one path - flatten it "
+                    "(one input carries one branch index)"]
         branches = policy.get("branches")
         if (not isinstance(branches, list) or not branches
                 or len(branches) > consensus.POLICY_MAX_BRANCHES):
@@ -160,16 +170,7 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
                     f"{consensus.POLICY_MAX_BRANCHES}"]
         problems = []
         for idx, branch in enumerate(branches):
-            # Two branch indices on one path cannot be expressed: the witness has
-            # one `branch`, and `or{or{a,b},c}` needs one for the outer and one
-            # for the inner `or`. Such a policy is equivalent to a flat `or`
-            # (`or{a,b,c}`) - refused so that money sent to it is never locked
-            # (audit repro audit_nested_or.py).
-            if isinstance(branch, dict) and branch.get("type") == "or":
-                problems.append(f"policy or[{idx}]: or inside or - flatten it "
-                                f"(one input carries one branch index)")
-                continue
-            for p in policy_problems(branch, depth + 1):
+            for p in policy_problems(branch, depth + 1, True):
                 problems.append(f"policy or[{idx}]: {p}")
         return problems[:4]
     return [f"policy: unknown type {kind!r}"]

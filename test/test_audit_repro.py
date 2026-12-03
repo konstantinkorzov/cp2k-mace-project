@@ -87,7 +87,8 @@ def policies(tmp):
     plain = {"type": "p2pkh", "address": addr}
 
     check("audit_nested_or: or inside or is refused by the schema",
-          any("or inside or" in p for p in chain.policy_problems(nested)),
+          any("second or" in p or "or inside or" in p
+              for p in chain.policy_problems(nested)),
           chain.policy_problems(nested)[:2])
     check("audit_policies2: a wrapper around or is valid",
           not chain.policy_problems(tl_or) and not chain.policy_problems(hl_or))

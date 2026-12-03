@@ -36,9 +36,14 @@ import re
 # one branch index per input, so `or{or{a,b},c}` had no valid witness: the wallet
 # built a transaction that the same node refused, and money sent to such an
 # output stayed locked (audit repro audit_nested_or.py). Such a policy is
-# `or{a,b,c}` written the long way. No header field changed; the rules did, so
-# the version does too.
-BLOCK_VERSION = 19
+# `or{a,b,c}` written the long way. No header field changed; the rules did.
+# v20: a second `or` on ANY path is refused, not only a directly nested one.
+# `or[a, timelock{n, or[b, c]}]` still reused the single branch index - the
+# outer `or` chose the timelock, the inner one read the same number and sent
+# b's witness into c (audit 2026-12-03, A-01: policy valid, block accepted,
+# b's branch unreachable and spendable by c). The schema now tracks "an `or`
+# was already seen on this path".
+BLOCK_VERSION = 20
 GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
@@ -277,10 +282,9 @@ def expected_n_atoms(height: int, formula_size: int = 1) -> int:
 
 
 # ---------- v17 schedule: block time and adaptive atom count ----------
-# The rule is specified in doc/en|FORMAT.md ("Draft: protocol v17"). The v17
-# code paths below are not wired into the consensus yet: BLOCK_VERSION stays 16
-# until block time checks and the schedule are accepted together, so the
-# staircase above still decides what a node builds and accepts.
+# Specified in doc/en|FORMAT.md ("Protocol v17") and wired into consensus since
+# BLOCK_VERSION 17: block times are checked, and after the bootstrap the atom
+# count follows measured block times (the staircase above is that bootstrap).
 V17_TARGET_SEC = 600          # target block time (the main requirement)
 V17_EPOCH_BLOCKS = 10         # retarget window
 V17_BOOTSTRAP_STAGES = 4      # staircase n = start, start+unit, start+2u, start+3u
