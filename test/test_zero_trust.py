@@ -97,7 +97,7 @@ def accept_peer(peer, seq, head, data):
         ctx=peer_blocks.PeerBlockContext(
             cfg=app_cfg, chain_lock=main.CHAIN_LOCK, bad_peer=main._bad_peer,
             fetch_blob=main._fetch_blob, peer_run=main._peer_wiring().peer_run,
-            blobs=main._BLOBS, verify_busy=main._VerifyBusy,
+            blobs=blobs.app_blobs(), verify_busy=main._VerifyBusy,
             tol_prop=main.PEER_TOL_PROP,
             tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
 
@@ -113,7 +113,7 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
     return workers.register(
         workers.app_workers(master_state), name, pubkey_hash, public_key,
         ctx=workers.RegistrationContext(
-            lock=main.task_queue_lock,
+            lock=main._STATE.task_queue_lock,
             max_workers=limits.max_registered_workers,
             session_max=main.WORKER_SESSION_MAX,
             forget_sec=main.WORKER_FORGET_SEC,
@@ -3229,10 +3229,10 @@ def transport_ticket_tests():
     def dies(secure_flag: bool, bind: str) -> bool:
         ctx = startup.StartupContext(
             cfg=app_cfg, secure=secure_flag, bind=bind,
-            loopback_hosts=main._LOOPBACK_HOSTS, blobs=main._BLOBS,
+            loopback_hosts=main._LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
             state=master_state, password=lambda: None,
             quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
-            queue_lock=main.task_queue_lock, sync_stage=lambda why: None)
+            queue_lock=main._STATE.task_queue_lock, sync_stage=lambda why: None)
         try:
             startup.check_secure_transport(ctx)
             return False
@@ -7136,10 +7136,10 @@ def startup_smoke_tests():
     cfg["output_dir"] = tmp
     ctx = startup.StartupContext(
         cfg=cfg, secure=False, bind="127.0.0.1",
-        loopback_hosts=main._LOOPBACK_HOSTS, blobs=main._BLOBS,
+        loopback_hosts=main._LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
         state=master_state, password=lambda: None,
         quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
-        queue_lock=main.task_queue_lock, sync_stage=lambda why: None)
+        queue_lock=main._STATE.task_queue_lock, sync_stage=lambda why: None)
     try:
         startup.check_chain_charge(ctx)
         startup.check_chain_chemistry(ctx)
