@@ -2087,9 +2087,9 @@ def audit11_tests():
           <= chain.MAX_BLOCK_UNPACKED,
           main.BLOCK_BYTES_BUDGET)
     check("F-03: the /tx/submit body is limited to 1 MB",
-          main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES
-          and main.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
-          main.TX_SUBMIT_MAX_BYTES)
+          guards.body_limit_bytes("/tx/submit") == guards.TX_SUBMIT_MAX_BYTES
+          and guards.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
+          guards.TX_SUBMIT_MAX_BYTES)
 
     state_q.hits.clear()
     state_q.ip_hits.clear()
@@ -3004,11 +3004,11 @@ def audit4_tests():
 
         # ---------- L3: body limits ----------
         check("L3: a normal JSON request is limited to 8 MB",
-              main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
+              guards.body_limit_bytes("/admin/config") == guards.JSON_BODY_MAX_BYTES)
         check("L3: /tx/submit is limited to 1 MB",
-              main._body_limit_bytes("/tx/submit") == main.TX_SUBMIT_MAX_BYTES)
+              guards.body_limit_bytes("/tx/submit") == guards.TX_SUBMIT_MAX_BYTES)
         check("L3: /submit-result is by the state budget",
-              main._body_limit_bytes("/submit-result") > main.JSON_BODY_MAX_BYTES)
+              guards.body_limit_bytes("/submit-result") > guards.JSON_BODY_MAX_BYTES)
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
         bad_peers.clear()
@@ -3817,10 +3817,10 @@ def audit6_tests():
 
         # ---------- F3: body limits ----------
         check("F3: /submit-result is limited to 12 MiB",
-              main._body_limit_bytes("/submit-result") == main.SUBMIT_RESULT_MAX_BYTES
-              and main.SUBMIT_RESULT_MAX_BYTES <= 12 * 1024 * 1024)
+              guards.body_limit_bytes("/submit-result") == guards.SUBMIT_RESULT_MAX_BYTES
+              and guards.SUBMIT_RESULT_MAX_BYTES <= 12 * 1024 * 1024)
         check("F3: a normal JSON is still 8 MiB",
-              main._body_limit_bytes("/admin/config") == main.JSON_BODY_MAX_BYTES)
+              guards.body_limit_bytes("/admin/config") == guards.JSON_BODY_MAX_BYTES)
         big = base64.b64encode(b"x" * (9 * 1024 * 1024)).decode("ascii")
         check("F3: a large base64 state is not decoded",
               verification.decode_inline({"wfn_b64": big}, main.INLINE_STATE_MAX_BYTES) is None)

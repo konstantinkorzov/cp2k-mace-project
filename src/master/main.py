@@ -204,9 +204,6 @@ def _verify_slot():
         _VERIFY_SLOTS.release()
 
 
-JSON_BODY_MAX_BYTES = 8 * 1024 * 1024   # regular JSON requests (config, tx)
-
-
 def _task_timeout() -> int:
     """Hard cap on holding a task: config.json -> task_timeout_sec.
 
@@ -727,16 +724,6 @@ def _client_ip(request) -> str:
 # any host with a master key from /secure/hello could send an envelope and eat
 # memory (audit 6, F3). Large states go as a stream through /submit-state.
 INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn inside JSON
-SUBMIT_RESULT_MAX_BYTES = 12 * 1024 * 1024                  # 8 MiB base64 + headroom
-
-
-def _body_limit_bytes(path: str | None = None) -> int:
-    tail = str(path or "").rstrip("/")
-    if tail.endswith("/submit-result"):
-        return SUBMIT_RESULT_MAX_BYTES
-    if tail.endswith("/tx/submit"):
-        return TX_SUBMIT_MAX_BYTES
-    return JSON_BODY_MAX_BYTES
 
 
 task_queue_lock = _STATE.task_queue_lock
@@ -800,7 +787,6 @@ MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
 # stopped producing blocks (audit 11, F-02).
 BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
                       - chain_mod.MAX_HEADER_BYTES - 1024 * 1024)
-TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024    # a valid tx <= MAX_TX_BYTES (512 KB)
 # Blobs: used ones are referenced by blocks (the GC skips them); garbage from
 # rejected blocks lives a minute and is removed by the background sweeper. Without it
 # one peer burns the disk (audit 15, H-01). The bookkeeping lives in master.blobs.
@@ -2113,7 +2099,7 @@ session_routes.use(session_routes.SessionContext(
 # The HTTP guards (body, registration rate, admin) live in guards.py.
 guards.use(guards.GuardContext(
     client_ip=_client_ip, ip_rate_ok=rate.ip_ok,
-    body_limit=_body_limit_bytes, body_slots=_BODY_SLOTS,
+    body_limit=guards.body_limit_bytes, body_slots=_BODY_SLOTS,
     read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
     reg_rate_ok=_reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
     reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,

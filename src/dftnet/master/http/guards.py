@@ -33,6 +33,23 @@ def admin_allowed(host: str, token: str | None = None) -> bool:
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
                     "/tx/submit", "/chain/announce", "/admin")
 
+# Body limits per route: the guard uses these before any parsing. The inline
+# frame has its own cap in the entry point; a large state is streamed through
+# /submit-state instead of travelling inside JSON.
+JSON_BODY_MAX_BYTES = 8 * 1024 * 1024        # regular JSON (config, tx)
+TX_SUBMIT_MAX_BYTES = 1 * 1024 * 1024        # a valid tx <= MAX_TX_BYTES (512 KB)
+SUBMIT_RESULT_MAX_BYTES = 12 * 1024 * 1024   # 8 MiB base64 + headroom
+
+
+def body_limit_bytes(path: str | None = None) -> int:
+    """Body limit for a route; everything else uses the JSON default."""
+    tail = str(path or "").rstrip("/")
+    if tail.endswith("/submit-result"):
+        return SUBMIT_RESULT_MAX_BYTES
+    if tail.endswith("/tx/submit"):
+        return TX_SUBMIT_MAX_BYTES
+    return JSON_BODY_MAX_BYTES
+
 
 def needs_body_guard(path: str) -> bool:
     """Routes whose body is really parsed; nothing else is buffered.
