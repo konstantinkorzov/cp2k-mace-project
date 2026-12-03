@@ -81,12 +81,23 @@ def format_block_time(sec: int) -> str:
 
 
 def tx_shape_problems(tx) -> list[str]:
-    """Transaction shape: only known top-level fields."""
+    """Transaction shape: known fields, and lists where lists are expected.
+
+    `inputs`/`outputs` are typed BEFORE they are iterated: `{"inputs": 5}` used
+    to raise `TypeError: 'int' object is not iterable`, and the route answered
+    500 instead of "rejected" (audit 2026-12-03, A-02). A garbage submission
+    must cost one comparison and a log line, nothing else.
+    """
     if not isinstance(tx, dict):
         return ["tx is not an object"]
     if tx.get("type") not in ("transfer", "coinbase"):
         return [f"unknown transaction type {tx.get('type')!r}"]
     problems = []
+    for key in ("inputs", "outputs"):
+        if not isinstance(tx.get(key), list):
+            problems.append(f"{key} is not a list")
+    if problems:
+        return problems
     if tx.get("version") != consensus.TX_VERSION:
         problems.append(f"version {tx.get('version')!r} != "
                         f"{consensus.TX_VERSION}")
