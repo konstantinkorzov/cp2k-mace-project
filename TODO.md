@@ -581,8 +581,12 @@ src/entrypoints/     # тонкие запускалки
       pydantic/mace/ase/etc., проект импортируется из `src` (и `src/master` для
       `import main`); `config.json`, `elements.json`, `locales` читаются на месте.
       Выигрыш — один источник правды, а не скорость (17–18 с в обоих вариантах).
-- [ ] Разбить крупные модули: `worker/cp2k.py` (1899), `worker/runner.py` (1092),
-      `chain/index.py` (794), `wallet/core.py` (672), `wallet/web.py` (656).
+- [ ] Разбить крупные модули: `worker/cp2k.py` (1659, было 1958),
+      `worker/runner.py` (1092), `chain/index.py` (794), `wallet/core.py` (672),
+      `wallet/web.py` (656). Первый шаг: наблюдаемые (`PROPS_VERSION`,
+      парсеры лога, `collect_physical_props`) вынесены в
+      `worker/observables.py` (321 строка); `cp2k` реэкспортирует публичные
+      имена, `master/blocks.py` по-прежнему берёт `PROPS_VERSION` через него.
 - [x] Кадровый конвейер в модуле (**сделано**, коммит 90ba3ac):
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
