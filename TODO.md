@@ -440,10 +440,10 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       реестр стал синглтоном `workers.app_workers(state)`. HTTP-маппинг
       `Overloaded → 503` остался в точке входа и проверяется отдельным чеком;
       22 ссылки в тестах → `register_worker()`.
-- [ ] Остаток `main.*` в тестах: 106 имён / 270 ссылок. Три партии:
+- [ ] Остаток `main.*` в тестах: 105 имён / 258 ссылок. Четыре партии:
       i18n (`tr`/`trf`), `consensus` → `chain.consensus`; `_BLOBS` →
       `blobs.app_blobs()`, блокировки через `_STATE`; админ-гард →
-      `guards.admin_allowed` (токен из env на каждый вызов).
+      `guards.admin_allowed`; `BUSY` → `busy.app_busy()`.
       Дальше — чтение и настройка состояния: `BUSY` 12, `ADMIN_TOKEN` 11,
       `sync_from_peer` 10, `_admin_allowed` 10, `_write_chain_block` 8,
       `requests` 6. Часть — сценарии, которым нужен именно живой мастер,

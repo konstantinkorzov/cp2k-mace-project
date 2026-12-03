@@ -1299,22 +1299,22 @@ def busy_tests():
         app_cfg.update({"output_dir": tmp, "element": "Cu"})
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         r = register_worker("busy_t", "hash_busy", None)
         wid, sess = r["worker_id"], r["session"]
 
-        main.BUSY.set()
+        master_busy.app_busy().set()
         check("busy: no task is issued",
               task_routes.get_task(wid, session=sess).get("status") == "busy")
 
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         master_state.pending_tasks.append({"struct_id": "b1", "task_index": 0,
                                    "n_atoms": 2, "dim": 3, "attempts": 0})
         got = task_routes.get_task(wid, session=sess)
         check("the task is issued before the busy state", got.get("status") == "ok")
         sid = got["task"]["struct_id"]
 
-        main.BUSY.set()
+        master_busy.app_busy().set()
         payload = {"geometry": [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0]],
                    "n_atoms": 2, "wfn_b64": "AA=="}
         busy = submit_routes.submit_result(TaskResult(worker_id=wid, session=sess,
@@ -1343,7 +1343,7 @@ def busy_tests():
                          "n_atoms": 2, "dim": 3,
                          "prev_id": issued_r["prev_id"], "nonce": 31337,
                          "wfn_b64": "AA=="}
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         ready = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready", success=True,
             data=ready_payload, ready=True))
@@ -1355,13 +1355,13 @@ def busy_tests():
         check("ready-noblock does not mark the task accepted",
               "b_ready" not in master_state.completed_tasks)
 
-        main.BUSY.set()
+        master_busy.app_busy().set()
         ready_busy = submit_routes.submit_result(TaskResult(
             worker_id=wid, session=sess, struct_id="b_ready2", success=True,
             data=ready_payload, ready=True))
         check("ready on a busy master -> busy",
               ready_busy.get("status") == "busy", ready_busy)
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         reset_quota()
 
         try:
@@ -1418,7 +1418,7 @@ def busy_tests():
         verification.verify_state_payload, main._persist_verified_state = old_verify, old_persist
         reset_quota()
         worker.requests.get, worker.requests.post = old_get, old_post
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
         app_cfg.update(saved)
@@ -1594,7 +1594,7 @@ def ready_binding_tests():
         master_state.completed_tasks.clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
-        main.BUSY.clear()
+        master_busy.app_busy().clear()
         reset_quota()
         reg = register_worker("ready_t", "hash_ready", None)
         wid, sess = reg["worker_id"], reg["session"]
@@ -5128,7 +5128,7 @@ def peer_tests():
 
         main.sync_from_peer = good_sync
         res = sync.catch_up_chain(
-                busy=main.BUSY, local_head=main._local_head,
+                busy=master_busy.app_busy(), local_head=main._local_head,
                 peer_heights=main._peer_heights,
                 sync_from_peer=main.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
@@ -5140,7 +5140,7 @@ def peer_tests():
         bad_peers.clear()
         main.sync_from_peer = lambda peer: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = sync.catch_up_chain(
-                busy=main.BUSY, local_head=main._local_head,
+                busy=master_busy.app_busy(), local_head=main._local_head,
                 peer_heights=main._peer_heights,
                 sync_from_peer=main.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
@@ -5150,7 +5150,7 @@ def peer_tests():
 
         check("without rounds catch-up is not successful",
               sync.catch_up_chain(
-                  busy=main.BUSY, local_head=main._local_head,
+                  busy=master_busy.app_busy(), local_head=main._local_head,
                   peer_heights=main._peer_heights,
                   sync_from_peer=main.sync_from_peer,
                   bad_cooldown=main.BAD_PEER_COOLDOWN,
@@ -6572,7 +6572,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers
+    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6600,6 +6600,9 @@ def run(argv: list[str] | None = None) -> int:
         taskqueue,
         verification,
         workers,
+    )
+    from dftnet.master import (
+        busy as master_busy,
     )
     from dftnet.master import geometry as master_geometry
     from dftnet.master import states as state_files

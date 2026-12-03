@@ -79,6 +79,7 @@ from dftnet.core import reasons as rc
 from dftnet.master import (
     acceptance,
     blobs,
+    busy,
     config_load,
     frames,
     mempool,
@@ -785,7 +786,7 @@ def _after_block_write() -> None:
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
 # The master is building/catching up the chain: no new work is accepted
-BUSY = threading.Event()
+BUSY = busy.app_busy()
 
 # The containers are the mempool object's own; the names are the same objects.
 MEMPOOL_LOCK = _MEMPOOL.lock
