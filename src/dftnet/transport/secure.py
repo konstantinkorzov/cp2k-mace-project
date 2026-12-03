@@ -28,6 +28,7 @@ import os
 import re
 import time
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -132,7 +133,12 @@ def open_sealed(key: bytes, sealed: dict, aad: bytes) -> bytes:
     ct = _unb64(sealed.get("c"))
     if len(nonce) != 12 or not ct:
         raise ValueError("envelope: bad length")
-    return AESGCM(key).decrypt(nonce, ct, aad)
+    try:
+        return AESGCM(key).decrypt(nonce, ct, aad)
+    except InvalidTag:
+        # A flipped bit, a foreign key or a swapped nonce: one answer, not a 500.
+        # Callers turn ValueError into 400/403; InvalidTag used to escape them.
+        raise ValueError("envelope: does not open") from None
 
 
 def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
@@ -170,6 +176,10 @@ class ReplayGuard:
     A hard entry cap: without it a stream of unique nonces (up to a 12 MB
     envelope) grew the process to OOM, while the O(n) sweep on every envelope
     turned into CPU amplification.
+
+    `check` records an entry, so it must be called only for envelopes that
+    already authenticated (`open_request` does the decryption first): otherwise
+    garbage evicts real entries and a replay becomes possible again.
     """
 
     def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX):
@@ -218,13 +228,24 @@ def open_request(priv: bytes, own_pub: bytes, env: dict, path: str,
         raise ValueError("envelope: no timestamp")
     if abs(time.time() - ts) > CLOCK_SKEW_SEC:
         raise ValueError("envelope: timestamp outside the tolerance")
+    # The nonce is the identifier the replay cache keys on: its form is checked
+    # before anything is spent on the envelope (and before the cache sees it).
+    if not NONCE_RE.match(str(env.get("n") or "")):
+        raise ValueError("envelope: bad nonce")
+    peer_pub = bytes.fromhex(from_hex)
+    key = derive_key(priv, peer_pub, peer_pub, own_pub)
+    raw = open_sealed(key, env, aad_bytes(from_hex, own_pub.hex(), "POST", path, ts))
+    # The replay cache is filled AFTER the envelope is authenticated, not before.
+    # `n` is the AES-GCM nonce and the tag covers it, so an envelope that opens
+    # is the only one that may claim a slot: a stranger could otherwise walk in
+    # with garbage envelopes, force the LRU to drop real entries and then replay
+    # a captured request - the signature would still verify (audit repro
+    # audit_replay_dft.py: 60k unauthenticated entries in 0.16 s evicted the
+    # legitimate one).
     if guard is not None:
         why = guard.check(from_hex, str(env.get("n") or ""), ts)
         if why:
             raise ValueError(why)
-    peer_pub = bytes.fromhex(from_hex)
-    key = derive_key(priv, peer_pub, peer_pub, own_pub)
-    raw = open_sealed(key, env, aad_bytes(from_hex, own_pub.hex(), "POST", path, ts))
     meta = json.loads(raw.decode("utf-8"))
     return (from_hex, str(meta.get("m") or "GET"), str(meta.get("p") or "/"),
             dict(meta.get("q") or {}), str(meta.get("b") or "").encode(
