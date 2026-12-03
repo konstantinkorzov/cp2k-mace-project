@@ -6,10 +6,29 @@ buffered body sits here, next to the guard that uses it.
 """
 
 import asyncio
+import hmac
+import os
 import time
 from typing import Any
 
 from .app import app
+
+ADMIN_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def admin_token() -> str:
+    """Token for the remote admin API, read per call (tests flip the env)."""
+    return os.environ.get("MASTER_ADMIN_TOKEN", "").strip()
+
+
+def admin_allowed(host: str, token: str | None = None) -> bool:
+    """Admin API: locally always, externally only with MASTER_ADMIN_TOKEN."""
+    if (host or "") in ADMIN_LOOPBACK:
+        return True
+    secret = admin_token()
+    if not secret or not token:
+        return False
+    return hmac.compare_digest(str(token), secret)
 
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
                     "/tx/submit", "/chain/announce", "/admin")

@@ -1530,20 +1530,23 @@ def master_geometry_tests():
               "template_sha" not in g0 and "template_obj" not in g0)
 
         # --- admin API: local or by token ---
-        saved_token = main.ADMIN_TOKEN
+        saved_token = os.environ.get("MASTER_ADMIN_TOKEN")
         try:
-            main.ADMIN_TOKEN = ""
+            os.environ.pop("MASTER_ADMIN_TOKEN", None)
             check("admin: local without a token",
-                  main._admin_allowed("127.0.0.1"))
+                  guards.admin_allowed("127.0.0.1"))
             check("admin: external without a token is closed",
-                  not main._admin_allowed("203.0.113.5"))
-            main.ADMIN_TOKEN = "s3cret-token"
+                  not guards.admin_allowed("203.0.113.5"))
+            os.environ["MASTER_ADMIN_TOKEN"] = "s3cret-token"
             check("admin: external with the right token",
-                  main._admin_allowed("203.0.113.5", "s3cret-token"))
+                  guards.admin_allowed("203.0.113.5", "s3cret-token"))
             check("admin: a wrong token is rejected",
-                  not main._admin_allowed("203.0.113.5", "bad"))
+                  not guards.admin_allowed("203.0.113.5", "bad"))
         finally:
-            main.ADMIN_TOKEN = saved_token
+            if saved_token is None:
+                os.environ.pop("MASTER_ADMIN_TOKEN", None)
+            else:
+                os.environ["MASTER_ADMIN_TOKEN"] = saved_token
         check("fork: the v5 message is recognised",
               sync.is_fork_conflict(
                   "prev_id does not match the local chain head"))
@@ -3956,7 +3959,7 @@ def audit6_batch3_tests():
     tmp = tempfile.mkdtemp(prefix="audit6b_")
     old_dir = app_cfg.get("output_dir")
     app_cfg["output_dir"] = tmp
-    saved_token = main.ADMIN_TOKEN
+    saved_token = os.environ.get("MASTER_ADMIN_TOKEN")
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
@@ -4010,7 +4013,7 @@ def audit6_batch3_tests():
               key2 in chain.utxo_set(tmp))
 
         # ---------- F9: ?token= is no longer accepted ----------
-        main.ADMIN_TOKEN = "s3cret-token"
+        os.environ["MASTER_ADMIN_TOKEN"] = "s3cret-token"
         import asyncio
 
         class _Req:
@@ -4037,7 +4040,10 @@ def audit6_batch3_tests():
         check("F10: without n it is the same subsidy",
               chain.coinbase_cap(None, 0) == chain.COINBASE_VALUE)
     finally:
-        main.ADMIN_TOKEN = saved_token
+        if saved_token is None:
+            os.environ.pop("MASTER_ADMIN_TOKEN", None)
+        else:
+            os.environ["MASTER_ADMIN_TOKEN"] = saved_token
         app_cfg["output_dir"] = old_dir
         shutil.rmtree(tmp, ignore_errors=True)
 

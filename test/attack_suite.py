@@ -76,7 +76,7 @@ def make_dft(element_dir, n_atoms=2, nonce=0, energy=-42.0):
     geom = chain.expected_geometry({
         "prev_id": prev, "nonce": nonce, "n_atoms": n_atoms,
         "dim": chain.consensus.dim_for_height(seq - 1),
-        "atom_diameter": 2.0, "element": "Cu",
+        "atom_diameter": 2.0, "composition": {"Cu": 1},
     })
     return {"energy_ev": energy,
             "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
@@ -429,23 +429,27 @@ def test_admin_api_without_token():
     except Exception as e:  # noqa: BLE001
         check("admin: import main", False, str(e))
         return
-    saved = main.ADMIN_TOKEN
+    from dftnet.master.http import guards
+    saved = os.environ.get("MASTER_ADMIN_TOKEN")
     try:
-        main.ADMIN_TOKEN = ""
+        os.environ.pop("MASTER_ADMIN_TOKEN", None)
         check("admin API without a token: local ok, external no",
-              main._admin_allowed("127.0.0.1")
-              and not main._admin_allowed("203.0.113.5"),
+              guards.admin_allowed("127.0.0.1")
+              and not guards.admin_allowed("203.0.113.5"),
               attack=True)
-        main.ADMIN_TOKEN = "s3cret-token"
+        os.environ["MASTER_ADMIN_TOKEN"] = "s3cret-token"
         check("admin API with a token: external with the right token",
-              main._admin_allowed("203.0.113.5", "s3cret-token"), attack=True)
+              guards.admin_allowed("203.0.113.5", "s3cret-token"), attack=True)
         check("admin API with a token: no token and a wrong one are rejected",
-              not main._admin_allowed("203.0.113.5")
-              and not main._admin_allowed("203.0.113.5", "bad"), attack=True)
+              not guards.admin_allowed("203.0.113.5")
+              and not guards.admin_allowed("203.0.113.5", "bad"), attack=True)
         check("admin API: local without a token is still allowed",
-              main._admin_allowed("127.0.0.1"), attack=True)
+              guards.admin_allowed("127.0.0.1"), attack=True)
     finally:
-        main.ADMIN_TOKEN = saved
+        if saved is None:
+            os.environ.pop("MASTER_ADMIN_TOKEN", None)
+        else:
+            os.environ["MASTER_ADMIN_TOKEN"] = saved
 
 
 def main_run():

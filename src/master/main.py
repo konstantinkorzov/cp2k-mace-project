@@ -27,7 +27,6 @@ TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 import argparse
 import contextlib
 import functools
-import hmac
 import json
 import os
 import re
@@ -737,21 +736,6 @@ def _body_limit_bytes(path: str | None = None) -> int:
     if tail.endswith("/tx/submit"):
         return TX_SUBMIT_MAX_BYTES
     return JSON_BODY_MAX_BYTES
-
-
-def _admin_allowed(host: str, token: str | None = None) -> bool:
-    """
-    Admin API: locally always, externally only with MASTER_ADMIN_TOKEN.
-
-    Local access is needed by the panel and master-cli on the same machine.
-    Remote control (--url http://host:8000) requires a token: otherwise anyone
-    who sees the master port would change config.json, pause and peers.
-    """
-    if (host or "") in ("127.0.0.1", "::1", "localhost"):
-        return True
-    if not ADMIN_TOKEN or not token:
-        return False
-    return hmac.compare_digest(str(token), ADMIN_TOKEN)
 
 
 task_queue_lock = _STATE.task_queue_lock
@@ -2046,7 +2030,6 @@ def _start_sync(reason: str) -> bool:
 # =====================================================================
 # ADMIN API FOR master-cli.py (control of a running master)
 # =====================================================================
-ADMIN_TOKEN = os.environ.get("MASTER_ADMIN_TOKEN", "").strip()
 ADMIN_SETTINGS = {
     "verbose_cp2k": bool,
     "atom_diameter": float,
@@ -2133,7 +2116,7 @@ guards.use(guards.GuardContext(
     read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
     reg_rate_ok=_reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
     reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
-    admin_allowed=_admin_allowed, tr=tr, trf=trf))
+    admin_allowed=guards.admin_allowed, tr=tr, trf=trf))
 
 
 # Worker registration lives in worker_routes.py.
@@ -2201,7 +2184,7 @@ def run_fastapi_server(port: int):
 # ---------- main ----------
 def main():
     install_tee_logger()
-    if ADMIN_TOKEN:
+    if guards.admin_token():
         # The admin token goes over plain HTTP: it can be intercepted in a LAN.
         # The full solution is TLS or an envelope (see AUDIT section 31/L-04).
         log.event("[main] ! MASTER_ADMIN_TOKEN is set: /admin accepts X-Admin-Token "
