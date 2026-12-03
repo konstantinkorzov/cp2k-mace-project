@@ -5646,8 +5646,11 @@ def audit19_tests():
             [[0.0, 0.0, 0.0], [0.0, 0.0, 2.7]], prof)
         check("cell: a large geometry is not clipped to 100 A",
               cell_far == 280.0, cell_far)
-        check("cell: a small geometry did not change (20 A)",
-              cell_near == prof["min_cell_size"], cell_near)
+        check("cell: a small geometry gets the 12 A floor",
+              cell_near == 12.0, cell_near)
+        check("cell: the cell grows with the cluster",
+              cp2k_runner.resolve_cell_size([[0.0, 0.0, 0.0], [7.0, 0.0, 0.0]],
+                                            prof) == 15.0)
         check("cell: there is no static max_cell_size in the profile",
               "max_cell_size" not in prof
               and "cell_padding_frac" in prof and "cell_max_factor" in prof)

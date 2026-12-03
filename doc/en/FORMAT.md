@@ -148,9 +148,11 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 21`, `TX_VERSION = 4`. Blocks and transactions of older
+- `BLOCK_VERSION = 22`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
-  the switch, so no migration is required.
+  the switch, so no migration is required. Version 22 sizes the vacuum cell as
+  max(diameter + 8 Å, 12 Å): a 20 Å floor cost 4.6× more per SCF step for a
+  small cluster with the same numbers.
 - `GEOM_VERSION = 4`: a cluster is grown from the seed with covalent radii and
   species-aware hosts (in a compound the bond is heteroatomic; a same-species
   atom with no partner yet is placed at a van der Waals distance). Coordinates

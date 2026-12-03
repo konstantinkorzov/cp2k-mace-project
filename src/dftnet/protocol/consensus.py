@@ -49,7 +49,11 @@ import re
 # an even electron count got a closed shell (O: singlet) and did not converge
 # (live Al2O3 probe). Al and Cu keep their values; C, N, O, S, P, Si and the
 # 3d metals change theirs.
-BLOCK_VERSION = 21
+# v22: the vacuum cell is max(diameter + 8 A, 12 A) instead of a 20 A floor.
+# Small clusters got a 20 A box that cost 4.6x more per SCF step with the same
+# trajectory (live Al2O3 probe); 4 A of vacuum per side still lets the
+# wavefunction decay, and the cell grows with the cluster.
+BLOCK_VERSION = 22
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -204,8 +208,10 @@ CP2K_PROFILE = {
     "eps_default": 1.0e-10,
     "eps_scf": 1.0e-6,
     "max_scf": 200,
-    "box_padding": 6.0,
-    "min_cell_size": 20.0,
+    # Vacuum: 4 A per side, and a 12 A floor. A 20 A floor cost 4.6x more
+    # per SCF step on a 5-atom cluster with the same numbers (v22).
+    "box_padding": 4.0,
+    "min_cell_size": 12.0,
     # Cell = cluster diameter + 2*padding, and padding is at least a fraction
     # of the diameter: the wavefunction at the edges must decay, not hit the
     # boundary. The static 100 A cap truncated large clusters (in 3D starting
