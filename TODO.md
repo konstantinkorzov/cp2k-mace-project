@@ -583,12 +583,13 @@ src/entrypoints/     # тонкие запускалки
       `import main`); `config.json`, `elements.json`, `locales` читаются на месте.
       Выигрыш — один источник правды, а не скорость (17–18 с в обоих вариантах).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1659, было 1958),
-      `worker/runner.py` (993, было 1092), `chain/index.py` (794),
+      `worker/runner.py` (993, было 1092), `chain/index.py` (660, было 794),
       `wallet/core.py` (672), `wallet/web.py` (656). Сделано: наблюдаемые
       (`PROPS_VERSION`, парсеры лога, `collect_physical_props`) →
       `worker/observables.py`; поиск живых мастеров и gossip →
       `worker/masters.py` (HTTP-клиент передаётся аргументом, глобальный
-      `CLIENT` остался в runner). `cp2k` реэкспортирует публичные имена.
+      `CLIENT` остался в runner); ленивый UTXO-вид → `chain/utxo.py`.
+      `cp2k` и `chain.index` реэкспортируют публичные имена.
 - [x] Кадровый конвейер в модуле (**сделано**, коммит 90ba3ac):
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
