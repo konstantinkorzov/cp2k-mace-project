@@ -11,6 +11,7 @@ scheduled for deletion, not removed at once, because a parallel sync may have
 written a block that references it (audit 12, M-04; audit 15, H-01).
 """
 
+import functools
 import os
 import re
 import tempfile
@@ -58,10 +59,18 @@ class PeerBlockContext:
 
 
 def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
-                      ctx: PeerBlockContext) -> tuple[bool, list[str]]:
+                      ctx: PeerBlockContext,
+                      write: bool = True) -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
+
+    write=False is the BRANCH mode: the block is fully verified (the CP2K
+    recomputation included) but not moved into the chain. A reorg verifies every
+    block of the branch this way outside the chain lock, and only then applies
+    the branch - so the lock is held for file moves, not for hours of CP2K. The
+    blob of a verified-but-not-yet-written block is kept: applying the branch
+    marks it used, abandoning the branch schedules it for deletion.
     """
     cfg = ctx.cfg
     element_dir = cfg["output_dir"]
@@ -152,6 +161,11 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                     ctx.bad_peer(peer, bad)
                 return False, problems
 
+            if not write:
+                # Verified, not written: the caller owns the bytes and the blob.
+                accepted = True
+                return True, []
+
             problems = block_assembly.write_peer_block(
                 cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
             if problems:
@@ -179,3 +193,121 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         finally:
             if created_blob and not accepted:
                 ctx.blobs.schedule_delete(header.get("state_path"))
+
+
+def store_peer_block(peer: str, seq: int, block_bytes: bytes, *,
+                     ctx: PeerBlockContext) -> list[str]:
+    """Move an ALREADY VERIFIED branch block into the chain (apply step).
+
+    The reorg deep pass called `accept_peer_block(..., write=False)` for this
+    block: the numbers are recomputed and compared, the blob is on disk. Here
+    nothing is verified again - only the file is moved under the chain lock and
+    the bookkeeping is finished (blob used, frames exported). Returns the list of
+    problems, empty on success.
+
+    The check "a block with this seq already exists" happens under the lock:
+    the local chain may have grown while the branch was being verified.
+    """
+    cfg = ctx.cfg
+    element_dir = cfg["output_dir"]
+    try:
+        header, _dft, _txs, _names = chain_mod.read_block_bytes(block_bytes)
+    except Exception as e:  # noqa: BLE001
+        return [f"block is unreadable: {e}"]
+    n_atoms = int(header.get("n_atoms") or 0)
+    blocks_dir = chain_mod.blocks_dir(element_dir)
+    os.makedirs(blocks_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="branch_block_", dir=element_dir) as td:
+        path = os.path.join(td, f"branch_{seq}.zip")
+        with open(path, "wb") as f:
+            f.write(block_bytes)
+        problems = block_assembly.write_peer_block(
+            cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
+        if problems:
+            return problems
+    ctx.blobs.mark_used(header.get("state_path"))
+    try:
+        frames.export_from_chain(cfg, chain_mod, [seq])
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Master] ! frame export of block {seq}: {e}",
+                  event="frames.export_failed", level="warn", seq=seq)
+    log.event(f"[Reorg] block {seq} of {peer} applied (verified before the lock)",
+              event="reorg.block_applied", peer=peer, seq=seq)
+    return []
+
+
+@dataclass(frozen=True)
+class PeerBlockWiring:
+    """What a master hands to peer-block verification, looked up per call.
+
+    The master builds this on every call (not once at import), so a test that
+    replaces `_fetch_blob`, `_peer_run` or `_bad_peer` affects the next rejection
+    without re-wiring. The procedure itself stays in this module: the entry point
+    only names its callbacks.
+
+    Attributes:
+        slot: context manager holding one verification slot (one CP2K at a time).
+        cp2k_run: the recomputation call itself (no slot, no budget).
+        budget_ok: `(peer, blocks)` - may another recomputation be charged? None
+            means "already paid": the reorg deep pass charges the whole branch
+            once, so its blocks must not be charged again (`charge=False`).
+        budget_error: `(seq, peer)` - the exception raised when the budget is out.
+        timeout_sec: hard cap on one recomputation.
+    """
+
+    cfg: dict
+    chain_lock: Any
+    bad_peer: Callable[[str, str], None]
+    fetch_blob: Callable[..., Any]
+    blobs: Any
+    verify_busy: type[BaseException]
+    tol_prop: dict
+    tol_force_ev_ang: float
+    slot: Callable[[], Any]
+    cp2k_run: Callable[..., dict]
+    budget_ok: Callable[[str], bool] | None
+    budget_error: Callable[..., BaseException]
+    timeout_sec: float
+
+    def peer_run(self, peer: str, seq: int, coords, raw_wfn: str,
+                 run_cfg: dict, *, charge: bool = True) -> dict:
+        """One CP2K recomputation of a peer block: shared slot, then the budget.
+
+        The same slot as worker acceptance: two 6.5 GB runs at once kill the node
+        (audits 10/19). Inside the slot the budget is checked, so a peer cannot
+        bypass the node-wide limit; charge=False is a block of a branch whose
+        budget was already paid in one go.
+        """
+        with self.slot():
+            if charge and self.budget_ok is not None and not self.budget_ok(peer):
+                raise self.budget_error(seq, peer)
+            return self.cp2k_run(
+                coords, raw_wfn, run_cfg, project=f"peer_{seq}",
+                timeout=min(int(run_cfg.get("cp2k_timeout_sec")
+                                or self.timeout_sec), self.timeout_sec))
+
+    def ctx(self, *, charge: bool = True) -> PeerBlockContext:
+        """The context of one acceptance (charge=False - the branch deep pass)."""
+        return PeerBlockContext(
+            cfg=self.cfg, chain_lock=self.chain_lock, bad_peer=self.bad_peer,
+            fetch_blob=self.fetch_blob,
+            peer_run=functools.partial(self.peer_run, charge=charge),
+            blobs=self.blobs, verify_busy=self.verify_busy,
+            tol_prop=self.tol_prop, tol_force_ev_ang=self.tol_force_ev_ang)
+
+    def accept(self, peer: str, seq: int, head: str,
+               block_bytes: bytes) -> tuple[bool, list[str]]:
+        """The single-block path: verify, then write."""
+        return accept_peer_block(peer, seq, head, block_bytes, ctx=self.ctx())
+
+    def check_branch_block(self, peer: str, seq: int, head: str,
+                           block_bytes: bytes) -> tuple[bool, list[str]]:
+        """The reorg deep pass: verify one branch block, write nothing."""
+        return accept_peer_block(peer, seq, head, block_bytes,
+                                 ctx=self.ctx(charge=False), write=False)
+
+    def store_branch_block(self, peer: str, seq: int,
+                           block_bytes: bytes) -> list[str]:
+        """The reorg apply step: move an already verified block into the chain."""
+        return store_peer_block(peer, seq, block_bytes,
+                                ctx=self.ctx(charge=False))

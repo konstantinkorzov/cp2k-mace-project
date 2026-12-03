@@ -24,13 +24,28 @@ def is_fork_conflict(text: str) -> bool:
 
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  branch: list | None, *, cfg: dict, chain, blobs,
-                 accept_block, local_head, requeue_orphan_txs,
+                 store_block, local_head, requeue_orphan_txs,
                  deadline_sec: float, trf) -> dict:
-    """Apply a checked branch under the chain lock (the caller holds it).
+    """Apply an already verified branch under the chain lock (caller holds it).
+
+    Pass 3 of the reorg: the hashes were checked by `reorg.precheck_branch` and
+    the physics by the deep pass (CP2K, outside the lock), so here the blocks are
+    only moved in. The lock is held for file moves, not for hours of DFT - the
+    window in which our chain is inconsistent stays as short as the branch.
 
     A failure restores the previous branch from orphan and marks the blobs of the
     discarded blocks unused, otherwise the GC never frees them (audit 17, M-3).
     """
+    # Our chain kept growing while the branch was verified (that is the point of
+    # the two passes), so it may already be at least as long: nothing to do, and
+    # no reason to blame the peer.
+    local, _head = local_head()
+    if int(local) >= int(remote):
+        log.event(f"[Reorg] {peer}: branch to {remote} is not needed any more "
+                  f"(own height {local})",
+                  event="reorg.stale", peer=peer, height=remote, local=local)
+        return {"accepted": 0, "errors": [], "stale": True}
+
     removed, txs = chain.truncate_chain(element_dir, ancestor)
     if removed:
         log.event(f"[Reorg] rolled back {len(removed)} block(s) of the short branch",
@@ -58,9 +73,9 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             local, head = local_head()
             if local >= seq:
                 continue
-            ok, why = accept_block(peer, seq, head, data)
-            if not ok:
-                raise RuntimeError(f"block {seq}: {'; '.join(why)}")
+            problems = store_block(peer, seq, data)
+            if problems:
+                raise RuntimeError(f"block {seq}: {'; '.join(problems)}")
             accepted += 1
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
@@ -144,7 +159,8 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
                       f"catch-up postponed, peer not quarantined",
                       event="sync.budget_exhausted", level="warn", peer=peer)
             break
-        if not res.get("ok") or res.get("accepted", 0) == 0:
+        if not res.get("ok") or (res.get("accepted", 0) == 0
+                                  and not res.get("stale")):
             bad_peers.mark(peer, bad_cooldown)
             log.event(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
                       f"excluding for {bad_cooldown} s",
@@ -182,6 +198,7 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     remote = int(info.get("height", 0))
     accepted, errors = 0, []
     budget_exceeded = False
+    stale = False
     while True:
         local, head = local_head()
         if local >= remote:
@@ -218,6 +235,15 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                               event="sync.fork_found", peer=peer, ancestor=ancestor)
                     res = reorg_from_peer(peer, ancestor, remote)
                     accepted += res.get("accepted", 0)
+                    if res.get("stale"):
+                        # Our own chain grew past the branch while it was being
+                        # verified (the deep pass runs unlocked on purpose). No
+                        # reorg is needed and the peer did nothing wrong.
+                        stale = True
+                        break
+                    if res.get("budget_exceeded"):
+                        budget_exceeded = True
+                        break
                     errors.extend(res.get("errors", []))
                     break
                 # No common ancestor found within the budget: this is not another
@@ -236,29 +262,41 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
         prune_mempool("block from the network")
         sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
-            "budget_exceeded": budget_exceeded}
+            "budget_exceeded": budget_exceeded, "stale": stale}
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
-                    chain_lock, bad_peer, accept_block, local_head,
+                    chain_lock, bad_peer, local_head,
                     requeue_orphan_txs, prune_mempool, sync_stage,
                     block_max_bytes: int, max_blocks: int, max_bytes: int,
-                    deadline_sec: float, tr, trf, fetch_blob) -> dict:
-    """Switch to a peer branch: download, precheck, then apply under the lock.
+                    deadline_sec: float, tr, trf, fetch_blob,
+                    branch_check=None, store_block=None, charge_branch=None,
+                    deep_deadline_sec: float | None = None) -> dict:
+    """Switch to a peer branch in THREE passes: hashes, physics, apply.
 
-    While switching no work is issued (busy) and no own block is written: the
-    chain lock serialises reorg with block writing in submit-result. The branch
-    is downloaded BEFORE the lock - the network under the lock freezes both.
+    Pass 1 (fast): download the branch and check everything that is a hash or a
+    rule - block_id, the prev_id chain, tx_root, dft_sha256, the schedule size and
+    time, the UTXO and the signatures (`reorg.precheck_branch`). Seconds, no CP2K.
+
+    Pass 2 (deep, `branch_check`): recompute every block with CP2K and compare
+    the numbers. This is the long part - minutes per block - and it runs WITHOUT
+    the chain lock and WITHOUT busy, so the node keeps accepting blocks and
+    issuing tasks on its current chain while the branch is being verified. The
+    budget is charged once for the whole branch here (one attempt for the peer,
+    `span` recomputations for the node).
+
+    Pass 3 (apply, `store_block`): take the chain lock, roll back to the common
+    ancestor and move the verified blocks in. No CP2K inside the lock: the window
+    in which the chain is inconsistent is as short as the number of blocks.
+
+    Nothing is written before its numbers were recomputed: the trust rule did not
+    move, only the lock window did.
     """
     element_dir = cfg["output_dir"]
     log.event(f"[Reorg] branch of {peer} is longer: common ancestor {ancestor}, "
               f"catching up to {remote}",
               event="sync.branch_longer", peer=peer, ancestor=ancestor, height=remote)
 
-    # While switching the branch no new work is issued (BUSY) and no own block
-    # is written: CHAIN_LOCK serialises reorg with block writing in submit-result.
-    # The branch is downloaded BEFORE the lock: the network under CHAIN_LOCK freezes
-    # both own block writing and submit-result.
     span = int(remote) - int(ancestor)
     if span <= 0:
         return {"accepted": 0,
@@ -285,7 +323,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                     "errors": [tr("the branch exceeds the reorg budget")]}
         branch.append((seq, data))
 
-    # Phase 1: branch check before rollback. If it fails, our chain is untouched.
+    # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
     try:
         reorg.precheck_branch(cfg, chain_handle, peer, ancestor, branch,
                                   fetch_blob=fetch_blob,
@@ -300,13 +338,61 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 "errors": [trf("the branch failed precheck: {err}", err=e)],
                 "reason_code": rc.BRANCH_PRECHECK}
 
-    busy.set()
+    # Pass 2: the physics, unlocked and not busy. A branch is one attempt for the
+    # peer and `span` recomputations for the node - charged before the first run,
+    # so a refusal costs the same as a success (and the per-peer window does not
+    # make a deep reorg impossible within an hour).
+    if branch_check is not None:
+        if charge_branch is not None and not charge_branch(peer, span):
+            log.event(f"[Reorg] {peer}: branch budget exhausted ({span} blocks) - "
+                      f"reorg postponed, peer not quarantined",
+                      event="reorg.budget_exhausted", level="warn", peer=peer,
+                      blocks=span)
+            return {"accepted": 0, "budget_exceeded": True,
+                    "errors": [tr("peer block recompute budget exhausted")]}
+        deep_deadline = (float(deep_deadline_sec)
+                         if deep_deadline_sec is not None else None)
+        busy.clear()
+        try:
+            prev = chain_handle.previous_hash(element_dir, ancestor + 1)
+            started = time.time()
+            for seq, data in branch:
+                if deep_deadline is not None and time.time() - started > deep_deadline:
+                    return {"accepted": 0,
+                            "errors": [trf("branch deep check {sec} s exceeded",
+                                           sec=span and deep_deadline)],
+                            "reason_code": rc.BRANCH_PRECHECK}
+                try:
+                    header, _d, _t, _n = chain_handle.read_block_bytes(data)
+                except Exception as e:  # noqa: BLE001
+                    bad_peer(peer, f"block {seq}: unreadable ({e})")
+                    return {"accepted": 0,
+                            "errors": [f"block {seq}: unreadable ({e})"],
+                            "reason_code": rc.BRANCH_PRECHECK}
+                ok, why = branch_check(peer, seq, prev, data)
+                if not ok:
+                    # accept_peer_block already quarantines a proven lie; a busy
+                    # slot or a budget miss must not blame the peer.
+                    log.event(f"[Reorg] FAIL {peer}: block {seq} failed the deep "
+                              f"check ({'; '.join(why[:2])}) - own chain untouched",
+                              event="sync.branch_deep_failed", level="error",
+                              peer=peer, seq=seq, code=rc.BRANCH_PRECHECK)
+                    return {"accepted": 0,
+                            "errors": [f"block {seq}: {'; '.join(why[:2])}"],
+                            "reason_code": rc.BRANCH_PRECHECK}
+                prev = str(header.get("block_id") or prev)
+            log.event(f"[Reorg] {peer}: branch {ancestor + 1}..{remote} verified "
+                      f"({span} block(s), {time.time() - started:.0f} s) - applying",
+                      event="reorg.branch_verified", peer=peer, blocks=span)
+        finally:
+            busy.set()
+
     try:
         with chain_lock:
             return reorg_locked(
                 peer, ancestor, remote, element_dir, branch,
                 cfg=cfg, chain=chain_handle, blobs=blobs_mod.app_blobs(),
-                accept_block=accept_block, local_head=local_head,
+                store_block=store_block, local_head=local_head,
                 requeue_orphan_txs=requeue_orphan_txs,
                 deadline_sec=deadline_sec, trf=trf)
     finally:

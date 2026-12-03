@@ -27,7 +27,6 @@ TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 import argparse
 import contextlib
 import functools
-import hashlib
 import hmac
 import json
 import os
@@ -241,8 +240,8 @@ MIN_DIST_TOLERANCE = 0.9   # only for the template check at start (generation)
 # willing to spend. Values are node policy, not consensus (peers do not see them).
 # Reorg: the branch is downloaded into memory entirely, so its length and size
 # are limited separately from the ancestor search depth (audit 10, H3).
-# Reorg deadline: BUSY is held while the network runs plus up to 64 recomputes.
-# Without a cap a peer disabled work acceptance for hours (audit 19, M-07).
+# Reorg deadline: the APPLY window is short now (no CP2K inside the lock), so
+# the old 15 minute budget covers file moves many times over.
 REORG_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEADLINE_SEC") or 900)
 REORG_MAX_BLOCKS = 64
 REORG_MAX_BYTES = 256 * 1024 * 1024
@@ -1154,12 +1153,23 @@ QUOTA_MAX_KEYS = 4096
 PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or 60)
 PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
 PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
+# The reorg deep pass runs unlocked (the node keeps serving), so it has its own
+# clock; without a cap one peer would hold the recompute slot for hours.
+REORG_DEEP_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEEP_DEADLINE_SEC")
+                              or REORG_MAX_BLOCKS * PEER_VERIFY_TIMEOUT // 4)
 _PEER_BUDGET = peer_budget.app_budget()
 
 
-def _peer_verify_budget_ok(peer: str = "") -> bool:
-    """Is there budget left for peer block recomputation (node and per peer)."""
-    return _PEER_BUDGET.allow(peer, PEER_VERIFY_PER_HOUR, PEER_VERIFY_PER_PEER)
+def _peer_verify_budget_ok(peer: str = "", *, blocks: int = 1,
+                           peer_units: int = 1) -> bool:
+    """Is there budget left for peer recomputation (node and per peer).
+
+    A branch charges `blocks` recomputations to the node and ONE attempt to the
+    peer: the CPU is the node's cost, the per-peer window protects it from one
+    peer (see peer_budget.PeerBudget).
+    """
+    return _PEER_BUDGET.allow(peer, PEER_VERIFY_PER_HOUR, PEER_VERIFY_PER_PEER,
+                              blocks=blocks, peer_units=peer_units)
 
 
 # ---------- key history: Sybil budget (audit 20, M-01) ----------
@@ -1565,65 +1575,55 @@ def _block_max_bytes() -> int:
     """Hard cap on a peer block: unpacked limit is separate, this is the wire size."""
     return BLOCK_MAX_MB * 1024 * 1024
 
-def _peer_run(peer: str, seq: int, coords, raw_wfn: str, run_cfg: dict) -> dict:
-    """One CP2K recomputation of a peer block: shared slot, node-wide budget.
+def _peer_budget_error(seq: int, peer: str) -> BaseException:
+    """The exception of an exhausted recompute budget (logged, then raised)."""
+    log.event(f"[Master] ! peer recompute budget exhausted ({seq} from {peer})",
+              event="peer.budget_exhausted", level="warn")
+    return _PeerVerifyBudget(trf(
+        "peer recompute budget exhausted ({node}/node, {peer}/peer)",
+        node=PEER_VERIFY_PER_HOUR, peer=PEER_VERIFY_PER_PEER))
 
-    The same slot as worker acceptance: two 6.5 GB runs at once kill the node
-    (audits 10/19). Inside the slot the budget is checked, so a peer cannot
-    bypass the node-wide limit.
+
+def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
+    """Accepting a foreign block: the master's callbacks (see peer_blocks).
+
+    Built per call, so a test that replaces `_fetch_blob` or `_bad_peer` affects
+    the next rejection without re-wiring.
     """
-    with _verify_slot():
-        if not _peer_verify_budget_ok(peer):
-            log.event(f"[Master] ! peer block recompute budget exhausted "
-                      f"({PEER_VERIFY_PER_HOUR}/hour per node, "
-                      f"{PEER_VERIFY_PER_PEER}/hour per peer) - "
-                      f"not verifying block {seq} from {peer}",
-                      event="peer.budget_exhausted", level="warn")
-            raise _PeerVerifyBudget(trf(
-                "peer block recompute budget exhausted "
-                "({node}/hour per node, {peer}/hour per peer)",
-                node=PEER_VERIFY_PER_HOUR, peer=PEER_VERIFY_PER_PEER))
-        return cp2k_runner.verify_state_from_wfn(
-            coords, raw_wfn, run_cfg, project=f"peer_{seq}",
-            timeout=min(int(run_cfg.get("cp2k_timeout_sec")
-                            or cp2k_runner.CP2K_TIMEOUT),
-                        PEER_VERIFY_TIMEOUT))
+    wiring = peer_blocks.PeerBlockWiring(
+        cfg=CONFIG, chain_lock=CHAIN_LOCK, bad_peer=_bad_peer,
+        fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=_VerifyBusy,
+        tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
+        slot=_verify_slot, cp2k_run=cp2k_runner.verify_state_from_wfn,
+        budget_ok=_peer_verify_budget_ok if charge else None,
+        budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT)
+    return wiring
 
 
 def _accept_peer_block(peer: str, seq: int, head: str,
                        block_bytes: bytes) -> tuple[bool, list[str]]:
-    """Checks a foreign block locally (see dftnet.master.peer_blocks).
-
-    The context is built per call, so a test that replaces `_fetch_blob`,
-    `_peer_run` or `_bad_peer` affects the next rejection without re-wiring.
-    """
-    return peer_blocks.accept_peer_block(
-        peer, seq, head, block_bytes,
-        ctx=peer_blocks.PeerBlockContext(
-            cfg=CONFIG, chain_lock=CHAIN_LOCK, bad_peer=_bad_peer,
-            fetch_blob=_fetch_blob, peer_run=_peer_run, blobs=_BLOBS,
-            verify_busy=_VerifyBusy, tol_prop=PEER_TOL_PROP,
-            tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG))
-
-
-def sha256_bytes(data: bytes) -> str:
-    digest = hashlib.sha256(data)
-    return digest.hexdigest()
+    """Checks a foreign block locally (see dftnet.master.peer_blocks)."""
+    return _peer_wiring().accept(peer, seq, head, block_bytes)
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
-    """Switch to a peer branch (see dftnet.master.sync)."""
+    """Switch to a peer branch (see dftnet.master.sync): hashes, physics, apply."""
     peer = _normalize_peer(peer)
+    wiring = _peer_wiring(charge=False)
     return sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=CHAIN_LOCK,
-        bad_peer=_bad_peer, accept_block=_accept_peer_block,
-        local_head=_local_head,
+        bad_peer=_bad_peer, local_head=_local_head,
+        branch_check=wiring.check_branch_block,
+        store_block=wiring.store_branch_block,
+        # One attempt for the peer, `span` recomputations for the node.
+        charge_branch=functools.partial(_peer_verify_budget_ok, peer_units=1),
         requeue_orphan_txs=functools.partial(
             _MEMPOOL.requeue_orphan, cfg=CONFIG,
             max_tx=MEMPOOL_MAX_TX, max_bytes=MEMPOOL_MAX_BYTES),
         prune_mempool=_prune_mempool, sync_stage=_sync_stage,
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
+        deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
         tr=tr, trf=trf, fetch_blob=_fetch_blob)
 
 

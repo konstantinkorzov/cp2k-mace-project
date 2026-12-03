@@ -206,6 +206,163 @@ def addresses(tmp):
         shutil.rmtree(root, ignore_errors=True)
 
 
+def reorg_two_pass():
+    """P-06 + the two-pass reorg: hashes, then physics unlocked, then apply.
+
+    The mechanism under test (sync.reorg_from_peer): the branch is charged once
+    for the peer, the deep pass runs with BUSY cleared so the node keeps working,
+    nothing is stored before the whole branch verified, and the apply - the only
+    part under the chain lock - runs with BUSY set again.
+    """
+    import threading
+
+    from dftnet.master import peer_http, sync
+
+    order, busy_seen = [], []
+    busy = threading.Event()
+    busy.set()
+
+    class _Chain:
+        def previous_hash(self, element_dir, seq):
+            return "aa" * 32
+
+        def read_block_bytes(self, data):
+            return {"block_id": "id-" + data.decode(), "n_atoms": 2}, {}, [], []
+
+        def truncate_chain(self, element_dir, ancestor):
+            order.append("rollback")
+            return [], []
+
+        def list_blocks(self, element_dir):
+            return []
+
+        def restore_blocks(self, removed):
+            pass
+
+    branch = [(2, b"two"), (3, b"three")]
+    real_precheck = sync.reorg.precheck_branch
+    real_fetch = peer_http.fetch_block
+    real_frames = sync.frames.drop_orphan
+    real_chain = sync.chain_handle
+    sync.chain_handle = _Chain()
+    sync.reorg.precheck_branch = lambda *a, **k: order.append("precheck")
+    peer_http.fetch_block = lambda peer, seq, limit_bytes=None: dict(branch)[seq]
+    sync.frames.drop_orphan = lambda removed, cfg, chain: 0
+
+    def deep(peer, seq, head, data):
+        order.append(f"deep:{seq}")
+        busy_seen.append(busy.is_set())
+        return True, []
+
+    def store(peer, seq, data):
+        order.append(f"store:{seq}")
+        busy_seen.append(busy.is_set())
+        return []
+
+    charged = []
+
+    def charge(peer, blocks):
+        charged.append((peer, blocks))
+        order.append("charge")
+        return True
+
+    try:
+        res = sync.reorg_from_peer(
+            "http://peer:1", 1, 3, cfg={"output_dir": "/tmp/none", "element": "Cu"},
+            busy=busy, chain_lock=threading.RLock(),
+            bad_peer=lambda p, why: order.append(f"bad:{why}"),
+            local_head=lambda: (1, "aa" * 32),
+            requeue_orphan_txs=lambda txs: order.append("requeue"),
+            prune_mempool=lambda why: None, sync_stage=lambda why: None,
+            block_max_bytes=1 << 20, max_blocks=64, max_bytes=1 << 24,
+            deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
+            fetch_blob=lambda *a, **k: None,
+            branch_check=deep, store_block=store, charge_branch=charge,
+            deep_deadline_sec=60)
+    finally:
+        sync.reorg.precheck_branch = real_precheck
+        peer_http.fetch_block = real_fetch
+        sync.frames.drop_orphan = real_frames
+        sync.chain_handle = real_chain
+
+    check("P-06: a branch is charged once (peer) for all its blocks",
+          charged == [("http://peer:1", 2)], charged)
+    check("reorg: the branch is applied after the deep pass",
+          order == ["precheck", "charge", "deep:2", "deep:3", "rollback",
+                    "store:2", "store:3"] and res.get("accepted") == 2,
+          (order, res))
+    check("reorg: the deep pass runs without BUSY (the node keeps working)",
+          busy_seen == [False, False, True, True], busy_seen)
+
+    # A failed deep check leaves the chain untouched and stores nothing.
+    order.clear()
+    busy_seen.clear()
+    bad = []
+
+    def deep_fail(peer, seq, head, data):
+        order.append(f"deep:{seq}")
+        return (seq != 3), ([] if seq != 3 else ["E differs"])
+
+    sync.reorg.precheck_branch = lambda *a, **k: order.append("precheck")
+    peer_http.fetch_block = lambda peer, seq, limit_bytes=None: dict(branch)[seq]
+    sync.frames.drop_orphan = lambda removed, cfg, chain: 0
+    sync.chain_handle = _Chain()
+    try:
+        res2 = sync.reorg_from_peer(
+            "http://peer:1", 1, 3, cfg={"output_dir": "/tmp/none", "element": "Cu"},
+            busy=busy, chain_lock=threading.RLock(),
+            bad_peer=lambda p, why: bad.append(why),
+            local_head=lambda: (1, "aa" * 32),
+            requeue_orphan_txs=lambda txs: order.append("requeue"),
+            prune_mempool=lambda why: None, sync_stage=lambda why: None,
+            block_max_bytes=1 << 20, max_blocks=64, max_bytes=1 << 24,
+            deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
+            fetch_blob=lambda *a, **k: None,
+            branch_check=deep_fail, store_block=lambda p, s, d: order.append("store"),
+            charge_branch=lambda p, n: True, deep_deadline_sec=60)
+    finally:
+        sync.reorg.precheck_branch = real_precheck
+        peer_http.fetch_block = real_fetch
+        sync.frames.drop_orphan = real_frames
+        sync.chain_handle = real_chain
+    check("reorg: a refused deep check never reaches the chain",
+          res2.get("accepted") == 0 and "rollback" not in order
+          and not any(o.startswith("store") for o in order), (order, res2))
+
+    # Our chain grew past the branch while it was verified: nothing to apply.
+    sync.reorg.precheck_branch = lambda *a, **k: order.append("precheck")
+    peer_http.fetch_block = lambda peer, seq, limit_bytes=None: dict(branch)[seq]
+    sync.chain_handle = _Chain()
+    try:
+        res3 = sync.reorg_from_peer(
+            "http://peer:1", 1, 3, cfg={"output_dir": "/tmp/none", "element": "Cu"},
+            busy=busy, chain_lock=threading.RLock(), bad_peer=lambda p, w: None,
+            local_head=lambda: (5, "bb" * 32),
+            requeue_orphan_txs=lambda txs: None,
+            prune_mempool=lambda why: None, sync_stage=lambda why: None,
+            block_max_bytes=1 << 20, max_blocks=64, max_bytes=1 << 24,
+            deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
+            fetch_blob=lambda *a, **k: None,
+            branch_check=lambda *a: (True, []), store_block=lambda *a: [],
+            charge_branch=lambda p, n: True, deep_deadline_sec=60)
+    finally:
+        sync.reorg.precheck_branch = real_precheck
+        peer_http.fetch_block = real_fetch
+        sync.chain_handle = real_chain
+    check("reorg: a branch we grew past is reported stale, not applied",
+          res3.get("stale") is True and res3.get("errors") == [], res3)
+
+    # The budget: one branch costs one peer attempt and `blocks` node units.
+    from dftnet.master.peer_budget import PeerBudget
+    b = PeerBudget()
+    check("P-06: a 10-block branch fits a 6/hour per-peer limit",
+          b.allow("p", 60, 6, blocks=10, peer_units=1)
+          and len(b._hits) == 10 and len(b._by_peer["p"]) == 1)
+    b.reset()
+    check("P-06: the node-wide limit still counts every block",
+          not b.allow("p", 60, 6, blocks=100) and not b._hits)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
@@ -214,6 +371,7 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
     replay(tmp)
     addresses(tmp)
+    reorg_two_pass()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

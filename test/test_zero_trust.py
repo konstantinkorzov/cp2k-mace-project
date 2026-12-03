@@ -96,7 +96,7 @@ def accept_peer(peer, seq, head, data):
         peer, seq, head, data,
         ctx=peer_blocks.PeerBlockContext(
             cfg=app_cfg, chain_lock=main.CHAIN_LOCK, bad_peer=main._bad_peer,
-            fetch_blob=main._fetch_blob, peer_run=main._peer_run,
+            fetch_blob=main._fetch_blob, peer_run=main._peer_wiring().peer_run,
             blobs=main._BLOBS, verify_busy=main._VerifyBusy,
             tol_prop=main.PEER_TOL_PROP,
             tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
@@ -2439,7 +2439,8 @@ def frames_drop_orphan_tests():
         res = sync.reorg_locked(
             "http://peer:1", 0, 1, tmp, [(1, b"data")],
             cfg=app_cfg, chain=_ReorgChain({"geometry": coords}),
-            blobs=blobs.app_blobs(), accept_block=lambda *a: (True, []),
+            blobs=blobs.app_blobs(),
+            store_block=lambda peer, seq, data: [],
             local_head=lambda: (0, chain.ZERO_HASH),
             requeue_orphan_txs=lambda txs: calls.__setitem__(
                 "requeue", calls["requeue"] + 1),
