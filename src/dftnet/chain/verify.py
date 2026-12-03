@@ -303,8 +303,10 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             except (TypeError, ValueError):
                 same = False
             if not same:
-                problems.append(f"dft.json: {key} {dft.get(key)!r} != "
-                                f"header {header.get(key)!r}")
+                problems.append(rc.problem(
+                    rc.DFT_NUMBER,
+                    f"dft.json: {key} {dft.get(key)!r} != "
+                    f"header {header.get(key)!r}"))
     # v17: the isolated-atom energies live in block 1 and must follow from the
     # composition; E_binding must follow from them and E. Pure checks - any
     # node verifies a chain without running CP2K.
@@ -312,10 +314,13 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     iso = dft.get("e_isolated_atom")
     if iso is not None:
         if header.get("seq") != 1:
-            problems.append("dft.json: e_isolated_atom belongs to block 1 only")
+            problems.append(rc.problem(rc.DFT_SPECIES,
+                                       "dft.json: e_isolated_atom belongs to block 1 only"))
         if isinstance(iso, dict) and isinstance(comp, dict) and set(iso) != set(comp):
-            problems.append(f"dft.json: e_isolated_atom elements {sorted(iso)} "
-                            f"!= composition {sorted(comp)}")
+            problems.append(rc.problem(
+                rc.DFT_SPECIES,
+                f"dft.json: e_isolated_atom elements {sorted(iso)} "
+                f"!= composition {sorted(comp)}"))
         elif isinstance(iso, dict) and isinstance(comp, dict) and comp:
             total = sum(int(v) for v in comp.values()
                         if type(v) is int and v > 0) or 1
@@ -328,8 +333,10 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
                 if (isinstance(saved, (int, float))
                         and _is_finite_number(saved)
                         and abs(float(saved) - mean) > 0.01):
-                    problems.append("dft.json: e_isolated_atom_ev does not follow "
-                                    "from the map")
+                    problems.append(rc.problem(
+                        rc.DFT_BINDING,
+                        "dft.json: e_isolated_atom_ev does not follow "
+                        "from the map"))
                 e_ev = dft.get("energy_ev")
                 bind = dft.get("e_binding_per_atom_ev")
                 if (isinstance(e_ev, (int, float))
@@ -457,15 +464,18 @@ def _verify_block(element_dir: str, block_path: str,
         first_hdr = read_header(first[0]["path"])
         first_comp = first_hdr.get("composition")
         if first_comp is not None and comp != first_comp:
-            problems.append(f"composition {comp} != chain composition {first_comp}")
+            problems.append(rc.problem(
+                rc.BLOCK_COMPOSITION,
+                f"composition {comp} != chain composition {first_comp}"))
         # v18: a chain keeps its identity. A peer block with another chain_id
         # comes from a different chain (same element or not) and must not be
         # appended here (audit 6e0b05f, M-01).
         first_id = first_hdr.get("chain_id")
         if isinstance(first_id, str) and header.get("chain_id") != first_id:
-            problems.append(
+            problems.append(rc.problem(
+                rc.BLOCK_CHAIN_ID,
                 f"chain_id {str(header.get('chain_id'))[:16]}... != chain "
-                f"identity {first_id[:16]}... (another chain)")
+                f"identity {first_id[:16]}... (another chain)"))
     if type(seq_hint) is int and seq_hint >= 1:
         if expected_n_atoms is None:
             expected_n_atoms = chain_schedule.expected_n_at(
@@ -482,7 +492,8 @@ def _verify_block(element_dir: str, block_path: str,
                                     time_window=time_window,
                                     now_sec=now_sec))
     if expected_prev is not None and header.get("prev_id") != expected_prev:
-        problems.append("prev_id does not match the local chain head")
+        problems.append(rc.problem(rc.BLOCK_ID,
+                                   "prev_id does not match the local chain head"))
     seq = header.get("seq") if type(header.get("seq")) is int else -1
 
     n_atoms = int(header.get("n_atoms", -1))
@@ -490,9 +501,10 @@ def _verify_block(element_dir: str, block_path: str,
     rel = header.get("state_path")
     blob = ""
     if not sha or not rel:
-        problems.append("no state_sha256/state_path")
+        problems.append(rc.problem(rc.BLOCK_STATE, "no state_sha256/state_path"))
     elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-        problems.append("state_sha256/state_path have an invalid format")
+        problems.append(rc.problem(
+            rc.BLOCK_STATE, "state_sha256/state_path have an invalid format"))
     elif str(rel) != f"blobs/{sha}.wfn":
         # Otherwise the block references one file while another is downloaded/removed
         # (audit 19, H-01/L-02).
@@ -501,7 +513,9 @@ def _verify_block(element_dir: str, block_path: str,
     else:
         blob = blob_path(element_dir, str(rel))
         if not os.path.exists(blob):
-            problems.append(f"no state file {rel} (a blob from a peer is needed)")
+            problems.append(rc.problem(
+                rc.BLOCK_STATE,
+                f"no state file {rel} (a blob from a peer is needed)"))
         else:
             limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
             try:
@@ -509,16 +523,18 @@ def _verify_block(element_dir: str, block_path: str,
                     problems.append(rc.problem(rc.BLOCK_STATE,
                                                "state file sha256 does not match"))
             except BlobTooBig as e:
-                problems.append(f"state file {e}")
+                problems.append(rc.problem(rc.BLOCK_STATE, f"state file {e}"))
             except Exception as e:  # noqa: BLE001
-                problems.append(f"state file is unreadable: {e}")
+                problems.append(rc.problem(rc.BLOCK_STATE,
+                                           f"state file is unreadable: {e}"))
 
     if tx_root_of(txs) != header.get("tx_root"):
         problems.append(rc.problem(rc.BLOCK_TX_ROOT,
                                    "tx_root does not match the block transactions"))
 
     if not dft:
-        problems.append("no dft.json - the block cannot be recomputed")
+        problems.append(rc.problem(rc.DFT_NUMBER,
+                                   "no dft.json - the block cannot be recomputed"))
     else:
         problems.extend(_dft_problems(header, dft))
 
@@ -690,63 +706,83 @@ def verify_chain(element_dir: str, system: str | None = None,
             if chain_charge is None:
                 chain_charge = header.get("charge")
             elif header.get("charge") != chain_charge:
-                problems.append(f"{b['name']}: charge {header.get('charge')} "
-                                f"!= {chain_charge} (as in the first block)")
+                problems.append(rc.problem(
+                    rc.BLOCK_CHARGE,
+                    f"{b['name']}: charge {header.get('charge')} "
+                    f"!= {chain_charge} (as in the first block)"))
             # v18: the identity of the chain, fixed by block 1. A block with
             # another id is a block of another chain, even if it continues this
             # one's prev_id (a master cannot rebrand its chain mid-way).
             if chain_identity is None:
                 chain_identity = header.get("chain_id")
             elif header.get("chain_id") != chain_identity:
-                problems.append(
+                problems.append(rc.problem(
+                    rc.BLOCK_CHAIN_ID,
                     f"{b['name']}: chain_id {str(header.get('chain_id'))[:16]}... "
                     f"!= chain identity {str(chain_identity)[:16]}... "
-                    f"(as in the first block)")
+                    f"(as in the first block)"))
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:
-                problems.append(f"{b['name']}: chemistry does not match the first "
-                                f"block of the chain (another basis/potential = "
-                                f"another chain)")
+                problems.append(rc.problem(
+                    rc.BLOCK_CHEMISTRY,
+                    f"{b['name']}: chemistry does not match the first "
+                    f"block of the chain (another basis/potential = "
+                    f"another chain)"))
 
             # atom_diameter defines the geometry distribution: it must be one per chain,
             # otherwise the dataset mixes different generators.
             if chain_diameter is None:
                 chain_diameter = header.get("atom_diameter")
             elif header.get("atom_diameter") != chain_diameter:
-                problems.append(f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
-                                f"!= {chain_diameter} (as in the first block)")
+                problems.append(rc.problem(
+                    rc.BLOCK_DIAMETER,
+                    f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
+                    f"!= {chain_diameter} (as in the first block)"))
             if chain_composition is None:
                 chain_composition = header.get("composition")
             elif header.get("composition") != chain_composition:
-                problems.append(f"{b['name']}: composition {header.get('composition')} "
-                                f"!= chain composition {chain_composition}")
+                problems.append(rc.problem(
+                    rc.BLOCK_COMPOSITION,
+                    f"{b['name']}: composition {header.get('composition')} "
+                    f"!= chain composition {chain_composition}"))
             if header.get("prev_id") != expected_prev:
-                problems.append(f"{b['name']}: prev_id does not match the previous block")
+                problems.append(rc.problem(
+                    rc.BLOCK_ID,
+                    f"{b['name']}: prev_id does not match the previous block"))
 
             if tx_root_of(txs) != header.get("tx_root"):
-                problems.append(f"{b['name']}: tx_root does not match the transactions")
+                problems.append(rc.problem(
+                    rc.BLOCK_TX_ROOT,
+                    f"{b['name']}: tx_root does not match the transactions"))
 
             if not dft:
-                problems.append(f"{b['name']}: no dft.json - the block cannot be recomputed")
+                problems.append(rc.problem(
+                    rc.DFT_NUMBER,
+                    f"{b['name']}: no dft.json - the block cannot be recomputed"))
             else:
                 # The same checks as at acceptance: the history repair tool must not be
                 # weaker than acceptance (audit 9, M1).
-                problems.extend(f"{b['name']}: {p}"
-                                for p in _dft_problems(header, dft, deep=deep))
+                problems.extend(_labelled(b["name"],
+                                          _dft_problems(header, dft, deep=deep)))
 
             sha = header.get("state_sha256")
             rel = header.get("state_path")
             if isinstance(rel, str) and rel:
                 used_blobs.add(rel)
             if not sha or not rel:
-                problems.append(f"{b['name']}: no state_sha256/state_path")
+                problems.append(rc.problem(
+                    rc.BLOCK_STATE,
+                    f"{b['name']}: no state_sha256/state_path"))
             elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-                problems.append(f"{b['name']}: state_sha256/state_path have an invalid format")
+                problems.append(rc.problem(
+                    rc.BLOCK_STATE,
+                    f"{b['name']}: state_sha256/state_path have an invalid format"))
             else:
                 blob = blob_path(element_dir, str(rel))
                 if not os.path.exists(blob):
-                    problems.append(f"{b['name']}: no state file {rel}")
+                    problems.append(rc.problem(
+                        rc.BLOCK_STATE, f"{b['name']}: no state file {rel}"))
                 else:
                     limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
                     try:
@@ -755,11 +791,16 @@ def verify_chain(element_dir: str, system: str | None = None,
                         # only the presence.
                         if deep and blob_sha256(element_dir, str(rel),
                                                 max_bytes=limit) != sha:
-                            problems.append(f"{b['name']}: state file sha256 does not match")
+                            problems.append(rc.problem(
+                                rc.BLOCK_STATE,
+                                f"{b['name']}: state file sha256 does not match"))
                     except BlobTooBig as e:
-                        problems.append(f"{b['name']}: state file {e}")
+                        problems.append(rc.problem(
+                            rc.BLOCK_STATE, f"{b['name']}: state file {e}"))
                     except Exception as e:  # noqa: BLE001
-                        problems.append(f"{b['name']}: state file is unreadable ({e})")
+                        problems.append(rc.problem(
+                            rc.BLOCK_STATE,
+                            f"{b['name']}: state file is unreadable ({e})"))
 
             # Block rules - ONE function for acceptance and history verification.
             # It used to be a separate loop here (outputs added after all txs), so a

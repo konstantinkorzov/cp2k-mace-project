@@ -189,36 +189,53 @@ def chemistry_problems(chem, composition=None) -> list[str]:
     """
     problems: list[str] = []
     if not isinstance(chem, dict) or not chem:
-        return ["chemistry is not a non-empty object {element: {basis, potential, valence}}"]
+        return [rc.problem(
+            rc.BLOCK_CHEMISTRY,
+            "chemistry is not a non-empty object "
+            "{element: {basis, potential, valence}}")]
     if len(chem) > 20:
-        problems.append("chemistry: more than 20 elements")
+        problems.append(rc.problem(rc.BLOCK_CHEMISTRY,
+                                   "chemistry: more than 20 elements"))
     if isinstance(composition, dict) and composition and set(chem) != set(composition):
-        problems.append(f"chemistry describes {sorted(chem)}, while composition is "
-                        f"{sorted(composition)}")
+        problems.append(rc.problem(
+            rc.BLOCK_CHEMISTRY,
+            f"chemistry describes {sorted(chem)}, while composition is "
+            f"{sorted(composition)}"))
     for sym, rec in chem.items():
         if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-            problems.append(f"chemistry: {sym!r} is not a chemical symbol")
+            problems.append(rc.problem(
+                rc.BLOCK_CHEMISTRY,
+                f"chemistry: {sym!r} is not a chemical symbol"))
             continue
         if not isinstance(rec, dict):
-            problems.append(f"chemistry.{sym} is not an object")
+            problems.append(rc.problem(rc.BLOCK_CHEMISTRY,
+                                       f"chemistry.{sym} is not an object"))
             continue
         extra = sorted(set(rec) - CHEMISTRY_KEYS)
         miss = sorted(CHEMISTRY_KEYS - set(rec))
         if extra or miss:
-            problems.append(f"chemistry.{sym}: missing {miss}, extra {extra}")
+            problems.append(rc.problem(
+                rc.BLOCK_CHEMISTRY,
+                f"chemistry.{sym}: missing {miss}, extra {extra}"))
             continue
         for key in ("basis", "potential"):
             if not isinstance(rec[key], str) or not _CHEM_STR_RE.match(rec[key]):
-                problems.append(f"chemistry.{sym}.{key} {rec[key]!r} - "
-                                f"invalid name (^[A-Za-z0-9_.+/-]{{1,64}}$)")
+                problems.append(rc.problem(
+                    rc.BLOCK_CHEMISTRY,
+                    f"chemistry.{sym}.{key} {rec[key]!r} - "
+                    f"invalid name (^[A-Za-z0-9_.+/-]{{1,64}}$)"))
         val = rec["valence"]
         if type(val) is not int or not 1 <= val <= 120:
-            problems.append(f"chemistry.{sym}.valence {val!r} is not an integer 1..120")
+            problems.append(rc.problem(
+                rc.BLOCK_CHEMISTRY,
+                f"chemistry.{sym}.valence {val!r} is not an integer 1..120"))
         elif isinstance(rec.get("potential"), str):
             m = re.search(r"-q(\d+)", rec["potential"])
             if m and int(m.group(1)) != val:
-                problems.append(f"chemistry.{sym}: q{val} does not match "
-                                f"potential {rec['potential']}")
+                problems.append(rc.problem(
+                    rc.BLOCK_CHEMISTRY,
+                    f"chemistry.{sym}: q{val} does not match "
+                    f"potential {rec['potential']}"))
     return problems
 
 
@@ -403,7 +420,7 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     prev = header.get("prev_id")
     if not isinstance(prev, str) or not SHA_RE.match(prev):
-        problems.append("prev_id is not 64 hex")
+        problems.append(rc.problem(rc.BLOCK_ID, "prev_id is not 64 hex"))
 
     created_sec = parse_block_time(header.get("created_at"))
     if created_sec is None:
@@ -417,37 +434,46 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     sha = header.get("state_sha256")
     if not isinstance(sha, str) or not SHA_RE.match(sha):
-        problems.append("state_sha256 is not 64 hex")
+        problems.append(rc.problem(rc.BLOCK_STATE,
+                                   "state_sha256 is not 64 hex"))
     rel = header.get("state_path")
     if not isinstance(rel, str) or not STATE_PATH_RE.match(rel):
-        problems.append("state_path is not blobs/<64hex>.wfn")
+        problems.append(rc.problem(rc.BLOCK_STATE,
+                                   "state_path is not blobs/<64hex>.wfn"))
 
     version = header.get("cp2k_version")
     if not isinstance(version, str) or not version.strip():
-        problems.append("cp2k_version is an empty string")
+        problems.append(rc.problem(rc.BLOCK_PROFILE,
+                                   "cp2k_version is an empty string"))
     build = header.get("cp2k_build")
     # The build is checked at the CHAIN level (verify_chain: all blocks by one
     # build), not by a global list at read time: otherwise a block built by a
     # cluster image is unreadable even by the node that wrote it.
     if not _build_text_ok(build):
-        problems.append(f"cp2k_build {build!r} is not a build fingerprint "
-                        f"(a printable string up to 200 characters)")
+        problems.append(rc.problem(
+            rc.BLOCK_PROFILE,
+            f"cp2k_build {build!r} is not a build fingerprint "
+            f"(a printable string up to 200 characters)"))
     params = header.get("cp2k_params")
     if not isinstance(params, dict) or not params:
-        problems.append("cp2k_params is not a non-empty object")
+        problems.append(rc.problem(rc.BLOCK_PROFILE,
+                                   "cp2k_params is not a non-empty object"))
     else:
         miss = [k for k in REQUIRED_CP2K_PARAMS if k not in params]
         if miss:
-            problems.append(f"cp2k_params: missing keys {miss}")
+            problems.append(rc.problem(rc.BLOCK_PROFILE,
+                                       f"cp2k_params: missing keys {miss}"))
         else:
             bad = consensus.profile_mismatch(params)
             if bad:
-                problems.append("cp2k_params does not match the network profile: "
-                                + "; ".join(bad[:4]))
+                problems.append(rc.problem(
+                    rc.BLOCK_PROFILE,
+                    "cp2k_params does not match the network profile: "
+                    + "; ".join(bad[:4])))
 
     tx_root = header.get("tx_root")
     if not isinstance(tx_root, str) or not SHA_RE.match(tx_root):
-        problems.append("tx_root is not 64 hex")
+        problems.append(rc.problem(rc.BLOCK_TX_ROOT, "tx_root is not 64 hex"))
 
     nonce = header.get("nonce")
     if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:
@@ -474,12 +500,14 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     bid = header.get("block_id")
     if not isinstance(bid, str) or not SHA_RE.match(bid):
-        problems.append("block_id is not 64 hex")
+        problems.append(rc.problem(rc.BLOCK_ID, "block_id is not 64 hex"))
     else:
         try:
             if block_id_of(header) != bid:
-                problems.append("block_id does not match the header content")
+                problems.append(rc.problem(rc.BLOCK_ID,
+                                           "block_id does not match the header content"))
         except Exception as e:  # noqa: BLE001
-            problems.append(f"block_id cannot be computed: {e}")
+            problems.append(rc.problem(rc.BLOCK_ID,
+                                       f"block_id cannot be computed: {e}"))
 
     return problems

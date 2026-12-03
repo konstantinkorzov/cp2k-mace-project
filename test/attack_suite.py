@@ -26,6 +26,7 @@ for _pkg in ("master", "worker", "wallet"):
     sys.path.insert(0, os.path.join(ROOT, "src", _pkg))
 
 from dftnet import chain  # noqa: E402
+from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 
@@ -129,16 +130,23 @@ def transfer(element_dir, inputs, outputs):
             "outputs": outs}
 
 
-def expect_problem(name, v, needle):
+def expect_problem(name, v, needle=None, code=None):
     """The attack is rejected by the expected rule, not by a side refusal.
 
     Without a reason check the test "passed" on a foreign refusal: money was not
-    checked at all (audit-20, L-02).
+    checked at all (audit-20, L-02). A code (TODO 1.3) is preferred where one
+    exists: the wording may change, the code may not.
     """
     probs = v.get("problems") if isinstance(v, dict) else None
-    probs = [str(p) for p in (probs or [])]
-    found = any(needle in p for p in probs)
-    check(name, found, "" if found else f"no {needle!r} in {probs[:3]}", attack=True)
+    raw = list(probs or [])
+    if code is not None:
+        found = rc.has_code(raw, code)
+        detail = f"no code {code} in {rc.codes_of(raw)[:4]}"
+    else:
+        probs = [str(p) for p in raw]
+        found = any(needle in p for p in probs)
+        detail = f"no {needle!r} in {probs[:3]}"
+    check(name, found, "" if found else detail, attack=True)
 
 
 # ---------------------------------------------------------------- attacks
@@ -162,7 +170,8 @@ def test_coinbase_overpay():
         cb = chain.make_coinbase(1, addr, 10 ** 9)
         write_block(d, [cb])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("coinbase 1 000 000 instead of 50+fees", v, "> subsidy")
+        expect_problem("coinbase 1 000 000 instead of 50+fees", v,
+                       code=rc.BLOCK_COINBASE)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -180,7 +189,7 @@ def test_negative_output_inflation():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
         expect_problem("negative output (emission 1 000 000)", v,
-                       "must be > 0")
+                       code=rc.TX_VALUE_RANGE)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -196,7 +205,7 @@ def test_nan_output():
                                {"value": chain.COINBASE_VALUE, "address": addr}]), seed, pub)
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("NaN in the output amount", v, "is not an integer")
+        expect_problem("NaN in the output amount", v, code=rc.TX_VALUE_TYPE)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -237,7 +246,7 @@ def test_double_spend_same_block():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), t1, t2])
         v = chain.verify_chain(d, "Cu")
         expect_problem("double spend of one input in a block", v,
-                       "unknown/spent")
+                       code=rc.TX_UNKNOWN_INPUT)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -253,7 +262,8 @@ def test_wrong_key_signature():
                               [{"value": 40_000_000, "address": addr_a}]), seed_b, pub_b)
         write_block(d, [chain.make_coinbase(2, addr_a, 50.0), tx])
         v = chain.verify_chain(d, "Cu")
-        expect_problem("signature with a foreign key", v, "key does not match the address")
+        expect_problem("signature with a foreign key", v,
+                       code=rc.TX_KEY_MISMATCH)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -270,7 +280,7 @@ def test_tampered_tx_after_signature():
         write_block(d, [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx])
         v = chain.verify_chain(d, "Cu")
         expect_problem("output changed after signing (txid)", v,
-                       "bad signature")
+                       code=rc.TX_SIGNATURE)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 

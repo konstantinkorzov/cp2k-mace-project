@@ -821,7 +821,7 @@ def chain_tests():
         p_ver = chain.validate_header(
             dict(h1, version=chain.consensus.BLOCK_VERSION - 1))
         check("v17: the previous block version is rejected",
-              any("version" in p for p in p_ver), p_ver[:2])
+              reasons.has_code(p_ver, reasons.BLOCK_VERSION), p_ver[:2])
         check("created_at — ISO 8601 UTC",
               datetime.strptime(h1["created_at"], "%Y-%m-%dT%H:%M:%SZ") is not None)
         check("CP2K version and params in the block",
@@ -832,22 +832,23 @@ def chain_tests():
         off = dict(h1, n_atoms=3)
         p_off = chain.validate_header(off)
         check("n_atoms not by the schedule is rejected",
-              any("schedule" in p for p in p_off), p_off[:2])
+              reasons.has_code(p_off, reasons.BLOCK_SCHEDULE), p_off[:2])
 
         ok_n = chain.validate_header(dict(h1, block_id=h1["block_id"]))
         check("our n_atoms matches the schedule",
-              not any("schedule" in p for p in ok_n), ok_n[:2])
+              not reasons.has_code(ok_n, reasons.BLOCK_SCHEDULE), ok_n[:2])
 
         p_dim = chain.validate_header(dict(h1, dim=1))
         check("dim outside the schedule (1) is rejected",
-              any("is not from the schedule" in p for p in p_dim), p_dim[:2])
+              reasons.has_code(p_dim, reasons.BLOCK_DIM), p_dim[:2])
 
         # v6: the dimension is set by height (seq 2 -> 2D)
         p_h = chain.validate_header(dict(h1, seq=2, dim=3))
         check("dim not by height is rejected",
-              any("for height" in p for p in p_h), p_h[:2])
+              reasons.has_code(p_h, reasons.BLOCK_DIM), p_h[:2])
         check("dim by height is accepted",
-              not any("dim" in p for p in chain.validate_header(dict(h1, seq=2, dim=2))))
+              not reasons.has_code(chain.validate_header(dict(h1, seq=2, dim=2)),
+                                   reasons.BLOCK_DIM))
 
         # v6: the calculation profile is part of consensus
         check("network profile in the block",
@@ -855,14 +856,14 @@ def chain_tests():
         p_prof = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], cutoff=200)))
         check("a foreign profile (cutoff=200) is rejected",
-              any("does not match the network profile" in p for p in p_prof), p_prof[:2])
+              reasons.has_code(p_prof, reasons.BLOCK_PROFILE), p_prof[:2])
         # v8: mpi_ranks is node execution, not checked by consensus
         check("v8: mpi_ranks is outside the consensus profile",
               "mpi_ranks" not in chain.consensus.PROFILE_KEYS)
         p_rank = chain.validate_header(
             dict(h1, cp2k_params=dict(h1["cp2k_params"], mpi_ranks=8)))
         check("v8: an extra profile key (mpi_ranks) is rejected",
-              any("extra profile keys" in p for p in p_rank), p_rank[:2])
+              reasons.has_code(p_rank, reasons.BLOCK_PROFILE), p_rank[:2])
         s0 = taskqueue.stage_for_height(0, {"formula_size": 1})
         s10 = taskqueue.stage_for_height(10, {"formula_size": 1})
         check("schedule: height 10 -> n=3, height 0 -> n=2",
@@ -889,7 +890,7 @@ def chain_tests():
                   chain.verify_chain(tmpm, "al2o3")["problems"][:2])
             bad = chain.validate_header(dict(hm, system="Al2O3!"))
             check("molecule: a wrong slug is rejected",
-                  any("system" in p for p in bad), bad[:2])
+                  reasons.has_code(bad, reasons.BLOCK_SYSTEM), bad[:2])
 
         finally:
             shutil.rmtree(tmpm, ignore_errors=True)
@@ -953,7 +954,8 @@ def chain_tests():
                           dft=block_dft(tmp2), **cp2k)
         v2 = chain.verify_chain(tmp2, "Cu")
         check("a block without an input signature is rejected",
-              (not v2["ok"]) and any("without signature" in p for p in v2["problems"]),
+              (not v2["ok"]) and reasons.has_code(v2["problems"],
+                                                   reasons.TX_NO_WITNESS),
               v2["problems"][:2])
 
         # --- mempool: assembling and verifying a transfer ---
@@ -1083,7 +1085,7 @@ def chain_tests():
                   "txid": "c" * 64}
         ok_bad, probs = chain.validate_tx(tx_bad, tmp, utxo={})
         check("a txid that does not match the body is rejected",
-              not ok_bad and any("txid does not match" in x for x in probs), probs[:2])
+              not ok_bad and reasons.has_code(probs, reasons.TX_TXID), probs[:2])
 
         # --- audit: garbage in the coinbase does not break block verification ---
         tmpv = tempfile.mkdtemp(prefix="chain_txid_")
@@ -1690,13 +1692,13 @@ def money_int_tests():
                                          confirmations=0, utxo=dict(utxo),
                                          chain_id=TEST_CHAIN_ID)
         check("input 10^30 < output 10^30+1 is rejected (no epsilon)",
-              not ok and any("sum of inputs" in p for p in problems), problems)
+              not ok and reasons.has_code(problems, reasons.TX_SUM), problems)
 
         ok, problems = chain.validate_tx(make(huge), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo),
                                          chain_id=TEST_CHAIN_ID)
         check("equal huge amounts are not treated as a discrepancy",
-              not any("sum of inputs" in p for p in problems), problems)
+              not reasons.has_code(problems, reasons.TX_SUM), problems)
 
         ok, problems = chain.validate_tx(make(1.5), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo),
@@ -2032,7 +2034,7 @@ def audit12_tests():
         ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u,
                                    chain_id=TEST_CHAIN_ID)
         check("H-02: after 16 wrong signatures verification stops",
-              (not ok) and any("verification stopped" in p for p in pr),
+              (not ok) and reasons.has_code(pr, reasons.TX_SIGNATURE),
               pr[:2])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2594,7 +2596,7 @@ def audit4_tests():
               (not vbad["ok"]) and any("forces" in p for p in vbad["problems"]),
               vbad["problems"][:2])
         check("M1: verify_chain catches foreign atom species",
-              any("atom species" in p for p in vbad["problems"]),
+              reasons.has_code(vbad["problems"], reasons.DFT_SPECIES),
               vbad["problems"][:3])
         os.remove(p_bad)
 
@@ -2641,7 +2643,8 @@ def audit4_tests():
                                              confirmations=0, utxo={},
                                              chain_id=TEST_CHAIN_ID)
         check("H2: too many inputs are rejected",
-              (not ok_many) and any("inputs >" in p for p in pr_many), pr_many[:2])
+              (not ok_many) and reasons.has_code(pr_many,
+                                                 reasons.TX_TOO_MANY_INPUTS), pr_many[:2])
 
         # ---------- M3: the tx body is limited ----------
         big_tx = {"type": "transfer",
@@ -4121,7 +4124,7 @@ def audit7_tests():
                    [chain.make_coinbase(3, addr, chain.COINBASE_VALUE), empty])
         v3 = chain.verify_block(edir, p3)
         check("L1: an empty transfer is rejected",
-              (not v3["ok"]) and any("has no inputs" in p for p in v3["problems"]),
+              (not v3["ok"]) and reasons.has_code(v3["problems"], reasons.TX_SHAPE),
               v3["problems"][:2])
         os.remove(p3)
 
@@ -4131,7 +4134,7 @@ def audit7_tests():
                     dict(dupe), dict(dupe)])
         v4 = chain.verify_block(edir, p4)
         check("L1: a duplicate txid in a block is rejected",
-              any("repeats in the block" in p for p in v4["problems"]), v4["problems"][:2])
+              reasons.has_code(v4["problems"], reasons.BLOCK_DUP_TX), v4["problems"][:2])
         os.remove(p4)
 
         # ---------- L2: extra profile keys ----------
@@ -4195,7 +4198,7 @@ def audit7_tests():
             v8, raised = {"problems": [str(e)]}, True
         check("I2: the amount 10^30 is rejected without an exception",
               (not raised) and (not v8["ok"])
-              and any("above the limit" in p for p in v8["problems"]), v8["problems"][:2])
+              and reasons.has_code(v8["problems"], reasons.BLOCK_COINBASE), v8["problems"][:2])
         os.remove(p8)
 
         # ---------- L5: admin on a non-empty chain ----------
@@ -5394,7 +5397,7 @@ def audit19_tests():
         ok_fe, pr_fe = chain.validate_tx(tx, fe, height=2, confirmations=0)
         check("C-01: a Cu transfer passes on Cu", ok_cu, pr_cu[:2])
         check("C-01: the same signed transfer is rejected on Fe",
-              not ok_fe and any("from another chain" in x for x in pr_fe), pr_fe[:2])
+              not ok_fe and reasons.has_code(pr_fe, reasons.TX_CHAIN), pr_fe[:2])
 
         no_tag = {k: v for k, v in tx.items() if k != "chain_id"}
         no_tag["txid"] = chain.txid_of(no_tag)

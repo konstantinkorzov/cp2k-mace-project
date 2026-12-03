@@ -284,19 +284,22 @@
       seq, system, chain_id, расписание, состав, химия, заряд, мультиплетность,
       dim, диаметр, время, block_id, tx_root, coinbase, дубли tx, геометрия,
       state, dft: числа/энергия/виды/binding).
-- [x] Аннотированы пути, на которые смотрят тесты: `tx_shape_problems`,
-      `invalid_outputs`, `policy_problems` (базовое), `witness_problems`,
-      `validate_header` (ключевые проверки), `_check_txs`/`_dft_problems`
-      (через `_labelled`, код сохраняется при префиксе label),
-      `validate_tx`.
-- [x] HTTP: `/tx/submit` отдаёт `code` (список кодов отказа) рядом с `reason`;
-      `/submit-result` уже отдавал `code` из вердикта.
-- [x] `test/test_reasons.py` (21 проверка) — коды закреплены, текст можно менять;
+- [x] Аннотированы **все** основные пути: `tx_shape_problems`, `invalid_outputs`,
+      `policy_problems` (все типы), `witness_problems`, `validate_header`
+      (все поля), `chemistry_problems`, `_check_txs`/`_dft_problems`
+      (через `_labelled`, код сохраняется при префиксе label), `validate_tx`,
+      блочные/цепные проверки в `verify.py` (block_id, prev_id, tx_root,
+      state, геометрия, история, цепные свойства).
+- [x] Тесты начали переходить на коды: `attack_suite.expect_problem(...,
+      code=...)` — все 6 денежных/подписных проверок; `test_zero_trust` —
+      версия, расписание, dim, профиль, system, TXID, сумма, дубль tx,
+      coinbase-потолок, chain, witness, слишком много входов.
+- [ ] Дальше (по мере правок): осташиеся без кода `append` в `verify.py`
+      (мелочи истории/квот), причины квот узла (`_ready_quota_reason` уже
+      отдаёт `code=QUOTA` на уровне HTTP, текст без кода — решено оставить);
+      длинный хвост «игл» в тестах переводить на `reasons.has_code`.
+- [x] `test/test_reasons.py` (19 проверок) — коды закреплены, текст можно менять;
       входит в `check_project`.
-- [ ] Дальше (по мере правок): остальные `problems.append` без кода
-      (`verify.py` — история/пиры, `chimie`/`profile`, `policy_*` детали);
-      перевести старые «иглы» в тестах на `rc.has_code(...)`; квоты узла
-      (`quotas`/`state_quota`/`peer_budget` причины) — свой префикс 5xxx.
 
 ### 1.4. Переключение языка
 - Python: `CP2K_LANG`/`config.json → language` (уже).

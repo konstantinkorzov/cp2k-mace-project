@@ -106,61 +106,76 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
     if depth == 0:
         try:
             if len(json.dumps(policy, sort_keys=True)) > consensus.POLICY_MAX_BYTES:
-                return ["policy: too large"]
+                return [rc.problem(rc.TX_POLICY, "policy: too large")]
         except (TypeError, ValueError):
-            return ["policy: not serializable"]
+            return [rc.problem(rc.TX_POLICY, "policy: not serializable")]
     kind = policy.get("type")
     if kind == "p2pkh":
         extra = set(policy) - {"type", "address"}
         if extra:
-            return [f"policy p2pkh: extra fields {sorted(extra)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy p2pkh: extra fields {sorted(extra)}")]
         addr = policy.get("address")
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
-            return ["policy p2pkh: address must be dft1... (bech32, 32 bytes)"]
+            return [rc.problem(
+                rc.TX_POLICY,
+                "policy p2pkh: address must be dft1... (bech32, 32 bytes)")]
         if not crypto.address_is_valid(addr):
-            return ["policy p2pkh: bad address checksum"]
+            return [rc.problem(rc.TX_POLICY, "policy p2pkh: bad address checksum")]
         return []
     if kind == "m_of_n":
         extra = set(policy) - {"type", "m", "keys"}
         if extra:
-            return [f"policy m_of_n: extra fields {sorted(extra)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy m_of_n: extra fields {sorted(extra)}")]
         keys = policy.get("keys")
         m = policy.get("m")
         if not isinstance(keys, list) or not 1 <= len(keys) <= consensus.POLICY_MAX_KEYS:
-            return [f"policy m_of_n: number of keys must be 1.."
-                    f"{consensus.POLICY_MAX_KEYS}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy m_of_n: number of keys must be 1.."
+                               f"{consensus.POLICY_MAX_KEYS}")]
         if type(m) is not int or not 1 <= m <= len(keys):
-            return [f"policy m_of_n: m={m!r} outside 1..{len(keys)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy m_of_n: m={m!r} outside 1..{len(keys)}")]
         problems, seen = [], set()
         for key in keys:
             if not isinstance(key, str) or not KEY_RE.match(key.lower()):
-                problems.append("policy m_of_n: key must be 64 hex of a public key")
+                problems.append(rc.problem(
+                    rc.TX_POLICY,
+                    "policy m_of_n: key must be 64 hex of a public key"))
                 continue
             if key.lower() in seen:
-                problems.append("policy m_of_n: duplicate key")
+                problems.append(rc.problem(rc.TX_POLICY,
+                                           "policy m_of_n: duplicate key"))
             seen.add(key.lower())
         return problems[:4]
     if kind == "timelock":
         extra = set(policy) - {"type", "not_before", "inner"}
         if extra:
-            return [f"policy timelock: extra fields {sorted(extra)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy timelock: extra fields {sorted(extra)}")]
         nb = policy.get("not_before")
         if (type(nb) is not int or not 0 <= nb <= consensus.POLICY_MAX_NOT_BEFORE):
-            return [f"policy timelock: not_before {nb!r} outside "
-                    f"0..{consensus.POLICY_MAX_NOT_BEFORE}"]
+            return [rc.problem(
+                rc.TX_POLICY,
+                f"policy timelock: not_before {nb!r} outside "
+                f"0..{consensus.POLICY_MAX_NOT_BEFORE}")]
         return policy_problems(policy.get("inner"), depth + 1, inside_or)
     if kind == "hashlock":
         extra = set(policy) - {"type", "hash", "inner"}
         if extra:
-            return [f"policy hashlock: extra fields {sorted(extra)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy hashlock: extra fields {sorted(extra)}")]
         digest = policy.get("hash")
         if not isinstance(digest, str) or not SHA_RE.match(digest.lower()):
-            return ["policy hashlock: hash must be sha256 (64 hex)"]
+            return [rc.problem(rc.TX_POLICY,
+                               "policy hashlock: hash must be sha256 (64 hex)")]
         return policy_problems(policy.get("inner"), depth + 1, inside_or)
     if kind == "or":
         extra = set(policy) - {"type", "branches"}
         if extra:
-            return [f"policy or: extra fields {sorted(extra)}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy or: extra fields {sorted(extra)}")]
         if inside_or:
             return [rc.problem(rc.TX_POLICY,
                                "policy or: a second or on one path - flatten it "
@@ -174,9 +189,10 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
         problems = []
         for idx, branch in enumerate(branches):
             for p in policy_problems(branch, depth + 1, True):
-                problems.append(f"policy or[{idx}]: {p}")
+                problems.append(rc.problem(getattr(p, "code", rc.TX_POLICY),
+                                           f"policy or[{idx}]: {p}"))
         return problems[:4]
-    return [f"policy: unknown type {kind!r}"]
+    return [rc.problem(rc.TX_POLICY, f"policy: unknown type {kind!r}")]
 
 
 def policy_label(policy) -> str:
@@ -311,9 +327,12 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
         # preimage without hashlock): such input must not enter a block, otherwise
         # witness bloats.
         if "branch" in inp and not _policy_uses_or(policy):
-            return ["branch given, but the policy has no or"], 0
+            return [rc.problem(rc.TX_POLICY,
+                               "branch given, but the policy has no or")], 0
         if "preimage" in inp and not _policy_uses_hashlock(policy):
-            return ["preimage given, but the policy has no hashlock"], 0
+            return [rc.problem(
+                rc.TX_POLICY,
+                "preimage given, but the policy has no hashlock")], 0
     if kind == "timelock":
         nb = int(policy.get("not_before") or 0)
         h = int(height or 0)

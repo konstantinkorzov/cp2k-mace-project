@@ -70,6 +70,7 @@ BLOCK_COINBASE = 4016         # coinbase count, height, cap
 BLOCK_DUP_TX = 4017
 BLOCK_GEOMETRY = 4018
 BLOCK_STATE = 4023            # state_sha256 / state_path / the blob itself
+BLOCK_PROFILE = 4024          # cp2k_version / cp2k_build / cp2k_params
 DFT_NUMBER = 4019             # a non-finite / non-numeric value
 DFT_ENERGY = 4020             # E_hartree vs E_ev
 DFT_SPECIES = 4021
