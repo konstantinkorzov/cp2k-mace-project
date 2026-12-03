@@ -50,6 +50,10 @@ only place importing `fastapi`.
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
 | Startup gates and report (charge, chemistry, build, wallet, chain) | `src/master/startup.py` (`StartupContext`) |
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
+| Peer block acceptance: gates, blob, CP2K rerun, write | `dftnet/master/peer_blocks.py` |
+| Reorg: ancestor search, branch precheck, apply under the lock | `dftnet/master/reorg.py` |
+| Catch-up, fork handling, the three reorg passes | `dftnet/master/sync.py` |
+| Gossip: candidate addresses and their caps | `dftnet/master/gossip.py` |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
 | Public chain routes (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
 | Admin API (/admin/*) | `dftnet/master/http/admin_routes.py` (`AdminContext`) |
@@ -60,6 +64,12 @@ only place importing `fastapi`.
 
 - Money is integer only; no floats in amounts or consensus values.
 - The master never trusts worker numbers: it re-runs CP2K from the submitted state.
+- Nothing enters the chain before its numbers were recomputed. A reorg keeps that
+  rule and moves only the LOCK: pass 1 checks hashes, links and rules, pass 2
+  reruns CP2K block by block WITHOUT the chain lock and without BUSY (the node
+  keeps accepting work), pass 3 holds the lock just long enough to roll back and
+  move the verified files in. A branch is charged once against the per-peer
+  budget and once per block against the node budget.
 - A state file is written to `blobs/` before any block references it; a blob is
   "used" only after the block passed its own verification.
 - Limits (quotas, sizes, counts) are passed to modules on every call; modules do
