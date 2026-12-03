@@ -4674,6 +4674,22 @@ def audit8_tests():
                    if {spec[i], spec[j]} == {"Al", "O"}]
             check(f"I3: n={n_at} has Al-O bonds at the covalent distance",
                   min(alo) < 2.0, min(alo))
+        for dim in (3, 2):
+            gpts = structure_generator.generate_for_seed(20261203, 5, dim, al_cfg)
+            gspec = structure_generator.assign_species(5, al_cfg, seed=20261203)
+            bonds = [sum(1 for j in range(5)
+                         if i != j and {gspec[i], gspec[j]} == {"Al", "O"}
+                         and float(np.linalg.norm(gpts[i] - gpts[j])) < 2.2)
+                     for i in range(5)]
+            check(f"I3: dim={dim} gives Al at least two O neighbours",
+                  all(bonds[i] >= 2 for i in range(5) if gspec[i] == "Al"),
+                  (gspec, bonds))
+            check(f"I3: dim={dim} gives every O an Al neighbour",
+                  all(bonds[i] >= 1 for i in range(5) if gspec[i] == "O"),
+                  (gspec, bonds))
+            if dim == 2:
+                check("I3: a 2D cluster is flat",
+                      len(set(np.round(gpts[:, 2], 6))) == 1)
         header = {"prev_id": "ab" * 32, "nonce": 7, "n_atoms": 5, "dim": 3,
                   "atom_diameter": "1.800", "composition": {"Al": 2, "O": 3}}
         check("I3: expected_geometry is the same growth",

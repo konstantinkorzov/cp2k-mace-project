@@ -381,54 +381,132 @@ def _unit_vector(dim: int, rng) -> np.ndarray:
     return np.array([r * math.cos(angle), r * math.sin(angle), z])
 
 
-def _grow_points(n_atoms: int, dim: int, cfg: dict, species: list[str], rng):
-    """Grow a connected cluster: every atom bonds to a host of another species.
+def _two_host_positions(p1, p2, r1, r2, dim: int):
+    """Points at distance r1 from p1 and r2 from p2 (2D: at most two)."""
+    delta = p2 - p1
+    d = float(np.linalg.norm(delta))
+    if d < 1e-9 or d > r1 + r2 or d < abs(r1 - r2):
+        return []
+    a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d)
+    h2 = r1 * r1 - a * a
+    if h2 <= 1e-12:
+        return []
+    h = math.sqrt(h2)
+    u = delta / d
+    centre = p1 + a * u
+    if dim == 2:
+        v = np.array([-u[1], u[0], 0.0])
+        return [centre + h * v, centre - h * v]
+    tmp = np.array([0.0, 0.0, 1.0]) if abs(u[2]) < 0.9 else np.array([1.0, 0.0, 0.0])
+    v = np.cross(u, tmp)
+    v = v / np.linalg.norm(v)
+    w = np.cross(u, v)
+    return [centre + h * (math.cos(t) * v + math.sin(t) * w)
+            for t in (2.0 * math.pi * k / 12.0 for k in range(12))]
 
-    Scattering atoms uniformly (the old rule) gave unphysical structures: a
-    random Al2O3 cluster is ~28 Ha above a chemically sensible one and its
-    coordination is arbitrary. Growth keeps a bond network and lets the species
-    decide the neighbours; the seed still determines everything.
+
+def _grow_points(n_atoms: int, dim: int, cfg: dict, species: list[str], rng):
+    """Grow a connected cluster with a real coordination network.
+
+    Every new atom is placed at the intersection of two bond spheres (two
+    hosts) when possible; in 3D the point that also comes close to a third
+    host wins, so Al ends up 2-4-coordinate and O 1-3-coordinate instead of
+    the one-bond "tree" that left dangling bonds and no gap. In 2D the
+    intersection is a pair of in-plane points (a flat sheet cannot hold a
+    third bond at placement time); a chain (1D) keeps one host.
+
+    Scattering atoms uniformly (the pre-v4 rule) ignored chemistry; a
+    one-bond tree (v4) fixed distances but not coordination - both gave
+    unphysical oxide clusters.
     """
     box = _compute_box_size(n_atoms, cfg, dim)
     min_sep = float(consensus.MIN_ATOM_DISTANCE_ANG)
     multi = len(composition(cfg)) > 1
-    center = np.array([box / 2.0] * 3)
-    points = [center]
+    points = [np.array([box / 2.0] * 3)]
+    coord = [0] * n_atoms          # bonds formed so far, for host choice
+
+    def fits(candidate, symbol, exclude) -> bool:
+        if np.any(candidate < 0.0) or np.any(candidate > box):
+            return False
+        for j, point in enumerate(points):
+            if j in exclude:
+                continue
+            limit = CLASH_FACTOR * (_vdw_radius(symbol, cfg)
+                                    + _vdw_radius(species[j], cfg))
+            if float(np.linalg.norm(candidate - point)) < limit:
+                return False
+        return True
 
     for idx in range(1, n_atoms):
         symbol = species[idx]
+        hetero = [j for j in range(idx) if species[j] != symbol] if multi else []
+        pool = hetero if multi else list(range(idx))
         placed = False
-        for _attempt in range(GROW_ATTEMPTS):
-            # Heteroatomic bonds are the chemistry of a compound; a single
-            # element has no choice. While a compound has no atom of the
-            # other species yet, the new atom cannot make a sensible bond:
-            # it is placed at a non-bonded (vdW) distance instead, otherwise
-            # two O atoms would form an O-O "bond" of 1.3 A.
-            hetero = [j for j in range(idx)
-                      if species[j] != symbol and multi]
-            hosts = hetero or list(range(idx))
-            host = rng.choice(hosts)
-            length = max(_bond_radius(symbol, cfg) + _bond_radius(species[host], cfg),
-                         min_sep)
-            if not hetero and multi:
-                length = max(length, CLASH_FACTOR * (_vdw_radius(symbol, cfg)
-                                                     + _vdw_radius(species[host], cfg)))
-            candidate = points[host] + length * _unit_vector(dim, rng)
-            if np.any(candidate < 0.0) or np.any(candidate > box):
-                continue
-            clash = False
-            for j, point in enumerate(points):
-                if j == host:
-                    continue
-                limit = CLASH_FACTOR * (_vdw_radius(symbol, cfg)
-                                        + _vdw_radius(species[j], cfg))
-                if float(np.linalg.norm(candidate - point)) < limit:
-                    clash = True
+
+        if dim != 1 and len(pool) >= 2:
+            for _attempt in range(GROW_ATTEMPTS):
+                # Prefer under-coordinated hosts: otherwise a terminal O can be
+                # left with no Al neighbour at all.
+                low = sorted(pool, key=lambda x: (coord[x], x))
+                half = max(1, len(low) // 2)
+                i = rng.choice(low[:half])
+                rest = [x for x in low if x != i]
+                j = rng.choice(rest[:max(1, len(rest) // 2)])
+                r_i = max(_bond_radius(symbol, cfg) + _bond_radius(species[i], cfg),
+                          min_sep)
+                r_j = max(_bond_radius(symbol, cfg) + _bond_radius(species[j], cfg),
+                          min_sep)
+                best, best_bonds = None, -1
+                for candidate in _two_host_positions(points[i], points[j],
+                                                     r_i, r_j, dim):
+                    if not fits(candidate, symbol, {i, j}):
+                        continue
+                    bonds = 2
+                    for k, point in enumerate(points):
+                        if k in (i, j):
+                            continue
+                        want = max(_bond_radius(symbol, cfg)
+                                   + _bond_radius(species[k], cfg), min_sep)
+                        if float(np.linalg.norm(candidate - point)) < 1.25 * want:
+                            bonds += 1
+                    if bonds > best_bonds:
+                        best, best_bonds = candidate, bonds
+                if best is not None:
+                    points.append(best)
+                    coord[idx] = best_bonds
+                    coord[i] += 1
+                    coord[j] += 1
+                    for k, point in enumerate(points[:-1]):
+                        if k in (i, j):
+                            continue
+                        want = max(_bond_radius(symbol, cfg)
+                                   + _bond_radius(species[k], cfg), min_sep)
+                        if float(np.linalg.norm(best - point)) < 1.25 * want:
+                            coord[k] += 1
+                    placed = True
                     break
-            if not clash:
-                points.append(candidate)
-                placed = True
-                break
+
+        if not placed:
+            # One host: the first atoms of a compound have no partner of the
+            # other species yet, so they sit at a van der Waals distance
+            # instead of forming a fake same-species bond.
+            hosts = pool or list(range(idx))
+            for _attempt in range(GROW_ATTEMPTS):
+                low = sorted(hosts, key=lambda x: (coord[x], x))
+                host = rng.choice(low[:max(1, len(low) // 2)])
+                length = max(_bond_radius(symbol, cfg)
+                             + _bond_radius(species[host], cfg), min_sep)
+                if multi and not hetero:
+                    length = max(length,
+                                 CLASH_FACTOR * (_vdw_radius(symbol, cfg)
+                                                 + _vdw_radius(species[host], cfg)))
+                candidate = points[host] + length * _unit_vector(dim, rng)
+                if fits(candidate, symbol, {host}):
+                    points.append(candidate)
+                    coord[idx] += 1
+                    coord[host] += 1
+                    placed = True
+                    break
         if not placed:
             raise RuntimeError(f"could not place atom {idx + 1} of {n_atoms}")
 
