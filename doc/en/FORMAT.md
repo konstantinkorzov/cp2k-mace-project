@@ -328,7 +328,10 @@ multiplicity is the tabulated 2S+1 (`core/elements.py`), not the parity of
 the valence electron count, and the run's charge is 0 whatever the chain's
 charge is. With the parity guess an even electron count got a closed shell
 (O: 6 valence electrons -> singlet), which is not the physical atom and did
-not converge in the live Al2O3 probe.
+not converge in the live Al2O3 probe. The isolated-atom run also stops at
+`EPS_SCF 5e-4`: a single atom's OT gradient floors at ~2.6e-4 while the
+energy is stable to ~1e-6 Ha, so the cluster criterion 1e-6 is unreachable
+there. Cluster runs keep 1e-6.
 
 `TX_VERSION` and `GEOM_VERSION` do not change; `BLOCK_VERSION = 21`. Al and
 Cu keep their values (parity already matched the ground state); C, N, O,

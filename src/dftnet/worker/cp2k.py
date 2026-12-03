@@ -1317,6 +1317,12 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
 
 
 # ---------- Isolated atom energy ----------
+# A single atom's OT gradient floors at ~2.6e-4 (degenerate open shell) while
+# the energy is stable to ~1e-6 Ha per step. The reference stops at that
+# floor deterministically; a cluster run keeps the consensus 1e-6.
+ISOLATED_ATOM_EPS_SCF = 5e-4
+
+
 def isolated_atom_config(cfg: dict, sym: str) -> dict:
     """Config of the E_iso reference: the neutral atom in its ground state.
 
@@ -1330,6 +1336,7 @@ def isolated_atom_config(cfg: dict, sym: str) -> dict:
     piece["potential"] = get_potential(sym)
     piece["charge"] = 0
     piece["multiplicity"] = ground_state_multiplicity(sym)
+    piece["eps_scf"] = ISOLATED_ATOM_EPS_SCF
     return piece
 
 

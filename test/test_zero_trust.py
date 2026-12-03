@@ -1850,6 +1850,15 @@ def audit3_tests():
             {"charge": 1, "multiplicity": 1, "element": "Cu"}, "O")
         check("v21: the E_iso reference is neutral and in the ground state",
               iso["charge"] == 0 and iso["multiplicity"] == 3, iso)
+        iso_full = cp2k_runner.isolated_atom_config(app_cfg, "O")
+        inp_iso = cp2k_runner.render_cp2k_input(
+            "iso", [(0.0, 0.0, 0.0)], iso_full)
+        inp_cluster = cp2k_runner.render_cp2k_input(
+            "cluster", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], app_cfg)
+        check("v21: the isolated atom stops at the 5e-4 gradient floor",
+              "EPS_SCF 5.0E-04" in inp_iso)
+        check("v21: a cluster run keeps EPS_SCF 1e-6",
+              "EPS_SCF 1.0E-06" in inp_cluster)
 
         # Both call sites (master and worker) must take the rule from the
         # helper; the regression is on the cfg they hand to CP2K.
