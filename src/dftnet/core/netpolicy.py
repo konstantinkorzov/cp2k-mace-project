@@ -15,10 +15,21 @@ _BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal"}
 _BLOCKED_PREFIXES = ("169.254.",)
 _ALLOWED_SCHEMES = ("http", "https")
 
+# A peer address is compared, logged and written to peers.json / peers_candidates
+# .json, and it arrives from a foreign node (worker gossip, /get_masters): an
+# unbounded one is a file-filling and CPU weapon - the JSON body allows megabytes,
+# and audit_candidates.py passed a 1.4 MB hostname through this check. DNS names
+# stop at 253 bytes, and a peer URL carries nothing but host:port and a short
+# path, so one generous cap covers every legitimate case.
+MAX_URL_LEN = 512
+MAX_HOST_LEN = 253
+
 
 def url_allowed(url: str) -> bool:
     """True if the address may be used for the node's outgoing requests."""
     if not isinstance(url, str) or not url.strip():
+        return False
+    if len(url.strip()) > MAX_URL_LEN:
         return False
     try:
         parts = urlsplit(url.strip())
@@ -26,6 +37,8 @@ def url_allowed(url: str) -> bool:
     except ValueError:
         return False
     if parts.scheme not in _ALLOWED_SCHEMES or not parts.hostname:
+        return False
+    if len(parts.hostname) > MAX_HOST_LEN:
         return False
     if parts.username or parts.password:
         return False

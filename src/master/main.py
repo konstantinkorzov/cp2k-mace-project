@@ -98,6 +98,7 @@ from dftnet.master import (
 )
 from dftnet.master import blocks as block_assembly
 from dftnet.master import geometry as master_geometry
+from dftnet.master import gossip as peer_gossip
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
@@ -1779,12 +1780,7 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
 
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
     """Checks candidates (from workers/previous gossip) and adds the live ones."""
-    path = _candidates_file()
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            urls = [str(u) for u in (json.load(f) or [])]
-    except (OSError, ValueError):
-        return []
+    urls = peer_gossip.load(CONFIG["results_root"])
     known = {_normalize_peer(p) for p in (CONFIG.get("peers") or [])}
     added, remaining = [], []
     for url in urls:
@@ -1801,11 +1797,7 @@ def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
             known.add(normalized)
             _peer_mark_ok(normalized)
         # not confirmed - forget it: if it is alive, it will be sent again
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(remaining, f, ensure_ascii=False)
-    except OSError:
-        pass
+    peer_gossip.save(CONFIG["results_root"], remaining)
     return added
 
 
@@ -1842,26 +1834,16 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
 
 
 def _candidates_file() -> str:
-    return os.path.join(CONFIG["results_root"], "peers_candidates.json")
+    return peer_gossip.candidates_file(CONFIG["results_root"])
 
 
 def _persist_candidates(urls: list[str]) -> None:
-    """Candidates (addresses not confirmed as masters), accumulated."""
-    if not urls:
-        return
-    existing: list[str] = []
-    try:
-        with open(_candidates_file(), "r", encoding="utf-8") as f:
-            existing = [str(u) for u in (json.load(f) or [])]
-    except (OSError, ValueError):
-        existing = []
-    merged = sorted(set(existing) | set(urls))
-    try:
-        with open(_candidates_file(), "w", encoding="utf-8") as f:
-            json.dump(merged, f, ensure_ascii=False, indent=2)
-    except OSError as e:
-        log.event(f"[Peer] ! failed to save candidates: {e}",
-                  event="peer.candidates_save_failed", level="warn")
+    """Candidates (addresses not confirmed as masters), accumulated and capped.
+
+    The list comes from strangers, so the cap lives in `dftnet.master.gossip`:
+    merged, deduplicated, at most MAX_CANDIDATES addresses of a sane length.
+    """
+    peer_gossip.persist(CONFIG["results_root"], urls)
 
 
 def _gossip_peers() -> list[str]:
