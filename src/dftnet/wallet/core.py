@@ -89,6 +89,17 @@ def _element() -> str:
 _scan_cache: dict[str, tuple] = {}
 
 
+def block_warning(block: dict, err: BaseException) -> dict:
+    """One unreadable block as a JSON warning for the panel.
+
+    A skipped block used to be invisible: the balance was quietly computed
+    without it. The panel now gets the fact and the reason next to the data.
+    """
+    return {"what": "block", "seq": block.get("seq"),
+            "block": block.get("name"),
+            "error": f"{type(err).__name__}: {err}"}
+
+
 def _scan(element_dir: str):
     """One pass over blocks: output addresses, values, transactions.
 
@@ -106,10 +117,12 @@ def _scan(element_dir: str):
         return cached
 
     addr_map, values, entries = {}, {}, []
+    warnings: list[dict] = []
     for b in blocks:
         try:
             txs = chain.read_block_txs(b["path"])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            warnings.append(block_warning(b, e))
             continue
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
@@ -117,11 +130,14 @@ def _scan(element_dir: str):
                 try:
                     owners = chain.output_owners(o)
                     values[(tid, vout)] = int(o["value"])
-                except (KeyError, TypeError, ValueError):
+                except (KeyError, TypeError, ValueError) as e:
+                    warnings.append({"what": "output", "seq": b["seq"],
+                                     "txid": tid, "vout": vout,
+                                     "error": f"{type(e).__name__}: {e}"})
                     continue
                 addr_map[(tid, vout)] = owners
             entries.append((b["seq"], tx, tid))
-    cached = (tip, head, addr_map, values, entries)
+    cached = (tip, head, addr_map, values, entries, warnings)
     _scan_cache[key] = cached
     if len(_scan_cache) > 16:
         # Directories of temporary chains (tests, reorg) must not pile up.
@@ -138,8 +154,13 @@ def _address_map(element_dir: str) -> dict:
     return dict(_scan(element_dir)[2])
 
 
+def scan_warnings(element_dir: str) -> list[dict]:
+    """Blocks/outputs the last scan had to skip, for the JSON view."""
+    return list(_scan(element_dir)[5])
+
+
 def _transactions(element_dir: str, addresses: set[str]) -> list[dict]:
-    tip, _head, addr_map, values, entries = _scan(element_dir)
+    tip, _head, addr_map, values, entries, _warnings = _scan(element_dir)
     rows = []
     for seq, tx, tid in entries:
         received = sum(

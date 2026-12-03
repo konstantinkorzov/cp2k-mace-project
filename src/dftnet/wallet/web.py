@@ -25,7 +25,7 @@ from .. import chain
 from ..core import money
 from ..core.paths import project_root
 from . import store as wallet_store
-from .core import _element, _transactions
+from .core import _element, _transactions, block_warning, scan_warnings
 
 # Project root is found by a marker file, so the repo layout and the
 # flat test sandbox both work (see dftnet/core/paths.py).
@@ -260,17 +260,27 @@ def collect(root: str, name: str, password: str, confirmations: int,
     addresses = wallet.addresses()
 
     balances, txs = {}, []
+    warnings: list[dict] = []
     mempool = _mempool(masters, element, chain.chain_id(element_dir))
-    index = _outputs_index(element_dir) if mempool else {}
+    if mempool:
+        index, index_warnings = _outputs_index(element_dir)
+        warnings.extend(index_warnings)
+    else:
+        index = {}
     if addresses and os.path.isdir(element_dir):
         try:
             balances = chain.balances(element_dir, addresses, confirmations)
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
             balances = {}
+            warnings.append({"what": "balances",
+                             "error": f"{type(e).__name__}: {e}"})
         try:
             txs = _transactions(element_dir, addresses)
-        except Exception:  # noqa: BLE001
+            warnings.extend(scan_warnings(element_dir))
+        except Exception as e:  # noqa: BLE001
             txs = []
+            warnings.append({"what": "transactions",
+                             "error": f"{type(e).__name__}: {e}"})
         # unconfirmed on top
         txs = _mempool_rows(mempool, index, addresses) + txs
 
@@ -298,23 +308,39 @@ def collect(root: str, name: str, password: str, confirmations: int,
             },
             "chains": list_chains(root)["chains"],
             "masters": _masters_info(masters, element),
-            "mempool_count": len(mempool)}
+            "mempool_count": len(mempool),
+            "warnings": _unique_warnings(warnings)}
 
 
-def _outputs_index(element_dir: str) -> dict:
-    """(txid, vout) -> (address, value) over all blocks - to show input sources."""
-    index = {}
+def _unique_warnings(warnings: list[dict]) -> list[dict]:
+    """Report one unreadable block once: two passes may both see it."""
+    seen, out = set(), []
+    for w in warnings:
+        key = (w.get("what"), w.get("seq"), w.get("txid"), w.get("vout"),
+               w.get("error"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(w)
+    return out
+
+
+def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
+    """(txid, vout) -> (address, value) over all blocks, plus skipped blocks."""
+    index: dict = {}
+    warnings: list[dict] = []
     for b in chain.list_blocks(element_dir):
         try:
             txs = chain.read_block_txs(b["path"])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            warnings.append(block_warning(b, e))
             continue
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
             for n, out in enumerate(tx.get("outputs", [])):
                 owners = sorted(chain.output_owners(out))
                 index[(tid, n)] = (owners, int(out.get("value") or 0))
-    return index
+    return index, warnings
 
 
 def _tx_payload(tx: dict, index: dict, block: int | None,
@@ -370,12 +396,13 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
         return {"ok": False, "error": f"no directory {element_dir}"}
 
     tip = chain.next_seq(element_dir) - 1
-    index = _outputs_index(element_dir)
+    index, warnings = _outputs_index(element_dir)
 
     for b in chain.list_blocks(element_dir):
         try:
             txs = chain.read_block_txs(b["path"])
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            warnings.append(block_warning(b, e))
             continue
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
@@ -383,18 +410,23 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
                 continue
 
             # The payload is built by _tx_payload (it needs the same index).
-            return _tx_payload(tx, index, b["seq"], max(0, tip - b["seq"] + 1))
+            payload = _tx_payload(tx, index, b["seq"],
+                                  max(0, tip - b["seq"] + 1))
+            payload["warnings"] = _unique_warnings(warnings)
+            return payload
 
     # not found in blocks - look in the mempools of known masters
     for tid, tx in _mempool(masters, element, chain.chain_id(element_dir)).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
             payload["element"] = element
+            payload["warnings"] = _unique_warnings(warnings)
             return payload
 
     return {"ok": False,
             "error": "transaction not found in blocks or in the mempool of "
-                     "known masters"}
+                     "known masters",
+            "warnings": _unique_warnings(warnings)}
 
 
 def locked_utxos(masters: list[str] | None,

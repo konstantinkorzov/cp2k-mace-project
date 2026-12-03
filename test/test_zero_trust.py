@@ -1223,6 +1223,23 @@ def wallet_tests():
               and "nosuch" not in {w["name"] for w in webwallet.list_wallets(tmp)["wallets"]})
         check("the panel reads the selected chain (element)",
               info.get("element") == "Cu")
+        # An unreadable block must appear in the JSON, not vanish: the
+        # balance computed without it would otherwise look complete.
+        zn = os.path.join(tmp, "Zn", "blocks")
+        os.makedirs(zn, exist_ok=True)
+        with open(os.path.join(zn, "000001_Zn_2.zip"), "wb") as f:
+            f.write(b"not a zip")
+        warned = webwallet.collect(tmp, "worker1", "root", 1, element="Zn")
+        check("an unreadable block is reported in warnings",
+              warned.get("ok") and any(
+                  w.get("what") in ("block", "balances")
+                  for w in warned.get("warnings") or []),
+              str(warned.get("warnings"))[:140])
+        detail = webwallet.tx_details(tmp, "ab" * 32, element="Zn")
+        check("tx_details reports unreadable blocks too",
+              any(w.get("what") == "block"
+                  for w in detail.get("warnings") or []),
+              str(detail.get("warnings"))[:140])
         check("both chains are visible in the directory (Cu and Fe)",
               {c["name"] for c in info["chains"]} >= {"Cu", "Fe"})
         check("a foreign element (path traversal) is rejected",
@@ -5683,8 +5700,8 @@ def wave_c_tests():
 
         # M-06: the wallet scan is cached by head
         from dftnet.wallet import core as wallet
-        tip1, head1, amap1, vals1, entries1 = wallet._scan(tmp)
-        tip2, head2, amap2, _v2, entries2 = wallet._scan(tmp)
+        tip1, head1, amap1, vals1, entries1, _w1 = wallet._scan(tmp)
+        tip2, head2, amap2, _v2, entries2, _w2 = wallet._scan(tmp)
         check("M-06: a repeated wallet scan comes from the cache",
               tip1 == tip2 == 2 and head1 == head2
               and amap2 is amap1 and entries2 is entries1)

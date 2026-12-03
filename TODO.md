@@ -234,11 +234,13 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       пишет JSON в stdout, и строка лога его бы сломала. `chain/blobs.py`
       (4) и `main.py` (14) — уборка/best-effort shutdown, как и было
       записано. Ratchet `silent_except` 79 остаётся потолком.
-- [ ] Видимость пропусков в кошельке: `wallet/{core,web}.py` молча
-      пропускают нечитаемый блок при построении баланса/истории. Строку в
-      stdout писать нельзя (CLI отдаёт JSON), поэтому правильный путь —
-      поле `warnings` в результате `collect()`/`tx_details()`; это меняет
-      контракт панели, поэтому вынесено отдельным пунктом.
+- [x] Видимость пропусков в кошельке: `collect()` и `tx_details()` отдают
+      `warnings` — запись на нечитаемый блок/выход и на сбой
+      `chain.balances` (`{"what","seq","block","error"}`), повторы
+      схлопываются. `wallet/core._scan` кэширует предупреждения вместе с
+      данными, поэтому повторный запрос страницы их не теряет; строка в
+      stdout не пишется (CLI отдаёт JSON). Тест: «an unreadable block is
+      reported in warnings» в `test_zero_trust` (962 проверки).
 - [x] HTTP-слой в пакете: `src/master/{app,guards,*_routes}.py` →
       `dftnet/master/http/`; импорты `from app import …` стали относительными,
       `main` и тесты берут модули из пакета. Пакет теперь импортируется без
