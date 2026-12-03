@@ -33,6 +33,10 @@
 1. **Заявленные зависимости закреплены точно** — по одному `==` в строке:
    `requirements.txt` (мастер и офлайн-проверки), `requirements-worker.txt`
    (MACE/ASE и всё выше), `requirements-dev.txt` (ruff, mypy, pip-audit).
+   Образ и CI ставят хэш-локи (`requirements.lock`, `requirements-dev.lock`)
+   с `--require-hashes`: колесо, чей sha256 не указан, отвергается, а
+   транзитивы не дрейфуют между двумя сборками одного коммита;
+   `test/test_locks.py` держит локи и пины согласованными.
    Обновление — осознанное: сменить пин, `make test`, `make audit-deps`, а если
    пакет может сдвинуть числа (numpy, MACE, torch) — запись в
    `doc/en/PROTOCOL_CHANGELOG.md`.

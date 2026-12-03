@@ -195,9 +195,18 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       CP2K под 3.12 — PASS=26, E=-2612.8368 эВ и ΔE=0.0000 совпали с 3.10;
       образ `cp2k-mace-cpu:py312` собран, офлайн-набор в нём PASS=20.
       CI и `requires-python` переведены на 3.12.
-- [ ] Лок транзитивов (`pip-compile --generate-hashes`): сейчас пины держат
-      только заявленное; остальное может дрейфовать в пределах диапазонов (на
-      числа не влияет, но меняет содержимое образа).
+- [x] Лок транзитивов (`uv pip compile --generate-hashes`): `requirements.lock`
+      (мастер-рантайм) и `requirements-dev.lock` (CI) — полная резолюция под
+      3.12, у каждого пакета sha256; образ и CI ставят их с `--require-hashes`,
+      поэтому подменённое колесо или дрейф транзитива не проходит. Пересборка —
+      `make lock-deps`; `test/test_locks.py` (25 проверок, офлайн) держит лок и
+      пины согласованными.
+- [ ] Воркерный лок: `requirements-worker.lock` в общем виде невозможен, пока
+      torch ставится CUDA-колесом с `download.pytorch.org` (хэш PyPI описывает
+      другое колесо). Числовой стек (torch/mace-torch/ase/numpy) уже закреплён
+      точно в `requirements-worker.txt`, транзитивы закрывает
+      `make audit-deps-env`. Вариант на будущее — `pip download` в артефакт
+      per-arch вместо текстового лока.
 - [x] Структурные логи: `dftnet/core/log.py` (`event(message, event=..., code=,
       worker=, peer=, ...)`); NDJSON по `CP2K_LOG_JSON=1`, порог по
       `CP2K_LOG_LEVEL`; человек по умолчанию видит ту же фразу.

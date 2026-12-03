@@ -106,7 +106,7 @@ audit:               ## состязательный набор (SSRF, реор�
 	$(RUN) 'cd /workspace && python3 test/attack_suite.py'
 
 ratchet:             ## структурные проверки (архитектура, документация, логи, типы)
-	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_logs.py && python3 test/test_types.py'
+	$(RUN) 'cd /workspace && python3 test/test_architecture.py && python3 test/test_docs.py && python3 test/test_logs.py && python3 test/test_types.py && python3 test/test_locks.py'
 
 audit-deps:          ## pip-audit по закреплённым зависимостям (нужна сеть)
 	$(RUN) 'cd /workspace && python3 -m pip_audit \
@@ -115,6 +115,14 @@ audit-deps:          ## pip-audit по закреплённым зависимо
 
 audit-deps-env:      ## полный аудит окружения образа (закрывает транзитивы)
 	$(RUN) 'cd /workspace && python3 -m pip_audit --progress-spinner off'
+
+lock-deps:           ## пересобрать хэш-локи зависимостей (uv, нужна сеть)
+	# Пишет от root: файлы в репозитории останутся root:root, верните владельца
+	# (chown 1000:1000) или запускайте цель на хосте с uv.
+	$(RUN) 'cd /workspace && uv pip compile requirements.txt --generate-hashes \
+		--python-version 3.12 -o requirements.lock && \
+		uv pip compile requirements-dev.txt --generate-hashes \
+		--python-version 3.12 -o requirements-dev.lock'
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)
 	$(RUN) 'cd /workspace && ruff check src test'

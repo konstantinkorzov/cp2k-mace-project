@@ -72,7 +72,7 @@ against it, so do not assume the host interpreter is the same.
 | Wallet keys, transfers, panel adapter | `dftnet/wallet/*` |
 | Node limits and policy (env → config.json → default) | `dftnet/master/policy.py` |
 | Logging: one line per event, NDJSON switch | `dftnet/core/log.py` |
-| Dependency pins: master/checks, worker, tools | `requirements.txt`, `requirements-worker.txt`, `requirements-dev.txt` |
+| Dependency pins: master/checks, worker, tools; hashed locks | `requirements.txt`/`requirements.lock`, `requirements-worker.txt`, `requirements-dev.txt`/`requirements-dev.lock` |
 | Image build, torch pin, base image digest | `Dockerfile` |
 | HTTP routes | `dftnet/master/http/{admin,chain,worker,session,task,submit}_routes.py` |
 | Middleware guards | `dftnet/master/http/guards.py` |

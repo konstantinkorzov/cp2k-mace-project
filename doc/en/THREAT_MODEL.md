@@ -33,7 +33,11 @@ The code is only as trustworthy as what `pip` puts into the image and into CI.
 1. **Declared dependencies are pinned exactly** - one `==` per line:
    `requirements.txt` (master + offline checks), `requirements-worker.txt`
    (MACE/ASE, plus everything above), `requirements-dev.txt` (ruff, mypy,
-   pip-audit). Bump deliberately: change the pin, `make test`, `make audit-deps`,
+   pip-audit). The image and CI install the hashed locks
+   (`requirements.lock`, `requirements-dev.lock`) with `--require-hashes`:
+   a wheel whose sha256 is not listed is refused, and transitives cannot
+   drift between two builds of one commit; `test/test_locks.py` keeps the
+   locks and the pins in agreement. Bump deliberately: change the pin, `make test`, `make audit-deps`,
    and if the package can move numbers (numpy, MACE, torch) record it in
    `doc/en/PROTOCOL_CHANGELOG.md`.
 2. **torch is pinned in the Dockerfile** (`TORCH_VERSION`), not in a requirements

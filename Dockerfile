@@ -64,7 +64,14 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # Остальные зависимости — из пинованных файлов (см. комментарии внутри).
 # COPY отдельно от кода: правка исходников не пересобирает тяжёлый слой.
-COPY requirements.txt requirements-worker.txt /tmp/
+COPY requirements.txt requirements-worker.txt requirements.lock /tmp/
+# Runtime pins and their transitives come from a hashed lock: with
+# --require-hashes pip refuses a wheel whose sha256 is not listed, so a
+# swapped artifact cannot enter the image and a transitive cannot drift
+# between two builds of the same commit. Worker-only packages below see
+# these as already satisfied.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --require-hashes --requirement /tmp/requirements.lock
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip install --requirement /tmp/requirements-worker.txt
 	
