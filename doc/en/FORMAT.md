@@ -1,4 +1,4 @@
-# Hash format (protocol v18, tx v4)
+# Hash format (protocol v19, tx v4)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -84,6 +84,14 @@ the block invalid (there are no "non-standard" outputs). An input is
 (the signature covers the body, while `branch`/`preimage` are checked by the
 policy).
 
+`branch` is the index of the `or` branch this input takes. There is exactly one
+`or` on a spendable path: `or` directly inside `or` is refused (v19) because the
+witness carries one index, while `or{or{a,b},c}` would need two - such a policy
+is `or{a,b,c}` written the long way, and money sent to it could never move. The
+index is read at the `or` even when it sits under a `timelock`/`hashlock`
+wrapper, so `timelock{or{..}}` is spendable; `branch` on a policy without an `or`
+is still refused as garbage.
+
 `state_sha256` is the sha256 of the **bytes** of the `.wfn` file (not JSON).
 
 ## Address
@@ -139,7 +147,7 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 18`, `TX_VERSION = 4`. Blocks and transactions of older
+- `BLOCK_VERSION = 19`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
 - `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
@@ -217,7 +225,7 @@ follow from it and `energy_ev` - both are checked without CP2K.
 not change either (time is the existing `created_at`); `BLOCK_VERSION = 17`. The
 chain was empty at the switch, so no migration was needed.
 
-## Protocol v18: chain identity (current)
+## Protocol v18: chain identity
 
 A chain of Cu and another chain of Cu are two different chains. Until v18 the
 protocol had no field that said so: the only chain tag was `chain` - the
@@ -257,3 +265,33 @@ The `block_id` and `txid` domains are unchanged (`cp2k-block-v3\0`,
 `cp2k-tx-v1\0`); the new field is hashed because `Wire` walks the whole object.
 The route `/chain/height` reports `chain_id` besides `element`, so a wallet
 merges only the mempools of its own chain.
+
+## Protocol v19: policy paths (current)
+
+A policy may wrap an `or`: `timelock{or{a,b}}` (a shared vesting account) or
+`hashlock{or{a,b}}` (a swap with two recipients). The witness carries ONE
+branch index per input, and it belongs to the `or` of the path the spender
+chose - wherever that `or` sits. Until v19 two things were wrong: the check
+refused a `branch` on any policy whose top level was not `or` (so
+`timelock{or{..}}` was unspendable), and the wallet dropped the branch while
+descending through a `hashlock` (so `hashlock{or{..}}` was unspendable too).
+Money sent to such an output was locked: the payer's block was valid and no key
+could ever move the coins.
+
+`or` directly inside `or` is now refused by the schema. Two nested branches
+need two indices, and the witness has one: the output would be equally
+unspendable. It is also redundant - `or{or{a,b},c}` spends exactly like
+`or{a,b,c}`. The refusal happens at the block gate, so a block holding such an
+output is invalid instead of holding locked money.
+
+`TX_VERSION` and `GEOM_VERSION` do not change; `BLOCK_VERSION = 19`. The chain
+was empty at the switch, so no migration was needed. Repro of the old
+behaviour: `test/test_audit_repro.py` (`audit_policies2`, `audit_nested_or`).
+
+### 1. Compatibility
+
+No header field changed; only the rule set did, so `block_id` of a block that
+contains no such output is unchanged for the same values - the version is in
+the hash, so every id differs anyway (and a v18 node would accept the outputs a
+v19 node refuses).
+

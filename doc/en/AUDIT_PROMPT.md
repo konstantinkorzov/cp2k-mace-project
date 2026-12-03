@@ -21,7 +21,7 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 18`, `TX_VERSION = 4`,
+At the time of writing: `BLOCK_VERSION = 19`, `TX_VERSION = 4`,
 `GEOM_VERSION = 3`. If the numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
