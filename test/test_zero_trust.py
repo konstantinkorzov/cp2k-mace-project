@@ -4586,9 +4586,11 @@ def audit8_tests():
         check("L3: diameter \"0.000\" is not replaced by 2.0", raised)
 
         # ---------- I1: geometry golden vector ----------
+        # GEOM_VERSION 4: the cluster is grown with covalent radii and
+        # species-aware hosts, so the vectors differ from the scattered v3.
         golden = {
-            42: "05ba0be3d8d88eb8f4d10dd7a661bfc225144506a5b6a8c3a0b0eda3d024c437",
-            123456789: "0421ffd00456a4d4d03498b946d227d92a93e9cf7c8f27d6d216b9350fe19d75",
+            42: "946d0c47c2bdad15e006681c5797d223906423f4b3a99fa571f763f27b6f37b2",
+            123456789: "8ed0fc184a68499133547f971915c775c33eb11a2a9c27d84283679ec39b3947",
         }
         for seed_val, expect in golden.items():
             coords = structure_generator.generate_for_seed(
@@ -4616,6 +4618,32 @@ def audit8_tests():
               and structure_generator.canonical_coordinate(2.5) == 2.5,
               (structure_generator.canonical_coordinate(2.5689),
                structure_generator.canonical_coordinate(-2.5689)))
+        # ---------- I3: growth is the protocol rule (GEOM_VERSION 4) ----------
+        from dftnet.protocol.geometry import expected_geometry
+        al_cfg = {"atom_diameter": 1.8, "composition": {"Al": 2, "O": 3}}
+        for n_at in (5, 10):
+            pts = structure_generator.generate_for_seed(20261203, n_at, 3, al_cfg)
+            spec = structure_generator.assign_species(n_at, al_cfg, seed=20261203)
+            mult = n_at // 5
+            counts = {s: spec.count(s) for s in set(spec)}
+            check(f"I3: n={n_at} keeps the formula",
+                  counts == {"Al": 2 * mult, "O": 3 * mult}, counts)
+            dists = [float(np.linalg.norm(pts[i] - pts[j]))
+                     for i in range(n_at) for j in range(i + 1, n_at)]
+            check(f"I3: n={n_at} has no contact below the physical minimum",
+                  min(dists) >= 1.0, min(dists))
+            alo = [float(np.linalg.norm(pts[i] - pts[j]))
+                   for i in range(n_at) for j in range(i + 1, n_at)
+                   if {spec[i], spec[j]} == {"Al", "O"}]
+            check(f"I3: n={n_at} has Al-O bonds at the covalent distance",
+                  min(alo) < 2.0, min(alo))
+        header = {"prev_id": "ab" * 32, "nonce": 7, "n_atoms": 5, "dim": 3,
+                  "atom_diameter": "1.800", "composition": {"Al": 2, "O": 3}}
+        check("I3: expected_geometry is the same growth",
+              np.array_equal(
+                  expected_geometry(header),
+                  structure_generator.generate_for_seed(
+                      chain.geometry_seed("ab" * 32, 7), 5, 3, al_cfg)))
     finally:
         app_cfg["output_dir"] = saved_dir
         app_cfg["results_root"] = saved_results

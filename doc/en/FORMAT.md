@@ -136,7 +136,7 @@ checked against it must update.
 
 ## Why 10⁻⁹ and not 10⁻³
 
-Milli-units are enough for coordinates (`GEOM_VERSION = 3` canonicalises them
+Milli-units are enough for coordinates (`GEOM_VERSION = 4` canonicalises them
 to 1e-3 Å), but forces are of order `10⁻³` eV/Å and the gap is `10⁻²` eV: at a
 10⁻³ scale the values `0.0004` and `0.0006` would both become `0`, while the
 force tolerance is `0.02` eV/Å. Nano-units keep every significant digit (an
@@ -151,9 +151,13 @@ what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 - `BLOCK_VERSION = 21`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
-- `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
-  before serialisation (otherwise the hash would depend on intermediate
-  arithmetic). Version 2 collided on 2D geometries.
+- `GEOM_VERSION = 4`: a cluster is grown from the seed with covalent radii and
+  species-aware hosts (in a compound the bond is heteroatomic; a same-species
+  atom with no partner yet is placed at a van der Waals distance). Coordinates
+  are still canonicalised to 10⁻³ Å by truncation. Version 3 scattered atoms
+  uniformly, which ignored chemistry: a random Al2O3 cluster had an Al-Al
+  contact of 2.09 A and arbitrary coordination; version 2 collided on 2D
+  geometries.
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - A new JSON field automatically enters the hash: `Wire` walks the whole

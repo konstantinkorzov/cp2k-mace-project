@@ -41,6 +41,28 @@ ATOM_GROUND_MULTIPLICITY = {
     "Ag": 2, "Cd": 1, "I": 2, "Au": 2,
 }
 
+# Single-bond covalent radii (A, Cordero et al.): the bond length of a new
+# atom in a generated cluster is the sum for the pair. Van der Waals radii
+# (Bondi/Alvarez) define non-bonded clashes. Both are protocol data: the
+# geometry must be identical on every node (GEOM_VERSION 4).
+COVALENT_RADIUS = {
+    "H": 0.31, "He": 0.28, "Li": 1.28, "Be": 0.96, "B": 0.84, "C": 0.76,
+    "N": 0.71, "O": 0.66, "F": 0.57, "Ne": 0.58, "Na": 1.66, "Mg": 1.41,
+    "Al": 1.21, "Si": 1.11, "P": 1.07, "S": 1.05, "Cl": 1.02, "Ar": 1.06,
+    "K": 2.03, "Ca": 1.76, "Ti": 1.60, "V": 1.53, "Cr": 1.39, "Mn": 1.39,
+    "Fe": 1.32, "Co": 1.26, "Ni": 1.24, "Cu": 1.32, "Zn": 1.22, "Br": 1.20,
+    "Kr": 1.16, "Ag": 1.45, "Cd": 1.44, "I": 1.39, "Au": 1.36,
+}
+
+VDW_RADIUS = {
+    "H": 1.20, "He": 1.40, "Li": 1.82, "Be": 1.53, "B": 1.92, "C": 1.70,
+    "N": 1.55, "O": 1.52, "F": 1.47, "Ne": 1.54, "Na": 2.27, "Mg": 1.73,
+    "Al": 1.84, "Si": 2.10, "P": 1.80, "S": 1.80, "Cl": 1.75, "Ar": 1.88,
+    "K": 2.75, "Ca": 2.31, "Ti": 2.15, "V": 2.05, "Cr": 2.05, "Mn": 2.05,
+    "Fe": 2.04, "Co": 2.00, "Ni": 1.97, "Cu": 1.96, "Zn": 2.01, "Br": 1.85,
+    "Kr": 2.02, "Ag": 2.11, "Cd": 2.18, "I": 1.98, "Au": 2.14,
+}
+
 
 def ground_state_multiplicity(element: str) -> int:
     """Ground-state 2S+1 of the neutral atom; a missing entry is an error."""

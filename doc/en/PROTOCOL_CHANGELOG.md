@@ -68,7 +68,8 @@ produce one `txid`.
 |---|---|
 | 1 | Coordinates as computed; `geom_sha256` depended on intermediate arithmetic. |
 | 2 | Truncation to 10⁻³ Å, but it collided on 2D geometries. |
-| 3 | Current: the canonicalisation of FORMAT.md, where a 2D cluster is not confused with its distorting 3D neighbour. |
+| 3 | The canonicalisation of FORMAT.md, where a 2D cluster is not confused with its distorting 3D neighbour. |
+| 4 | Current: clusters are grown from the seed with covalent radii and species-aware hosts, not scattered uniformly. Every geometry for a given seed changes, so a block with `geom_version` 3 is rejected; the scattered rule ignored chemistry (an Al-Al contact of 2.09 A in a random oxide cluster; live Al2O3 probe). |
 
 ## Compatibility practice
 

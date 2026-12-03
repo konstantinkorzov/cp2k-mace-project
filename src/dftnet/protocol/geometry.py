@@ -17,6 +17,7 @@ import random
 
 import numpy as np
 
+from ..core.elements import COVALENT_RADIUS, VDW_RADIUS
 from . import consensus
 from .hashing import geometry_seed
 
@@ -41,6 +42,10 @@ MAX_ATTEMPTS_PER_ATOM = 10000  # attempts to place one atom
 #                              be further than max_dist.
 MIN_DIST_FACTOR = 1.0
 MAX_DIST_FACTOR = 2.0
+# Growth: a new atom bonds to a host at the covalent-radii sum; every other
+# atom must stay outside CLASH_FACTOR * (vdw_i + vdw_j).
+CLASH_FACTOR = 0.7
+GROW_ATTEMPTS = 2000
 
 
 def atom_diameter(cfg: dict) -> float:
@@ -351,13 +356,114 @@ def generate_structures(config: dict) -> str:
 GEOM_VERSION = consensus.GEOM_VERSION
 
 
+
+def _bond_radius(symbol: str, cfg: dict) -> float:
+    """Covalent radius for a bond length (diameter/2 for an unknown symbol)."""
+    value = COVALENT_RADIUS.get(symbol)
+    return float(value) if value is not None else atom_diameter(cfg) / 2.0
+
+
+def _vdw_radius(symbol: str, cfg: dict) -> float:
+    """Van der Waals radius for a non-bonded clash."""
+    value = VDW_RADIUS.get(symbol)
+    return float(value) if value is not None else atom_diameter(cfg)
+
+
+def _unit_vector(dim: int, rng) -> np.ndarray:
+    if dim == 1:
+        return np.array([1.0 if rng.random() < 0.5 else -1.0, 0.0, 0.0])
+    if dim == 2:
+        angle = rng.uniform(0.0, 2.0 * math.pi)
+        return np.array([math.cos(angle), math.sin(angle), 0.0])
+    z = rng.uniform(-1.0, 1.0)
+    angle = rng.uniform(0.0, 2.0 * math.pi)
+    r = math.sqrt(max(0.0, 1.0 - z * z))
+    return np.array([r * math.cos(angle), r * math.sin(angle), z])
+
+
+def _grow_points(n_atoms: int, dim: int, cfg: dict, species: list[str], rng):
+    """Grow a connected cluster: every atom bonds to a host of another species.
+
+    Scattering atoms uniformly (the old rule) gave unphysical structures: a
+    random Al2O3 cluster is ~28 Ha above a chemically sensible one and its
+    coordination is arbitrary. Growth keeps a bond network and lets the species
+    decide the neighbours; the seed still determines everything.
+    """
+    box = _compute_box_size(n_atoms, cfg, dim)
+    min_sep = float(consensus.MIN_ATOM_DISTANCE_ANG)
+    multi = len(composition(cfg)) > 1
+    center = np.array([box / 2.0] * 3)
+    points = [center]
+
+    for idx in range(1, n_atoms):
+        symbol = species[idx]
+        placed = False
+        for _attempt in range(GROW_ATTEMPTS):
+            # Heteroatomic bonds are the chemistry of a compound; a single
+            # element has no choice. While a compound has no atom of the
+            # other species yet, the new atom cannot make a sensible bond:
+            # it is placed at a non-bonded (vdW) distance instead, otherwise
+            # two O atoms would form an O-O "bond" of 1.3 A.
+            hetero = [j for j in range(idx)
+                      if species[j] != symbol and multi]
+            hosts = hetero or list(range(idx))
+            host = rng.choice(hosts)
+            length = max(_bond_radius(symbol, cfg) + _bond_radius(species[host], cfg),
+                         min_sep)
+            if not hetero and multi:
+                length = max(length, CLASH_FACTOR * (_vdw_radius(symbol, cfg)
+                                                     + _vdw_radius(species[host], cfg)))
+            candidate = points[host] + length * _unit_vector(dim, rng)
+            if np.any(candidate < 0.0) or np.any(candidate > box):
+                continue
+            clash = False
+            for j, point in enumerate(points):
+                if j == host:
+                    continue
+                limit = CLASH_FACTOR * (_vdw_radius(symbol, cfg)
+                                        + _vdw_radius(species[j], cfg))
+                if float(np.linalg.norm(candidate - point)) < limit:
+                    clash = True
+                    break
+            if not clash:
+                points.append(candidate)
+                placed = True
+                break
+        if not placed:
+            raise RuntimeError(f"could not place atom {idx + 1} of {n_atoms}")
+
+    arr = np.array(points)
+    arr = arr - arr.mean(axis=0) + box / 2.0
+    return canonical_points(arr), box
+
+
+def generate_grown_cluster(n_atoms: int, dim: int, cfg: dict, seed: int,
+                           species: list[str], max_attempts: int = 5) -> np.ndarray:
+    """Deterministic growth; retries with seed+attempt, like the old generator."""
+    last_error = None
+    for attempt in range(max(1, max_attempts)):
+        rng = random.Random(seed + attempt)
+        try:
+            points, _box = _grow_points(n_atoms, dim, cfg, species, rng)
+            return points
+        except RuntimeError as e:
+            last_error = e
+    raise RuntimeError(f"could not grow cluster n={n_atoms}, dim={dim}: {last_error}")
+
+
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:
     """
     THE ONLY generation path: the master, the worker (through the issued seed)
     and block verification all use it. Geometry is only a function of the seed
     and the system parameters: no templates and no external structures.
+
+    Since GEOM_VERSION 4 the cluster is grown with covalent radii and
+    species-aware hosts (see `_grow_points`), not scattered uniformly.
     """
-    return generate_random_cluster(n_atoms, dim, cfg, seed=int(seed), max_attempts=5)
+    seed = int(seed)
+    species = assign_species(n_atoms, cfg, seed=seed)
+    return generate_grown_cluster(n_atoms, dim, cfg, seed=seed, species=species,
+                                  max_attempts=5)
 
 
 def expected_geometry(header: dict) -> np.ndarray:

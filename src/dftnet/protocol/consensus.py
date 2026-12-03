@@ -50,7 +50,11 @@ import re
 # (live Al2O3 probe). Al and Cu keep their values; C, N, O, S, P, Si and the
 # 3d metals change theirs.
 BLOCK_VERSION = 21
-GEOM_VERSION = 3
+# v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
+# scattered uniformly: random placement of different atoms gave unphysical
+# structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
+# coordination. Canonicalisation to 1e-3 A is unchanged from v3.
+GEOM_VERSION = 4
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
