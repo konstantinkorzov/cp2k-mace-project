@@ -30,7 +30,7 @@ class SubmitContext:
                  absorb_masters, master_context, consume_ticket, is_loopback,
                  client_ip, state_rate_sec, state_limits, quota_left,
                  quota_ok, quota_refund, incoming_sweep, incoming_trim,
-                 tr, trf) -> None:
+                 read_timeout, tr, trf) -> None:
         self.cfg = cfg
         self.state = state
         self.struct_id_re = struct_id_re
@@ -48,6 +48,7 @@ class SubmitContext:
         self.quota_refund = quota_refund
         self.incoming_sweep = incoming_sweep
         self.incoming_trim = incoming_trim
+        self.read_timeout = read_timeout
         self.tr = tr
         self.trf = trf
 
@@ -138,7 +139,14 @@ async def submit_state(request: Request, worker_id: str | None = None,
     try:
         sha, total = await state_files.stream_to_incoming(
             request.stream(), state_files.incoming_dir(_CTX.cfg["output_dir"]),
-            limit=limit)
+            limit=limit, chunk_timeout=_CTX.read_timeout,
+            total_timeout=state_files.STATE_UPLOAD_TOTAL_TIMEOUT)
+    except state_files.UploadTimeout:
+        # A client that stops sending used to hold a .part file, a connection,
+        # a reserved quota and a worker task forever (audit 2026-12-03, A-03).
+        _CTX.quota_refund(str(worker_id), reserved, client_ip)
+        raise HTTPException(status_code=408,
+                            detail=_CTX.tr("state upload timeout"))
     except state_files.UploadTooLarge:
         _CTX.quota_refund(str(worker_id), reserved, client_ip)
         raise HTTPException(status_code=413,

@@ -8,6 +8,7 @@ state size (the string plus the decoded bytes).
 The chain directory and the size limits are passed on every call.
 """
 
+import asyncio
 import base64
 import hashlib
 import os
@@ -29,21 +30,63 @@ class UploadEmpty(Exception):
     """The worker sent no bytes at all."""
 
 
+class UploadTimeout(Exception):
+    """The worker stalled: no chunk within the window, or the upload ran too long."""
+
+
+# Hard cap on one state upload from the first byte to the last. A .wfn is tens of
+# MB and the link may be slow, so this is generous; what it stops is a client that
+# keeps a .part file, a connection, a reserved quota and a worker task open
+# forever by sending nothing (audit 2026-12-03, A-03).
+STATE_UPLOAD_TOTAL_TIMEOUT = 600
+
+
+async def _timed_chunks(chunks, *, chunk_timeout: float,
+                        total_timeout: float):
+    """Yield upload chunks, failing a stalled client instead of waiting forever.
+
+    The body guard has the same shape for buffered bodies (`asyncio.wait_for` on
+    `__anext__` with a monotonic deadline); /submit-state streams straight to
+    disk and went without it, so one idle socket held a task slot and a quota
+    reservation while its window quietly expired.
+    """
+    deadline = time.monotonic() + total_timeout if total_timeout > 0 else None
+    agen = chunks.__aiter__()
+    while True:
+        timeout = chunk_timeout if chunk_timeout > 0 else None
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise UploadTimeout()
+            timeout = left if timeout is None else min(timeout, left)
+        try:
+            yield await asyncio.wait_for(agen.__anext__(), timeout=timeout)
+        except StopAsyncIteration:
+            return
+        except asyncio.TimeoutError:
+            raise UploadTimeout() from None
+
+
 async def stream_to_incoming(chunks, incoming_dir: str, *,
-                             limit: int) -> tuple[str, int]:
+                             limit: int, chunk_timeout: float = 0.0,
+                             total_timeout: float = 0.0) -> tuple[str, int]:
     """Write an uploaded state into incoming/ and return (sha256, size).
 
     The body is never held in memory: chunks go to a .part file, the hash is
     computed while writing, and the file gets its sha256 name only after the size
     is known to be within the limit. Any failure removes the .part file, so a
-    refused upload costs no disk.
+    refused or stalled upload costs no disk.
+
+    chunk_timeout/total_timeout are seconds; 0 means "wait as long as it takes"
+    (tests and callers that enforce their own deadline).
     """
     tmp = os.path.join(incoming_dir, f"{os.urandom(8).hex()}.part")
     h = hashlib.sha256()
     total = 0
     try:
         with open(tmp, "wb") as f:
-            async for chunk in chunks:
+            async for chunk in _timed_chunks(chunks, chunk_timeout=chunk_timeout,
+                                            total_timeout=total_timeout):
                 total += len(chunk)
                 if total > limit:
                     raise UploadTooLarge(limit)

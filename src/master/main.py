@@ -2110,7 +2110,7 @@ submit_routes.use(submit_routes.SubmitContext(
         CONFIG,
         max_bytes=LIMITS.incoming_max_bytes if max_bytes is None else int(max_bytes),
         min_age=INCOMING_MIN_AGE_SEC),
-    tr=tr, trf=trf))
+    read_timeout=BODY_READ_TIMEOUT, tr=tr, trf=trf))
 
 
 # Task issuing (/get-task) lives in task_routes.py.
