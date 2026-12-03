@@ -1,4 +1,4 @@
-# Hash format (protocol v19, tx v4)
+# Hash format (protocol v20, tx v4)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -85,12 +85,13 @@ the block invalid (there are no "non-standard" outputs). An input is
 policy).
 
 `branch` is the index of the `or` branch this input takes. There is exactly one
-`or` on a spendable path: `or` directly inside `or` is refused (v19) because the
-witness carries one index, while `or{or{a,b},c}` would need two - such a policy
-is `or{a,b,c}` written the long way, and money sent to it could never move. The
-index is read at the `or` even when it sits under a `timelock`/`hashlock`
-wrapper, so `timelock{or{..}}` is spendable; `branch` on a policy without an `or`
-is still refused as garbage.
+`or` on a spendable path, at ANY depth: a second `or` - directly nested or under
+a `timelock`/`hashlock` wrapper inside a branch - is refused (v20), because the
+witness carries one index and both `or`s would read it.
+`or[a, timelock{n, or[b, c]}]` used to send b's witness into c and lock b's
+branch. The index is read at the `or` even when it sits under a wrapper, so
+`timelock{or{..}}` is spendable; `branch` on a policy without an `or` is still
+refused as garbage.
 
 `state_sha256` is the sha256 of the **bytes** of the `.wfn` file (not JSON).
 
@@ -147,7 +148,7 @@ time.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `BLOCK_VERSION = 19`, `TX_VERSION = 4`. Blocks and transactions of older
+- `BLOCK_VERSION = 20`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required.
 - `GEOM_VERSION = 3`: coordinates are canonicalised to 10⁻³ Å by truncation
@@ -266,7 +267,7 @@ The `block_id` and `txid` domains are unchanged (`cp2k-block-v3\0`,
 The route `/chain/height` reports `chain_id` besides `element`, so a wallet
 merges only the mempools of its own chain.
 
-## Protocol v19: policy paths (current)
+## Protocol v19: policy paths
 
 A policy may wrap an `or`: `timelock{or{a,b}}` (a shared vesting account) or
 `hashlock{or{a,b}}` (a swap with two recipients). The witness carries ONE
@@ -283,7 +284,6 @@ need two indices, and the witness has one: the output would be equally
 unspendable. It is also redundant - `or{or{a,b},c}` spends exactly like
 `or{a,b,c}`. The refusal happens at the block gate, so a block holding such an
 output is invalid instead of holding locked money.
-
 `TX_VERSION` and `GEOM_VERSION` do not change; `BLOCK_VERSION = 19`. The chain
 was empty at the switch, so no migration was needed. Repro of the old
 behaviour: `test/test_audit_repro.py` (`audit_policies2`, `audit_nested_or`).
@@ -294,4 +294,24 @@ No header field changed; only the rule set did, so `block_id` of a block that
 contains no such output is unchanged for the same values - the version is in
 the hash, so every id differs anyway (and a v18 node would accept the outputs a
 v19 node refuses).
+
+## Protocol v20: a second `or` anywhere (current)
+
+v19 refused `or` directly inside `or`, but the same hole stayed open one wrapper
+deeper: `or[a, timelock{n, or[b, c]}]` (and the `hashlock` form) is a valid path
+with two `or`s, and the single `branch` index of the input was read by both - the
+outer `or` chose the timelock, the inner one read the same number and picked
+another branch. On the stand the wallet of b built a transaction its own node
+refused while c could spend b's branch (audit 2026-12-03, A-01).
+
+The schema now tracks "an `or` was already seen on this path" through
+`timelock`/`hashlock` wrappers as well, so a policy has at most one `or` at any
+depth. Such a policy is a flat `or` written the long way (`or{a, timelock{n,
+...}, c}`) or needs a witness that carries a path of indices - which the format
+does not have. The refusal happens at the block gate: the output is invalid, not
+locked.
+
+`TX_VERSION` and `GEOM_VERSION` do not change; `BLOCK_VERSION = 20`. The chain
+was empty at the switch. Repro: `audit_20261203_repro.py` (`repro_wrapped_or.py`),
+regression: `test/test_audit_repro.py` (`A-01: ...`).
 

@@ -28,7 +28,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import netpolicy  # noqa: E402
-from dftnet.master import gossip  # noqa: E402
+from dftnet.master import gossip, states  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 from dftnet.transport import secure  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
@@ -87,8 +87,7 @@ def policies(tmp):
     plain = {"type": "p2pkh", "address": addr}
 
     check("audit_nested_or: or inside or is refused by the schema",
-          any("second or" in p or "or inside or" in p
-              for p in chain.policy_problems(nested)),
+          any("second or" in p for p in chain.policy_problems(nested)),
           chain.policy_problems(nested)[:2])
     check("audit_policies2: a wrapper around or is valid",
           not chain.policy_problems(tl_or) and not chain.policy_problems(hl_or))
@@ -364,6 +363,114 @@ def reorg_two_pass():
           not b.allow("p", 60, 6, blocks=100) and not b._hits)
 
 
+def audit_20261203():
+    """Check the findings of the 2026-12-03 audit pack (HEAD 9237b29).
+
+    A-01: a second `or` ANYWHERE on a path reused the single branch index - the
+    outer `or` chose a wrapped branch, the inner one read the same number and
+    sent another owner's witness into a different branch.
+    A-02: `{"inputs": 5}` raised TypeError and became HTTP 500 instead of a
+    rejection verdict.
+    A-03: /submit-state streamed without a timeout, so a stalled client kept a
+    .part file, a connection, a reserved quota and a task forever.
+    """
+    import asyncio
+
+    a = "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"
+    own = {"type": "p2pkh", "address": a}
+    wrapped_tl = {"type": "or", "branches": [
+        dict(own),
+        {"type": "timelock", "not_before": 5,
+         "inner": {"type": "or", "branches": [dict(own), dict(own)]}}]}
+    wrapped_hl = {"type": "or", "branches": [
+        dict(own),
+        {"type": "hashlock", "hash": "11" * 32,
+         "inner": {"type": "or", "branches": [dict(own), dict(own)]}}]}
+    deep = {"type": "or", "branches": [
+        dict(own),
+        {"type": "timelock", "not_before": 5, "inner": {
+            "type": "hashlock", "hash": "11" * 32, "inner": {
+                "type": "or", "branches": [dict(own), dict(own)]}}}]}
+    check("A-01: or under a timelock inside a branch is refused",
+          any("second or" in p for p in chain.policy_problems(wrapped_tl)),
+          chain.policy_problems(wrapped_tl)[:2])
+    check("A-01: the same with a hashlock under a branch",
+          any("second or" in p for p in chain.policy_problems(wrapped_hl)),
+          chain.policy_problems(wrapped_hl)[:2])
+    check("A-01: the rule is about the path, not the wrapping depth",
+          any("second or" in p for p in chain.policy_problems(deep)),
+          chain.policy_problems(deep)[:2])
+    check("A-01: one or under a wrapper is still a valid policy",
+          not chain.policy_problems({"type": "timelock", "not_before": 5,
+                                     "inner": {"type": "or", "branches":
+                                              [dict(own), dict(own)]}}))
+
+    bad = {"version": consensus.TX_VERSION, "type": "transfer",
+           "chain_id": "11" * 32, "inputs": 5, "outputs": []}
+    reason = ""
+    try:
+        reason = "; ".join(chain.tx_shape_problems(bad))
+    except Exception as e:  # noqa: BLE001
+        reason = f"raised {type(e).__name__}: {e}"
+    check("A-02: an integer instead of an input list is a verdict, not 500",
+          "inputs is not a list" in reason, reason)
+    check("A-02: a non-list output is caught the same way",
+          "outputs is not a list" in "; ".join(chain.tx_shape_problems(
+              {"version": consensus.TX_VERSION, "type": "transfer",
+               "chain_id": "11" * 32, "inputs": [], "outputs": 7})))
+
+    root = tempfile.mkdtemp(prefix="upload_")
+    try:
+        async def fast():
+            yield b"abc"
+            yield b"def"
+
+        async def stalled():
+            yield b"x" * 32
+            await asyncio.sleep(5)
+            yield b"never"
+
+        sha, size = asyncio.run(states.stream_to_incoming(
+            fast(), root, limit=1024, chunk_timeout=1.0, total_timeout=5.0))
+        check("A-03: a normal upload still lands under its sha256",
+              size == 6 and os.path.exists(os.path.join(root, f"{sha}.wfn")))
+
+        timed_out = ""
+        try:
+            asyncio.run(states.stream_to_incoming(
+                stalled(), root, limit=1024, chunk_timeout=0.2,
+                total_timeout=5.0))
+        except states.UploadTimeout:
+            timed_out = "timeout"
+        except Exception as e:  # noqa: BLE001
+            timed_out = f"{type(e).__name__}: {e}"
+        parts = [n for n in os.listdir(root) if n.endswith(".part")]
+        check("A-03: a stalled upload is cut by the chunk timeout",
+              timed_out == "timeout", timed_out)
+        check("A-03: and leaves no .part file behind", not parts, parts)
+
+        async def slow_but_alive():
+            # Alive but too slow overall: each chunk is inside the window, the
+            # sum is not. The overall deadline has to cut it (audit 2026-12-03, A-03).
+            for _ in range(10):
+                await asyncio.sleep(0.03)
+                yield b"x"
+
+        late = ""
+        try:
+            asyncio.run(states.stream_to_incoming(
+                slow_but_alive(), root, limit=1024, chunk_timeout=1.0,
+                total_timeout=0.1))
+        except states.UploadTimeout:
+            late = "timeout"
+        except Exception as e:  # noqa: BLE001
+            late = f"{type(e).__name__}: {e}"
+        check("A-03: the overall deadline is enforced as well",
+              late == "timeout", late)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
@@ -373,6 +480,7 @@ def main():
     replay(tmp)
     addresses(tmp)
     reorg_two_pass()
+    audit_20261203()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

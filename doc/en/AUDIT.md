@@ -38,17 +38,33 @@ required before running the network with real value (see `doc/en/AUDIT_PROMPT.md
 | 38 | Policy in the UTXO snapshot, quotas from state size | reorg precheck keeps `policy`; quotas derived from `max_state_bytes(n)` |
 | 39 | Sybil budget, restart proof, honest money tests | key history and new-key pools; `read_ok` semantics; attack suite sets `chain` |
 
-## Current state (v16 / tx v3)
+## Current state (v20 / tx v4)
 
 | Item | Value |
 |---|---|
-| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 16 / 3 / 3 |
-| `test_zero_trust.py` | 889/889 |
+| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 20 / 4 / 3 |
+| `test_zero_trust.py` | 960/960 |
 | `attack_suite.py` | 21/21 |
 | `test_secure.py` | 15/15 |
-| `check_project.py --no-cp2k` | PASS=16 WARN=0 FAIL=0 |
+| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 33/33 |
+| `check_project.py --no-cp2k` | PASS=22 WARN=0 FAIL=0 |
 
-## Latest independent audit (2026-11-30)
+## Latest independent audit (2026-12-03, HEAD `9237b29`)
+
+The audit covered protocol v19/tx v4 and found one High in the policy schema, two
+Low on the HTTP surface and three Info. Reproductions:
+`audit_20261203_repro.zip`, regressions: `test/test_audit_repro.py`.
+
+| ID | Severity | Issue | State |
+|---|---|---|---|
+| A-01 | High | Only a *directly* nested `or` was refused: `or[a, timelock{n, or[b, c]}]` kept two `or`s on one path, and the single `branch` index was read by both. b's witness went into c, b could not spend, c could spend b's branch | **fixed**: the schema tracks "an `or` was already seen on this path" (any depth); `BLOCK_VERSION = 20` |
+| A-02 | Low | `{"inputs": 5}` in `/tx/submit` raised `TypeError` inside `tx_shape_problems` -> HTTP 500 | **fixed**: `inputs`/`outputs` are typed before iteration, the verdict is "inputs is not a list" |
+| A-03 | Low | `/submit-state` streamed the body without a per-chunk timeout or a total deadline, so a stalled upload kept a `.part` file, a connection, a reserved quota and a task | **fixed**: `asyncio.wait_for` per chunk plus `STATE_UPLOAD_TOTAL_TIMEOUT`, 408 and a quota refund |
+| A-04 | Info | Comment in `consensus.py` said v17 was not wired and `BLOCK_VERSION` stays 16 | **fixed**: comment rewritten |
+| A-05 | Info | Audit history ended at v16/tx v3, 889 tests; the brief was older still | **fixed**: this section, current numbers above, FORMAT/CHANGELOG rows for v18-v20 |
+| A-06 | Info | The stand in the brief used the removed `chain=` keyword of tx v3 | **fixed in the brief**: `chain_id`, tx v4 |
+
+## Earlier independent audit (2026-11-30, `3b3af94`)
 
 The audit at revision `3b3af94` found:
 

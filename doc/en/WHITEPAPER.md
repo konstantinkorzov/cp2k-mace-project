@@ -1,6 +1,6 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-**Whitepaper · protocol v19 · November 2026**
+**Whitepaper · protocol v20 · November 2026**
 
 > [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
@@ -338,9 +338,10 @@ An output is `{value, policy}`, where `policy` is a small descriptor with these 
 | `{"type":"or","branches":[<policy>, ...]}` | any ONE branch (the witness carries `branch`) |
 
 An `or` may sit under a `timelock`/`hashlock` wrapper (`timelock{or{a,b}}` is a
-shared vesting account): the single `branch` index belongs to that `or`. An `or`
-directly inside an `or` is refused - it would need two indices and is
-`or{a,b,c}` written the long way (v19).
+shared vesting account): the single `branch` index belongs to that `or`. A second
+`or` anywhere on a path - directly nested, or under a wrapper inside a branch -
+is refused: one index cannot address two `or`s (v19 for the direct case, v20 for
+any depth).
 
 An input carries `witness` - a list of `{key, signature}`; the Ed25519 signature hangs
 on `txid`, which covers the whole body (all inputs and outputs) and `chain_id`. Signatures
@@ -443,7 +444,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 19 |
+| `BLOCK_VERSION` | 20 |
 | `GEOM_VERSION` | 3 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |

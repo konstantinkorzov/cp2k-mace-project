@@ -1267,3 +1267,25 @@ wavefunction from the file named: X ... continues using ATOMIC GUESS`.
 строка, M-01 — новый ключ, пул новых, история), attack_suite 21/21,
 test_secure 15/15, check_project --no-cp2k PASS=16 WARN=0 FAIL=0.
 
+---
+
+## Аудит 2026-12-03 (HEAD `9237b29`): политики, мелочи HTTP, документация
+
+Независимый аудит на HEAD `9237b29`: протокол v19 / tx v4, 960 тестов.
+Репро-пакет `audit_20261203_repro.zip`, все находки воспроизведены в контейнере
+`cp2k-mace-cpu-312`; регрессия — `test/test_audit_repro.py` (33 проверки).
+
+| ID | Sev | Находка | Состояние |
+|---|---|---|---|
+| A-01 | High | Запрещён был только **прямой** `or` внутри `or`: `or[a, timelock{n, or[b, c]}]` держал два `or` на одном пути, и единственный `branch` читали оба. Witness b уходил в c: b не мог тратить свою ветку, а c тратил её | **исправлено**: схема помнит «`or` уже был на этом пути» на любой глубине; `BLOCK_VERSION = 20` |
+| A-02 | Low | `{"inputs": 5}` в `/tx/submit` давал `TypeError` в `tx_shape_problems` → HTTP 500 | **исправлено**: `inputs`/`outputs` типизируются до итерации, вердикт «inputs is not a list» |
+| A-03 | Low | `/submit-state` качал тело без таймаута на чанк и без общего дедлайна: зависшая загрузка держала `.part`, соединение, зарезервированную квоту и задачу | **исправлено**: `asyncio.wait_for` на чанк + `STATE_UPLOAD_TOTAL_TIMEOUT`, 408 и возврат квоты |
+| A-04 | Info | Комментарий в `consensus.py` утверждал, что v17 не подключён и `BLOCK_VERSION` = 16 | **исправлено**: комментарий переписан |
+| A-05 | Info | История аудитов заканчивалась на v16/tx v3 и 889 тестах; бриф был ещё старше | **исправлено**: этот раздел, актуальные числа, строки FORMAT/CHANGELOG для v18-v20 |
+| A-06 | Info | Стенд в брифе использовал удалённый `chain=` из tx v3 | **исправлено в брифе**: `chain_id`, tx v4 |
+
+**Проверено на HEAD после правок:** test_zero_trust 960/960, attack_suite
+21/21, test_secure 15/15, test_imports 5/5, test_architecture PASS
+(2382/19), test_types PASS, test_logs/test_docs PASS, light_client 25/25,
+test_audit_repro 33/33, `check_project --no-cp2k` **PASS=22 WARN=0 FAIL=0**.
+
