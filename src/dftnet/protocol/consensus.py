@@ -32,7 +32,13 @@ import re
 # had the same txid for their coinbases, and a transfer signed on one chain was
 # valid on the other (audit 6e0b05f, M-01). The field set changed, so the version
 # did too.
-BLOCK_VERSION = 18
+# v19: the policy schema refuses `or` directly inside `or`. The witness carries
+# one branch index per input, so `or{or{a,b},c}` had no valid witness: the wallet
+# built a transaction that the same node refused, and money sent to such an
+# output stayed locked (audit repro audit_nested_or.py). Such a policy is
+# `or{a,b,c}` written the long way. No header field changed; the rules did, so
+# the version does too.
+BLOCK_VERSION = 19
 GEOM_VERSION = 3
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev

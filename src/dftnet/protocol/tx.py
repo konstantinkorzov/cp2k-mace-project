@@ -160,6 +160,15 @@ def policy_problems(policy, depth: int = 0) -> list[str]:
                     f"{consensus.POLICY_MAX_BRANCHES}"]
         problems = []
         for idx, branch in enumerate(branches):
+            # Two branch indices on one path cannot be expressed: the witness has
+            # one `branch`, and `or{or{a,b},c}` needs one for the outer and one
+            # for the inner `or`. Such a policy is equivalent to a flat `or`
+            # (`or{a,b,c}`) - refused so that money sent to it is never locked
+            # (audit repro audit_nested_or.py).
+            if isinstance(branch, dict) and branch.get("type") == "or":
+                problems.append(f"policy or[{idx}]: or inside or - flatten it "
+                                f"(one input carries one branch index)")
+                continue
             for p in policy_problems(branch, depth + 1):
                 problems.append(f"policy or[{idx}]: {p}")
         return problems[:4]
@@ -261,17 +270,44 @@ def _policy_uses_hashlock(policy) -> bool:
     return False
 
 
+def _policy_uses_or(policy) -> bool:
+    """Is there an `or` anywhere on the paths of this policy?
+
+    The witness carries ONE branch index per input, and it belongs to the `or`
+    of the chosen path - which may sit under a timelock/hashlock wrapper
+    (`timelock{or{a,b}}`). An `or` directly inside an `or` is refused by
+    `policy_problems`, so at most one `or` can be reached and a single index is
+    unambiguous (audit repro audit_policies2.py / audit_nested_or.py: such
+    outputs used to be accepted by the schema and then unspendable).
+    """
+    if not isinstance(policy, dict):
+        return False
+    kind = policy.get("type")
+    if kind == "or":
+        return True
+    if kind in ("timelock", "hashlock"):
+        return _policy_uses_or(policy.get("inner"))
+    return False
+
+
 def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
                      top: bool = True) -> tuple[list[str], int]:
-    """Checks input signatures against the policy. Returns (problems, errors)."""
+    """Checks input signatures against the policy. Returns (problems, errors).
+
+    `branch` in the input is the index chosen at the `or` of this path; it is
+    read at the `or` node even when that node sits under a timelock or a
+    hashlock, so those wrappers do not make an output unspendable. A policy
+    without any reachable `or` must not carry the field at all.
+    """
     if not isinstance(policy, dict):
         return ["input: no policy"], 0
     kind = policy.get("type")
     if top:
-        # Extra fields are a sign of confusion (branch for non-or, preimage without
-        # hashlock): such input must not enter a block, otherwise witness bloats.
-        if "branch" in inp and kind != "or":
-            return ["branch given, but the policy is not or"], 0
+        # Extra fields are a sign of confusion (branch for a policy without an or,
+        # preimage without hashlock): such input must not enter a block, otherwise
+        # witness bloats.
+        if "branch" in inp and not _policy_uses_or(policy):
+            return ["branch given, but the policy has no or"], 0
         if "preimage" in inp and not _policy_uses_hashlock(policy):
             return ["preimage given, but the policy has no hashlock"], 0
     if kind == "timelock":

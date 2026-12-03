@@ -59,9 +59,12 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
         pre = (secrets or {}).get(digest)
         if not pre:
             raise ValueError("hashlock: no preimage for this hash")
-        entries, _b, _p = _witness_for(policy.get("inner") or {}, signer, msg,
-                                       addresses, height, secrets)
-        return entries, None, pre
+        entries, branch, _p = _witness_for(policy.get("inner") or {}, signer,
+                                           msg, addresses, height, secrets)
+        # The branch of an `or` under the hashlock is this input's branch index:
+        # dropping it made `hashlock{or{a,b}}` unspendable (audit repro
+        # audit_policies2.py).
+        return entries, branch, pre
     if kind == "or":
         for idx, branch in enumerate(policy.get("branches") or []):
             if not policy_spendable(branch, addresses, height, secrets):
@@ -71,6 +74,8 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
                                                 height, secrets)
             except ValueError:
                 continue
+            # `_b` is always None: an `or` inside an `or` is refused by the
+            # schema, so this is the only branch index of the path.
             return entries, idx, pre
         raise ValueError("or: no branch is available")
     if kind == "m_of_n":
