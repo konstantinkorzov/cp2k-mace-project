@@ -99,7 +99,7 @@ TEMPLATE = """&GLOBAL
   PROJECT {project}
   RUN_TYPE {run_type}
   PRINT_LEVEL {print_level}
-&END GLOBAL
+{diag_line}&END GLOBAL
 
 &FORCE_EVAL
   METHOD Quickstep
@@ -454,6 +454,13 @@ def render_cp2k_input(
         ot_extra += f"        LINESEARCH {linesearch}\n"
 
     cell_size = resolve_cell_size(coords, cfg)
+    library = str(cfg.get("diag_library")
+                  or os.environ.get("CP2K_DIAG_LIBRARY") or "").strip()
+    diag_line = ""
+    if library:
+        if not re.fullmatch(r"[A-Za-z_]+", library):
+            raise ValueError(f"invalid diagonalization library: {library!r}")
+        diag_line = f"  PREFERRED_DIAG_LIBRARY {library}\n"
 
     return TEMPLATE.format(
         project=project,
@@ -479,6 +486,7 @@ def render_cp2k_input(
         multiplicity_line=multiplicity_line,
         element=element,
         potential=potential,
+        diag_line=diag_line,
     )
 
 
@@ -1190,8 +1198,8 @@ def _emit(cfg: dict, text: str):
         print(text, flush=True)
 
 
-def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
-                           kill_info: dict | None = None):
+def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
+                   kill_info: dict | None = None):
     """
     Returns (is_cp2k_error, returncode).
     - returncode > 0: CP2K internal error (mark the structure as failed).
@@ -1391,6 +1399,53 @@ def calculate_isolated_atom_energy(cfg: dict):
 
 
 # ---------- High-level API ----------
+_ELPA_CRASH = "Setting real_kernel for ELPA failed"
+
+
+def _elpa_failed(out_file: str) -> bool:
+    """True when this build's ELPA kernel broke and CP2K died in the setup."""
+    try:
+        with open(out_file, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if _ELPA_CRASH in line:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _with_diag_library(inp_file: str, library: str) -> str | None:
+    """A copy of the input that pins the diagonalisation library, or None."""
+    try:
+        text = open(inp_file, "r", encoding="utf-8").read()
+    except OSError:
+        return None
+    if "PREFERRED_DIAG_LIBRARY" in text or "&GLOBAL\n" not in text:
+        return None
+    alt = inp_file + ".alt"
+    with open(alt, "w", encoding="utf-8") as f:
+        f.write(text.replace("&GLOBAL\n",
+                             f"&GLOBAL\n  PREFERRED_DIAG_LIBRARY {library}\n", 1))
+    return alt
+
+
+def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
+                           kill_info: dict | None = None):
+    """One CP2K run, with a SCALAPACK retry when this build's ELPA crashes.
+
+    The library is an execution setting: it changes the path, not the
+    converged numbers. A build whose ELPA kernel fails on some matrix sizes
+    (both shipped images do) must not turn that into a task failure.
+    """
+    is_error, rc = _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg, kill_info)
+    if rc != 0 and _elpa_failed(out_file):
+        alt = _with_diag_library(inp_file, "SCALAPACK")
+        if alt:
+            _emit(cfg, "    ! ELPA failed in this build; retrying with SCALAPACK")
+            return _run_cp2k_once(alt, out_file, timeout, workdir, cfg, kill_info)
+    return is_error, rc
+
+
 def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,
                      cfg: dict, gap_ev=None, mag_moment=None,
                      e_binding_per_atom=None, e_isolated_atom=None,

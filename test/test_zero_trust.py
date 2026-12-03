@@ -1885,6 +1885,43 @@ def audit3_tests():
         check("v21: the worker runs E_iso on the atomic reference",
               bool(seen_worker) and seen_worker[0]["charge"] == 0
               and seen_worker[0]["multiplicity"] == 3, seen_worker[:1])
+        # ELPA crashes on some matrix sizes in both shipped builds; the
+        # library is execution, so the run retries once with SCALAPACK.
+        elpa_calls = []
+        old_once = cp2k_runner._run_cp2k_once
+
+        def fake_once(inp, out, timeout, workdir, cfg, kill_info=None):
+            elpa_calls.append(inp)
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(" *** WARNING in fm/cp_fm_elpa.F:518 :: "
+                        "Setting real_kernel for ELPA failed ***\n")
+            return True, 1
+
+        cp2k_runner._run_cp2k_once = fake_once
+        try:
+            elpa_inp = os.path.join(tmp, "elpa.inp")
+            with open(elpa_inp, "w", encoding="utf-8") as f:
+                f.write("&GLOBAL\n  PROJECT e\n&END GLOBAL\n")
+            cp2k_runner.run_cp2k_with_live_log(
+                elpa_inp, os.path.join(tmp, "elpa.out"), 5, tmp,
+                {"verbose_cp2k": False})
+        finally:
+            cp2k_runner._run_cp2k_once = old_once
+        check("ELPA crash: one retry with SCALAPACK",
+              len(elpa_calls) == 2 and elpa_calls[1].endswith(".alt"),
+              elpa_calls)
+        check("ELPA crash: the retry pins SCALAPACK",
+              len(elpa_calls) == 2
+              and "PREFERRED_DIAG_LIBRARY SCALAPACK"
+              in open(elpa_calls[1], encoding="utf-8").read())
+        os.environ["CP2K_DIAG_LIBRARY"] = "SCALAPACK"
+        try:
+            diag_txt = cp2k_runner.render_cp2k_input(
+                "t", [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)], app_cfg)
+        finally:
+            os.environ.pop("CP2K_DIAG_LIBRARY", None)
+        check("the diagonalization library is an execution setting",
+              "PREFERRED_DIAG_LIBRARY SCALAPACK" in diag_txt)
         for bad_cfg, name in (
             ({"element": "Cu", "potential": "GTH; &END"}, "potential injection"),
             ({"element": "../../etc", "potential": "GTH-PBE-q11"}, "system name with .."),
