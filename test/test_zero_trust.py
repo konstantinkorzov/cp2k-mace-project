@@ -1800,6 +1800,13 @@ def audit3_tests():
         cp2k_runner.verify_state_from_wfn = fake_verify
         with open(bpath, "rb") as f:
             block_bytes = f.read()
+        # L-01: a branch block may cover a seq we already have - the branch
+        # pass must verify it, not refuse it ("already exists"). Live reorg
+        # (2026-12-03) died here, so B never switched to A's longer chain.
+        ok_branch, why_branch = main._peer_wiring().check_branch_block(
+            "http://127.0.0.1:1", 1, chain.ZERO_HASH, block_bytes)
+        check("L-01: a branch block may replace a seq we already have",
+              ok_branch, why_branch[:2])
         os.remove(bpath)     # a "foreign" block arrives on an empty chain
         ok, why = accept_peer("http://127.0.0.1:1", 1,
                                           chain.ZERO_HASH, block_bytes)
@@ -2180,6 +2187,15 @@ def audit14_tests():
         app_cfg["peers"] = ["http://dead-peer:8000"]
         main.sync_all_peers()
         check("M-01: a quarantined peer is not polled", not called, called)
+        # L-02: `errors` may be an empty list; indexing it used to raise
+        # IndexError and kill the sync thread (live probe 2026-12-03).
+        main.sync_from_peer = lambda p: {"ok": False, "accepted": 0,
+                                         "errors": []}
+        app_cfg["peers"] = ["http://empty-errors:8000"]
+        res_sync = main.sync_all_peers()
+        check("L-02: an empty errors list does not raise",
+              len(res_sync) == 1, res_sync)
+        bad_peers.pop("http://empty-errors:8000", None)
     finally:
         main.sync_from_peer = old_sync
         app_cfg["peers"] = saved_peers

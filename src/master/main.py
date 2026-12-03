@@ -1911,7 +1911,7 @@ def sync_all_peers() -> list[dict]:
             continue
         # Failure - quarantine, so as not to hammer the address every cycle and
         # not to flood the log.
-        _bad_peer(peer, f"sync: {res.get('errors', ['no blocks'])[0]}")
+        _bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")
     return out
 
 

@@ -110,7 +110,12 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         if bad_numbers:
             ctx.bad_peer(peer, bad_numbers[0])
             return False, bad_numbers[:3]
-        if any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
+        # Only the WRITE path may not overwrite a block we have. Branch mode
+        # (write=False) verifies exactly the block that will replace ours:
+        # refusing it here made every reorg with an overlapping seq fail
+        # (live probe 2026-12-03, L-01); the apply step below re-checks
+        # under the chain lock, after the rollback.
+        if write and any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
             return False, [f"a block with seq {seq} already exists"]
 
         blob_path = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
