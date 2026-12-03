@@ -554,14 +554,12 @@ src/entrypoints/     # тонкие запускалки
       `main._submit_ready` → `submit.accept_ready`; удалены `_ready_key_from`
       (обёртка) и 5 алиасов `state.ready_*` — `main` 4666 строк, обёрток 22,
       алиасов 18.
-- [ ] Осталось на контекст: `_accept_peer_block` — **частично** (коммит 7acc3d2):
-      вынесены `acceptance.peer_recompute` (blob + species + вызов прогона) и
-      `blocks.write_peer_block` (атомарная запись), сам CP2K-вызов — `_peer_run`
-      в `main` (слот + peer-бюджет). Функция 144 → 108 строк.
-      Полный уход из `main` **блокирован API тестов**: `main._accept_peer_block`
-      зовут 11 раз; без адаптера (обёртки) это требует контекста на стороне
-      тестов, т.е. дублирования 13 полей — решать вместе с `app.py`.
-      baseline: main 4654, max 139, doc 100%, ann 61%.
+- [x] `_accept_peer_block` закрыт: тесты его больше не зовут (запись «11 раз»
+      устарела), обёртка удалена — `sync_from_peer` передаёт
+      `lambda p, s, h, b: _peer_wiring().accept(...)`. Проводка по-прежнему
+      собирается на каждый блок, чтобы подмена `_fetch_blob`/`_bad_peer`
+      в тестах действовала сразу. main 2382 → 2377, обёрток 19 → 18;
+      baseline обновлён.
 
 **P3. Дешёвые усилители для агента.**
 - [x] `doc/en/ARCHITECTURE.md` + `doc/ru/ARCHITECTURE.md`: карта «где менять X»,
@@ -582,11 +580,12 @@ src/entrypoints/     # тонкие запускалки
       `import main`); `config.json`, `elements.json`, `locales` читаются на месте.
       Выигрыш — один источник правды, а не скорость (17–18 с в обоих вариантах).
 - [ ] Разбить крупные модули: `worker/cp2k.py` (1659, было 1958),
-      `worker/runner.py` (1092), `chain/index.py` (794), `wallet/core.py` (672),
-      `wallet/web.py` (656). Первый шаг: наблюдаемые (`PROPS_VERSION`,
-      парсеры лога, `collect_physical_props`) вынесены в
-      `worker/observables.py` (321 строка); `cp2k` реэкспортирует публичные
-      имена, `master/blocks.py` по-прежнему берёт `PROPS_VERSION` через него.
+      `worker/runner.py` (993, было 1092), `chain/index.py` (794),
+      `wallet/core.py` (672), `wallet/web.py` (656). Сделано: наблюдаемые
+      (`PROPS_VERSION`, парсеры лога, `collect_physical_props`) →
+      `worker/observables.py`; поиск живых мастеров и gossip →
+      `worker/masters.py` (HTTP-клиент передаётся аргументом, глобальный
+      `CLIENT` остался в runner). `cp2k` реэкспортирует публичные имена.
 - [x] Кадровый конвейер в модуле (**сделано**, коммит 90ba3ac):
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.

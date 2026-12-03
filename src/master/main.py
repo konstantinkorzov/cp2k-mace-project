@@ -1600,12 +1600,6 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     return wiring
 
 
-def _accept_peer_block(peer: str, seq: int, head: str,
-                       block_bytes: bytes) -> tuple[bool, list[str]]:
-    """Checks a foreign block locally (see dftnet.master.peer_blocks)."""
-    return _peer_wiring().accept(peer, seq, head, block_bytes)
-
-
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     """Switch to a peer branch (see dftnet.master.sync): hashes, physics, apply."""
     peer = _normalize_peer(peer)
@@ -1642,7 +1636,8 @@ def sync_from_peer(peer: str) -> dict:
         peer, cfg=CONFIG, client=_peer_client,
         fetch_block=lambda p, s: peer_http.fetch_block(
             p, s, limit_bytes=_block_max_bytes()),
-        accept_block=_accept_peer_block, verify_budget_error=_PeerVerifyBudget,
+        accept_block=lambda p, s, h, b: _peer_wiring().accept(p, s, h, b),
+        verify_budget_error=_PeerVerifyBudget,
         local_head=_local_head, bad_peer=_bad_peer,
         prune_mempool=_prune_mempool, sync_stage=_sync_stage,
         reorg_from_peer=reorg_from_peer,
