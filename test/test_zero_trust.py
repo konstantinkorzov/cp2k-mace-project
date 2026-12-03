@@ -6151,12 +6151,12 @@ def gossip_tests():
                     return _Resp(200, {"masters": ["http://fresh:8000"]})
                 return _Resp(404, {})
 
-        saved_http = worker._http
-        worker._http = lambda: _Http()
         worker._MASTER_STATE.clear()
         try:
             ms = ["http://m1:8000", "http://dead:8000"]
-            worker.refresh_masters(ms, logging.getLogger("g"))
+            # The client is injected: discovery lives in worker/masters.py
+            # and no longer reaches for the process-wide runner._http.
+            worker.refresh_masters(ms, logging.getLogger("g"), _Http())
             check("gossip: the worker moved a live master up",
                   ms[0] == "http://m1:8000", ms)
             check("gossip: the worker added a master via get_masters",
@@ -6166,7 +6166,7 @@ def gossip_tests():
                   "http://m1:8000" in alive and "http://dead:8000" not in alive,
                   alive)
         finally:
-            worker._http = saved_http
+            worker._MASTER_STATE.clear()
     finally:
         peer_http.is_master = saved_promote
         main._ask_get_masters = saved_ask

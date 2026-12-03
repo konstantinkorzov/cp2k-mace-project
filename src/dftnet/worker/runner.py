@@ -30,11 +30,21 @@ import time
 import numpy as np
 import requests
 
-from ..core import identity, netpolicy
+from ..core import identity
 from ..core.paths import project_root
 from ..protocol import consensus
 from ..wallet import store as wallet_store
 from . import cp2k as cp2k_runner
+
+# _MASTER_STATE is the same dict object masters.py uses: tests clear it to
+# reset liveness, and they reach it through this module (historical name).
+from .masters import (  # noqa: F401
+    _MASTER_STATE,
+    PEER_REFRESH_SEC,
+    _masters_list,
+    alive_masters,
+    refresh_masters,
+)
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
 
@@ -45,13 +55,6 @@ CLIENT = None
 def _http():
     """Client for master requests: encrypted when configured."""
     return CLIENT if CLIENT is not None else requests
-PEER_REFRESH_SEC = 60    # how often to ping masters and refresh the list
-MAX_MASTERS = 32         # how many master addresses the worker keeps
-# Below this number of live masters the worker asks them for more
-# (get_masters): the worker is a client without a port, it cannot learn
-MIN_ALIVE_MASTERS = int(os.environ.get("WORKER_MIN_ALIVE_MASTERS") or 3)
-MASTER_ALIVE_SEC = int(os.environ.get("WORKER_MASTER_ALIVE_SEC") or 180)
-GOSSIP_PER_MASTER = 8    # how many addresses to ask one master for
 HEARTBEAT_SEC = 30       # how often to tell the master "I am alive" (also during a run)
 
 # Project root is found by a marker file (repo and sandbox layouts).
@@ -507,141 +510,6 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     return True, data
 
 
-_MASTER_STATE: dict[str, dict] = {}
-
-
-def _master_is_alive(url: str, now: float | None = None) -> bool:
-    now = time.time() if now is None else now
-    st = _MASTER_STATE.get(str(url)) or {}
-    last = float(st.get("last_ok") or 0.0)
-    return bool(last) and (now - last) <= MASTER_ALIVE_SEC
-
-
-def alive_masters(masters: list[str], limit: int = GOSSIP_PER_MASTER) -> list[str]:
-    """Live masters (fresh first) - for the gossip field in a submission."""
-    now = time.time()
-    alive = [u for u in masters if _master_is_alive(u, now)]
-    alive.sort(key=lambda u: -float(
-        (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
-    return alive[:limit]
-
-
-def refresh_masters(masters: list[str], logger) -> list[str]:
-    """Pings masters, lifts live ones to the top and gets new ones via
-    get_masters when too few are alive.
-
-    The worker does not listen on a port: it can learn about other masters only
-    by asking those it already knows.
-    """
-    from concurrent.futures import ThreadPoolExecutor
-
-    now = time.time()
-
-    def ping(url):
-        try:
-            r = _http().get(url.rstrip("/") + "/chain/height", timeout=5)
-            ok = r.status_code == 200
-        except Exception:  # noqa: BLE001
-            ok = False
-        return url, ok
-
-    alive = []
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(masters)))) as ex:
-        for url, ok in ex.map(ping, masters):
-            st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
-            if ok:
-                st["last_ok"] = now
-                st["fails"] = 0
-                alive.append(url)
-            else:
-                st["fails"] = int(st.get("fails") or 0) + 1
-    alive.sort(key=lambda u: -float(
-        (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
-    dead = [u for u in masters if u not in alive]
-    ordered = alive + dead
-    if ordered != masters:
-        masters[:] = ordered
-    added = []
-    if len(alive) < MIN_ALIVE_MASTERS:
-        sources = alive or list(masters)[:2]
-        for src in sources:
-            urls = []
-            try:
-                r = _http().get(src.rstrip("/") + "/get_masters", timeout=5,
-                                params={"limit": GOSSIP_PER_MASTER})
-                if r.status_code == 200:
-                    urls = list((r.json() or {}).get("masters") or [])
-                else:
-                    r = _http().get(src.rstrip("/") + "/peers", timeout=5)
-                    urls = list((r.json() or {}).get("peers") or [])
-            except Exception:  # noqa: BLE001
-                continue
-            for raw in urls:
-                u = str(raw).strip().rstrip("/")
-                if (not u or u in masters or u in added
-                        or len(masters) + len(added) >= MAX_MASTERS):
-                    continue
-                if not netpolicy.url_allowed(u):
-                    logger.warning(f"Rejected master address from gossip: {u!r}")
-                    continue
-                added.append(u)
-    if added:
-        masters.extend(added)
-        logger.info(f"Learned new masters: {', '.join(added)}")
-    if dead:
-        logger.info(f"Masters did not answer: {', '.join(dead)}")
-    return added
-
-
-def discover_peers(masters: list[str], logger) -> list[str]:
-    """
-    Address exchange with masters (as in p2p): ask every known master for its
-    peer list and add unknown addresses - to be able to switch when the main
-    master is busy or unreachable.
-    """
-    added = []
-    for url in list(masters):
-        try:
-            r = requests.get(url.rstrip("/") + "/peers", timeout=5)
-            if r.status_code != 200:
-                # old master: the peer list was only in the admin API
-                r = requests.get(url.rstrip("/") + "/admin/peers", timeout=5)
-            if r.status_code != 200:
-                continue
-            for peer in (r.json().get("peers") or []):
-                u = str(peer).strip().rstrip("/")
-                if not u or u in masters or len(masters) >= MAX_MASTERS:
-                    continue
-                # The address came from a foreign node and the request is made by us:
-                # non-http(s) schemes and link-local/metadata are rejected (audit 8, M4).
-                if not netpolicy.url_allowed(u):
-                    logger.warning(f"Rejected master address from gossip: {u!r}")
-                    continue
-                masters.append(u)
-                added.append(u)
-        except Exception:  # noqa: BLE001
-            continue
-    if added:
-        logger.info(f"Learned new master addresses: {', '.join(added)}")
-    return added
-
-
-def _masters_list(base_url: str, extra: list[str] | None) -> list[str]:
-    """Master list: WORKER_MASTERS + --master, otherwise the main one."""
-    raw = []
-    env = os.environ.get("WORKER_MASTERS", "")
-    raw += [x.strip() for x in env.split(",") if x.strip()]
-    raw += [x.strip() for x in (extra or []) if x.strip()]
-    raw = [u.rstrip("/") for u in raw if u]
-    if not raw:
-        raw = [base_url.rstrip("/")]
-    out = []
-    for u in raw:
-        if u not in out:
-            out.append(u)
-    return out
-
-
 def _check_reward_in_chain(url: str, height, address: str, logger):
     """How many coins of block height actually went to the worker address.
 
@@ -991,7 +859,7 @@ def main():
             try:
                 if time.time() - last_peer_refresh > PEER_REFRESH_SEC:
                     last_peer_refresh = time.time()
-                    refresh_masters(masters, logger)
+                    refresh_masters(masters, logger, _http())
 
                 url, rec, task, statuses = _fetch_task(
                     masters, worker_name, pubkey_hash, public_key, wallet,
