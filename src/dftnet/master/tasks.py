@@ -14,6 +14,8 @@ Counting:
 import os
 import secrets
 import time
+from dataclasses import dataclass
+from typing import Callable
 
 from ..core import log
 
@@ -27,6 +29,28 @@ def mark_as_failed(struct_id: str, filepath: str | None) -> None:
         os.makedirs(parent, exist_ok=True)
     with open(filepath, "a", encoding="utf-8") as f:
         f.write(f"{struct_id}\n")
+
+
+@dataclass(frozen=True)
+class ExpiryPolicy:
+    """When a task is lost, and what happens to it.
+
+    One object instead of six arguments on every call: the watchdog, the routes
+    and the tests get the same policy, and a half-wired call (one limit passed,
+    another forgotten) is impossible. `timeout` is a callable, because the hard
+    limit is read from config.json and may change on reload.
+    """
+
+    lease_sec: float
+    timeout: Callable[[], float]
+    failed_ids_file: str | None
+    max_attempts: int
+    max_soft: int
+    trf: Callable[..., str]
+
+    def expire(self, tasks: "TaskPolicy", now: float | None = None) -> list:
+        """Expire the tasks of one book with this policy."""
+        return tasks.expire(now, policy=self)
 
 
 class TaskPolicy:
@@ -118,17 +142,22 @@ class TaskPolicy:
 
     # ---------------- expiry ----------------
 
-    def expire(self, now: float | None, *, lease_sec: float, timeout: float,
-               failed_ids_file: str | None, max_attempts: int, max_soft: int,
-               trf) -> list:
+    def expire(self, now: float | None, *, policy: "ExpiryPolicy") -> list:
         """
         Returns tasks nobody can answer for any more:
 
-            * the worker is silent longer than lease_sec (no heartbeat) -
+            * the worker is silent longer than the lease (no heartbeat) -
               normal path; the task returns in ~3 minutes, not in a day;
-            * a task hangs longer than timeout - fallback safeguard.
+            * a task hangs longer than the hard timeout - fallback safeguard.
+
+        The limits and the file come in one `ExpiryPolicy` object: the master
+        builds it once, so a test or the watchdog cannot pass half of the
+        policy (TODO: `_expire_tasks` was exactly that half-wired wrapper).
         """
         state = self.state
+        lease_sec = float(policy.lease_sec)
+        timeout = float(policy.timeout())
+        trf = policy.trf
         expired = []
         now = now if now is not None else time.time()
         with state.task_queue_lock:
@@ -146,7 +175,8 @@ class TaskPolicy:
                           event="task.watchdog", level="warn", task=sid,
                           worker=info["worker_id"])
                 self.requeue_or_fail(info["task"], reason, requeue_always=hard,
-                                     failed_ids_file=failed_ids_file,
-                                     max_attempts=max_attempts, max_soft=max_soft)
+                                     failed_ids_file=policy.failed_ids_file,
+                                     max_attempts=policy.max_attempts,
+                                     max_soft=policy.max_soft)
                 expired.append(sid)
         return expired

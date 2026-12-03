@@ -376,8 +376,11 @@ ATOM_SCHEDULE = consensus.ATOM_SCHEDULE
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
 # The pending queue: stage rebuild and refill (see master.taskqueue).
 _QUEUE = taskqueue.TaskQueue(_STATE, chain_mod, _RUN_TAG)
-# Leases, attempts and bans (see master.tasks).
-_TASKS = task_policy.TaskPolicy(_STATE)
+_TASKS = task_policy.TaskPolicy(_STATE)  # leases, attempts, bans
+EXPIRY = task_policy.ExpiryPolicy(  # one policy: watchdog, routes, tests
+    lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout,
+    failed_ids_file=CONFIG["failed_ids_file"], max_attempts=MAX_TASK_ATTEMPTS,
+    max_soft=MAX_SOFT_ATTEMPTS, trf=trf)
 
 
 def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
@@ -1007,10 +1010,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
 
 def _expire_tasks(now: float | None = None) -> list[str]:
     """Returns tasks nobody can answer for any more (see master.tasks.expire)."""
-    return _TASKS.expire(now, lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout(),
-                         failed_ids_file=CONFIG["failed_ids_file"],
-                         max_attempts=MAX_TASK_ATTEMPTS,
-                         max_soft=MAX_SOFT_ATTEMPTS, trf=trf)
+    return EXPIRY.expire(_TASKS, now)
 
 
 def _forget_dead_workers(now: float | None = None) -> list[str]:
