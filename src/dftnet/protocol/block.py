@@ -10,6 +10,7 @@ import re
 import time
 from datetime import datetime
 
+from ..core import reasons as rc
 from . import consensus, wire  # noqa: F401 - re-exported by dftnet.chain
 from .consensus import BLOCK_VERSION
 from .hashing import block_id_of
@@ -89,23 +90,26 @@ def tx_shape_problems(tx) -> list[str]:
     must cost one comparison and a log line, nothing else.
     """
     if not isinstance(tx, dict):
-        return ["tx is not an object"]
+        return [rc.problem(rc.TX_SHAPE, "tx is not an object")]
     if tx.get("type") not in ("transfer", "coinbase"):
-        return [f"unknown transaction type {tx.get('type')!r}"]
+        return [rc.problem(rc.TX_SHAPE,
+                           f"unknown transaction type {tx.get('type')!r}")]
     problems = []
     for key in ("inputs", "outputs"):
         if not isinstance(tx.get(key), list):
-            problems.append(f"{key} is not a list")
+            problems.append(rc.problem(rc.TX_SHAPE, f"{key} is not a list"))
     if problems:
         return problems
     if tx.get("version") != consensus.TX_VERSION:
-        problems.append(f"version {tx.get('version')!r} != "
-                        f"{consensus.TX_VERSION}")
+        problems.append(rc.problem(
+            rc.TX_SHAPE,
+            f"version {tx.get('version')!r} != {consensus.TX_VERSION}"))
     allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
         (TX_ALLOWED_KEYS - {"height"})
     extra = set(tx) - allowed - {"_file"}
     if extra:
-        problems.append(f"unknown transaction fields: {sorted(extra)}")
+        problems.append(rc.problem(rc.TX_SHAPE,
+                                   f"unknown transaction fields: {sorted(extra)}"))
     for i in tx.get("inputs") or []:
         if isinstance(i, dict):
             extra_i = set(i) - TX_INPUT_KEYS
@@ -139,8 +143,10 @@ def tx_shape_problems(tx) -> list[str]:
                 problems.append(f"unknown output fields: {sorted(extra_o)}")
     chain_id = tx.get("chain_id")
     if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
-        problems.append(f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a "
-                        f"chain identity (not the element name)")
+        problems.append(rc.problem(
+            rc.TX_CHAIN,
+            f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity "
+            f"(not the element name)"))
     return problems
 
 
@@ -250,45 +256,60 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if keys != HEADER_FIELDS:
         missing = sorted(HEADER_FIELDS - keys)
         extra = sorted(keys - HEADER_FIELDS)
-        problems.append(f"header field set violated: missing {missing}, extra {extra}")
+        problems.append(rc.problem(
+            rc.BLOCK_HEADER_FIELDS,
+            f"header field set violated: missing {missing}, extra {extra}"))
 
     if type(header.get("version")) is not int or header["version"] != BLOCK_VERSION:
-        problems.append(f"version {header.get('version')!r} != {BLOCK_VERSION}")
+        problems.append(rc.problem(
+            rc.BLOCK_VERSION, f"version {header.get('version')!r} != {BLOCK_VERSION}"))
 
     seq = header.get("seq")
     if type(seq) is not int or seq < 1:
-        problems.append(f"seq {seq!r} is not an integer >= 1")
+        problems.append(rc.problem(rc.BLOCK_SEQ,
+                                   f"seq {seq!r} is not an integer >= 1"))
     elif expected_seq is not None and seq != expected_seq:
-        problems.append(f"seq {seq} != expected {expected_seq}")
+        problems.append(rc.problem(rc.BLOCK_SEQ,
+                                   f"seq {seq} != expected {expected_seq}"))
 
     system = header.get("system")
     if not isinstance(system, str) or not SYSTEM_RE.match(system):
-        problems.append(f"system {system!r} is not a slug ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$")
+        problems.append(rc.problem(
+            rc.BLOCK_SYSTEM,
+            f"system {system!r} is not a slug ^[A-Za-z][A-Za-z0-9._-]{{0,63}}$"))
     elif expected_system is not None and system != expected_system:
-        problems.append(f"block system {system} != {expected_system}")
+        problems.append(rc.problem(rc.BLOCK_SYSTEM,
+                                   f"block system {system} != {expected_system}"))
 
     # v18: the chain's own identity. Its VALUE is not checked here (block 1 sets
     # it); only the form is, plus "every block after the first repeats block 1"
     # in verify_chain/_verify_block, which need the chain to compare against.
     chain_id = header.get("chain_id")
     if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
-        problems.append(f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a "
-                        f"chain identity")
+        problems.append(rc.problem(
+            rc.BLOCK_CHAIN_ID,
+            f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity"))
 
     n_atoms = header.get("n_atoms")
     if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
-        problems.append(f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}")
+        problems.append(rc.problem(
+            rc.BLOCK_SCHEDULE,
+            f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}"))
     elif expected_n_atoms is not None:
         # v17: a harder block (one atom more) is accepted; anything else is not.
         if n_atoms not in (int(expected_n_atoms), int(expected_n_atoms) + 1):
-            problems.append(f"n_atoms {n_atoms} != schedule {expected_n_atoms} "
-                            f"(at most one atom more is allowed)")
+            problems.append(rc.problem(
+                rc.BLOCK_SCHEDULE,
+                f"n_atoms {n_atoms} != schedule {expected_n_atoms} "
+                f"(at most one atom more is allowed)"))
 
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
-        problems.append("composition is not a non-empty object")
+        problems.append(rc.problem(rc.BLOCK_COMPOSITION,
+                                   "composition is not a non-empty object"))
     elif len(comp) > 20:
-        problems.append("composition: more than 20 elements")
+        problems.append(rc.problem(rc.BLOCK_COMPOSITION,
+                                   "composition: more than 20 elements"))
     else:
         total = 0
         for sym, cnt in comp.items():
@@ -301,7 +322,10 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         if type(n_atoms) is int and total:
             # composition is the formula unit (Cu:1, Al2O3:5); n_atoms is a multiple of it
             if n_atoms % total:
-                problems.append(f"n_atoms {n_atoms} is not a multiple of the formula ({total} atoms)")
+                problems.append(rc.problem(
+                    rc.BLOCK_SCHEDULE,
+                    f"n_atoms {n_atoms} is not a multiple of the formula "
+                    f"({total} atoms)"))
             elif (expected_n_atoms is None and type(seq) is int and seq >= 1
                   and type(n_atoms) is int
                   and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
@@ -311,8 +335,9 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                 # not of height alone.
                 want = consensus.expected_n_atoms(seq - 1, total)
                 if n_atoms != want:
-                    problems.append(
-                        f"n_atoms {n_atoms} != schedule {want} for height {seq}")
+                    problems.append(rc.problem(
+                        rc.BLOCK_SCHEDULE,
+                        f"n_atoms {n_atoms} != schedule {want} for height {seq}"))
 
     # System chemistry is in the header (v9), hence in block_id: the same
     # element with another basis or potential is another chain, not "the same block".
@@ -323,16 +348,21 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     # settings would compute different systems as one "block" (audit 10, M1).
     charge = header.get("charge")
     if type(charge) is not int or not -20 <= charge <= 20:
-        problems.append(f"charge {charge!r} is not an integer -20..20")
+        problems.append(rc.problem(rc.BLOCK_CHARGE,
+                                   f"charge {charge!r} is not an integer -20..20"))
     mult = header.get("multiplicity")
     if type(mult) is not int or mult < 1:
-        problems.append(f"multiplicity {mult!r} is not an integer >= 1")
+        problems.append(rc.problem(rc.BLOCK_MULTIPLICITY,
+                                   f"multiplicity {mult!r} is not an integer >= 1"))
     elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
-        problems.append(f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}")
+        problems.append(rc.problem(
+            rc.BLOCK_MULTIPLICITY,
+            f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}"))
 
     dim = header.get("dim")
     if type(dim) is not int or dim not in consensus.DIM_CYCLE:
-        problems.append(f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}")
+        problems.append(rc.problem(
+            rc.BLOCK_DIM, f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}"))
     elif type(seq) is int and seq >= 1:
         # v6: dimension is set by height, not by the master task counter.
         # v12: 2D is replaced by 3D if a flat cluster of this size does not fit the
@@ -345,23 +375,31 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                                             _header_diameter_value(header),
                                             fsize, n_atoms=expected_n_atoms)
         if dim != want_dim:
-            problems.append(f"dim {dim} != schedule {want_dim} for height {seq}")
+            problems.append(rc.problem(
+                rc.BLOCK_DIM,
+                f"dim {dim} != schedule {want_dim} for height {seq}"))
     # Diameter is a STRING with exactly DIAMETER_DECIMALS digits: "2.560". A JSON
     # number cannot keep a trailing zero, so 2.56 / 2.560 / 2 would give different
     # block_ids for the same block.
     diam = header.get("atom_diameter")
     if not isinstance(diam, str):
-        problems.append(f"atom_diameter {diam!r} is not a string "
-                        f"(need \"2.560\": a JSON number keeps no trailing zero)")
+        problems.append(rc.problem(
+            rc.BLOCK_DIAMETER,
+            f"atom_diameter {diam!r} is not a string "
+            f"(need \"2.560\": a JSON number keeps no trailing zero)"))
     elif not consensus.DIAMETER_RE.match(diam):
-        problems.append(f"atom_diameter {diam!r} needs the canonical spelling "
-                        f"\"<integer>.{consensus.DIAMETER_DECIMALS} digits\", "
-                        f"for example \"2.560\" (extra digits are dropped on write)")
+        problems.append(rc.problem(
+            rc.BLOCK_DIAMETER,
+            f"atom_diameter {diam!r} needs the canonical spelling "
+            f"\"<integer>.{consensus.DIAMETER_DECIMALS} digits\", "
+            f"for example \"2.560\" (extra digits are dropped on write)"))
     else:
         value = float(diam)
         if value < consensus.MIN_DIAMETER_ANG:
-            problems.append(f"atom_diameter {diam} A is below the physical minimum "
-                            f"{consensus.MIN_DIAMETER_ANG} A")
+            problems.append(rc.problem(
+                rc.BLOCK_DIAMETER,
+                f"atom_diameter {diam} A is below the physical minimum "
+                f"{consensus.MIN_DIAMETER_ANG} A"))
 
     prev = header.get("prev_id")
     if not isinstance(prev, str) or not SHA_RE.match(prev):
@@ -369,12 +407,13 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
 
     created_sec = parse_block_time(header.get("created_at"))
     if created_sec is None:
-        problems.append("created_at is not ISO 8601 UTC")
+        problems.append(rc.problem(rc.BLOCK_TIME,
+                                   "created_at is not ISO 8601 UTC"))
     elif time_window is not None:
         why = consensus.block_time_problem(created_sec, prev_sec=prev_time,
                                            window=time_window, now_sec=now_sec)
         if why:
-            problems.append(f"created_at: {why}")
+            problems.append(rc.problem(rc.BLOCK_TIME, f"created_at: {why}"))
 
     sha = header.get("state_sha256")
     if not isinstance(sha, str) or not SHA_RE.match(sha):

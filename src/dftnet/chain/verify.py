@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol.block import (
     STATE_PATH_RE,
@@ -78,6 +79,17 @@ def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
             "coinbase": tx.get("type") == "coinbase"}
 
 
+def _labelled(label: str, problems) -> list[str]:
+    """Prefix problems with the block label, keeping each problem's code.
+
+    The message format is exactly the old one (`"{label}: {p}"`); only the type
+    changes, from a plain `str` to a `Problem` that also carries `.code`, so a
+    test can ask for the reason without reading the text.
+    """
+    return [rc.problem(getattr(p, "code", rc.OK), f"{label}: {p}")
+            for p in problems or []]
+
+
 def _check_txs(txs: list[dict], utxo: dict, label: str,
                add_outputs: bool = False,
                height: int | None = None,
@@ -120,42 +132,53 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     for tx in txs:
         problems_before = len(problems)
         # Shape before any expensive checks: an unknown field is either garbage or
-        # an attempt to bloat the block (audit 11, F-01).
-        problems.extend(f"{label}: {p}" for p in tx_shape_problems(tx))
+        # an attempt to bloat the block (audit 11, F-01). Codes are kept: the label
+        # is a prefix, the `Problem` underneath still carries its own.
+        problems.extend(_labelled(label, tx_shape_problems(tx)))
         if chain_id is not None and tx.get("chain_id") != chain_id:
             # Transaction for another chain: keep checking (a full problem list is
             # needed), but the block will be rejected anyway.
-            problems.append(f"{label}: transaction from another chain "
-                            f"({str(tx.get('chain_id'))[:16]}... != "
-                            f"{chain_id[:16]}...)")
+            problems.append(rc.problem(
+                rc.TX_CHAIN,
+                f"{label}: transaction from another chain "
+                f"({str(tx.get('chain_id'))[:16]}... != {chain_id[:16]}...)"))
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
-            problems.append(f"{label}: txid does not match the content")
+            problems.append(rc.problem(
+                rc.TX_TXID, f"{label}: txid does not match the content"))
         if tid in seen_tids:
             # The same txid twice is either duplicate work or an attempt to bloat the
             # block (audit 7, L1).
-            problems.append(f"{label}: txid {str(tid)[:12]}... repeats in the block")
+            problems.append(rc.problem(
+                rc.BLOCK_DUP_TX,
+                f"{label}: txid {str(tid)[:12]}... repeats in the block"))
         seen_tids.add(tid)
-        problems.extend(f"{label}: {p}" for p in invalid_outputs(tx))
+        problems.extend(_labelled(label, invalid_outputs(tx)))
         outputs = tx.get("outputs")
         if not isinstance(outputs, list) or not outputs:
-            problems.append(f"{label}: the transaction has no outputs")
+            problems.append(rc.problem(
+                rc.TX_SHAPE, f"{label}: the transaction has no outputs"))
         if tx.get("type") == "coinbase":
             # Coinbase input shape: exactly one {"coinbase": "block-NNNNNN"} and exactly
             # this height. 30k stubs bloated a block for nothing (audit 14, L-02).
-            # (audit 14, L-02).
             cb_inputs = tx.get("inputs")
             want = f"block-{int(height):06d}" if height is not None else None
             if (not isinstance(cb_inputs, list) or len(cb_inputs) != 1
                     or not isinstance(cb_inputs[0], dict)
                     or set(cb_inputs[0]) != {"coinbase"}):
-                problems.append(f"{label}: coinbase: exactly one input required "
-                                f"{{\"coinbase\": \"block-NNNNNN\"}}")
+                problems.append(rc.problem(
+                    rc.BLOCK_COINBASE,
+                    f"{label}: coinbase: exactly one input required "
+                    f"{{\"coinbase\": \"block-NNNNNN\"}}"))
             elif not isinstance(cb_inputs[0]["coinbase"], str):
-                problems.append(f"{label}: coinbase.inputs[0].coinbase is not a string")
+                problems.append(rc.problem(
+                    rc.BLOCK_COINBASE,
+                    f"{label}: coinbase.inputs[0].coinbase is not a string"))
             elif want is not None and cb_inputs[0]["coinbase"] != want:
-                problems.append(f"{label}: coinbase.inputs[0].coinbase "
-                                f"{cb_inputs[0]['coinbase']!r} != {want!r}")
+                problems.append(rc.problem(
+                    rc.BLOCK_COINBASE,
+                    f"{label}: coinbase.inputs[0].coinbase "
+                    f"{cb_inputs[0]['coinbase']!r} != {want!r}"))
             _utxo_apply(work, tx, tid, height)
             continue
 
@@ -163,39 +186,54 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         if not isinstance(inputs, list) or not inputs:
             # An empty transfer (0 inputs, 0 outputs) used to pass and gave a block of
             # garbage txs with the same txid (audit 7, L1).
-            problems.append(f"{label}: the transfer has no inputs")
+            problems.append(rc.problem(
+                rc.TX_SHAPE, f"{label}: the transfer has no inputs"))
         elif len(inputs) > MAX_INPUTS_PER_TX:
-            problems.append(f"{label}: {len(inputs)} inputs > {MAX_INPUTS_PER_TX}")
+            problems.append(rc.problem(
+                rc.TX_TOO_MANY_INPUTS,
+                f"{label}: {len(inputs)} inputs > {MAX_INPUTS_PER_TX}"))
             continue
         total_in = 0
         for i in inputs or []:
             if bad_sigs >= MAX_BAD_SIGNATURES:
-                problems.append(f"{label}: more than {MAX_BAD_SIGNATURES} bad signatures - "
-                                f"verification stopped")
+                problems.append(rc.problem(
+                    rc.TX_SIGNATURE,
+                    f"{label}: more than {MAX_BAD_SIGNATURES} bad signatures - "
+                    f"verification stopped"))
                 break
             key = _input_key(i)
             if key is None:
-                problems.append(f"{label}: input {str(i)[:40]}... is malformed "
-                                f"(txid must be 64 hex and vout an integer >= 0)")
+                problems.append(rc.problem(
+                    rc.TX_SHAPE,
+                    f"{label}: input {str(i)[:40]}... is malformed "
+                    f"(txid must be 64 hex and vout an integer >= 0)"))
                 continue
             if key not in work:
-                problems.append(f"{label}: input {key} references an unknown/spent output")
+                problems.append(rc.problem(
+                    rc.TX_UNKNOWN_INPUT,
+                    f"{label}: input {key} references an unknown/spent output"))
                 continue
             info = work.pop(key)
             total_in += info["value"]
             if (height is not None and info.get("coinbase")
                     and height - int(info.get("height") or 0) < COINBASE_MATURITY):
-                problems.append(f"{label}: input {key} is an immature coinbase "
-                                f"({height} - {info.get('height')} < {COINBASE_MATURITY})")
+                problems.append(rc.problem(
+                    rc.TX_IMMATURE,
+                    f"{label}: input {key} is an immature coinbase "
+                    f"({height} - {info.get('height')} < {COINBASE_MATURITY})"))
 
             policy = _policy_or_legacy(info)
             w_problems, w_bad = witness_problems(policy, i, tid, height)
-            problems.extend(f"{label}: input {key}: {p}" for p in w_problems)
+            problems.extend(_labelled(label, [
+                rc.problem(getattr(p, "code", rc.TX_SIGNATURE),
+                           f"input {key}: {p}") for p in w_problems]))
             bad_sigs += w_bad
 
         total_out = sum_outputs(tx)
         if total_in < total_out:
-            problems.append(f"{label}: sum of inputs {total_in} < sum of outputs {total_out}")
+            problems.append(rc.problem(
+                rc.TX_SUM,
+                f"{label}: sum of inputs {total_in} < sum of outputs {total_out}"))
         # The fee of a "garbage" transaction (bad signature etc.) must not inflate
         # the coinbase cap: the cap comes from clean inputs (audit 8, L1).
         if len(problems) == problems_before:
@@ -208,9 +246,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # UTXO key - history and coin attribution are lost.
         cb_height = coinbases[0].get("height")
         if type(cb_height) is not int or cb_height != int(height):
-            problems.append(
+            problems.append(rc.problem(
+                rc.BLOCK_COINBASE,
                 f"{label}: coinbase.height {cb_height!r} != block height {height} "
-                f"(the coinbase txid would stop being unique)")
+                f"(the coinbase txid would stop being unique)"))
 
     if coinbases:
         # sum_outputs does not raise on garbage: the block is rejected by
@@ -219,9 +258,10 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # Emission is fixed per block (50 000 000), independent of atom count.
         cap = coinbase_cap(n_atoms, block_fee)
         if cb_value > cap:
-            problems.append(
+            problems.append(rc.problem(
+                rc.BLOCK_COINBASE,
                 f"{label}: coinbase {cb_value} > subsidy {cap} "
-                f"(n={n_atoms}, fees {block_fee})")
+                f"(n={n_atoms}, fees {block_fee})"))
 
     if len(problems) > MAX_TX_PROBLEMS:
         problems = problems[:MAX_TX_PROBLEMS] + [
@@ -244,11 +284,13 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     geom = dft.get("geometry")
     forces = dft.get("forces_ev_ang")
     if not isinstance(geom, list) or len(geom) != n_atoms:
-        problems.append("dft.json: geometry does not match n_atoms")
+        problems.append(rc.problem(rc.BLOCK_GEOMETRY,
+                                   "dft.json: geometry does not match n_atoms"))
     if not isinstance(forces, list) or len(forces) != n_atoms:
-        problems.append("dft.json: forces do not match n_atoms")
+        problems.append(rc.problem(rc.DFT_NUMBER,
+                                   "dft.json: forces do not match n_atoms"))
     if dft.get("energy_ev") is None:
-        problems.append("dft.json: no energy_ev")
+        problems.append(rc.problem(rc.DFT_NUMBER, "dft.json: no energy_ev"))
     problems.extend(dft_number_problems(dft))
     # Calculation parameters in dft.json must match the header: otherwise a
     # block holds two different descriptions of one run, and dataset metadata
@@ -296,8 +338,10 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
                         and _is_finite_number(bind) and n_atoms > 0
                         and abs(float(bind)
                                 - (mean * n_atoms - float(e_ev)) / n_atoms) > 0.02):
-                    problems.append("dft.json: e_binding_per_atom_ev does not "
-                                    "follow from E_iso and E")
+                    problems.append(rc.problem(
+                        rc.DFT_BINDING,
+                        "dft.json: e_binding_per_atom_ev does not "
+                        "follow from E_iso and E"))
     if dft.get("atom_diameter") is not None:
         try:
             want_d = consensus.canonical_diameter_text(header.get("atom_diameter"))
@@ -308,16 +352,20 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             problems.append(f"dft.json: atom_diameter {got_d} != "
                             f"header {want_d}")
     if dft_sha256(dft) != header.get("dft_sha256"):
-        problems.append("dft_sha256 does not match dft.json")
+        problems.append(rc.problem(rc.DFT_NUMBER,
+                                   "dft_sha256 does not match dft.json"))
     if deep:
         try:
             expect = expected_geometry(header)
             got = np.asarray(geom, dtype=float)
             if got.shape != expect.shape or not np.allclose(got, expect,
                                                             atol=1e-6, rtol=0.0):
-                problems.append("geometry does not follow from seed(prev_id, nonce)")
+                problems.append(rc.problem(
+                    rc.BLOCK_GEOMETRY,
+                    "geometry does not follow from seed(prev_id, nonce)"))
         except Exception as e:  # noqa: BLE001
-            problems.append(f"geometry cannot be reproduced: {e}")
+            problems.append(rc.problem(
+                rc.BLOCK_GEOMETRY, f"geometry cannot be reproduced: {e}"))
 
     # Atom species are also derived from the seed and composition: otherwise any
     # element arrangement could be declared and the "wrong" system computed.
@@ -331,9 +379,12 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
                 n_atoms, {"composition": comp},
                 seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
             if [str(s) for s in species] != want:
-                problems.append("atom species do not follow from seed(prev_id, nonce)")
+                problems.append(rc.problem(
+                    rc.DFT_SPECIES,
+                    "atom species do not follow from seed(prev_id, nonce)"))
         except Exception as e:  # noqa: BLE001
-            problems.append(f"atom species cannot be reproduced: {e}")
+            problems.append(rc.problem(
+                rc.DFT_SPECIES, f"atom species cannot be reproduced: {e}"))
     return problems
 
 
@@ -455,14 +506,16 @@ def _verify_block(element_dir: str, block_path: str,
             limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
             try:
                 if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
-                    problems.append("state file sha256 does not match")
+                    problems.append(rc.problem(rc.BLOCK_STATE,
+                                               "state file sha256 does not match"))
             except BlobTooBig as e:
                 problems.append(f"state file {e}")
             except Exception as e:  # noqa: BLE001
                 problems.append(f"state file is unreadable: {e}")
 
     if tx_root_of(txs) != header.get("tx_root"):
-        problems.append("tx_root does not match the block transactions")
+        problems.append(rc.problem(rc.BLOCK_TX_ROOT,
+                                   "tx_root does not match the block transactions"))
 
     if not dft:
         problems.append("no dft.json - the block cannot be recomputed")

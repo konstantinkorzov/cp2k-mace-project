@@ -9,6 +9,7 @@ import json
 import math
 import re
 
+from ..core import reasons as rc
 from . import consensus, crypto
 from .consensus import COINBASE_VALUE, MAX_OUTPUTS_PER_TX, subsidy_for
 
@@ -99,9 +100,9 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
     2026-12-03, A-01).
     """
     if not isinstance(policy, dict):
-        return ["output without policy"]
+        return [rc.problem(rc.TX_POLICY, "output without policy")]
     if depth > consensus.POLICY_MAX_DEPTH:
-        return ["policy: nesting too deep"]
+        return [rc.problem(rc.TX_POLICY, "policy: nesting too deep")]
     if depth == 0:
         try:
             if len(json.dumps(policy, sort_keys=True)) > consensus.POLICY_MAX_BYTES:
@@ -161,13 +162,15 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
         if extra:
             return [f"policy or: extra fields {sorted(extra)}"]
         if inside_or:
-            return ["policy or: a second or on one path - flatten it "
-                    "(one input carries one branch index)"]
+            return [rc.problem(rc.TX_POLICY,
+                               "policy or: a second or on one path - flatten it "
+                               "(one input carries one branch index)")]
         branches = policy.get("branches")
         if (not isinstance(branches, list) or not branches
                 or len(branches) > consensus.POLICY_MAX_BRANCHES):
-            return [f"policy or: number of branches must be 1.."
-                    f"{consensus.POLICY_MAX_BRANCHES}"]
+            return [rc.problem(rc.TX_POLICY,
+                               f"policy or: number of branches must be 1.."
+                               f"{consensus.POLICY_MAX_BRANCHES}")]
         problems = []
         for idx, branch in enumerate(branches):
             for p in policy_problems(branch, depth + 1, True):
@@ -339,7 +342,7 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
 
     entries = _witness_entries(inp)
     if not entries:
-        return ["input without signature"], 0
+        return [rc.problem(rc.TX_NO_WITNESS, "input without signature")], 0
     msg = bytes.fromhex(tid_hex)
     problems, bad = [], 0
 
@@ -349,27 +352,31 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
             key = bytes.fromhex(str(key_hex))
             sig = bytes.fromhex(str(sig_hex))
         except (ValueError, TypeError):
-            problems.append("input: key/signature is not hex")
+            problems.append(rc.problem(rc.TX_SIGNATURE,
+                                       "input: key/signature is not hex"))
             bad += 1
             return False
         if len(key) != 32 or len(sig) != 64:
-            problems.append("input: bad key/signature length")
+            problems.append(rc.problem(rc.TX_SIGNATURE,
+                                       "input: bad key/signature length"))
             bad += 1
             return False
         if expected_address is not None:
             if crypto.address_from_public(key) != expected_address:
-                problems.append("input: key does not match the address")
+                problems.append(rc.problem(rc.TX_KEY_MISMATCH,
+                                           "input: key does not match the address"))
                 bad += 1
                 return False
         if not crypto.verify(key, msg, sig):
-            problems.append("input: bad signature")
+            problems.append(rc.problem(rc.TX_SIGNATURE, "input: bad signature"))
             bad += 1
             return False
         return True
 
     if kind == "p2pkh":
         if len(entries) != 1:
-            return ["p2pkh: exactly one signature required"], bad
+            return [rc.problem(rc.TX_SIGNATURE_COUNT,
+                               "p2pkh: exactly one signature required")], bad
         if not _check(entries[0].get("key"), entries[0].get("signature"),
                       policy.get("address")):
             return problems, bad
@@ -381,22 +388,25 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
         for entry in entries:
             key = str(entry.get("key") or "").lower()
             if key not in keys:
-                problems.append("m_of_n: signed by a key not in the policy")
+                problems.append(rc.problem(
+                    rc.TX_SIGNATURE, "m_of_n: signed by a key not in the policy"))
                 bad += 1
                 continue
             if key in seen:
-                problems.append("m_of_n: the key signed twice")
+                problems.append(rc.problem(
+                    rc.TX_SIGNATURE_COUNT, "m_of_n: the key signed twice"))
                 bad += 1
                 continue
             seen.add(key)
             if _check(key, entry.get("signature")):
                 valid += 1
         if valid < int(policy.get("m") or 0):
-            problems.append(f"m_of_n: {valid} signatures, "
-                            f"{policy.get('m')}")
+            problems.append(rc.problem(
+                rc.TX_SIGNATURE_COUNT,
+                f"m_of_n: {valid} signatures, {policy.get('m')}"))
         return problems, bad
 
-    return [f"input: unknown policy type {kind!r}"], bad
+    return [rc.problem(rc.TX_POLICY, f"input: unknown policy type {kind!r}")], bad
 
 
 def invalid_outputs(tx: dict) -> list[str]:
@@ -408,23 +418,32 @@ def invalid_outputs(tx: dict) -> list[str]:
     """
     outputs = tx.get("outputs")
     if not isinstance(outputs, list):
-        return ["outputs is not a list"]
+        return [rc.problem(rc.TX_SHAPE, "outputs is not a list")]
     if len(outputs) > MAX_OUTPUTS_PER_TX:
-        return [f"{len(outputs)} outputs > {MAX_OUTPUTS_PER_TX}"]
+        return [rc.problem(rc.TX_SHAPE,
+                           f"{len(outputs)} outputs > {MAX_OUTPUTS_PER_TX}")]
     problems = []
     for vout, out in enumerate(outputs):
         if not isinstance(out, dict):
-            problems.append(f"output {vout}: not an object")
+            problems.append(rc.problem(rc.TX_SHAPE,
+                                       f"output {vout}: not an object"))
             continue
         value = out.get("value")
         if type(value) is not int:
-            problems.append(f"output {vout}: value {value!r} is not an integer")
+            problems.append(rc.problem(
+                rc.TX_VALUE_TYPE,
+                f"output {vout}: value {value!r} is not an integer"))
         elif value <= 0:
-            problems.append(f"output {vout}: value {value} must be > 0")
+            problems.append(rc.problem(
+                rc.TX_VALUE_RANGE,
+                f"output {vout}: value {value} must be > 0"))
         elif value > consensus.MAX_OUTPUT_VALUE:
-            problems.append(f"output {vout}: value {value} is above the limit "
-                            f"{consensus.MAX_OUTPUT_VALUE}")
-        problems.extend(f"output {vout}: {p}"
+            problems.append(rc.problem(
+                rc.TX_VALUE_LIMIT,
+                f"output {vout}: value {value} is above the limit "
+                f"{consensus.MAX_OUTPUT_VALUE}"))
+        problems.extend(rc.problem(getattr(p, "code", rc.TX_POLICY),
+                                   f"output {vout}: {p}")
                         for p in policy_problems(out.get("policy")))
     return problems
 
@@ -489,13 +508,16 @@ def dft_number_problems(dft: dict) -> list[str]:
         if value is None:
             continue                     # optional field
         if not _is_finite_number(value):
-            problems.append(f"dft.json: {key} is not a finite number")
+            problems.append(rc.problem(
+                rc.DFT_NUMBER, f"dft.json: {key} is not a finite number"))
     # Energy in two units must agree: otherwise the block "energy" is a set of
     # inconsistent numbers (audit 14, H-03).
     eh, ev = dft.get("energy_hartree"), dft.get("energy_ev")
     if _is_finite_number(eh) and _is_finite_number(ev):
         if abs(float(eh) * consensus.HARTREE_TO_EV - float(ev)) > 0.02:
-            problems.append("dft.json: energy_hartree does not agree with energy_ev")
+            problems.append(rc.problem(
+                rc.DFT_ENERGY,
+                "dft.json: energy_hartree does not agree with energy_ev"))
     dipole = dft.get("dipole_debye")
     if dipole is not None:
         if not isinstance(dipole, list) or len(dipole) != 3 \

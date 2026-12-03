@@ -5,6 +5,7 @@ the spendable set comes from (index, files, or a test fixture).
 """
 
 
+from ..core import reasons as rc
 from ..core.money import DEFAULT_FEE
 from ..protocol import consensus, crypto
 from ..protocol.consensus import (
@@ -273,18 +274,21 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     """
     problems = []
     if tx.get("type") != "transfer":
-        return False, ["transaction is not a transfer"]
+        return False, [rc.problem(rc.TX_SHAPE, "transaction is not a transfer")]
     expected = chain_id if chain_id is not None else identity.chain_id(element_dir)
     if expected is None:
-        return False, ["the chain in " + str(element_dir) + " has no identity yet "
-                       "(block 1 is missing)"]
+        return False, [rc.problem(
+            rc.TX_CHAIN,
+            "the chain in " + str(element_dir) + " has no identity yet "
+            "(block 1 is missing)")]
     if tx.get("chain_id") != expected:
         # The signature hangs on txid, and txid on the body: a transaction of
         # another chain must not be spendable here, even another chain of the
         # same element (audit 6e0b05f, M-01).
-        return False, [f"transaction from another chain: chain_id="
-                       f"{str(tx.get('chain_id'))[:16]}..., "
-                       f"expected {expected[:16]}..."]
+        return False, [rc.problem(
+            rc.TX_CHAIN,
+            f"transaction from another chain: chain_id="
+            f"{str(tx.get('chain_id'))[:16]}..., expected {expected[:16]}...")]
     height = height if height is not None else next_seq(element_dir)
     if utxo is None:
         # The view lives only during the check; closed on exit.
@@ -296,21 +300,25 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     # the submitted value must equal the canonical hash.
     canonical = txid_of(tx)
     if tx.get("txid") is not None and tx["txid"] != canonical:
-        return False, ["txid does not match the transaction body"]
+        return False, [rc.problem(rc.TX_TXID,
+                                  "txid does not match the transaction body")]
     tid = canonical
     inputs = tx.get("inputs") or []
     if not inputs:
-        problems.append("no inputs")
+        problems.append(rc.problem(rc.TX_SHAPE, "no inputs"))
     elif len(inputs) > MAX_INPUTS_PER_TX:
-        return False, [f"{len(inputs)} inputs > {MAX_INPUTS_PER_TX}"]
+        return False, [rc.problem(rc.TX_TOO_MANY_INPUTS,
+                                  f"{len(inputs)} inputs > {MAX_INPUTS_PER_TX}")]
 
     total_in = 0
     seen = set()
     bad_sigs = 0
     for i in inputs:
         if bad_sigs >= MAX_BAD_SIGNATURES:
-            problems.append(f"more than {MAX_BAD_SIGNATURES} bad signatures - "
-                            f"verification stopped")
+            problems.append(rc.problem(
+                rc.TX_SIGNATURE,
+                f"more than {MAX_BAD_SIGNATURES} bad signatures - "
+                f"verification stopped"))
             break
         # The same key as the block (_input_key). It used to be
         # int(i.get("vout", -1)), so a tx with "vout": "0" passed the mempool but
@@ -319,39 +327,47 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         # (audit 9, L1).
         key = _input_key(i)
         if key is None:
-            problems.append(f"input {i!r} is malformed (txid must be 64 hex and "
-                            f"vout an integer >= 0)")
+            problems.append(rc.problem(
+                rc.TX_SHAPE,
+                f"input {i!r} is malformed (txid must be 64 hex and "
+                f"vout an integer >= 0)"))
             continue
         if key in seen:
             # Without continue a duplicate input still went to signature checks:
             # 8000 duplicates = tens of seconds of CPU per /tx/submit
             # (audit 10, H2).
-            problems.append(f"duplicate input {key}")
+            problems.append(rc.problem(rc.TX_SHAPE, f"duplicate input {key}"))
             continue
         seen.add(key)
         info = utxo.get(key)
         if info is None:
-            problems.append(f"input {key} is unknown or already spent")
+            problems.append(rc.problem(rc.TX_UNKNOWN_INPUT,
+                                       f"input {key} is unknown or already spent"))
             continue
         need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         if info["height"] + need > height:
-            problems.append(f"input {key} is not confirmed ({need} block(s) needed)")
+            problems.append(rc.problem(
+                rc.TX_UNCONFIRMED,
+                f"input {key} is not confirmed ({need} block(s) needed)"))
         total_in += info["value"]
 
         policy = _policy_or_legacy(info)
         w_problems, w_bad = witness_problems(policy, i, tid, height)
-        problems.extend(f"input {key}: {p}" for p in w_problems)
+        problems.extend(rc.problem(getattr(p, "code", rc.TX_SIGNATURE),
+                                   f"input {key}: {p}") for p in w_problems)
         bad_sigs += w_bad
 
     outputs = tx.get("outputs") or []
     if not outputs:
-        problems.append("no outputs")
+        problems.append(rc.problem(rc.TX_SHAPE, "no outputs"))
     problems.extend(invalid_outputs(tx))
     total_out = sum_outputs(tx)
     if total_out <= 0:
-        problems.append("zero output sum")
+        problems.append(rc.problem(rc.TX_SHAPE, "zero output sum"))
     # Strict, no epsilon: sums are integers, no rounding allowance is possible.
     # It used to be 1e-8 - and the mempool accepted an input of 10^30 for an output of 10^30+1.
     if total_in < total_out:
-        problems.append(f"sum of inputs {total_in} < sum of outputs {total_out}")
+        problems.append(rc.problem(
+            rc.TX_SUM,
+            f"sum of inputs {total_in} < sum of outputs {total_out}"))
     return (not problems), problems

@@ -32,7 +32,7 @@ class ChainContext:
                  tx_shape_problem=None, tx_input_keys=None, save_mempool=None,
                  tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0,
                  peers_per_min=None, is_peer_alive=None,
-                 last_ok=None) -> None:
+                 last_ok=None, sig_rate_ok=None, sig_per_min=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -57,6 +57,10 @@ class ChainContext:
         self.peers_per_min = peers_per_min
         self.is_peer_alive = is_peer_alive
         self.last_ok = last_ok
+        # Signature checks are the CPU cost of /tx/submit: a per-IP token bucket
+        # charged per INPUT, not per request (audit 2026-12-03, section 7.5).
+        self.sig_rate_ok = sig_rate_ok
+        self.sig_per_min = sig_per_min
 
 
 _CTX: Any = None
@@ -193,7 +197,17 @@ def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignmen
     tx = dict(req.tx or {})
     shape = _CTX.tx_shape_problem(tx)
     if shape:
-        return {"status": "rejected", "reason": shape}
+        return {"status": "rejected", "reason": shape,
+                "code": rc.codes_of(_CTX.chain.tx_shape_problems(tx))}
+    # One request may carry 512 inputs, and every input costs a signature check:
+    # the request rate alone is not a CPU limit (audit 2026-12-03, section 7.5).
+    inputs = tx.get("inputs")
+    n_inputs = len(inputs) if isinstance(inputs, list) else 0
+    if (n_inputs and _CTX.sig_rate_ok is not None
+            and request is not None
+            and not _CTX.sig_rate_ok(_CTX.client_ip(request), n_inputs)):
+        return {"status": "rejected", "code": [rc.QUOTA],
+                "reason": _CTX.tr("too many signature checks from one IP")}
     # A replay of a known tx must not re-verify 512 signatures
     # (audit-17, M-1).
     known_tid = _CTX.chain.txid_of(tx)
@@ -206,7 +220,8 @@ def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignmen
     ok, problems = _CTX.chain.validate_tx(tx, _CTX.cfg["output_dir"],
                                          confirmations=conf, utxo=utxo)
     if not ok:
-        return {"status": "rejected", "reason": "; ".join(problems[:5])}
+        return {"status": "rejected", "reason": "; ".join(problems[:5]),
+                "code": rc.codes_of(problems)}
 
     canonical = _CTX.chain.txid_of(tx)
     if tx.get("txid") and tx["txid"] != canonical:
