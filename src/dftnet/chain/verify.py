@@ -657,14 +657,18 @@ def verify_chain(element_dir: str, system: str | None = None,
 
     for b in blocks:
         if b["seq"] != expected_seq:
-            problems.append(f"gap in numbering: expected {expected_seq}, found {b['seq']}")
+            problems.append(rc.problem(
+                rc.BLOCK_SEQ,
+                f"gap in numbering: expected {expected_seq}, found {b['seq']}"))
         if system and b["system"] != system:
-            problems.append(f"{b['name']}: system {b['system']} != {system}")
+            problems.append(rc.problem(
+                rc.BLOCK_SYSTEM, f"{b['name']}: system {b['system']} != {system}"))
 
         try:
             header, dft, txs, names = read_block(b["path"])
         except Exception as e:  # noqa: BLE001
-            problems.append(f"{b['name']}: not readable as a zip ({e})")
+            problems.append(rc.problem(
+                rc.BLOCK_STATE, f"{b['name']}: not readable as a zip ({e})"))
             expected_seq += 1
             continue
 
@@ -681,21 +685,22 @@ def verify_chain(element_dir: str, system: str | None = None,
         # verify_chain is the only repair tool after disk corruption
         # (audit 8, M1).
         try:
-            problems.extend(f"{b['name']}: {p}" for p in validate_header(
+            problems.extend(_labelled(b["name"], validate_header(
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 expected_n_atoms=expected_n, prev_time=prev_t,
                 time_window=times[-consensus.V17_MTP_WINDOW:],
-                now_sec=now_sec))
+                now_sec=now_sec)))
             if multiplicity_check is not None:
                 try:
                     want_mult = int(multiplicity_check(int(header.get("n_atoms") or 0)))
                 except Exception:  # noqa: BLE001
                     want_mult = None
                 if want_mult is not None and header.get("multiplicity") != want_mult:
-                    problems.append(
+                    problems.append(rc.problem(
+                        rc.BLOCK_MULTIPLICITY,
                         f"{b['name']}: multiplicity {header.get('multiplicity')} "
                         f"!= expected {want_mult} (the repair tool must not "
-                        f"be weaker than acceptance)")
+                        f"be weaker than acceptance)"))
 
             # Chemistry is a CHAIN property (v9): one element catalogue per chain.
             # The CP2K build is in block_id (it makes the block byte-reproducible), but

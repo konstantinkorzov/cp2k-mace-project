@@ -1050,7 +1050,7 @@ def chain_tests():
                                      expected_prev=h_local["block_id"])
             check("verify_block rejects a block two atoms above the schedule",
                   (not vb4["ok"])
-                  and any("schedule" in p for p in vb4["problems"]),
+                  and reasons.has_code(vb4["problems"], reasons.BLOCK_SCHEDULE),
                   vb4["problems"][:2])
         finally:
             shutil.rmtree(tmp3, ignore_errors=True)
@@ -2208,11 +2208,12 @@ def audit15_tests():
                           multiplicity=3)
         vc_no = chain.verify_chain(tmp, "Cu")
         check("L-02: without the check there is no multiplicity problem",
-              not any("multiplicity" in p for p in vc_no["problems"]),
+              not reasons.has_code(vc_no["problems"], reasons.BLOCK_MULTIPLICITY),
               vc_no["problems"][:2])
         vc = chain.verify_chain(tmp, "Cu", multiplicity_check=lambda n: 1)
         check("L-02: multiplicity not by the node rule is caught",
-              (not vc["ok"]) and any("multiplicity" in p for p in vc["problems"]),
+              (not vc["ok"])
+              and reasons.has_code(vc["problems"], reasons.BLOCK_MULTIPLICITY),
               vc["problems"][:2])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -2593,7 +2594,8 @@ def audit4_tests():
                                   composition={"Cu": 1})
         vbad = chain.verify_chain(edir, "Cu")
         check("M1: verify_chain catches a block without forces",
-              (not vbad["ok"]) and any("forces" in p for p in vbad["problems"]),
+              (not vbad["ok"])
+              and reasons.has_code(vbad["problems"], reasons.DFT_NUMBER),
               vbad["problems"][:2])
         check("M1: verify_chain catches foreign atom species",
               reasons.has_code(vbad["problems"], reasons.DFT_SPECIES),
@@ -2730,7 +2732,7 @@ def audit4_tests():
                                composition={"Cu": 1})
         problems = chain.verify_chain(edir, "Cu")["problems"]
         check("L1: another atom_diameter in the chain is rejected",
-              any("atom_diameter" in p for p in problems), problems[:2])
+              reasons.has_code(problems, reasons.BLOCK_DIAMETER), problems[:2])
         os.remove(p3)
 
         # ---------- v9: chemistry (basis/potential) is part of consensus ----------
@@ -2778,7 +2780,7 @@ def audit4_tests():
                                 chemistry=other_chem)
         problems = chain.verify_chain(edir, "Cu")["problems"]
         check("v9: another basis in the chain is rejected",
-              any("chemistry" in p for p in problems), problems[:2])
+              reasons.has_code(problems, reasons.BLOCK_CHEMISTRY), problems[:2])
         os.remove(p4b)
 
         # ---------- L2: sqlite WAL + busy_timeout ----------
