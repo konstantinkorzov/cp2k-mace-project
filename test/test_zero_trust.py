@@ -2264,11 +2264,11 @@ def audit14_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
     # M-01: an unreachable peer is not polled every cycle
-    old_sync = main.sync_from_peer
+    old_sync = sync.sync_from_peer
     saved_peers = list(app_cfg.get("peers") or [])
     try:
         called = []
-        main.sync_from_peer = lambda p: called.append(p) or {"ok": True,
+        sync.sync_from_peer = lambda p, **kw: called.append(p) or {"ok": True,
                                                              "accepted": 0}
         bad_peers["http://dead-peer:8000"] = time.time() + 300
         app_cfg["peers"] = ["http://dead-peer:8000"]
@@ -2276,7 +2276,7 @@ def audit14_tests():
         check("M-01: a quarantined peer is not polled", not called, called)
         # L-02: `errors` may be an empty list; indexing it used to raise
         # IndexError and kill the sync thread (live probe 2026-12-03).
-        main.sync_from_peer = lambda p: {"ok": False, "accepted": 0,
+        sync.sync_from_peer = lambda p, **kw: {"ok": False, "accepted": 0,
                                          "errors": []}
         app_cfg["peers"] = ["http://empty-errors:8000"]
         res_sync = main.sync_all_peers()
@@ -2284,7 +2284,7 @@ def audit14_tests():
               len(res_sync) == 1, res_sync)
         bad_peers.pop("http://empty-errors:8000", None)
     finally:
-        main.sync_from_peer = old_sync
+        sync.sync_from_peer = old_sync
         app_cfg["peers"] = saved_peers
         bad_peers.pop("http://dead-peer:8000", None)
 
@@ -5111,7 +5111,7 @@ def peer_tests():
 
     tmp = tempfile.mkdtemp(prefix="catchup_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
-    old_head, old_sync, old_get = main._local_head, main.sync_from_peer, main.requests.get
+    old_head, old_sync, old_get = main._local_head, sync.sync_from_peer, main.requests.get
     old_bad = dict(bad_peers)
     bad_peers.clear()
     try:
@@ -5126,11 +5126,11 @@ def peer_tests():
             state["h"] = 2
             return {"ok": True, "accepted": 2, "errors": []}
 
-        main.sync_from_peer = good_sync
+        sync.sync_from_peer = good_sync
         res = sync.catch_up_chain(
                 busy=master_busy.app_busy(), local_head=main._local_head,
                 peer_heights=main._peer_heights,
-                sync_from_peer=main.sync_from_peer,
+                sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
                 max_rounds=main.MAX_CATCHUP_ROUNDS)
         check("catches up to the peer height",
@@ -5138,11 +5138,11 @@ def peer_tests():
 
         state["h"] = 0
         bad_peers.clear()
-        main.sync_from_peer = lambda peer: {"ok": False, "accepted": 0, "errors": ["boom"]}
+        sync.sync_from_peer = lambda peer, **kw: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = sync.catch_up_chain(
                 busy=master_busy.app_busy(), local_head=main._local_head,
                 peer_heights=main._peer_heights,
-                sync_from_peer=main.sync_from_peer,
+                sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
                 max_rounds=main.MAX_CATCHUP_ROUNDS)
         check("a bad peer is excluded, work continues",
@@ -5152,11 +5152,11 @@ def peer_tests():
               sync.catch_up_chain(
                   busy=master_busy.app_busy(), local_head=main._local_head,
                   peer_heights=main._peer_heights,
-                  sync_from_peer=main.sync_from_peer,
+                  sync_from_peer=sync.sync_from_peer,
                   bad_cooldown=main.BAD_PEER_COOLDOWN,
                   max_rounds=0)["ok"] is False)
     finally:
-        main._local_head, main.sync_from_peer, main.requests.get = old_head, old_sync, old_get
+        main._local_head, sync.sync_from_peer, main.requests.get = old_head, old_sync, old_get
         bad_peers.clear()
         bad_peers.update(old_bad)
         app_cfg.update(saved)
