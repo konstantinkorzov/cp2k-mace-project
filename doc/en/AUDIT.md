@@ -38,16 +38,19 @@ required before running the network with real value (see `doc/en/AUDIT_PROMPT.md
 | 38 | Policy in the UTXO snapshot, quotas from state size | reorg precheck keeps `policy`; quotas derived from `max_state_bytes(n)` |
 | 39 | Sybil budget, restart proof, honest money tests | key history and new-key pools; `read_ok` semantics; attack suite sets `chain` |
 
-## Current state (v20 / tx v4)
+## Current state (v23 / tx v5)
+
+Later rounds (v21-v23, the hybrid signatures and the 2026-12-04 audit) are in
+the full history: [../ru/AUDIT.md](../ru/AUDIT.md).
 
 | Item | Value |
 |---|---|
-| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 20 / 4 / 3 |
-| `test_zero_trust.py` | 960/960 |
+| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 23 / 5 / 4 |
+| `test_zero_trust.py` | 1029/1029 |
 | `attack_suite.py` | 21/21 |
 | `test_secure.py` | 15/15 |
-| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 33/33 |
-| `check_project.py --no-cp2k` | PASS=22 WARN=0 FAIL=0 |
+| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 46/46 |
+| `check_project.py --no-cp2k` | PASS=27 WARN=0 FAIL=0 |
 
 ## Latest independent audit (2026-12-03, HEAD `9237b29`)
 
