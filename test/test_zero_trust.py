@@ -1294,7 +1294,7 @@ def busy_tests():
     tmp = tempfile.mkdtemp(prefix="busy_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
     old_verify, old_persist = verification.verify_state_payload, main._persist_verified_state
-    old_get, old_post = worker.requests.get, worker.requests.post
+    old_get, old_post = worker.client.requests.get, worker.client.requests.post
     try:
         app_cfg.update({"output_dir": tmp, "element": "Cu"})
         master_state.pending_tasks.clear()
@@ -1408,7 +1408,7 @@ def busy_tests():
                 return R(200, {"status": "accepted", "kept": "accepted"})
             return R(200, {"status": "busy"})
 
-        worker.requests.get, worker.requests.post = fake_get, fake_post
+        worker.client.requests.get, worker.client.requests.post = fake_get, fake_post
         target, res = worker.deliver_result(
             ["http://p1", "http://p2"], "http://p1", "Cu", "w", "h", "sid", {},
             logging.getLogger("busy_test"), attempts=1)
@@ -1417,7 +1417,7 @@ def busy_tests():
     finally:
         verification.verify_state_payload, main._persist_verified_state = old_verify, old_persist
         reset_quota()
-        worker.requests.get, worker.requests.post = old_get, old_post
+        worker.client.requests.get, worker.client.requests.post = old_get, old_post
         master_busy.app_busy().clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
@@ -4750,9 +4750,9 @@ def worker_multi_master_tests():
             return _Resp(200, {"status": "ok", "task": task})
         return _Resp(200, {"status": "empty"})
 
-    old_http, old_reg = worker._http, worker._register_once
-    worker._http = lambda: types.SimpleNamespace(get=fake_get, post=lambda *a, **k: None)
-    worker._register_once = lambda url, n, p, pub, w: {
+    old_http, old_reg = worker.client._http, worker.client._register_once
+    worker.client._http = lambda: types.SimpleNamespace(get=fake_get, post=lambda *a, **k: None)
+    worker.client._register_once = lambda url, n, p, pub, w: {
         "worker_id": "w" + url.rsplit("//", 1)[-1][:2], "session": "s"}
     try:
         sessions, lock = {}, threading.Lock()
@@ -4760,7 +4760,7 @@ def worker_multi_master_tests():
             ["http://m1:8000", "http://m2:8000"], "name", "a" * 64, "b" * 64,
             None, sessions, lock, logging.getLogger("mm"))
     finally:
-        worker._http, worker._register_once = old_http, old_reg
+        worker.client._http, worker.client._register_once = old_http, old_reg
     check("worker: takes a task from the second master if the first is empty",
           url == "http://m2:8000" and got is task, (url, statuses))
     check("worker: sessions are opened with both masters",
@@ -4769,10 +4769,10 @@ def worker_multi_master_tests():
           any("http://m1:8000" in s for s in statuses), statuses)
 
     # all empty -> no task, but the masters were polled
-    worker._http = lambda: types.SimpleNamespace(
+    worker.client._http = lambda: types.SimpleNamespace(
         get=lambda url, params=None, timeout=None: _Resp(200, {"status": "empty"}),
         post=lambda *a, **k: None)
-    worker._register_once = lambda url, n, p, pub, w: {
+    worker.client._register_once = lambda url, n, p, pub, w: {
         "worker_id": "w", "session": "s"}
     try:
         sessions = {}
@@ -4780,7 +4780,7 @@ def worker_multi_master_tests():
             ["http://m1:8000", "http://m2:8000"], "name", "a" * 64, "b" * 64,
             None, sessions, threading.Lock(), logging.getLogger("mm"))
     finally:
-        worker._http, worker._register_once = old_http, old_reg
+        worker.client._http, worker.client._register_once = old_http, old_reg
     check("worker: if no master has tasks, returns None and statuses",
           url2 is None and task2 is None and len(statuses2) == 2, statuses2)
 

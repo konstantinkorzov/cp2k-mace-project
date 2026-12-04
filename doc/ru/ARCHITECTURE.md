@@ -35,7 +35,8 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Защищённый конверт, HTTP-клиент | `dftnet/transport/` |
 | Ключи, операции кошелька, адаптер панели | `dftnet/wallet/` |
 | Вход/разбор CP2K, приёмочный прогон | `dftnet/worker/cp2k.py` |
-| Цикл воркера, регистрация, отправка | `dftnet/worker/runner.py` |
+| Цикл воркера (задача → CP2K → результат) | `dftnet/worker/runner.py` |
+| Клиент воркера: регистрация, отправка, heartbeat | `dftnet/worker/client.py` |
 | Состояние мастера (очереди, реестры, локи) | `dftnet/master/state.py` (`app_state()`) |
 | Мемпул | `dftnet/master/mempool.py` (`app_mempool()`) |
 | Блобы и GC | `dftnet/master/blobs.py` |

@@ -35,7 +35,8 @@ only place importing `fastapi`.
 | Secure envelope, HTTP client | `dftnet/transport/` |
 | Keys, wallet operations, panel adapter | `dftnet/wallet/` |
 | CP2K input/parsing/acceptance run | `dftnet/worker/cp2k.py` |
-| Worker loop, registration, uploads | `dftnet/worker/runner.py` |
+| Worker loop (task → CP2K → result) | `dftnet/worker/runner.py` |
+| Worker client: registration, uploads, heartbeat | `dftnet/worker/client.py` |
 | Master state (queues, registries, locks) | `dftnet/master/state.py` (`app_state()`) |
 | Mempool storage/policy | `dftnet/master/mempool.py` (`app_mempool()`) |
 | Blob bookkeeping and GC | `dftnet/master/blobs.py` |
