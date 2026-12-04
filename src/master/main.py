@@ -89,6 +89,7 @@ from dftnet.master import (
     rate,
     state,
     state_quota,
+    submit,
     sync,
     taskqueue,
     verification,
@@ -110,7 +111,6 @@ except Exception as _e:  # noqa: BLE001
     secure = None
     log.event(f"[Master] ! transport encryption unavailable: {_e}",
               event="transport.unavailable", level="warn")
-import requests
 import startup
 
 import archive_maker
@@ -1139,63 +1139,9 @@ def _collect_peers(args) -> list[str]:
     return out
 
 
-def _fetch_blob(peer: str, sha: str, n_atoms: int | None = None) -> str | None:
-    """
-    Downloads a state file as a STREAM into blobs/<sha>.wfn and returns the path.
-
-    Previously the blob was collected in memory whole (`b"".join(chunks)`): on a
-    500-atom cluster that is 0.6 GB per block acceptance. Now - .part and rename,
-    as for a block. The limit comes from the cluster size, not a constant.
-
-    sha must be 64 hex: the file name is built from it, otherwise "../../x"
-    would write outside the element directory.
-    """
-    import re as _re
-    if not _re.fullmatch(r"[0-9a-f]{64}", str(sha or "")):
-        return None
-    limit = consensus.max_state_bytes(n_atoms or 2)
-    # Hard directory quota: BLOBS_MAX_BYTES used to be only logged
-    # (audit-16, L-04). When it runs out an honest block will be rejected - but
-    # the disk is not burned; the GC frees unreferenced blobs.
-    used_bytes = _BLOBS.size(chain_mod.blobs_dir(CONFIG["output_dir"]))
-    if used_bytes >= BLOBS_MAX_BYTES:
-        log.event(f"[Blobs] budget {BLOBS_MAX_BYTES // (1024**2)} MB exhausted - "
-                  f"not downloading the blob",
-                  event="blobs.budget_exhausted", level="warn")
-        return None
-    dst = os.path.join(chain_mod.blobs_dir(CONFIG["output_dir"]), f"{sha}.wfn")
-    os.makedirs(os.path.dirname(dst), exist_ok=True)
-    part = dst + ".part"
-    try:
-        # allow_redirects=False: otherwise a peer redirects the node to any internal
-        # address (cloud metadata, /admin), the response lands in blobs/ and is
-        # served outside via /chain/blob (audit-19, H-01).
-        with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True,
-                          allow_redirects=False) as r:
-            if r.status_code != 200:
-                return None
-            declared = r.headers.get("Content-Length")
-            if declared and declared.isdigit() and int(declared) > limit:
-                return None
-            total = 0
-            with open(part, "wb") as f:
-                for chunk in r.iter_content(1 << 20):
-                    total += len(chunk)
-                    if total > limit:
-                        raise ValueError("blob is larger than the limit")
-                    f.write(chunk)
-        # Publish after the check; the blob is served AS STORED (gzip): hash unpacked.
-        if chain_mod.state_digest(part, limit) != sha:
-            raise ValueError("downloaded state sha256 does not match")
-        os.replace(part, dst)
-        return dst
-    except Exception:  # noqa: BLE001
-        try:
-            if os.path.exists(part):
-                os.remove(part)
-        except OSError:
-            pass
-        return None
+# The downloader is blobs.fetch_blob; here is the node's budget and directory.
+FETCH_BLOB = functools.partial(blobs.fetch_blob, _BLOBS, cfg=CONFIG,
+                               max_bytes=BLOBS_MAX_BYTES)
 
 
 BLOCK_MAX_MB = 64          # a legitimate block is tens of KB; more is garbage
@@ -1223,7 +1169,7 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     """
     wiring = peer_blocks.PeerBlockWiring(
         cfg=CONFIG, chain_lock=_STATE.chain_lock, bad_peer=_bad_peer,
-        fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=verification.Busy,
+        fetch_blob=FETCH_BLOB, blobs=_BLOBS, verify_busy=verification.Busy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
         slot=VERIFY_SLOTS.take, cp2k_run=cp2k_runner.verify_state_from_wfn,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
@@ -1248,7 +1194,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
-        tr=tr, trf=trf, fetch_blob=_fetch_blob)
+        tr=tr, trf=trf, fetch_blob=FETCH_BLOB)
     if res.get("accepted"):
         canonical = {int(b["seq"]): str(b["block_id"])
                      for b in chain_mod.list_blocks(CONFIG["output_dir"])}
@@ -1296,58 +1242,6 @@ PEER_LOOP = peerloop.app_loop(
     bad_peer=_bad_peer, persist_peers=_persist_peers)
 
 
-def _tx_shape_problem(tx: dict) -> str | None:
-    """Cheap check of transaction SHAPE before reading the chain.
-
-    validate_tx() requires UTXO, and building it is the most expensive part of
-    /tx/submit. Garbage (wrong type, no inputs, string amount) is rejected
-    here, before it reaches the disk.
-    """
-    if not isinstance(tx, dict):
-        return tr("tx is not an object")
-    # Known fields only: an 8 MB "pad" changes txid and inflates the block
-    # (audit-11, F-01).
-    shape = chain_mod.tx_shape_problems(tx)
-    if shape:
-        return "; ".join(shape[:2])
-    if tx.get("type") != "transfer":
-        return tr("transaction is not a transfer")
-    inputs = tx.get("inputs")
-    if not isinstance(inputs, list) or not inputs:
-        return tr("no inputs")
-    if len(inputs) > chain_mod.MAX_INPUTS_PER_TX:
-        return trf("too many inputs ({n})", n=len(inputs))
-    for i in inputs:
-        if not isinstance(i, dict):
-            return tr("input is not an object")
-        tid = i.get("txid")
-        if not isinstance(tid, str) or not re.fullmatch(r"[0-9a-f]{64}", tid):
-            return tr("input txid is not 64 hex")
-        if type(i.get("vout")) is not int or i["vout"] < 0:
-            return tr("input vout is not an integer >= 0")
-    # The tx body goes to the mempool and the block as is: an arbitrary "padding"
-    # field of up to 8 MB inflated memory and mempool.json (audit-10, M3).
-    try:
-        size = len(json.dumps(tx, separators=(",", ":")))
-    except (TypeError, ValueError):
-        return tr("tx does not serialize")
-    if size > chain_mod.MAX_TX_BYTES:
-        return trf("tx is larger than {max} bytes ({size})",
-                   max=chain_mod.MAX_TX_BYTES, size=size)
-    outputs = tx.get("outputs")
-    if not isinstance(outputs, list) or not outputs:
-        return tr("no outputs")
-    if len(outputs) > chain_mod.MAX_OUTPUTS_PER_TX:
-        return trf("too many outputs ({n})", n=len(outputs))
-    for o in outputs:
-        if not isinstance(o, dict):
-            return tr("output is not an object")
-        if type(o.get("value")) is not int:
-            return tr("output value is not an integer")
-        policy_problems = chain_mod.policy_problems(o.get("policy"))
-        if policy_problems:
-            return policy_problems[0]
-    return None
 
 
 # =====================================================================
@@ -1459,7 +1353,8 @@ chain_routes.use(chain_routes.ChainContext(
     bytes_rate_ok=rate.bytes_ok, local_head=LOCAL_HEAD,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=PEER_LOOP.start_sync,
     tr=tr, trf=trf,
-    busy=BUSY, tx_shape_problem=_tx_shape_problem,
+    busy=BUSY, tx_shape_problem=functools.partial(
+        submit.tx_shape_problem, tr=tr, trf=trf),
     tx_input_keys=_MEMPOOL.input_keys, save_mempool=_save_mempool,
     tx_per_min=lambda: LIMITS.tx_submit_per_min,
     sig_rate_ok=lambda ip, n: rate.ip_ok("sig", ip, LIMITS.sig_per_min, cost=n),

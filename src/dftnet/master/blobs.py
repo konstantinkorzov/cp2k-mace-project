@@ -11,10 +11,15 @@ the bookkeeping (the very same set/dict objects are aliased in main.py).
 """
 
 import os
+import re
 import threading
 import time
 
+import requests
+
+from .. import chain
 from ..core import log
+from ..protocol import consensus
 
 
 class Blobs:
@@ -129,3 +134,57 @@ _APP_BLOBS = Blobs()
 def app_blobs() -> Blobs:
     """The single master blob bookkeeping (created on import of this module)."""
     return _APP_BLOBS
+
+
+def fetch_blob(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None = None, *,
+               cfg: dict, max_bytes: int) -> str | None:
+    """Download a state file as a STREAM into blobs/<sha>.wfn; its path or None.
+
+    The blob is never collected in memory whole: on a 500-atom cluster that is
+    0.6 GB per acceptance (`.part` + rename, as for a block). `sha` must be 64
+    hex - the file name is built from it, otherwise "../../x" would write
+    outside the element directory. Redirects are refused: otherwise a peer
+    redirects the node to any internal address, the response lands in blobs/
+    and is served outside via /chain/blob (audit-19, H-01).
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", str(sha or "")):
+        return None
+    limit = consensus.max_state_bytes(n_atoms or 2)
+    # Hard directory quota: when it runs out an honest block will be rejected,
+    # but the disk is not burned - the GC frees unreferenced blobs (audit-16, L-04).
+    used_bytes = blobs.size(chain.blobs_dir(cfg["output_dir"]))
+    if used_bytes >= max_bytes:
+        log.event(f"[Blobs] budget {max_bytes // (1024**2)} MB exhausted - "
+                  f"not downloading the blob",
+                  event="blobs.budget_exhausted", level="warn")
+        return None
+    dst = os.path.join(chain.blobs_dir(cfg["output_dir"]), f"{sha}.wfn")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    part = dst + ".part"
+    try:
+        with requests.get(f"{peer}/chain/blob/{sha}", timeout=120, stream=True,
+                          allow_redirects=False) as r:
+            if r.status_code != 200:
+                return None
+            declared = r.headers.get("Content-Length")
+            if declared and declared.isdigit() and int(declared) > limit:
+                return None
+            total = 0
+            with open(part, "wb") as f:
+                for chunk in r.iter_content(1 << 20):
+                    total += len(chunk)
+                    if total > limit:
+                        raise ValueError("blob is larger than the limit")
+                    f.write(chunk)
+        # Publish after the check; the blob is served AS STORED (gzip): hash unpacked.
+        if chain.state_digest(part, limit) != sha:
+            raise ValueError("downloaded state sha256 does not match")
+        os.replace(part, dst)
+        return dst
+    except Exception:  # noqa: BLE001
+        try:
+            if os.path.exists(part):
+                os.remove(part)
+        except OSError:
+            pass
+        return None

@@ -6,8 +6,11 @@ payload, writes the files and answers the worker. Everything it needs comes in
 MasterContext, so the module reaches no globals of the entry point.
 """
 
+import json
+import re
 import traceback
 
+from .. import chain as chain_mod
 from ..core import log
 from ..core import reasons as rc
 from . import acceptance
@@ -272,3 +275,57 @@ def accept_ready(ctx, result, sid: str, w_id: str) -> dict:
         if not block_info.get("block"):
             state.ready_unmark(key)     # no block - let the worker retry
         return {"status": "error", "reason": str(e)}
+
+
+def tx_shape_problem(tx: dict, *, tr, trf) -> str | None:
+    """Cheap check of the transaction SHAPE before reading the chain.
+
+    validate_tx() needs the UTXO, and building it is the most expensive part of
+    /tx/submit. Garbage (wrong type, no inputs, a string amount) is rejected
+    here, before it reaches the disk.
+    """
+    if not isinstance(tx, dict):
+        return tr("tx is not an object")
+    # Known fields only: an 8 MB "pad" changes txid and inflates the block
+    # (audit-11, F-01).
+    shape = chain_mod.tx_shape_problems(tx)
+    if shape:
+        return "; ".join(shape[:2])
+    if tx.get("type") != "transfer":
+        return tr("transaction is not a transfer")
+    inputs = tx.get("inputs")
+    if not isinstance(inputs, list) or not inputs:
+        return tr("no inputs")
+    if len(inputs) > chain_mod.MAX_INPUTS_PER_TX:
+        return trf("too many inputs ({n})", n=len(inputs))
+    for i in inputs:
+        if not isinstance(i, dict):
+            return tr("input is not an object")
+        tid = i.get("txid")
+        if not isinstance(tid, str) or not re.fullmatch(r"[0-9a-f]{64}", tid):
+            return tr("input txid is not 64 hex")
+        if type(i.get("vout")) is not int or i["vout"] < 0:
+            return tr("input vout is not an integer >= 0")
+    # The tx body goes to the mempool and the block as is: an arbitrary
+    # "padding" field of up to 8 MB inflated memory and mempool.json (audit-10, M3).
+    try:
+        size = len(json.dumps(tx, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return tr("tx does not serialize")
+    if size > chain_mod.MAX_TX_BYTES:
+        return trf("tx is larger than {max} bytes ({size})",
+                   max=chain_mod.MAX_TX_BYTES, size=size)
+    outputs = tx.get("outputs")
+    if not isinstance(outputs, list) or not outputs:
+        return tr("no outputs")
+    if len(outputs) > chain_mod.MAX_OUTPUTS_PER_TX:
+        return trf("too many outputs ({n})", n=len(outputs))
+    for o in outputs:
+        if not isinstance(o, dict):
+            return tr("output is not an object")
+        if type(o.get("value")) is not int:
+            return tr("output value is not an integer")
+        policy_problems = chain_mod.policy_problems(o.get("policy"))
+        if policy_problems:
+            return policy_problems[0]
+    return None

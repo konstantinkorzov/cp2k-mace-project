@@ -21,6 +21,7 @@ What is checked:
 """
 
 import base64
+import functools
 import gzip
 import hashlib
 import json
@@ -101,7 +102,10 @@ def accept_peer(peer, seq, head, data):
         peer, seq, head, data,
         ctx=peer_blocks.PeerBlockContext(
             cfg=app_cfg, chain_lock=master_state.chain_lock, bad_peer=main._bad_peer,
-            fetch_blob=main._fetch_blob, peer_run=main._peer_wiring().peer_run,
+            fetch_blob=functools.partial(blobs.fetch_blob, blobs.app_blobs(),
+                                         cfg=app_cfg,
+                                         max_bytes=64 * 1024 ** 2),
+            peer_run=main._peer_wiring().peer_run,
             blobs=blobs.app_blobs(), verify_busy=verification.Busy,
             tol_prop=main.PEER_TOL_PROP,
             tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
@@ -2087,7 +2091,7 @@ def audit11_tests():
     tx = {"type": "transfer", "inputs": [], "outputs": [], "pad": "x"}
     check("F-01: an unknown tx field is rejected by shape",
           bool(chain.tx_shape_problems(tx))
-          and main._tx_shape_problem(tx) is not None)
+          and submit.tx_shape_problem(tr=tr, trf=trf, tx=tx) is not None)
     check("F-02: the block budget leaves room for header/dft",
           mempool.BLOCK_BYTES_BUDGET + chain.MAX_DFT_BYTES + chain.MAX_HEADER_BYTES
           <= chain.MAX_BLOCK_UNPACKED,
@@ -2791,7 +2795,7 @@ def audit4_tests():
                   "outputs": [{"value": 1, "address": master}],
                   "padding": "x" * (chain.MAX_TX_BYTES + 1024)}
         check("M3: a tx body above the limit is rejected",
-              main._tx_shape_problem(big_tx) is not None)
+              submit.tx_shape_problem(tr=tr, trf=trf, tx=big_tx) is not None)
 
         # ---------- M5: REG_NONCES respects the limit ----------
         workers.app_proof().reset()
@@ -3452,10 +3456,10 @@ def audit5_d_tests():
         rate.reset()
 
         check("D5: a garbage tx is rejected by shape, not by the chain",
-              main._tx_shape_problem({"type": "transfer", "inputs": [
+              submit.tx_shape_problem(tr=tr, trf=trf, tx={"type": "transfer", "inputs": [
                   {"txid": "zz", "vout": 0}], "outputs": []}) is not None)
         check("D5: a well-formed tx passes",
-              main._tx_shape_problem({"version": chain.consensus.TX_VERSION,
+              submit.tx_shape_problem(tr=tr, trf=trf, tx={"version": chain.consensus.TX_VERSION,
                                       "type": "transfer",
                                       "chain_id": TEST_CHAIN_ID,
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
@@ -3463,7 +3467,7 @@ def audit5_d_tests():
                                           "type": "p2pkh", "address": bech("1")}}]})
               is None)
         check("D5: a fractional amount is rejected by shape",
-              main._tx_shape_problem({"type": "transfer",
+              submit.tx_shape_problem(tr=tr, trf=trf, tx={"type": "transfer",
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1.5,
                                                    "address": bech("1")}]}) is not None)
@@ -5118,7 +5122,7 @@ def peer_tests():
 
     tmp = tempfile.mkdtemp(prefix="catchup_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
-    old_sync, old_get = sync.sync_from_peer, main.requests.get
+    old_sync, old_get = sync.sync_from_peer, blobs.requests.get
     old_bad = dict(bad_peers)
     bad_peers.clear()
     try:
@@ -5127,7 +5131,7 @@ def peer_tests():
         def fake_head():
             """The chain head the catch-up loop must see in this test."""
             return state["h"], "0" * 64
-        main.requests.get = lambda *a, **k: types.SimpleNamespace(
+        blobs.requests.get = lambda *a, **k: types.SimpleNamespace(
             status_code=200, raise_for_status=lambda: None,
             json=lambda: {"element": "Cu", "height": 2})
 
@@ -5165,7 +5169,7 @@ def peer_tests():
                   bad_cooldown=main.BAD_PEER_COOLDOWN,
                   max_rounds=0)["ok"] is False)
     finally:
-        sync.sync_from_peer, main.requests.get = old_sync, old_get
+        sync.sync_from_peer, blobs.requests.get = old_sync, old_get
         bad_peers.clear()
         bad_peers.update(old_bad)
         app_cfg.update(saved)
@@ -5619,18 +5623,19 @@ def audit19_tests():
             def __exit__(self, *a):
                 return False
 
-        saved_get = main.requests.get
+        saved_get = blobs.requests.get
         seen = {}
 
         def fake_get(url, **kw):
             seen.update(kw)
             return _FakeResp(b"not-the-sha")
 
-        main.requests.get = fake_get
+        blobs.requests.get = fake_get
         try:
-            got = main._fetch_blob("http://peer:8000", "ab" * 32, 2)
+            got = blobs.fetch_blob(blobs.app_blobs(), "http://peer:8000", "ab" * 32, 2,
+                            cfg=app_cfg, max_bytes=64 * 1024 ** 2)
         finally:
-            main.requests.get = saved_get
+            blobs.requests.get = saved_get
         leaked = os.path.join(chain.blobs_dir(app_cfg["output_dir"]),
                               "ab" * 32 + ".wfn")
         check("H-01: a blob is downloaded without redirects",
@@ -6581,7 +6586,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
-    global gossip, peerloop, peer_loop, blocks, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global gossip, peerloop, peer_loop, blocks, submit, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6608,6 +6613,7 @@ def run(argv: list[str] | None = None) -> int:
         rate,
         reorg,
         state_quota,
+        submit,
         sync,
         taskqueue,
         tasks,
