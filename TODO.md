@@ -522,17 +522,25 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       `dftnet/master/peerloop.py` (`PeerLoop`, константы ping/gossip там же);
       стартовый контекст собирается один раз в `_main_impl`.
       Тесты в этих местах зовут модуль-владелец, а не `main`.
-- [ ] Остаток `main.*` в тестах: **47 имён / 83 ссылки** (было 100/232).
-      Сделанные партии: i18n, `_BLOBS`, админ-гард, `BUSY`, лимиты тела,
-      квоты, задания, мемпул, очередь, цикл пиров, сборка блока/кадры,
-      proof-of-key, тикеты/слоты, загрузка блоба
-      (`blobs.fetch_blob`), проверка формы tx (`submit.tx_shape_problem`),
-      история ключей (`workers.History`) и loopback (`guards.is_loopback`).
-      Остались: `_register_worker` 3 (HTTP-маппинг), `_STATE` 3,
-      `_requeue_or_fail` 3, `_peer_wiring`/`_mempool_commit`/
-      `_apply_cluster_settings`/`_REAL_BLOCK_WRITE` по 2 и константы
-      политики (`PEER_VERIFY_*`, `MEMPOOL_MAX_*`, `FORK_SEARCH_*`,
-      `WORKER_LEASE_SEC`, `VERIFY_MAX_CONCURRENT`).
+- [x] Рефакторинг варианта A **завершён** (2026-12-04, HEAD 68bb277).
+      Что ушло из `main` в этом финальном проходе: `submit.ready_binding`
+      (80 строк ready-пути), `peerloop.collect_peers`, `blocks.quarantine_sweep`,
+      `config_load.persist_value`, `rate.Window` (окно маршрутов, audit 11 F-10);
+      `_requeue_or_fail` → `tasks.app_policy().requeue_or_fail`.
+- [x] Остаток `main.*` в тестах: **44 имени / 79 ссылок** (было 100/232) —
+      **закрыто решением владельца 2026-12-04**: остаток — проводка, HTTP-коды
+      и константы политики; они остаются в `main` (константы — одним блоком).
+      Дальнейшее дробление даёт только проводку без выигрыша.
+      Это уже не логика, а **проводка и политика**, которые по решению
+      владельца остаются в точке входа:
+      * константы — весь блок в `main` (одно место, не разносим);
+      * тонкие адаптеры, которым нужен живой `CONFIG` или HTTP-код:
+        `_register_worker` (503), `_rate_limit` (429), `_mempool_commit`,
+        `_prune_mempool`, `_peer_wiring`, `_drop_worker_locked`,
+        `_forget_dead_workers`, `_apply_cluster_settings`, `_bad_peer`,
+        `_block_max_bytes`, `_task_timeout`, `_peer_budget_error`;
+      * `_STATE`/`EXPIRY`/`_REAL_BLOCK_WRITE` — живые объекты и ссылки тестов.
+      Дальнейшее дробление даёт только проводку без выигрыша.
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —
@@ -746,7 +754,7 @@ src/entrypoints/     # тонкие запускалки
 - [x] Снять census: 181 имя `main.X` у тестов, 1052 обращения (скрипт по AST).
 - [x] Удалить алиасы и обёртки, которые не используются ни в `src`, ни в тестах
       (13 имён, коммит 18d6cf9).
-- [ ] Перевести тесты на импорт модулей партиями (по убыванию частоты).
+- [x] Перевести тесты на импорт модулей партиями (по убыванию частоты).
       Сделано: `pending_tasks`→`state`, `_issue_geometry`→`geometry`,
       `stage_for_height`/`task_cfg_payload`/`schedule_enabled`→`taskqueue`,
       квоты→`quotas`/`state_quota`, задания→`tasks`, мемпул→`mempool`,
@@ -754,9 +762,10 @@ src/entrypoints/     # тонкие запускалки
       цикл пиров→`peerloop`, сборка блока→`blocks`/`frames`,
       регистрация→`workers.RegistrationProof`, тикеты/слоты→`states.Tickets`
       и `verification.Slots`, блоб→`blobs.fetch_blob`, форма tx→`submit`,
-      история ключей→`workers.History`, loopback→`guards.is_loopback`.
-      Осталось 47 имён / 83 ссылки — `_register_worker` (маппинг HTTP),
-      `_requeue_or_fail`, `_peer_wiring` и константы политики.
+      ready-путь→`submit.ready_binding`, история ключей→`workers.History`,
+      loopback→`guards.is_loopback`, окно темпа→`rate.Window`.
+      Остаток (44 имени / 79 ссылок) — только проводка, HTTP-коды и
+      константы политики; они остаются в `main` по решению владельца.
 - [x] После партии — удалить соответствующий алиас/обёртку в `main`:
       сделано целиком, в `main` больше нет ни одного из двух классов
       (baseline `aliases 0`, `wrappers 0`).
@@ -784,12 +793,12 @@ src/entrypoints/     # тонкие запускалки
       `_check_runtime`, `_start_background_threads`,
       `_compute_e_isolated_atom`, `_prepare_tasks`; чистые части —
       `blocks.check_chain_integrity` и `blocks.isolated_atom_energy`.
-      Осталось из P1 здесь (единственный незакрытый кусок, он же остаток S6):
-      вынести CLI/запуск из `main.py` — `get_args()` (`argparse`) и
-      `uvicorn.run(app, ...)`. Module-level приложение уже живёт в
-      `dftnet/master/http/app.py`; `src/master/master-cli.py` — это НЕ
-      запускалка, а админ-консоль (`status`/`queue`/`config`/`pause` через
-      admin API), поэтому пункт остаётся открытым.
+      Осталось из P1 здесь (он же остаток S6): CLI/запуск. **Снято решением
+      владельца 2026-12-04 (конец рефакторинга):** `main.py` и есть точка
+      входа/CLI — 15 строк `get_args()` и `uvicorn.run(app, …)` в ней — это
+      честная часть точки входа, а не логика. Module-level приложение живёт
+      в `dftnet/master/http/app.py`; `src/master/master-cli.py` — не
+      запускалка, а админ-консоль.
 - [x] `load_config` (107→0, вынесен) → `dftnet/master/config_load.py`
       (**сделано**, коммит e719b4e, baseline 2703fe8): модуль получает уже
       прочитанный `Config` и заполняет производные значения/пути;
@@ -850,12 +859,13 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 0e7f249): `main.py`
-1469 строк (baseline 1469), 0 функций > 150 (max 80), **0 алиасов, 0 обёрток**,
-докстринги 100%, аннотации 79%. Тестовая поверхность — 47 имён `main.X` /
-83 ссылки (было 100/232); проверок в `test_zero_trust` — 1004/1004,
-`test_audit_repro` — 33/33, `check_project --no-cp2k` — PASS=26. Все роуты
-вынесены:
+**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 68bb277, конец
+варианта A): `main.py` 1306 строк (baseline 1306), 0 функций > 150 (max 53),
+**0 алиасов, 0 обёрток**, докстринги 100%, аннотации 79%. Тестовая
+поверхность — 44 имени `main.X` / 79 ссылок (было 100/232; остались проводка,
+HTTP-коды и константы политики — одним блоком в `main` по решению владельца);
+проверок в `test_zero_trust` — 1004/1004, `test_audit_repro` — 33/33,
+`check_project --no-cp2k` — PASS=26. Все роуты вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
 `task_routes.py`, `submit_routes.py` (+ `guards.py`); модели и app — в `app.py`;
 логика — в `dftnet/master/*`, лимиты узла — в `master/policy.py`.
