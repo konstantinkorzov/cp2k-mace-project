@@ -7539,6 +7539,70 @@ def pq_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def join_tests():
+    print("\n--- 61. An empty unpinned chain adopts the peer's id (a pin wins) ---")
+    from dftnet.master import peer_http, sync
+
+    tmp = tempfile.mkdtemp(prefix="join_")
+    try:
+        info = {"element": "Cu", "height": 3, "head_sha256": "c" * 64,
+                "chain_id": "a" * 64}
+
+        class _Resp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return info
+
+        class _Bad:
+            def mark(self, peer, cooldown):
+                return None
+
+        old_get = peer_http.get
+        peer_http.get = lambda url, client=None: _Resp()
+        try:
+            def run(cfg, local=(0, None)):
+                return sync.sync_from_peer(
+                    "http://peer", cfg=cfg, client=lambda: None,
+                    fetch_block=lambda p, s: None,
+                    accept_block=lambda *a: (False, ["no data"]),
+                    verify_budget_error=RuntimeError,
+                    local_head=lambda: local,
+                    bad_peer=lambda *a: None,
+                    prune_mempool=lambda: None,
+                    sync_stage=lambda *a, **k: None,
+                    reorg_from_peer=lambda *a, **k: {},
+                    fork_limits=(8, 1 << 20, 1.0),
+                    tr=lambda text, **k: text, bad_cooldown=1.0,
+                    bad_peers=_Bad(), observe_fork=None)
+
+            fresh = {"element": "Cu", "output_dir": tmp,
+                     "chain_id": "b" * 64, "chain_id_pinned": False}
+            res = run(fresh)
+            check("join: an empty unpinned chain adopts the peer's id",
+                  fresh["chain_id"] == "a" * 64 and not res.get("ignored"),
+                  fresh["chain_id"])
+
+            pinned = {"element": "Cu", "output_dir": tmp,
+                      "chain_id": "b" * 64, "chain_id_pinned": True}
+            res = run(pinned)
+            check("join: a pinned id refuses a foreign chain",
+                  pinned["chain_id"] == "b" * 64 and res.get("ignored"),
+                  res.get("errors"))
+
+            busy = {"element": "Cu", "output_dir": tmp,
+                    "chain_id": "b" * 64, "chain_id_pinned": False}
+            res = run(busy, local=(2, "d" * 64))
+            check("join: a chain with blocks refuses a foreign id",
+                  busy["chain_id"] == "b" * 64 and res.get("ignored"),
+                  res.get("errors"))
+        finally:
+            peer_http.get = old_get
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TEST_GROUPS = (
     pq_tests,
     worker_tests,
@@ -7608,6 +7672,7 @@ TEST_GROUPS = (
     cp2k_parsers_tests,
     schedule_v17_tests,
     forks_tests,
+    join_tests,
 )
 
 

@@ -11,7 +11,7 @@
   },
   "chain_id": {
     "value": "",
-    "help": "Identity of this chain: 64 hex (protocol v18, audit 6e0b05f M-01). Empty - the master takes it from block 1, and generates a fresh one for an empty chain; the value is then in every header (block_id) and in every transaction (txid, signature). Set it to pin the chain: a node pointed at another chain refuses to start instead of publishing blocks with a foreign identity. Two chains of the same element are different chains: their ids differ."
+    "help": "Identity of this chain: 64 hex (protocol v18, audit 6e0b05f M-01). Empty - the master takes it from block 1, and generates a fresh one for an empty chain; without a pin an empty chain adopts the id of the first fully verified peer block 1 (sync.adopt_chain), so --peer alone can join a network. The value is then in every header (block_id) and in every transaction (txid, signature). Set it to pin the chain: a node pointed at another chain refuses it instead of publishing blocks with a foreign identity. Two chains of the same element are different chains: their ids differ."
   },
   "language": {
     "value": "en",

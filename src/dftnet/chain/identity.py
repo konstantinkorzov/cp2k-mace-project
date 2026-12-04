@@ -11,7 +11,8 @@ invalid on another chain, even one that computes the same element (audit
 
 Consensus fixes only two things: block 1 carries a well-formed id, and every
 later block repeats it. How the id is born is local - the master generates it
-for an empty chain (or takes it from config.json).
+for an empty chain (or takes it from config.json), and an empty unpinned chain
+may adopt the id of a peer's fully verified block 1 (`sync.adopt_chain`).
 """
 
 import os

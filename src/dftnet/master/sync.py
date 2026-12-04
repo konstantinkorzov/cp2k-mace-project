@@ -192,6 +192,23 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
             "accepted": accepted}
 
 
+def may_adopt_chain_id(cfg: dict, local: int, remote: int, peer_id) -> bool:
+    """May an EMPTY, unpinned chain take the identity of the peer's block 1?
+
+    `chain_id` is not derivable from consensus data (two honest chains of one
+    element produce the same block 1), so a new participant has to learn it
+    from the network or from `config.json`. Refusing on an empty chain made
+    `--peer` alone useless; adopting it is safe there: there is no history,
+    no coins and no block to rebrand, and the caller writes block 1 only after
+    the usual recomputation. A PINNED id or any block on disk still refuses a
+    foreign chain (`sync.foreign_chain`).
+    """
+    return (local == 0 and remote > 0
+            and chain_handle.chain_id(cfg["output_dir"]) is None
+            and not cfg.get("chain_id_pinned")
+            and chain_handle.is_chain_id(peer_id))
+
+
 def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                    verify_budget_error, local_head, bad_peer, prune_mempool,
                    sync_stage, reorg_from_peer, fork_limits, tr,
@@ -221,12 +238,21 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     local, head = local_head()
     peer_head = str(info.get("head_sha256") or "")
     local_id = chain_handle.chain_id(cfg["output_dir"]) or cfg.get("chain_id")
-    if info.get("chain_id") and local_id and info["chain_id"] != local_id:
-        log.event(f"[Sync] {peer}: another chain_id "
-                  f"({str(info.get('chain_id'))[:16]}...) - not a branch",
-                  event="sync.foreign_chain", level="info", peer=peer)
-        return {"ok": True, "accepted": 0, "ignored": True,
-                "errors": [f"{peer}: another chain identity - ignored"]}
+    peer_id = str(info.get("chain_id") or "")
+    if peer_id and local_id and peer_id != local_id:
+        if may_adopt_chain_id(cfg, local, remote, peer_id):
+            log.event(f"[Sync] {peer}: our chain is empty and not pinned - "
+                      f"adopting its identity {peer_id[:16]}... (block 1 of "
+                      f"the peer defines the chain)",
+                      event="sync.adopt_chain", level="info", peer=peer)
+            cfg["chain_id"] = peer_id
+        else:
+            log.event(f"[Sync] {peer}: another chain_id "
+                      f"({peer_id[:16]}...) - not a branch; pin chain_id in "
+                      f"config.json to join it",
+                      event="sync.foreign_chain", level="info", peer=peer)
+            return {"ok": True, "accepted": 0, "ignored": True,
+                    "errors": [f"{peer}: another chain identity - ignored"]}
     # Equal height with another head is a fork too. Headers are cheap: rank the
     # branch and touch it only if it is HEAVIER than our segment (n^3 * time),
     # not merely longer. A tie keeps the incumbent (first-seen).

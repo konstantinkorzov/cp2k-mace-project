@@ -119,8 +119,13 @@ def load(cfg, results_root: str, *, tr):
     # Chain identity (protocol v18, audit 6e0b05f M-01): 32 bytes fixed by block 1.
     # An empty chain gets a fresh id (or the one pinned in config.json), a chain
     # with block 1 dictates it - a node pointed at another chain stops here
-    # instead of publishing blocks with a foreign identity.
-    cfg["chain_id"] = chain.resolve_chain_id(element_dir, cfg.get("chain_id"))
+    # instead of publishing blocks with a foreign identity. A PINNED id is never
+    # given up; an empty unpinned chain may adopt a peer's id on its first
+    # catch-up (sync.may_adopt_chain_id), so `--peer` alone can bring a new
+    # participant in.
+    configured_id = cfg.get("chain_id")
+    cfg["chain_id_pinned"] = bool(configured_id)
+    cfg["chain_id"] = chain.resolve_chain_id(element_dir, configured_id)
     cfg.setdefault("peers", [])
     if not isinstance(cfg["peers"], list):
         cfg["peers"] = [str(cfg["peers"])]
