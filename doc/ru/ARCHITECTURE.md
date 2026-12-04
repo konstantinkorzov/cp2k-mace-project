@@ -29,7 +29,9 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | UTXO-вью и запросы | `dftnet/chain/{queries,files_views}.py` |
 | Проверка цепочки | `dftnet/chain/verify.py` |
 | Времена блоков и расписание размера | `dftnet/chain/schedule.py` |
-| SQLite-индекс | `dftnet/chain/index.py` |
+| SQLite-индекс: публичный API и кэш блоков | `dftnet/chain/index.py` |
+| Соединение, схема, meta-счётчики | `dftnet/chain/index_db.py` |
+| Применение транзакций к UTXO, пересборка | `dftnet/chain/index_utxo.py` |
 | Сборка и подпись транзакций | `dftnet/chain/txbuild.py` |
 | Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
 | Защищённый конверт, HTTP-клиент | `dftnet/transport/` |
