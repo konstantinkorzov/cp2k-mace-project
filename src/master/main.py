@@ -174,6 +174,7 @@ REG_WINDOW_SEC = 60.0         # window of the per-IP registration limit
 # per-worker quota alone is no quota: the global budget is the price of the node.
 # Sybil keys without history get a small share (audit 20, M-01).
 WORKER_HISTORY_MIN = 1             # accepted jobs before the full quota
+WORKER_HISTORY_MAX = 5000          # memory and file cap
 # How many CP2K checks run at once. On a node with 2-4 GB RAM and one free key,
 # ten concurrent checks mean OOM, not just CPU (audit 6, F2).
 # Configurable via MASTER_VERIFY_CONCURRENCY.
@@ -477,28 +478,6 @@ STATE_TICKET_TTL = 120
 TICKETS = state_files.app_tickets(ttl=STATE_TICKET_TTL)
 
 
-_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
-
-
-def _is_loopback_client(request) -> bool:
-    """Did the request come from this machine? (behind a proxy/port mapping - no).
-
-    Behind a reverse proxy on the same machine all external clients look like
-    127.0.0.1. The proxy adds X-Forwarded-For/X-Real-IP/Forwarded -
-    such a request is considered external (audit 17, M-2).
-    """
-    client = getattr(request, "client", None)
-    host = getattr(client, "host", None) or ""
-    if str(host) not in _LOOPBACK_HOSTS:
-        return False
-    headers = getattr(request, "headers", None) or {}
-    for name in ("x-forwarded-for", "x-real-ip", "forwarded"):
-        try:
-            if headers.get(name):
-                return False
-        except Exception:  # noqa: BLE001
-            pass
-    return True
 
 
 # ---------- cluster settings (config.json -> "cluster") ----------
@@ -624,7 +603,7 @@ def queue_status(request: Request = None):
     Externally this is an address map of tasks and workers: struct_id + age
     (audit 12, I-01).
     """
-    local = True if request is None else _is_loopback_client(request)
+    local = True if request is None else guards.is_loopback(request)
     with _STATE.task_queue_lock:
         out = {
             "pending": len(_STATE.pending_tasks),
@@ -838,101 +817,15 @@ _PEER_BUDGET = peer_budget.app_budget(PEER_VERIFY_PER_HOUR,
 
 
 # ---------- key history: Sybil budget (audit 20, M-01) ----------
-# Accepted work is the only currency Sybil cannot stockpile for free.
-# Node file: RESULTS_ROOT/workers_history.json, key - pubkey_hash (stable
-# after restart and re-registration), otherwise worker_id.
-_WORKER_HISTORY_LOCK = threading.Lock()
-_WORKER_HISTORY: dict[str, dict] = {}
-_WORKER_HISTORY_STAMP: tuple = ()
-_WORKER_HISTORY_MAX = 5000          # memory and file cap
-
-
-def _worker_history_key(worker_id: str) -> str:
-    """Stable history key: public key hash, otherwise worker_id."""
-    rec = _STATE.registered_workers.get(str(worker_id)) or {}
-    return str(rec.get("pubkey_hash") or worker_id or "")
-
-
-def _history_stamp() -> tuple:
-    path = workers.history_path(CONFIG)
-    try:
-        st = os.stat(path)
-        return (path, st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (path, None, None)
-
-
-def _load_worker_history() -> dict[str, dict]:
-    """Work history cached by (path, mtime, size). Call under the lock."""
-    global _WORKER_HISTORY, _WORKER_HISTORY_STAMP
-    stamp = _history_stamp()
-    if stamp == _WORKER_HISTORY_STAMP:
-        return _WORKER_HISTORY
-    data: dict[str, dict] = {}
-    if stamp[1] is not None:
-        try:
-            with open(stamp[0], "r", encoding="utf-8") as f:
-                raw = json.load(f)
-            if isinstance(raw, dict):
-                for k, v in raw.items():
-                    if isinstance(v, dict) and type(v.get("accepted")) is int:
-                        data[str(k)] = {"accepted": int(v["accepted"]),
-                                        "last": v.get("last")}
-        except Exception:  # noqa: BLE001
-            data = {}
-    _WORKER_HISTORY = data
-    _WORKER_HISTORY_STAMP = stamp
-    return data
-
-
-def _save_worker_history(data: dict[str, dict]) -> None:
-    """Atomic write; a disk error must not break acceptance."""
-    path = workers.history_path(CONFIG)
-    tmp = path + ".tmp"
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, path)
-    except OSError as e:
-        log.event(f"[Master] ! worker history is not saved: {e}",
-                  event="history.save_failed", level="warn")
-        return
-    global _WORKER_HISTORY_STAMP
-    _WORKER_HISTORY_STAMP = _history_stamp()
-
-
-def _worker_has_history(worker_id: str) -> bool:
-    key = _worker_history_key(worker_id)
-    if not key:
-        return False
-    with _WORKER_HISTORY_LOCK:
-        rec = _load_worker_history().get(key) or {}
-    return int(rec.get("accepted") or 0) >= WORKER_HISTORY_MIN
-
-
-def _note_worker_accepted(worker_id: str) -> None:
-    """+1 accepted job: the key moves to the full quota."""
-    key = _worker_history_key(worker_id)
-    if not key:
-        return
-    with _WORKER_HISTORY_LOCK:
-        data = _load_worker_history()
-        rec = dict(data.get(key) or {"accepted": 0, "last": None})
-        rec["accepted"] = int(rec.get("accepted") or 0) + 1
-        rec["last"] = time.time()
-        data[key] = rec
-        if len(data) > _WORKER_HISTORY_MAX:
-            for k, _v in sorted(data.items(),
-                               key=lambda kv: kv[1].get("last") or 0)[
-                    :len(data) - _WORKER_HISTORY_MAX]:
-                if k != key:
-                    data.pop(k, None)
-        _save_worker_history(data)
+# Accepted work is the only currency a Sybil cannot stockpile for free; the book
+# lives in master.workers (file, cache, caps), here is the node's wiring.
+HISTORY = workers.app_history(cfg=CONFIG, state=_STATE,
+                              min_accepted=WORKER_HISTORY_MIN,
+                              max_entries=WORKER_HISTORY_MAX)
 
 
 QUOTA = quotas.Bound(quotas.app_quota(), _STATE.registered_workers,
-                     _worker_has_history, LIMITS.quota_limits, trf)
+                     HISTORY.has_history, LIMITS.quota_limits, trf)
 
 # Block assembly and frame persistence: the rules live in master.blocks and
 # master.frames, here is the node's wiring (config, locks, mempool callbacks).
@@ -945,7 +838,7 @@ FRAMES = frames.app_writer(
     cfg=CONFIG, block_writer=BLOCK_WRITER,
     keep_best=block_assembly.keep_best, frame_meta=block_assembly.frame_meta,
     build_xyz_record=cp2k_runner.build_xyz_record,
-    note_accepted=_note_worker_accepted)
+    note_accepted=HISTORY.note_accepted)
 
 
 # Rejected frames are remembered separately: the already-accepted dedup
@@ -1294,7 +1187,7 @@ submit_routes.use(submit_routes.SubmitContext(
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                      detail=detail),
         tr=tr, trf=trf),
-    consume_ticket=TICKETS.consume, is_loopback=_is_loopback_client,
+    consume_ticket=TICKETS.consume, is_loopback=guards.is_loopback,
     client_ip=guards.client_ip, state_rate_sec=STATE_RATE_SEC,
     state_limits=STATE_QUOTA.limits, quota_left=STATE_QUOTA.left,
     quota_ok=STATE_QUOTA.ok, quota_refund=STATE_QUOTA.refund,
@@ -1332,7 +1225,7 @@ guards.use(guards.GuardContext(
     body_limit=guards.body_limit_bytes, body_slots=_BODY_SLOTS,
     read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
     reg_rate_ok=_WORKERS.reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
-    reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
+    reg_window=REG_WINDOW_SEC, is_loopback=guards.is_loopback,
     admin_allowed=guards.admin_allowed, tr=tr, trf=trf))
 
 
@@ -1349,7 +1242,7 @@ worker_routes.use(worker_routes.WorkerContext(
 chain_routes.use(chain_routes.ChainContext(
     cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
     mempool_lock=_MEMPOOL.lock, client_ip=guards.client_ip,
-    is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
+    is_loopback=guards.is_loopback, ip_rate_ok=rate.ip_ok,
     bytes_rate_ok=rate.bytes_ok, local_head=LOCAL_HEAD,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=PEER_LOOP.start_sync,
     tr=tr, trf=trf,
@@ -1536,7 +1429,7 @@ def _main_impl():
     # The startup gates get the node's wiring once (see src/master/startup.py).
     ctx = startup.StartupContext(
         cfg=CONFIG, secure=bool(_SECURE_TRANSPORT), bind=MASTER_BIND,
-        loopback_hosts=_LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
+        loopback_hosts=guards.LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
         args=args, password=_master_password,
         quarantine_sweep=_quarantine_sweep, load_id_set=_load_id_set,
         queue_lock=_STATE.task_queue_lock, sync_stage=_sync_stage)

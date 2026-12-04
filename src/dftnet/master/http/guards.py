@@ -230,3 +230,28 @@ def client_ip(request) -> str:
     instead of trusting a forwarded header.
     """
     return str(getattr(getattr(request, "client", None), "host", "") or "?")
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
+
+
+def is_loopback(request, loopback_hosts=None) -> bool:
+    """Did the request come from this machine? (behind a proxy - no).
+
+    Behind a reverse proxy on the same machine all external clients look like
+    127.0.0.1; the proxy adds X-Forwarded-For/X-Real-IP/Forwarded, and such a
+    request is considered external (audit 17, M-2).
+    """
+    hosts = LOOPBACK_HOSTS if loopback_hosts is None else loopback_hosts
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) or ""
+    if str(host) not in hosts:
+        return False
+    headers = getattr(request, "headers", None) or {}
+    for name in ("x-forwarded-for", "x-real-ip", "forwarded"):
+        try:
+            if headers.get(name):
+                return False
+        except Exception:  # noqa: BLE001
+            pass
+    return True

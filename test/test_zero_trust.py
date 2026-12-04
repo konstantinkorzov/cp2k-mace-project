@@ -65,7 +65,7 @@ def quota_ok(worker_id, kind="normal"):
     """
     return quotas.allow_for(quota, worker_id, kind,
                             registered_workers=master_state.registered_workers,
-                            history=main._worker_has_history,
+                            history=workers.app_history().has_history,
                             limits=limits.quota_limits())
 
 
@@ -2461,8 +2461,8 @@ def audit17_tests():
         headers = {}
 
     check("M-2: X-Forwarded-For removes loopback",
-          not main._is_loopback_client(_Req())
-          and main._is_loopback_client(_ReqLocal()))
+          not guards.is_loopback(_Req())
+          and guards.is_loopback(_ReqLocal()))
 
     # M-1: a replay of a known tx does not go through verification again
     tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
@@ -3235,14 +3235,14 @@ def transport_ticket_tests():
     check("B: /state-ticket needs an envelope (a ticket is issued only over encryption)",
           "/state-ticket" in secure_http.SECURE_REQUIRED_PREFIXES)
     check("B: the docker gateway is not considered loopback",
-          not main._is_loopback_client(
+          not guards.is_loopback(
               types.SimpleNamespace(client=types.SimpleNamespace(host="172.17.0.1"))))
 
     # ---------- fail-closed ----------
     def dies(secure_flag: bool, bind: str) -> bool:
         ctx = startup.StartupContext(
             cfg=app_cfg, secure=secure_flag, bind=bind,
-            loopback_hosts=main._LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
+            loopback_hosts=guards.LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
             state=master_state, password=lambda: None,
             quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
             queue_lock=main._STATE.task_queue_lock, sync_stage=lambda why: None)
@@ -6501,7 +6501,7 @@ def audit20_tests():
             w2 = reg("sybil2", "10.5.0.2")
             w3 = reg("sybil3", "10.5.0.3")
             check("M-01: a new key has no history",
-                  not main._worker_has_history(w1))
+                  not workers.app_history().has_history(w1))
             check("M-01: a new key gets only 2 acceptances",
                   quota_ok(w1, "ready") and quota_ok(w1, "ready")
                   and not quota_ok(w1, "ready"))
@@ -6512,9 +6512,9 @@ def audit20_tests():
                   and len(quota.total) < limits.ready_quota_total_per_hour,
                   len(quota.total))
 
-            main._note_worker_accepted(w1)
+            workers.app_history().note_accepted(w1)
             check("M-01: accepted work gives history",
-                  main._worker_has_history(w1))
+                  workers.app_history().has_history(w1))
             check("M-01: a key with history spends the budget beyond the new pool",
                   quota_ok(w1, "ready"))
             hp = workers.history_path(app_cfg)
@@ -7172,7 +7172,7 @@ def startup_smoke_tests():
     cfg["output_dir"] = tmp
     ctx = startup.StartupContext(
         cfg=cfg, secure=False, bind="127.0.0.1",
-        loopback_hosts=main._LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
+        loopback_hosts=guards.LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
         state=master_state, password=lambda: None,
         quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
         queue_lock=main._STATE.task_queue_lock, sync_stage=lambda why: None)

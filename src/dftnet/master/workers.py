@@ -15,6 +15,7 @@ The object works on the containers of `AppState` and assumes the caller holds
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import threading
@@ -389,3 +390,120 @@ def app_proof(**wiring) -> "RegistrationProof":
     if _APP_PROOF is None:
         _APP_PROOF = RegistrationProof(**wiring)
     return _APP_PROOF
+
+
+class History:
+    """Accepted work per key: the Sybil currency (audit 20, M-01).
+
+    Accepted work is the only thing a Sybil cannot stockpile for free, so a key
+    with history spends the full quota while a new key lives in a small pool.
+    The key is the public key hash (stable across restarts and re-registration),
+    otherwise the worker_id; the file is `workers_history.json` under the node's
+    results root, cached by (path, mtime, size). Callers hold no lock: the book
+    has its own.
+    """
+
+    def __init__(self, *, cfg: dict, state: Any, min_accepted: int = 1,
+                 max_entries: int = 5000) -> None:
+        self.cfg = cfg
+        self.state = state
+        self.min_accepted = int(min_accepted)
+        self.max_entries = int(max_entries)
+        self._lock = threading.Lock()
+        self._data: dict[str, dict] = {}
+        self._stamp: tuple = ()
+
+    def key(self, worker_id: str) -> str:
+        """Stable history key: the public key hash, otherwise the worker_id."""
+        rec = self.state.registered_workers.get(str(worker_id)) or {}
+        return str(rec.get("pubkey_hash") or worker_id or "")
+
+    def has_history(self, worker_id: str) -> bool:
+        """Did this key ever get a block accepted?"""
+        key = self.key(worker_id)
+        if not key:
+            return False
+        with self._lock:
+            rec = self._load().get(key) or {}
+        return int(rec.get("accepted") or 0) >= self.min_accepted
+
+    def note_accepted(self, worker_id: str) -> None:
+        """+1 accepted job: the key moves to the full quota."""
+        key = self.key(worker_id)
+        if not key:
+            return
+        with self._lock:
+            data = self._load()
+            rec = dict(data.get(key) or {"accepted": 0, "last": None})
+            rec["accepted"] = int(rec.get("accepted") or 0) + 1
+            rec["last"] = time.time()
+            data[key] = rec
+            if len(data) > self.max_entries:
+                for k, _v in sorted(data.items(),
+                                    key=lambda kv: kv[1].get("last") or 0)[
+                        :len(data) - self.max_entries]:
+                    if k != key:
+                        data.pop(k, None)
+            self._save(data)
+
+    def reset(self) -> None:
+        """Forget the in-memory cache (tests; the file stays)."""
+        with self._lock:
+            self._data, self._stamp = {}, ()
+
+    def _path(self) -> str:
+        return history_path(self.cfg)
+
+    def _stamp_now(self) -> tuple:
+        path = self._path()
+        try:
+            st = os.stat(path)
+            return (path, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return (path, None, None)
+
+    def _load(self) -> dict[str, dict]:
+        """Work history cached by (path, mtime, size). Call under the lock."""
+        stamp = self._stamp_now()
+        if stamp == self._stamp:
+            return self._data
+        data: dict[str, dict] = {}
+        if stamp[1] is not None:
+            try:
+                with open(stamp[0], "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, dict):
+                    for k, v in raw.items():
+                        if isinstance(v, dict) and type(v.get("accepted")) is int:
+                            data[str(k)] = {"accepted": int(v["accepted"]),
+                                            "last": v.get("last")}
+            except Exception:  # noqa: BLE001
+                data = {}
+        self._data, self._stamp = data, stamp
+        return data
+
+    def _save(self, data: dict[str, dict]) -> None:
+        """Atomic write; a disk error must not break acceptance."""
+        path = self._path()
+        tmp = path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, sort_keys=True)
+            os.replace(tmp, path)
+        except OSError as e:
+            log.event(f"[Master] ! worker history is not saved: {e}",
+                      event="history.save_failed", level="warn")
+            return
+        self._stamp = self._stamp_now()
+
+
+_APP_HISTORY: "History | None" = None
+
+
+def app_history(**wiring) -> "History":
+    """The single accepted-work history of this master (wired once by the entry)."""
+    global _APP_HISTORY
+    if _APP_HISTORY is None:
+        _APP_HISTORY = History(**wiring)
+    return _APP_HISTORY
