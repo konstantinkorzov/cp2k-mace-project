@@ -610,10 +610,17 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       `master/blocks.py` → `BLOCK_SCHEDULE/COMPOSITION/DIAMETER/CHARGE/`
       `MULTIPLICITY/CHEMISTRY`. Новые коды: 4025 `BLOCK_TX_COUNT`,
       4026 `BLOCK_CHECK`, 4027 `DFT_DIAMETER`; `test_reasons` — 27 проверок.
-- [ ] Дальше (по мере правок): квоты узла оставлены текстом по решению
-      владельца (`_ready_quota_reason` отдаёт `code=QUOTA` на уровне HTTP);
-      длинный хвост «игл» в тестах переводить на `reasons.has_code`;
-      сообщения загрузки блоков в `master/sync.py` — это отчёт, не вердикт.
+- [x] Хвост «игл» закрыт (2026-12-04): проверки-вердикты в тестах читают
+      `reasons.has_code`, а не текст — мигрировано 22 проверки
+      (`TX_VALUE_TYPE`, `BLOCK_CHEMISTRY`, `BLOCK_DIAMETER`, `DFT_NUMBER`,
+      `BLOCK_COINBASE`, `TX_SIGNATURE_COUNT`, `BLOCK_TIME`, `TX_UNCONFIRMED`,
+      `BLOCK_GEOMETRY`, `TX_CHAIN`, `BLOCK_CHAIN_ID`, `TX_SHAPE`).
+      Текстом остались только отчёты и внешние сообщения: `ValueError`
+      `write_block` про чужую цепь, «envelope does not open», сообщение
+      лёгкого клиента, вывод `uv`/`mypy` и адреса пиров в списках — у них нет
+      кода причины, и это не вердикт протокола. Квоты узла — по решению
+      владельца: `QUOTA` отдаётся кодом на уровне HTTP, текст остаётся
+      человеческим; сообщения загрузки блоков в `master/sync.py` — отчёт.
 - [x] `test/test_reasons.py` (19 проверок) — коды закреплены, текст можно менять;
       входит в `check_project`.
 
