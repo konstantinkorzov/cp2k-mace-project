@@ -31,6 +31,15 @@ from ..core import money
 from ..core.paths import project_root
 from ..protocol import crypto
 from . import store as wallet_store
+from .scan import _scan  # noqa: F401 - the CLI/test surface keeps wallet._scan
+from .views import (  # noqa: F401 - re-exported for the CLI dispatcher and tests
+    show,
+    show_address,
+    show_balance,
+    show_info,
+    show_tx,
+    show_unspent,
+)
 
 # Project root is found by a marker file, so the repo layout and the
 # flat test sandbox both work (see dftnet/core/paths.py).
@@ -86,154 +95,9 @@ def _element() -> str:
     return str(legacy or "Cu").strip() or "Cu"
 
 
-_scan_cache: dict[str, tuple] = {}
-
-
-def block_warning(block: dict, err: BaseException) -> dict:
-    """One unreadable block as a JSON warning for the panel.
-
-    A skipped block used to be invisible: the balance was quietly computed
-    without it. The panel now gets the fact and the reason next to the data.
-    """
-    return {"what": "block", "seq": block.get("seq"),
-            "block": block.get("name"),
-            "error": f"{type(err).__name__}: {err}"}
-
-
-def _scan(element_dir: str):
-    """One pass over blocks: output addresses, values, transactions.
-
-    The wallet used to read ALL blocks on every page refresh (audit 19, M-06).
-    The cache is keyed by (directory, height, head block_id): the head changes
-    once per block, so repeated panel requests are free, and a reorg changes
-    block_id and the cache rebuilds itself.
-    """
-    blocks = chain.list_blocks(element_dir)
-    tip = blocks[-1]["seq"] if blocks else 0
-    head = blocks[-1]["block_id"] if blocks else ""
-    key = os.path.abspath(str(element_dir))
-    cached = _scan_cache.get(key)
-    if cached and cached[0] == tip and cached[1] == head:
-        return cached
-
-    addr_map, values, entries = {}, {}, []
-    warnings: list[dict] = []
-    for b in blocks:
-        try:
-            txs = chain.read_block_txs(b["path"])
-        except Exception as e:  # noqa: BLE001
-            warnings.append(block_warning(b, e))
-            continue
-        for tx in txs:
-            tid = tx.get("txid") or chain.txid_of(tx)
-            for vout, o in enumerate(tx.get("outputs", [])):
-                try:
-                    owners = chain.output_owners(o)
-                    values[(tid, vout)] = int(o["value"])
-                except (KeyError, TypeError, ValueError) as e:
-                    warnings.append({"what": "output", "seq": b["seq"],
-                                     "txid": tid, "vout": vout,
-                                     "error": f"{type(e).__name__}: {e}"})
-                    continue
-                addr_map[(tid, vout)] = owners
-            entries.append((b["seq"], tx, tid))
-    cached = (tip, head, addr_map, values, entries, warnings)
-    _scan_cache[key] = cached
-    if len(_scan_cache) > 16:
-        # Directories of temporary chains (tests, reorg) must not pile up.
-        for k in list(_scan_cache):
-            if len(_scan_cache) <= 8:
-                break
-            if k != key:
-                _scan_cache.pop(k, None)
-    return cached
-
-
-def _address_map(element_dir: str) -> dict:
-    """(txid, vout) -> address over all blocks (to see whose inputs these are)."""
-    return dict(_scan(element_dir)[2])
-
-
-def scan_warnings(element_dir: str) -> list[dict]:
-    """Blocks/outputs the last scan had to skip, for the JSON view."""
-    return list(_scan(element_dir)[5])
-
-
-def _transactions(element_dir: str, addresses: set[str]) -> list[dict]:
-    tip, _head, addr_map, values, entries, _warnings = _scan(element_dir)
-    rows = []
-    for seq, tx, tid in entries:
-        received = sum(
-            o["value"] for o in tx.get("outputs", [])
-            if chain.output_owners(o) & addresses)
-        sent = 0
-        for i in tx.get("inputs", []):
-            if i.get("coinbase"):
-                continue
-            if (addr_map.get((i["txid"], int(i["vout"]))) or set()) & addresses:
-                sent += values.get((i["txid"], int(i["vout"])), 0)
-        fee = 0
-        if tx.get("type") != "coinbase":
-            total_in = sum(values.get((i["txid"], int(i["vout"])), 0)
-                           for i in tx.get("inputs", []) if not i.get("coinbase"))
-            total_out = sum(o["value"] for o in tx.get("outputs", []))
-            fee = int(total_in - total_out)
-        if received or sent:
-            rows.append({
-                "block": seq, "type": tx.get("type"), "txid": tid,
-                "received": received, "sent": sent, "fee": fee,
-                "confirmations": max(0, tip - seq + 1),
-            })
-    rows.sort(key=lambda r: (r["block"], r["type"]))
-    return rows
-
-
-def _output_value(element_dir: str, txid: str, vout: int) -> int:
-    return int(_scan(element_dir)[3].get((txid, int(vout)), 0))
-
-
 def _prompt(label: str) -> str:
     import getpass
     return getpass.getpass(label)
-
-
-def show(wallet, element_dir: str, confirmations: int,
-         element_name: str = "") -> int:
-    chain_name = element_name or os.path.basename(os.path.abspath(element_dir))
-    chain_identity = chain.chain_id(element_dir)
-    keys = wallet.keys()
-    addrs = wallet.addresses()
-    print("=" * 70)
-    # The identity, not only the name: two chains of Cu are different chains,
-    # and their coins are not interchangeable (audit 6e0b05f, M-01).
-    print(f"Wallet '{wallet.name}'   |   chain: {chain_name}"
-          + (f" [id {chain_identity[:16]}]" if chain_identity else
-             " [no genesis yet]"))
-    print(f"Addresses: {len(keys)}")
-    for k in keys:
-        print(f"  {k['address']}  (created {k['created_at']})")
-
-    bal = chain.balances(element_dir, addrs, confirmations)
-    print("\nBalances:")
-    if not bal:
-        print("  (empty)")
-    for a, b in bal.items():
-        print(f"  {a[:16]}...  available {b['available']:>10.2f}  "
-              f"pending {b['pending']:>8.2f}  total {b['total']:>10.2f}")
-
-    print("\nTransactions:")
-    rows = _transactions(element_dir, addrs)
-    if not rows:
-        print("  (none)")
-    for r in rows:
-        if r["received"]:
-            sign = f"+{r['received']:.2f}"
-        else:
-            sign = f"-{r['sent']:.2f}"
-        print(f"  block {r['block']:>3}  {r['type']:<8} {sign:>10}  "
-              f"conf {r['confirmations']:>3}  {r['txid'][:16]}..."
-              + (f"  fee {r['fee']:.8f}" if r["fee"] else ""))
-    return 0
 
 
 def backup_db(db_path: str, dest: str) -> str:
@@ -268,55 +132,6 @@ def sign_text(wallet, address: str, text: str) -> str:
 def verify_text(wallet, address: str, text: str, signature: str) -> bool:
     return crypto.verify(wallet.public_for(address), text.encode("utf-8"),
                          bytes.fromhex(signature))
-
-
-def _totals(element_dir: str, addresses: set[str], confirmations: int) -> dict:
-    totals = {"available": 0, "pending": 0, "total": 0}
-    for b in chain.balances(element_dir, addresses, confirmations).values():
-        for k in totals:
-            totals[k] += int(b.get(k) or 0)
-    return totals
-
-
-def show_info(wallet, element: str, element_dir: str, confirmations: int) -> int:
-    totals = _totals(element_dir, wallet.addresses(), confirmations)
-    print(f"Wallet '{wallet.name}'")
-    print(f"  chain    : {element} (results/{element})")
-    print(f"  height   : {max(0, chain.next_seq(element_dir) - 1)}")
-    print(f"  addresses: {len(wallet.keys())}")
-    print(f"  available: {money.fmt(totals['available'])} {money.TICKER}"
-          f"  pending: {money.fmt(totals['pending'])}"
-          f"  total: {money.fmt(totals['total'])}")
-    return 0
-
-
-def show_balance(wallet, element_dir: str, confirmations: int) -> int:
-    totals = _totals(element_dir, wallet.addresses(), confirmations)
-    print(f"available={money.fmt(totals['available'])} "
-          f"pending={money.fmt(totals['pending'])} "
-          f"total={money.fmt(totals['total'])} {money.TICKER}")
-    return 0
-
-
-def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
-    """Wallet outputs: how many confirmations and whether they are spendable now."""
-    next_height = chain.next_seq(element_dir)
-    rows = []
-    for (txid, vout), info in sorted(chain.utxo_set(element_dir).items()):
-        if info["address"] not in wallet.addresses():
-            continue
-        need = chain.COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
-        ready = info["height"] + need <= next_height
-        rows.append(f"  {txid[:16]}...:{vout:<3} {money.fmt(info['value']):>14}  "
-                    f"conf {max(0, next_height - 1 - info['height']):>3}  "
-                    f"{info['address'][:16]}...  "
-                    + ("spendable" if ready else "waiting for confirmations")
-                    + ("  coinbase" if info.get("coinbase") else ""))
-    if not rows:
-        print("  (no unspent outputs)")
-    for r in rows:
-        print(r)
-    return 0
 
 
 def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
@@ -365,66 +180,6 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
     for e in errors:
         print(f"  FAIL {e}")
     return 0 if accepted else 1
-
-
-def show_tx(element_dir: str, wallet, txid: str) -> int:
-    """Transaction details from blocks: inputs (with addresses), outputs, fee."""
-    addrs = wallet.addresses()
-    owners = _address_map(element_dir)
-    for b in chain.list_blocks(element_dir):
-        try:
-            txs = chain.read_block_txs(b["path"])
-        except Exception:  # noqa: BLE001
-            continue
-        for tx in txs:
-            tid = tx.get("txid") or chain.txid_of(tx)
-            if tid != txid:
-                continue
-            print(f"Transaction {tid}")
-            print(f"  block {b['seq']}   type {tx.get('type')}")
-            total_in = 0
-            for i in tx.get("inputs", []):
-                if i.get("coinbase"):
-                    print("  <- coinbase (new coins)")
-                    continue
-                value = _output_value(element_dir, i["txid"], int(i["vout"]))
-                owners_of = owners.get((i["txid"], int(i["vout"]))) or set()
-                total_in += value
-                mark = " (ours)" if owners_of & addrs else ""
-                shown = ", ".join(sorted(owners_of))[:32] or "-"
-                print(f"  <- {money.fmt(value):>14}  {shown}...{mark}")
-            total_out = 0
-            for n, o in enumerate(tx.get("outputs", [])):
-                total_out += int(o["value"])
-                policy = o.get("policy") or {}
-                owners_of = chain.policy_addresses(policy)
-                mark = " (ours)" if owners_of & addrs else ""
-                print(f"  -> #{n:<2} {money.fmt(o['value']):>12}  "
-                      f"{chain.policy_label(policy)}{mark}")
-            if tx.get("type") != "coinbase" and total_in:
-                print(f"  fee: {money.fmt(total_in - total_out)} {money.TICKER}")
-            return 0
-    print(f"FAIL transaction {txid} not found in the blocks of chain "
-          f"{os.path.basename(os.path.normpath(element_dir))}")
-    print("  if the transfer was just sent - it is still in the master's mempool")
-    return 1
-
-
-def show_address(wallet, element_dir: str, address: str, confirmations: int) -> int:
-    key = next((k for k in wallet.keys() if k["address"] == address), None)
-    print(f"Address {address}")
-    if key:
-        print(f"  ours: key #{key['id']} (created {key['created_at']})")
-    else:
-        print("  ours: no (foreign address - chain balance only)")
-    bal = chain.balances(element_dir, {address}, confirmations).get(address)
-    if bal:
-        print(f"  available {money.fmt(bal['available'])}, "
-              f"pending {money.fmt(bal['pending'])}, "
-              f"total {money.fmt(bal['total'])} {money.TICKER}")
-    else:
-        print("  balance: empty")
-    return 0
 
 
 def main():

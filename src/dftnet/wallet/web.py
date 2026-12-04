@@ -25,7 +25,8 @@ from .. import chain
 from ..core import money
 from ..core.paths import project_root
 from . import store as wallet_store
-from .core import _element, _transactions, block_warning, scan_warnings
+from .core import _element
+from .scan import _transactions, block_warning, scan_warnings
 
 # Project root is found by a marker file, so the repo layout and the
 # flat test sandbox both work (see dftnet/core/paths.py).
