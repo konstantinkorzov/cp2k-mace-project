@@ -184,3 +184,41 @@ def allow_for(quota: QuotaState, worker_id: str, kind: str, *,
     ip = str((registered_workers.get(wid) or {}).get("ip") or "")
     return quota.allow(wid, kind, trusted=bool(history(wid)), ip=ip,
                        limits=limits, now=now)
+
+def reason_text(limits: Limits, trf, lang: str | None = None) -> str:
+    """The operator-facing reason for a refused acceptance, from live limits."""
+    return trf(
+        "acceptance quota exhausted: {verify}/hour per worker "
+        "(own tasks), {ready}/hour (foreign frames), {total}/hour per "
+        "node, {ip}/hour per IP; for new keys - up to {new_ready}/hour "
+        "and {new_total}/hour per node",
+        verify=limits.verify_hour, ready=limits.ready_hour,
+        total=limits.total_hour, ip=limits.per_ip_hour,
+        new_ready=limits.new_ready, new_total=limits.new_total, lang=lang)
+
+
+class Bound:
+    """The live quota bookkeeping bound to this node (the entry point's wiring).
+
+    One object instead of two one-line adapters in the entry point: the
+    registry, the Sybil history predicate, the limits and the translator are
+    the node's, the rules stay in `QuotaState.allow` / `reason_text`.
+    """
+
+    def __init__(self, quota: QuotaState, registered_workers: dict, history,
+                 limits, trf) -> None:
+        self.quota = quota
+        self.registered_workers = registered_workers
+        self.history = history
+        self.limits = limits
+        self.trf = trf
+
+    def ok(self, worker_id: str, kind: str = "normal") -> bool:
+        """Acceptance quota: worker (by path kind), IP and the whole node."""
+        return allow_for(self.quota, worker_id, kind,
+                         registered_workers=self.registered_workers,
+                         history=self.history, limits=self.limits())
+
+    def reason_text(self, lang: str | None = None) -> str:
+        """The text shown when `ok` refused the attempt."""
+        return reason_text(self.limits(), self.trf, lang)

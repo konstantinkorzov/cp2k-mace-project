@@ -59,7 +59,7 @@ def bech(seed: str) -> str:
 def quota_ok(worker_id, kind="normal"):
     """The acceptance quota as tests see it: module rule, live master wiring.
 
-    Same call the master makes (`_verify_quota_ok`), but without reaching into
+    Same call the master makes (`quotas.Bound.ok`), but without reaching into
     the entry point for the rule itself.
     """
     return quotas.allow_for(quota, worker_id, kind,
@@ -1631,7 +1631,7 @@ def ready_binding_tests():
             if quota_kind and not quota_ok(
                     str(payload.get("worker_id") or ""), quota_kind):
                 return {"valid": False, "quota": True,
-                        "reason": main._ready_quota_reason()}
+                        "reason": quotas.reason_text(limits.quota_limits(), trf)}
             return {"valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
                     "state": {"scf": {"steps": 1}}}
 
@@ -3515,8 +3515,8 @@ def ready_quota_v2_tests():
         check("D2: the per-worker quota works",
               quota_ok(a, "ready") and not quota_ok(a, "ready"))
         check("D2: the reason text names all three limits",
-              "per node" in main._ready_quota_reason("en")
-              and "per IP" in main._ready_quota_reason("en"))
+              "per node" in quotas.reason_text(limits.quota_limits(), trf, "en")
+              and "per IP" in quotas.reason_text(limits.quota_limits(), trf, "en"))
     finally:
         limits.ready_quota_per_hour, limits.ready_quota_total_per_hour, \
             limits.ready_quota_per_ip_per_hour = saved
@@ -6636,7 +6636,8 @@ def run(argv: list[str] | None = None) -> int:
     VERIFY = verification.VerificationContext(
         tr=main.tr, trf=trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
         tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=quota_ok,
-        quota_reason=main._ready_quota_reason)
+        quota_reason=lambda lang=None: quotas.reason_text(
+            limits.quota_limits(), trf, lang))
 
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real

@@ -413,33 +413,10 @@ STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 INCOMING_MIN_AGE_SEC = 1800
 
 
-_STATE_QUOTA = state_quota.app_state_quota()
-
-
-def _state_limits(n_atoms: int | None = None) -> tuple[int, int, int, int]:
-    """(worker, IP, node, incoming) floors raised by max_state_bytes(n)."""
-    return state_quota.limits(n_atoms, LIMITS.state_floors())
-
-
-def _state_quota_left(worker_id: str, ip: str | None = None,
-                      n_atoms: int | None = None) -> int:
-    """How many bytes may still be uploaded (minimum of the three windows)."""
-    return state_quota.left(_STATE_QUOTA, worker_id, ip=ip,
-                            floors=LIMITS.state_floors(), n_atoms=n_atoms)
-
-
-def _state_quota_refund(worker_id: str, size: int, ip: str | None = None) -> None:
-    """Return an unused quota reservation."""
-    state_quota.refund(_STATE_QUOTA, worker_id, size, ip=ip)
-
-
-def _state_quota_ok(worker_id: str, size: int, ip: str | None = None,
-                    dry_run: bool = False,
-                    n_atoms: int | None = None) -> bool:
-    """Three hourly windows: worker, IP and the whole node."""
-    return state_quota.check(_STATE_QUOTA, worker_id, size, ip=ip,
-                             floors=LIMITS.state_floors(), n_atoms=n_atoms,
-                             dry_run=dry_run)
+# The byte windows and the acceptance quotas are the modules' rules; here is
+# only the binding to this node (live limits, the registry and the translator).
+STATE_QUOTA = state_quota.NodeQuota(state_quota.app_state_quota(),
+                                    LIMITS.state_floors)
 
 
 QUARANTINE_TTL_DAYS = 7
@@ -1222,30 +1199,8 @@ def _note_worker_accepted(worker_id: str) -> None:
         _save_worker_history(data)
 
 
-_QUOTA = quotas.app_quota()
-
-
-def _verify_quota_ok(worker_id: str, kind: str = "normal") -> bool:
-    """Acceptance quota: worker (by path kind), IP and the whole node."""
-    return quotas.allow_for(_QUOTA, worker_id, kind,
-                            registered_workers=_STATE.registered_workers,
-                            history=_worker_has_history,
-                            limits=LIMITS.quota_limits())
-
-
-
-
-def _ready_quota_reason(lang: str | None = None) -> str:
-    return trf("acceptance quota exhausted: {verify}/hour per worker "
-               "(own tasks), {ready}/hour (foreign frames), {total}/hour per "
-               "node, {ip}/hour per IP; for new keys - up to {new_ready}/hour "
-               "and {new_total}/hour per node",
-               verify=LIMITS.verify_quota_per_hour, ready=LIMITS.ready_quota_per_hour,
-               total=LIMITS.ready_quota_total_per_hour,
-               ip=LIMITS.ready_quota_per_ip_per_hour,
-               new_ready=LIMITS.new_key_ready_per_hour,
-               new_total=LIMITS.new_key_total_per_hour,
-               lang=lang)
+QUOTA = quotas.Bound(quotas.app_quota(), _STATE.registered_workers,
+                     _worker_has_history, LIMITS.quota_limits, trf)
 
 
 # Rejected frames are remembered separately: the already-accepted dedup
@@ -2050,21 +2005,21 @@ submit_routes.use(submit_routes.SubmitContext(
         busy=BUSY,
         verify=verification.VerificationContext(
             tr=tr, trf=trf, inline_max_bytes=INLINE_STATE_MAX_BYTES,
-            tol_energy_ev=TOL_ENERGY_EV, quota_ok=_verify_quota_ok,
-            quota_reason=_ready_quota_reason),
+            tol_energy_ev=TOL_ENERGY_EV, quota_ok=QUOTA.ok,
+            quota_reason=QUOTA.reason_text),
         verify_slot=_verify_slot,
         verify_busy=_VerifyBusy, persist=_persist_verified_state,
         requeue_or_fail=_requeue_or_fail, mark_completed=_STATE.mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
-        soft_kinds=SOFT_REASON_KINDS, quota_ok=_verify_quota_ok,
-        quota_reason=_ready_quota_reason, ready_binding=_ready_binding,
+        soft_kinds=SOFT_REASON_KINDS, quota_ok=QUOTA.ok,
+        quota_reason=QUOTA.reason_text, ready_binding=_ready_binding,
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                      detail=detail),
         tr=tr, trf=trf),
     consume_ticket=_consume_state_ticket, is_loopback=_is_loopback_client,
     client_ip=_client_ip, state_rate_sec=STATE_RATE_SEC,
-    state_limits=_state_limits, quota_left=_state_quota_left,
-    quota_ok=_state_quota_ok, quota_refund=_state_quota_refund,
+    state_limits=STATE_QUOTA.limits, quota_left=STATE_QUOTA.left,
+    quota_ok=STATE_QUOTA.ok, quota_refund=STATE_QUOTA.refund,
     incoming_sweep=lambda max_age_sec=6 * 3600: state_files.sweep_incoming(
         CONFIG, max_age_sec=max_age_sec),
     incoming_trim=lambda max_bytes=None: state_files.trim_incoming(

@@ -160,3 +160,35 @@ def refund(quota: StateQuota, worker_id: str, size: int, *,
            ip: str | None = None) -> None:
     """Return an unused reservation to the windows."""
     quota.refund(worker_id, size, ip)
+
+class NodeQuota:
+    """The live byte windows bound to this node (the entry point's wiring).
+
+    The entry point used to keep three one-line adapters for exactly these
+    calls. It now builds one object; `floors` stays a callable, so a limit that
+    changed through the admin API takes effect on the next question.
+    """
+
+    def __init__(self, quota: StateQuota, floors) -> None:
+        self.quota = quota
+        self.floors = floors
+
+    def limits(self, n_atoms: int | None = None) -> tuple[int, int, int, int]:
+        """(worker, IP, node, incoming) floors raised by max_state_bytes(n)."""
+        return limits(n_atoms, self.floors())
+
+    def left(self, worker_id: str, ip: str | None = None,
+             n_atoms: int | None = None) -> int:
+        """How many bytes may still be uploaded (minimum of the three windows)."""
+        return left(self.quota, worker_id, ip=ip, floors=self.floors(),
+                    n_atoms=n_atoms)
+
+    def refund(self, worker_id: str, size: int, ip: str | None = None) -> None:
+        """Return an unused quota reservation."""
+        refund(self.quota, worker_id, size, ip=ip)
+
+    def ok(self, worker_id: str, size: int, ip: str | None = None,
+           dry_run: bool = False, n_atoms: int | None = None) -> bool:
+        """Three hourly windows: worker, IP and the whole node."""
+        return check(self.quota, worker_id, size, ip=ip, floors=self.floors(),
+                     n_atoms=n_atoms, dry_run=dry_run)
