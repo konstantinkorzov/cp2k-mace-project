@@ -108,11 +108,13 @@ def _stdin_password(args) -> str | None:
     return env if env else None
 
 
-def _warn_password_flag(args) -> None:
+def _refuse_password_flag(args) -> None:
+    """No password on the command line: it lands in ps and the shell history."""
     if args.password:
-        sys.stderr.write("WARN --password is visible in ps and in the shell "
-                         "history; use --password-stdin, WALLET_PASSWORD or the "
-                         "prompt\n")
+        sys.stderr.write("FAIL --password is not accepted: it is visible in ps "
+                         "and in the shell history. Use --password-stdin, "
+                         "WALLET_PASSWORD or the prompt.\n")
+        sys.exit(2)
 
 
 def _new_password(args, label: str = "New password: ") -> str:
@@ -303,7 +305,7 @@ def main():
         return
 
     if args.create:
-        _warn_password_flag(args)
+        _refuse_password_flag(args)
         password = args.password or _new_password(args)
         try:
             made = wallet_store.create_wallet(conn, args.create, password)
@@ -327,7 +329,7 @@ def main():
               "(list - --list, create - --create NAME)", file=sys.stderr)
         sys.exit(2)
 
-    _warn_password_flag(args)
+    _refuse_password_flag(args)
     password = (args.password or _stdin_password(args)
                 or _prompt(f"Wallet '{args.wallet}' password: "))
     try:
