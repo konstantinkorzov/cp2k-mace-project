@@ -126,3 +126,75 @@ def _totals(element_dir: str, addresses: set[str], confirmations: int) -> dict:
     return totals
 
 
+
+
+def _unique_warnings(warnings: list[dict]) -> list[dict]:
+    """Report one unreadable block once: two passes may both see it."""
+    seen, out = set(), []
+    for w in warnings:
+        key = (w.get("what"), w.get("seq"), w.get("txid"), w.get("vout"),
+               w.get("error"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(w)
+    return out
+
+
+def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
+    """(txid, vout) -> (address, value) over all blocks, plus skipped blocks."""
+    index: dict = {}
+    warnings: list[dict] = []
+    for b in chain.list_blocks(element_dir):
+        try:
+            txs = chain.read_block_txs(b["path"])
+        except Exception as e:  # noqa: BLE001
+            warnings.append(block_warning(b, e))
+            continue
+        for tx in txs:
+            tid = tx.get("txid") or chain.txid_of(tx)
+            for n, out in enumerate(tx.get("outputs", [])):
+                owners = sorted(chain.output_owners(out))
+                index[(tid, n)] = (owners, int(out.get("value") or 0))
+    return index, warnings
+
+
+def _tx_payload(tx: dict, index: dict, block: int | None,
+                confirmations: int) -> dict:
+    inputs, total_in = [], 0.0
+    for i in tx.get("inputs", []):
+        if i.get("coinbase"):
+            inputs.append({"coinbase": True, "address": None,
+                           "value": None, "txid": None, "vout": None})
+            continue
+        key = (i.get("txid"), int(i.get("vout", -1)))
+        owners, value = index.get(key, ([], None))
+        if value:
+            total_in += value
+        inputs.append({"coinbase": False,
+                       "address": ", ".join(owners) if owners else None,
+                       "owners": owners, "value": value,
+                       "txid": i.get("txid"), "vout": i.get("vout")})
+
+    outputs = [{"vout": n,
+                "address": (chain.primary_address(o.get("policy"))
+                            or chain.policy_label(o.get("policy"))),
+                "policy": chain.policy_label(o.get("policy")),
+                "owners": sorted(chain.output_owners(o)),
+                "value": int(o.get("value") or 0)}
+               for n, o in enumerate(tx.get("outputs", []))]
+    total_out = sum(o["value"] for o in outputs)
+
+    fee = None
+    if tx.get("type") != "coinbase" and total_in:
+        fee = int(total_in - total_out)
+
+    return {
+        "ok": True, "block": block, "confirmations": confirmations,
+        "mempool": block is None,
+        "type": tx.get("type"),
+        "txid": tx.get("txid") or chain.txid_of(tx),
+        "fee": fee, "inputs": inputs, "outputs": outputs,
+        "total_in": int(total_in), "total_out": int(total_out),
+        "raw": {k: v for k, v in tx.items() if k != "_file"},
+    }

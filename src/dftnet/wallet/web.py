@@ -26,7 +26,15 @@ from ..core import money
 from ..core.paths import project_root
 from . import store as wallet_store
 from .core import _element
-from .scan import _transactions, block_warning, scan_warnings
+from .remote import _masters_info, _mempool, _mempool_rows, locked_utxos
+from .scan import (
+    _outputs_index,
+    _transactions,
+    _tx_payload,
+    _unique_warnings,
+    block_warning,
+    scan_warnings,
+)
 
 # Project root is found by a marker file, so the repo layout and the
 # flat test sandbox both work (see dftnet/core/paths.py).
@@ -56,108 +64,6 @@ def _password(args) -> str:
         return args.password
     env_name = args.password_env or "WEBUI_WALLET_PASSWORD"
     return os.environ.get(env_name, "")
-
-
-def _master_chain(url: str) -> dict | None:
-    """Element and chain identity of the master, or None if it did not answer."""
-    try:
-        r = requests.get(url + "/chain/height", timeout=3)
-        if r.status_code != 200:
-            return None
-        data = r.json() or {}
-        return {"element": data.get("element"),
-                "chain_id": data.get("chain_id")}
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _mempool(masters: list[str] | None, element: str | None = None,
-             chain_id: str | None = None) -> dict:
-    """
-    Merged mempool of masters of ONE chain: txid -> tx.
-
-    One address lives in every chain (Cu, Fe, Al2O3), so without the element
-    filter unconfirmed transfers from the iron chain would land in the copper
-    wallet - as if copper could be spent as iron. Since v18 the element name is
-    not enough: two chains of Cu have their own genesis and their own UTXO, so a
-    master of another chain_id is skipped as well (audit 6e0b05f, M-01).
-    """
-    out = {}
-    for url in masters or []:
-        url = str(url).rstrip("/")
-        if not url:
-            continue
-        if element is not None or chain_id is not None:
-            remote = _master_chain(url) or {}
-            if element is not None and remote.get("element") not in (None, element):
-                continue
-            remote_id = remote.get("chain_id")
-            if chain_id is not None and remote_id and remote_id != chain_id:
-                continue
-        try:
-            # full=1: the client is local (the panel on the same node), and
-            # the master serves bodies only to a loopback client (audit 19,
-            # M-06).
-            r = requests.get(url + "/tx/mempool?full=1", timeout=5)
-            if r.status_code != 200:
-                continue
-            for tx in (r.json().get("txs") or []):
-                tid = tx.get("txid") or chain.txid_of(tx)
-                out[tid] = tx
-        except Exception:  # noqa: BLE001
-            continue
-    return out
-
-
-def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
-    """Unconfirmed transactions touching wallet addresses."""
-    rows = []
-    for tid, tx in txs.items():
-        received = sum(int(o.get("value") or 0)
-                       for o in tx.get("outputs", [])
-                       if chain.output_owners(o) & addresses)
-        sent = 0.0
-        total_in = 0.0
-        for i in tx.get("inputs", []):
-            if i.get("coinbase"):
-                continue
-            key = (i.get("txid"), int(i.get("vout", -1)))
-            addr, value = index.get(key, (None, None))
-            if value:
-                total_in += value
-            if addr in addresses and value:
-                sent += value
-        if not received and not sent:
-            continue
-        total_out = sum(int(o.get("value") or 0) for o in tx.get("outputs", []))
-        rows.append({
-            "block": None, "type": tx.get("type"), "txid": tid,
-            "received": int(received), "sent": int(sent),
-            "fee": int(max(0, total_in - total_out)),
-            "confirmations": 0, "mempool": True,
-        })
-    rows.sort(key=lambda r: r["txid"])
-    return rows
-
-
-def _masters_info(masters: list[str] | None,
-                  element: str | None = None) -> list[dict]:
-    """Live masters of the selected chain (masters of other elements ignored)."""
-    out = []
-    for url in masters or []:
-        url = str(url).rstrip("/")
-        if not url:
-            continue
-        try:
-            r = requests.get(url + "/chain/height", timeout=3)
-            h = r.json() if r.status_code == 200 else None
-            if element is not None and h and h.get("element") not in (None, element):
-                continue
-            out.append({"url": url, "ok": bool(h),
-                        "height": (h or {}).get("height")})
-        except Exception:  # noqa: BLE001
-            out.append({"url": url, "ok": False, "height": None})
-    return out
 
 
 ELEMENT_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
@@ -313,78 +219,6 @@ def collect(root: str, name: str, password: str, confirmations: int,
             "warnings": _unique_warnings(warnings)}
 
 
-def _unique_warnings(warnings: list[dict]) -> list[dict]:
-    """Report one unreadable block once: two passes may both see it."""
-    seen, out = set(), []
-    for w in warnings:
-        key = (w.get("what"), w.get("seq"), w.get("txid"), w.get("vout"),
-               w.get("error"))
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(w)
-    return out
-
-
-def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
-    """(txid, vout) -> (address, value) over all blocks, plus skipped blocks."""
-    index: dict = {}
-    warnings: list[dict] = []
-    for b in chain.list_blocks(element_dir):
-        try:
-            txs = chain.read_block_txs(b["path"])
-        except Exception as e:  # noqa: BLE001
-            warnings.append(block_warning(b, e))
-            continue
-        for tx in txs:
-            tid = tx.get("txid") or chain.txid_of(tx)
-            for n, out in enumerate(tx.get("outputs", [])):
-                owners = sorted(chain.output_owners(out))
-                index[(tid, n)] = (owners, int(out.get("value") or 0))
-    return index, warnings
-
-
-def _tx_payload(tx: dict, index: dict, block: int | None,
-                confirmations: int) -> dict:
-    inputs, total_in = [], 0.0
-    for i in tx.get("inputs", []):
-        if i.get("coinbase"):
-            inputs.append({"coinbase": True, "address": None,
-                           "value": None, "txid": None, "vout": None})
-            continue
-        key = (i.get("txid"), int(i.get("vout", -1)))
-        owners, value = index.get(key, ([], None))
-        if value:
-            total_in += value
-        inputs.append({"coinbase": False,
-                       "address": ", ".join(owners) if owners else None,
-                       "owners": owners, "value": value,
-                       "txid": i.get("txid"), "vout": i.get("vout")})
-
-    outputs = [{"vout": n,
-                "address": (chain.primary_address(o.get("policy"))
-                            or chain.policy_label(o.get("policy"))),
-                "policy": chain.policy_label(o.get("policy")),
-                "owners": sorted(chain.output_owners(o)),
-                "value": int(o.get("value") or 0)}
-               for n, o in enumerate(tx.get("outputs", []))]
-    total_out = sum(o["value"] for o in outputs)
-
-    fee = None
-    if tx.get("type") != "coinbase" and total_in:
-        fee = int(total_in - total_out)
-
-    return {
-        "ok": True, "block": block, "confirmations": confirmations,
-        "mempool": block is None,
-        "type": tx.get("type"),
-        "txid": tx.get("txid") or chain.txid_of(tx),
-        "fee": fee, "inputs": inputs, "outputs": outputs,
-        "total_in": int(total_in), "total_out": int(total_out),
-        "raw": {k: v for k, v in tx.items() if k != "_file"},
-    }
-
-
 def tx_details(root: str, txid: str, masters: list[str] | None = None,
                element: str | None = None) -> dict:
     """Full transaction info from a block: inputs with addresses, outputs, fee."""
@@ -428,20 +262,6 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             "error": "transaction not found in blocks or in the mempool of "
                      "known masters",
             "warnings": _unique_warnings(warnings)}
-
-
-def locked_utxos(masters: list[str] | None,
-                 element: str | None = None,
-                 element_dir: str | None = None) -> set[tuple[str, int]]:
-    """Outputs already spent in mempools: they must not be spent again."""
-    locked = set()
-    identity = chain.chain_id(element_dir) if element_dir else None
-    for tx in _mempool(masters, element, identity).values():
-        for i in tx.get("inputs", []):
-            if i.get("coinbase"):
-                continue
-            locked.add((i.get("txid"), int(i.get("vout", -1))))
-    return locked
 
 
 def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
