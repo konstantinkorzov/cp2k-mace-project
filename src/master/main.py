@@ -446,14 +446,11 @@ def _quarantine_sweep() -> int:
 
 def _mempool_commit(txs: list[dict]) -> None:
     """Removes mempool transactions that made it into a WRITTEN block."""
-    _MEMPOOL.commit(txs, _mempool_path())
+    _MEMPOOL.commit(txs, mempool.path(CONFIG))
 
 
-def _drain_mempool(utxo: dict, height: int, confirmations: int):
-    """Selects transactions for the next block (selection lives in master.mempool)."""
-    return _MEMPOOL.drain(
-        utxo, CONFIG["output_dir"], height, confirmations, BLOCK_BYTES_BUDGET,
-        min(chain_mod.MAX_TXS_PER_BLOCK, chain_mod.MAX_BLOCK_ENTRIES - 3))
+# The block builder asks this object; the rule and the budget are mempool's.
+DRAIN_MEMPOOL = mempool.for_block(_MEMPOOL, CONFIG)
 
 
 def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
@@ -494,7 +491,7 @@ def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
         registered_workers=_STATE.registered_workers, info=info, tr=tr,
         inline_max_bytes=INLINE_STATE_MAX_BYTES,
         multiplicity=acceptance.effective_multiplicity(n_atoms, CONFIG),
-        drain_mempool=_drain_mempool, blob_mark_used=_BLOBS.mark_used,
+        drain_mempool=DRAIN_MEMPOOL, blob_mark_used=_BLOBS.mark_used,
         mempool_commit=_mempool_commit)
 
 
@@ -745,11 +742,6 @@ MEMPOOL_MAX_TX = 2_000
 # cap bounds both RAM and mempool.json (audit 13, M-2).
 MEMPOOL_MAX_BYTES = 32 * 1024 * 1024
 # Byte budget for transactions of one block: from the unpacked block limit
-# subtract header, dft.json and coinbase headroom. Without it 2000 tx of 46 KB
-# gave a zip above the limit, the block was unreadable by its own guard, and the node
-# stopped producing blocks (audit 11, F-02).
-BLOCK_BYTES_BUDGET = (chain_mod.MAX_BLOCK_UNPACKED - chain_mod.MAX_DFT_BYTES
-                      - chain_mod.MAX_HEADER_BYTES - 1024 * 1024)
 # Blobs: used ones are referenced by blocks (the GC skips them); garbage from
 # rejected blocks lives a minute and is removed by the background sweeper. Without it
 # one peer burns the disk (audit 15, H-01). The bookkeeping lives in master.blobs.
@@ -767,26 +759,17 @@ PEER_HEIGHTS_TIMEOUT = 2.0               # peer height poll: short and parallel
 MEMPOOL_SAVE_INTERVAL = 2.0      # write debounce (the file used to be written on every submit)
 
 
-def _mempool_path() -> str:
-    return os.path.join(CONFIG["output_dir"], "mempool.json")
-
-
 def _save_mempool(force: bool = False) -> None:
     """Mempool persistence with debounce (the writer lives in master.mempool)."""
-    _MEMPOOL.save(_mempool_path(), force=force, interval=MEMPOOL_SAVE_INTERVAL)
+    _MEMPOOL.save(mempool.path(CONFIG), force=force,
+                  interval=MEMPOOL_SAVE_INTERVAL)
 
 
 def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
     """Background writer of deferred mempool changes."""
-    _MEMPOOL.flush_loop(_mempool_path, interval)
+    _MEMPOOL.flush_loop(functools.partial(mempool.path, CONFIG), interval)
 
 
-
-
-def _load_mempool() -> int:
-    """Reads the mempool from disk; excess over the limit is cut by fee."""
-    return _MEMPOOL.load(_mempool_path(), MEMPOOL_MAX_TX, MEMPOOL_MAX_BYTES,
-                         CONFIG["output_dir"])
 
 
 def _prune_mempool(reason: str = "") -> int:
@@ -796,7 +779,7 @@ def _prune_mempool(reason: str = "") -> int:
         out_dir,
         chain_mod.next_seq(out_dir),
         int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS)),
-        _mempool_path(), reason)
+        mempool.path(CONFIG), reason)
 
 
 @app.get("/queue-status")
@@ -2220,7 +2203,8 @@ def _bootstrap_config(args) -> int:
               event="master.banner", level="info")
 
     os.makedirs(CONFIG["output_dir"], exist_ok=True)
-    _load_mempool()
+    _MEMPOOL.load(mempool.path(CONFIG), MEMPOOL_MAX_TX, MEMPOOL_MAX_BYTES,
+                  CONFIG["output_dir"])
     return port
 
 

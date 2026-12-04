@@ -986,7 +986,8 @@ def chain_tests():
             app_cfg["output_dir"] = tmp
             master_state.MEMPOOL.clear()
             master_state.MEMPOOL[tx["txid"]] = tx
-            inc, mem_fee = main._drain_mempool(chain.utxo_set(tmp), 3, 1)
+            inc, mem_fee = mempool.for_block(mempool.app_mempool(), app_cfg)(
+                chain.utxo_set(tmp), 3, 1)
             check("mempool included in the block",
                   len(inc) == 1 and abs(mem_fee - chain.DEFAULT_FEE) < 1e-9,
                   mem_fee)
@@ -2083,9 +2084,9 @@ def audit11_tests():
           bool(chain.tx_shape_problems(tx))
           and main._tx_shape_problem(tx) is not None)
     check("F-02: the block budget leaves room for header/dft",
-          main.BLOCK_BYTES_BUDGET + chain.MAX_DFT_BYTES + chain.MAX_HEADER_BYTES
+          mempool.BLOCK_BYTES_BUDGET + chain.MAX_DFT_BYTES + chain.MAX_HEADER_BYTES
           <= chain.MAX_BLOCK_UNPACKED,
-          main.BLOCK_BYTES_BUDGET)
+          mempool.BLOCK_BYTES_BUDGET)
     check("F-03: the /tx/submit body is limited to 1 MB",
           guards.body_limit_bytes("/tx/submit") == guards.TX_SUBMIT_MAX_BYTES
           and guards.TX_SUBMIT_MAX_BYTES <= 1024 * 1024,
@@ -4235,7 +4236,7 @@ def audit7_tests():
         master_state.MEMPOOL.clear()
         master_state.MEMPOOL[parent["txid"]] = dict(parent)
         master_state.MEMPOOL[child["txid"]] = dict(child)
-        included, _fee = main._drain_mempool(
+        included, _fee = mempool.for_block(mempool.app_mempool(), app_cfg)(
             chain.utxo_view(edir), 2, 0)
         check("H1: the mempool does not include the child in the same block",
               len(included) == 1 and included[0]["txid"] == parent["txid"],
@@ -5086,7 +5087,7 @@ def mempool_policy_tests():
         # selection into a block: expensive first, transfer limit per block
         chain.MAX_TXS_PER_BLOCK = 1
         utxo = chain.utxo_set(tmp)
-        included, fee = main._drain_mempool(utxo, 7, 1)
+        included, fee = mempool.for_block(mempool.app_mempool(), app_cfg)(utxo, 7, 1)
         check("the most expensive tx entered the block", len(included) == 1
               and included[0]["txid"] == t400["txid"],
               f"included {len(included)}")

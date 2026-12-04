@@ -22,6 +22,18 @@ from ..protocol import tx as ptx
 
 SAVE_INTERVAL = 2.0          # write debounce, seconds
 
+# Selection budget of one block: the packed zip must stay readable by the block
+# guard, so header, dft.json and coinbase headroom are subtracted. Without it
+# 2000 tx of 46 KB gave a zip above the limit and the node stopped producing
+# blocks (audit 11, F-02).
+BLOCK_BYTES_BUDGET = (chain.MAX_BLOCK_UNPACKED - chain.MAX_DFT_BYTES
+                      - chain.MAX_HEADER_BYTES - 1024 * 1024)
+
+
+def block_max_txs() -> int:
+    """How many transactions one block may carry (read at call time)."""
+    return min(chain.MAX_TXS_PER_BLOCK, chain.MAX_BLOCK_ENTRIES - 3)
+
 
 class Mempool:
     """txid -> transaction, with wire sizes for the byte cap."""
@@ -330,5 +342,24 @@ _APP_MEMPOOL = Mempool()
 
 
 def app_mempool() -> Mempool:
-    """The single master mempool (created on import of this module)."""
+    """The single mempool object of this master."""
     return _APP_MEMPOOL
+
+
+def path(cfg: dict) -> str:
+    """Where the mempool json of this node lives (paths are the node's)."""
+    return os.path.join(cfg["output_dir"], "mempool.json")
+
+
+def for_block(mempool: Mempool, cfg: dict):
+    """The block builder's view: (utxo, height, confirmations) -> (txs, fee).
+
+    The selection rule is `Mempool.drain`, the budget is the module's constant;
+    `cfg` stays live, so --results-dir applied after import is respected.
+    """
+
+    def _drain(utxo, height, confirmations):
+        return mempool.drain(utxo, cfg["output_dir"], height, confirmations,
+                             BLOCK_BYTES_BUDGET, block_max_txs())
+
+    return _drain
