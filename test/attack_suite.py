@@ -27,6 +27,7 @@ for _pkg in ("master", "worker", "wallet"):
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
+from dftnet.master import workers  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 
@@ -405,18 +406,18 @@ def test_worker_registration_nonce():
           f"{attack_id} vs {victim_id}")
 
     # nonce: a correct signature is ok, a replay is rejected, a foreign key is rejected
-    nonce = main._issue_registration_nonce()
-    sig = crypto.sign(victim[0], main.REG_SIGN_PREFIX + bytes.fromhex(nonce)).hex()
-    check("nonce: correct signature", main._verify_registration(
+    nonce = workers.app_proof().issue()
+    sig = crypto.sign(victim[0], workers.RegistrationProof.SIGN_PREFIX + bytes.fromhex(nonce)).hex()
+    check("nonce: correct signature", workers.app_proof().verify(
         nonce, victim[1].hex(), victim[2], sig) is None)
     check("nonce: replay rejected",
-          main._verify_registration(nonce, victim[1].hex(), victim[2], sig) is not None)
+          workers.app_proof().verify(nonce, victim[1].hex(), victim[2], sig) is not None)
 
-    nonce2 = main._issue_registration_nonce()
+    nonce2 = workers.app_proof().issue()
     other = keypair()
-    sig2 = crypto.sign(other[0], main.REG_SIGN_PREFIX + bytes.fromhex(nonce2)).hex()
+    sig2 = crypto.sign(other[0], workers.RegistrationProof.SIGN_PREFIX + bytes.fromhex(nonce2)).hex()
     check("nonce: signature by another key rejected",
-          main._verify_registration(nonce2, victim[1].hex(), victim[2], sig2) is not None)
+          workers.app_proof().verify(nonce2, victim[1].hex(), victim[2], sig2) is not None)
 
     master_state.registered_workers.clear()
     master_state.worker_by_pubkey.clear()

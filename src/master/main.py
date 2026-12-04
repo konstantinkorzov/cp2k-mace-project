@@ -128,7 +128,6 @@ from dftnet.master.http import (
     worker_routes,
 )
 from dftnet.master.http.app import app
-from dftnet.protocol import crypto
 from i18n import tr, trf
 
 # The single master state object: task queues, worker registries, locks and
@@ -704,11 +703,6 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
 
 
 # ---------- worker session: the right to speak for worker_id ----------
-def _reset_reg_rate():
-    """Reset per-IP registration counters (tests, diagnostics)."""
-    _WORKERS.reset_reg_rate()
-
-
 def _auth_worker(worker_id: str, session: str | None) -> dict:
     """
     Checks the right to speak for worker_id.
@@ -850,59 +844,12 @@ def reset_rate_limits():
 STRUCT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
 # ---------- proof-of-key on worker registration ----------
-# Without it a foreign address can be occupied: the master returns the same
-# worker_id and takes the victim task (DoS), and can also fail its tasks. The nonce is one-time.
-REG_NONCE_TTL = 120
-REG_NONCE_MAX = 5000
-_REG_NONCES: dict[str, float] = {}
-_REG_LOCK = threading.Lock()
-REG_SIGN_PREFIX = b"cp2k-mace-register:"
-
-
-def _issue_registration_nonce() -> str:
-    nonce = os.urandom(32).hex()
-    now = time.time()
-    with _REG_LOCK:
-        # Insertion order = time order: first drop expired, then
-        # evict the oldest. Previously with a full dict a new record was added
-        # anyway - the limit was not enforced, and the walk was O(n) per call
-        # (audit 10, M5).
-        while _REG_NONCES:
-            key = next(iter(_REG_NONCES))
-            if now - _REG_NONCES[key] > REG_NONCE_TTL:
-                del _REG_NONCES[key]
-            else:
-                break
-        while len(_REG_NONCES) >= REG_NONCE_MAX:
-            del _REG_NONCES[next(iter(_REG_NONCES))]
-        _REG_NONCES[nonce] = now
-    return nonce
-
-
-def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | None:
-    """None - proven; otherwise the refusal reason."""
-    if not nonce or not public_key or not signature:
-        return tr("no nonce/signature")
-    now = time.time()
-    with _REG_LOCK:
-        issued = _REG_NONCES.pop(str(nonce), None)   # one-time
-    if issued is None:
-        return tr("nonce is unknown or already used")
-    if now - issued > REG_NONCE_TTL:
-        return tr("nonce has expired")
-    try:
-        pub = bytes.fromhex(public_key)
-        sig = bytes.fromhex(signature)
-        nonce_bytes = bytes.fromhex(str(nonce))
-    except ValueError:
-        return tr("key/signature/nonce is not hex")
-    if len(pub) != 32 or len(sig) != 64 or len(nonce_bytes) != 32:
-        return tr("wrong key/signature/nonce length")
-    if crypto.address_from_public(pub) != str(pubkey_hash):
-        return tr("key does not match the address")
-    if not crypto.verify(pub, REG_SIGN_PREFIX + nonce_bytes, sig):
-        return tr("invalid nonce signature")
-    return None
+REG_NONCE_TTL = 120            # a registration challenge lives two minutes
+REG_NONCE_MAX = 5000           # how many challenges the node keeps
+# The nonce book and the signature check live in master.workers: the entry
+# point only says which policy this node runs with.
+REGISTRATION = workers.app_proof(ttl=REG_NONCE_TTL, max_nonces=REG_NONCE_MAX,
+                                 tr=tr)
 
 
 # ---------- ready acceptance: quota, dedup, head binding ----------
@@ -1536,8 +1483,9 @@ guards.use(guards.GuardContext(
 
 # Worker registration lives in worker_routes.py.
 worker_routes.use(worker_routes.WorkerContext(
-    issue_nonce=_issue_registration_nonce, nonce_ttl=REG_NONCE_TTL,
-    sign_prefix=REG_SIGN_PREFIX, verify_registration=_verify_registration,
+    issue_nonce=REGISTRATION.issue, nonce_ttl=REGISTRATION.ttl,
+    sign_prefix=workers.RegistrationProof.SIGN_PREFIX,
+    verify_registration=REGISTRATION.verify,
     register_worker=_register_worker, client_ip=guards.client_ip,
     tr=tr, trf=trf))
 

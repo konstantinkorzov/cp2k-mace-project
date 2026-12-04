@@ -2794,12 +2794,12 @@ def audit4_tests():
               main._tx_shape_problem(big_tx) is not None)
 
         # ---------- M5: REG_NONCES respects the limit ----------
-        main._REG_NONCES.clear()
-        for _ in range(main.REG_NONCE_MAX + 500):
-            main._issue_registration_nonce()
+        workers.app_proof().reset()
+        for _ in range(workers.app_proof().max_nonces + 500):
+            workers.app_proof().issue()
         check("M5: REG_NONCES does not exceed the limit",
-              len(main._REG_NONCES) <= main.REG_NONCE_MAX,
-              len(main._REG_NONCES))
+              len(workers.app_proof().nonces) <= workers.app_proof().max_nonces,
+              len(workers.app_proof().nonces))
 
         # ---------- H3: the reorg branch length is bounded ----------
         bad_peers.clear()
@@ -5256,7 +5256,7 @@ def worker_registry_tests():
     seed = b"\x11" * 32
     pub = crypto.public_key_from_seed(seed)
     addr = crypto.address_from_public(pub)
-    nonce = main._issue_registration_nonce()
+    nonce = workers.app_proof().issue()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
     signed = worker_routes.register_worker(WorkerRegistration(
         name="signed", pubkey_hash=addr, public_key=pub.hex(),
@@ -5312,14 +5312,14 @@ def worker_registry_tests():
         master_state.worker_by_pubkey.clear()
 
     # --- the per-IP registration limit ---
-    main._reset_reg_rate()
+    workers.app_workers(master_state).reset_reg_rate()
     taken = sum(1 for _ in range(limits.reg_limit_per_ip) if workers.app_workers(master_state).reg_rate_ok("10.0.0.1"))
     check("the per-IP registration limit",
           taken == limits.reg_limit_per_ip
           and not workers.app_workers(master_state).reg_rate_ok("10.0.0.1")
           and workers.app_workers(master_state).reg_rate_ok("10.0.0.2"),
           f"taken {taken} of {limits.reg_limit_per_ip}")
-    main._reset_reg_rate()
+    workers.app_workers(master_state).reset_reg_rate()
 
 
 def audit18_tests():

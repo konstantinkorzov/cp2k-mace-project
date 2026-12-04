@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core import log
+from ..protocol import crypto
 
 REG_WINDOW_SEC = 60.0          # window of the per-IP registration limit
 
@@ -302,3 +303,89 @@ def register(registry: "Workers", name, pubkey_hash, public_key, *,
 def history_path(cfg: dict) -> str:
     """Where the accepted-work history of this node lives."""
     return os.path.join(cfg["results_root"], "workers_history.json")
+
+
+class RegistrationProof:
+    """One-time nonces for the proof-of-key on worker registration.
+
+    Without it a foreign address can be occupied: the master returns the same
+    worker_id and takes the victim's task (DoS), and can also fail its tasks.
+    The nonce is one-time and short-lived; the book is bounded by insertion
+    order, because a full dict must not lower the limit (audit 10, M5).
+
+    `ttl` and `max_nonces` are node policy; `tr` is the translator, so the
+    refusal text follows the configured language.
+    """
+
+    SIGN_PREFIX = b"cp2k-mace-register:"
+
+    def __init__(self, *, ttl: float = 120.0, max_nonces: int = 5000,
+                 tr=None) -> None:
+        self.ttl = float(ttl)
+        self.max_nonces = int(max_nonces)
+        self.tr = tr if tr is not None else (lambda text, **kw: text)
+        self._lock = threading.Lock()
+        self._nonces: dict[str, float] = {}
+
+    @property
+    def nonces(self) -> dict[str, float]:
+        """The live book (diagnostics and tests)."""
+        return self._nonces
+
+    def reset(self) -> None:
+        """Forget every issued nonce (tests, diagnostics)."""
+        with self._lock:
+            self._nonces.clear()
+
+    def issue(self) -> str:
+        """A fresh 32-byte nonce; expired ones go first, then the oldest."""
+        nonce = os.urandom(32).hex()
+        now = time.time()
+        with self._lock:
+            while self._nonces:
+                key = next(iter(self._nonces))
+                if now - self._nonces[key] > self.ttl:
+                    del self._nonces[key]
+                else:
+                    break
+            while len(self._nonces) >= self.max_nonces:
+                del self._nonces[next(iter(self._nonces))]
+            self._nonces[nonce] = now
+        return nonce
+
+    def verify(self, nonce, public_key, pubkey_hash, signature) -> str | None:
+        """None when the key is proven; otherwise the refusal reason."""
+        tr = self.tr
+        if not nonce or not public_key or not signature:
+            return tr("no nonce/signature")
+        now = time.time()
+        with self._lock:
+            issued = self._nonces.pop(str(nonce), None)   # one-time
+        if issued is None:
+            return tr("nonce is unknown or already used")
+        if now - issued > self.ttl:
+            return tr("nonce has expired")
+        try:
+            pub = bytes.fromhex(public_key)
+            sig = bytes.fromhex(signature)
+            nonce_bytes = bytes.fromhex(str(nonce))
+        except ValueError:
+            return tr("key/signature/nonce is not hex")
+        if len(pub) != 32 or len(sig) != 64 or len(nonce_bytes) != 32:
+            return tr("wrong key/signature/nonce length")
+        if crypto.address_from_public(pub) != str(pubkey_hash):
+            return tr("key does not match the address")
+        if not crypto.verify(pub, self.SIGN_PREFIX + nonce_bytes, sig):
+            return tr("invalid nonce signature")
+        return None
+
+
+_APP_PROOF: "RegistrationProof | None" = None
+
+
+def app_proof(**wiring) -> "RegistrationProof":
+    """The single proof-of-key book of this master (wired once by the entry)."""
+    global _APP_PROOF
+    if _APP_PROOF is None:
+        _APP_PROOF = RegistrationProof(**wiring)
+    return _APP_PROOF
