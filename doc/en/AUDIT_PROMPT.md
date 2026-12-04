@@ -21,11 +21,11 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 23`, `TX_VERSION = 5`,
+At the time of writing: `BLOCK_VERSION = 24`, `TX_VERSION = 6`,
 `GEOM_VERSION = 4` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on v2
-addresses, m-of-n policies may carry their own PQ key, and competing branches
-are ranked by work, not length (§5.4). If the numbers differ, believe the code
-and say so.
+addresses, the chain identity is the `block_id` of block 1 (forkid in every
+transaction, no setting), and competing chains are ranked by work (§5.4). If the
+numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
 
@@ -251,7 +251,7 @@ transfer) - that is a finding, not an "accepted risk".
   substituted character, the old 64-hex, a 32-byte payload where 33 is
   expected and the reverse; a foreign key, a signature over another message,
   `(R=identity, S=0)`, `S=q`.
-- Hybrid spend (`pq`, tx v5): no entry (`TX_PQ_MISSING`), an entry whose key
+- Hybrid spend (`pq`, tx v6): no entry (`TX_PQ_MISSING`), an entry whose key
   does not reproduce the address (`TX_PQ_KEY`), a broken ML-DSA-65 signature
   (`TX_PQ_SIGNATURE`), one entry answering two different addresses, two
   entries for one address, an entry that answers no spent output (it must not
@@ -280,14 +280,21 @@ transfer) - that is a finding, not an "accepted risk".
   valence; wrong elements; q != valence); `charge`/`multiplicity` (type, range,
   pinning to the chain); `cp2k_build`; `cp2k_params` (an extra key, `400.0`
   instead of `400`); `geom_version`.
-- Transaction v5: `version`, `chain_id`, `outputs[{value, policy}]`,
-  `inputs[... witness/branch/preimage]`, `pq[{key, signature}]`; `txid`
-  excludes `txid`, `pq`, witness/branch/preimage but includes the body and
+- Transaction v6: `version`, `chain_id` (the forkid: the `block_id` of block
+  1), `outputs[{value, policy}]`, `inputs[... witness/branch/preimage]`,
+  `pq[{key, signature}]`; `txid` excludes `txid`, `pq`, witness/branch/preimage
+  but includes the body and `chain_id`; the genesis coinbase carries no
   `chain_id`; changing any hashed field without recomputing makes the tx
   invalid, while adding or replacing `pq` legitimately keeps the same `txid`
   (witness data - check that the address still binds it).
-- Block v23: a `p2pkh` output may pay to a v2 address, an `m_of_n` policy may
-  carry `pq_sha256`. Check that the block gate applies the same `pq` rules as
+- Block v24: the identity of the chain is the `block_id` of block 1; block 1
+  carries zero `chain_id`, every later header and every transaction repeats it.
+  A chain with another genesis is another chain - the node follows the most
+  work (check that a switch rolls back the whole chain and re-verifies it, and
+  that a pin in `config.json` is the only thing that keeps one identity).
+- Block v24 also carries the pq rules: a `p2pkh` output may pay to a v2
+  address, an `m_of_n` policy may carry `pq_sha256`. Check that the block gate
+  applies the same `pq` rules as
   `validate_tx` (a block must not be a way around a mempool refusal) and that
   the unsigned coinbase cannot be made to pay an address of a foreign key.
 - The CP2K cell is now dynamic: `cp2k_params` contain

@@ -46,6 +46,7 @@ Russian version: [ru/PROTOCOL_CHANGELOG.md](../ru/PROTOCOL_CHANGELOG.md).
 | 21 | E_iso of an isolated atom is the neutral atom in its ground state: multiplicity from `elements.ATOM_GROUND_MULTIPLICITY`, charge 0; isolated atoms stop at `EPS_SCF 5e-4` (single-atom gradient floor), clusters keep 1e-6. | Block 1's `e_isolated_atom` map: a node with the old parity rule disagrees and is rejected. Al and Cu keep their values; C, N, O, Si, P, S, Ti, V, Cr, Mn, Fe, Co and Ni change (live Al2O3 probe: the O singlet did not converge). |
 | 22 | The vacuum cell is max(diameter + 8 A, 12 A), not a 20 A floor: small clusters get 12 A, larger ones grow with the diameter. | Every cell and therefore every number (a few meV); the 20 A box cost 4.6x more per SCF step for a 5-atom cluster (live probe). |
 | 23 | Hybrid signatures: a `p2pkh` output may pay to a v2 address that commits to both the Ed25519 and the ML-DSA-65 key, and spending it needs both (`pq`, see `TX_VERSION` 5); an `m_of_n` policy may carry its own PQ key (`pq_sha256`), independent of the participants. | Blocks of older versions; wallets must handle 33-byte address payloads. v1 addresses and their spends are unchanged. |
+| 24 | The chain identity is the `block_id` of block 1, not a random header field: block 1 carries zeros in `chain_id`, and every later block repeats that hash. A node follows the chain with the most work, so a chain with another genesis is just another branch from height 0; `chain_id` in `config.json` is only an optional pin. | Every hash (the version is in it): a v23 chain cannot be continued, rebuild it. Nothing is configured, and two independently started chains differ because their block 1 differs (nonce, time). |
 
 Not described anywhere in the code: versions 2-5, 7, 10 and 13-15. They were
 superseded before the chain carried value; the header check rejects them, and
@@ -60,7 +61,8 @@ separately, as `GEOM_VERSION` (below).
 | 2 | Outputs are policies: `p2pkh`, `m_of_n`, `timelock`, `hashlock`, `or` - one verification rule each, no interpreter, no loops. |
 | 3 | The body carries `chain` (the system name), part of `txid`, so a signature over a transfer on one system is invalid on another (added with block v12). |
 | 4 | Current: the body carries `chain_id` (32 bytes of the chain's identity, see block v18) instead of the name `chain`, part of `txid` and of the signature. Breaks every `txid` and every signature; the name was not an identity, so a transfer signed on one Cu chain was replayable on another Cu chain (audit 6e0b05f, M-01). |
-| 5 | Current: the `pq` field (ML-DSA-65 signatures of hybrid v2 addresses, one entry per spent address). It is witness data: not part of `txid`. | Transactions of older versions; a v2 spend without `pq` is rejected, an entry that answers no output is rejected. |
+| 5 | The `pq` field (ML-DSA-65 signatures of hybrid v2 addresses, one entry per spent address). It is witness data: not part of `txid`. | Transactions of older versions; a v2 spend without `pq` is rejected, an entry that answers no output is rejected. |
+| 6 | Current: `chain_id` is the forkid - the `block_id` of block 1 - required in every body except the genesis coinbase (which cannot know the hash). | Every `txid` and signature; a transfer is valid only on the chain whose block 1 hashes to its `chain_id`. |
 
 `version` is mandatory and part of `txid`: two formats of one payment cannot
 produce one `txid`.

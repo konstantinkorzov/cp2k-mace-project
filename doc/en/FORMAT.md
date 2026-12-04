@@ -1,4 +1,4 @@
-# Hash format (protocol v23, tx v5)
+# Hash format (protocol v24, tx v6)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -66,17 +66,21 @@ dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 ```
 
-The transaction body carries `version` (=`TX_VERSION` = 5) and `chain_id` (the
-identity of the chain: 32 bytes of hex), and a coinbase also carries `height`.
-Both `version` and `chain_id` are part of `txid` and of the signature.
+The transaction body carries `version` (=`TX_VERSION` = 6) and `chain_id` (the
+forkid: the `block_id` of block 1, 64 hex), and a coinbase also carries
+`height`. Both `version` and `chain_id` are part of `txid` and of the signature.
+The genesis coinbase carries no `chain_id` (block 1 cannot know its own hash).
 
 `chain_id` replaced the element name `chain` of tx v3. The name is not an
 identity: every chain of Cu has it, so a transfer signed on one Cu chain was
 valid on another Cu chain (same body, same `txid`, same signature, same UTXO).
-The id is fixed by block 1 and is in every header (`block_id`) and in every
-body (`txid`), so a signature belongs to exactly one chain, whatever the
-element (audit 6e0b05f, M-01). An element name in `chain_id` is refused, and so
-is a transaction with an older version.
+Since v24 the value is not a random field but the hash of the block that
+defines the chain: block 1 carries zeros in its header, its own `block_id` is
+the identity, every later header repeats it and every body carries it (the
+forkid, EIP-155-style). A signature therefore belongs to exactly one chain,
+and two independently started chains differ because their block 1 differs
+(nonce, time) - nothing is configured (audit 6e0b05f, M-01). An element name in
+`chain_id` is refused, and so is a transaction with an older version.
 
 Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
 `m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
@@ -156,7 +160,7 @@ force tolerance is `0.02` eV/Å. Nano-units keep every significant digit (an
 energy of 10³ eV → 10¹², far inside int64) and remove ULP noise at the same
 time.
 
-## Hybrid signatures: `pq` (tx v5)
+## Hybrid signatures: `pq` (tx v6)
 
 A transaction may carry `"pq": [{"key": <hex>, "signature": <hex>}]`, at most 8
 entries. `key` is an ML-DSA-65 (FIPS 204) public key (1952 bytes) and
@@ -191,6 +195,15 @@ tx-*.json.
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
+- `BLOCK_VERSION = 24`, `TX_VERSION = 6` (identity from the data). The chain
+  identity is the `block_id` of block 1: block 1 carries zeros in its header,
+  every later header repeats that hash, and every transaction carries it as the
+  forkid - except the genesis coinbase, which cannot know the hash. There is no
+  random field and no setting: two independently started chains differ because
+  their block 1 differs (nonce, time). A node follows the chain with the most
+  work; `chain_id` in `config.json` is only an optional pin. Blocks of older
+  versions are invalid (the version is in every hash); the chain was empty at
+  the switch.
 - `BLOCK_VERSION = 23`, `TX_VERSION = 5` (hybrid signatures). A `p2pkh` output
   may pay to a **v2 address** `dft1…` of 33 bytes of payload:
   `0x02 ‖ sha256("cp2k-addr-v2" ‖ ed25519_pub ‖ ml_dsa_65_pub)`, and spending it
@@ -297,27 +310,27 @@ element name - and two independent chains of one element produced the same
 
 ### 1. `chain_id` in the header
 
-The header carries `chain_id`: 32 bytes, lowercase hex, exactly 64 characters.
-It is written by block 1 - the block that defines the chain, like the diameter
-and the chemistry profile - and every later block repeats it. A block with
-another id is refused by the single-block gate and by `verify_chain`, even when
-its `prev_id` matches: a master cannot rebrand its chain mid-way.
+The header carries `chain_id`: 64 hex characters. In block 1 the value is
+zeros - the block cannot know its own hash - and that hash (its `block_id`) is
+the identity of the chain. Every later block repeats the identity; a block with
+another one is refused by the single-block gate and by `verify_chain`, even
+when its `prev_id` matches: a chain cannot be rebranded mid-way.
 
-Where the value comes from is not consensus: an empty chain gets 32 random
-bytes from the master (`os.urandom`), or the value pinned in `config.json`
-(`chain_id`) when a cluster must start together. A node with an empty chain
-that is not pinned adopts the id of the first peer block 1 it fully verifies
-(`sync.adopt_chain`), so `--peer` alone can bring a new participant in; a
-pinned id and any block already on disk still refuse a foreign chain instead of
-publishing blocks with a foreign identity.
+Where the value comes from is not consensus and not a setting: it is the hash
+of block 1, so two independently started chains differ whenever their block 1
+differs (a fresh `nonce` and `created_at` make that the normal case), and a
+chain whose block 1 is byte-identical IS the same chain. `chain_id` in
+`config.json` is an optional pin (an expected identity) for a private network;
+without it a node follows the most work, and a chain with another genesis is
+just another branch from height 0 (v24 selection).
 
 ### 2. `chain_id` in the transaction
 
-The body carries the same value (`TX_VERSION = 4`), so it is part of `txid` and
+The body carries the same value (`TX_VERSION = 6`), so it is part of `txid` and
 of the signature. Every transaction of a block must carry that block's id; a
-missing or foreign id makes the block invalid. A coinbase is the one exception
-that is not signed: `write_block` fills its id in, because nothing can be spent
-before block 1 exists and there is no transaction to replay.
+missing or foreign id makes the block invalid. The genesis coinbase is the one
+exception: it cannot know the hash, so it carries none; every other coinbase
+is unsigned and `write_block` fills its id in.
 
 ### 3. Compatibility
 

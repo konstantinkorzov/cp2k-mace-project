@@ -142,7 +142,7 @@ fingerprint and the method parameters. The density file is not put into the bloc
 stored once in `blobs/<sha256>.wfn` (content-addressed storage), the header keeps only a
 reference and the hash.
 
-### 5.1.1 Hybrid signatures: the v2 address and the `pq` field (v23, tx v5)
+### 5.1.1 Hybrid signatures: the v2 address and the `pq` field (v23+, tx v6)
 
 Since v23 a wallet address commits to **two** keys: Ed25519 and ML-DSA-65
 (FIPS 204). A v1 address is 32 bytes `sha256("cp2k-addr-v1"|ed)` (62 characters);
@@ -203,7 +203,7 @@ standard confirmation model; the rewrite cost grows with depth.
 | Field | Purpose |
 |---|---|
 | `version`, `seq`, `system`, `composition`, `dim`, `n_atoms`, `atom_diameter` | block and generation parameters |
-| `chain_id` | identity of the chain: 32 bytes fixed by block 1, repeated by every later block (v18); it is in `block_id` and in every `txid`, so two chains of one element are different chains |
+| `chain_id` | identity of the chain: the `block_id` of block 1 (v24), repeated by every later block; it is in every `txid`, so two chains of one element are different chains |
 | `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain (v9) |
 | `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting (v10) |
 | `prev_id`, `block_id` | link and identity |
@@ -335,17 +335,18 @@ Ed25519 keys are stored encrypted (scrypt + encrypt-then-MAC); a transaction sig
 is computed over `txid`, which does not include signatures, so substituting an output
 after signing is impossible.
 
-The transaction body carries the **chain identity** (`chain_id`): 32 bytes fixed by
-block 1 and repeated by every header, so it is part of `block_id`, of `txid` and of the
+The transaction body carries the **chain identity** (`chain_id`): the `block_id` of
+block 1 (v24), repeated by every header, so it is part of every `txid` and of the
 signature. A node has one wallet and one address for all systems, so without this field a
 transfer signed on one chain was valid on any other chain with the same UTXO. The element
 name (`chain`, tx v3) was not an identity: every chain of Cu has it, so two independent Cu
-chains accepted each other's signatures (audit 6e0b05f, M-01). Since protocol v18 the id
-decides, and an element name in `chain_id` is refused.
+chains accepted each other's signatures (audit 6e0b05f, M-01). Since v24 the identity is
+derived from the data (block 1 carries zeros, its hash is the id), nothing is configured,
+and an element name in `chain_id` is refused.
 
 ### 9.1 Transactions v2: policy outputs
 
-The `version` field in the body is mandatory (`TX_VERSION = 5`) and is part of `txid`:
+The `version` field in the body is mandatory (`TX_VERSION = 6`) and is part of `txid`:
 two formats of one payment cannot give one txid.
 
 An output is `{value, policy}`, where `policy` is a small descriptor with these types:
@@ -465,8 +466,8 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 23 |
-| `TX_VERSION` | 5 (the body carries `chain_id`; `pq` is witness data) |
+| `BLOCK_VERSION` | 24 |
+| `TX_VERSION` | 6 (the body carries the forkid `chain_id`; `pq` is witness data) |
 | `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |
