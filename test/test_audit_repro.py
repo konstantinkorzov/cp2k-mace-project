@@ -250,7 +250,7 @@ def reorg_two_pass():
     peer_http.fetch_block = lambda peer, seq, limit_bytes=None: dict(branch)[seq]
     sync.frames.drop_orphan = lambda removed, cfg, chain: 0
 
-    def deep(peer, seq, head, data):
+    def deep(peer, seq, head, data, **kw):
         order.append(f"deep:{seq}")
         busy_seen.append(busy.is_set())
         return True, []
@@ -302,7 +302,7 @@ def reorg_two_pass():
     busy_seen.clear()
     bad = []
 
-    def deep_fail(peer, seq, head, data):
+    def deep_fail(peer, seq, head, data, **kw):
         order.append(f"deep:{seq}")
         return (seq != 3), ([] if seq != 3 else ["E differs"])
 
@@ -347,7 +347,7 @@ def reorg_two_pass():
             block_max_bytes=1 << 20, max_blocks=64, max_bytes=1 << 24,
             deadline_sec=5, tr=lambda s: s, trf=lambda s, **k: s.format(**k),
             fetch_blob=lambda *a, **k: None,
-            branch_check=lambda *a: (True, []), store_block=lambda *a: [],
+            branch_check=lambda *a, **k: (True, []), store_block=lambda *a: [],
             charge_branch=lambda p, n, peer_units=1: True,
             deep_deadline_sec=60)
     finally:

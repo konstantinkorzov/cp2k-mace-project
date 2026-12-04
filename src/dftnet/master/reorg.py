@@ -73,7 +73,7 @@ def branch_schedule(cfg: dict, chain: Any, ancestor: int) -> tuple[
 
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                     branch: list, *, fetch_blob: Callable,
-                    blobs: Any) -> None:
+                    blobs: Any, chain_id: str | None = None) -> None:
     """Reorg phase 1: download blobs and verify the branch WITHOUT rollback.
 
     Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
@@ -116,7 +116,8 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             v = chain.verify_block(element_dir, path, expected_seq=seq,
                                    expected_prev=prev, utxo=utxo,
                                    expected_n_atoms=want_n,
-                                   prev_time=prev_time, time_window=window)
+                                   prev_time=prev_time, time_window=window,
+                                   chain_id=chain_id if seq > 1 else None)
             if not v["ok"]:
                 raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
             branch_time = parse_block_time(header.get("created_at"))
@@ -130,8 +131,8 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             # Outputs are needed by the next branch block (UTXO grows along the way).
             chain._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
                              height=seq, n_atoms=n_atoms,
-                             chain_id=header.get("chain_id")
-                             if isinstance(header.get("chain_id"), str) else None)
+                             chain_id=(chain_id if isinstance(chain_id, str)
+                                       else chain.chain_id(element_dir)))
             prev = str(header.get("block_id") or prev)
     except Exception:
         # The branch failed - downloaded states are not needed (audit 15, H-01).

@@ -53,7 +53,12 @@ import re
 # Small clusters got a 20 A box that cost 4.6x more per SCF step with the same
 # trajectory (live Al2O3 probe); 4 A of vacuum per side still lets the
 # wavefunction decay, and the cell grows with the cluster.
-BLOCK_VERSION = 23
+# v24 (2026-12-04): the chain identity is the `block_id` of block 1, not a
+# random field. Block 1 carries zeros in `chain_id` (it cannot know its own
+# hash); every later block repeats the identity, every transaction body carries
+# it (forkid, tx v6). Nothing is generated or configured: two independently
+# started chains differ because their block 1 differs (nonce, time).
+BLOCK_VERSION = 24
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -92,9 +97,12 @@ MAX_OUTPUT_VALUE = 10 ** 15
 # the same txid.
 # v4: the body carries `chain_id` instead of the element name `chain` (v3). The
 # name was not an identity - every chain of Cu has it - so a transfer signed for
-# one chain was replayable on another one of the same element. The id is 32
-# bytes fixed by block 1 (see dftnet/protocol/block.py::validate_header).
-TX_VERSION = 5
+# one chain was replayable on another one of the same element.
+# v6: `chain_id` is the forkid - the `block_id` of block 1. It is derived from
+# the chain's data, so no operator sets it; a transfer is valid only on the
+# chain whose block 1 hashes to it (EIP-155-style). The genesis coinbase has no
+# `chain_id`: block 1 cannot know its own hash.
+TX_VERSION = 6
 # m_of_n: maximum number of keys and maximum nesting depth for timelock.
 POLICY_MAX_KEYS = 15
 POLICY_MAX_DEPTH = 4

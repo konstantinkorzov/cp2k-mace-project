@@ -171,13 +171,11 @@ def m01(tmp):
     id_a, id_b = chain.chain_id(a), chain.chain_id(b)
     check("M-01: two chains of one element have different identities",
           bool(id_a) and bool(id_b) and id_a != id_b, (id_a, id_b))
-    check("M-01: their first coinbases have different txids",
-          chain.txid_of(cb_a) != chain.txid_of(cb_b))
-
     h_a = chain.read_header(chain.list_blocks(a)[0]["path"])
-    check("M-01: chain_id is in the header and in block_id",
-          h_a.get("chain_id") == id_a
-          and chain.block_id_of(dict(h_a, chain_id="ab" * 32))
+    check("M-01: block 1 carries the zero tag, its block_id is the identity",
+          h_a.get("chain_id") == chain.ZERO_HASH and h_a.get("block_id") == id_a)
+    check("M-01: the identity is the block_id, not a stored field",
+          chain.block_id_of(dict(h_a, chain_id="ab" * 32))
           != h_a["block_id"])
     check("M-01: an element name is not a chain identity",
           any("chain_id" in p for p in chain.tx_shape_problems(
@@ -205,8 +203,11 @@ def m01(tmp):
           bool(chain._check_txs([chain.make_coinbase(2, addr), tx], {}, "t",
                                  height=2, n_atoms=2, chain_id=id_b)[1]))
 
-    # A block of chain A is not a block of chain B (a peer cannot append it).
-    v = chain.verify_block(b, chain.list_blocks(a)[0]["path"], expected_seq=2)
+    # A block of chain A is not a block of chain B (a peer cannot append it):
+    # the append path passes the identity it expects, and the block carries
+    # another one.
+    v = chain.verify_block(b, chain.list_blocks(a)[0]["path"], expected_seq=2,
+                           chain_id=id_b)
     check("M-01: the block gate refuses a block of another chain",
           (not v["ok"]) and rc.has_code(v["problems"], rc.BLOCK_CHAIN_ID),
           v["problems"][:2])

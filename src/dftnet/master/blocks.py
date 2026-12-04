@@ -332,14 +332,11 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
 
     outputs, _subsidy, worker_share, total = coinbase_outputs(
         n_atoms, worker_address, latest["address"], mem_fee)
-    # The chain is the truth: if the local chain already has block 1 (our own, or
-    # one caught up from a peer), its identity decides. cfg["chain_id"] is only
-    # what an EMPTY chain was started with (generated at load, or pinned in
-    # config.json), so it is refreshed here - otherwise a master that bootstrapped
-    # from a peer would sign its blocks with an id of a chain that does not exist
-    # (audit 6e0b05f, M-01).
-    cfg["chain_id"] = chain_mod.chain_id(cfg["output_dir"]) or cfg.get("chain_id")
-    coinbase = make_coinbase(seq, cfg["chain_id"], outputs)
+    # The chain is the truth: the identity is the `block_id` of block 1, so it
+    # exists only once block 1 is on disk. Nothing is generated or configured.
+    identity_now = chain_mod.chain_id(cfg["output_dir"])
+    cfg["chain_id"] = identity_now or ""
+    coinbase = make_coinbase(seq, identity_now if seq > 1 else None, outputs)
     txs = [coinbase] + mem_txs
 
     dft = dft_payload(verdict, payload, cfg, multiplicity)
@@ -360,11 +357,12 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         chemistry=cfg.get("chemistry"),
         charge=int(cfg.get("charge") or 0),
         multiplicity=int(multiplicity),
-        chain_id=cfg["chain_id"],
+        chain_id=identity_now if seq > 1 else None,
     )
 
     v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,
-                               utxo=utxo_before)
+                               utxo=utxo_before,
+                               chain_id=identity_now if seq > 1 else None)
     if not v["ok"]:
         # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
         quarantine(cfg["output_dir"], path)

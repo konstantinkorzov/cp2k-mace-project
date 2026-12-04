@@ -5621,8 +5621,12 @@ def audit19_tests():
 
         cu, cb_cu = make_chain("Cu")
         fe, cb_fe = make_chain("Fe")
-        check("C-01: coinbases of different chains have different txid",
-              chain.txid_of(cb_cu) != chain.txid_of(cb_fe))
+        # v24: the identity is the block_id of block 1, so the coinbase txid is
+        # no longer the tag (the genesis coinbase carries none); the chains are
+        # told apart by their identity.
+        check("C-01: different chains have different identities",
+              chain.chain_id(cu) != chain.chain_id(fe),
+              (chain.chain_id(cu) or "")[:16])
 
         tx = chain.make_transfer([{"txid": chain.txid_of(cb_cu), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
@@ -7540,7 +7544,7 @@ def pq_tests():
 
 
 def join_tests():
-    print("\n--- 61. An empty unpinned chain adopts the peer's id (a pin wins) ---")
+    print("\n--- 61. The most-work chain wins; a pin is the only override ---")
     from dftnet.master import peer_http, sync
 
     tmp = tempfile.mkdtemp(prefix="join_")
@@ -7561,8 +7565,21 @@ def join_tests():
 
         old_get = peer_http.get
         peer_http.get = lambda url, client=None: _Resp()
+        calls: dict = {}
         try:
-            def run(cfg, local=(0, None)):
+            def run(cfg, local=(0, None), observe=None, reorg=None):
+                calls.clear()
+
+                def _reorg(peer, ancestor, remote):
+                    calls["reorg"] = (int(ancestor), int(remote))
+                    return {"accepted": 2, "errors": []}
+
+                def _observe(peer, remote, head, **kw):
+                    calls["observe"] = kw.get("expected_chain_id")
+                    return observe or {"ok": True, "better": False,
+                                       "ancestor": 0, "work": 1,
+                                       "local_work": 1}
+
                 return sync.sync_from_peer(
                     "http://peer", cfg=cfg, client=lambda: None,
                     fetch_block=lambda p, s: None,
@@ -7572,30 +7589,63 @@ def join_tests():
                     bad_peer=lambda *a: None,
                     prune_mempool=lambda: None,
                     sync_stage=lambda *a, **k: None,
-                    reorg_from_peer=lambda *a, **k: {},
+                    reorg_from_peer=reorg or _reorg,
                     fork_limits=(8, 1 << 20, 1.0),
                     tr=lambda text, **k: text, bad_cooldown=1.0,
-                    bad_peers=_Bad(), observe_fork=None)
+                    bad_peers=_Bad(),
+                    observe_fork=_observe if observe is not None else None)
 
-            fresh = {"element": "Cu", "output_dir": tmp,
-                     "chain_id": "b" * 64, "chain_id_pinned": False}
+            # A real block 1 defines the identity on disk; the peer advertises
+            # another one.
+            real_dir = os.path.join(tmp, "Cu")
+            os.makedirs(real_dir, exist_ok=True)
+            wfn = os.path.join(real_dir, "s.wfn")
+            with open(wfn, "wb") as f:
+                f.write(b"x" * 1200)
+            sha, rel = chain.store_blob(real_dir, wfn)
+            addr = crypto.address_from_public(
+                crypto.public_key_from_seed(b"\x11" * 32))
+            cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
+            chain.write_block(real_dir, "Cu", 2, sha, rel, [cb],
+                              dft=block_dft(real_dir),
+                              cp2k_version="x", cp2k_build="",
+                              cp2k_params=dict(chain.consensus.CP2K_PROFILE))
+            identity = chain.chain_id(real_dir)
+            empty_dir = os.path.join(tmp, "empty")
+            os.makedirs(empty_dir, exist_ok=True)
+
+            fresh = {"element": "Cu", "output_dir": empty_dir,
+                     "chain_id": ""}
             res = run(fresh)
-            check("join: an empty unpinned chain adopts the peer's id",
-                  fresh["chain_id"] == "a" * 64 and not res.get("ignored"),
-                  fresh["chain_id"])
+            check("join: an empty chain has no id to compare, the sync runs",
+                  not res.get("ignored"), res.get("errors"))
 
-            pinned = {"element": "Cu", "output_dir": tmp,
-                      "chain_id": "b" * 64, "chain_id_pinned": True}
+            family = {"element": "Cu", "output_dir": real_dir, "chain_id": ""}
+            # Another chain, lighter: kept ours, the peer is not quarantined.
+            res = run(family, local=(1, identity),
+                      observe={"ok": True, "better": False, "ancestor": 0,
+                               "work": 1, "local_work": 2})
+            check("join: a lighter foreign chain is kept out",
+                  bool(res.get("ignored")) and "reorg" not in calls,
+                  res.get("errors"))
+            check("join: the peer's own identity is what was compared",
+                  calls.get("observe") == "a" * 64, calls.get("observe"))
+
+            # Another chain, heavier: the node follows the most work, from the
+            # genesis (ancestor 0), exactly like Bitcoin.
+            res = run(family, local=(1, identity),
+                      observe={"ok": True, "better": True, "ancestor": 0,
+                               "work": 7, "local_work": 2})
+            check("join: a heavier foreign chain switches the node",
+                  not res.get("ignored") and calls.get("reorg") == (0, 3),
+                  (res.get("accepted"), calls.get("reorg")))
+
+            # A pin is the only manual override: another chain is refused.
+            pinned = {"element": "Cu", "output_dir": empty_dir,
+                      "chain_id": "b" * 64}
             res = run(pinned)
             check("join: a pinned id refuses a foreign chain",
-                  pinned["chain_id"] == "b" * 64 and res.get("ignored"),
-                  res.get("errors"))
-
-            busy = {"element": "Cu", "output_dir": tmp,
-                    "chain_id": "b" * 64, "chain_id_pinned": False}
-            res = run(busy, local=(2, "d" * 64))
-            check("join: a chain with blocks refuses a foreign id",
-                  busy["chain_id"] == "b" * 64 and res.get("ignored"),
+                  bool(res.get("ignored")) and "observe" not in calls,
                   res.get("errors"))
         finally:
             peer_http.get = old_get

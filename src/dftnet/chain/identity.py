@@ -3,21 +3,23 @@
 A chain of Cu and another chain of Cu are two different chains. The name is not
 an identity: it is a human label (it names the results directory and the header
 field `system`), and every chain of the same element shares it. The identity is
-`chain_id` - 32 random bytes taken when block 1 is created, written into every
-header (so into `block_id`) and into every transaction body (so into `txid`, and
-through it into the signature). A transfer signed on one chain is therefore
-invalid on another chain, even one that computes the same element (audit
-6e0b05f, M-01: two chains of Cu accepted each other's signatures).
+the `block_id` of block 1 - the hash of the very block that defines the chain
+(diameter, chemistry, nonce, time). Block 1 carries `ZERO_HASH` in its
+`chain_id` field (it cannot know its own hash); every later header repeats the
+identity, and every transaction body carries it too (tx v6, the forkid), so a
+transfer signed on one chain is invalid on another even when both compute Cu
+(audit 6e0b05f, M-01: two chains of Cu accepted each other's signatures).
 
-Consensus fixes only two things: block 1 carries a well-formed id, and every
-later block repeats it. How the id is born is local - the master generates it
-for an empty chain (or takes it from config.json), and an empty unpinned chain
-may adopt the id of a peer's fully verified block 1 (`sync.adopt_chain`).
+Consensus fixes two things: block 1's header carries zeros there, and every
+later block repeats block 1's own `block_id`. Nothing is generated or
+configured: two independently started chains differ because their block 1
+differs (nonce and time), and a chain with the same block 1 IS the same chain.
 """
 
 import os
 import re
 
+from ..protocol.hashing import ZERO_HASH
 from .paths import blocks_dir
 from .queries import list_blocks
 from .store import BLOCK_NAME_RE, read_header
@@ -32,8 +34,8 @@ _CHAIN_IDS: dict[tuple, str | None] = {}
 
 
 def new_chain_id() -> str:
-    """A fresh identity for a new chain: 32 random bytes, lowercase hex."""
-    return os.urandom(CHAIN_ID_BYTES).hex()
+    """Deprecated: the identity of a chain is its block 1's block_id."""
+    return ZERO_HASH
 
 
 def is_chain_id(value) -> bool:
@@ -42,11 +44,12 @@ def is_chain_id(value) -> bool:
 
 
 def chain_id(element_dir: str) -> str | None:
-    """Identity fixed by the first block (None - the chain is empty).
+    """Identity of the chain: the `block_id` of block 1 (None - empty chain).
 
-    Read from the header of block 1, the same block that fixes the diameter, the
-    chemistry profile and the build: one block defines the whole chain. A header
-    without a well-formed id (a chain built before v18) counts as "no identity".
+    The block that fixes the diameter, the chemistry profile and the build also
+    defines the chain: its own hash is the identity every later block and every
+    transaction repeats. A block 1 without a well-formed `block_id` counts as
+    "no identity".
     """
     blocks = list_blocks(element_dir)
     if not blocks:
@@ -60,7 +63,7 @@ def chain_id(element_dir: str) -> str | None:
     if key in _CHAIN_IDS:
         return _CHAIN_IDS[key]
     try:
-        value = read_header(path).get("chain_id")
+        value = read_header(path).get("block_id")
     except Exception:  # noqa: BLE001 - a broken first block has no identity
         value = None
     value = value if is_chain_id(value) else None
@@ -69,17 +72,17 @@ def chain_id(element_dir: str) -> str | None:
 
 
 def resolve_chain_id(element_dir: str, configured: str | None = None) -> str:
-    """The identity this node must use, and the one it will publish.
+    """The identity of the chain on disk, or "" before block 1 exists.
 
-    A node that already has block 1 always takes the chain's id: the chain is
-    the truth, and a config.json that disagrees means the node was pointed at
-    another chain (SystemExit - publishing blocks with a foreign id would make
-    every one of them invalid). An empty chain takes `configured` (a pin, useful
-    for a cluster that starts together) or a freshly generated id.
+    Nothing is generated: the identity is the hash of block 1, so an empty chain
+    simply has none yet, and the block that arrives defines it. `configured` in
+    config.json is an OPTIONAL pin - the identity this node insists on (useful
+    for a private network); a node whose chain disagrees stops at start-up
+    instead of publishing blocks into a foreign chain.
     """
     fixed = chain_id(element_dir)
     if fixed is not None:
-        if configured and configured != fixed:
+        if configured and str(configured) != fixed:
             raise SystemExit(
                 f"config.json chain_id {str(configured)[:16]}... does not match "
                 f"the chain in {element_dir} ({fixed[:16]}...): this node is "
@@ -89,9 +92,9 @@ def resolve_chain_id(element_dir: str, configured: str | None = None) -> str:
         if not is_chain_id(configured):
             raise SystemExit(
                 f"config.json chain_id {str(configured)!r} is not 64 hex: the "
-                f"chain identity is 32 bytes of hex, not an element name")
+                f"chain identity is the block_id of block 1")
         return str(configured)
-    return new_chain_id()
+    return ""
 
 
 def reset_chain_name(element_dir: str) -> None:

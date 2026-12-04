@@ -17,7 +17,7 @@ from ..protocol.consensus import (
     DEFAULT_CONFIRMATIONS,
 )
 from ..protocol.geometry import expected_geometry
-from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
+from ..protocol.hashing import ZERO_HASH, block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
 from . import identity
 from . import index as chain_index
@@ -209,23 +209,25 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     if geom_version is None:
         geom_version = consensus.GEOM_VERSION
 
-    # Chain identity: fixed by block 1, generated for an empty chain.
+    # Chain identity (v24): the `block_id` of block 1. Block 1 carries zeros
+    # (it cannot know its own hash); every later block and every transaction
+    # repeats the identity. Nothing is generated here: the hash of block 1
+    # defines the chain, so two independently started chains differ.
     first = list_blocks(element_dir)
     if first:
         fixed = identity.chain_id(element_dir)
         if fixed is None:
             raise ValueError(
-                f"the chain in {element_dir} has no chain_id (built before "
-                f"protocol v18): it cannot be continued - rebuild it")
+                f"the chain in {element_dir} has no identity (the first block "
+                f"has no block_id): rebuild it")
         if chain_id is not None and str(chain_id) != fixed:
             raise ValueError(f"chain_id {str(chain_id)[:16]}... != chain identity "
                              f"{fixed[:16]}... (a chain keeps its id)")
         chain_id = fixed
-    elif chain_id is None:
-        chain_id = identity.new_chain_id()
-    elif not identity.is_chain_id(chain_id):
-        raise ValueError(f"chain_id {str(chain_id)[:32]!r} is not 64 hex: the "
-                         f"chain identity is 32 bytes, not an element name")
+    else:
+        chain_id = ZERO_HASH
+
+    seq = next_seq(element_dir)
 
 
     if composition is None:
@@ -251,7 +253,12 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         # here - its chain_id is inside txid, so filling it after signing would
         # only invalidate the signature. Such a transaction is refused by
         # verification (tx_shape_problems), which is also the repair tool's view.
-        if "chain_id" not in tx and tx.get("type") == "coinbase":
+        if tx.get("type") == "coinbase" and seq == 1:
+            # The genesis coinbase cannot carry the forkid: block 1's block_id
+            # does not exist yet, and any value would change txid without
+            # binding it to a chain.
+            tx.pop("chain_id", None)
+        elif "chain_id" not in tx and tx.get("type") == "coinbase":
             tx["chain_id"] = str(chain_id)
         elif "chain_id" in tx and tx["chain_id"] != chain_id:
             raise ValueError(
@@ -268,7 +275,6 @@ def write_block(element_dir: str, system: str, n_atoms: int,
 
     d = blocks_dir(element_dir)
     os.makedirs(d, exist_ok=True)
-    seq = next_seq(element_dir)
     fsize = sum(composition.values()) or 1
     if dim is None:
         # v17: the size for this height comes from the chain's times, not from

@@ -300,12 +300,18 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
                      peer_head: str,
                      fetch_header: Callable[[str, int], dict | None],
                      ancestor: int | None = None,
+                     expected_chain_id: str | None = None,
                      now: float | None = None) -> dict:
     """Cheap look at a peer tip: headers only, no blocks and no CP2K.
 
-    Returns {"ok", "same"|"better"|"ancestor"|"work"|"local_work"|"reason"}.
+    Returns ok/same/better/ancestor/work/local_work/reason.
     `unsupported` means the peer did not serve /chain/header - the caller falls
     back to the old block-based ancestor search.
+
+    `expected_chain_id` is the identity the peer advertises. When it differs
+    from ours this is ANOTHER chain: the common ancestor is 0, its block 1 is
+    the genesis, and the work of both whole chains decides (v24, Bitcoin-like
+    selection: the most work wins, nothing is configured).
     """
     element_dir = cfg["output_dir"]
     local_blocks = chain.list_blocks(element_dir)
@@ -313,7 +319,10 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     local_height = max(local_by_seq) if local_by_seq else 0
     if str(peer_head or "") == local_by_seq.get(local_height, ""):
         return {"ok": True, "same": True}
-    chain_id = chain.chain_id(element_dir) or cfg.get("chain_id")
+    ours = chain.chain_id(element_dir) or cfg.get("chain_id")
+    peer_id = str(expected_chain_id or "")
+    foreign = bool(peer_id and ours and peer_id != ours)
+    chain_id = peer_id if foreign else ours
     if not chain_id:
         return {"ok": False, "reason": "chain has no identity yet"}
 
@@ -321,7 +330,9 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     if probe is None:
         return {"ok": False, "unsupported": True,
                 "reason": "peer has no /chain/header"}
-    if ancestor is None:
+    if foreign:
+        ancestor = 0
+    elif ancestor is None:
         floor = max(0, min(local_height, int(remote)) - FORK_MAX_HEADERS)
         ancestor = None
         for seq in range(min(local_height, int(remote)), floor - 1, -1):
@@ -354,9 +365,10 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         header = fetch_header(peer, seq)
         if not header:
             return {"ok": False, "reason": f"peer did not give header {seq}"}
+        want_id = ZERO_HASH if (foreign and seq == 1) else chain_id
         if (header.get("seq") != seq
                 or str(header.get("prev_id") or "") != str(prev)
-                or str(header.get("chain_id") or "") != str(chain_id)):
+                or str(header.get("chain_id") or "") != str(want_id)):
             return {"ok": False, "reason": f"header {seq} breaks the chain"}
         want = sched.n_at(seq - 1)
         problems = validate_header(

@@ -60,7 +60,8 @@ class PeerBlockContext:
 
 def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                       ctx: PeerBlockContext,
-                      write: bool = True) -> tuple[bool, list[str]]:
+                      write: bool = True,
+                      chain_id: str | None = None) -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
@@ -74,6 +75,12 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
     """
     cfg = ctx.cfg
     element_dir = cfg["output_dir"]
+    # v24: every block after the first carries the identity of ITS chain (the
+    # block_id of block 1). A branch of another genesis passes it explicitly;
+    # the append path takes the identity on disk. Block 1 carries zeros.
+    expected_id = chain_id
+    if expected_id is None and seq > 1:
+        expected_id = chain_mod.chain_id(element_dir)
     blocks_dir = chain_mod.blocks_dir(element_dir)
     os.makedirs(blocks_dir, exist_ok=True)
 
@@ -129,7 +136,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
 
             v = chain_mod.verify_block(element_dir, path,
                                        expected_seq=seq, expected_prev=head,
-                                       parsed=(header, dft, _txs, _names))
+                                       parsed=(header, dft, _txs, _names),
+                                       chain_id=expected_id)
             if not v["ok"]:
                 return False, v["problems"][:4]
 
@@ -306,10 +314,12 @@ class PeerBlockWiring:
         return accept_peer_block(peer, seq, head, block_bytes, ctx=self.ctx())
 
     def check_branch_block(self, peer: str, seq: int, head: str,
-                           block_bytes: bytes) -> tuple[bool, list[str]]:
+                           block_bytes: bytes,
+                           chain_id: str | None = None) -> tuple[bool, list[str]]:
         """The reorg deep pass: verify one branch block, write nothing."""
         return accept_peer_block(peer, seq, head, block_bytes,
-                                 ctx=self.ctx(charge=False), write=False)
+                                 ctx=self.ctx(charge=False), write=False,
+                                 chain_id=chain_id)
 
     def store_branch_block(self, peer: str, seq: int,
                            block_bytes: bytes) -> list[str]:

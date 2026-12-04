@@ -957,7 +957,7 @@ def sync_from_peer(peer: str) -> dict:
         reorg_from_peer=reorg_from_peer,
         fork_limits=(FORK_SEARCH_MAX_DEPTH, FORK_SEARCH_MAX_BYTES,
                      FORK_SEARCH_MAX_SEC),
-        observe_fork=lambda p, h, head: forks.observe_peer_tip(
+        observe_fork=lambda p, h, head, **kw: forks.observe_peer_tip(
             cfg=CONFIG, chain=chain_mod, peer=p, remote=h, peer_head=head,
             fetch_header=lambda pp, s: peer_http.fetch_header(
                 pp, s, client=_peer_client())),

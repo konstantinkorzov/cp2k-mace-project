@@ -14,7 +14,7 @@ from ..core import reasons as rc
 from . import consensus, crypto, wire  # noqa: F401 - re-exported by dftnet.chain
 from . import pq as pq_sig
 from .consensus import BLOCK_VERSION
-from .hashing import block_id_of
+from .hashing import ZERO_HASH, block_id_of
 from .tx import KEY_RE, SHA_RE
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
@@ -155,11 +155,19 @@ def tx_shape_problems(tx) -> list[str]:
                 problems.append(rc.problem(
                     rc.TX_SHAPE, f"unknown output fields: {sorted(extra_o)}"))
     chain_id = tx.get("chain_id")
-    if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
+    genesis_coinbase = tx.get("type") == "coinbase" and tx.get("height") == 1
+    if genesis_coinbase:
+        # The forkid is the block_id of block 1: the genesis coinbase cannot
+        # carry it (the hash does not exist yet), and storing anything there
+        # would change txid without binding it to a chain.
+        if chain_id is not None:
+            problems.append(rc.problem(
+                rc.TX_CHAIN, "the genesis coinbase carries no chain_id (forkid)"))
+    elif not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
         problems.append(rc.problem(
             rc.TX_CHAIN,
             f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity "
-            f"(not the element name)"))
+            f"(the block_id of block 1, not the element name)"))
     return problems
 
 
@@ -311,11 +319,19 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         problems.append(rc.problem(rc.BLOCK_SYSTEM,
                                    f"block system {system} != {expected_system}"))
 
-    # v18: the chain's own identity. Its VALUE is not checked here (block 1 sets
-    # it); only the form is, plus "every block after the first repeats block 1"
-    # in verify_chain/_verify_block, which need the chain to compare against.
+    # v24: the identity of a chain is the `block_id` of its block 1, so block 1
+    # itself carries ZERO_HASH there (it cannot know its own hash). Every later
+    # block carries the identity; equality with block 1 is checked by the chain
+    # (verify_chain) and by the branch precheck - here only the form and the
+    # genesis rule are value checks.
     chain_id = header.get("chain_id")
-    if not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
+    if type(seq) is int and seq == 1:
+        if chain_id != ZERO_HASH:
+            problems.append(rc.problem(
+                rc.BLOCK_CHAIN_ID,
+                f"block 1 must carry the zero chain_id (its block_id defines "
+                f"the chain), got {str(chain_id)[:16]!r}"))
+    elif not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
         problems.append(rc.problem(
             rc.BLOCK_CHAIN_ID,
             f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity"))
