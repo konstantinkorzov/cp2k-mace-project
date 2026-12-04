@@ -551,3 +551,76 @@ def write_peer_block(cfg: dict, chain_mod: Any, path: str, blocks_dir: str,
         from ..chain import index as chain_index
         chain_index.invalidate(element_dir)
     return []
+
+class BlockWriter:
+    """Catch-up outside the chain lock, assembly inside, announce after.
+
+    The entry point wires one object: the config, the state (the chain lock and
+    the worker registry), the chain module, the blob book, the mempool callbacks
+    and the post-write hook (announce + stage rebuild). Peer catch-up runs BEFORE
+    the lock (or arrives as a ready `sync`), so a hung peer with a 120 s timeout
+    cannot hold the queue and stop the master from issuing tasks.
+    """
+
+    def __init__(self, *, cfg: dict, state: Any, chain_mod: Any, blobs: Any,
+                 drain_mempool, mempool_commit, catch_up, after_write, tr,
+                 inline_max_bytes: int) -> None:
+        self.cfg = cfg
+        self.state = state
+        self.chain_mod = chain_mod
+        self.blobs = blobs
+        self.drain_mempool = drain_mempool
+        self.mempool_commit = mempool_commit
+        self.catch_up = catch_up
+        self.after_write = after_write
+        self.tr = tr
+        self.inline_max_bytes = int(inline_max_bytes)
+
+    def write(self, task_data: dict, payload: dict, verdict: dict, *,
+              info: dict | None = None, sync: dict | None = None) -> str | None:
+        """Write the block of a verified result; None when it cannot be built.
+
+        `info` is filled with the outcome (block path, reward, reason). `sync`
+        is a ready catch-up result: the caller may already have one.
+        """
+        cu = sync if sync is not None else self.catch_up()
+        if not cu.get("ok", True):
+            log.event("[Master] FAIL could not catch up with the longest chain - "
+                      "not creating my block",
+                      event="sync.catchup_failed", level="warn")
+            if info is not None:
+                info["reason"] = self.tr("could not catch up with the chain")
+            return None
+        if cu.get("accepted"):
+            log.event(f"[Master] caught up with the network: height {cu.get('height')} "
+                      f"(accepted {cu['accepted']} blocks)",
+                      event="sync.catchup_done", level="info")
+        with self.state.chain_lock:
+            path = self._assemble(task_data, payload, verdict, info=info)
+        if path:
+            self.after_write()
+        return path
+
+    def _assemble(self, task_data: dict, payload: dict, verdict: dict, *,
+                  info: dict | None = None) -> str | None:
+        n_atoms = int(task_data["n_atoms"])
+        return write_verified_block(
+            cfg=self.cfg, chain_mod=self.chain_mod, wallet=self.cfg.get("wallet"),
+            task_data=task_data, payload=payload, verdict=verdict,
+            registered_workers=self.state.registered_workers, info=info,
+            tr=self.tr, inline_max_bytes=self.inline_max_bytes,
+            multiplicity=acceptance.effective_multiplicity(n_atoms, self.cfg),
+            drain_mempool=self.drain_mempool,
+            blob_mark_used=self.blobs.mark_used,
+            mempool_commit=self.mempool_commit)
+
+
+_APP_WRITER: "BlockWriter | None" = None
+
+
+def app_writer(**wiring) -> "BlockWriter":
+    """The single block writer of this master (the entry point wires it once)."""
+    global _APP_WRITER
+    if _APP_WRITER is None:
+        _APP_WRITER = BlockWriter(**wiring)
+    return _APP_WRITER

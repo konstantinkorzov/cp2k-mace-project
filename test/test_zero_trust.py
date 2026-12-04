@@ -539,16 +539,16 @@ def restart_tests():
         print("\n--- 16. Keep-best by geometry (MACE set) ---")
         v = verification.verify_state_payload(cfg, task, payload, ctx=VERIFY)
         v["forces_ev_ang"] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
-        check("the first frame is accepted", main._persist_verified_state(task, payload, v) == "accepted")
+        check("the first frame is accepted", frames.app_writer().write_verified(task, payload, v) == "accepted")
         frame_files = os.listdir(app_cfg["frames_dir"])
         check("exactly one frame is created", len([f for f in frame_files if f.endswith('.xyz')]) == 1, str(frame_files))
 
         worse = dict(v, energy_ev=v["energy_ev"] + 1.0)
         check("the worst energy of the same geometry does not overwrite the frame",
-              main._persist_verified_state(task, payload, worse) == "kept_old")
+              frames.app_writer().write_verified(task, payload, worse) == "kept_old")
         better = dict(v, energy_ev=v["energy_ev"] - 1.0)
         check("the better energy replaces the frame",
-              main._persist_verified_state(task, payload, better) == "accepted")
+              frames.app_writer().write_verified(task, payload, better) == "accepted")
 
         agg = os.path.join(app_cfg["output_dir"], app_cfg["output_all_xyz_name"])
         with open(agg, encoding="utf-8") as f:
@@ -1299,7 +1299,7 @@ def busy_tests():
 
     tmp = tempfile.mkdtemp(prefix="busy_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
-    old_verify, old_persist = verification.verify_state_payload, main._persist_verified_state
+    old_verify, old_persist = verification.verify_state_payload, frames.app_writer().write_verified
     old_get, old_post = worker.client.requests.get, worker.client.requests.post
     try:
         app_cfg.update({"output_dir": tmp, "element": "Cu"})
@@ -1339,7 +1339,7 @@ def busy_tests():
         verification.verify_state_payload = lambda *args, **kwargs: {
             "valid": True, "energy_ev": -1.0, "gap": 0.0, "mag": 0.0,
             "state": {"scf": {"steps": 1}}}
-        main._persist_verified_state = lambda t, p, v, block_info=None, sync=None: "accepted"
+        frames.app_writer().write_verified = lambda t, p, v, block_info=None, sync=None: "accepted"
         reset_quota()
 
         # a ready result is work for the master head: (prev_id, nonce)
@@ -1421,7 +1421,7 @@ def busy_tests():
         check("the worker carries the work to another master",
               target == "http://p2" and res.get("status") == "accepted", target)
     finally:
-        verification.verify_state_payload, main._persist_verified_state = old_verify, old_persist
+        verification.verify_state_payload, frames.app_writer().write_verified = old_verify, old_persist
         reset_quota()
         worker.client.requests.get, worker.client.requests.post = old_get, old_post
         master_busy.app_busy().clear()
@@ -1588,9 +1588,9 @@ def ready_binding_tests():
     tmp = tempfile.mkdtemp(prefix="ready_")
     saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "frames_dir", "verified_ids_file")}
-    old_write, old_verify = main._write_chain_block, verification.verify_state_payload
+    old_write, old_verify = blocks.app_writer().write, verification.verify_state_payload
     old_quota = limits.ready_quota_per_hour
-    blocks = []
+    written = []
     try:
         app_cfg.update({"output_dir": tmp, "element": "Cu",
                             "frames_dir": os.path.join(tmp, "frames"),
@@ -1644,30 +1644,30 @@ def ready_binding_tests():
         verification.verify_state_payload = fake_verify
 
         def fake_write(task_data, payload, verdict, info=None, sync=None):
-            blocks.append((task_data.get("_nonce"), task_data.get("dim"),
+            written.append((task_data.get("_nonce"), task_data.get("dim"),
                            payload.get("seed")))
             if info is not None:
                 info["block"] = os.path.join(tmp, "000001_Cu_2.zip")
                 info["reward_paid"] = True
             return info["block"] if info is not None else None
 
-        main._write_chain_block = fake_write
+        blocks.app_writer().write = fake_write
         limits.ready_quota_per_hour = 5
 
         r = submit("r5", good)
         check("ready bound to the head is accepted",
               r.get("status") == "accepted", r)
         check("the nonce from the ready result went into the block",
-              bool(blocks) and blocks[-1][0] == 424242, str(blocks[-1:]))
+              bool(written) and written[-1][0] == 424242, str(written[-1:]))
         check("the geometry reference is from seed(prev_id, nonce)",
-              bool(blocks) and blocks[-1][2] == issued["seed"])
+              bool(written) and written[-1][2] == issued["seed"])
         check("the answer reports the block and the reward",
               bool(r.get("block")) and r.get("reward_paid") is True, r)
 
-        n_blocks = len(blocks)
+        n_blocks = len(written)
         r = submit("r6", good)
         check("a repeat (prev_id, nonce) does not spend a run",
-              r.get("status") == "accepted" and len(blocks) == n_blocks, r)
+              r.get("status") == "accepted" and len(written) == n_blocks, r)
 
         limits.ready_quota_per_hour = 2
         reset_quota()
@@ -1683,7 +1683,7 @@ def ready_binding_tests():
               last.get("status") == "rejected" and last.get("code") == reasons.QUOTA,
               last)
     finally:
-        main._write_chain_block = old_write
+        blocks.app_writer().write = old_write
         verification.verify_state_payload = old_verify
         limits.ready_quota_per_hour = old_quota
         reset_quota()
@@ -3894,19 +3894,19 @@ def audit6_tests():
         master_state.pending_tasks.append({"struct_id": "n2_d3_9101", "n_atoms": 2,
                                    "attempts": 0})
         issued = task_routes.get_task(wid, session=sess)["task"]
-        old_verify, old_write = verification.verify_state_payload, main._write_chain_block
+        old_verify, old_write = verification.verify_state_payload, blocks.app_writer().write
         verification.verify_state_payload = lambda *a, **k: {
             "valid": True, "reason": "", "energy_ev": -1.0, "gap": None,
             "mag": None, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2, "props": {},
             "state": {}, "geometry_verified": True, "geometry_policy": "seed"}
-        main._write_chain_block = lambda *a, **k: None      # block NOT assembled
+        blocks.app_writer().write = lambda *a, **k: None      # block NOT assembled
         try:
             r = submit_routes.submit_result(TaskResult(
                 worker_id=wid, session=sess, struct_id=issued["struct_id"],
                 success=True, data={"geometry": issued["geometry"],
                                     "species": issued["species"]}))
         finally:
-            verification.verify_state_payload, main._write_chain_block = old_verify, old_write
+            verification.verify_state_payload, blocks.app_writer().write = old_verify, old_write
         check("F7: without a block the status is noblock, not accepted",
               r.get("status") == "noblock", r)
 
@@ -4928,7 +4928,7 @@ def reward_format_tests():
         task_data = {"struct_id": "wb1", "n_atoms": 2, "dim": 3,
                      "_nonce": 7, "attempts": 0}
         info = {}
-        path = main._REAL_WRITE_CHAIN_BLOCK(task_data, payload, verdict, info=info)
+        path = main._REAL_BLOCK_WRITE(task_data, payload, verdict, info=info)
         # v6: the reward no longer depends on whether the master has coins -
         # it is part of this block's emission (second coinbase output).
         check("block emission is split in the coinbase (master + worker)",
@@ -5117,13 +5117,15 @@ def peer_tests():
 
     tmp = tempfile.mkdtemp(prefix="catchup_")
     saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
-    old_head, old_sync, old_get = main._local_head, sync.sync_from_peer, main.requests.get
+    old_sync, old_get = sync.sync_from_peer, main.requests.get
     old_bad = dict(bad_peers)
     bad_peers.clear()
     try:
         app_cfg.update({"output_dir": tmp, "peers": ["http://peer1"], "element": "Cu"})
         state = {"h": 0}
-        main._local_head = lambda: (state["h"], "0" * 64)
+        def fake_head():
+            """The chain head the catch-up loop must see in this test."""
+            return state["h"], "0" * 64
         main.requests.get = lambda *a, **k: types.SimpleNamespace(
             status_code=200, raise_for_status=lambda: None,
             json=lambda: {"element": "Cu", "height": 2})
@@ -5134,7 +5136,7 @@ def peer_tests():
 
         sync.sync_from_peer = good_sync
         res = sync.catch_up_chain(
-                busy=master_busy.app_busy(), local_head=main._local_head,
+                busy=master_busy.app_busy(), local_head=fake_head,
                 peer_heights=peer_loop.peer_heights,
                 sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
@@ -5146,7 +5148,7 @@ def peer_tests():
         bad_peers.clear()
         sync.sync_from_peer = lambda peer, **kw: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = sync.catch_up_chain(
-                busy=master_busy.app_busy(), local_head=main._local_head,
+                busy=master_busy.app_busy(), local_head=fake_head,
                 peer_heights=peer_loop.peer_heights,
                 sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
@@ -5156,13 +5158,13 @@ def peer_tests():
 
         check("without rounds catch-up is not successful",
               sync.catch_up_chain(
-                  busy=master_busy.app_busy(), local_head=main._local_head,
+                  busy=master_busy.app_busy(), local_head=fake_head,
                   peer_heights=peer_loop.peer_heights,
                   sync_from_peer=sync.sync_from_peer,
                   bad_cooldown=main.BAD_PEER_COOLDOWN,
                   max_rounds=0)["ok"] is False)
     finally:
-        main._local_head, sync.sync_from_peer, main.requests.get = old_head, old_sync, old_get
+        sync.sync_from_peer, main.requests.get = old_sync, old_get
         bad_peers.clear()
         bad_peers.update(old_bad)
         app_cfg.update(saved)
@@ -6578,7 +6580,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
-    global gossip, peerloop, peer_loop, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global gossip, peerloop, peer_loop, blocks, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6590,6 +6592,7 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.master import (
         acceptance,
         blobs,
+        blocks,
         config_load,
         frames,
         gossip,
@@ -6636,7 +6639,7 @@ def run(argv: list[str] | None = None) -> int:
     app_cfg = config_load.app_config()
     # The live loop object of the entry point: same config dict, same liveness
     # and bad-peer books; the tests patch its callbacks, not `main`.
-    peer_loop = main.PEER_LOOP
+    peer_loop = peerloop.app_loop()
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()
     quota = quotas.app_quota()
@@ -6654,7 +6657,7 @@ def run(argv: list[str] | None = None) -> int:
     # The block chain is checked separately (chain_tests); in acceptance tests
     # we do not write blocks, so as not to touch the production results/. The real
     # implementation is kept: it is checked by the reward format test.
-    main._REAL_WRITE_CHAIN_BLOCK = main._write_chain_block
+    main._REAL_BLOCK_WRITE = blocks.app_writer().write
 
     def _stub_write_chain_block(task_data, payload, verdict, info=None,
                            sync=None):  # noqa: F811 - mirrors main
@@ -6668,7 +6671,7 @@ def run(argv: list[str] | None = None) -> int:
             info["reward_paid"] = True
         return info["block"] if info is not None else None
 
-    main._write_chain_block = _stub_write_chain_block
+    blocks.app_writer().write = _stub_write_chain_block
     # Rate limit (5 s per issue/submit) is HTTP-layer policy; in unit tests
     # it gets in the way, so we disable it and check it separately.
     main.RATE_LIMIT_SEC = 0

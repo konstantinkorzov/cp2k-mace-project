@@ -405,3 +405,14 @@ class PeerLoop:
 
         threading.Thread(target=_run, daemon=True, name=f"sync:{reason}").start()
         return True
+
+
+_APP_LOOP: "PeerLoop | None" = None
+
+
+def app_loop(**wiring) -> "PeerLoop":
+    """The single peer loop of this master (the entry point wires it once)."""
+    global _APP_LOOP
+    if _APP_LOOP is None:
+        _APP_LOOP = PeerLoop(**wiring)
+    return _APP_LOOP

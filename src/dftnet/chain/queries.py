@@ -6,6 +6,14 @@ from ..protocol.tx import _policy_or_legacy, policy_spendable
 from . import index as chain_index
 
 
+def local_head(element_dir: str) -> tuple[int, str]:
+    """(height, head block_id) of the local chain; (0, ZERO_HASH) when empty."""
+    blocks = list_blocks(element_dir)
+    if not blocks:
+        return 0, ZERO_HASH
+    return int(blocks[-1]["seq"]), str(blocks[-1]["block_id"])
+
+
 def list_blocks(element_dir: str) -> list[dict]:
     """Chain blocks in ascending seq.
 

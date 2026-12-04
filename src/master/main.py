@@ -77,7 +77,6 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
 from dftnet.core import log, netpolicy
 from dftnet.core import reasons as rc
 from dftnet.master import (
-    acceptance,
     blobs,
     busy,
     config_load,
@@ -450,122 +449,6 @@ def _mempool_commit(txs: list[dict]) -> None:
 DRAIN_MEMPOOL = mempool.for_block(_MEMPOOL, CONFIG)
 
 
-def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
-                       info: dict | None = None, sync: dict | None = None) -> str | None:
-    """
-    Builds a block under CHAIN_LOCK, but the network - outside it.
-
-    Peer catch-up happens BEFORE the lock (or is accepted as a ready `sync`),
-    announce and stage rebuild - after. Otherwise a hung peer with a 120 s timeout
-    would hold task_queue_lock and the master would stop issuing tasks.
-    """
-    cu = sync if sync is not None else _catch_up_quick()
-    if not cu.get("ok", True):
-        log.event("[Master] FAIL could not catch up with the longest chain - not creating my block",
-                  event="sync.catchup_failed", level="warn")
-        if info is not None:
-            info["reason"] = tr("could not catch up with the chain")
-        return None
-    if cu.get("accepted"):
-        log.event(f"[Master] caught up with the network: height {cu.get('height')} "
-                  f"(accepted {cu['accepted']} blocks)",
-                  event="sync.catchup_done", level="info")
-
-    with _STATE.chain_lock:
-        path = _write_chain_block_inner(task_data, payload, verdict, info=info)
-    if path:
-        _after_block_write()
-    return path
-
-
-def _write_chain_block_inner(task_data: dict, payload: dict, verdict: dict,
-                             info: dict | None = None) -> str | None:
-    """Block assembly/write lives in master.blocks; this binds the master context."""
-    n_atoms = int(task_data["n_atoms"])
-    return block_assembly.write_verified_block(
-        cfg=CONFIG, chain_mod=chain_mod, wallet=CONFIG.get("wallet"),
-        task_data=task_data, payload=payload, verdict=verdict,
-        registered_workers=_STATE.registered_workers, info=info, tr=tr,
-        inline_max_bytes=INLINE_STATE_MAX_BYTES,
-        multiplicity=acceptance.effective_multiplicity(n_atoms, CONFIG),
-        drain_mempool=DRAIN_MEMPOOL, blob_mark_used=_BLOBS.mark_used,
-        mempool_commit=_mempool_commit)
-
-
-def _persist_verified_state(task_data: dict, payload: dict, verdict: dict,
-                            block_info: dict | None = None,
-                            sync: dict | None = None) -> str:
-    """
-    Writes a frame into the MACE set: E/F/gap/mag from the master run.
-    Geometry duplicates do not multiply: one geometry keeps only
-    the frame with the lowest energy (keep-best).
-
-    :return: "accepted" | "kept_old"
-    """
-    struct_id = task_data["struct_id"]
-    n_atoms = int(task_data["n_atoms"])
-    dim = int(task_data["dim"])
-    coords = np.asarray(payload["geometry"], dtype=np.float64)
-    energy_ev = float(verdict["energy_ev"])
-    forces = verdict.get("forces_ev_ang") or [[0.0, 0.0, 0.0]] * n_atoms
-    gap = verdict.get("gap")
-    mag = verdict.get("mag")
-    e_iso = verdict.get("e_isolated_atom")
-    e_bind = verdict.get("e_binding_per_atom")
-    key = frames.geometry_key(coords, CONFIG)
-
-    frames_dir = CONFIG["frames_dir"]
-    os.makedirs(frames_dir, exist_ok=True)
-    meta_path = os.path.join(frames_dir, f"{key}.json")
-
-    if block_assembly.keep_best(meta_path, energy_ev, struct_id, key):
-        return "kept_old"
-
-    # Block BEFORE the frame. An accepted frame without a block is work
-    # nobody paid for and which is not in history; on failure the frame is not written
-    # at all (audit 10, M2).
-    _write_chain_block(task_data, payload, verdict, info=block_info, sync=sync)
-    if block_info is not None and not block_info.get("block"):
-        return "noblock"
-
-    props = verdict.get("props") or {}
-    extra_comment = ""
-    for field, fmt in (("ip_koopmans_ev", "%.4f"),
-                       ("ea_koopmans_ev", "%.4f"),
-                       ("dipole_total_debye", "%.4f")):
-        value = props.get(field)
-        if value is not None:
-            extra_comment += f"{field}={fmt % value} "
-
-    record = cp2k_runner.build_xyz_record(
-        coords, energy_ev, forces, n_atoms, dim, struct_id, CONFIG, gap, mag,
-        e_binding_per_atom=e_bind, e_isolated_atom=e_iso,
-        extra_comment=extra_comment,
-    )
-    tmp = os.path.join(frames_dir, f"{key}.xyz.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(record)
-    os.replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
-
-    meta = block_assembly.frame_meta(CONFIG, task_data, payload, verdict, key,
-                                     coords)
-    with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
-
-    n_frames = frames.rebuild_aggregate(CONFIG)
-    with open(CONFIG["verified_ids_file"], "a", encoding="utf-8") as f:
-        f.write(f"{struct_id}\n")
-
-    # The block is written - that is the key history: from now on the key gets
-    # the full acceptance quota, not the Sybil pool of new keys (audit 20, M-01).
-    _note_worker_accepted(str(payload.get("worker_id") or ""))
-
-    log.event(f"[Master] OK {struct_id}: frame accepted for MACE (E={energy_ev:.6f} eV, "
-              f"{n_frames} frames total)",
-              event="frame.accepted", level="info")
-    return "accepted"
-
-
 # =====================================================================
 # TASK QUEUE SERVER WITH WORKER NUMBERS
 # =====================================================================
@@ -702,7 +585,7 @@ def _catch_up_quick(force: bool = False) -> dict:
         _LAST_CATCHUP = now
     try:
         return sync.catch_up_chain(
-            busy=BUSY, local_head=_local_head, peer_heights=PEER_LOOP.peer_heights,
+            busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
             sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS)
     except Exception as e:  # noqa: BLE001
@@ -1143,6 +1026,19 @@ def _note_worker_accepted(worker_id: str) -> None:
 QUOTA = quotas.Bound(quotas.app_quota(), _STATE.registered_workers,
                      _worker_has_history, LIMITS.quota_limits, trf)
 
+# Block assembly and frame persistence: the rules live in master.blocks and
+# master.frames, here is the node's wiring (config, locks, mempool callbacks).
+BLOCK_WRITER = block_assembly.app_writer(
+    cfg=CONFIG, state=_STATE, chain_mod=chain_mod, blobs=_BLOBS,
+    drain_mempool=DRAIN_MEMPOOL, mempool_commit=_mempool_commit,
+    catch_up=_catch_up_quick, after_write=_after_block_write, tr=tr,
+    inline_max_bytes=INLINE_STATE_MAX_BYTES)
+FRAMES = frames.app_writer(
+    cfg=CONFIG, block_writer=BLOCK_WRITER,
+    keep_best=block_assembly.keep_best, frame_meta=block_assembly.frame_meta,
+    build_xyz_record=cp2k_runner.build_xyz_record,
+    note_accepted=_note_worker_accepted)
+
 
 # Rejected frames are remembered separately: the already-accepted dedup
 # must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
@@ -1281,11 +1177,9 @@ def _persist_peers(peers: list[str]):
         json.dump(peers, f, ensure_ascii=False, indent=2)
 
 
-def _local_head() -> tuple[int, str]:
-    blocks = chain_mod.list_blocks(CONFIG["output_dir"])
-    if not blocks:
-        return 0, chain_mod.ZERO_HASH
-    return blocks[-1]["seq"], blocks[-1]["block_id"]
+# The head of the node's chain; the live CONFIG object is bound, so
+# --results-dir applied after import is respected.
+LOCAL_HEAD = lambda: chain_mod.local_head(CONFIG["output_dir"])  # noqa: E731
 
 
 # ---------- peer requests: the same encrypted transport as workers ----------
@@ -1435,7 +1329,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     wiring = _peer_wiring(charge=False)
     res = sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=_STATE.chain_lock,
-        bad_peer=_bad_peer, local_head=_local_head,
+        bad_peer=_bad_peer, local_head=LOCAL_HEAD,
         branch_check=wiring.check_branch_block,
         store_block=wiring.store_branch_block,
         charge_branch=_PEER_BUDGET.allow_block,  # peer attempt, node per block
@@ -1472,7 +1366,7 @@ def sync_from_peer(peer: str) -> dict:
             p, s, limit_bytes=_block_max_bytes()),
         accept_block=lambda p, s, h, b: _peer_wiring().accept(p, s, h, b),
         verify_budget_error=_PeerVerifyBudget,
-        local_head=_local_head, bad_peer=_bad_peer,
+        local_head=LOCAL_HEAD, bad_peer=_bad_peer,
         prune_mempool=_prune_mempool, sync_stage=_sync_stage,
         reorg_from_peer=reorg_from_peer,
         fork_limits=(FORK_SEARCH_MAX_DEPTH, FORK_SEARCH_MAX_BYTES,
@@ -1489,8 +1383,8 @@ def sync_from_peer(peer: str) -> dict:
 # The periodic peer work (liveness, gossip, one catch-up thread) is
 # `dftnet.master.peerloop`: the entry point only says how to sync one peer and
 # who to quarantine.
-PEER_LOOP = peerloop.PeerLoop(
-    CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
+PEER_LOOP = peerloop.app_loop(
+    cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
     bad_peer=_bad_peer, persist_peers=_persist_peers)
 
 
@@ -1590,7 +1484,7 @@ submit_routes.use(submit_routes.SubmitContext(
             tol_energy_ev=TOL_ENERGY_EV, quota_ok=QUOTA.ok,
             quota_reason=QUOTA.reason_text),
         verify_slot=_verify_slot,
-        verify_busy=_VerifyBusy, persist=_persist_verified_state,
+        verify_busy=_VerifyBusy, persist=FRAMES.write_verified,
         requeue_or_fail=_requeue_or_fail, mark_completed=_STATE.mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
         soft_kinds=SOFT_REASON_KINDS, quota_ok=QUOTA.ok,
@@ -1653,7 +1547,7 @@ chain_routes.use(chain_routes.ChainContext(
     cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
     mempool_lock=_MEMPOOL.lock, client_ip=guards.client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
-    bytes_rate_ok=rate.bytes_ok, local_head=_local_head,
+    bytes_rate_ok=rate.bytes_ok, local_head=LOCAL_HEAD,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=PEER_LOOP.start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
@@ -1669,13 +1563,13 @@ chain_routes.use(chain_routes.ChainContext(
 # The /admin/* routes live in admin_routes.py; they work on these very objects.
 admin_routes.use(admin_routes.AdminContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, settings=ADMIN_SETTINGS,
-    check_admin=_check_admin, chain=chain_mod, local_head=_local_head,
+    check_admin=_check_admin, chain=chain_mod, local_head=LOCAL_HEAD,
     persist_peers=_persist_peers, persist_config=_persist_config_value,
     normalize_peer=peer_liveness.normalize,
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
     catch_up=lambda: sync.catch_up_chain(
-        busy=BUSY, local_head=_local_head, peer_heights=PEER_LOOP.peer_heights,
+        busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
         max_rounds=MAX_CATCHUP_ROUNDS),
     tr=tr, trf=trf))
@@ -1813,7 +1707,7 @@ def _start_background_threads() -> None:
         log.event(f"[Master] Peers: {', '.join(CONFIG['peers'])}",
                   event="master.peers", level="info")
         threading.Thread(target=functools.partial(
-            sync.catch_up_chain, busy=BUSY, local_head=_local_head,
+            sync.catch_up_chain, busy=BUSY, local_head=LOCAL_HEAD,
             peer_heights=PEER_LOOP.peer_heights, sync_from_peer=sync_from_peer,
             bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS), daemon=True).start()

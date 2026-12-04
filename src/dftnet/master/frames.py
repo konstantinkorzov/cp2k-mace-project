@@ -179,3 +179,99 @@ def drop_orphan(removed: list, cfg: dict, chain: Any) -> int:
     if dropped:
         rebuild_aggregate(cfg)
     return dropped
+
+class FrameWriter:
+    """Writes a verified frame into the MACE set, one geometry keeps its best energy.
+
+    The block is written first: an accepted frame without a block is work nobody
+    paid for and which is not in the history (audit 10, M2). The entry point
+    supplies the block writer, the keep-best rule, the metadata builder, the xyz
+    record builder and the accepted-work hook, so the same object runs in the
+    master and in a test with stubs.
+    """
+
+    def __init__(self, *, cfg: dict, block_writer, keep_best, frame_meta,
+                 build_xyz_record, note_accepted) -> None:
+        self.cfg = cfg
+        self.block_writer = block_writer
+        self.keep_best = keep_best
+        self.frame_meta = frame_meta
+        self.build_xyz_record = build_xyz_record
+        self.note_accepted = note_accepted
+
+    def write_verified(self, task_data: dict, payload: dict, verdict: dict,
+                       block_info: dict | None = None,
+                       sync: dict | None = None) -> str:
+        """Frame of a verified result: "accepted" | "kept_old" | "noblock"."""
+        cfg = self.cfg
+        struct_id = task_data["struct_id"]
+        n_atoms = int(task_data["n_atoms"])
+        dim = int(task_data["dim"])
+        coords = np.asarray(payload["geometry"], dtype=np.float64)
+        energy_ev = float(verdict["energy_ev"])
+        forces = verdict.get("forces_ev_ang") or [[0.0, 0.0, 0.0]] * n_atoms
+        gap = verdict.get("gap")
+        mag = verdict.get("mag")
+        e_iso = verdict.get("e_isolated_atom")
+        e_bind = verdict.get("e_binding_per_atom")
+        key = geometry_key(coords, cfg)
+
+        frames_dir = cfg["frames_dir"]
+        os.makedirs(frames_dir, exist_ok=True)
+        meta_path = os.path.join(frames_dir, f"{key}.json")
+
+        if self.keep_best(meta_path, energy_ev, struct_id, key):
+            return "kept_old"
+
+        self.block_writer.write(task_data, payload, verdict,
+                                info=block_info, sync=sync)
+        if block_info is not None and not block_info.get("block"):
+            return "noblock"
+
+        props = verdict.get("props") or {}
+        extra_comment = ""
+        for field, fmt in (("ip_koopmans_ev", "%.4f"),
+                           ("ea_koopmans_ev", "%.4f"),
+                           ("dipole_total_debye", "%.4f")):
+            value = props.get(field)
+            if value is not None:
+                extra_comment += f"{field}={fmt % value} "
+
+        record = self.build_xyz_record(
+            coords, energy_ev, forces, n_atoms, dim, struct_id, cfg, gap, mag,
+            e_binding_per_atom=e_bind, e_isolated_atom=e_iso,
+            extra_comment=extra_comment,
+        )
+        tmp = os.path.join(frames_dir, f"{key}.xyz.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(record)
+        os.replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
+
+        meta = self.frame_meta(cfg, task_data, payload, verdict, key, coords)
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+
+        n_frames = rebuild_aggregate(cfg)
+        with open(cfg["verified_ids_file"], "a", encoding="utf-8") as f:
+            f.write(f"{struct_id}\n")
+
+        # The block is written - that is the key history: from now on the key
+        # gets the full acceptance quota, not the Sybil pool of new keys
+        # (audit 20, M-01).
+        self.note_accepted(str(payload.get("worker_id") or ""))
+
+        log.event(f"[Master] OK {struct_id}: frame accepted for MACE "
+                  f"(E={energy_ev:.6f} eV, {n_frames} frames total)",
+                  event="frame.accepted", level="info")
+        return "accepted"
+
+
+_APP_WRITER: "FrameWriter | None" = None
+
+
+def app_writer(**wiring) -> "FrameWriter":
+    """The single frame writer of this master (the entry point wires it once)."""
+    global _APP_WRITER
+    if _APP_WRITER is None:
+        _APP_WRITER = FrameWriter(**wiring)
+    return _APP_WRITER
