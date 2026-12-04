@@ -7164,6 +7164,147 @@ def startup_smoke_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def forks_tests():
+    print("\n--- 60. Fork candidates: work = n^3 * time, first-seen, limits ---")
+    from dftnet.master import forks
+    from dftnet.protocol.block import format_block_time
+
+    t = 1_700_000_000
+    h2 = {"n_atoms": 2, "created_at": format_block_time(t)}
+    check("forks: work is n^3 * clamped interval",
+          forks.block_work(h2, t - 10) == 8 * 10, forks.block_work(h2, t - 10))
+    check("forks: a long gap is clamped to the block interval cap",
+          forks.block_work(h2, t - 10 ** 6) == 8 * 1200)
+    check("forks: no previous time uses the cap (genesis/branch start)",
+          forks.block_work(h2, None) == 8 * 1200)
+    check("forks: an invalid n has no work",
+          forks.block_work({"n_atoms": 0, "created_at": format_block_time(t)}, t) == 0)
+
+    later = {**h2, "created_at": format_block_time(t + 5)}
+    check("forks: cumulative work uses each block's own interval",
+          forks.headers_work([h2, later], t) == 8 * 1 + 8 * 5,
+          forks.headers_work([h2, later], t))
+
+    tmp = tempfile.mkdtemp(prefix="forks_")
+    try:
+        store = forks.ForkStore()
+
+        def cand(tip, work, seq, headers=None, local=1):
+            return {"peer": "http://p", "ancestor": 0, "tip_seq": seq,
+                    "tip_block_id": tip, "work": work, "local_work": local,
+                    "headers": headers or [h2], "status": "seen"}
+
+        first = store.record(tmp, "c" * 64, cand("a" * 64, 100, 2), now=1000)
+        again = store.record(tmp, "c" * 64, cand("a" * 64, 120, 2), now=2000)
+        check("forks: first-seen survives a repeated sighting",
+              first["first_seen"] == 1000 and again["first_seen"] == 1000,
+              (first["first_seen"], again["first_seen"]))
+        check("forks: a repeated sighting keeps the better work",
+              again["work"] == 120, again["work"])
+
+        store.record(tmp, "c" * 64, cand("b" * 64, 200, 3), now=1500)
+        listed = store.list(tmp)
+        check("forks: candidates are sorted by work",
+              [b["tip_block_id"] for b in listed] == ["b" * 64, "a" * 64],
+              [b["work"] for b in listed])
+
+        store.record(tmp, "c" * 64, cand("e" * 64, 120, 4), now=1200)
+        equal = [b["tip_block_id"] for b in store.list(tmp)
+                 if b["work"] == 120]
+        check("forks: equal work keeps first-seen order",
+              equal == ["a" * 64, "e" * 64], equal)
+
+        # TTL: the oldest sighting is dropped by the next record call.
+        store.record(tmp, "c" * 64, cand("f" * 64, 1, 5), now=2000 + forks.FORK_TTL_SEC + 1)
+        tips = {b["tip_block_id"] for b in store.list(tmp)}
+        check("forks: expired candidates are dropped",
+              "a" * 64 not in tips and "f" * 64 in tips, len(tips))
+
+        for n in range(20):
+            store.record(tmp, "c" * 64,
+                         cand(f"{n:064x}", 1000 + n, 10 + n),
+                         now=3000)
+        check("forks: the branch count is bounded",
+              len(store.list(tmp)) <= forks.FORK_MAX_BRANCHES,
+              len(store.list(tmp)))
+
+        summary = store.summary(tmp, 5, "h" * 64)
+        check("forks: the summary marks a heavier branch",
+              summary["ok"] and any(b["heavier"] for b in summary["branches"]),
+              summary["branches"][:1])
+        check("forks: the summary ships a header count, not the headers",
+              all(isinstance(b.get("headers"), int)
+                  for b in summary["branches"]))
+
+        canonical = {int(b["tip_seq"]): b["tip_block_id"]
+                     for b in store.list(tmp)}
+        store.drop_canonical(tmp, canonical)
+        check("forks: a candidate that became canonical is forgotten",
+              not store.list(tmp), len(store.list(tmp)))
+        store.reset()
+
+        # Equal height is a fork too: a lighter branch must not trigger a reorg.
+        from dftnet.master import sync as sync_mod
+
+        class _Resp:
+            status_code = 200
+
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {"element": "Cu", "height": 5,
+                        "head_sha256": "z" * 64,
+                        "chain_id": "c" * 64}
+
+        old_get = sync_mod.peer_http.get
+        sync_mod.peer_http.get = lambda *a, **k: _Resp()
+        try:
+            seen = []
+
+            def observe_light(peer, remote, head):
+                return {"ok": True, "better": False, "work": 10,
+                        "local_work": 20, "ancestor": 2}
+
+            res = sync_mod.sync_from_peer(
+                "http://p", cfg={"element": "Cu", "output_dir": tmp,
+                                 "chain_id": "c" * 64},
+                client=lambda: None, fetch_block=lambda *a, **k: None,
+                accept_block=lambda *a, **k: (False, ["unused"]),
+                verify_budget_error=RuntimeError,
+                local_head=lambda: (5, "y" * 64),
+                bad_peer=lambda *a: None, prune_mempool=lambda *a: None,
+                sync_stage=lambda *a: None,
+                reorg_from_peer=lambda *a: seen.append(a) or {},
+                fork_limits=(8, 1024, 1.0), tr=str, bad_cooldown=1,
+                observe_fork=observe_light)
+            check("forks: a lighter equal-height branch is ignored",
+                  res.get("ok") and res.get("not_heavier") and not seen, res)
+
+            def observe_heavy(peer, remote, head):
+                return {"ok": True, "better": True, "work": 30,
+                        "local_work": 20, "ancestor": 2}
+
+            res = sync_mod.sync_from_peer(
+                "http://p", cfg={"element": "Cu", "output_dir": tmp,
+                                 "chain_id": "c" * 64},
+                client=lambda: None, fetch_block=lambda *a, **k: None,
+                accept_block=lambda *a, **k: (False, ["unused"]),
+                verify_budget_error=RuntimeError,
+                local_head=lambda: (5, "y" * 64),
+                bad_peer=lambda *a: None, prune_mempool=lambda *a: None,
+                sync_stage=lambda *a: None,
+                reorg_from_peer=lambda *a: seen.append(a) or {"accepted": 2},
+                fork_limits=(8, 1024, 1.0), tr=str, bad_cooldown=1,
+                observe_fork=observe_heavy)
+            check("forks: a heavier equal-height branch is applied",
+                  res.get("accepted") == 2 and len(seen) == 1, res)
+        finally:
+            sync_mod.peer_http.get = old_get
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TEST_GROUPS = (
     worker_tests,
     queue_tests,
@@ -7231,6 +7372,7 @@ TEST_GROUPS = (
     paths_tests,
     cp2k_parsers_tests,
     schedule_v17_tests,
+    forks_tests,
 )
 
 

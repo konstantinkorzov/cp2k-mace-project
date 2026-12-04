@@ -9,12 +9,13 @@ module owns the procedure and the master keeps the policy (deadlines, budgets).
 
 import os
 import time
+from typing import Callable
 
 from .. import chain as chain_handle
 from ..core import log
 from ..core import reasons as rc
 from . import blobs as blobs_mod
-from . import frames, peer_budget, peer_http, reorg
+from . import forks, frames, peer_budget, peer_http, reorg
 
 
 def is_fork_conflict(text: str) -> bool:
@@ -25,7 +26,8 @@ def is_fork_conflict(text: str) -> bool:
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  branch: list | None, *, cfg: dict, chain, blobs,
                  store_block, local_head, requeue_orphan_txs,
-                 deadline_sec: float, trf) -> dict:
+                 deadline_sec: float, trf, branch_work: int | None = None,
+                 ancestor_block_id: str | None = None) -> dict:
     """Apply an already verified branch under the chain lock (caller holds it).
 
     Pass 3 of the reorg: the hashes were checked by `reorg.precheck_branch` and
@@ -37,14 +39,30 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
     discarded blocks unused, otherwise the GC never frees them (audit 17, M-3).
     """
     # Our chain kept growing while the branch was verified (that is the point of
-    # the two passes), so it may already be at least as long: nothing to do, and
-    # no reason to blame the peer.
+    # the two passes). With the work metric the branch may still be heavier, so a
+    # higher local height alone is not a reason to abort: compare the work of the
+    # two segments above the same ancestor again, under the lock.
     local, _head = local_head()
-    if int(local) >= int(remote):
-        log.event(f"[Reorg] {peer}: branch to {remote} is not needed any more "
-                  f"(own height {local})",
-                  event="reorg.stale", peer=peer, height=remote, local=local)
-        return {"accepted": 0, "errors": [], "stale": True}
+    if branch_work is None:
+        if int(local) >= int(remote):
+            log.event(f"[Reorg] {peer}: branch to {remote} is not needed any more "
+                      f"(own height {local})",
+                      event="reorg.stale", peer=peer, height=remote, local=local)
+            return {"accepted": 0, "errors": [], "stale": True}
+    else:
+        if int(local) < int(ancestor):
+            return {"accepted": 0, "errors": [], "stale": True}
+        if int(ancestor) > 0:
+            found = forks.local_block(chain, element_dir, int(ancestor))
+            if found is None or str(found["block_id"]) != str(ancestor_block_id or ""):
+                log.event(f"[Reorg] {peer}: ancestor {ancestor} is not ours any more",
+                          event="reorg.stale", peer=peer, ancestor=ancestor)
+                return {"accepted": 0, "errors": [], "stale": True}
+        if int(branch_work) <= forks.local_segment_work(chain, element_dir,
+                                                         int(ancestor)):
+            log.event(f"[Reorg] {peer}: branch is not heavier any more",
+                      event="reorg.stale", peer=peer, height=remote, local=local)
+            return {"accepted": 0, "errors": [], "stale": True}
 
     removed, txs = chain.truncate_chain(element_dir, ancestor)
     if removed:
@@ -161,6 +179,9 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
             break
         if not res.get("ok") or (res.get("accepted", 0) == 0
                                   and not res.get("stale")):
+            if res.get("ignored") or res.get("not_heavier"):
+                # Another chain or a lighter branch: not a faulty peer.
+                break
             bad_peers.mark(peer, bad_cooldown)
             log.event(f"[CatchUp] {peer} not caught up ({res.get('errors')}), "
                       f"excluding for {bad_cooldown} s",
@@ -174,7 +195,8 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
 def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                    verify_budget_error, local_head, bad_peer, prune_mempool,
                    sync_stage, reorg_from_peer, fork_limits, tr,
-                   bad_cooldown: float, bad_peers=None) -> dict:
+                   bad_cooldown: float, bad_peers=None,
+                   observe_fork: Callable | None = None) -> dict:
     """One catch-up pass with an already normalised peer.
 
     A block that fails acceptance means either another branch (search the common
@@ -196,6 +218,34 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                            f"{cfg['element']}"]}
 
     remote = int(info.get("height", 0))
+    local, head = local_head()
+    peer_head = str(info.get("head_sha256") or "")
+    local_id = chain_handle.chain_id(cfg["output_dir"]) or cfg.get("chain_id")
+    if info.get("chain_id") and local_id and info["chain_id"] != local_id:
+        log.event(f"[Sync] {peer}: another chain_id "
+                  f"({str(info.get('chain_id'))[:16]}...) - not a branch",
+                  event="sync.foreign_chain", level="info", peer=peer)
+        return {"ok": True, "accepted": 0, "ignored": True,
+                "errors": [f"{peer}: another chain identity - ignored"]}
+    # Equal height with another head is a fork too. Headers are cheap: rank the
+    # branch and touch it only if it is HEAVIER than our segment (n^3 * time),
+    # not merely longer. A tie keeps the incumbent (first-seen).
+    if remote <= local:
+        if observe_fork is not None and peer_head and peer_head != head:
+            observed = observe_fork(peer, remote, peer_head)
+            if observed.get("ok") and observed.get("better") \
+                    and observed.get("ancestor") is not None:
+                res = reorg_from_peer(peer, observed["ancestor"], remote)
+                return {"ok": not res.get("errors"),
+                        "accepted": res.get("accepted", 0),
+                        "errors": res.get("errors", []),
+                        "stale": bool(res.get("stale")),
+                        "budget_exceeded": bool(res.get("budget_exceeded")),
+                        "not_heavier": bool(res.get("not_heavier"))}
+            if observed.get("ok") and not observed.get("better"):
+                return {"ok": True, "accepted": 0, "not_heavier": True,
+                        "errors": []}
+        return {"ok": True, "accepted": 0, "errors": []}
     accepted, errors = 0, []
     budget_exceeded = False
     stale = False
@@ -223,12 +273,25 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
         if not ok:
             text = "; ".join(why)
             if is_fork_conflict(text) and remote > local:
-                ancestor = reorg.find_fork_ancestor(
-                    cfg, chain_handle, peer, local,
-                    fetch_block=fetch_block,
-                    depth=fork_limits[0],
-                    max_bytes=fork_limits[1],
-                    max_sec=fork_limits[2])
+                ancestor = None
+                observed = (observe_fork(peer, remote, peer_head)
+                            if observe_fork is not None else None)
+                if observed is not None and observed.get("ok"):
+                    if not observed.get("better"):
+                        log.event(f"[Fork] {peer}: branch is not heavier "
+                                  f"({observed.get('work')} <= "
+                                  f"{observed.get('local_work')}) - kept ours",
+                                  event="sync.branch_lighter", peer=peer)
+                        errors.append("branch is not heavier")
+                        break
+                    ancestor = observed.get("ancestor")
+                if ancestor is None:
+                    ancestor = reorg.find_fork_ancestor(
+                        cfg, chain_handle, peer, local,
+                        fetch_block=fetch_block,
+                        depth=fork_limits[0],
+                        max_bytes=fork_limits[1],
+                        max_sec=fork_limits[2])
                 if ancestor is not None:
                     log.event(f"[Fork] {peer} offers another branch, "
                               f"common ancestor {ancestor}",
@@ -293,9 +356,9 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     move, only the lock window did.
     """
     element_dir = cfg["output_dir"]
-    log.event(f"[Reorg] branch of {peer} is longer: common ancestor {ancestor}, "
+    log.event(f"[Reorg] branch of {peer} is heavier: common ancestor {ancestor}, "
               f"catching up to {remote}",
-              event="sync.branch_longer", peer=peer, ancestor=ancestor, height=remote)
+              event="sync.branch_heavier", peer=peer, ancestor=ancestor, height=remote)
 
     span = int(remote) - int(ancestor)
     if span <= 0:
@@ -308,6 +371,14 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 "errors": [trf("branch {span} blocks > {max}",
                                span=span, max=max_blocks)],
                 "reason_code": rc.BRANCH_TOO_LONG}
+    local_now, _ = local_head()
+    if int(local_now) - int(ancestor) > int(max_blocks):
+        # A very old fork cannot be ranked without reading the whole local tail;
+        # the reorg window is bounded to max_blocks anyway.
+        log.event(f"[Reorg] {peer}: fork at {ancestor} is deeper than the "
+                  f"window ({max_blocks}) - ignored",
+                  event="sync.branch_too_deep", peer=peer, ancestor=ancestor)
+        return {"accepted": 0, "errors": [], "not_heavier": True}
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
@@ -322,6 +393,21 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
             return {"accepted": 0,
                     "errors": [tr("the branch exceeds the reorg budget")]}
         branch.append((seq, data))
+
+    # Work gate: a branch that is longer but lighter is not worth a single CP2K
+    # run. The metric is the same n^3 * time as the candidate store's.
+    ancestor_block_id = chain_handle.previous_hash(element_dir, int(ancestor) + 1)
+    branch_work = forks.branch_work_from_blocks(
+        chain_handle, element_dir, branch, int(ancestor))
+    local_work = forks.local_segment_work(chain_handle, element_dir, int(ancestor))
+    if int(branch_work) > 0 and int(branch_work) <= int(local_work):
+        log.event(f"[Reorg] {peer}: branch work {branch_work} <= local "
+                  f"{local_work} - kept our chain",
+                  event="sync.branch_lighter", peer=peer)
+        return {"accepted": 0, "errors": [], "not_heavier": True}
+    # A branch whose headers cannot be read has no work value (0): keep the old
+    # height rule in reorg_locked instead of rejecting it here.
+    applied_work = int(branch_work) if int(branch_work) > 0 else None
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
     # The attempt itself is charged first (peer unit, no node units yet): the
@@ -403,7 +489,9 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 cfg=cfg, chain=chain_handle, blobs=blobs_mod.app_blobs(),
                 store_block=store_block, local_head=local_head,
                 requeue_orphan_txs=requeue_orphan_txs,
-                deadline_sec=deadline_sec, trf=trf)
+                deadline_sec=deadline_sec, trf=trf,
+                branch_work=applied_work,
+                ancestor_block_id=ancestor_block_id)
     finally:
         busy.clear()
         # The mempool came back with the branch - clean already included tx, even

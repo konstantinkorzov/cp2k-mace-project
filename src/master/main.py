@@ -81,6 +81,7 @@ from dftnet.master import (
     blobs,
     busy,
     config_load,
+    forks,
     frames,
     mempool,
     peer_blocks,
@@ -1575,7 +1576,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     """Switch to a peer branch (see dftnet.master.sync): hashes, physics, apply."""
     peer = _normalize_peer(peer)
     wiring = _peer_wiring(charge=False)
-    return sync.reorg_from_peer(
+    res = sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=CHAIN_LOCK,
         bad_peer=_bad_peer, local_head=_local_head,
         branch_check=wiring.check_branch_block,
@@ -1589,6 +1590,11 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
         tr=tr, trf=trf, fetch_blob=_fetch_blob)
+    if res.get("accepted"):
+        canonical = {int(b["seq"]): str(b["block_id"])
+                     for b in chain_mod.list_blocks(CONFIG["output_dir"])}
+        forks.app_forks().drop_canonical(CONFIG["output_dir"], canonical)
+    return res
 
 
 
@@ -1614,6 +1620,10 @@ def sync_from_peer(peer: str) -> dict:
         reorg_from_peer=reorg_from_peer,
         fork_limits=(FORK_SEARCH_MAX_DEPTH, FORK_SEARCH_MAX_BYTES,
                      FORK_SEARCH_MAX_SEC),
+        observe_fork=lambda p, h, head: forks.observe_peer_tip(
+            cfg=CONFIG, chain=chain_mod, peer=p, remote=h, peer_head=head,
+            fetch_header=lambda pp, s: peer_http.fetch_header(
+                pp, s, client=_peer_client())),
         tr=tr, bad_cooldown=BAD_PEER_COOLDOWN)
 
 
@@ -1880,6 +1890,12 @@ def sync_all_peers() -> list[dict]:
             log.event(f"[Peer] {peer}: accepted blocks {res['accepted']}",
                       event="peer.sync_result", level="info")
             continue
+        # A peer that is merely level, behind, or on a lighter branch is not
+        # faulty: only a refusal with errors is a reason to quarantine.
+        if res.get("ok") and not res.get("errors"):
+            continue
+        if res.get("ignored") or res.get("not_heavier") or res.get("stale"):
+            continue
         # Failure - quarantine, so as not to hammer the address every cycle and
         # not to flood the log.
         _bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")
@@ -2129,7 +2145,7 @@ chain_routes.use(chain_routes.ChainContext(
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
     mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
     peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=_peer_is_alive,
-    last_ok=_PEERS.last_ok))
+    last_ok=_PEERS.last_ok, forks=forks.app_forks()))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.

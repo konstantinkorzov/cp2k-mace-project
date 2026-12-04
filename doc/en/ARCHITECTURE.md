@@ -59,6 +59,7 @@ only place importing `fastapi`.
 | Peer liveness (last answer, failures) | `dftnet/master/peers.py` (`app_peers()`) |
 | Peer block acceptance: gates, blob, CP2K rerun, write | `dftnet/master/peer_blocks.py` |
 | Reorg: ancestor search, branch precheck, apply under the lock | `dftnet/master/reorg.py` |
+| Competing branches: headers, work, first-seen | `dftnet/master/forks.py` |
 | Catch-up, fork handling, the three reorg passes | `dftnet/master/sync.py` |
 | Gossip: candidate addresses and their caps | `dftnet/master/gossip.py` |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
@@ -84,6 +85,12 @@ only place importing `fastapi`.
   `policy.NodeLimits` object (`policy.app_limits()`), which the admin API updates
   in place - a test or an operator cannot patch a name that the code no longer
   reads.
+- Fork choice is node policy, not consensus: the heavier branch wins, where work
+  is `sum(n_atoms^3 * clamp(block interval, 1, 1200 s))` above the common
+  ancestor. Equal work keeps the first-seen tip. A different `chain_id` is
+  another network, not a branch. A competing branch is kept as headers (bounded:
+  8 branches, 64 headers, 24 h) and is never written or served as chain data
+  before its numbers were recomputed.
 - One entity, one way to reach it: no aliases between `main` and modules.
 
 ## Logging

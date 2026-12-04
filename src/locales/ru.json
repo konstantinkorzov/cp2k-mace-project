@@ -360,5 +360,17 @@
   "new password is shorter than 8 characters": "новый пароль короче 8 символов",
   "passwords do not match": "пароли не совпадают",
   "could not change the password": "не удалось сменить пароль",
-  "password changed": "пароль изменён"
+  "password changed": "пароль изменён",
+  "Competing branches": "Конкурирующие ветки",
+  "Advanced diagnostics: headers of other branches. They are not chain data.": "Дополнительная диагностика: заголовки других веток. Это не данные цепи.",
+  "Show branches": "Показать ветки",
+  "No competing branches": "Конкурирующих веток нет",
+  "local height": "своя высота",
+  "heavier": "тяжелее",
+  "lighter": "легче",
+  "tip": "верхушка",
+  "work": "работа",
+  "ancestor": "общий предок",
+  "first seen": "впервые замечена",
+  "master did not answer": "мастер не ответил"
 }

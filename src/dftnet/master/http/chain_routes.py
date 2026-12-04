@@ -32,7 +32,8 @@ class ChainContext:
                  tx_shape_problem=None, tx_input_keys=None, save_mempool=None,
                  tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0,
                  peers_per_min=None, is_peer_alive=None,
-                 last_ok=None, sig_rate_ok=None, sig_per_min=None) -> None:
+                 last_ok=None, sig_rate_ok=None, sig_per_min=None,
+                 forks=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -61,6 +62,9 @@ class ChainContext:
         # charged per INPUT, not per request (audit 2026-12-03, section 7.5).
         self.sig_rate_ok = sig_rate_ok
         self.sig_per_min = sig_per_min
+        # Competing branches (headers only). Optional so the route module can be
+        # exercised without a master store.
+        self.forks = forks
 
 
 _CTX: Any = None
@@ -114,6 +118,44 @@ def chain_height(request: Request = None):  # type: ignore[assignment]
             # from a peer serves the identity of THAT chain.
             "chain_id": (_CTX.chain.chain_id(_CTX.cfg["output_dir"])
                          or _CTX.cfg.get("chain_id"))}
+
+
+@app.get("/chain/header/{seq}")
+def chain_header(seq: int, request: Request = None):  # type: ignore[assignment]
+    """Header only: a peer ranks a branch without downloading the block."""
+    if request is not None and not _CTX.ip_rate_ok(
+            "header", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    if seq < 1:
+        raise HTTPException(status_code=400, detail="bad height")
+    found = _CTX.chain.index.block_by_seq(_CTX.cfg["output_dir"], int(seq))
+    if found is None:
+        raise HTTPException(status_code=404, detail="block not found")
+    try:
+        header = _CTX.chain.read_header(found["path"])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=f"unreadable header: {e}")
+    return {"header": header, "block_id": str(header.get("block_id") or "")}
+
+
+@app.get("/chain/forks")
+def chain_forks(request: Request = None):  # type: ignore[assignment]
+    """Diagnostics: competing branches (headers only), heaviest first.
+
+    A candidate is not chain data: it has not been recomputed and is never
+    served as a block. The panel shows this under an advanced button.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "forks", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    height, head = _CTX.local_head()
+    if _CTX.forks is None:
+        return {"ok": True, "height": height, "head": head, "branches": []}
+    return _CTX.forks.summary(_CTX.cfg["output_dir"], height, head)
 
 
 @app.get("/chain/block/{seq}")

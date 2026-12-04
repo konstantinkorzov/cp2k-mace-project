@@ -50,6 +50,33 @@ def is_master(url: str, *, client: Any, secure: Any, timeout: float = 5) -> bool
         return False
 
 
+def fetch_header(peer: str, seq: int, *, timeout: float = 10,
+                 client: Any = None) -> dict | None:
+    """Fetch one header (JSON) from a peer; None if missing or too large.
+
+    Header-only ranking must never download a full block: a peer that does not
+    serve /chain/header is handled by the caller (falls back to blocks).
+    """
+    url = f"{peer}/chain/header/{int(seq)}"
+    if not netpolicy.peer_url_ok(url):
+        return None
+    try:
+        if client is None:
+            r = requests.get(url, timeout=timeout, allow_redirects=False)
+        else:
+            r = client.get(url, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        raw = r.content
+        if len(raw) > 128 * 1024:
+            return None
+        body = r.json() or {}
+        header = body.get("header") if isinstance(body, dict) else None
+        return header if isinstance(header, dict) else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
 def fetch_block(peer: str, seq: int, *, limit_bytes: int,
                 timeout: float = 120) -> bytes | None:
     """Download a block with a hard size cap; None if it is missing or too big.

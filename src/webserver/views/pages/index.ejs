@@ -214,6 +214,18 @@
         <h2><%= T("Masters") %></h2>
         <div id="master-list" class="muted"><%= T("nobody is watching the queue yet...") %></div>
       </div>
+
+      <div class="card">
+        <h2><%= T("Competing branches") %></h2>
+        <p class="muted" style="margin:2px 0 8px">
+          <%= T("Advanced diagnostics: headers of other branches. They are not chain data.") %>
+        </p>
+        <div class="actions">
+          <button class="btn secondary" id="btn-forks"><%= T("Show branches") %></button>
+          <span class="muted" id="forks-msg"></span>
+        </div>
+        <div id="forks-box" hidden style="margin-top:10px"></div>
+      </div>
     </div>
 
     <div>
@@ -734,6 +746,46 @@ function renderNetwork() {
     renderNetwork();
   }));
 }
+
+function masterForForks() {
+  const local = network.find((n) => /127\.0\.0\.1|localhost/.test(String(n.url || '')));
+  const url = (local && local.url) || '';
+  const m = String(url).match(/:(\d+)/);
+  return m ? parseInt(m[1], 10) : 8000;
+}
+
+function renderForks(data) {
+  const box = $('#forks-box');
+  const head = `<div class="muted">${t('local height')}: ${numText(data.height)}</div>`;
+  const rows = data.branches || [];
+  if (!rows.length) {
+    box.innerHTML = head + `<div class="muted">${t('No competing branches')}</div>`;
+    return;
+  }
+  box.innerHTML = head + rows.map((b) => `
+    <div class="check-row">
+      <span class="pill ${b.heavier ? 'ok' : 'off'}">${b.heavier ? t('heavier') : t('lighter')}</span>
+      <span>${t('tip')}: <code>${numText(b.tip_seq)}</code></span>
+      <span>${t('work')}: <code>${numText(b.work)}</code></span>
+      <span>${t('ancestor')}: <code>${numText(b.ancestor)}</code></span>
+      <span class="muted">${esc(b.peer || '')}</span>
+      <span class="muted">${t('first seen')}: ${new Date((b.first_seen || 0) * 1000).toLocaleString()}</span>
+    </div>`).join('');
+}
+
+$('#btn-forks').addEventListener('click', async () => {
+  const box = $('#forks-box');
+  const msg = $('#forks-msg');
+  box.hidden = false;
+  msg.textContent = t('loading...');
+  const data = await api('/api/forks?port=' + masterForForks());
+  msg.textContent = '';
+  if (!data || data.ok === false) {
+    box.innerHTML = `<span class="err">${esc((data && data.error) || t('master did not answer'))}</span>`;
+    return;
+  }
+  renderForks(data);
+});
 
 $('#w-add-manual').addEventListener('click', () => {
   const url = ($('#w-manual').value || '').trim();

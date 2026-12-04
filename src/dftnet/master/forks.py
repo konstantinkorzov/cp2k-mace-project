@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Competing branches as headers only: ranking, first-seen order and limits.
+
+A master never stores an unverified block. A branch that does not extend our
+chain is reduced to its headers, checked against the cheap rules (block_id,
+prev_id chain, chain_id, schedule size and time) and remembered with a work
+value. Full blocks and state files are downloaded only when the branch claims
+more work than our own segment above the common ancestor.
+
+Work is `n_atoms^3 * interval`, where interval is the block's distance from the
+previous block clamped to V17_INTERVAL_CAP_SEC. The clamp matters: `created_at`
+may legally be a day after the previous block, and without it a peer could
+inflate a branch by spacing fake blocks far apart. A tie (equal work) keeps the
+incumbent: first-seen wins, as in Bitcoin.
+
+The store is bounded: 8 branches, 64 headers each, 24 h TTL, 1 MiB file. It is
+runtime data under results/<element>/ and never part of the chain API.
+"""
+
+import json
+import os
+import threading
+import time
+from typing import Any, Callable
+
+from ..protocol import consensus
+from ..protocol.block import parse_block_time, validate_header
+from ..protocol.hashing import ZERO_HASH, block_id_of
+from . import reorg
+
+FORK_MAX_BRANCHES = 8
+FORK_MAX_HEADERS = 64
+FORK_TTL_SEC = 24 * 3600
+FORK_MAX_FILE_BYTES = 1024 * 1024
+FORK_FILE = "forks.json"
+
+# Header fields worth keeping: enough to re-rank and to show the branch, no
+# cp2k_params/composition bulk. The full block is downloaded again before it can
+# enter the chain, so nothing here is trusted as data.
+_COMPACT = ("version", "seq", "system", "chain_id", "n_atoms", "dim",
+            "atom_diameter", "created_at", "prev_id", "block_id",
+            "state_sha256", "dft_sha256", "tx_root", "nonce", "geom_version")
+
+
+def block_work(header: dict, prev_time: int | None) -> int:
+    """Work of one block: n^3 * clamp(created_at - prev_time, 1, cap)."""
+    n = header.get("n_atoms")
+    if type(n) is not int or n < 1:
+        return 0
+    created = parse_block_time(header.get("created_at"))
+    if created is None:
+        return 0
+    if prev_time is None:
+        interval = consensus.V17_INTERVAL_CAP_SEC
+    else:
+        interval = min(max(1, created - int(prev_time)),
+                       consensus.V17_INTERVAL_CAP_SEC)
+    return int(n) ** 3 * interval
+
+
+def headers_work(headers: list[dict], ancestor_time: int | None) -> int:
+    """Cumulative work of a header list above the common ancestor."""
+    total = 0
+    prev = ancestor_time
+    for header in headers:
+        total += block_work(header, prev)
+        created = parse_block_time(header.get("created_at"))
+        if created is not None:
+            prev = created
+    return total
+
+
+def _compact(header: dict) -> dict:
+    return {key: header.get(key) for key in _COMPACT}
+
+
+def local_block(chain: Any, element_dir: str, seq: int) -> dict | None:
+    """Block at a height through the index when present, else by listing.
+
+    The master uses the real chain package; tests (and the CLI repair tools)
+    may hand in a small stand-in without `.index`.
+    """
+    index = getattr(chain, "index", None)
+    if index is not None and hasattr(index, "block_by_seq"):
+        found = index.block_by_seq(element_dir, int(seq))
+        if found is not None:
+            return found
+    for block in chain.list_blocks(element_dir):
+        if int(block["seq"]) == int(seq):
+            return block
+    return None
+
+
+def _header_time(chain: Any, element_dir: str, seq: int) -> int | None:
+    """created_at of a local block, or None for the genesis/undefined height."""
+    if seq <= 0:
+        return None
+    found = local_block(chain, element_dir, int(seq))
+    if not found:
+        return None
+    try:
+        return parse_block_time(chain.read_header(found["path"]).get("created_at"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def local_segment_work(chain: Any, element_dir: str, ancestor: int) -> int:
+    """Work of OUR blocks above the ancestor, same metric as a branch."""
+    prev = _header_time(chain, element_dir, int(ancestor))
+    total = 0
+    for block in chain.list_blocks(element_dir):
+        if int(block["seq"]) <= int(ancestor):
+            continue
+        try:
+            header = chain.read_header(block["path"])
+        except Exception:  # noqa: BLE001
+            continue
+        total += block_work(header, prev)
+        created = parse_block_time(header.get("created_at"))
+        if created is not None:
+            prev = created
+    return total
+
+
+def branch_work_from_blocks(chain: Any, element_dir: str, branch: list,
+                            ancestor: int) -> int:
+    """Work of a downloaded branch above the ancestor (headers from the zips)."""
+    prev = _header_time(chain, element_dir, int(ancestor))
+    total = 0
+    for _seq, data in branch:
+        try:
+            header = chain.read_block_bytes(data)[0]
+        except Exception:  # noqa: BLE001
+            return 0
+        total += block_work(header, prev)
+        created = parse_block_time(header.get("created_at"))
+        if created is not None:
+            prev = created
+    return total
+
+
+class ForkStore:
+    """Per-element candidate branches, persisted as one small JSON file."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._data: dict[str, dict] = {}
+
+    def _path(self, element_dir: str) -> str:
+        return os.path.join(os.path.abspath(str(element_dir)), FORK_FILE)
+
+    def _load(self, element_dir: str) -> dict:
+        key = os.path.abspath(str(element_dir))
+        found = self._data.get(key)
+        if found is not None:
+            return found
+        found = {"chain_id": None, "branches": {}}
+        try:
+            with open(self._path(key), encoding="utf-8") as f:
+                raw = json.load(f)
+            if isinstance(raw, dict) and isinstance(raw.get("branches"), dict):
+                found = {"chain_id": raw.get("chain_id"),
+                         "branches": raw["branches"]}
+        except (OSError, ValueError):
+            pass
+        self._data[key] = found
+        return found
+
+    def _save(self, element_dir: str, data: dict) -> None:
+        path = self._path(element_dir)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
+            for _ in range(FORK_MAX_BRANCHES + 1):
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False, sort_keys=True,
+                              separators=(",", ":"))
+                if os.path.getsize(tmp) <= FORK_MAX_FILE_BYTES:
+                    break
+                if len(data["branches"]) <= 1:
+                    # One branch must fit: keep its newest headers only.
+                    for branch in data["branches"].values():
+                        branch["headers"] = list(
+                            branch.get("headers") or [])[:FORK_MAX_HEADERS // 2]
+                    continue
+                weakest = min(data["branches"].values(),
+                              key=lambda b: (int(b.get("work") or 0),
+                                             int(b.get("first_seen") or 0)))
+                data["branches"].pop(str(weakest.get("tip_block_id")), None)
+            os.replace(tmp, path)
+        except OSError:
+            # Runtime diagnostics must never break block acceptance.
+            pass
+
+    def record(self, element_dir: str, chain_id: str, candidate: dict,
+               *, now: float | None = None) -> dict:
+        """Insert or touch a branch; the first sighting keeps its timestamp."""
+        now = time.time() if now is None else float(now)
+        tip = str(candidate.get("tip_block_id") or "")
+        if not tip:
+            return candidate
+        with self._lock:
+            data = self._load(element_dir)
+            data["chain_id"] = chain_id
+            branches = data["branches"]
+            old = branches.get(tip)
+            if old is not None:
+                old["last_seen"] = now
+                old["work"] = max(int(old.get("work") or 0),
+                                  int(candidate.get("work") or 0))
+                old["local_work"] = int(candidate.get("local_work") or 0)
+                old["headers"] = (candidate.get("headers")
+                                  or old.get("headers") or [])
+                if candidate.get("status") in ("prechecked", "verified",
+                                               "failed"):
+                    old["status"] = candidate["status"]
+                self._prune(data, now)
+                self._save(element_dir, data)
+                return old
+            candidate = dict(candidate)
+            candidate["first_seen"] = now
+            candidate["last_seen"] = now
+            candidate["status"] = str(candidate.get("status") or "seen")
+            branches[tip] = candidate
+            self._prune(data, now)
+            self._save(element_dir, data)
+            return candidate
+
+    def _prune(self, data: dict, now: float) -> None:
+        """TTL, count cap, and first-seen as the tie-break."""
+        branches = data["branches"]
+        dead = [tip for tip, branch in branches.items()
+                if now - float(branch.get("last_seen") or 0) > FORK_TTL_SEC]
+        for tip in dead:
+            branches.pop(tip, None)
+        ordered = sorted(branches.values(),
+                         key=lambda b: (-int(b.get("work") or 0),
+                                        float(b.get("first_seen") or 0)))
+        for branch in ordered[FORK_MAX_BRANCHES:]:
+            branches.pop(str(branch.get("tip_block_id")), None)
+        for branch in branches.values():
+            branch["headers"] = list(branch.get("headers") or [])[:FORK_MAX_HEADERS]
+
+    def list(self, element_dir: str) -> list[dict]:
+        """Candidates, heaviest first; equal work keeps first-seen order."""
+        with self._lock:
+            branches = list(self._load(element_dir)["branches"].values())
+        return sorted(branches, key=lambda b: (-int(b.get("work") or 0),
+                                               float(b.get("first_seen") or 0)))
+
+    def drop_canonical(self, element_dir: str,
+                       canonical: dict[int, str]) -> None:
+        """Forget branches whose tip is already one of our accepted blocks."""
+        with self._lock:
+            data = self._load(element_dir)
+            branches = data["branches"]
+            dead = [tip for tip, branch in branches.items()
+                    if canonical.get(int(branch.get("tip_seq") or 0)) == tip]
+            for tip in dead:
+                branches.pop(tip, None)
+            if dead:
+                self._save(element_dir, data)
+
+    def summary(self, element_dir: str, local_height: int,
+                local_head: str) -> dict:
+        """Panel view: candidates only, sorted by work, no full headers."""
+        branches = []
+        for branch in self.list(element_dir):
+            item = {key: branch.get(key) for key in
+                    ("tip_seq", "tip_block_id", "ancestor", "peer", "work",
+                     "local_work", "first_seen", "last_seen", "status")}
+            item["headers"] = len(branch.get("headers") or [])
+            item["heavier"] = int(branch.get("work") or 0) > int(
+                branch.get("local_work") or 0)
+            branches.append(item)
+        return {"ok": True, "height": int(local_height), "head": local_head,
+                "branches": branches, "limits": {
+                    "branches": FORK_MAX_BRANCHES,
+                    "headers": FORK_MAX_HEADERS,
+                    "ttl_sec": FORK_TTL_SEC}}
+
+    def reset(self, element_dir: str | None = None) -> None:
+        """Forget the store (tests and a chain reset)."""
+        with self._lock:
+            if element_dir is None:
+                self._data.clear()
+            else:
+                self._data.pop(os.path.abspath(str(element_dir)), None)
+
+
+_APP = ForkStore()
+
+
+def app_forks() -> ForkStore:
+    """The process-wide candidate store (the master and the panel share it)."""
+    return _APP
+
+
+def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
+                     peer_head: str,
+                     fetch_header: Callable[[str, int], dict | None],
+                     ancestor: int | None = None,
+                     now: float | None = None) -> dict:
+    """Cheap look at a peer tip: headers only, no blocks and no CP2K.
+
+    Returns {"ok", "same"|"better"|"ancestor"|"work"|"local_work"|"reason"}.
+    `unsupported` means the peer did not serve /chain/header - the caller falls
+    back to the old block-based ancestor search.
+    """
+    element_dir = cfg["output_dir"]
+    local_blocks = chain.list_blocks(element_dir)
+    local_by_seq = {int(b["seq"]): str(b["block_id"]) for b in local_blocks}
+    local_height = max(local_by_seq) if local_by_seq else 0
+    if str(peer_head or "") == local_by_seq.get(local_height, ""):
+        return {"ok": True, "same": True}
+    chain_id = chain.chain_id(element_dir) or cfg.get("chain_id")
+    if not chain_id:
+        return {"ok": False, "reason": "chain has no identity yet"}
+
+    probe = fetch_header(peer, min(local_height, int(remote)))
+    if probe is None:
+        return {"ok": False, "unsupported": True,
+                "reason": "peer has no /chain/header"}
+    if ancestor is None:
+        floor = max(0, min(local_height, int(remote)) - FORK_MAX_HEADERS)
+        ancestor = None
+        for seq in range(min(local_height, int(remote)), floor - 1, -1):
+            if seq == 0:
+                ancestor = 0
+                break
+            header = probe if seq == min(local_height, int(remote)) \
+                else fetch_header(peer, seq)
+            if header and str(header.get("block_id") or "") == local_by_seq.get(seq):
+                ancestor = seq
+                break
+    if ancestor is None:
+        return {"ok": False, "reason": "no common ancestor within the fork window"}
+    span = int(remote) - int(ancestor)
+    if span <= 0:
+        return {"ok": True, "same": True}
+    if span > FORK_MAX_HEADERS:
+        return {"ok": False, "reason": f"branch {span} blocks > {FORK_MAX_HEADERS}"}
+    if local_height - int(ancestor) > FORK_MAX_HEADERS:
+        # A branch that forked deeper than the window cannot be compared without
+        # reading the whole local tail; reorg is bounded to this depth anyway.
+        return {"ok": False, "reason": "fork is deeper than the candidate window"}
+
+    sched, window, prev_time = reorg.branch_schedule(cfg, chain, int(ancestor))
+    ancestor_time = prev_time
+    headers: list[dict] = []
+    prev = local_by_seq.get(int(ancestor)) if ancestor else ZERO_HASH
+    now_sec = int(time.time() if now is None else now)
+    for seq in range(int(ancestor) + 1, int(remote) + 1):
+        header = fetch_header(peer, seq)
+        if not header:
+            return {"ok": False, "reason": f"peer did not give header {seq}"}
+        if (header.get("seq") != seq
+                or str(header.get("prev_id") or "") != str(prev)
+                or str(header.get("chain_id") or "") != str(chain_id)):
+            return {"ok": False, "reason": f"header {seq} breaks the chain"}
+        want = sched.n_at(seq - 1)
+        problems = validate_header(
+            header, expected_seq=seq, expected_system=cfg.get("element"),
+            expected_n_atoms=want, prev_time=prev_time, time_window=window,
+            now_sec=now_sec)
+        if problems:
+            return {"ok": False, "reason": f"header {seq}: {problems[0]}",
+                    "problems": problems[:3]}
+        if block_id_of(header) != header.get("block_id"):
+            return {"ok": False, "reason": f"header {seq}: block_id does not match"}
+        headers.append(_compact(header))
+        created = parse_block_time(header.get("created_at"))
+        if created is not None:
+            prev_time = created
+            window = (window + [created])[-consensus.V17_MTP_WINDOW:]
+        sched.record(created if created is not None else (prev_time or 0),
+                     int(header["n_atoms"]))
+        prev = str(header["block_id"])
+
+    if peer_head and str(headers[-1]["block_id"]) != str(peer_head):
+        return {"ok": False,
+                "reason": "peer tip header does not match the announced head"}
+
+    work = headers_work(headers, ancestor_time)
+    local_work = local_segment_work(chain, element_dir, int(ancestor))
+    candidate = app_forks().record(element_dir, str(chain_id), {
+        "peer": peer, "ancestor": int(ancestor), "tip_seq": int(remote),
+        "tip_block_id": str(peer_head or headers[-1]["block_id"]),
+        "work": work, "local_work": local_work, "headers": headers,
+        "status": "seen",
+    }, now=now)
+    return {"ok": True, "ancestor": int(ancestor), "work": work,
+            "local_work": local_work, "better": work > local_work,
+            "candidate": candidate}

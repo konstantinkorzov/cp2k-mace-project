@@ -106,6 +106,7 @@ exports.handle = function (app) {
 
     // master network
     app.get('/api/network', onNetwork);
+    app.get('/api/forks', onForks);
     app.post('/api/master/peers', onMasterPeers);
 
     // wallet
@@ -248,6 +249,19 @@ function onCp2kLog(req, res) {
 }
 
 // ---------- Master network ----------
+
+async function onForks(req, res) {
+    // Advanced diagnostics: competing branches as headers only. The master
+    // never serves an unverified branch as chain data.
+    try {
+        const port = parseInt(req.query.port, 10) || 8000;
+        const data = await fetchJson(`http://127.0.0.1:${port}/chain/forks`);
+        if (!data) return bad(res, 502, `master on port ${port} did not answer`);
+        res.json(data);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
 
 async function onNetwork(req, res) {
     try {
