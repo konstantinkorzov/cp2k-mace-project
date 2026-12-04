@@ -21,8 +21,11 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 21`, `TX_VERSION = 4`,
-`GEOM_VERSION = 3`. If the numbers differ, believe the code and say so.
+At the time of writing: `BLOCK_VERSION = 23`, `TX_VERSION = 5`,
+`GEOM_VERSION = 4` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on v2
+addresses, m-of-n policies may carry their own PQ key, and competing branches
+are ranked by work, not length (§5.4). If the numbers differ, believe the code
+and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
 
@@ -58,8 +61,8 @@ Every audit starts **from a clean slate**. It is forbidden to:
 
 - pick the attack area from `git diff`/`git log` ("what changed after the last
   audit"): fresh edits are not the main attack surface;
-- read `doc/en/AUDIT.md` (the audit history) **before** your own pass and take its
-  conclusions as initial;
+- read `doc/ru/AUDIT.md` (the full history; `doc/en/AUDIT.md` is its summary)
+  **before** your own pass and take its conclusions as initial;
 - assume something is "already checked and closed": closure is proved by the
   code and a repro, not by a document.
 
@@ -67,7 +70,7 @@ Allowed:
 
 - `git rev-parse HEAD` and `grep BLOCK_VERSION` - only to record the state and
   the protocol version;
-- `doc/en/AUDIT.md` - **after** a full pass of §5, to compare coverage and avoid
+- `doc/ru/AUDIT.md` - **after** a full pass of §5, to compare coverage and avoid
   duplicating wording. If the audit finds the same thing as "closed" earlier,
   the closure was incomplete - it is a finding, and must be filed as new.
 
@@ -76,7 +79,7 @@ Method (the order is mandatory):
 1. record HEAD/version/tests;
 2. build a code map: modules, API routes, consensus, transport, money;
 3. go **completely** through §5 for all layers (not only the changed ones);
-4. only then compare with `doc/en/AUDIT.md` and the histories;
+4. only then compare with `doc/ru/AUDIT.md` and the histories;
 5. repro and report.
 
 A "delta audit" (checked only recent edits) is not accepted: §5 coverage must be
@@ -110,10 +113,15 @@ complete.
   - `python3 test/attack_suite.py`
   - `python3 test/test_secure.py`
   - `python3 test/test_imports.py`
+  - `python3 test/test_audit_repro.py`, `test/test_reasons.py` (the audit
+    regressions and the reason codes)
   - `python3 test/test_architecture.py` (ratchet: only down)
   - `python3 test/test_types.py` (mypy ratchet), `test/test_docs.py`,
     `test/test_logs.py`
   - `python3 test/test_light_client.py` (off-chain client, 5.7)
+  - `python3 test/test_chain_cli.py`, `test/test_locks.py`,
+    `test/test_password_flag.py` (chain CLI, dependency locks, the refused
+    `--password`)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -134,6 +142,13 @@ Adversaries:
   holder. Threats inside the protocol: double spend when buying coins, forgery
   of an off-chain "payment confirmation", irreversibility of a transfer;
 - **the network as a whole**: Sybil (keys are free), parallel forks, reorgs;
+- **hybrid signature attacker**: forge the Ed25519 half (a future quantum
+  adversary), substitute the ML-DSA-65 half of a v2 address, replay one PQ
+  signature on another address, drop the `pq` entry, or use the 8-entry list
+  as free space, a CPU burn or a way around the transaction size limit;
+- **peer master with branches**: offer equal-height or shorter-but-heavier
+  branches, forged headers (`/chain/header`), a foreign `chain_id` or stale
+  candidates, to force a rollback or a long CP2K verification;
 - **worker as an SSRF channel**: a worker is a client without a port; it sends
   the master a list of "live masters" together with a submission. The master
   must not query those addresses in the submission handler (only in the gossip
@@ -149,11 +164,12 @@ The only trusted party is the node operator (local files). Everything else is
 zero-trust: we do not trust peer numbers, we verify a block by recomputation.
 
 **Outside the threat model** (not findings, but note if the docs promise
-otherwise): local writes to `results/` (`keys.db`, `index.db`); no PoW and
-longest-chain selection; open blocks and `.wfn`; no transaction privacy; no
-instant finality; the operator of one's own node; OS/container compromise; local
-substitution of `.verified.json` (the chain verification marker) - a local
-vector, consensus does not depend on it.
+otherwise): local writes to `results/` (`wallets/*.wallet.json`,
+`index.db`); no PoW (branch choice by work is node policy, not a validity
+rule); open blocks and `.wfn`; no transaction privacy; no instant finality;
+the operator of one's own node; OS/container compromise; local substitution of
+`.verified.json` (the chain verification marker) - a local vector, consensus
+does not depend on it.
 
 ## 4. Invariants that must hold
 
@@ -182,10 +198,25 @@ vector, consensus does not depend on it.
    preimage and `sha256("cp2k-htlc-v1\0"+preimage) == hash`), `or` (exactly one
    branch). `witness`/`branch`/`preimage` are not part of `txid` but are checked
    by policy; extra fields, out-of-range branches and m>n are rejected.
-7. **Address.** bech32 `dft1...` with a checksum; a wrong checksum, upper case
-   and the old "64 hex" form are rejected before sending.
+7. **Address.** bech32 `dft1...` with a checksum; 62 characters (v1, 32-byte
+   payload, Ed25519 only) or 63 characters (v2, 33-byte payload
+   `0x02 || sha256("cp2k-addr-v2" | ed25519_pub | ml_dsa_65_pub)`, both keys);
+   a wrong checksum, upper case and the old "64 hex" form are rejected before
+   sending.
 8. **Transaction version.** `version` is mandatory and part of `txid`; changing
-   the format without changing the version is a network divergence.
+   the format without changing the version is a network divergence. A v5 body
+   carries `chain_id`, and a v3 body (element name in `chain`) is invalid.
+9. **Hybrid signatures.** Spending a v2 output needs BOTH signatures: Ed25519 in
+   the witness and one ML-DSA-65 entry in `pq` whose key reproduces that
+   address. `pq` is witness data (not in `txid`): a missing entry, a foreign
+   key, an entry that answers no spent output, or a broken signature is
+   refused. An `m_of_n` policy may carry `pq_sha256` - a key of the policy
+   itself (the coordinator's), independent of the participants; spending needs
+   the m Ed25519 signatures and one entry that hashes to `pq_sha256`. v1
+   outputs keep their Ed25519-only rules.
+10. **Branch choice.** A candidate branch is headers only and never chain data;
+   it has to earn a reorg by work, ties keep the first seen, and a foreign
+   `chain_id` is not a branch. Node policy, not a block-validity rule.
 
 ### 4.1. Deliberate decisions (not findings, but check the docs do not promise more)
 
@@ -196,8 +227,12 @@ vector, consensus does not depend on it.
   cap `coinbase <= subsidy + fees`);
 - no PoW, privacy or instant finality; blocks and `.wfn` are open;
 - chains of different elements are independent, there is no cross-chain bridge;
-- local files (`results/`, `keys.db`, `index.db`, `.verified.json`) are the
-  operator's trusted side;
+- local files (`results/`, `wallets/*.wallet.json`, `index.db`,
+  `.verified.json`) are the operator's trusted side;
+- v1 addresses (32-byte payload) stay valid forever: old coins keep their
+  Ed25519-only rule, so a hybrid chain holds both kinds of outputs;
+- PQ transport is deliberately not implemented: authenticity of a transaction
+  is the address commitment, not channel encryption;
 - the panel on `0.0.0.0:8443` with a password is the owner's decision.
 
 If a document promises more (escrow, a guaranteed worker payout, a cross-chain
@@ -213,8 +248,21 @@ transfer) - that is a finding, not an "accepted risk".
   block; spending the coinbase of the same block/before maturity; an input from
   a "future" tx.
 - Addresses: bech32 `dft1...` - wrong checksum, upper case, truncation, one
-  substituted character, the old 64-hex; a foreign key, a signature over another
-  message, `(R=identity, S=0)`, `S=q`.
+  substituted character, the old 64-hex, a 32-byte payload where 33 is
+  expected and the reverse; a foreign key, a signature over another message,
+  `(R=identity, S=0)`, `S=q`.
+- Hybrid spend (`pq`, tx v5): no entry (`TX_PQ_MISSING`), an entry whose key
+  does not reproduce the address (`TX_PQ_KEY`), a broken ML-DSA-65 signature
+  (`TX_PQ_SIGNATURE`), one entry answering two different addresses, two
+  entries for one address, an entry that answers no spent output (it must not
+  be free space), more than 8 entries, duplicate keys, a PQ key taken from
+  another address, a `pq` list large enough to push a transaction over the
+  512 KiB limit.
+- `m_of_n` with `pq_sha256`: a missing entry, an entry that hashes to another
+  value, a policy key that is not the coordinator's (determinism from the
+  master seed and the canonical policy), the same key reused for a different
+  policy, an `m_of_n` nested inside `or`/`timelock`/`hashlock` that carries
+  its own `pq_sha256`.
 - Output policy: `p2pkh`/`m_of_n`/`timelock`/`hashlock`/`or` - extra fields,
   duplicate keys, `m > n`, n > 15, depth > 4, policy > 4 KB, unknown type; a
   witness without a signature; `branch` out of range; `preimage` without a
@@ -232,10 +280,16 @@ transfer) - that is a finding, not an "accepted risk".
   valence; wrong elements; q != valence); `charge`/`multiplicity` (type, range,
   pinning to the chain); `cp2k_build`; `cp2k_params` (an extra key, `400.0`
   instead of `400`); `geom_version`.
-- Transaction v3: `version`, `outputs[{value, policy}]`,
-  `inputs[... witness/branch/preimage]`; `txid` excludes witness/branch/preimage
-  but includes the body and `chain`; changing any field without recomputing
-  makes the tx invalid.
+- Transaction v5: `version`, `chain_id`, `outputs[{value, policy}]`,
+  `inputs[... witness/branch/preimage]`, `pq[{key, signature}]`; `txid`
+  excludes `txid`, `pq`, witness/branch/preimage but includes the body and
+  `chain_id`; changing any hashed field without recomputing makes the tx
+  invalid, while adding or replacing `pq` legitimately keeps the same `txid`
+  (witness data - check that the address still binds it).
+- Block v23: a `p2pkh` output may pay to a v2 address, an `m_of_n` policy may
+  carry `pq_sha256`. Check that the block gate applies the same `pq` rules as
+  `validate_tx` (a block must not be a way around a mempool refusal) and that
+  the unsigned coinbase cannot be made to pay an address of a foreign key.
 - The CP2K cell is now dynamic: `cp2k_params` contain
   `cell_padding_frac`/`cell_max_factor` instead of `max_cell_size`; check that
   the size is computed from the geometry, is not clipped by a static ceiling and
@@ -277,9 +331,26 @@ transfer) - that is a finding, not an "accepted risk".
 - TOFU of keys, `hello` (signature, substitution), the envelope (AAD: from/to/
   method/path/ts), replay of nonce/ts, ciphertext substitution, key change.
 - Peers: gossip (address and candidate limits, SSRF via `netpolicy`), signed
-  `/secure/hello`, `/admin/peers` (URL filter), reorg (length, budget, blob
-  before rollback, log/restore).
+  `/secure/hello`, `/admin/peers` (URL filter), reorg (height/work, budget,
+  blob before rollback, log/restore).
 - Admin API: loopback vs token, proxy (`request.client.host`), `?token=`.
+- Registration: proof-of-key (`GET /register-challenge` -> sign
+  `"cp2k-mace-register:"+nonce` -> POST), one-time nonce with a TTL, per-IP
+  window. A v2 address is provable only with `pq_public_key`
+  (`address_v2_from_keys(ed, pq) == pubkey_hash`): check that a worker cannot
+  register somebody else's payout address, that a v1 address still registers,
+  that a replayed nonce is refused and that a registration body cannot choose
+  a reward address it does not own.
+- Branch choice by work (`dftnet/master/forks.py`): candidates are headers
+  only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
+  `n_atoms^3 * clamp(created_at - prev_created_at, 1, 1200)`, ties keep
+  first-seen, a foreign `chain_id` is not a branch; limits 8 branches /
+  64 headers / 24 h / 1 MiB. Check: a lighter equal-height branch changes
+  nothing and does not quarantine the peer; a heavier one goes through the
+  ordinary three-pass reorg (precheck without CP2K, deep pass with a
+  deadline, rollback under the chain lock); a SHORTER but heavier branch is
+  accepted; a candidate is never served as chain data; re-announcing the same
+  branch cannot spend the per-peer budget twice; fork depth stays <= 64.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
   after authentication, the password in argv/logs/files.
 - Gossip v2: liveness ping `/chain/height`, "live first" ordering and
@@ -297,7 +368,14 @@ transfer) - that is a finding, not an "accepted risk".
   limit **before** parsing, rate limit before reading.
 - Mempool: count **and** bytes, `mempool.json` without inflation; eviction.
 - `/submit-state`: quotas (worker/IP/node) charged once; incoming.
-- Registration: 200 free keys -> 503 to honest ones; keyed-idle eviction.
+- Registration: 200 free keys -> 503 to honest ones; keyed-idle eviction;
+  the proof-of-key nonce book is bounded (`max_nonces`), nonces are one-time
+  and short-lived.
+- Hybrid cost: one ML-DSA-65 entry is ~5.2 KB of wire and 8 of them are
+  allowed per transaction; a verifier runs 8 ML-DSA verifications for one
+  transaction and a body of 8x5.26 KB must stay inside `MAX_TX_BYTES`
+  (512 KiB). Check the per-IP CPU budget and early exits, and that a v2 block
+  does not make acceptance dramatically more expensive than a v1 one.
 - `/state-ticket`, `/secure/hello`, `/tx/mempool`, `/queue-status` - no public
   amplifiers.
 - Reorg: a peer with a greater height must not hold BUSY for hours or run a
@@ -343,7 +421,8 @@ supports this market and creates no holes in it:
   normal work into a refusal.
 - **Atomic swap (HTLC)**: is it possible with policy (hashlock+or+timelock); is
   the preimage revealed only in the claim; refund only after the timelock; the
-  claim/refund race; replay of a claim on another chain (`chain` in `txid`);
+  claim/refund race; replay of a claim on another chain (`chain_id` in
+  `txid`);
   which boundaries (confirmations, height margin) remain off-chain.
 - **Address checksum**: an off-chain deal must not break on a typo; the wallet/
   panel must reject a broken address before sending.
@@ -388,8 +467,9 @@ Two things live outside the network and must stay that way:
 
 The stand below is verified on the current HEAD: it creates a temporary chain,
 puts an HTLC output (`or(hashlock, timelock)`) into the coinbase and performs a
-claim by secret and a refund by height. Change policy/witness/height/amounts and
-see what is rejected.
+claim by secret and a refund by height. The wallet is a v2 (hybrid) one, so the
+claim carries a `pq` entry; the last line removes it and shows the refusal.
+Change policy/witness/height/amounts and see what is rejected.
 
 Run it **in the container** (copy the file there first):
 
@@ -399,7 +479,7 @@ docker exec <container> bash -lc 'cd /workspace && python3 /tmp/repro.py'
 ```
 
 ```python
-import os, sys, tempfile
+import copy, os, sys, tempfile
 sys.path[:0] = ["src"]
 from dftnet import chain
 from dftnet.protocol import consensus
@@ -411,8 +491,8 @@ d = os.path.join(tmp, element)
 os.makedirs(d, exist_ok=True)
 
 conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-w = wallet_store.create_wallet(conn, "audit", "root")
-addr = w.latest_key()["address"]
+w = wallet_store.create_wallet(conn, "audit", "AuditOnly-2026")  # 12+ chars
+addr = w.latest_key()["address"]  # v2: 63 chars, commits to both keys
 
 pre = "11" * 32
 digest = chain.htlc_hash(bytes.fromhex(pre))
@@ -433,7 +513,7 @@ hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
 chain.write_block(
     d, element, 2, sha, rel,
     [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                      "policy": policy}], chain=element)],
+                                      "policy": policy}])],
     cp2k_version="audit", cp2k_build="",
     cp2k_params=dict(consensus.CP2K_PROFILE),
     dft={"energy_ev": -1.0,
@@ -455,12 +535,20 @@ refund = chain.build_wallet_transfer(
     w, d, "", 1000, height=10, confirmations=0,
     to_policy={"type": "p2pkh", "address": addr}, include=[key])
 print("refund:", chain.validate_tx(refund, d, height=10, confirmations=0))
+
+# the claim pays to a v2 address, so it carries one `pq` entry; without it the
+# same transaction is refused (TX_PQ_MISSING = 2026)
+no_pq = copy.deepcopy(claim)
+no_pq["pq"] = []
+print("claim without pq:",
+      chain.validate_tx(no_pq, d, height=5, confirmations=0))
 ```
 
 What is convenient to break next: `policy` (schema, branches, depth),
-`witness`/`branch`/`preimage` in `claim["inputs"][0]`, the height in
-`validate_tx`, amounts, `include` (spend another UTXO), `chain.make_transfer` +
-`sign_transaction` instead of `build_wallet_transfer`.
+`witness`/`branch`/`preimage` in `claim["inputs"][0]`, the `pq` list and the
+address version (v1/v2), the height in `validate_tx`, amounts, `include` (spend
+another UTXO), `chain.make_transfer` + `sign_transaction` instead of
+`build_wallet_transfer`.
 
 Useful helpers: `chain.policy_problems`, `chain.policy_addresses`,
 `chain.policy_spendable`, `chain.htlc_hash`, `chain.build_transfer`,
@@ -506,9 +594,14 @@ are Russian text. English is allowed only inside code/log quotes.
 - replay/signature: nonce, ts, AAD, TOFU;
 - limits: body, block, mempool, quotas, threads, dictionaries, reorg;
 - fork/reorg handling: branch check before rollback, recovery, atomicity;
+  branch choice by work, first-seen on ties, a foreign `chain_id` is not a
+  branch;
 - economics: emission, fees, rewards, no "free" resources;
 - spending conditions: p2pkh/m_of_n/timelock/hashlock/or, witness and `txid`;
-- address with a checksum (bech32) and migration of old keys;
+- hybrid signatures: Ed25519 + ML-DSA-65, `pq` as witness data, the m-of-n
+  policy key, v1/v2 coexistence;
+- address with a checksum (bech32), 62 (v1) vs 63 (v2) characters, migration of
+  old keys;
 - peer exchange: liveness, `get_masters`, the worker as an address source;
 - atomic swaps: HTLC semantics and its boundaries;
 - engineering maturity: tests (unit/attack/secure), format documentation, no
@@ -523,6 +616,9 @@ Do not require PoW, privacy or instant finality - they are out of scope.
   deliberately" decision;
 - separately verified that policy cannot create/destroy coins, bypass coinbase
   maturity or the fee cap;
+- both halves of a hybrid spend are checked: a v2 spend without `pq` and with a
+  broken ML-DSA-65 signature is refused, and the block gate applies the same
+  rules as the mempool;
 - all High findings reproduced by scripts;
 - a report in the §7 form, written in Russian;
 - a separate "compliance with the main goal" section: what is implemented, what
