@@ -34,7 +34,8 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
 | Защищённый конверт, HTTP-клиент | `dftnet/transport/` |
 | Ключи, операции кошелька, адаптер панели | `dftnet/wallet/` |
-| Вход CP2K, запуск, приёмочный прогон | `dftnet/worker/cp2k.py` |
+| Шаблон входа CP2K, ячейка и &KIND | `dftnet/worker/cp2k_input.py` |
+| Запуск CP2K, проверка сборки, приёмка | `dftnet/worker/cp2k.py` |
 | Разбор лога CP2K: энергия, силы, SCF | `dftnet/worker/cp2k_log.py` |
 | Цикл воркера (задача → CP2K → результат) | `dftnet/worker/runner.py` |
 | Клиент воркера: регистрация, отправка, heartbeat | `dftnet/worker/client.py` |
