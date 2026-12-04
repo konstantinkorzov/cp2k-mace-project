@@ -17,6 +17,7 @@ class WorkerRegistration(BaseModel):
     name: str | None = None
     pubkey_hash: str | None = None
     public_key: str | None = None
+    pq_public_key: str | None = None
     nonce: str | None = None
     signature: str | None = None
 

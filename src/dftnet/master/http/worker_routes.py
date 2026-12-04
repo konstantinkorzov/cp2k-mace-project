@@ -69,7 +69,8 @@ def register_worker(reg: WorkerRegistration, request: Request = None):  # type: 
                       "/register-challenge -> sign 'cp2k-mace-register:'+nonce "
                       "-> POST here"))
     reason = _CTX.verify_registration(reg.nonce, reg.public_key,
-                                  reg.pubkey_hash, reg.signature)
+                                  reg.pubkey_hash, reg.signature,
+                                  reg.pq_public_key)
     if reason:
         raise HTTPException(status_code=403,
                             detail=_CTX.trf("registration not confirmed: {reason}",

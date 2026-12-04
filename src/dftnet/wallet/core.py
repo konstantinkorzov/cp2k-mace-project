@@ -300,7 +300,11 @@ def main():
             print("no wallets - create one: python3 src/wallet/wallet.py --create NAME")
             return
         for w in rows:
-            print(f"  {w['name']:<24} addresses {w['keys']:>3}   created {w['created_at']}")
+            keys = w["keys"]
+            # a wallet that still lives only in keys.db has no count until it is
+            # opened and migrated; "-" is honest, None is not a number
+            count = f"{keys:>3}" if isinstance(keys, int) else "  -"
+            print(f"  {w['name']:<24} addresses {count}   created {w['created_at']}")
         return
 
     if args.create:

@@ -5302,6 +5302,28 @@ def worker_registry_tests():
         check("a nonce replay is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
+    # --- a v2 address is proven with BOTH keys (hybrid registration) ---
+    from dftnet.protocol import pq as pq_sig
+    pq_pub = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
+    addr2 = crypto.address_v2_from_keys(pub, pq_pub)
+    nonce = workers.app_proof().issue()
+    sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
+    try:
+        worker_routes.register_worker(WorkerRegistration(
+            name="hybrid", pubkey_hash=addr2, public_key=pub.hex(),
+            nonce=nonce, signature=sig.hex()))
+        check("a v2 address without its PQ key is rejected", False)
+    except Exception as e:
+        check("a v2 address without its PQ key is rejected",
+              getattr(e, "status_code", None) == 403, str(e))
+    nonce = workers.app_proof().issue()
+    sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
+    hybrid = worker_routes.register_worker(WorkerRegistration(
+        name="hybrid", pubkey_hash=addr2, public_key=pub.hex(),
+        pq_public_key=pq_pub.hex(), nonce=nonce, signature=sig.hex()))
+    check("a v2 address with both keys registers",
+          hybrid.get("status") == "ok" and bool(hybrid.get("session")), str(hybrid))
+
     # --- the worker count cap ---
     saved_cap = limits.max_registered_workers
     master_state.registered_workers.clear()

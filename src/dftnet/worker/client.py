@@ -18,6 +18,7 @@ import time
 
 import requests
 
+from ..protocol import crypto
 from .masters import alive_masters
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
@@ -98,6 +99,9 @@ def _register_once(reg_url: str, name: str, pubkey_hash: str, public_key: str,
         payload["nonce"] = nonce
         payload["signature"] = wallet.sign(
             pubkey_hash, b"cp2k-mace-register:" + bytes.fromhex(nonce)).hex()
+        # a v2 address commits to both keys: registration proves both halves
+        if crypto.address_pq_commitment(pubkey_hash) is not None:
+            payload["pq_public_key"] = wallet.pq_public_for(pubkey_hash).hex()
     reg_resp = http.post(reg_url, json=payload, timeout=10)
     reg_resp.raise_for_status()
     reg_data = reg_resp.json() or {}
