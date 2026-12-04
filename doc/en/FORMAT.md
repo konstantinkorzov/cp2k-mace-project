@@ -306,14 +306,10 @@ its `prev_id` matches: a master cannot rebrand its chain mid-way.
 Where the value comes from is not consensus: an empty chain gets 32 random
 bytes from the master (`os.urandom`), or the value pinned in `config.json`
 (`chain_id`) when a cluster must start together. A node with an empty chain
-that is not pinned adopts the id of the first block 1 it fully verifies from a
-peer THE OPERATOR configured (`config.json`, `--peer` or `MASTER_PEERS`,
-event `sync.adopt_chain`), so `--peer` alone can bring a new participant in.
-An address learned via gossip or suggested by a worker cannot define it:
-otherwise a stranger could capture a new node with a short chain of its own and
-make it refuse the real network. A pinned id and any block already on disk
-still refuse a foreign chain instead of publishing blocks with a foreign
-identity.
+that is not pinned adopts the id of the first peer block 1 it fully verifies
+(`sync.adopt_chain`), so `--peer` alone can bring a new participant in; a
+pinned id and any block already on disk still refuse a foreign chain instead of
+publishing blocks with a foreign identity.
 
 ### 2. `chain_id` in the transaction
 

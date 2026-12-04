@@ -129,11 +129,6 @@ def load(cfg, results_root: str, *, tr):
     cfg.setdefault("peers", [])
     if not isinstance(cfg["peers"], list):
         cfg["peers"] = [str(cfg["peers"])]
-    # The OPERATOR's own list, before peers.json is merged: only these addresses
-    # may define the identity of an empty chain (sync.may_adopt_chain_id).
-    # peers.json also holds addresses learned via gossip or suggested by workers -
-    # a stranger must not be able to capture a new node by serving its block 1.
-    cfg["bootstrap_peers"] = [str(p) for p in cfg["peers"]]
     # Peers added via the CLI live in their own results directory
     cfg["peers_file"] = os.path.join(root, "peers.json")
     if os.path.exists(cfg["peers_file"]):
