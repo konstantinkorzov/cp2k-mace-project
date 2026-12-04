@@ -13,6 +13,8 @@ import base64
 import hashlib
 import os
 import re
+import secrets
+import threading
 import time
 
 from ..core import log
@@ -230,3 +232,62 @@ def sweep_incoming(cfg: dict, *, max_age_sec: int, now: float | None = None) -> 
         except OSError:
             pass
     return removed
+
+
+class Tickets:
+    """One-time tickets of /submit-state: a stream from one worker, no session.
+
+    A ticket is issued after the session check and consumed once by the upload;
+    the book is bounded by insertion order and by a short TTL, so a burst cannot
+    grow it (audit 11, L-01).
+    """
+
+    def __init__(self, *, ttl: float = 120.0, max_tickets: int = 10_000) -> None:
+        self.ttl = float(ttl)
+        self.max_tickets = int(max_tickets)
+        self._lock = threading.Lock()
+        self._tickets: dict[str, tuple[str, float]] = {}
+
+    @property
+    def tickets(self) -> dict[str, tuple[str, float]]:
+        """The live book (diagnostics and tests)."""
+        return self._tickets
+
+    def reset(self) -> None:
+        """Forget every issued ticket (tests, diagnostics)."""
+        with self._lock:
+            self._tickets.clear()
+
+    def issue(self, worker_id: str) -> str:
+        """A fresh ticket bound to the worker; expired ones go first."""
+        ticket = secrets.token_hex(16)
+        now = time.time()
+        with self._lock:
+            for t, (_w, ts) in list(self._tickets.items()):
+                if now - ts > self.ttl:
+                    self._tickets.pop(t, None)
+            while len(self._tickets) >= self.max_tickets:
+                self._tickets.pop(next(iter(self._tickets)))
+            self._tickets[ticket] = (str(worker_id), now)
+        return ticket
+
+    def consume(self, ticket: str) -> str | None:
+        """The worker the ticket was issued to, or None (used/expired/unknown)."""
+        now = time.time()
+        with self._lock:
+            rec = self._tickets.pop(str(ticket), None)
+        if rec is None:
+            return None
+        worker_id, ts = rec
+        return worker_id if now - ts <= self.ttl else None
+
+
+_APP_TICKETS: "Tickets | None" = None
+
+
+def app_tickets(**wiring) -> "Tickets":
+    """The single ticket book of this master (the entry point wires it once)."""
+    global _APP_TICKETS
+    if _APP_TICKETS is None:
+        _APP_TICKETS = Tickets(**wiring)
+    return _APP_TICKETS

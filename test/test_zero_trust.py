@@ -102,7 +102,7 @@ def accept_peer(peer, seq, head, data):
         ctx=peer_blocks.PeerBlockContext(
             cfg=app_cfg, chain_lock=master_state.chain_lock, bad_peer=main._bad_peer,
             fetch_blob=main._fetch_blob, peer_run=main._peer_wiring().peer_run,
-            blobs=blobs.app_blobs(), verify_busy=main._VerifyBusy,
+            blobs=blobs.app_blobs(), verify_busy=verification.Busy,
             tol_prop=main.PEER_TOL_PROP,
             tol_force_ev_ang=main.PEER_TOL_FORCE_EV_ANG))
 
@@ -2202,12 +2202,12 @@ def audit12_tests():
         app_cfg["peers"] = saved_peers
 
     # L-01: the ticket dictionary is bounded
-    main._STATE_TICKETS.clear()
+    state_files.app_tickets().reset()
     for _ in range(10_100):
-        main._issue_state_ticket("w")
+        state_files.app_tickets().issue("w")
     check("L-01: the ticket dictionary is bounded",
-          len(main._STATE_TICKETS) <= 10_000, len(main._STATE_TICKETS))
-    main._STATE_TICKETS.clear()
+          len(state_files.app_tickets().tickets) <= 10_000, len(state_files.app_tickets().tickets))
+    state_files.app_tickets().reset()
 
 
 def audit14_tests():
@@ -3278,7 +3278,7 @@ def transport_ticket_tests():
           call(fake_request("127.0.0.1"), worker_id=wid, session=sess,
                struct_id="bad id") == 400)
 
-    ticket = main._issue_state_ticket(wid)
+    ticket = state_files.app_tickets().issue(wid)
     check("B: a ticket replaces the session from a foreign IP (reaches struct_id)",
           call(fake_request("10.1.2.3"), worker_id="worker_999",
                struct_id="bad id", ticket=ticket) == 400)
@@ -3791,14 +3791,14 @@ def audit6_tests():
         check("F2: verification slots do not exceed the setting",
               main.VERIFY_MAX_CONCURRENT >= 1)
         got_busy = False
-        with main._verify_slot():
+        with verification.app_slots().take():
             try:
-                with main._verify_slot():
+                with verification.app_slots().take():
                     pass
-            except main._VerifyBusy:
+            except verification.Busy:
                 got_busy = True
         check("F2: the second slot is busy - _VerifyBusy", got_busy)
-        with main._verify_slot():
+        with verification.app_slots().take():
             pass
         check("F2: the slot is released", True)
 
@@ -4074,7 +4074,7 @@ def cluster_settings_tests():
           <= set((value or {}).get("execution") or {}))
 
     saved = limits.as_dict()
-    saved_slots = (main.VERIFY_MAX_CONCURRENT, main._VERIFY_SLOTS)
+    saved_slots = main.VERIFY_MAX_CONCURRENT
     saved_cluster = app_cfg.get("cluster")
     saved_mpi = app_cfg.get("mpi_ranks")
     try:
@@ -4100,7 +4100,7 @@ def cluster_settings_tests():
               and limits.ready_quota_per_ip_per_hour == 0
               and info["verify_max_concurrent"] == 4, info)
         check("R2: the semaphore was recreated for the new number",
-              main._verify_slot is not None and main.VERIFY_MAX_CONCURRENT == 4)
+              verification.app_slots().limit == 4)
         # Regression: the guards and the chain routes used to receive the limits
         # as values at import, so an admin change only took effect after a
         # restart (found while moving the limits into NodeLimits).
@@ -4138,7 +4138,8 @@ def cluster_settings_tests():
         if saved_mpi is not None:
             app_cfg["mpi_ranks"] = saved_mpi
         limits.update(saved)
-        main.VERIFY_MAX_CONCURRENT, main._VERIFY_SLOTS = saved_slots
+        main.VERIFY_MAX_CONCURRENT = saved_slots
+        verification.app_slots().resize(saved_slots)
 
 
 def config_help_tests():

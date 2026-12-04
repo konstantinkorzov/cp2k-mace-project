@@ -25,12 +25,10 @@ UTXO), consensus - src/consensus.py, transport - src/secure*.py.
 TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 
 import argparse
-import contextlib
 import functools
 import json
 import os
 import re
-import secrets
 import shutil
 import signal
 import sys
@@ -180,27 +178,13 @@ WORKER_HISTORY_MIN = 1             # accepted jobs before the full quota
 # ten concurrent checks mean OOM, not just CPU (audit 6, F2).
 # Configurable via MASTER_VERIFY_CONCURRENCY.
 VERIFY_MAX_CONCURRENT = max(1, int(os.environ.get("MASTER_VERIFY_CONCURRENCY") or 1))
-_VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
-
-
-class _VerifyBusy(RuntimeError):
-    """All verification slots are busy - the result is not accepted right now."""
+# The slot book and its "busy" exception live in master.verification: one slot
+# is one CP2K run, and the admin API resizes it.
+VERIFY_SLOTS = verification.app_slots(VERIFY_MAX_CONCURRENT)
 
 
 class _PeerVerifyBudget(RuntimeError):
     """Node-wide peer verification budget exhausted - the peer is not at fault."""
-
-
-@contextlib.contextmanager
-def _verify_slot():
-    """Take a verification slot; if all are busy - _VerifyBusy at once (no wait)."""
-    if not _VERIFY_SLOTS.acquire(blocking=False):
-        raise _VerifyBusy(f"master is busy verifying (at most "
-                          f"{VERIFY_MAX_CONCURRENT})")
-    try:
-        yield
-    finally:
-        _VERIFY_SLOTS.release()
 
 
 def _task_timeout() -> int:
@@ -487,10 +471,10 @@ except Exception as _e:    # noqa: BLE001
 MASTER_BIND = (os.environ.get("MASTER_BIND") or "0.0.0.0").strip() or "0.0.0.0"
 
 
-# one-time tickets for state upload (so the session never appears in a URL)
+# one-time tickets for state upload (so the session never appears in a URL);
+# the book is master.states.Tickets, the TTL is node policy.
 STATE_TICKET_TTL = 120
-_STATE_TICKETS: dict[str, tuple[str, float]] = {}
-_TICKET_LOCK = threading.Lock()
+TICKETS = state_files.app_tickets(ttl=STATE_TICKET_TTL)
 
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
@@ -515,29 +499,6 @@ def _is_loopback_client(request) -> bool:
         except Exception:  # noqa: BLE001
             pass
     return True
-
-
-def _issue_state_ticket(worker_id: str) -> str:
-    ticket = secrets.token_hex(24)
-    now = time.time()
-    with _TICKET_LOCK:
-        for t, (_w, ts) in list(_STATE_TICKETS.items()):
-            if now - ts > STATE_TICKET_TTL:
-                _STATE_TICKETS.pop(t, None)
-        while len(_STATE_TICKETS) >= 10_000:
-            _STATE_TICKETS.pop(next(iter(_STATE_TICKETS)))
-        _STATE_TICKETS[ticket] = (str(worker_id), now)
-    return ticket
-
-
-def _consume_state_ticket(ticket: str) -> str | None:
-    now = time.time()
-    with _TICKET_LOCK:
-        rec = _STATE_TICKETS.pop(str(ticket), None)
-    if not rec:
-        return None
-    worker_id, ts = rec
-    return worker_id if now - ts <= STATE_TICKET_TTL else None
 
 
 # ---------- cluster settings (config.json -> "cluster") ----------
@@ -1262,9 +1223,9 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     """
     wiring = peer_blocks.PeerBlockWiring(
         cfg=CONFIG, chain_lock=_STATE.chain_lock, bad_peer=_bad_peer,
-        fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=_VerifyBusy,
+        fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=verification.Busy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
-        slot=_verify_slot, cp2k_run=cp2k_runner.verify_state_from_wfn,
+        slot=VERIFY_SLOTS.take, cp2k_run=cp2k_runner.verify_state_from_wfn,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
         budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT)
     return wiring
@@ -1430,8 +1391,8 @@ submit_routes.use(submit_routes.SubmitContext(
             tr=tr, trf=trf, inline_max_bytes=INLINE_STATE_MAX_BYTES,
             tol_energy_ev=TOL_ENERGY_EV, quota_ok=QUOTA.ok,
             quota_reason=QUOTA.reason_text),
-        verify_slot=_verify_slot,
-        verify_busy=_VerifyBusy, persist=FRAMES.write_verified,
+        verify_slot=VERIFY_SLOTS.take,
+        verify_busy=verification.Busy, persist=FRAMES.write_verified,
         requeue_or_fail=_requeue_or_fail, mark_completed=_STATE.mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
         soft_kinds=SOFT_REASON_KINDS, quota_ok=QUOTA.ok,
@@ -1439,7 +1400,7 @@ submit_routes.use(submit_routes.SubmitContext(
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                      detail=detail),
         tr=tr, trf=trf),
-    consume_ticket=_consume_state_ticket, is_loopback=_is_loopback_client,
+    consume_ticket=TICKETS.consume, is_loopback=_is_loopback_client,
     client_ip=guards.client_ip, state_rate_sec=STATE_RATE_SEC,
     state_limits=STATE_QUOTA.limits, quota_left=STATE_QUOTA.left,
     quota_ok=STATE_QUOTA.ok, quota_refund=STATE_QUOTA.refund,
@@ -1466,8 +1427,8 @@ session_routes.use(session_routes.SessionContext(
     hello_payload=lambda: secure.hello_payload(_transport_seed()),
     ip_rate_ok=rate.ip_ok, client_ip=guards.client_ip,
     hello_per_min=lambda: HELLO_PER_MIN, auth_worker=_auth_worker,
-    rate_limit=_rate_limit, issue_ticket=_issue_state_ticket,
-    ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=_STATE.task_queue_lock,
+    rate_limit=_rate_limit, issue_ticket=TICKETS.issue,
+    ticket_ttl=TICKETS.ttl, state=_STATE, lock=_STATE.task_queue_lock,
     lease_sec=WORKER_LEASE_SEC, tr=tr, trf=trf))
 
 
@@ -1525,12 +1486,12 @@ admin_routes.use(admin_routes.AdminContext(
 
 def _apply_cluster_settings() -> dict:
     """Applies config.json -> cluster to the live node limits."""
-    global VERIFY_MAX_CONCURRENT, _VERIFY_SLOTS
+    global VERIFY_MAX_CONCURRENT
 
     values = node_policy.resolve_limits(CONFIG)
     LIMITS.update(values)
     VERIFY_MAX_CONCURRENT = LIMITS.verify_max_concurrent
-    _VERIFY_SLOTS = threading.BoundedSemaphore(VERIFY_MAX_CONCURRENT)
+    VERIFY_SLOTS.resize(VERIFY_MAX_CONCURRENT)
     CONFIG.update(values["execution"])
 
     return {"verify_max_concurrent": VERIFY_MAX_CONCURRENT,

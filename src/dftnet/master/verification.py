@@ -19,8 +19,10 @@ reads no config and no environment, so the same code runs in tests with a
 stub CP2K and in the node.
 """
 
+import contextlib
 import shutil
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from typing import Callable, Optional
@@ -252,3 +254,45 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
                                           e_iso_map=iso_map)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
+
+
+class Busy(RuntimeError):
+    """All verification slots are busy - the result is not accepted right now."""
+
+
+class Slots:
+    """Bounded verification slots: a busy master refuses at once instead of queueing.
+
+    One slot is one CP2K run on this node. `resize` is the admin-API path
+    (verify_max_concurrent): the limit is node policy, the book is the module's.
+    """
+
+    def __init__(self, limit: int) -> None:
+        self._sem = threading.BoundedSemaphore(max(1, int(limit)))
+        self.limit = max(1, int(limit))
+
+    def resize(self, limit: int) -> None:
+        """Apply a new limit (a smaller one is honest only for new runs)."""
+        self.limit = max(1, int(limit))
+        self._sem = threading.BoundedSemaphore(self.limit)
+
+    @contextlib.contextmanager
+    def take(self):
+        """Take a slot; if all are busy - `Busy` at once (no waiting)."""
+        if not self._sem.acquire(blocking=False):
+            raise Busy(f"master is busy verifying (at most {self.limit})")
+        try:
+            yield
+        finally:
+            self._sem.release()
+
+
+_APP_SLOTS: "Slots | None" = None
+
+
+def app_slots(limit: int | None = None) -> "Slots":
+    """The single slot book of this master (the entry point sets the limit)."""
+    global _APP_SLOTS
+    if _APP_SLOTS is None:
+        _APP_SLOTS = Slots(1 if limit is None else int(limit))
+    return _APP_SLOTS
