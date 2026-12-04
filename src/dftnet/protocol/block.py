@@ -105,11 +105,14 @@ def tx_shape_problems(tx) -> list[str]:
         problems.append(rc.problem(
             rc.TX_SHAPE,
             f"version {tx.get('version')!r} != {consensus.TX_VERSION}"))
+    if "pq" in tx and tx.get("type") == "coinbase":
+        problems.append(rc.problem(
+            rc.TX_SHAPE, "coinbase: a pq list is not allowed"))
     if "pq" in tx:
         problems.extend(pq_shape_problems(tx.get("pq")))
     allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
         (TX_ALLOWED_KEYS - {"height"})
-    extra = set(tx) - allowed - {"_file"}
+    extra = set(tx) - allowed
     if extra:
         problems.append(rc.problem(rc.TX_SHAPE,
                                    f"unknown transaction fields: {sorted(extra)}"))
@@ -594,7 +597,8 @@ def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[dict]:
             raw = bytes.fromhex(str(commit or ""))
         except (TypeError, ValueError):
             return []
-        return [{"kind": "policy", "commit": raw}] if len(raw) == 32 else []
+        return ([{"kind": "policy", "commit": raw, "policy": policy}]
+                if len(raw) == 32 else [])
     if kind in ("timelock", "hashlock"):
         return pq_needs(policy.get("inner") or {}, inp, ed_public)
     if kind == "or":

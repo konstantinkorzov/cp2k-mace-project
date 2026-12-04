@@ -139,34 +139,28 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
         if preimage is not None:
             i["preimage"] = preimage
 
-    # The second (ML-DSA) signature: one entry per hybrid address actually used
-    # by the witness, not per input - many inputs of one address share it.
+    # The second (ML-DSA) signature: exactly the requirements of the SATISFIED
+    # path (`pq_needs`), one entry per key - many inputs of one address share
+    # it. Walking the whole policy instead added an entry for the wallet's own
+    # address in an `or` branch that was NOT taken, and missed a policy key
+    # under `timelock`/`hashlock`: `TX_PQ_KEY`/`TX_PQ_MISSING` on a spend the
+    # protocol accepts (audit 2026-12-04, A-01).
     pq_entries: dict[str, dict] = {}
     for i in tx.get("inputs", []):
         if "coinbase" in i:
             continue
         info = utxo[(i["txid"], int(i["vout"]))]
         policy = _policy_or_legacy(info)
-        used = set()
-        for w in i.get("witness") or []:
-            try:
-                used.add(bytes.fromhex(str(w.get("key") or "")))
-            except (TypeError, ValueError):
-                continue
-        for addr in policy_addresses(policy):
-            if addr not in have or not hasattr(signer, "pq_sign"):
-                continue
-            try:
-                public = signer.public_for(addr)
-            except Exception:  # noqa: BLE001
-                continue
-            if public not in used:
-                continue
-            entry = signer.pq_sign(addr, msg)
-            if entry:
-                pq_entries[entry["key"]] = entry
-        if "pq_sha256" in policy and hasattr(signer, "policy_pq_sign"):
-            entry = signer.policy_pq_sign(policy, msg)
+        for need in pq_needs(policy, i, witness_public_key(i)):
+            entry: dict | None = None
+            if need.get("kind") == "policy" and hasattr(signer, "policy_pq_sign"):
+                node = need.get("policy")
+                if isinstance(node, dict):
+                    entry = signer.policy_pq_sign(node, msg)
+            elif need.get("kind") == "address" and hasattr(signer, "pq_sign"):
+                addr = str(need.get("address") or "")
+                if addr in have:
+                    entry = signer.pq_sign(addr, msg)
             if entry:
                 pq_entries[entry["key"]] = entry
     if pq_entries:

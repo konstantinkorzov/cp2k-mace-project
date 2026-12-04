@@ -28,7 +28,6 @@ def read_block_txs(path: str) -> list[dict]:
         for name in sorted(z.namelist()):
             if name.startswith("tx-") and name.endswith(".json"):
                 tx = json.loads(_read_member(z, name).decode("utf-8"))
-                tx["_file"] = name
                 txs.append(tx)
     return txs
 
@@ -89,7 +88,6 @@ def read_block_bytes(data: bytes) -> tuple[dict, dict, list[dict], set]:
         for name in sorted(names):
             if name.startswith("tx-") and name.endswith(".json"):
                 tx = json.loads(_read_member(z, name).decode("utf-8"))
-                tx["_file"] = name
                 txs.append(tx)
     return header, dft, txs, names
 

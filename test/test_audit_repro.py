@@ -476,6 +476,144 @@ def audit_20261203():
         shutil.rmtree(root, ignore_errors=True)
 
 
+def audit_20261204():
+    """The 2026-12-04 audit pack (HEAD 68bafa9).
+
+    A-01: the wallet signed the whole policy instead of the satisfied path, so
+    `m_of_n` with `pq_sha256` under a `timelock`/`hashlock` (or chosen through
+    `or`) got no policy key, and an `or` branch that was NOT taken contributed a
+    participant entry: `TX_PQ_MISSING`/`TX_PQ_KEY` on a spend the protocol
+    accepts.
+    A-02: `_file` (a reader bookmark) was accepted from the wire and written
+    into a block although `txid` does not cover it.
+    A-03: a coinbase could carry 8 unchecked `pq` entries (~42 KB of free
+    space).
+    """
+    import copy
+
+    tmp = tempfile.mkdtemp(prefix="audit_1204_")
+    try:
+        # ---- A-01: the wallet signs what the policy actually requires ----
+        d = os.path.join(tmp, "a01")
+        os.makedirs(d, exist_ok=True)
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        w = wallet_store.create_wallet(conn, "aud", "test-wallet-12")
+        addr = w.latest_key()["address"]
+        mn = {"type": "m_of_n", "m": 1,
+              "keys": [k["public_key"] for k in w.keys()]}
+        w.attach_policy_pq(mn)
+        pre = "22" * 32
+        digest = chain.htlc_hash(bytes.fromhex(pre))
+        cases = [
+            ("timelock{m_of_n(pq)}",
+             {"type": "timelock", "not_before": 2, "inner": copy.deepcopy(mn)},
+             {}),
+            ("hashlock{m_of_n(pq)}",
+             {"type": "hashlock", "hash": digest, "inner": copy.deepcopy(mn)},
+             {"secrets": {digest: pre}}),
+            ("or[m_of_n(pq), p2pkh]",
+             {"type": "or", "branches": [copy.deepcopy(mn),
+                                         {"type": "p2pkh", "address": addr}]},
+             {}),
+            ("or[p2pkh, m_of_n(pq)]",
+             {"type": "or", "branches": [{"type": "p2pkh", "address": addr},
+                                         copy.deepcopy(mn)]},
+             {}),
+        ]
+        chain_dir, cb_tid = _chain_with(d, [p for _, p, _ in cases])
+        policy_key = w.policy_pq_key(mn)["public_key"]
+        for idx, (name, _policy, extra) in enumerate(cases):
+            tx = chain.build_wallet_transfer(
+                w, chain_dir, "", 1000, height=2, confirmations=0,
+                to_policy={"type": "p2pkh", "address": addr},
+                include=[(cb_tid, idx)], **extra)
+            ok, probs = chain.validate_tx(tx, chain_dir, height=2,
+                                          confirmations=0)
+            keys = [e["key"] for e in (tx or {}).get("pq") or []]
+            check(f"A-01: the wallet spends {name}", ok and not probs, probs[:1])
+            if name.startswith("or[p2pkh"):
+                want = w.pq_public_for(addr).hex()
+            else:
+                want = policy_key
+            check(f"A-01: {name} carries exactly its one PQ key",
+                  keys == [want], f"{len(keys)} entries")
+
+        # ---- A-02: `_file` is not a wire field and is never stored ----
+        d2 = os.path.join(tmp, "a02")
+        os.makedirs(d2, exist_ok=True)
+        own = {"type": "p2pkh", "address": addr}
+
+        def put(seq, prev, coinbase, extra=()):
+            hdr = {"prev_id": prev, "nonce": seq, "n_atoms": 2,
+                   "dim": consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}}
+            wfn = os.path.join(d2, f"s{seq}.wfn")
+            with open(wfn, "wb") as f:
+                f.write(bytes([seq]) * 1200)
+            sha, rel = chain.store_blob(d2, wfn)
+            chain.write_block(
+                d2, "Cu", 2, sha, rel, [coinbase] + list(extra),
+                cp2k_version="audit", cp2k_build="",
+                cp2k_params=dict(consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=seq, atom_diameter=2.56, composition={"Cu": 1})
+            return chain.list_blocks(d2)[-1]
+
+        b1 = put(1, chain.ZERO_HASH,
+                 chain.make_coinbase_outputs(
+                     1, [{"value": chain.COINBASE_VALUE, "policy": own}]))
+        tid = chain.txid_of(chain.read_block_txs(b1["path"])[0])
+        tx = chain.build_wallet_transfer(
+            w, d2, "", 1000, height=2, confirmations=0,
+            to_policy=own, include=[(tid, 0)])
+        dirty = dict(tx, _file="tx-0001-transfer.json")
+        check("A-02: `_file` on the wire is a shape problem",
+              any("_file" in p for p in chain.tx_shape_problems(dirty)))
+        b2 = put(2, b1["block_id"],
+                 chain.make_coinbase_outputs(
+                     2, [{"value": chain.COINBASE_VALUE, "policy": own}]),
+                 extra=[dirty])
+        stored = chain.read_block_txs(b2["path"])[1]
+        check("A-02: the block writer drops `_file`", "_file" not in stored)
+        verdict = chain.verify_chain(d2, deep=False)
+        check("A-02: the chain still verifies", verdict["ok"],
+              verdict["problems"][:1])
+
+        # ---- A-03: a coinbase carries no PQ part ----
+        d3 = os.path.join(tmp, "a03")
+        os.makedirs(d3, exist_ok=True)
+        cb = chain.make_coinbase_outputs(
+            1, [{"value": chain.COINBASE_VALUE, "policy": own}])
+        cb["pq"] = [{"key": "11" * 1952, "signature": "22" * 3309}]
+        check("A-03: a coinbase with `pq` is a shape problem",
+              any("coinbase" in p for p in chain.tx_shape_problems(cb)))
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        wfn = os.path.join(d3, "s1.wfn")
+        with open(wfn, "wb") as f:
+            f.write(b"x" * 1200)
+        sha, rel = chain.store_blob(d3, wfn)
+        chain.write_block(
+            d3, "Cu", 2, sha, rel, [cb],
+            cp2k_version="audit", cp2k_build="",
+            cp2k_params=dict(consensus.CP2K_PROFILE),
+            dft={"energy_ev": -1.0,
+                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                 "geometry": chain.expected_geometry(hdr).tolist(),
+                 "species": ["Cu", "Cu"]},
+            nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        verdict = chain.verify_chain(d3, deep=False)
+        check("A-03: such a block is rejected", not verdict["ok"],
+              verdict["problems"][:1])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
@@ -486,6 +624,7 @@ def main():
     addresses(tmp)
     reorg_two_pass()
     audit_20261203()
+    audit_20261204()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

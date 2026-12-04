@@ -330,7 +330,10 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                                             separators=(",", ":")))
         for idx, tx in enumerate(transactions):
             fname = f"tx-{idx:04d}-{tx.get('type', 'tx')}.json"
-            z.writestr(fname, json.dumps(tx, ensure_ascii=False,
+            # `_file` (if a caller kept the reader's bookmark) is not part of
+            # txid: never store bytes that no hash commits to (audit A-02).
+            body = {k: v for k, v in tx.items() if k != "_file"}
+            z.writestr(fname, json.dumps(body, ensure_ascii=False,
                                          separators=(",", ":")))
     os.replace(tmp, path)
     _BLOCK_ID_CACHE.clear()
