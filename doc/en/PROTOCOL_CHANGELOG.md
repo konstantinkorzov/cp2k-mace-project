@@ -59,7 +59,7 @@ separately, as `GEOM_VERSION` (below).
 | 1 | Outputs are `{value, address}`; on read they are converted to `p2pkh`. |
 | 2 | Outputs are policies: `p2pkh`, `m_of_n`, `timelock`, `hashlock`, `or` - one verification rule each, no interpreter, no loops. |
 | 3 | The body carries `chain` (the system name), part of `txid`, so a signature over a transfer on one system is invalid on another (added with block v12). |
-| 4 | Current: the body carries `chain_id` (32 bytes of the chain's identity, see block v18) instead of the name `chain`, part of `txid` and of the signature. | Every `txid` and every signature; the name was not an identity, so a transfer signed on one Cu chain was replayable on another Cu chain (audit 6e0b05f, M-01). |
+| 4 | Current: the body carries `chain_id` (32 bytes of the chain's identity, see block v18) instead of the name `chain`, part of `txid` and of the signature. Breaks every `txid` and every signature; the name was not an identity, so a transfer signed on one Cu chain was replayable on another Cu chain (audit 6e0b05f, M-01). |
 | 5 | Current: the `pq` field (ML-DSA-65 signatures of hybrid v2 addresses, one entry per spent address). It is witness data: not part of `txid`. | Transactions of older versions; a v2 spend without `pq` is rejected, an entry that answers no output is rejected. |
 
 `version` is mandatory and part of `txid`: two formats of one payment cannot

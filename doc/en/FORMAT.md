@@ -7,7 +7,7 @@ hashed.
 
 Block time, the adaptive atom count and acceptance of a harder block (v17) are
 specified at the end: [Protocol v17](#protocol-v17), and the chain identity
-(v18) right after it: [Protocol v18](#protocol-v18-chain-identity-current).
+(v18) right after it: [Protocol v18](#protocol-v18-chain-identity).
 
 Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
 
@@ -108,6 +108,18 @@ length 62:
 A typo in one or two characters breaks the checksum and is rejected before
 sending; the old "64 hex" format is invalid (`keys.db` migrates
 automatically).
+
+Since v23 a `p2pkh` may also pay to a **v2 address** with a 33-byte payload,
+committing to both keys:
+
+```
+address = bech32( hrp="dft", data = 0x02 + sha256("cp2k-addr-v2" + ed25519_public + ml_dsa_65_public) )
+```
+
+33 bytes -> 53 data characters + 6 checksum, 63 characters in total (a v1
+address is 62); the same `dft1...` pattern of 58-59 data characters covers both.
+Spending it needs both signatures (see below); v1 addresses (32-byte payload,
+Ed25519 only) keep their rules.
 
 ## Examples (reference vectors)
 
@@ -365,7 +377,7 @@ was empty at the switch. Repro: `audit_20261203_repro.py` (`repro_wrapped_or.py`
 regression: `test/test_audit_repro.py` (`A-01: ...`).
 
 
-## Protocol v21: the isolated-atom reference state (current)
+## Protocol v21: the isolated-atom reference state
 
 Block 1's `e_isolated_atom` is the neutral atom in its ground state. The
 multiplicity is the tabulated 2S+1 (`core/elements.py`), not the parity of
