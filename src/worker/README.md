@@ -1,7 +1,8 @@
 # src/worker - independent worker
 
 Entry point: `python3 src/worker/worker.py --name worker1 --wallet worker1
---password ... --master http://HOST:8000` (several `--master` allowed).
+--master http://HOST:8000` (several `--master` allowed). The wallet password
+comes from `WORKER_PASSWORD` or a prompt; `--password` is not accepted.
 
 - `worker.py` - polls masters in a circle, computes the issued geometry, submits
   the state and the result. It is the only side that distrusts the master: the

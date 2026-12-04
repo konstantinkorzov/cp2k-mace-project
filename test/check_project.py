@@ -263,6 +263,7 @@ def step_offline_tests():
                           ("test_audit_repro.py", 120),
                           ("test_reasons.py", 120),
                           ("test_chain_cli.py", 120),
+                          ("test_password_flag.py", 60),
                           ("test_locks.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):

@@ -786,7 +786,7 @@ map с сортировкой ключей, доменные префиксы `c
 | F-11 | Info | `restart_max_mb` нигде не читается | убран из `ADMIN_SETTINGS`, в README помечен «не используется», фактический лимит — `max_state_bytes(n)` |
 | F-12 | Info | доки: `MEMPOOL_MAX_TX = 10 000`, в коде 2 000 | синхронизировано |
 | F-13 | Info | доки отстали (519/519, v8, v7) | обновлено до 710/710 и v11 |
-| F-14 | Info | `--password` в argv мастера | предупреждение; мастер запускается с `MASTER_PASSWORD` (argv процесса чист) |
+| F-14 | Info | `--password` в argv мастера | закрыто: `--password` убран у мастера и воркера и отвергается; пароль — `MASTER_PASSWORD`/`WORKER_PASSWORD` (argv процесса чист) или prompt. У `wallet.py` — `--password-stdin`/`WALLET_PASSWORD` |
 
 **Не исправлено осознанно:** F-09 (семантическая порча `index.db` в рантайме).
 Вектор локальный: кто может писать в `index.db`, может писать и в `keys.db`;

@@ -30,7 +30,7 @@ import time
 import numpy as np
 import requests
 
-from ..core import identity
+from ..core import cli, identity
 from ..core.paths import project_root
 from ..protocol import consensus
 from ..wallet import store as wallet_store
@@ -199,9 +199,8 @@ def _sha256_file(path: str) -> str:
 
 
 
-def _worker_password(arg: str | None) -> str | None:
-    if arg:
-        return arg
+def _worker_password() -> str | None:
+    """Worker password: WORKER_PASSWORD (env) -> interactive prompt."""
     if os.environ.get("WORKER_PASSWORD"):
         return os.environ["WORKER_PASSWORD"]
     try:
@@ -414,6 +413,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
 
 
 def main():
+    cli.refuse_password_flag("WORKER_PASSWORD")
     # Read environment variables passed through Docker (or fall back to defaults)
     cfg_defaults = _config_defaults()
     default_server = os.environ.get("MASTER_HOST", "host.docker.internal")
@@ -431,8 +431,6 @@ def main():
     parser.add_argument("--wallet", type=str, default=None,
                         help="wallet name (otherwise WORKER_WALLET); wallets are created "
                              "explicitly: wallet.py create --name NAME")
-    parser.add_argument("--password", type=str, default=None,
-                        help="worker wallet password (otherwise WORKER_PASSWORD or a prompt)")
     parser.add_argument("--master", action="append", default=None,
                         help="master URL (several allowed); the first one is the main")
     parser.add_argument("--verbose", dest="verbose", action="store_true", default=None,
@@ -476,7 +474,7 @@ def main():
     try:
         wallet = wallet_store.open_wallet(
             conn, args.wallet or os.environ.get("WORKER_WALLET"),
-            _worker_password(args.password))
+            _worker_password())
     except wallet_store.WalletError as e:
         print(f"FAIL {e}")
         sys.exit(2)

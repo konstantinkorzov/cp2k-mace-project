@@ -77,11 +77,11 @@ python3 test/check_project.py      # ожидаем FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # мастер (в первом терминале)
-python3 src/master/main.py --port 8000 --password master
+MASTER_PASSWORD=master python3 src/master/main.py --port 8000
 
 # воркер (во втором терминале)
-docker exec -it cp2k-mace-cpu python3 src/worker/worker.py \
-    --name worker1 --password worker --master http://127.0.0.1:8000
+docker exec -it cp2k-mace-cpu env WORKER_PASSWORD=worker python3 src/worker/worker.py \
+    --name worker1 --master http://127.0.0.1:8000
 ```
 </details>
 
@@ -163,7 +163,7 @@ flowchart LR
 ### Мастер: main.py
 
 ```bash
-python3 src/master/main.py --port 8000 --wallet master --password root \
+MASTER_PASSWORD=root python3 src/master/main.py --port 8000 --wallet master \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -171,7 +171,7 @@ python3 src/master/main.py --port 8000 --wallet master --password root \
 |---|---|---|
 | `--port` | `port` из `config.json`, иначе 8000 | порт HTTP API |
 | `--wallet` / `MASTER_WALLET` | — | имя кошелька мастера (обязательно; создаётся явно) |
-| `--password` / `MASTER_PASSWORD` | запрос в консоли | пароль этого кошелька |
+| `MASTER_PASSWORD` | запрос в консоли | пароль этого кошелька; `--password` отвергается (виден в `ps`) |
 | `--peer URL` (можно несколько) / `MASTER_PEERS` | пусто | другие мастера для синхронизации |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | каталог цепочки, кошельков и логов |
 | `MASTER_ADMIN_TOKEN` | пусто | токен для **удалённого** админ-API; пусто — админка только с localhost |
@@ -183,8 +183,8 @@ python3 src/master/main.py --port 8000 --wallet master --password root \
 Чтобы управлять мастером с другой машины, задайте длинный случайный токен:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" python3 src/master/main.py \
-    --wallet master --password root
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=root python3 src/master/main.py \
+    --wallet master
 ```
 
 и передайте его клиенту (заголовок `X-Admin-Token`):
@@ -204,7 +204,7 @@ gossip, секрета там нет.
 ### Воркер: worker.py
 
 ```bash
-python3 src/worker/worker.py --name worker1 --wallet worker1 --password root \
+WORKER_PASSWORD=root python3 src/worker/worker.py --name worker1 --wallet worker1 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -212,7 +212,7 @@ python3 src/worker/worker.py --name worker1 --wallet worker1 --password root \
 |---|---|---|
 | `--name` | генерируется | ярлык процесса для логов и панели |
 | `--wallet` / `WORKER_WALLET` | — | имя кошелька воркера (обязательно) |
-| `--password` / `WORKER_PASSWORD` | запрос в консоли | пароль этого кошелька |
+| `WORKER_PASSWORD` | запрос в консоли | пароль этого кошелька; `--password` отвергается (виден в `ps`) |
 | `--master URL` (можно несколько) / `WORKER_MASTERS` | `http://<server>:<port>` | мастера; первый — основной |
 | `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | адрес основного мастера, если не задан `--master` |
 | `--verbose` / `--no-verbose` | как передал мастер | печатать шаги SCF для этого запуска воркера |
@@ -430,11 +430,11 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
 
 ```bash
 # 2 из 3: платёж на общий счёт (ключи — открытые, hex, по 32 байта)
-python3 src/wallet/wallet.py --wallet master --password root \
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
 # вестинг: получатель сможет потратить не раньше высоты 100000
-python3 src/wallet/wallet.py --wallet master --password root \
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
   --send-to <адрес> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
@@ -464,7 +464,7 @@ python3 src/wallet/wallet.py --wallet master --password root \
 
 ```bash
 # 1) продавец блокирует монеты: секрет — у покупателя, возврат — после высоты 100000
-python3 src/wallet/wallet.py --wallet seller --password root --amount 10 \
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
       "inner":{"type":"p2pkh","address":"<адрес покупателя>"}},
@@ -473,7 +473,7 @@ python3 src/wallet/wallet.py --wallet seller --password root --amount 10 \
   --master http://127.0.0.1:8000
 
 # 2) покупатель забирает, раскрывая preimage; --spend — именно HTLC-выход
-python3 src/wallet/wallet.py --wallet buyer --password root --amount 10 \
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet buyer --amount 10 \
   --preimage <32 байта hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
@@ -780,26 +780,26 @@ python3 src/wallet/wallet.py --list
 python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
-python3 src/wallet/wallet.py --wallet master --password root
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master
 
 # адреса и содержимое кошелька
-python3 src/wallet/wallet.py --wallet master --password root --new-address   # новый адрес
-python3 src/wallet/wallet.py --wallet master --password root --info          # сводка
-python3 src/wallet/wallet.py --wallet master --password root --balance       # available=/pending=/total=
-python3 src/wallet/wallet.py --wallet master --password root --unspent       # непотраченные выходы
-python3 src/wallet/wallet.py --wallet master --password root --tx <txid>     # детали транзакции
-python3 src/wallet/wallet.py --wallet master --password root --address <адрес>
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --new-address   # новый адрес
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --info          # сводка
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --unspent       # непотраченные выходы
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --tx <txid>     # детали транзакции
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --address <адрес>
 
 # копия базы (пароль не нужен) и переименование кошелька
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
-python3 src/wallet/wallet.py --wallet master --password root --rename main
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --rename main
 
 # подписать и проверить текст ключом кошелька (--address — какой адрес, по умолчанию последний)
-python3 src/wallet/wallet.py --wallet master --password root --sign-message "hello"
-python3 src/wallet/wallet.py --wallet master --password root --verify-message "hello" --signature <hex>
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --sign-message "hello"
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
 
 # то же по конкретной цепочке (элементу): results/<element>
-python3 src/wallet/wallet.py --wallet master --password root --element Fe
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --element Fe
 
 # настройка кошелька: сколько блоков ждать до доступности монет
 python3 src/wallet/wallet.py --set-confirmations 2
@@ -816,11 +816,11 @@ python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # перевод (уйдёт всем перечисленным мастерам)
-python3 src/wallet/wallet.py --wallet master --password root --send-to <адрес> --amount 5 \
+WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # смена пароля одного кошелька (другие не затрагиваются)
-python3 src/wallet/wallet.py --wallet master --password old --change-to new
+WALLET_PASSWORD=old python3 src/wallet/wallet.py --wallet master --change-to new
 ```
 
 ### HTTP API мастера

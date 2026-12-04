@@ -15,7 +15,7 @@ password is the wallet, all its addresses give one balance and one history.
 
 Example:
     python3 src/wallet/wallet.py
-    python3 src/wallet/wallet.py --password root
+    WALLET_PASSWORD=root python3 src/wallet/wallet.py --info
 """
 
 import argparse
@@ -220,7 +220,7 @@ def main():
                     help=f"wallet database (default {DEFAULT_DB})")
     ap.add_argument("--list", action="store_true", help="list wallets (names)")
     ap.add_argument("--create", metavar="NAME", default=None,
-                    help="create a wallet with this name (password from --password or a prompt)")
+                    help="create a wallet with this name (the password is asked twice)")
     ap.add_argument("--wallet", "--name", dest="wallet", default=None,
                     help="wallet name for balance operations")
     ap.add_argument("--password-stdin", action="store_true",

@@ -174,7 +174,7 @@ def check_secure_transport(ctx: StartupContext) -> None:
 
 
 def open_wallet(ctx: StartupContext) -> None:
-    """Master wallet: --wallet NAME + --password / MASTER_PASSWORD.
+    """Master wallet: --wallet NAME + MASTER_PASSWORD (or a prompt).
 
     A wallet is a separate entity and is NOT created on the fly: only explicitly
     (wallet.py create / the "Create" button in the panel). A typo in the name must

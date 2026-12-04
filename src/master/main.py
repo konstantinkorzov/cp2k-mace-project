@@ -70,7 +70,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from dftnet.core import log
+from dftnet.core import cli, log
 from dftnet.master import (
     blobs,
     busy,
@@ -302,11 +302,10 @@ _WORKERS.limits = LIMITS      # the per-IP registration cap is live
 
 # ---------- CLI / Port ----------
 def get_args():
+    cli.refuse_password_flag("MASTER_PASSWORD")
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--port", type=int, default=None,
                         help="FastAPI server port (otherwise port from config.json or 8000)")
-    parser.add_argument("--password", type=str, default=None,
-                        help="master wallet password (otherwise MASTER_PASSWORD or a prompt)")
     parser.add_argument("--wallet", type=str, default=None,
                         help="master wallet name (otherwise MASTER_WALLET); wallets "
                              "are created explicitly: wallet.py create --name NAME")
@@ -319,9 +318,7 @@ def get_args():
 
 
 def _master_password() -> str | None:
-    """Master password: --password -> MASTER_PASSWORD -> interactive prompt."""
-    if getattr(_master_password, "override", None):
-        return _master_password.override
+    """Master password: MASTER_PASSWORD (env) -> interactive prompt."""
     if os.environ.get("MASTER_PASSWORD"):
         return os.environ["MASTER_PASSWORD"]
     try:
@@ -1273,11 +1270,6 @@ def _main_impl():
     # Before anything else: without encryption we do not open to the network
     # (audit, H1).
     startup.check_secure_transport(ctx)
-    _master_password.override = args.password
-    if args.password:
-        log.event("[Master] ! password passed via --password: it is visible in ps and "
-                  "/proc/<pid>/cmdline. Use MASTER_PASSWORD.",
-                  event="master.password_flag", level="warn")
 
     port = _bootstrap_config(args)
     startup.open_wallet(ctx)
