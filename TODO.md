@@ -508,17 +508,29 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       реестр стал синглтоном `workers.app_workers(state)`. HTTP-маппинг
       `Overloaded → 503` остался в точке входа и проверяется отдельным чеком;
       22 ссылки в тестах → `register_worker()`.
-- [ ] Остаток `main.*` в тестах: 100 имён / 232 ссылки. Шесть партий:
-      i18n (`tr`/`trf`), `consensus` → `chain.consensus`; `_BLOBS` →
-      `blobs.app_blobs()`, блокировки через `_STATE`; админ-гард →
-      `guards.admin_allowed`; `BUSY` → `busy.app_busy()`; catch-up тесты
-      патчат `sync.sync_from_peer` (фейки с `**kw`); лимиты тела →
-      `guards.body_limit_bytes`/константы.
-      Дальше — чтение и настройка состояния: `BUSY` 12, `ADMIN_TOKEN` 11,
-      `sync_from_peer` 10, `_admin_allowed` 10, `_write_chain_block` 8,
-      `requests` 6. Часть — сценарии, которым нужен именно живой мастер,
-      а не модуль; `BUSY`/`ADMIN_TOKEN` требуют переноса владения
-      состоянием, а не импорта.
+- [x] Алиасы и обёртки вычищены полностью (2026-12-04): в `main` **0 алиасов и 0
+      обёрток**, `test_architecture` держит этот потолок. Что ушло:
+      алиасы состояния/мемпула/консенсуса →
+      `_STATE.*`/`_MEMPOOL.*`/`consensus.*` (5-й коммит серии); обвязка
+      квот → `state_quota.NodeQuota` и `quotas.Bound` (+`quotas.reason_text`);
+      мемпул → `mempool.path/for_block` (+ бюджет блока в модуле); задания →
+      `tasks.app_policy()`/`EXPIRE` (политика попыток в объекте); пиры/гварды →
+      `guards.client_ip`, `peers.normalize`, `workers.history_path`,
+      `gossip.candidates_file`, `peer_budget.app_budget(...).allow_block`,
+      `workers.app_workers(...).reg_rate_ok`; очередь → `taskqueue.app_queue()`;
+      стартовый контекст собирается один раз в `_main_impl`.
+      Тесты в этих местах зовут модуль-владелец, а не `main`.
+- [ ] Остаток `main.*` в тестах: **85 имён / 196 ссылок** (было 100/232).
+      Сделанные партии: i18n (`tr`/`trf`), `_BLOBS`, админ-гард, `BUSY`,
+      лимиты тела, квоты, задания, мемпул, очередь. Остались тяжёлые швы:
+      `_write_chain_block` 8, `_persist_verified_state` 6, `_local_head` 6,
+      `requests` 6, `sync_all_peers` 5, `_tx_shape_problem` 5, `_gossip_peers` 5,
+      `_issue_registration_nonce` 4, `_persist_candidates` 4, `_STATE_TICKETS` 4,
+      `_verify_slot` 4, `_alive_peers` 4 (полный список — скрипт по AST).
+      Это оркестровка пиров и сборка блока: перенос требует владения
+      состоянием (`BUSY`/`ADMIN_TOKEN`/тикеты), а не импорта; лимиты-константы
+      (`PEER_VERIFY_*`, `MEMPOOL_MAX_*`, `INLINE_STATE_MAX_BYTES`) — отдельная
+      партия в свои модули.
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —
@@ -732,15 +744,21 @@ src/entrypoints/     # тонкие запускалки
 - [x] Снять census: 181 имя `main.X` у тестов, 1052 обращения (скрипт по AST).
 - [x] Удалить алиасы и обёртки, которые не используются ни в `src`, ни в тестах
       (13 имён, коммит 18d6cf9).
-- [ ] Перевести тесты на импорт модулей партиями (по убыванию частоты):
-      `main.pending_tasks` → `state.pending_tasks` (синглтон `AppState`),
-      `main._issue_geometry` → `task_geometry.issue_geometry(...)` (сделано, P0-4),
-      `main.stage_for_height` → `taskqueue.stage_for_height` (сделано, P0-4/2),
-      `main.task_cfg_payload` + `main.schedule_enabled` → `taskqueue.*` (сделано,
-      P0-4/3).
-- [ ] После партии — удалить соответствующий алиас/обёртку в `main`.
+- [ ] Перевести тесты на импорт модулей партиями (по убыванию частоты).
+      Сделано: `pending_tasks`→`state`, `_issue_geometry`→`geometry`,
+      `stage_for_height`/`task_cfg_payload`/`schedule_enabled`→`taskqueue`,
+      квоты→`quotas`/`state_quota`, задания→`tasks`, мемпул→`mempool`,
+      очередь→`taskqueue`, пиры/гварды→`peers`/`guards`/`workers`/`gossip`.
+      Осталось 85 имён / 196 ссылок — оркестровка пиров и сборка блока
+      (`_write_chain_block`, `_persist_verified_state`, `_local_head`,
+      `sync_all_peers`, `requests`) и константы политики (`PEER_VERIFY_*`,
+      `MEMPOOL_MAX_*`, `INLINE_STATE_MAX_BYTES`).
+- [x] После партии — удалить соответствующий алиас/обёртку в `main`:
+      сделано целиком, в `main` больше нет ни одного из двух классов
+      (baseline `aliases 0`, `wrappers 0`).
 - Критерий готовности: в `main` 0 алиасов `NAME = module.attr`, 0 обёрток
-  «одна строка»; тесты импортируют модули.
+  «одна строка» — **достигнуто** 2026-12-04; тесты импортируют модули
+  (в работе: 86/198 до нуля).
 
 **P1. Дорезать мастер.**
 - [x] `submit_result` (245→27) → проверка → приёмка → запись → персист
@@ -828,11 +846,12 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 040f40f): `main.py`
-2363 строки (baseline 2377), 0 функций > 150 (max 80), 9 алиасов, 18 обёрток,
-докстринги 100%, аннотации 70%. Тестовая поверхность — 100 имён `main.X` /
-232 ссылки; проверок в `test_zero_trust` — 1004/1004, `test_audit_repro` —
-33/33, `check_project --no-cp2k` — PASS=26. Все роуты вынесены:
+**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 1e09ba0): `main.py`
+2230 строки (baseline 2230), 0 функций > 150 (max 80), **0 алиасов, 0 обёрток**,
+докстринги 100%, аннотации 76%. Тестовая поверхность — 85 имён `main.X` /
+196 ссылок (было 100/232); проверок в `test_zero_trust` — 1004/1004,
+`test_audit_repro` — 33/33, `check_project --no-cp2k` — PASS=26. Все роуты
+вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
 `task_routes.py`, `submit_routes.py` (+ `guards.py`); модели и app — в `app.py`;
 логика — в `dftnet/master/*`, лимиты узла — в `master/policy.py`.
