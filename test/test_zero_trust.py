@@ -95,7 +95,7 @@ def accept_peer(peer, seq, head, data):
     return peer_blocks.accept_peer_block(
         peer, seq, head, data,
         ctx=peer_blocks.PeerBlockContext(
-            cfg=app_cfg, chain_lock=main.CHAIN_LOCK, bad_peer=main._bad_peer,
+            cfg=app_cfg, chain_lock=master_state.chain_lock, bad_peer=main._bad_peer,
             fetch_blob=main._fetch_blob, peer_run=main._peer_wiring().peer_run,
             blobs=blobs.app_blobs(), verify_busy=main._VerifyBusy,
             tol_prop=main.PEER_TOL_PROP,
@@ -375,7 +375,7 @@ def queue_tests():
     check("the master does not pass ready coords", all("coords" not in t for t in tasks))
 
     check("the schedule is constants, not config.json",
-          "schedule" not in cfg and "max_atoms" in main.ATOM_SCHEDULE)
+          "schedule" not in cfg and "max_atoms" in consensus.ATOM_SCHEDULE)
     check("charge/multiplicity are in the config",
           "charge" in cfg and "multiplicity" in cfg)
     check("config: pseudopotential and valence are defined",
@@ -1558,7 +1558,7 @@ def master_geometry_tests():
         # --- H3: n_atoms cap before allocations and blockwise distance check ---
         over = verification.verify_state_payload(
             app_cfg,
-            {"struct_id": "big", "n_atoms": main.MAX_TASK_ATOMS + 1, "dim": 3},
+            {"struct_id": "big", "n_atoms": consensus.MAX_TASK_ATOMS + 1, "dim": 3},
             {"geometry": [[0.0, 0.0, 0.0]]}, ctx=VERIFY)
         check("n_atoms above the cap is rejected before allocations",
               not over["valid"] and over.get("code") == reasons.N_ATOMS_OUT_OF_RANGE,
@@ -2360,7 +2360,7 @@ def audit15_tests():
     # L-03: completed_tasks does not grow without a bound
     master_state.completed_tasks.clear()
     for i in range(20_100):
-        main._mark_completed(f"s{i}")
+        master_state.mark_completed(f"s{i}")
     check("L-03: completed_tasks is bounded", len(master_state.completed_tasks) <= 20_000,
           len(master_state.completed_tasks))
     master_state.completed_tasks.clear()
@@ -4349,11 +4349,11 @@ def audit7_tests():
         # ---------- L4: quota dictionaries do not grow ----------
         reset_quota()
         now = time.time()
-        with main._READY_LOCK:
+        with master_state.ready_lock:
             quota.hits["normal:old"] = [now - 7200]
             quota.ip_hits["10.9.9.9"] = [now - 7200]
         quota_ok("fresh", "normal")
-        with main._READY_LOCK:
+        with master_state.ready_lock:
             stale_worker = "normal:old" in quota.hits
             stale_ip = "10.9.9.9" in quota.ip_hits
         check("L4: expired quota windows are removed",
@@ -6571,7 +6571,7 @@ def run(argv: list[str] | None = None) -> int:
 
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
-    global crypto, wallet_store, wallet, money, reasons, master_geometry
+    global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
@@ -6616,7 +6616,7 @@ def run(argv: list[str] | None = None) -> int:
         worker_routes,
     )
     from dftnet.master.http.app import TaskResult, TxSubmit, WorkerRegistration
-    from dftnet.protocol import crypto
+    from dftnet.protocol import consensus, crypto
     from dftnet.protocol import geometry as structure_generator
     from dftnet.wallet import core as wallet
     from dftnet.wallet import store as wallet_store

@@ -248,10 +248,8 @@ FORK_SEARCH_MAX_BYTES = 64 * 1024 * 1024
 FORK_SEARCH_MAX_SEC = 120.0
 
 # Task size cap for acceptance: n_atoms comes from the request, so anything
-# larger is rejected BEFORE numpy allocations and the CP2K run. It lives in
-# consensus.py together with the schedule cap - otherwise the schedule would
-# issue a request that is rejected.
-MAX_TASK_ATOMS = consensus.MAX_TASK_ATOMS
+# larger is rejected BEFORE numpy allocations and the CP2K run. The value
+# lives in consensus.py together with the schedule cap.
 
 
 
@@ -358,14 +356,9 @@ def _master_password() -> str | None:
 
 # ---------- Task queue: the master issues only the atom count ----------
 # ---------- Size schedule by chain height ----------
-# =====================================================================
-# THE SIZE SCHEDULE is in consensus.py (one source of truth with chain.py)
-# =====================================================================
-# These numbers define which cluster size is computed at each chain height.
-# If two masters differ, the chains diverge, so they change only with the
-# protocol version. Peers check the same on block acceptance
-# (chain.validate_header), not only the master.
-ATOM_SCHEDULE = consensus.ATOM_SCHEDULE
+# The schedule is consensus.py's (one source of truth with chain.py): which
+# cluster size is computed at each height changes only with the protocol
+# version, and peers check the same on block acceptance (chain.validate_header).
 
 # Master run tag. Without it a restart issued n2_t00000 again,
 # and the chain could contain two blocks with the SAME struct_id
@@ -474,10 +467,6 @@ def _quarantine_sweep() -> int:
     return removed
 
 
-# Dedup of accepted tasks; the set is bounded inside the state object.
-_mark_completed = _STATE.mark_completed
-
-
 def _mempool_commit(txs: list[dict]) -> None:
     """Removes mempool transactions that made it into a WRITTEN block."""
     _MEMPOOL.commit(txs, _mempool_path())
@@ -511,7 +500,7 @@ def _write_chain_block(task_data: dict, payload: dict, verdict: dict,
                   f"(accepted {cu['accepted']} blocks)",
                   event="sync.catchup_done", level="info")
 
-    with CHAIN_LOCK:
+    with _STATE.chain_lock:
         path = _write_chain_block_inner(task_data, payload, verdict, info=info)
     if path:
         _after_block_write()
@@ -727,10 +716,8 @@ def _client_ip(request) -> str:
 INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn inside JSON
 
 
-task_queue_lock = _STATE.task_queue_lock
-# Lock order is always task_queue_lock -> CHAIN_LOCK; a reorg holds only
-# CHAIN_LOCK and never takes the queue, so there is no wait cycle.
-CHAIN_LOCK = _STATE.chain_lock
+# Lock order is always the queue lock -> the chain lock; a reorg holds only the
+# chain lock and never takes the queue, so there is no wait cycle.
 
 # Network catch-up - only outside locks. At most once per 5 s: a burst of
 # submissions must not hit the network each time, and a hung peer must not hold the queue.
@@ -776,8 +763,6 @@ def _after_block_write() -> None:
 # The master is building/catching up the chain: no new work is accepted
 BUSY = busy.app_busy()
 
-# The containers are the mempool object's own; the names are the same objects.
-MEMPOOL_LOCK = _MEMPOOL.lock
 MEMPOOL_MAX_TX = 2_000
 # A numeric limit alone is not a memory bound: 2000 x 512 KB ~ 1 GB. The byte
 # cap bounds both RAM and mempool.json (audit 13, M-2).
@@ -819,7 +804,6 @@ def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
     _MEMPOOL.flush_loop(_mempool_path, interval)
 
 
-_tx_input_keys = _MEMPOOL.input_keys
 
 
 def _load_mempool() -> int:
@@ -846,7 +830,7 @@ def queue_status(request: Request = None):
     (audit 12, I-01).
     """
     local = True if request is None else _is_loopback_client(request)
-    with task_queue_lock:
+    with _STATE.task_queue_lock:
         out = {
             "pending": len(_STATE.pending_tasks),
             "active": len(_STATE.active_tasks),
@@ -963,7 +947,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
         return workers.register(
             _WORKERS, name, pubkey_hash, public_key, verified=verified, ip=ip,
             ctx=workers.RegistrationContext(
-                lock=task_queue_lock,
+                lock=_STATE.task_queue_lock,
                 max_workers=LIMITS.max_registered_workers,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
                 requeue=_requeue_worker_tasks, drop=_drop_worker_locked,
@@ -988,7 +972,7 @@ def _expire_tasks(now: float | None = None) -> list[str]:
 def _forget_dead_workers(now: float | None = None) -> list[str]:
     """Forgets workers silent longer than WORKER_FORGET_SEC (the list is freed)."""
     now = now if now is not None else time.time()
-    with task_queue_lock:
+    with _STATE.task_queue_lock:
         gone = _WORKERS.forget_dead(now, WORKER_FORGET_SEC)
     for wid, silent in gone:
         log.event(f"[Master] Worker {wid} forgotten: no contact for {silent} s",
@@ -1106,9 +1090,6 @@ def _verify_registration(nonce, public_key, pubkey_hash, signature) -> str | Non
 
 
 # ---------- ready acceptance: quota, dedup, head binding ----------
-_READY_LOCK = _STATE.ready_lock
-# Attempts of keys without history get separate windows (Sybil budget, M-01).
-_READY_SEEN = _STATE.ready_seen
 QUOTA_WINDOW_SEC = 3600
 QUOTA_MAX_KEYS = 4096
 
@@ -1302,9 +1283,9 @@ def _ready_binding(payload: dict, sid: str):
     except (TypeError, ValueError):
         return None, None, tr("n_atoms is not a number"), \
             rc.INVALID_PAYLOAD
-    if not 1 <= n_atoms <= MAX_TASK_ATOMS:
+    if not 1 <= n_atoms <= consensus.MAX_TASK_ATOMS:
         return None, None, trf("n_atoms {n} is outside the range 1..{max}",
-                               n=n_atoms, max=MAX_TASK_ATOMS), \
+                               n=n_atoms, max=consensus.MAX_TASK_ATOMS), \
             rc.N_ATOMS_OUT_OF_RANGE
     # Dimension comes from height (consensus v6), not from the request body: the
     # worker sends geometry, and which one the network expects is decided by height.
@@ -1563,7 +1544,7 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     the next rejection without re-wiring.
     """
     wiring = peer_blocks.PeerBlockWiring(
-        cfg=CONFIG, chain_lock=CHAIN_LOCK, bad_peer=_bad_peer,
+        cfg=CONFIG, chain_lock=_STATE.chain_lock, bad_peer=_bad_peer,
         fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=_VerifyBusy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
         slot=_verify_slot, cp2k_run=cp2k_runner.verify_state_from_wfn,
@@ -1577,7 +1558,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     peer = _normalize_peer(peer)
     wiring = _peer_wiring(charge=False)
     res = sync.reorg_from_peer(
-        peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=CHAIN_LOCK,
+        peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=_STATE.chain_lock,
         bad_peer=_bad_peer, local_head=_local_head,
         branch_check=wiring.check_branch_block,
         store_block=wiring.store_branch_block,
@@ -2065,7 +2046,7 @@ submit_routes.use(submit_routes.SubmitContext(
     auth_worker=_auth_worker, rate_limit=_rate_limit,
     absorb_masters=_absorb_worker_masters,
     master_context=lambda: MasterContext(
-        cfg=CONFIG, state=_STATE, chain=chain_mod, lock=task_queue_lock,
+        cfg=CONFIG, state=_STATE, chain=chain_mod, lock=_STATE.task_queue_lock,
         busy=BUSY,
         verify=verification.VerificationContext(
             tr=tr, trf=trf, inline_max_bytes=INLINE_STATE_MAX_BYTES,
@@ -2073,7 +2054,7 @@ submit_routes.use(submit_routes.SubmitContext(
             quota_reason=_ready_quota_reason),
         verify_slot=_verify_slot,
         verify_busy=_VerifyBusy, persist=_persist_verified_state,
-        requeue_or_fail=_requeue_or_fail, mark_completed=_mark_completed,
+        requeue_or_fail=_requeue_or_fail, mark_completed=_STATE.mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
         soft_kinds=SOFT_REASON_KINDS, quota_ok=_verify_quota_ok,
         quota_reason=_ready_quota_reason, ready_binding=_ready_binding,
@@ -2095,7 +2076,7 @@ submit_routes.use(submit_routes.SubmitContext(
 
 # Task issuing (/get-task) lives in task_routes.py.
 task_routes.use(task_routes.TaskContext(
-    cfg=CONFIG, state=_STATE, lock=task_queue_lock, busy=BUSY,
+    cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
     auth_worker=_auth_worker, expire_tasks=_expire_tasks,
     task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
     tr=tr, trf=trf))
@@ -2108,7 +2089,7 @@ session_routes.use(session_routes.SessionContext(
     ip_rate_ok=rate.ip_ok, client_ip=_client_ip,
     hello_per_min=lambda: HELLO_PER_MIN, auth_worker=_auth_worker,
     rate_limit=_rate_limit, issue_ticket=_issue_state_ticket,
-    ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=task_queue_lock,
+    ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=_STATE.task_queue_lock,
     lease_sec=WORKER_LEASE_SEC, tr=tr, trf=trf))
 
 
@@ -2133,13 +2114,13 @@ worker_routes.use(worker_routes.WorkerContext(
 # Public chain routes (/chain/*, /tx/mempool) live in chain_routes.py.
 chain_routes.use(chain_routes.ChainContext(
     cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
-    mempool_lock=MEMPOOL_LOCK, client_ip=_client_ip,
+    mempool_lock=_MEMPOOL.lock, client_ip=_client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
     bytes_rate_ok=rate.bytes_ok, local_head=_local_head,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=_start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
-    tx_input_keys=_tx_input_keys, save_mempool=_save_mempool,
+    tx_input_keys=_MEMPOOL.input_keys, save_mempool=_save_mempool,
     tx_per_min=lambda: LIMITS.tx_submit_per_min,
     sig_rate_ok=lambda ip, n: rate.ip_ok("sig", ip, LIMITS.sig_per_min, cost=n),
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
@@ -2150,7 +2131,7 @@ chain_routes.use(chain_routes.ChainContext(
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.
 admin_routes.use(admin_routes.AdminContext(
-    cfg=CONFIG, state=_STATE, lock=task_queue_lock, settings=ADMIN_SETTINGS,
+    cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, settings=ADMIN_SETTINGS,
     check_admin=_check_admin, chain=chain_mod, local_head=_local_head,
     persist_peers=_persist_peers, persist_config=_persist_config_value,
     normalize_peer=_normalize_peer,
@@ -2320,7 +2301,7 @@ def _startup_ctx(args=None) -> "startup.StartupContext":
         loopback_hosts=_LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
         args=args, password=_master_password,
         quarantine_sweep=_quarantine_sweep, load_id_set=_load_id_set,
-        queue_lock=task_queue_lock, sync_stage=_sync_stage)
+        queue_lock=_STATE.task_queue_lock, sync_stage=_sync_stage)
 
 
 def _main_impl():
