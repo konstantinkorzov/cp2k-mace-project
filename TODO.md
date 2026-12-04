@@ -522,17 +522,17 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
       `dftnet/master/peerloop.py` (`PeerLoop`, константы ping/gossip там же);
       стартовый контекст собирается один раз в `_main_impl`.
       Тесты в этих местах зовут модуль-владелец, а не `main`.
-- [ ] Остаток `main.*` в тестах: **54 имени / 105 ссылок** (было 100/232).
-      Сделанные партии: i18n (`tr`/`trf`), `_BLOBS`, админ-гард, `BUSY`,
-      лимиты тела, квоты, задания, мемпул, очередь, цикл пиров, сборка
-      блока (`blocks.BlockWriter`) и кадры (`frames.FrameWriter`),
-      proof-of-key (`workers.RegistrationProof`), тикеты `/submit-state`
-      (`states.Tickets`) и слоты проверки (`verification.Slots`/`Busy`).
-      Остались: `requests` 6, `_tx_shape_problem` 5, `_register_worker` 3,
-      `_worker_has_history` 3, `_is_loopback_client` 3, `_STATE` 3,
-      `_fetch_blob`/`_peer_wiring` 2 и константы политики
-      (`PEER_VERIFY_*`, `MEMPOOL_MAX_*`, `INLINE_STATE_MAX_BYTES`,
-      `FORK_SEARCH_*`, `WORKER_LEASE_SEC`, `VERIFY_MAX_CONCURRENT`).
+- [ ] Остаток `main.*` в тестах: **47 имён / 83 ссылки** (было 100/232).
+      Сделанные партии: i18n, `_BLOBS`, админ-гард, `BUSY`, лимиты тела,
+      квоты, задания, мемпул, очередь, цикл пиров, сборка блока/кадры,
+      proof-of-key, тикеты/слоты, загрузка блоба
+      (`blobs.fetch_blob`), проверка формы tx (`submit.tx_shape_problem`),
+      история ключей (`workers.History`) и loopback (`guards.is_loopback`).
+      Остались: `_register_worker` 3 (HTTP-маппинг), `_STATE` 3,
+      `_requeue_or_fail` 3, `_peer_wiring`/`_mempool_commit`/
+      `_apply_cluster_settings`/`_REAL_BLOCK_WRITE` по 2 и константы
+      политики (`PEER_VERIFY_*`, `MEMPOOL_MAX_*`, `FORK_SEARCH_*`,
+      `WORKER_LEASE_SEC`, `VERIFY_MAX_CONCURRENT`).
 - [x] Лимиты в роутах читаются живыми: `guards` (`tx_per_min()`, `reg_limit()`)
       и `chain_routes` (`read_per_min()`) получают callable — раньше снимок на
       импорте означал, что `/admin/config` не менял их до рестарта. Регрессия —
@@ -753,15 +753,16 @@ src/entrypoints/     # тонкие запускалки
       очередь→`taskqueue`, пиры/гварды→`peers`/`guards`/`workers`/`gossip`,
       цикл пиров→`peerloop`, сборка блока→`blocks`/`frames`,
       регистрация→`workers.RegistrationProof`, тикеты/слоты→`states.Tickets`
-      и `verification.Slots`.
-      Осталось 54 имени / 105 ссылок — `_tx_shape_problem`, `_fetch_blob`,
-      `_register_worker`, флаг петли loopback и константы политики.
+      и `verification.Slots`, блоб→`blobs.fetch_blob`, форма tx→`submit`,
+      история ключей→`workers.History`, loopback→`guards.is_loopback`.
+      Осталось 47 имён / 83 ссылки — `_register_worker` (маппинг HTTP),
+      `_requeue_or_fail`, `_peer_wiring` и константы политики.
 - [x] После партии — удалить соответствующий алиас/обёртку в `main`:
       сделано целиком, в `main` больше нет ни одного из двух классов
       (baseline `aliases 0`, `wrappers 0`).
 - Критерий готовности: в `main` 0 алиасов `NAME = module.attr`, 0 обёрток
   «одна строка» — **достигнуто** 2026-12-04; тесты импортируют модули
-  (в работе: 54/105 до нуля).
+  (в работе: 47/83 до нуля).
 
 **P1. Дорезать мастер.**
 - [x] `submit_result` (245→27) → проверка → приёмка → запись → персист
@@ -849,10 +850,10 @@ src/entrypoints/     # тонкие запускалки
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 387ffe5): `main.py`
-1681 строка (baseline 1681), 0 функций > 150 (max 80), **0 алиасов, 0 обёрток**,
-докстринги 100%, аннотации 78%. Тестовая поверхность — 54 имени `main.X` /
-105 ссылок (было 100/232); проверок в `test_zero_trust` — 1004/1004,
+**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 0e7f249): `main.py`
+1469 строк (baseline 1469), 0 функций > 150 (max 80), **0 алиасов, 0 обёрток**,
+докстринги 100%, аннотации 79%. Тестовая поверхность — 47 имён `main.X` /
+83 ссылки (было 100/232); проверок в `test_zero_trust` — 1004/1004,
 `test_audit_repro` — 33/33, `check_project --no-cp2k` — PASS=26. Все роуты
 вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
