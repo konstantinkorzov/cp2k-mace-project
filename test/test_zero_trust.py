@@ -370,7 +370,7 @@ def queue_tests():
     check("the size grows with height",
           taskqueue.stage_for_height(5000, cfg)["n_atoms"] > st2["n_atoms"])
 
-    tasks = main.schedule_tasks_for_stage(st1, cfg)
+    tasks = taskqueue.app_queue().tasks_for_stage(st1)
     ids = [t["struct_id"] for t in tasks]
     check("tasks per stage = blocks", len(tasks) == st1["blocks"], f"{len(tasks)}")
     check("ids are unique", len(ids) == len(set(ids)))
@@ -4599,7 +4599,7 @@ def audit8_tests():
             added = main._gossip_peers()
         finally:
             peer_http.get, peer_http.is_master = old_get, old_master
-        with open(main._candidates_file(), encoding="utf-8") as f:
+        with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
             file_cands = json.load(f)
         check("M4: an unconfirmed address does not become an active peer",
               app_cfg["peers"] == ["http://127.0.0.1:8000"] and added == [],
@@ -5311,11 +5311,11 @@ def worker_registry_tests():
 
     # --- the per-IP registration limit ---
     main._reset_reg_rate()
-    taken = sum(1 for _ in range(limits.reg_limit_per_ip) if main._reg_rate_ok("10.0.0.1"))
+    taken = sum(1 for _ in range(limits.reg_limit_per_ip) if workers.app_workers(master_state).reg_rate_ok("10.0.0.1"))
     check("the per-IP registration limit",
           taken == limits.reg_limit_per_ip
-          and not main._reg_rate_ok("10.0.0.1")
-          and main._reg_rate_ok("10.0.0.2"),
+          and not workers.app_workers(master_state).reg_rate_ok("10.0.0.1")
+          and workers.app_workers(master_state).reg_rate_ok("10.0.0.2"),
           f"taken {taken} of {limits.reg_limit_per_ip}")
     main._reset_reg_rate()
 
@@ -5528,14 +5528,14 @@ def peer_budget_tests():
     print("\n--- 50. Peer block recompute budget (audit 19) ---")
     peer_budget.app_budget().reset()
     allowed = sum(1 for _ in range(main.PEER_VERIFY_PER_HOUR)
-                  if main._peer_verify_budget_ok())
+                  if peer_budget.app_budget().allow_block())
     check("peer: the budget allows exactly N checks",
           allowed == main.PEER_VERIFY_PER_HOUR,
           f"{allowed}/{main.PEER_VERIFY_PER_HOUR}")
     check("peer: the N+1-th check is rejected",
-          main._peer_verify_budget_ok() is False)
+          peer_budget.app_budget().allow_block() is False)
     peer_budget.app_budget().reset()
-    check("peer: reset returns the budget", main._peer_verify_budget_ok() is True)
+    check("peer: reset returns the budget", peer_budget.app_budget().allow_block() is True)
     check("peer: the recompute timeout is limited to 600 s",
           main.PEER_VERIFY_TIMEOUT == 600
           and main.PEER_VERIFY_TIMEOUT < 86400)
@@ -5796,13 +5796,13 @@ def wave_b_tests():
 
     peer_budget.app_budget().reset()
     a_ok = sum(1 for _ in range(main.PEER_VERIFY_PER_PEER)
-               if main._peer_verify_budget_ok("http://a:1"))
+               if peer_budget.app_budget().allow_block("http://a:1"))
     check("H-06: a peer gets exactly its limit", a_ok == main.PEER_VERIFY_PER_PEER,
           a_ok)
     check("H-06: above the limit a peer is rejected",
-          main._peer_verify_budget_ok("http://a:1") is False)
+          peer_budget.app_budget().allow_block("http://a:1") is False)
     check("H-06: another peer is not affected",
-          main._peer_verify_budget_ok("http://b:1") is True)
+          peer_budget.app_budget().allow_block("http://b:1") is True)
     check("H-06: the budget is configurable (env/constants)",
           main.PEER_VERIFY_PER_HOUR >= 1 and main.PEER_VERIFY_PER_PEER >= 1)
     peer_budget.app_budget().reset()
@@ -6239,7 +6239,7 @@ def gossip_tests():
         main._WORKER_GOSSIP_HITS.clear()
         main._absorb_worker_masters(
             ["http://169.254.169.254/", "http://good:8000"], "w1")
-        with open(main._candidates_file(), encoding="utf-8") as f:
+        with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
             cand = json.load(f)
         check("gossip: link-local from a worker submission is dropped",
               not any("169.254" in u for u in cand), cand)
@@ -6258,10 +6258,10 @@ def gossip_tests():
 
         # without confirmation the candidate is forgotten
         peer_http.is_master = lambda url, **k: False
-        with open(main._candidates_file(), "w", encoding="utf-8") as f:
+        with open(gossip.candidates_file(app_cfg["results_root"]), "w", encoding="utf-8") as f:
             json.dump(["http://bad:8000"], f)
         main._promote_candidates()
-        with open(main._candidates_file(), encoding="utf-8") as f:
+        with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
             check("gossip: an unconfirmed candidate is forgotten",
                   not json.load(f))
 
@@ -6509,7 +6509,7 @@ def audit20_tests():
                   main._worker_has_history(w1))
             check("M-01: a key with history spends the budget beyond the new pool",
                   quota_ok(w1, "ready"))
-            hp = main._worker_history_path()
+            hp = workers.history_path(app_cfg)
             try:
                 with open(hp, encoding="utf-8") as f:
                     hist = json.load(f)
@@ -6578,7 +6578,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global gossip, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6592,6 +6592,7 @@ def run(argv: list[str] | None = None) -> int:
         blobs,
         config_load,
         frames,
+        gossip,
         mempool,
         peer_blocks,
         peer_budget,
@@ -6641,7 +6642,7 @@ def run(argv: list[str] | None = None) -> int:
     # State verification lives in dftnet/master/verification.py; the master's
     # callbacks (quota, translations) are wired here the same way main does it.
     VERIFY = verification.VerificationContext(
-        tr=main.tr, trf=trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
+        tr=tr, trf=trf, inline_max_bytes=main.INLINE_STATE_MAX_BYTES,
         tol_energy_ev=main.TOL_ENERGY_EV, quota_ok=quota_ok,
         quota_reason=lambda lang=None: quotas.reason_text(
             limits.quota_limits(), trf, lang))
@@ -6740,7 +6741,7 @@ def sync_smoke_tests():
             prune_mempool=lambda reason: None,
             sync_stage=lambda reason: None,
             reorg_from_peer=lambda *a, **k: {"accepted": 0, "errors": []},
-            fork_limits=(3, 1024, 1.0), tr=main.tr, bad_cooldown=300)
+            fork_limits=(3, 1024, 1.0), tr=tr, bad_cooldown=300)
         check("sync_from_peer accepts the blocks the peer offers",
               res["ok"] and res["accepted"] == 2 and accepted == [1, 2], res)
         check("sync_from_peer reports no errors", res["errors"] == [], res)

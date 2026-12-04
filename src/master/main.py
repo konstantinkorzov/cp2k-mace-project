@@ -319,6 +319,7 @@ CONFIG = config_load.load(Config.load(CONFIG_PATH), RESULTS_ROOT, tr=tr)
 # place by the admin API (_apply_cluster_settings). Read through this object,
 # never cached into another module-level name.
 LIMITS = node_policy.app_limits(CONFIG)
+_WORKERS.limits = LIMITS      # the per-IP registration cap is live
 
 
 # ---------- CLI / Port ----------
@@ -366,7 +367,7 @@ def _master_password() -> str | None:
 # must be unique, otherwise the dataset and logs cannot be parsed unambiguously).
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
 # The pending queue: stage rebuild and refill (see master.taskqueue).
-_QUEUE = taskqueue.TaskQueue(_STATE, chain_mod, _RUN_TAG)
+_QUEUE = taskqueue.app_queue(_STATE, chain_mod, _RUN_TAG)
 _TASKS = task_policy.app_policy(  # leases, attempts, bans
     _STATE, failed_ids_file=CONFIG["failed_ids_file"],
     max_attempts=MAX_TASK_ATTEMPTS, max_soft=MAX_SOFT_ATTEMPTS)
@@ -374,12 +375,6 @@ EXPIRY = task_policy.ExpiryPolicy(  # one policy: watchdog, routes, tests
     lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout,
     failed_ids_file=CONFIG["failed_ids_file"], max_attempts=MAX_TASK_ATTEMPTS,
     max_soft=MAX_SOFT_ATTEMPTS, trf=trf)
-
-
-def schedule_tasks_for_stage(stage: dict, cfg, start_index: int = 0,
-                             count: int | None = None) -> list[dict]:
-    """Tasks of a stage (records are built in master.taskqueue)."""
-    return _QUEUE.tasks_for_stage(stage, start_index=start_index, count=count)
 
 
 def _sync_stage(reason: str = ""):
@@ -680,10 +675,6 @@ BODY_READ_TIMEOUT = 60.0     # a slow client must not hold a slot forever
 # state is a singleton there, and the route contexts receive the two functions.
 
 
-def _client_ip(request) -> str:
-    return str(getattr(getattr(request, "client", None), "host", "") or "?")
-
-
 # /submit-result body: JSON only (state_sha256 + telemetry) and, for compatibility,
 # base64 of a small wfn. The limit used to be computed as base64 of the whole
 # state budget - up to 91 MiB - and that body was buffered BEFORE authentication:
@@ -834,14 +825,6 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
 def _reset_reg_rate():
     """Reset per-IP registration counters (tests, diagnostics)."""
     _WORKERS.reset_reg_rate()
-
-
-def _reg_rate_ok(ip: str) -> bool:
-    """
-    Sliding window: at most `LIMITS.reg_limit_per_ip` registration requests per
-    minute from one IP. Counted per IP, not per key: keys are free, IPs are not.
-    """
-    return _WORKERS.reg_rate_ok(ip, LIMITS.reg_limit_per_ip, REG_WINDOW_SEC)
 
 
 def _auth_worker(worker_id: str, session: str | None) -> dict:
@@ -1060,19 +1043,8 @@ PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
 # The reorg deep pass runs unlocked, so it has its own clock and a cap.
 REORG_DEEP_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEEP_DEADLINE_SEC")
                               or REORG_MAX_BLOCKS * PEER_VERIFY_TIMEOUT // 4)
-_PEER_BUDGET = peer_budget.app_budget()
-
-
-def _peer_verify_budget_ok(peer: str = "", blocks: int = 1,
-                           *, peer_units: int = 1) -> bool:
-    """Is there budget left for peer recomputation (node and per peer).
-
-    A branch charges `blocks` recomputations to the node and ONE attempt to the
-    peer: the CPU is the node's cost, the per-peer window protects it from one
-    peer (see peer_budget.PeerBudget).
-    """
-    return _PEER_BUDGET.allow(peer, PEER_VERIFY_PER_HOUR, PEER_VERIFY_PER_PEER,
-                              blocks=blocks, peer_units=peer_units)
+_PEER_BUDGET = peer_budget.app_budget(PEER_VERIFY_PER_HOUR,
+                                     PEER_VERIFY_PER_PEER)
 
 
 # ---------- key history: Sybil budget (audit 20, M-01) ----------
@@ -1085,10 +1057,6 @@ _WORKER_HISTORY_STAMP: tuple = ()
 _WORKER_HISTORY_MAX = 5000          # memory and file cap
 
 
-def _worker_history_path() -> str:
-    return os.path.join(CONFIG["results_root"], "workers_history.json")
-
-
 def _worker_history_key(worker_id: str) -> str:
     """Stable history key: public key hash, otherwise worker_id."""
     rec = _STATE.registered_workers.get(str(worker_id)) or {}
@@ -1096,7 +1064,7 @@ def _worker_history_key(worker_id: str) -> str:
 
 
 def _history_stamp() -> tuple:
-    path = _worker_history_path()
+    path = workers.history_path(CONFIG)
     try:
         st = os.stat(path)
         return (path, st.st_mtime_ns, st.st_size)
@@ -1129,7 +1097,7 @@ def _load_worker_history() -> dict[str, dict]:
 
 def _save_worker_history(data: dict[str, dict]) -> None:
     """Atomic write; a disk error must not break acceptance."""
-    path = _worker_history_path()
+    path = workers.history_path(CONFIG)
     tmp = path + ".tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1337,10 +1305,6 @@ def _local_head() -> tuple[int, str]:
     return blocks[-1]["seq"], blocks[-1]["block_id"]
 
 
-def _normalize_peer(url: str) -> str:
-    return str(url).strip().rstrip("/")
-
-
 # ---------- peer requests: the same encrypted transport as workers ----------
 _PEER_CLIENT = None
 _PEER_CLIENT_LOCK = threading.Lock()
@@ -1377,7 +1341,7 @@ def _collect_peers(args) -> list[str]:
     self_urls = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     out = []
     for p in raw:
-        p = _normalize_peer(p)
+        p = peer_liveness.normalize(p)
         if not p or p in out or p in self_urls:
             continue
         # netpolicy applies to configured peers too: otherwise a substituted peers.json
@@ -1477,21 +1441,21 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
         fetch_blob=_fetch_blob, blobs=_BLOBS, verify_busy=_VerifyBusy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
         slot=_verify_slot, cp2k_run=cp2k_runner.verify_state_from_wfn,
-        budget_ok=_peer_verify_budget_ok if charge else None,
+        budget_ok=_PEER_BUDGET.allow_block if charge else None,
         budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT)
     return wiring
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     """Switch to a peer branch (see dftnet.master.sync): hashes, physics, apply."""
-    peer = _normalize_peer(peer)
+    peer = peer_liveness.normalize(peer)
     wiring = _peer_wiring(charge=False)
     res = sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=_STATE.chain_lock,
         bad_peer=_bad_peer, local_head=_local_head,
         branch_check=wiring.check_branch_block,
         store_block=wiring.store_branch_block,
-        charge_branch=_peer_verify_budget_ok,  # one peer attempt, node per block
+        charge_branch=_PEER_BUDGET.allow_block,  # peer attempt, node per block
         requeue_orphan_txs=functools.partial(
             _MEMPOOL.requeue_orphan, cfg=CONFIG,
             max_tx=MEMPOOL_MAX_TX, max_bytes=MEMPOOL_MAX_BYTES),
@@ -1511,14 +1475,14 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
 
 def _bad_peer(peer: str, why: str) -> None:
     """A peer sent a block that did not match recomputation - quarantine."""
-    _BAD_PEERS.mark(_normalize_peer(peer), BAD_PEER_COOLDOWN)
+    _BAD_PEERS.mark(peer_liveness.normalize(peer), BAD_PEER_COOLDOWN)
     log.event(f"[Peer] {peer}: {why} - quarantine {BAD_PEER_COOLDOWN} s",
               event="peer.quarantined", level="warn")
 
 
 def sync_from_peer(peer: str) -> dict:
     """One catch-up pass with a peer (see dftnet.master.sync)."""
-    peer = _normalize_peer(peer)
+    peer = peer_liveness.normalize(peer)
     return sync.sync_from_peer(
         peer, cfg=CONFIG, client=_peer_client,
         fetch_block=lambda p, s: peer_http.fetch_block(
@@ -1547,16 +1511,16 @@ _WORKER_GOSSIP_HITS: list[float] = []
 
 
 def _peer_mark_ok(url: str) -> None:
-    _PEERS.mark_ok(_normalize_peer(str(url)))
+    _PEERS.mark_ok(peer_liveness.normalize(str(url)))
 
 
 def _peer_mark_fail(url: str) -> None:
-    _PEERS.mark_fail(_normalize_peer(str(url)))
+    _PEERS.mark_fail(peer_liveness.normalize(str(url)))
 
 
 def _peer_is_alive(url: str, now: float | None = None) -> bool:
     now = time.time() if now is None else now
-    return _PEERS.is_alive(_normalize_peer(str(url)), now, PEER_ALIVE_SEC,
+    return _PEERS.is_alive(peer_liveness.normalize(str(url)), now, PEER_ALIVE_SEC,
                            PEER_DEAD_AFTER)
 
 
@@ -1575,7 +1539,7 @@ def _order_peers() -> None:
 
     def rank(url):
         alive = _peer_is_alive(url, now)
-        return (0 if alive else 1, -_PEERS.last_ok(_normalize_peer(url)))
+        return (0 if alive else 1, -_PEERS.last_ok(peer_liveness.normalize(url)))
 
     ordered = sorted(peers, key=rank)
     if ordered != peers:
@@ -1590,7 +1554,7 @@ def _ping_peers() -> dict:
     """Pings known masters in parallel and reorders the list."""
     now = time.time()
     peers = [p for p in (CONFIG.get("peers") or [])
-             if not _BAD_PEERS.bad(_normalize_peer(p), now)]
+             if not _BAD_PEERS.bad(peer_liveness.normalize(p), now)]
     if not peers:
         return {"alive": 0, "total": 0}
 
@@ -1645,10 +1609,10 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
                                   if now - t < 3600]
         if len(_WORKER_GOSSIP_HITS) >= WORKER_GOSSIP_PER_HOUR:
             return
-    known = {_normalize_peer(p) for p in (CONFIG.get("peers") or [])}
+    known = {peer_liveness.normalize(p) for p in (CONFIG.get("peers") or [])}
     add = []
     for raw in list(urls)[:WORKER_GOSSIP_MAX]:
-        url = _normalize_peer(str(raw))
+        url = peer_liveness.normalize(str(raw))
         if not url or url in known or url in add:
             continue
         if not netpolicy.url_allowed(url):
@@ -1666,10 +1630,10 @@ def _absorb_worker_masters(urls, worker_id: str) -> None:
 def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
     """Checks candidates (from workers/previous gossip) and adds the live ones."""
     urls = peer_gossip.load(CONFIG["results_root"])
-    known = {_normalize_peer(p) for p in (CONFIG.get("peers") or [])}
+    known = {peer_liveness.normalize(p) for p in (CONFIG.get("peers") or [])}
     added, remaining = [], []
     for url in urls:
-        normalized = _normalize_peer(url)
+        normalized = peer_liveness.normalize(url)
         if not normalized or normalized in known:
             continue
         if len(added) >= limit or len(known) + len(added) >= MAX_PEERS:
@@ -1707,7 +1671,7 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
         except Exception:  # noqa: BLE001
             continue
         for raw in urls[:MAX_PEERS * 2]:
-            normalized = _normalize_peer(str(raw))
+            normalized = peer_liveness.normalize(str(raw))
             if not normalized or normalized in out:
                 continue
             if not netpolicy.url_allowed(normalized):
@@ -1716,10 +1680,6 @@ def _ask_get_masters(sources: list[str]) -> list[str]:
             if len(out) >= MAX_GOSSIP_CANDIDATES * 2:
                 return out
     return out
-
-
-def _candidates_file() -> str:
-    return peer_gossip.candidates_file(CONFIG["results_root"])
 
 
 def _persist_candidates(urls: list[str]) -> None:
@@ -1740,7 +1700,7 @@ def _gossip_peers() -> list[str]:
     """
     now = time.time()
     known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
-             if not _BAD_PEERS.bad(_normalize_peer(p), now)]
+             if not _BAD_PEERS.bad(peer_liveness.normalize(p), now)]
     added = _promote_candidates()
     candidates: list[str] = []
     alive = [p for p in known if _peer_is_alive(p, now)]
@@ -1849,7 +1809,7 @@ def _peer_heights() -> list[tuple[str, int]]:
 def _announce_to_peers(height: int):
     for peer in list(CONFIG.get("peers") or []):
         try:
-            peer_http.post(f"{_normalize_peer(peer)}/chain/announce",
+            peer_http.post(f"{peer_liveness.normalize(peer)}/chain/announce",
                            json_body={"height": height,
                                       "element": CONFIG["element"]},
                            timeout=5, client=_peer_client())
@@ -1991,7 +1951,7 @@ submit_routes.use(submit_routes.SubmitContext(
                                                      detail=detail),
         tr=tr, trf=trf),
     consume_ticket=_consume_state_ticket, is_loopback=_is_loopback_client,
-    client_ip=_client_ip, state_rate_sec=STATE_RATE_SEC,
+    client_ip=guards.client_ip, state_rate_sec=STATE_RATE_SEC,
     state_limits=STATE_QUOTA.limits, quota_left=STATE_QUOTA.left,
     quota_ok=STATE_QUOTA.ok, quota_refund=STATE_QUOTA.refund,
     incoming_sweep=lambda max_age_sec=6 * 3600: state_files.sweep_incoming(
@@ -2015,7 +1975,7 @@ task_routes.use(task_routes.TaskContext(
 session_routes.use(session_routes.SessionContext(
     secure=secure,
     hello_payload=lambda: secure.hello_payload(_transport_seed()),
-    ip_rate_ok=rate.ip_ok, client_ip=_client_ip,
+    ip_rate_ok=rate.ip_ok, client_ip=guards.client_ip,
     hello_per_min=lambda: HELLO_PER_MIN, auth_worker=_auth_worker,
     rate_limit=_rate_limit, issue_ticket=_issue_state_ticket,
     ticket_ttl=STATE_TICKET_TTL, state=_STATE, lock=_STATE.task_queue_lock,
@@ -2024,10 +1984,10 @@ session_routes.use(session_routes.SessionContext(
 
 # The HTTP guards (body, registration rate, admin) live in guards.py.
 guards.use(guards.GuardContext(
-    client_ip=_client_ip, ip_rate_ok=rate.ip_ok,
+    client_ip=guards.client_ip, ip_rate_ok=rate.ip_ok,
     body_limit=guards.body_limit_bytes, body_slots=_BODY_SLOTS,
     read_timeout=BODY_READ_TIMEOUT, tx_per_min=lambda: LIMITS.tx_submit_per_min,
-    reg_rate_ok=_reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
+    reg_rate_ok=_WORKERS.reg_rate_ok, reg_limit=lambda: LIMITS.reg_limit_per_ip,
     reg_window=REG_WINDOW_SEC, is_loopback=_is_loopback_client,
     admin_allowed=guards.admin_allowed, tr=tr, trf=trf))
 
@@ -2036,14 +1996,14 @@ guards.use(guards.GuardContext(
 worker_routes.use(worker_routes.WorkerContext(
     issue_nonce=_issue_registration_nonce, nonce_ttl=REG_NONCE_TTL,
     sign_prefix=REG_SIGN_PREFIX, verify_registration=_verify_registration,
-    register_worker=_register_worker, client_ip=_client_ip,
+    register_worker=_register_worker, client_ip=guards.client_ip,
     tr=tr, trf=trf))
 
 
 # Public chain routes (/chain/*, /tx/mempool) live in chain_routes.py.
 chain_routes.use(chain_routes.ChainContext(
     cfg=CONFIG, chain=chain_mod, blobs=_BLOBS, mempool=_MEMPOOL,
-    mempool_lock=_MEMPOOL.lock, client_ip=_client_ip,
+    mempool_lock=_MEMPOOL.lock, client_ip=guards.client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
     bytes_rate_ok=rate.bytes_ok, local_head=_local_head,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=_start_sync,
@@ -2063,7 +2023,7 @@ admin_routes.use(admin_routes.AdminContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, settings=ADMIN_SETTINGS,
     check_admin=_check_admin, chain=chain_mod, local_head=_local_head,
     persist_peers=_persist_peers, persist_config=_persist_config_value,
-    normalize_peer=_normalize_peer,
+    normalize_peer=peer_liveness.normalize,
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
     catch_up=lambda: sync.catch_up_chain(
@@ -2224,23 +2184,19 @@ def _compute_e_isolated_atom() -> None:
     CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
 
 
-def _startup_ctx(args=None) -> "startup.StartupContext":
-    """The entry layer's wiring for the startup gates (see src/master/startup.py)."""
-    return startup.StartupContext(
+def _main_impl():
+    """Bootstrap in phases, then the HTTP server (routes are defined above)."""
+    args = get_args()
+    # The startup gates get the node's wiring once (see src/master/startup.py).
+    ctx = startup.StartupContext(
         cfg=CONFIG, secure=bool(_SECURE_TRANSPORT), bind=MASTER_BIND,
         loopback_hosts=_LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
         args=args, password=_master_password,
         quarantine_sweep=_quarantine_sweep, load_id_set=_load_id_set,
         queue_lock=_STATE.task_queue_lock, sync_stage=_sync_stage)
-
-
-def _main_impl():
-    """Bootstrap in phases, then the HTTP server (routes are defined above)."""
     # Before anything else: without encryption we do not open to the network
     # (audit, H1).
-    startup.check_secure_transport(_startup_ctx())
-
-    args = get_args()
+    startup.check_secure_transport(ctx)
     _master_password.override = args.password
     if args.password:
         log.event("[Master] ! password passed via --password: it is visible in ps and "
@@ -2248,13 +2204,13 @@ def _main_impl():
                   event="master.password_flag", level="warn")
 
     port = _bootstrap_config(args)
-    startup.open_wallet(_startup_ctx(args))
-    startup.check_chain_at_startup(_startup_ctx())
-    startup.check_runtime(_startup_ctx())
+    startup.open_wallet(ctx)
+    startup.check_chain_at_startup(ctx)
+    startup.check_runtime(ctx)
     # v17: E_iso before peers are polled - block 1 carries the map (two-node run).
     _compute_e_isolated_atom()
     _start_background_threads()
-    startup.prepare_tasks(_startup_ctx())
+    startup.prepare_tasks(ctx)
 
     log.event(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...",
               event="server.starting", level="info")

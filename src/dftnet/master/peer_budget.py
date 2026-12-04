@@ -23,10 +23,24 @@ class PeerBudget:
     PEER_VERIFY_PER_PEER impossible within an hour (audit repro audit_budget.py).
     """
 
-    def __init__(self) -> None:
+    def __init__(self, node_limit: int = 0, peer_limit: int = 0) -> None:
         self._lock = threading.Lock()
         self._hits: list[float] = []
         self._by_peer: dict[str, list[float]] = {}
+        # The node policy the budget was created with (the entry point binds it
+        # once: PEER_VERIFY_PER_HOUR / PEER_VERIFY_PER_PEER from env/config).
+        self.node_limit = int(node_limit)
+        self.peer_limit = int(peer_limit)
+
+    def allow_block(self, peer: str = "", blocks: int = 1, *,
+                    peer_units: int = 1) -> bool:
+        """Budget for a block (or a whole branch) from `peer`.
+
+        A branch costs `blocks` recomputations to the node and ONE attempt to
+        the peer; the defaults of the object carry the node's limits.
+        """
+        return self.allow(peer, self.node_limit, self.peer_limit,
+                          blocks=blocks, peer_units=peer_units)
 
     def allow(self, peer: str, node_limit: int, peer_limit: int,
               now: float | None = None, *, blocks: int = 1,
@@ -106,6 +120,14 @@ def app_bad_peers() -> BadPeers:
 _APP_BUDGET = PeerBudget()
 
 
-def app_budget() -> PeerBudget:
-    """The single peer-verification budget of this master."""
+def app_budget(node_limit: int | None = None,
+               peer_limit: int | None = None) -> PeerBudget:
+    """The single peer-verification budget of this master.
+
+    The first caller (the entry point) passes the node's limits; the tests and
+    the routes get the same object with the same limits.
+    """
+    if node_limit is not None or peer_limit is not None:
+        _APP_BUDGET.node_limit = int(node_limit or 0)
+        _APP_BUDGET.peer_limit = int(peer_limit or 0)
     return _APP_BUDGET

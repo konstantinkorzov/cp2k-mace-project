@@ -66,3 +66,8 @@ _APP_PEERS = PeerLiveness()
 def app_peers() -> PeerLiveness:
     """The single liveness table of this master."""
     return _APP_PEERS
+
+
+def normalize(url: object) -> str:
+    """One form of a peer address: no spaces, no trailing slash."""
+    return str(url).strip().rstrip("/")

@@ -220,3 +220,13 @@ async def _admin_guard(request, call_next):
                               "(X-Admin-Token header)")},
                 status_code=401)
     return await call_next(request)
+
+
+def client_ip(request) -> str:
+    """The caller's address for the per-IP limits; "?" when unknown.
+
+    Behind a proxy the address is the proxy's: the per-IP windows are then
+    shared by everyone behind it, which is why the cluster limits are raised
+    instead of trusting a forwarded header.
+    """
+    return str(getattr(getattr(request, "client", None), "host", "") or "?")

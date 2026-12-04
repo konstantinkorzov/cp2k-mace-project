@@ -181,3 +181,20 @@ class TaskQueue:
         self.state.pending_tasks.extend(tasks)
         cfg["_task_counter"] = start + buffer
         return len(tasks)
+
+
+_APP_QUEUE: "TaskQueue | None" = None
+
+
+def app_queue(state=None, chain_mod=None, run_tag: str = "") -> "TaskQueue":
+    """The single task queue of this master (created on first use)."""
+    global _APP_QUEUE
+    if _APP_QUEUE is None:
+        if state is None:
+            from .state import app_state
+            state = app_state()
+        if chain_mod is None:
+            from .. import chain as chain_mod_imported
+            chain_mod = chain_mod_imported
+        _APP_QUEUE = TaskQueue(state, chain_mod, run_tag)
+    return _APP_QUEUE

@@ -15,6 +15,7 @@ The object works on the containers of `AppState` and assumes the caller holds
 
 import hashlib
 import hmac
+import os
 import secrets
 import threading
 import time
@@ -22,6 +23,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..core import log
+
+REG_WINDOW_SEC = 60.0          # window of the per-IP registration limit
 
 
 class Overloaded(Exception):
@@ -36,8 +39,9 @@ class Overloaded(Exception):
 class Workers:
     """Registrations, sessions and the capacity policy."""
 
-    def __init__(self, state) -> None:
+    def __init__(self, state, limits=None) -> None:
         self.state = state
+        self.limits = limits
         self.next_id = 1
         # Per-IP registration window: keys are free, IPs are not.
         self.reg_lock = threading.Lock()
@@ -46,8 +50,15 @@ class Workers:
 
     # ---------------- registration rate ----------------
 
-    def reg_rate_ok(self, ip: str, limit: int, window: float) -> bool:
-        """Sliding window: at most `limit` registration requests per `window` from one IP."""
+    def reg_rate_ok(self, ip: str, limit: int | None = None,
+                    window: float = REG_WINDOW_SEC) -> bool:
+        """Sliding window: at most `limit` registration requests per `window` from one IP.
+
+        `limit` defaults to the live per-IP cap of the node (`NodeLimits`), so a
+        registration burst and the admin API cannot disagree.
+        """
+        if limit is None:
+            limit = int(getattr(self.limits, "reg_limit_per_ip", 0) or 0)
         now = time.time()
         key = str(ip or "?")
         with self.reg_lock:
@@ -230,11 +241,14 @@ class Workers:
 _APP_WORKERS: "Workers | None" = None
 
 
-def app_workers(state) -> "Workers":
+def app_workers(state=None, limits=None) -> "Workers":
     """The single worker registry of this master (created on first use)."""
     global _APP_WORKERS
     if _APP_WORKERS is None:
-        _APP_WORKERS = Workers(state)
+        if state is None:
+            from .state import app_state
+            state = app_state()
+        _APP_WORKERS = Workers(state, limits)
     return _APP_WORKERS
 
 
@@ -283,3 +297,8 @@ def register(registry: "Workers", name, pubkey_hash, public_key, *,
             max_workers=ctx.max_workers, session_max=ctx.session_max,
             forget_sec=ctx.forget_sec, requeue=ctx.requeue, drop=ctx.drop,
             reasons=ctx.reasons)
+
+
+def history_path(cfg: dict) -> str:
+    """Where the accepted-work history of this node lives."""
+    return os.path.join(cfg["results_root"], "workers_history.json")
