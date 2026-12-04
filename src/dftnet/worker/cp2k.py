@@ -67,6 +67,19 @@ from .cp2k_log import (  # noqa: F401 - re-exported for workers and tests
     parse_scf_status,
     read_forces,
 )
+from .cp2k_run import (  # noqa: F401 - re-exported for workers and tests
+    CP2K_BUILD_CPU,
+    CP2K_BUILD_EXPECTED,
+    CP2K_BUILD_GPU,
+    _emit,
+    cp2k_argv,
+    cp2k_build,
+    cp2k_build_allowed,
+    cp2k_build_identified,
+    cp2k_env,
+    cp2k_version,
+    run_cp2k_with_live_log,
+)
 from .observables import (  # noqa: F401  re-exported for workers and tests
     PROPS_VERSION,
     collect_physical_props,
@@ -114,7 +127,6 @@ __all__ = [
 
 
 
-# ---------- CP2K template (shared by the worker and the master) ----------
 # ---------- State acceptance policy (-RESTART.wfn) ----------
 RESTART_VERIFY_SCF = 3                 # the SCF from the submitted state must converge in 3 steps
 REQUIRE_RESTART_READ_CONFIRMATION = True
@@ -124,137 +136,6 @@ CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
 # Needed so a killed run is not repeated on the same machine (large systems take
 # tens of minutes). Timeout and OOM are not written here: they depend on the machine.
 FAIL_CACHE_TTL = 3600
-
-
-def _cpu_count() -> int:
-    try:
-        return len(os.sched_getaffinity(0))
-    except AttributeError:
-        return os.cpu_count() or 1
-
-
-def cp2k_argv(cfg: dict) -> list:
-    """
-    CP2K launch command taking mpi_ranks into account.
-
-    cp2k.psmp is an MPI binary: 1 rank x N threads scales poorly on FFT,
-    but mpirun in the container sometimes does not exit after CP2K, so 1 by default.
-    """
-    cmd = str(cfg.get("cp2k_cmd") or "cp2k").split()
-    if not cmd:
-        cmd = ["cp2k"]
-    ranks = int(_num(cfg, "mpi_ranks") or 0)
-    if ranks <= 0:
-        ranks = 1
-    exe = os.path.basename(cmd[0])
-    # On a cluster the launch goes through SLURM/an MPI launcher: no prefix needed.
-    launchers = ("mpirun", "mpiexec", "srun", "aprun", "jsrun")
-    if ranks > 1 and not exe.startswith(launchers):
-        cmd = ["mpirun", "-np", str(ranks)] + cmd
-    return cmd
-
-
-def cp2k_env(cfg: dict) -> dict:
-    env = os.environ.copy()
-    ranks = int(_num(cfg, "mpi_ranks") or 0)
-    if ranks <= 0:
-        ranks = 1
-    threads = int(_num(cfg, "omp_threads") or 0)
-    if threads <= 0:
-        threads = max(1, _cpu_count() // max(1, ranks))
-    env["OMP_NUM_THREADS"] = str(threads)
-    return env
-
-
-def cp2k_version(cfg: dict) -> str:
-    """CP2K version (for the block header). Started once at startup."""
-    base = str(cfg.get("cp2k_cmd") or "cp2k").split()
-    if not base:
-        return "unknown"
-    for flag in ("--version", "-v"):
-        try:
-            out = subprocess.run(base + [flag], capture_output=True, text=True,
-                                 timeout=60, env=cp2k_env(cfg)).stdout or ""
-        except Exception:  # noqa: BLE001
-            continue
-        m = re.search(r"CP2K version\s+(\S+)", out)
-        if m:
-            return m.group(1)
-    return "unknown"
-
-
-# ---------- CP2K build fingerprint ----------
-# A string like "cp2k/cp2k:<tag>@sha256:<digest>" - the build the node computes
-# with. Another build (MPI/flags/cores) means different arithmetic and a
-# different log format, so the fingerprint is written to header.json and checked
-# at startup. Blocks are verified by recomputation, not by this string: the list
-# below is "builds this node accepts". Adding a build does not fork the chain;
-# removing the build the network runs on does.
-CP2K_BUILD_CPU = ("cp2k/cp2k:2026.2_mpich_generic_psmp"
-                  "@sha256:28e35f63a5253b95cc0f50e786370669185ad9f58eacacf33170cb1257216f36")
-# There is no CUDA P100 image for 2026.x (the newest is 2025.1); the GPU node
-# runs it, and blocks of either build verify by recomputation.
-CP2K_BUILD_GPU = ("cp2k/cp2k:2025.1_mpich_generic_cuda_P100_psmp"
-                  "@sha256:e2912cc9500a42a08b3e057e383182b96f395b7477c8eb55e93db6e29cb1c2ae")
-# The previous pair stays accepted: on Cu2 the 2024.3 and 2026.2 runs agree to
-# 1e-6 eV in E, E_iso and the observables (only the log format moved).
-CP2K_BUILD_PREV_CPU = ("cp2k/cp2k:2024.3_mpich_generic_psmp"
-                       "@sha256:979e011c2ea15a2a56eae16b5f3a2d214142bb74fe644bfb302d366dddc2a443")
-CP2K_BUILD_PREV_GPU = ("cp2k/cp2k:2024.3_mpich_generic_cuda_P100_psmp"
-                       "@sha256:e18b06ef11df6593b88f4cc35e52678b80e9edebfc56de70e7bc5e3215625d3d")
-CP2K_BUILD_EXPECTED = (CP2K_BUILD_CPU, CP2K_BUILD_GPU,
-                       CP2K_BUILD_PREV_CPU, CP2K_BUILD_PREV_GPU)
-
-
-def cp2k_build(cfg: dict | None = None) -> str:
-    """CP2K build fingerprint: CP2K_BUILD from the image (see Dockerfile).
-
-    If the variable is missing (run outside the image or an old image) we return
-    the version with a marker: the block writes it as is, and the master warns.
-    """
-    env = os.environ.get("CP2K_BUILD", "").strip()
-    if env:
-        return env
-    return f"{cp2k_version(cfg or {})} (build not specified)"
-
-
-def cp2k_build_identified(build: str) -> bool:
-    """The build is identified: CP2K_BUILD with a digest was set in the image."""
-    return "@sha256:" in str(build or "")
-
-
-# Builds the node accepts as "its own" network. The standard list is the two
-# project images (CPU/GPU), but a private cluster is usually built from its own
-# Dockerfile: its digest is unknown to anyone until it is listed here.
-# CP2K_ALLOW_BUILD=a@sha256:...,b@sha256:...   (comma/semicolon separated)
-# CP2K_ALLOW_BUILD=*                          (any identified build)
-BUILD_ALLOW_ENV = ("CP2K_ALLOW_BUILD", "MASTER_ALLOW_BUILD", "WORKER_ALLOW_BUILD")
-
-
-def allowed_builds_extra() -> tuple:
-    """Additional builds from the environment (CP2K_ALLOW_BUILD and synonyms)."""
-    extra = []
-    for name in BUILD_ALLOW_ENV:
-        raw = os.environ.get(name, "")
-        extra += [x.strip() for x in re.split(r"[,;\s]+", raw) if x.strip()]
-    return tuple(extra)
-
-
-def cp2k_build_allowed(build: str) -> bool:
-    """The node considers the build its own: standard, from CP2K_ALLOW_BUILD or "any".
-
-    This is the NODE's decision, not consensus: blocks of one chain must still be
-    computed by one build (chain.verify_chain), and comparing different chains is
-    pointless - each has its own dataset.
-    """
-    text = str(build or "")
-    if text in CP2K_BUILD_EXPECTED:
-        return True
-    extra = allowed_builds_extra()
-    if "*" in extra or "any" in extra:
-        return bool(text) and (cp2k_build_identified(text)
-                               or "build not specified" in text)
-    return text in extra
 
 
 # ---------- AO matrix parsing (moved from master-worker.py) ----------
@@ -418,142 +299,6 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         shutil.rmtree(workdir, ignore_errors=True)
 
 
-# ---------- CP2K launch (worker) ----------
-def _emit(cfg: dict, text: str):
-    """CP2K progress: to a callback (worker log) or stdout."""
-    cb = cfg.get("progress")
-    if callable(cb):
-        cb(text)
-    else:
-        print(text, flush=True)
-
-
-def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
-                   kill_info: dict | None = None):
-    """
-    Returns (is_cp2k_error, returncode).
-    - returncode > 0: CP2K internal error (mark the structure as failed).
-    - returncode < 0: system error (SIGKILL/OOM), the structure must NOT be marked.
-    - Timeout/SCF divergence: return (True, -1).
-    - Success: (False, 0).
-
-    An optional kill_info dict is filled with the kill reason: "timeout" or
-    "diverged". Timeout is a property of the machine and worker settings,
-    divergence is a property of the run; the worker passes this to the master (audit 18, A18-H1).
-    """
-    interesting = re.compile(
-        r"(SCF run converged|ENERGY\||ABORT|WARNING|error|Error|"
-        r"GEO_OPT|step number|Informations at step)"
-    )
-
-    scf_step_re = re.compile(
-        r"^\s*(\d+)\s+OT\s+(\S+)\s+([\d.Ee+-]+)\s+([\d.]+)\s+"
-        r"([\d.Ee+-]+)\s+(-?\d+\.\d+)\s+(-?[\d.Ee+-]+)"
-    )
-
-    with open(out_file, "w", encoding="utf-8", errors="replace") as fout:
-        try:
-            proc = subprocess.Popen(
-                cp2k_argv(cfg) + ["-i", os.path.basename(inp_file)],
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, cwd=workdir, env=cp2k_env(cfg),
-                encoding="utf-8", errors="replace",
-            )
-        except FileNotFoundError:
-            _emit(cfg, f"    ! ERROR: command '{cfg['cp2k_cmd']}' not found in PATH.")
-            return (False, -2)
-
-        start_time = time.time()
-        last_print = start_time
-        scf_header_shown = False
-
-        scf_convergence_history = []
-        MAX_STALLED_STEPS = 10
-        last_lines = []
-
-        try:
-            for line in proc.stdout:
-                fout.write(line)
-                fout.flush()
-
-                last_lines.append(line.rstrip())
-                if len(last_lines) > 15:
-                    last_lines.pop(0)
-
-                # do not print the raw CP2K table header - ours is printed below
-                noisy = "Update method" in line or line.strip().startswith("-----")
-                if cfg.get("verbose_cp2k") and interesting.search(line) and not noisy:
-                    _emit(cfg, f"    | {line.rstrip()}")
-                    last_print = time.time()
-
-                m_scf = scf_step_re.match(line)
-                if m_scf:
-                    step = int(m_scf.group(1))
-                    time_s = float(m_scf.group(4))
-                    conv = float(m_scf.group(5))
-                    energy = float(m_scf.group(6))
-                    change = float(m_scf.group(7))
-                    scf_convergence_history.append(conv)
-                    if cfg.get("verbose_cp2k"):
-                        if not scf_header_shown:
-                            _emit(cfg, "    | SCF (OT): step / convergence / energy")
-                            _emit(cfg, f"    | {'step':>4} {'conv':>10} {'E, Ha':>16} "
-                                       f"{'dE, Ha':>10} {'t, s':>6}")
-                            _emit(cfg, "    | " + "-" * 52)
-                            scf_header_shown = True
-                        _emit(cfg, f"    | {step:4d} {conv:10.2e} {energy:16.8f} "
-                                   f"{change:+10.2e} {time_s:6.1f}")
-                        last_print = time.time()
-
-                    if len(scf_convergence_history) > MAX_STALLED_STEPS:
-                        recent = scf_convergence_history[-MAX_STALLED_STEPS:]
-                        if min(recent) >= scf_convergence_history[-MAX_STALLED_STEPS - 1]:
-                            _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step}. Killing CP2K.")
-                            if kill_info is not None:
-                                kill_info["diverged"] = True
-                            proc.kill()
-                            return (True, -1)
-
-                if time.time() - last_print > 60:
-                    elapsed = int(time.time() - start_time)
-                    _emit(cfg, f"    | ... (silent for {elapsed} s, CP2K is running)")
-                    last_print = time.time()
-
-                if timeout is not None and (time.time() - start_time) > timeout:
-                    _emit(cfg, f"    ! TIMEOUT ({timeout} s) - killing CP2K")
-                    if kill_info is not None:
-                        kill_info["timeout"] = True
-                    proc.kill()
-                    return (True, -1)
-
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            if kill_info is not None:
-                kill_info["timeout"] = True
-            proc.kill()
-            return (True, -1)
-
-        rc = proc.returncode
-
-        if rc > 0:
-            _emit(cfg, f"    ! CP2K exited with code {rc} (internal error).")
-            _emit(cfg, "    ! Last output lines:")
-            for l in last_lines:
-                _emit(cfg, f"      > {l}")
-            _emit(cfg, f"    ! Full log saved to: {out_file}")
-            return (True, rc)
-
-        if rc < 0:
-            _emit(cfg, f"    ! CP2K was killed by signal {-rc} (system error, likely OOM).")
-            _emit(cfg, "    ! The structure will NOT be marked as failed.")
-            for l in last_lines:
-                _emit(cfg, f"      > {l}")
-            _emit(cfg, f"    ! Full log saved to: {out_file}")
-            return (False, rc)
-
-        return (False, 0)
-
-
 # ---------- Isolated atom energy ----------
 # A single atom's OT gradient floors at ~2.6e-4 (degenerate open shell) while
 # the energy is stable to ~1e-6 Ha per step. The reference stops at that
@@ -626,54 +371,6 @@ def calculate_isolated_atom_energy(cfg: dict):
     except Exception as e:
         _emit(cfg, f"FAIL E_iso parse error: {e}")
         return None
-
-
-# ---------- High-level API ----------
-_ELPA_CRASH = "Setting real_kernel for ELPA failed"
-
-
-def _elpa_failed(out_file: str) -> bool:
-    """True when this build's ELPA kernel broke and CP2K died in the setup."""
-    try:
-        with open(out_file, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                if _ELPA_CRASH in line:
-                    return True
-    except OSError:
-        return False
-    return False
-
-
-def _with_diag_library(inp_file: str, library: str) -> str | None:
-    """A copy of the input that pins the diagonalisation library, or None."""
-    try:
-        text = open(inp_file, "r", encoding="utf-8").read()
-    except OSError:
-        return None
-    if "PREFERRED_DIAG_LIBRARY" in text or "&GLOBAL\n" not in text:
-        return None
-    alt = inp_file + ".alt"
-    with open(alt, "w", encoding="utf-8") as f:
-        f.write(text.replace("&GLOBAL\n",
-                             f"&GLOBAL\n  PREFERRED_DIAG_LIBRARY {library}\n", 1))
-    return alt
-
-
-def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
-                           kill_info: dict | None = None):
-    """One CP2K run, with a SCALAPACK retry when this build's ELPA crashes.
-
-    The library is an execution setting: it changes the path, not the
-    converged numbers. A build whose ELPA kernel fails on some matrix sizes
-    (both shipped images do) must not turn that into a task failure.
-    """
-    is_error, rc = _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg, kill_info)
-    if rc != 0 and _elpa_failed(out_file):
-        alt = _with_diag_library(inp_file, "SCALAPACK")
-        if alt:
-            _emit(cfg, "    ! ELPA failed in this build; retrying with SCALAPACK")
-            return _run_cp2k_once(alt, out_file, timeout, workdir, cfg, kill_info)
-    return is_error, rc
 
 
 def build_xyz_record(coords, energy_ev, forces_ev_ang, n_atoms, dim, struct_id,

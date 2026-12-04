@@ -1891,7 +1891,7 @@ def audit3_tests():
         # ELPA crashes on some matrix sizes in both shipped builds; the
         # library is execution, so the run retries once with SCALAPACK.
         elpa_calls = []
-        old_once = cp2k_runner._run_cp2k_once
+        old_once = cp2k_run._run_cp2k_once
 
         def fake_once(inp, out, timeout, workdir, cfg, kill_info=None):
             elpa_calls.append(inp)
@@ -1900,16 +1900,16 @@ def audit3_tests():
                         "Setting real_kernel for ELPA failed ***\n")
             return True, 1
 
-        cp2k_runner._run_cp2k_once = fake_once
+        cp2k_run._run_cp2k_once = fake_once
         try:
             elpa_inp = os.path.join(tmp, "elpa.inp")
             with open(elpa_inp, "w", encoding="utf-8") as f:
                 f.write("&GLOBAL\n  PROJECT e\n&END GLOBAL\n")
-            cp2k_runner.run_cp2k_with_live_log(
+            cp2k_run.run_cp2k_with_live_log(
                 elpa_inp, os.path.join(tmp, "elpa.out"), 5, tmp,
                 {"verbose_cp2k": False})
         finally:
-            cp2k_runner._run_cp2k_once = old_once
+            cp2k_run._run_cp2k_once = old_once
         check("ELPA crash: one retry with SCALAPACK",
               len(elpa_calls) == 2 and elpa_calls[1].endswith(".alt"),
               elpa_calls)
@@ -6569,7 +6569,7 @@ def run(argv: list[str] | None = None) -> int:
     sys.path.insert(0, SRC)
     sys.path.insert(0, os.path.join(SRC, "master"))
 
-    global main, cp2k_runner, worker, structure_generator, identity, chain
+    global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, wallet_store, wallet, money, reasons, master_geometry
     global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
@@ -6621,6 +6621,7 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.wallet import core as wallet
     from dftnet.wallet import store as wallet_store
     from dftnet.worker import cp2k as cp2k_runner
+    from dftnet.worker import cp2k_run
     from dftnet.worker import runner as worker
     from i18n import tr, trf
     app_cfg = config_load.app_config()

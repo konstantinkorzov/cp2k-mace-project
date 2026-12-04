@@ -35,7 +35,8 @@ only place importing `fastapi`.
 | Secure envelope, HTTP client | `dftnet/transport/` |
 | Keys, wallet operations, panel adapter | `dftnet/wallet/` |
 | CP2K input template, cell and kinds rendering | `dftnet/worker/cp2k_input.py` |
-| CP2K execution, build checks, acceptance run | `dftnet/worker/cp2k.py` |
+| Starting CP2K: argv/env, build fingerprint, run loop | `dftnet/worker/cp2k_run.py` |
+| Acceptance run (state → E/forces) and structure loop | `dftnet/worker/cp2k.py` |
 | CP2K log/forces/SCF parsing | `dftnet/worker/cp2k_log.py` |
 | Worker loop (task → CP2K → result) | `dftnet/worker/runner.py` |
 | Worker client: registration, uploads, heartbeat | `dftnet/worker/client.py` |
