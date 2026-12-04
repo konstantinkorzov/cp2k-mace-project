@@ -4489,7 +4489,7 @@ def audit8_tests():
         old = time.time() - (main.QUARANTINE_TTL_DAYS + 1) * 86400
         os.utime(q, (old, old))
         check("L2: old quarantine is deleted",
-              main._quarantine_sweep() >= 1 and not os.path.exists(q))
+              blocks.quarantine_sweep(app_cfg, main.QUARANTINE_TTL_DAYS) >= 1 and not os.path.exists(q))
 
         # ---------- M1: a non-hex txid does not crash verify_chain ----------
         d3 = edir_of("Fe")
@@ -5344,7 +5344,7 @@ def audit18_tests():
         # 1) A soft refusal (OOM/SIGKILL) does not burn the task attempt budget
         t = {"struct_id": "S1", "task_index": 0, "n_atoms": 2, "dim": 3,
              "attempts": 0}
-        main._requeue_or_fail(t, "worker failure (system): rc=-9",
+        tasks.app_policy().requeue_or_fail(t, "worker failure (system): rc=-9",
                               count_attempt=False)
         check("audit18: a soft refusal does not increase attempts", t["attempts"] == 0)
         check("audit18: a soft refusal goes to its own counter",
@@ -5358,7 +5358,7 @@ def audit18_tests():
         for _ in range(main.MAX_SOFT_ATTEMPTS + 2):
             if t["attempts"]:
                 break
-            main._requeue_or_fail(t, "system", count_attempt=False)
+            tasks.app_policy().requeue_or_fail(t, "system", count_attempt=False)
         check("audit18: after the cap a soft refusal is penalised",
               t["attempts"] == 1 and t["soft_failures"] == main.MAX_SOFT_ATTEMPTS)
 
@@ -5367,7 +5367,7 @@ def audit18_tests():
               "attempts": 0}
         g1 = master_geometry.issue_geometry(
             t2, app_cfg["output_dir"], app_cfg)
-        main._requeue_or_fail(t2, "repeat test", count_attempt=True)
+        tasks.app_policy().requeue_or_fail(t2, "repeat test", count_attempt=True)
         g2 = master_geometry.issue_geometry(
             t2, app_cfg["output_dir"], app_cfg)
         check("audit18: a repeat issues another geometry",
@@ -5760,7 +5760,7 @@ def wave_a_tests():
         app_cfg["peers"] = []
         args = type("A", (), {"peer": ["http://169.254.169.254/",
                                        "http://10.0.0.5:8000"], "port": 8000})()
-        got = main._collect_peers(args)
+        got = peerloop.collect_peers(app_cfg, args, os.environ)
         check("L-05: a link-local peer is dropped by netpolicy",
               not any("169.254" in p for p in got), got)
         check("L-05: a normal LAN peer remains",

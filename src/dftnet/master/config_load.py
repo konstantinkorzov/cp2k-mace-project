@@ -165,3 +165,16 @@ def load(cfg, results_root: str, *, tr):
     global _APP_CONFIG
     _APP_CONFIG = cfg
     return cfg
+
+
+def persist_value(path: str, key: str, value: object, tr) -> None:
+    """Save a value into config.json without breaking the {value, help} format."""
+    with open(path, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    entry = raw.get(key)
+    if isinstance(entry, dict) and "value" in entry:
+        entry["value"] = value
+    else:
+        raw[key] = {"value": value, "help": tr("changed via master-cli")}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(raw, f, ensure_ascii=False, indent=2)

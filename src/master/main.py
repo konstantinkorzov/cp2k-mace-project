@@ -29,14 +29,12 @@ import functools
 import json
 import os
 import re
-import shutil
 import signal
 import sys
 import threading
 import time
 import traceback
 
-import numpy as np
 from fastapi import HTTPException
 
 try:                      # offline tests replace fastapi with a stub
@@ -72,8 +70,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from dftnet.core import log, netpolicy
-from dftnet.core import reasons as rc
+from dftnet.core import log
 from dftnet.master import (
     blobs,
     busy,
@@ -96,13 +93,11 @@ from dftnet.master import (
     workers,
 )
 from dftnet.master import blocks as block_assembly
-from dftnet.master import geometry as master_geometry
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
 from dftnet.master import tasks as task_policy
 from dftnet.master.context import MasterContext
-from dftnet.protocol import consensus
 from dftnet.worker import cp2k as cp2k_runner
 
 try:                     # transport encryption requires cryptography
@@ -402,28 +397,6 @@ STATE_QUOTA = state_quota.NodeQuota(state_quota.app_state_quota(),
 QUARANTINE_TTL_DAYS = 7
 
 
-def _quarantine_sweep() -> int:
-    """Deletes quarantine/<date>/ older than QUARANTINE_TTL_DAYS days.
-
-    Broken blocks are only needed to understand what went wrong; keeping
-    them on disk forever is pointless (audit 8, L2).
-    """
-    root = os.path.join(CONFIG.get("output_dir") or "", "quarantine")
-    if not root or not os.path.isdir(root):
-        return 0
-    cutoff = time.time() - QUARANTINE_TTL_DAYS * 86400
-    removed = 0
-    for name in os.listdir(root):
-        path = os.path.join(root, name)
-        try:
-            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
-                shutil.rmtree(path, ignore_errors=True)
-                removed += 1
-        except OSError:
-            pass
-    return removed
-
-
 def _mempool_commit(txs: list[dict]) -> None:
     """Removes mempool transactions that made it into a WRITTEN block."""
     _MEMPOOL.commit(txs, mempool.path(CONFIG))
@@ -632,16 +605,6 @@ def queue_status(request: Request = None):
 
 
 
-def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False,
-                     count_attempt: bool = True):
-    """
-    Returns the task to the queue or finally rejects it.
-    Call only under task_queue_lock (policy is in master.tasks).
-    """
-    _TASKS.requeue_or_fail(task_data, reason, requeue_always=requeue_always,
-                           count_attempt=count_attempt)
-
-
 # ---------- worker session: the right to speak for worker_id ----------
 def _auth_worker(worker_id: str, session: str | None) -> dict:
     """
@@ -745,40 +708,24 @@ def _watchdog_loop(interval: int = 30):
 # Rate limit: one task to a worker and one result from a worker - at most
 # once per 5 seconds. Protects against flooding without losing meaning (a task
 # runs for minutes, so an honest worker never notices this limit).
+# The book of these windows lives in master.rate (bounded, audit 11 F-10);
+# here is the HTTP answer for a caller that is too fast.
 RATE_LIMIT_SEC = 5
-_RATE_LOCK = threading.Lock()
-_RATE: dict[tuple[str, str], float] = {}
+RATE = rate.app_window()
 
 
 def _rate_limit(kind: str, key: str, min_interval: float | None = None):
-    min_interval = RATE_LIMIT_SEC if min_interval is None else float(min_interval)
-    if min_interval <= 0:
+    """One call per (kind, key) in RATE_LIMIT_SEC; 429 with Retry-After."""
+    interval = RATE_LIMIT_SEC if min_interval is None else float(min_interval)
+    if interval <= 0:
         return
-    now = time.time()
-    with _RATE_LOCK:
-        prev = _RATE.get((kind, key), 0.0)
-        wait = min_interval - (now - prev)
-        if wait > 0:
-            raise HTTPException(
-                status_code=429,
-                detail=trf("{kind}: at most once per {interval:g} s",
-                           kind=kind, interval=min_interval),
-                headers={"Retry-After": str(int(wait) + 1)})
-        _RATE[(kind, key)] = now
-        if len(_RATE) > 10_000:
-            # Workers are forgotten while (kind, key) remain: clean old entries,
-            # then evict the oldest (audit 11, F-10).
-            for k, when in list(_RATE.items()):
-                if now - when > 600:
-                    _RATE.pop(k, None)
-            while len(_RATE) > 10_000:
-                _RATE.pop(next(iter(_RATE)))
-
-
-def reset_rate_limits():
-    """Reset the limits (tests and manual diagnostics)."""
-    with _RATE_LOCK:
-        _RATE.clear()
+    wait = RATE.check(kind, key, interval)
+    if wait > 0:
+        raise HTTPException(
+            status_code=429,
+            detail=trf("{kind}: at most once per {interval:g} s",
+                       kind=kind, interval=interval),
+            headers={"Retry-After": str(int(wait) + 1)})
 
 
 STRUCT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -845,88 +792,6 @@ FRAMES = frames.app_writer(
 # must not lie, and a repeat of the same (prev_id, nonce) must not regenerate
 # geometry (n=250 - 8 s, n=2000 - up to a minute from a free key; audit 19,
 # H-05). The cache is bounded and pruned by age, like the accepted one.
-
-
-def _ready_binding(payload: dict, sid: str):
-    """
-    Binding a ready result to the chain head.
-
-    Work in this network is the pair (prev_id, nonce): it uniquely defines
-    the geometry via seed(prev_id, nonce). So a ready frame is checked by the
-    same rules as our own block: prev_id == master head, n_atoms by schedule,
-    geometry == Generate(seed(prev_id, nonce)).
-
-    Returns (issued, task_data, reason). issued is the reference for
-    verify_state_payload: further checks use the same code as the normal path.
-    """
-    prev_id = str(payload.get("prev_id") or "").strip().lower()
-    if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
-        return None, None, tr("no prev_id (64 hex) in the ready result"), \
-            rc.INVALID_PAYLOAD
-    try:
-        nonce = int(payload.get("nonce"))
-    except (TypeError, ValueError):
-        return None, None, tr("no nonce in the ready result"), \
-            rc.INVALID_PAYLOAD
-    if not 0 <= nonce < (1 << 64):
-        return None, None, tr("nonce is outside the uint64 range"), \
-            rc.INVALID_PAYLOAD
-    try:
-        n_atoms = int(payload.get("n_atoms") or 0)
-    except (TypeError, ValueError):
-        return None, None, tr("n_atoms is not a number"), \
-            rc.INVALID_PAYLOAD
-    if not 1 <= n_atoms <= consensus.MAX_TASK_ATOMS:
-        return None, None, trf("n_atoms {n} is outside the range 1..{max}",
-                               n=n_atoms, max=consensus.MAX_TASK_ATOMS), \
-            rc.N_ATOMS_OUT_OF_RANGE
-    # Dimension comes from height (consensus v6), not from the request body: the
-    # worker sends geometry, and which one the network expects is decided by height.
-    dim = consensus.dim_for_height(
-        chain_mod.next_seq(CONFIG["output_dir"]) - 1,
-        CONFIG.get("atom_diameter"), int(CONFIG.get("formula_size") or 1),
-        n_atoms=_QUEUE.stage_now(CONFIG)["n_atoms"])
-    geometry = payload.get("geometry")
-    if not geometry:
-        return None, None, tr("no geometry in the ready result"), \
-            rc.INVALID_PAYLOAD
-    if len(geometry) != n_atoms:
-        return None, None, tr("geometry does not match n_atoms"), \
-            rc.GEOMETRY_MISMATCH
-    stale = verification.stale_reason(CONFIG, n_atoms, trf=trf)
-    if stale:
-        return None, None, stale, rc.STALE_TASK
-
-    tip = chain_mod.previous_hash(CONFIG["output_dir"],
-                                  chain_mod.next_seq(CONFIG["output_dir"]))
-    if prev_id != tip:
-        return None, None, tr("prev_id does not match the master head: work "
-                              "for an old head - look for a master with this head"), \
-            rc.HEAD_MISMATCH
-
-    try:
-        issued = master_geometry.issue_geometry(
-            {"n_atoms": n_atoms, "dim": dim, "nonce": nonce},
-            CONFIG["output_dir"], CONFIG)
-    except Exception as e:  # noqa: BLE001
-        return None, None, trf("geometry for (prev_id, nonce) cannot be "
-                               "built: {err}", err=e), rc.GEOMETRY_MISMATCH
-
-    try:
-        coords = np.asarray(geometry, dtype=np.float64)
-    except (TypeError, ValueError):
-        return None, None, tr("geometry cannot be converted to numbers"), \
-            rc.GEOMETRY_MISMATCH
-    same, why = verification.same_geometry(coords, payload.get("species"), issued,
-                                           trf=trf)
-    if not same:
-        return None, None, trf("the ready frame is not from "
-                               "seed(prev_id, nonce): {why}", why=why), \
-            rc.GEOMETRY_MISMATCH
-
-    task_data = {"struct_id": sid, "task_index": -1, "n_atoms": n_atoms,
-                 "dim": dim, "attempts": 0, "_nonce": nonce}
-    return issued, task_data, None, rc.OK
 
 
 # =====================================================================
@@ -1007,29 +872,6 @@ def _peer_client():
                           event="peer.client_unavailable", level="warn")
                 return None
         return _PEER_CLIENT
-
-
-def _collect_peers(args) -> list[str]:
-
-    raw = list(CONFIG.get("peers") or [])
-    raw += list(getattr(args, "peer", None) or [])
-    raw += [p.strip() for p in os.environ.get("MASTER_PEERS", "").split(",") if p.strip()]
-
-    port = getattr(args, "port", 8000)
-    self_urls = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
-    out = []
-    for p in raw:
-        p = peer_liveness.normalize(p)
-        if not p or p in out or p in self_urls:
-            continue
-        # netpolicy applies to configured peers too: otherwise a substituted peers.json
-        # pointed the node at metadata/service addresses (audit 19, L-05).
-        if not netpolicy.url_allowed(p):
-            log.event(f"[Master] ! peer {p} is forbidden by netpolicy - skipping",
-                      event="peer.forbidden", level="warn")
-            continue
-        out.append(p)
-    return out
 
 
 # The downloader is blobs.fetch_blob; here is the node's budget and directory.
@@ -1153,19 +995,6 @@ def _check_admin(token: str | None = None):
     return None
 
 
-def _persist_config_value(key: str, value):
-    """Saves a value into src/config.json without breaking the {value, help} format."""
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        raw = json.load(f)
-    entry = raw.get(key)
-    if isinstance(entry, dict) and "value" in entry:
-        entry["value"] = value
-    else:
-        raw[key] = {"value": value, "help": tr("changed via master-cli")}
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        json.dump(raw, f, ensure_ascii=False, indent=2)
-
-
 # Result and state submission live in submit_routes.py.
 submit_routes.use(submit_routes.SubmitContext(
     cfg=CONFIG, state=_STATE, struct_id_re=STRUCT_ID_RE,
@@ -1180,10 +1009,14 @@ submit_routes.use(submit_routes.SubmitContext(
             quota_reason=QUOTA.reason_text),
         verify_slot=VERIFY_SLOTS.take,
         verify_busy=verification.Busy, persist=FRAMES.write_verified,
-        requeue_or_fail=_requeue_or_fail, mark_completed=_STATE.mark_completed,
+        requeue_or_fail=_TASKS.requeue_or_fail,
+        mark_completed=_STATE.mark_completed,
         catch_up=_catch_up_quick, task_timeout=_task_timeout,
         soft_kinds=SOFT_REASON_KINDS, quota_ok=QUOTA.ok,
-        quota_reason=QUOTA.reason_text, ready_binding=_ready_binding,
+        quota_reason=QUOTA.reason_text,
+        ready_binding=functools.partial(
+            submit.ready_binding, cfg=CONFIG, chain=chain_mod,
+            stage_now=lambda: _QUEUE.stage_now(CONFIG), tr=tr, trf=trf),
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                      detail=detail),
         tr=tr, trf=trf),
@@ -1261,7 +1094,9 @@ chain_routes.use(chain_routes.ChainContext(
 admin_routes.use(admin_routes.AdminContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, settings=ADMIN_SETTINGS,
     check_admin=_check_admin, chain=chain_mod, local_head=LOCAL_HEAD,
-    persist_peers=_persist_peers, persist_config=_persist_config_value,
+    persist_peers=_persist_peers,
+    persist_config=functools.partial(config_load.persist_value,
+                                     CONFIG_PATH, tr=tr),
     normalize_peer=peer_liveness.normalize,
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
@@ -1356,7 +1191,7 @@ def _bootstrap_config(args) -> int:
         RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE = (
             CONFIG[k] for k in ("results_root", "log_file", "pid_file",
                                 "status_file", "archive_file"))
-    CONFIG["peers"] = _collect_peers(args)
+    CONFIG["peers"] = peerloop.collect_peers(CONFIG, args, os.environ)
 
     # Node limits: config.json -> "cluster" (env wins). Automatic verification
     # concurrency unless set explicitly (R2/R3).
@@ -1431,7 +1266,9 @@ def _main_impl():
         cfg=CONFIG, secure=bool(_SECURE_TRANSPORT), bind=MASTER_BIND,
         loopback_hosts=guards.LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
         args=args, password=_master_password,
-        quarantine_sweep=_quarantine_sweep, load_id_set=_load_id_set,
+        quarantine_sweep=functools.partial(
+            block_assembly.quarantine_sweep, CONFIG, QUARANTINE_TTL_DAYS),
+        load_id_set=_load_id_set,
         queue_lock=_STATE.task_queue_lock, sync_stage=_sync_stage)
     # Before anything else: without encryption we do not open to the network
     # (audit, H1).

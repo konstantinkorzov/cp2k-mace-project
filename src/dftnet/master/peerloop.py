@@ -416,3 +416,29 @@ def app_loop(**wiring) -> "PeerLoop":
     if _APP_LOOP is None:
         _APP_LOOP = PeerLoop(**wiring)
     return _APP_LOOP
+
+
+def collect_peers(cfg: dict, args: Any, env: Any = None) -> list[str]:
+    """The peer list of this run: config.json + --peer + MASTER_PEERS.
+
+    Normalised, deduplicated, without our own address, and netpolicy-checked:
+    a substituted peers.json must not point the node at a metadata or service
+    address (audit 19, L-05).
+    """
+    raw = list(cfg.get("peers") or [])
+    raw += list(getattr(args, "peer", None) or [])
+    raw += [p.strip() for p in (env or {}).get("MASTER_PEERS", "").split(",")
+            if p.strip()]
+    port = getattr(args, "port", 8000)
+    self_urls = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    out: list[str] = []
+    for p in raw:
+        p = peer_liveness.normalize(p)
+        if not p or p in out or p in self_urls:
+            continue
+        if not netpolicy.url_allowed(p):
+            log.event(f"[Master] ! peer {p} is forbidden by netpolicy - skipping",
+                      event="peer.forbidden", level="warn")
+            continue
+        out.append(p)
+    return out

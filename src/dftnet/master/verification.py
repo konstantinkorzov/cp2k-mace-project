@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import numpy as np
 
@@ -277,7 +277,7 @@ class Slots:
         self._sem = threading.BoundedSemaphore(self.limit)
 
     @contextlib.contextmanager
-    def take(self):
+    def take(self) -> Any:
         """Take a slot; if all are busy - `Busy` at once (no waiting)."""
         if not self._sem.acquire(blocking=False):
             raise Busy(f"master is busy verifying (at most {self.limit})")

@@ -624,3 +624,25 @@ def app_writer(**wiring) -> "BlockWriter":
     if _APP_WRITER is None:
         _APP_WRITER = BlockWriter(**wiring)
     return _APP_WRITER
+
+
+def quarantine_sweep(cfg: dict, ttl_days: float) -> int:
+    """Delete quarantine/<date>/ older than ttl_days.
+
+    Broken blocks are only needed to understand what went wrong; keeping them
+    on disk forever is pointless (audit 8, L2).
+    """
+    root = os.path.join(cfg.get("output_dir") or "", "quarantine")
+    if not root or not os.path.isdir(root):
+        return 0
+    cutoff = time.time() - float(ttl_days) * 86400
+    removed = 0
+    for name in os.listdir(root):
+        path = os.path.join(root, name)
+        try:
+            if os.path.isdir(path) and os.path.getmtime(path) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            pass
+    return removed

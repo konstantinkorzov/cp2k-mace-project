@@ -10,10 +10,14 @@ import json
 import re
 import traceback
 
+import numpy as np
+
 from .. import chain as chain_mod
 from ..core import log
 from ..core import reasons as rc
-from . import acceptance
+from ..protocol import consensus
+from . import acceptance, verification
+from . import geometry as master_geometry
 
 
 def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
@@ -329,3 +333,89 @@ def tx_shape_problem(tx: dict, *, tr, trf) -> str | None:
         if policy_problems:
             return policy_problems[0]
     return None
+
+
+def ready_binding(payload: dict, sid: str, *, cfg: dict, chain, stage_now,
+                  tr, trf) -> tuple:
+    """Bind a ready result to the chain head (work is (prev_id, nonce)).
+
+    Work in this network is the pair (prev_id, nonce): it uniquely defines the
+    geometry via seed(prev_id, nonce). A ready frame is checked by the same
+    rules as our own block: prev_id == master head, n_atoms by schedule,
+    geometry == Generate(seed(prev_id, nonce)).
+
+    Returns (issued, task_data, reason, code): `issued` is the reference for
+    verify_state_payload, so the further checks are the normal path.
+    """
+    prev_id = str(payload.get("prev_id") or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", prev_id):
+        return None, None, tr("no prev_id (64 hex) in the ready result"), \
+            rc.INVALID_PAYLOAD
+    raw_nonce = payload.get("nonce")
+    if isinstance(raw_nonce, bool) or not isinstance(raw_nonce, (int, str)):
+        return None, None, tr("no nonce in the ready result"), \
+            rc.INVALID_PAYLOAD
+    try:
+        nonce = int(raw_nonce)
+    except (TypeError, ValueError):
+        return None, None, tr("no nonce in the ready result"), \
+            rc.INVALID_PAYLOAD
+    if not 0 <= nonce < (1 << 64):
+        return None, None, tr("nonce is outside the uint64 range"), \
+            rc.INVALID_PAYLOAD
+    try:
+        n_atoms = int(payload.get("n_atoms") or 0)
+    except (TypeError, ValueError):
+        return None, None, tr("n_atoms is not a number"), \
+            rc.INVALID_PAYLOAD
+    if not 1 <= n_atoms <= consensus.MAX_TASK_ATOMS:
+        return None, None, trf("n_atoms {n} is outside the range 1..{max}",
+                               n=n_atoms, max=consensus.MAX_TASK_ATOMS), \
+            rc.N_ATOMS_OUT_OF_RANGE
+    # Dimension comes from height (consensus v6), not from the request body: the
+    # worker sends geometry, and which one the network expects is decided by height.
+    dim = consensus.dim_for_height(
+        chain.next_seq(cfg["output_dir"]) - 1,
+        cfg.get("atom_diameter"), int(cfg.get("formula_size") or 1),
+        n_atoms=stage_now()["n_atoms"])
+    geometry = payload.get("geometry")
+    if not geometry:
+        return None, None, tr("no geometry in the ready result"), \
+            rc.INVALID_PAYLOAD
+    if len(geometry) != n_atoms:
+        return None, None, tr("geometry does not match n_atoms"), \
+            rc.GEOMETRY_MISMATCH
+    stale = verification.stale_reason(cfg, n_atoms, trf=trf)
+    if stale:
+        return None, None, stale, rc.STALE_TASK
+
+    tip = chain.previous_hash(cfg["output_dir"],
+                              chain.next_seq(cfg["output_dir"]))
+    if prev_id != tip:
+        return None, None, tr("prev_id does not match the master head: work "
+                              "for an old head - look for a master with this "
+                              "head"), rc.HEAD_MISMATCH
+
+    try:
+        issued = master_geometry.issue_geometry(
+            {"n_atoms": n_atoms, "dim": dim, "nonce": nonce},
+            cfg["output_dir"], cfg)
+    except Exception as e:  # noqa: BLE001
+        return None, None, trf("geometry for (prev_id, nonce) cannot be "
+                               "built: {err}", err=e), rc.GEOMETRY_MISMATCH
+
+    try:
+        coords = np.asarray(geometry, dtype=np.float64)
+    except (TypeError, ValueError):
+        return None, None, tr("geometry cannot be converted to numbers"), \
+            rc.GEOMETRY_MISMATCH
+    same, why = verification.same_geometry(coords, payload.get("species"), issued,
+                                           trf=trf)
+    if not same:
+        return None, None, trf("the ready frame is not from "
+                               "seed(prev_id, nonce): {why}", why=why), \
+            rc.GEOMETRY_MISMATCH
+
+    task_data = {"struct_id": sid, "task_index": -1, "n_atoms": n_atoms,
+                 "dim": dim, "attempts": 0, "_nonce": nonce}
+    return issued, task_data, None, rc.OK

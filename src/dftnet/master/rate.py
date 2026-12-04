@@ -99,3 +99,59 @@ def bytes_ok(kind: str, ip: str, size: int,
             return False
         _BYTES[(kind, ip)] = (used + size, now)
         return True
+
+
+class Window:
+    """At most one call per (kind, key) in `interval` seconds.
+
+    Different from the token buckets above: this one is per worker/task pair
+    (`kind`, `key`), protects the routes from a worker that retries in a loop,
+    and keeps at most `max_entries` pairs (audit 11, F-10).
+    """
+
+    def __init__(self, max_entries: int = 10_000, ttl: float = 600.0) -> None:
+        self.max_entries = int(max_entries)
+        self.ttl = float(ttl)
+        self._lock = threading.Lock()
+        self._hits: dict[tuple[str, str], float] = {}
+
+    @property
+    def hits(self) -> dict[tuple[str, str], float]:
+        """The live book (diagnostics and tests)."""
+        return self._hits
+
+    def reset(self) -> None:
+        """Forget every pair (tests and manual diagnostics)."""
+        with self._lock:
+            self._hits.clear()
+
+    def check(self, kind: str, key: str, interval: float) -> float:
+        """Seconds to wait (0 when the call may go); charges the call."""
+        now = time.time()
+        with self._lock:
+            prev = self._hits.get((kind, key))
+            if prev is not None:
+                wait = interval - (now - prev)
+                if wait > 0:
+                    return wait
+            self._hits[(kind, key)] = now
+            if len(self._hits) > self.max_entries:
+                # Workers are forgotten while (kind, key) remain: clean old
+                # entries, then evict the oldest (audit 11, F-10).
+                for k, when in list(self._hits.items()):
+                    if now - when > self.ttl:
+                        self._hits.pop(k, None)
+                while len(self._hits) > self.max_entries:
+                    self._hits.pop(next(iter(self._hits)))
+        return 0.0
+
+
+_APP_WINDOW: "Window | None" = None
+
+
+def app_window(**wiring) -> "Window":
+    """The single per-worker rate window of this master."""
+    global _APP_WINDOW
+    if _APP_WINDOW is None:
+        _APP_WINDOW = Window(**wiring)
+    return _APP_WINDOW
