@@ -1,5 +1,26 @@
 # TODO
 
+## 5. Выбор конкурирующих веток по работе, а не по длине (2026-12-03/04)
+
+Политика узла, а не правило валидности блока: консенсус не менялся, версия
+блока не поднималась. Правило: ветка стоит столько работы, сколько в ней
+физики и времени, а не сколько в ней блоков.
+
+Сделано (HEAD 040f40f):
+- [x] `dftnet/master/forks.py` (394): кандидаты хранятся только заголовками;
+      работа блока = `n_atoms^3 * clamp(created_at - prev_created_at, 1, 1200)`;
+      при равенстве работы остаётся first-seen; чужой `chain_id` — не ветка;
+      лимиты 8 веток / 64 заголовка / 24 ч TTL / 1 МиБ файла.
+- [x] `master/sync.py`: равновысотные форки сравниваются; лёгкая ветка не
+      качается; `reorg_locked` принимает `branch_work` и может принять более
+      короткую, но тяжёлую ветку; глубина форка ≤ 64.
+- [x] `master/peer_http.fetch_header`, `GET /chain/header/{seq}` и
+      `GET /chain/forks` (только заголовки, кандидат никогда не выдаётся как
+      блок цепи); панель — Master → «Конкурирующие ветки» → «Показать ветки»
+      (по умолчанию скрыто).
+- [ ] Живая двухузловая проба выбора веток (A/B/C/D из брифа 2026-12-04) —
+      результат ниже в разделе 5.1.
+
 ## 4. Консенсус: время в блоке и адаптивное число атомов (обсуждение)
 
 Требования владельца (2026-12-02): делать **после** рефакторинга, сейчас только
@@ -481,7 +502,7 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
 | `src/master/main.py` | 0 | готово |
 | `test/test_zero_trust.py` | 1 | переведён; осталась только русская строка-заголовок в `doc/ru/FORMAT.md` (данные). «Иглы» заменены кодами русских сообщений (`не та`, `диапазона`, `голов`, `квота`, `сумма`, `ветка`, `расходится`, `на узел`/`на IP`, `полон`, `дороже`, `адрес должен быть 64 hex`, `без адреса`) — их заменяют коды причин |
 | `index.ejs` | 0 | готово: английские ключи, `T()`/`t()`, `src/webserver/i18n.js`, cookie `lang` |
-| `test/check_project.py` | 0 | готово: английские сообщения; `PASS=16` |
+| `test/check_project.py` | 0 | готово: английские сообщения; `PASS=26` |
 | `test/attack_suite.py` | 0 | готово: английские метки; `21/21` |
 | `doc/*` | 0 | готово: `README` (en) + `README_RU`, `WHITEPAPER`, `AUDIT_PROMPT`, `AUDIT` (en summary + ru история), `MEASUREMENTS`, `PUBLISHING`, `FORMAT` (в `doc/en` и `doc/ru`) |
 
@@ -533,8 +554,9 @@ docker exec netA python3 /tmp/status.py    # /chain/height на A
   `EN | RU` в шапке, выбор в cookie `lang` (HttpOnly, SameSite=Lax, год), на
   сервере — `res.locals.T`, в браузере — `t()` и встроенный каталог;
   строки динамики строятся через `t('...', {vars})`.
-- Осталось: перевести правила/подсказки `check_project.py` и `attack_suite.py`;
-  строки панели (`index.ejs`, `login.ejs`, `password.ejs`) уже в каталоге.
+- Сделано: `check_project.py` и `attack_suite.py` переведены (0 кириллических
+  строк, проверено на HEAD 040f40f); строки панели (`index.ejs`, `login.ejs`,
+  `password.ejs`) в каталоге.
 - CLI: `--lang` и `CP2K_LANG`.
 - Обозначения (`Å`, `μB`, `eV`) не переводим.
 
@@ -627,7 +649,7 @@ src/entrypoints/     # тонкие запускалки
 - S3. `wallet/` (store, операции, CLI, веб-адаптер). **Сделано:** `dftnet/wallet/{store,core,web}.py`; `src/wallet/{wallet,webwallet}.py` — тонкие точки входа CLI; тесты зелёные.
 - S4. `worker/` (client, runner, cp2k, wfn). **Сделано:** `dftnet/worker/{cp2k,wfn,runner,stub}.py`, `dftnet/core/{elements,identity,netpolicy,paths}.py`, транспорт `dftnet/transport/{secure,http,client}.py`, `write_block` в `chain/blocks.py`; `src/worker/*.py` — тонкие точки входа.
 - S5. `master/`: geometry → quotas → mempool → blobs → workers → taskqueue. **Сделано:** `peer_budget`, `quotas`, `state_quota`, `state` (AppState: очереди, реестры, локи, ready-дедуп), `mempool` (хранение, дебаунс-запись, выбор пачки по комиссии, prune), `blobs` (учёт used/pending, GC), `workers` (сессии, регистрация, вытеснение, забывание), `taskqueue` (стадии, записи задач, конфиг для воркера, `TaskQueue.sync_stage`/`refill`), `geometry` (геометрия по seed(prev_id, nonce), повторы и сдвиг), `tasks` (лизы, попытки, мягкие отказы, баны); `main.py` 6219 → 5673 строки; шимы в корне `src/` и фасад `chain.py` удалены. **S5 закрыт.**
-- S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli. **Сделано частично:** `states` (загруженные state-файлы), `blocks` (coinbase/эмиссия, dft.json, подготовка блоба, проверки цепочки, карантин, `write_verified_block`); `main.py` 5576 → 5463 строки. Осталось: acceptance, sync/peers, routes, app/cli.
+- S6. `master/`: blocks/acceptance → sync/peers/transport → routes → app/cli. **Сделано:** `states`, `blocks`, `acceptance`, `sync` (включая трёхпроходный реорг и выбор веток), `peers`, `forks`, `gossip`, все роуты (`dftnet/master/http/*_routes.py`) и сборка приложения (`dftnet/master/http/app.py`). **Осталось толькo CLI/запуск:** `get_args()` (`argparse`) и `uvicorn.run(app, ...)` всё ещё в `src/master/main.py` (2363 строки); `src/master/master-cli.py` — админ-консоль, а не запускалка.
 - S7. `panel/`: server, routes, views (без изменения поведения).
 - S8. entrypoints/ и удаление старых монолитов.
 - S9. Тест границ: запрет циклов импорта, лимит размера файла, `import core` только вниз.
@@ -652,7 +674,7 @@ src/entrypoints/     # тонкие запускалки
   приложения. Целевой размер ≤ 1500 строк **снят решением владельца
   (2026-12-03)**: оставшееся — проводка (декораторы держат `app`, контексты,
   лямбды лимитов), и гоняться за числом в ущерб читаемости не нужно. Действует
-  ratchet «`main.py` не растёт» (baseline 2382) и «новая логика — сразу в модуле».
+  ratchet «`main.py` не растёт» (baseline 2377, факт 2363) и «новая логика — сразу в модуле».
 - Тесты проверяют поведение через публичный API/файлы/HTTP, а не приватные поля
   `main`. Приватные имена в тестах — только через модуль, который их определяет.
 - Новая логика сразу пишется в модуле; `main` не получает новых обёрток.
@@ -693,9 +715,12 @@ src/entrypoints/     # тонкие запускалки
       `_check_runtime`, `_start_background_threads`,
       `_compute_e_isolated_atom`, `_prepare_tasks`; чистые части —
       `blocks.check_chain_integrity` и `blocks.isolated_atom_energy`.
-      Осталось из P1 здесь: перенос module-level FastAPI-приложения в `app.py`
-      и аргументов в `cli.py` (без контекста не режется — роуты держат
-      декораторы на `app`).
+      Осталось из P1 здесь (единственный незакрытый кусок, он же остаток S6):
+      вынести CLI/запуск из `main.py` — `get_args()` (`argparse`) и
+      `uvicorn.run(app, ...)`. Module-level приложение уже живёт в
+      `dftnet/master/http/app.py`; `src/master/master-cli.py` — это НЕ
+      запускалка, а админ-консоль (`status`/`queue`/`config`/`pause` через
+      admin API), поэтому пункт остаётся открытым.
 - [x] `load_config` (107→0, вынесен) → `dftnet/master/config_load.py`
       (**сделано**, коммит e719b4e, baseline 2703fe8): модуль получает уже
       прочитанный `Config` и заполняет производные значения/пути;
@@ -705,7 +730,8 @@ src/entrypoints/     # тонкие запускалки
       атомарный rename, откат при ошибке), ответы — `UploadTooLarge`/`UploadEmpty`.
       В маршруте остались билеты/loopback, арифметика квот и `_incoming_sweep`.
 - Итог P1: все перечисленные функции ≤ 150. Цель `main.py ≤ 1500` снята
-      (2026-12-03): остаток — проводка, ratchet держит «не растёт» (2382).
+      (2026-12-03): остаток — проводка, ratchet держит «не растёт» (baseline
+      2377, факт 2363).
 - Критерий: ни одна функция > 150 строк; `main.py` не растёт (ratchet).
 
 **P2. Явный контекст вместо длинных подписей.**
@@ -742,21 +768,24 @@ src/entrypoints/     # тонкие запускалки
       pydantic/mace/ase/etc., проект импортируется из `src` (и `src/master` для
       `import main`); `config.json`, `elements.json`, `locales` читаются на месте.
       Выигрыш — один источник правды, а не скорость (17–18 с в обоих вариантах).
-- [ ] Разбить крупные модули: `worker/cp2k.py` (1659, было 1958),
-      `worker/runner.py` (993, было 1092), `chain/index.py` (660, было 794),
-      `wallet/core.py` (672), `wallet/web.py` (656). Сделано: наблюдаемые
-      (`PROPS_VERSION`, парсеры лога, `collect_physical_props`) →
-      `worker/observables.py`; поиск живых мастеров и gossip →
-      `worker/masters.py` (HTTP-клиент передаётся аргументом, глобальный
-      `CLIENT` остался в runner); ленивый UTXO-вид → `chain/utxo.py`.
-      `cp2k` и `chain.index` реэкспортируют публичные имена.
+- [x] Разбить крупные модули (**сделано**; числа — `wc -l` на HEAD 040f40f):
+      `worker/cp2k.py` 430 (было 1739) + `cp2k_input.py` 492, `cp2k_run.py`
+      337, `cp2k_log.py` 343, `cp2k_verify.py` 282, `observables.py` 321;
+      `worker/runner.py` 671 (было 1006) + `client.py` 372;
+      `chain/index.py` 330 (было 659) + `index_db.py` 163, `index_utxo.py` 205;
+      `wallet/core.py` 453 (было 698) + `scan.py` 200, `views.py` 156;
+      `wallet/web.py` 494 (было 673) + `remote.py` 131.
+      `cp2k` и `chain.index` реэкспортируют публичные имена, поэтому старые
+      вызовы живы; ни один файл этих кластеров больше не держит всё в себе.
 - [x] Кадровый конвейер в модуле (**сделано**, коммит 90ba3ac):
       `dftnet/master/frames.py` — `geometry_key`, `rebuild_aggregate`,
       `export_from_chain`; тесты зовут его напрямую; `main` 4557 строк.
 
-**Baseline на 2026-12-02** (ratchet от этих чисел): `main.py` 3042 строки,
-0 функций > 150 строк, 9 алиасов, 20 обёрток, докстринги 100%, аннотации 70%.
-Тесты держат ~150 имён `main.X`, проверок — 898. Все роуты вынесены:
+**Baseline на 2026-12-04** (ratchet от этих чисел, HEAD 040f40f): `main.py`
+2363 строки (baseline 2377), 0 функций > 150 (max 80), 9 алиасов, 18 обёрток,
+докстринги 100%, аннотации 70%. Тестовая поверхность — 100 имён `main.X` /
+232 ссылки; проверок в `test_zero_trust` — 1004/1004, `test_audit_repro` —
+33/33, `check_project --no-cp2k` — PASS=26. Все роуты вынесены:
 `admin_routes.py`, `chain_routes.py`, `worker_routes.py`, `session_routes.py`,
 `task_routes.py`, `submit_routes.py` (+ `guards.py`); модели и app — в `app.py`;
 логика — в `dftnet/master/*`, лимиты узла — в `master/policy.py`.
@@ -809,9 +838,10 @@ src/entrypoints/     # тонкие запускалки
 
 ### 2.6. Как продолжить (для человека и агента)
 
-Состояние на 2026-12-01: все проверки зелёные, дерево чистое.
-`test_zero_trust` 889/889, `attack_suite` 21/21, `test_secure` 15/15,
-`test_imports` 5/5, `check_project --no-cp2k` PASS=16 (включает ratchet).
+Состояние на 2026-12-04 (HEAD 040f40f): все проверки зелёные, дерево чистое.
+`test_zero_trust` 1004/1004, `test_audit_repro` 33/33, `attack_suite` 21/21,
+`test_secure` 15/15, `test_imports` 5/5, `test_architecture` PASS
+(`main_lines` 2363, 9 алиасов, 18 обёрток), `check_project --no-cp2k` PASS=26.
 
 Порядок первого захода в новой сессии:
 1. Прочитать `doc/en/ARCHITECTURE.md` (или `ru`) — карта «где что менять».
