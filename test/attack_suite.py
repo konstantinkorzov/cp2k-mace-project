@@ -224,7 +224,7 @@ def test_coinbase_maturity_policy():
         # A coinbase needs COINBASE_MATURITY (the message says "not confirmed");
         # with confirmations=0 there is no such message for an ordinary input.
         check("coinbase spent in its own block (height=1)",
-              (not ok) and any("is not confirmed (1" in str(p) for p in probs),
+              (not ok) and rc.has_code(probs, rc.TX_UNCONFIRMED),
               str(probs[:2]), attack=True)
         # maturity is a consensus constant, not a config setting
         check("coinbase maturity is fixed by the protocol",
@@ -333,7 +333,7 @@ def test_rewrite_history_needs_work():
 
         v = chain.verify_chain(d, "Cu")
         check("hashes rewritten but not DFT -> geometry does not match",
-              (not v["ok"]) and any("does not follow from seed" in p for p in v["problems"]),
+              (not v["ok"]) and rc.has_code(v["problems"], rc.BLOCK_GEOMETRY),
               v["problems"][:3])
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)

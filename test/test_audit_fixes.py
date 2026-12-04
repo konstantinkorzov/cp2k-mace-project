@@ -21,6 +21,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 from mace_pipeline.light import client as light  # noqa: E402
 
 from dftnet import chain  # noqa: E402
+from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.core.elements import chemistry_for  # noqa: E402
 from dftnet.protocol import consensus, crypto  # noqa: E402
 from dftnet.protocol.block import format_block_time  # noqa: E402
@@ -199,7 +200,7 @@ def m01(tmp):
     check("M-01: the transfer passes on its own chain", ok_a, pr_a[:2])
     ok_b, pr_b = chain.validate_tx(tx, b, height=2, confirmations=0)
     check("M-01: the same signed transfer is rejected on the other chain",
-          (not ok_b) and any("another chain" in p for p in pr_b), pr_b[:2])
+          (not ok_b) and rc.has_code(pr_b, rc.TX_CHAIN), pr_b[:2])
     check("M-01: and it does not pass through the block gate",
           bool(chain._check_txs([chain.make_coinbase(2, addr), tx], {}, "t",
                                  height=2, n_atoms=2, chain_id=id_b)[1]))
@@ -207,7 +208,7 @@ def m01(tmp):
     # A block of chain A is not a block of chain B (a peer cannot append it).
     v = chain.verify_block(b, chain.list_blocks(a)[0]["path"], expected_seq=2)
     check("M-01: the block gate refuses a block of another chain",
-          (not v["ok"]) and any("chain_id" in p for p in v["problems"]),
+          (not v["ok"]) and rc.has_code(v["problems"], rc.BLOCK_CHAIN_ID),
           v["problems"][:2])
 
     # Assembling a block of chain B with a transaction of chain A is refused

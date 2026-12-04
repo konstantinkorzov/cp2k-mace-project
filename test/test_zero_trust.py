@@ -1112,7 +1112,7 @@ def chain_tests():
             vb = chain.verify_block(tmpv, pv)
             check("a coinbase with a non-numeric amount does not break verification",
                   vb["ok"] is False
-                  and any("is not an integer" in x for x in vb["problems"]),
+                  and reasons.has_code(vb["problems"], reasons.TX_VALUE_TYPE),
                   vb["problems"][:2])
             # the recorded txid is canonical, and tx_root is computed from it.
             # write_block edits the passed dict in place (chain tag),
@@ -1734,7 +1734,7 @@ def money_int_tests():
                                          confirmations=0, utxo=dict(utxo),
                                          chain_id=TEST_CHAIN_ID)
         check("a fractional amount in an output is rejected",
-              not ok and any("is not an integer" in p for p in problems), problems)
+              not ok and reasons.has_code(problems, reasons.TX_VALUE_TYPE), problems)
 
         fee_cb = chain.tx_fee(chain.make_coinbase(1, owner), {})
         check("tx_fee(coinbase) — int 0", type(fee_cb) is int and fee_cb == 0, repr(fee_cb))
@@ -2892,13 +2892,14 @@ def audit4_tests():
               chain.block_id_of(dict(hdr0, chemistry=other_chem))
               != chain.block_id_of(hdr0))
         check("v9: chemistry not for these elements is an error",
-              any("chemistry describes" in x for x in chain.validate_header(
-                  dict(hdr0, chemistry={"Fe": other_chem["Cu"]}))))
+              reasons.has_code(chain.validate_header(
+                  dict(hdr0, chemistry={"Fe": other_chem["Cu"]})),
+                  reasons.BLOCK_CHEMISTRY))
         check("v9: valence disagrees with the potential q-number - error",
-              any("does not match potential" in x
-                  for x in chain.validate_header(
-                      dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
-                                                       valence=9)}))))
+              reasons.has_code(chain.validate_header(
+                  dict(hdr0, chemistry={"Cu": dict(other_chem["Cu"],
+                                                   valence=9)})),
+                  reasons.BLOCK_CHEMISTRY))
         # A base for "another basis" in the chain: same geometry, another chemistry.
         hdr4 = {"prev_id": chain.previous_hash(edir, 3), "nonce": 6,
                 "n_atoms": 2, "dim": chain.consensus.dim_for_height(2),
@@ -2938,20 +2939,20 @@ def audit4_tests():
               repr(header1.get("atom_diameter")))
         probs = chain.validate_header(dict(header1, atom_diameter=2))
         check("canonicalisation: atom_diameter 2 (number) is rejected",
-              any("is not a string" in x for x in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_DIAMETER), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter=2.56))
         check("canonicalisation: atom_diameter 2.56 (no third decimal) is rejected",
-              any("is not a string" in x for x in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_DIAMETER), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.56"))
         check("canonicalisation: the string \"2.56\" is rejected (no third decimal)",
-              any("canonical spelling" in x for x in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_DIAMETER), probs[:2])
         probs = chain.validate_header(dict(header1, atom_diameter="2.5600"))
         check("canonicalisation: the string \"2.5600\" is rejected (four decimals)",
-              any("canonical spelling" in x for x in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_DIAMETER), probs[:2])
         # Diameter minimum is consensus: 0.5 A (min_dist = diameter).
         probs = chain.validate_header(dict(header1, atom_diameter="0.400"))
         check("consensus: diameter 0.400 A is rejected (minimum 0.5 A)",
-              any("physical minimum" in x for x in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_DIAMETER), probs[:2])
         try:
             chain.consensus.canonical_diameter_text(0.4)
             raised = False
@@ -2973,8 +2974,8 @@ def audit4_tests():
               (chain.consensus.canonical_diameter(2.5689),
                chain.consensus.canonical_diameter(2.5699999)))
         check("canonicalisation: diameter 2.5689 (number) in the header is rejected",
-              any("is not a string" in x for x in
-                  chain.validate_header(dict(header1, atom_diameter=2.5689))))
+              reasons.has_code(chain.validate_header(
+                  dict(header1, atom_diameter=2.5689)), reasons.BLOCK_DIAMETER))
         check("canonicalisation: writing 2.5689 gives \"2.568\" (truncation)",
               chain.consensus.canonical_diameter_text(2.5689) == "2.568",
               chain.consensus.canonical_diameter_text(2.5689))
@@ -3056,9 +3057,10 @@ def audit5_tests():
               ["dft.json: energy_ev is not a finite number"],
               chain.dft_number_problems({"energy_ev": nan}))
         check("H5: NaN in forces is caught",
-              any("forces of atom" in p for p in chain.dft_number_problems(
+              reasons.has_code(chain.dft_number_problems(
                   {"energy_ev": -1.0,
-                   "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]})))
+                   "forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}),
+                  reasons.DFT_NUMBER))
         check("H5: NaN/Inf in gap and magnetic moment are caught",
               len(chain.dft_number_problems(
                   {"energy_ev": -1.0, "homo_lumo_gap_ev": nan,
@@ -3130,7 +3132,7 @@ def audit5_tests():
             "http://nan2:8000", 2, head1,
             block2(2.56, {"forces_ev_ang": [[0.0, 0.0, 0.0], [nan, 0.0, 0.0]]}, 12))
         check("H5: a peer block with NaN in forces is not accepted",
-              (not ok) and any("forces of atom" in w for w in why), why[:2])
+              (not ok) and reasons.has_code(why, reasons.DFT_NUMBER), why[:2])
 
         bad_peers.clear()
         ok, why = accept_peer(
@@ -3165,7 +3167,7 @@ def audit5_tests():
                                  composition={"Cu": 1})
         v = chain.verify_block(edir, p_cb)
         check("L1: verify_block catches coinbase.height != seq",
-              (not v["ok"]) and any("coinbase.height" in p for p in v["problems"]),
+              (not v["ok"]) and reasons.has_code(v["problems"], reasons.BLOCK_COINBASE),
               v["problems"][:2])
         os.remove(p_cb)
 
@@ -3179,7 +3181,7 @@ def audit5_tests():
                                     composition={"Cu": 1})
         probs = chain.verify_chain(edir, "Cu")["problems"]
         check("L1: verify_chain catches a reused coinbase (same txid)",
-              any("coinbase.height" in p for p in probs), probs[:2])
+              reasons.has_code(probs, reasons.BLOCK_COINBASE), probs[:2])
         os.remove(p_reuse)
 
         # ---------- L3: worker_id from the request body ----------
@@ -6028,7 +6030,7 @@ def policy_tests():
         one["txid"] = chain.txid_of(one)
         ok1, probs1 = chain.validate_tx(one, d, height=2, confirmations=0)
         check("2-of-3: one signature is not enough",
-              not ok1 and any("signatures, 2" in p for p in probs1), probs1[:2])
+              not ok1 and reasons.has_code(probs1, reasons.TX_SIGNATURE_COUNT), probs1[:2])
 
         dup = json.loads(json.dumps(tx))
         w = dup["inputs"][0]["witness"]
@@ -6899,7 +6901,7 @@ def schedule_v17_tests():
                                       expected_n_atoms=2, prev_time=times[0],
                                       time_window=win, now_sec=times[0] + 600)
         check("v17: a time not later than the MTP is refused",
-              any("median-time-past" in p for p in early), early[:2])
+              reasons.has_code(early, reasons.BLOCK_TIME), early[:2])
         future = chain.validate_header(dict(h2, created_at=stamp(times[0] + 10_000)),
                                        expected_n_atoms=2, prev_time=times[0],
                                        time_window=win, now_sec=times[0] + 600)

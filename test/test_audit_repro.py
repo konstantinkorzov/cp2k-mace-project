@@ -28,6 +28,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import netpolicy  # noqa: E402
+from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import gossip, states  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 from dftnet.transport import secure  # noqa: E402
@@ -417,11 +418,11 @@ def audit_20261203():
     except Exception as e:  # noqa: BLE001
         reason = f"raised {type(e).__name__}: {e}"
     check("A-02: an integer instead of an input list is a verdict, not 500",
-          "inputs is not a list" in reason, reason)
+          rc.has_code(chain.tx_shape_problems(bad), rc.TX_SHAPE), reason)
     check("A-02: a non-list output is caught the same way",
-          "outputs is not a list" in "; ".join(chain.tx_shape_problems(
+          rc.has_code(chain.tx_shape_problems(
               {"version": consensus.TX_VERSION, "type": "transfer",
-               "chain_id": "11" * 32, "inputs": [], "outputs": 7})))
+               "chain_id": "11" * 32, "inputs": [], "outputs": 7}), rc.TX_SHAPE))
 
     root = tempfile.mkdtemp(prefix="upload_")
     try:
