@@ -7578,21 +7578,32 @@ def join_tests():
                     bad_peers=_Bad(), observe_fork=None)
 
             fresh = {"element": "Cu", "output_dir": tmp,
-                     "chain_id": "b" * 64, "chain_id_pinned": False}
+                     "chain_id": "b" * 64, "chain_id_pinned": False,
+                     "bootstrap_peers": ["http://peer"]}
             res = run(fresh)
-            check("join: an empty unpinned chain adopts the peer's id",
+            check("join: an empty unpinned chain adopts the operator's peer id",
                   fresh["chain_id"] == "a" * 64 and not res.get("ignored"),
                   fresh["chain_id"])
 
+            stranger = {"element": "Cu", "output_dir": tmp,
+                        "chain_id": "b" * 64, "chain_id_pinned": False,
+                        "bootstrap_peers": ["http://other"]}
+            res = run(stranger)
+            check("join: a peer from gossip cannot define the identity",
+                  stranger["chain_id"] == "b" * 64 and res.get("ignored"),
+                  res.get("errors"))
+
             pinned = {"element": "Cu", "output_dir": tmp,
-                      "chain_id": "b" * 64, "chain_id_pinned": True}
+                      "chain_id": "b" * 64, "chain_id_pinned": True,
+                      "bootstrap_peers": ["http://peer"]}
             res = run(pinned)
             check("join: a pinned id refuses a foreign chain",
                   pinned["chain_id"] == "b" * 64 and res.get("ignored"),
                   res.get("errors"))
 
             busy = {"element": "Cu", "output_dir": tmp,
-                    "chain_id": "b" * 64, "chain_id_pinned": False}
+                    "chain_id": "b" * 64, "chain_id_pinned": False,
+                    "bootstrap_peers": ["http://peer"]}
             res = run(busy, local=(2, "d" * 64))
             check("join: a chain with blocks refuses a foreign id",
                   busy["chain_id"] == "b" * 64 and res.get("ignored"),

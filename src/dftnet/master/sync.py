@@ -16,6 +16,7 @@ from ..core import log
 from ..core import reasons as rc
 from . import blobs as blobs_mod
 from . import forks, frames, peer_budget, peer_http, reorg
+from .peers import normalize as normalize_peer
 
 
 def is_fork_conflict(text: str) -> bool:
@@ -192,7 +193,8 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
             "accepted": accepted}
 
 
-def may_adopt_chain_id(cfg: dict, local: int, remote: int, peer_id) -> bool:
+def may_adopt_chain_id(cfg: dict, local: int, remote: int, peer_id,
+                       peer: str = "") -> bool:
     """May an EMPTY, unpinned chain take the identity of the peer's block 1?
 
     `chain_id` is not derivable from consensus data (two honest chains of one
@@ -200,13 +202,22 @@ def may_adopt_chain_id(cfg: dict, local: int, remote: int, peer_id) -> bool:
     from the network or from `config.json`. Refusing on an empty chain made
     `--peer` alone useless; adopting it is safe there: there is no history,
     no coins and no block to rebrand, and the caller writes block 1 only after
-    the usual recomputation. A PINNED id or any block on disk still refuses a
-    foreign chain (`sync.foreign_chain`).
+    the usual recomputation.
+
+    Only an OPERATOR-configured peer may define the identity (config.json,
+    `--peer`, MASTER_PEERS). An address learned via gossip, suggested by a
+    worker or added in the panel could otherwise capture a new node: serve a
+    short chain with a fresh id, and the node then refuses the real network
+    (`sync.foreign_chain`) forever. A PINNED id or any block on disk also
+    refuses a foreign chain.
     """
-    return (local == 0 and remote > 0
+    if not (local == 0 and remote > 0
             and chain_handle.chain_id(cfg["output_dir"]) is None
             and not cfg.get("chain_id_pinned")
-            and chain_handle.is_chain_id(peer_id))
+            and chain_handle.is_chain_id(peer_id)):
+        return False
+    trusted = {normalize_peer(p) for p in cfg.get("bootstrap_peers") or []}
+    return normalize_peer(peer) in trusted
 
 
 def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
@@ -240,7 +251,7 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     local_id = chain_handle.chain_id(cfg["output_dir"]) or cfg.get("chain_id")
     peer_id = str(info.get("chain_id") or "")
     if peer_id and local_id and peer_id != local_id:
-        if may_adopt_chain_id(cfg, local, remote, peer_id):
+        if may_adopt_chain_id(cfg, local, remote, peer_id, peer):
             log.event(f"[Sync] {peer}: our chain is empty and not pinned - "
                       f"adopting its identity {peer_id[:16]}... (block 1 of "
                       f"the peer defines the chain)",
@@ -248,8 +259,9 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             cfg["chain_id"] = peer_id
         else:
             log.event(f"[Sync] {peer}: another chain_id "
-                      f"({peer_id[:16]}...) - not a branch; pin chain_id in "
-                      f"config.json to join it",
+                      f"({peer_id[:16]}...) - not a branch; to join it pin "
+                      f"chain_id in config.json (only a configured peer, "
+                      f"--peer or config.json, may define a new chain)",
                       event="sync.foreign_chain", level="info", peer=peer)
             return {"ok": True, "accepted": 0, "ignored": True,
                     "errors": [f"{peer}: another chain identity - ignored"]}

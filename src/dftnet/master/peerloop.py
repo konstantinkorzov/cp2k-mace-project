@@ -424,7 +424,16 @@ def collect_peers(cfg: dict, args: Any, env: Any = None) -> list[str]:
     Normalised, deduplicated, without our own address, and netpolicy-checked:
     a substituted peers.json must not point the node at a metadata or service
     address (audit 19, L-05).
+
+    `cfg["bootstrap_peers"]` keeps only what the OPERATOR gave (config.json,
+    --peer, MASTER_PEERS): that is the list allowed to define the identity of
+    an empty chain. Addresses from peers.json (gossip, workers, the panel)
+    stay out of it.
     """
+    operator_raw = list(cfg.get("bootstrap_peers") or [])
+    operator_raw += list(getattr(args, "peer", None) or [])
+    operator_raw += [p.strip() for p in (env or {}).get("MASTER_PEERS", "").split(",")
+                     if p.strip()]
     raw = list(cfg.get("peers") or [])
     raw += list(getattr(args, "peer", None) or [])
     raw += [p.strip() for p in (env or {}).get("MASTER_PEERS", "").split(",")
@@ -441,4 +450,10 @@ def collect_peers(cfg: dict, args: Any, env: Any = None) -> list[str]:
                       event="peer.forbidden", level="warn")
             continue
         out.append(p)
+    trusted: list[str] = []
+    for p in operator_raw:
+        p = peer_liveness.normalize(p)
+        if p in out and p not in trusted:
+            trusted.append(p)
+    cfg["bootstrap_peers"] = trusted
     return out
