@@ -285,9 +285,10 @@ def list_files(root: str) -> list[dict]:
             doc = load(path)
         except WalletError:
             continue
+        hd_count = int((doc.get("hd") or {}).get("next_index") or 0)
         out.append({"name": str(doc.get("name") or entry), "path": path,
                     "created_at": str(doc.get("created_at") or ""),
-                    "keys": len(explicit_keys(doc))})
+                    "keys": hd_count + len(explicit_keys(doc))})
     return out
 
 
