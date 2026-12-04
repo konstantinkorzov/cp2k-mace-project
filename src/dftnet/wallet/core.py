@@ -458,6 +458,20 @@ def main():
                 sys.exit(2)
         elif args.send_to:
             policy = {"type": "p2pkh", "address": args.send_to}
+        if policy is not None and hasattr(wallet, "attach_policy_pq"):
+            def _attach(p):
+                """Add the policy PQ key to every m-of-n inside the policy."""
+                if not isinstance(p, dict):
+                    return p
+                if p.get("type") == "m_of_n":
+                    return wallet.attach_policy_pq(p)
+                if p.get("type") in ("timelock", "hashlock"):
+                    return dict(p, inner=_attach(p.get("inner")))
+                if p.get("type") == "or":
+                    return dict(p, branches=[_attach(b) for b in
+                                             p.get("branches") or []])
+                return p
+            policy = _attach(policy)
         if args.lock_until is not None:
             if policy is None:
                 print("FAIL --lock-until needs a recipient (--send-to or --multisig)",

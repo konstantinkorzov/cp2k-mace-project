@@ -165,6 +165,10 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
             entry = signer.pq_sign(addr, msg)
             if entry:
                 pq_entries[entry["key"]] = entry
+        if "pq_sha256" in policy and hasattr(signer, "policy_pq_sign"):
+            entry = signer.policy_pq_sign(policy, msg)
+            if entry:
+                pq_entries[entry["key"]] = entry
     if pq_entries:
         tx["pq"] = list(pq_entries.values())
     else:
@@ -365,7 +369,7 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     total_in = 0
     seen = set()
     bad_sigs = 0
-    commitments: set = set()
+    needs: list = []
     for i in inputs:
         if bad_sigs >= MAX_BAD_SIGNATURES:
             problems.append(rc.problem(
@@ -407,8 +411,8 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         policy = _policy_or_legacy(info)
         ed_key = witness_public_key(i)
         required = pq_needs(policy, i, ed_key)
-        commitments.update(required)
-        pq_key = (pq_key_for(tx, required[0][0], ed_key)
+        needs.extend(required)
+        pq_key = (pq_key_for(tx, required[0])
                   if required and ed_key is not None else None)
         w_problems, w_bad = witness_problems(policy, i, tid, height,
                                              pq_key=pq_key)
@@ -424,7 +428,7 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     if total_out <= 0:
         problems.append(rc.problem(rc.TX_SHAPE, "zero output sum"))
     # Hybrid spends: one ML-DSA signature per hybrid address, or none.
-    problems.extend(pq_problems(tx, commitments, tid))
+    problems.extend(pq_problems(tx, needs, tid))
     # Strict, no epsilon: sums are integers, no rounding allowance is possible.
     # It used to be 1e-8 - and the mempool accepted an input of 10^30 for an output of 10^30+1.
     if total_in < total_out:

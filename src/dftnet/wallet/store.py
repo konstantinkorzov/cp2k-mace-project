@@ -184,6 +184,40 @@ class Wallet:
             raise WalletError("the address has no PQ key (imported key)")
         return bytes.fromhex(self._derive(index)["pq_public_key"])
 
+    # ---- PQ of a policy this wallet coordinates (m-of-n) ----
+    @staticmethod
+    def policy_label(policy: dict) -> bytes:
+        """Canonical label of a policy: its JSON without the PQ commitment."""
+        body = {k: v for k, v in dict(policy or {}).items() if k != "pq_sha256"}
+        return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+
+    def policy_pq_key(self, policy: dict) -> dict:
+        """(pq seed, pq public key hex) of this wallet's policy key."""
+        seed = hd.policy_seed(self._seed(), self.policy_label(policy))
+        return {"seed": seed, "public_key": pq_sig.public_from_seed(seed).hex()}
+
+    def policy_pq_commitment(self, policy: dict) -> str:
+        """Commitment to put into the policy as `pq_sha256` (64 hex)."""
+        public = bytes.fromhex(self.policy_pq_key(policy)["public_key"])
+        return pq_sig.commitment(public).hex()
+
+    def attach_policy_pq(self, policy: dict) -> dict:
+        """Add `pq_sha256` to a policy created by this wallet (idempotent)."""
+        if isinstance(policy, dict) and "pq_sha256" not in policy:
+            policy["pq_sha256"] = self.policy_pq_commitment(policy)
+        return policy
+
+    def policy_pq_sign(self, policy: dict, message: bytes) -> dict | None:
+        """{key, signature} of the policy PQ key, when this wallet owns it."""
+        if not isinstance(policy, dict) or "pq_sha256" not in policy:
+            return None
+        key = self.policy_pq_key(policy)
+        public = bytes.fromhex(key["public_key"])
+        if pq_sig.commitment(public).hex() != str(policy["pq_sha256"]).lower():
+            return None
+        return {"key": key["public_key"],
+                "signature": pq_sig.sign(key["seed"], message).hex()}
+
     def pq_sign(self, address: str, message: bytes) -> dict | None:
         """{key, signature} of the second signature, or None for a v1 key."""
         index = self._index_of(address)

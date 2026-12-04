@@ -125,7 +125,7 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
             return [rc.problem(rc.TX_POLICY, "policy p2pkh: bad address checksum")]
         return []
     if kind == "m_of_n":
-        extra = set(policy) - {"type", "m", "keys"}
+        extra = set(policy) - {"type", "m", "keys", "pq_sha256"}
         if extra:
             return [rc.problem(rc.TX_POLICY,
                                f"policy m_of_n: extra fields {sorted(extra)}")]
@@ -149,6 +149,14 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
                 problems.append(rc.problem(rc.TX_POLICY,
                                            "policy m_of_n: duplicate key"))
             seen.add(key.lower())
+        if "pq_sha256" in policy:
+            commit = policy.get("pq_sha256")
+            if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{64}",
+                                                              commit):
+                problems.append(rc.problem(
+                    rc.TX_POLICY,
+                    "policy m_of_n: pq_sha256 must be 64 hex (the hash of the "
+                    "policy PQ key)"))
         return problems[:4]
     if kind == "timelock":
         extra = set(policy) - {"type", "not_before", "inner"}

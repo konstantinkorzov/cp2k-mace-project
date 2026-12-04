@@ -202,7 +202,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 f"{label}: {len(inputs)} inputs > {MAX_INPUTS_PER_TX}"))
             continue
         total_in = 0
-        commitments: set = set()
+        needs: list = []
         for i in inputs or []:
             if bad_sigs >= MAX_BAD_SIGNATURES:
                 problems.append(rc.problem(
@@ -234,8 +234,8 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
             policy = _policy_or_legacy(info)
             ed_key = witness_public_key(i)
             required = pq_needs(policy, i, ed_key)
-            commitments.update(required)
-            pq_key = (pq_key_for(tx, required[0][0], ed_key)
+            needs.extend(required)
+            pq_key = (pq_key_for(tx, required[0])
                       if required and ed_key is not None else None)
             w_problems, w_bad = witness_problems(policy, i, tid, height,
                                                  pq_key=pq_key)
@@ -244,7 +244,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                            f"input {key}: {p}") for p in w_problems]))
             bad_sigs += w_bad
 
-        problems.extend(_labelled(label, pq_problems(tx, commitments, tid)))
+        problems.extend(_labelled(label, pq_problems(tx, needs, tid)))
         total_out = sum_outputs(tx)
         if total_in < total_out:
             problems.append(rc.problem(

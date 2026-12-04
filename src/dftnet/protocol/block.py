@@ -568,13 +568,15 @@ def pq_shape_problems(pq_part) -> list[str]:
     return problems
 
 
-def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[tuple[str, bytes]]:
-    """Hybrid p2pkh addresses of the SATISFIED path: (v2 address, Ed25519 key).
+def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[dict]:
+    """PQ requirements of the SATISFIED path of one spent output.
 
-    The path is the one the witness uses: the p2pkh itself, the inner of a
-    timelock/hashlock, or the chosen branch of an `or`. The v2 payload is a hash
-    of BOTH keys, so the address answers "which PQ key" only together with the
-    Ed25519 key of the witness - that is why the pair is carried here.
+    Two kinds:
+      * {"kind": "address", "address": v2, "ed": ed_pub} - a v2 p2pkh; the
+        address commits to both keys, so the pair answers "which PQ key";
+      * {"kind": "policy", "commit": 32 bytes} - an m-of-n policy with its own
+        PQ key (`pq_sha256`): the key belongs to the policy, not to a participant.
+    timelock/hashlock pass through the inner policy, `or` follows the branch.
     """
     if not isinstance(policy, dict):
         return []
@@ -585,7 +587,14 @@ def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[tuple[str, byte
         addr = policy.get("address")
         if not isinstance(addr, str) or crypto.address_pq_commitment(addr) is None:
             return []
-        return [(addr, ed_public)]
+        return [{"kind": "address", "address": addr, "ed": ed_public}]
+    if kind == "m_of_n":
+        commit = policy.get("pq_sha256")
+        try:
+            raw = bytes.fromhex(str(commit or ""))
+        except (TypeError, ValueError):
+            return []
+        return [{"kind": "policy", "commit": raw}] if len(raw) == 32 else []
     if kind in ("timelock", "hashlock"):
         return pq_needs(policy.get("inner") or {}, inp, ed_public)
     if kind == "or":
@@ -597,41 +606,54 @@ def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[tuple[str, byte
     return []
 
 
-def pq_key_for(tx: dict, address: str, ed_public: bytes) -> bytes | None:
-    """The PQ public key whose address (with `ed_public`) is `address`."""
+def pq_key_for(tx: dict, need: dict) -> bytes | None:
+    """The PQ public key that answers one requirement (None when absent)."""
     for entry in tx.get("pq") or []:
         try:
             key = bytes.fromhex(str((entry or {}).get("key") or ""))
         except (TypeError, ValueError):
             key = b""
-        if len(key) == pq_sig.PUBLIC_BYTES and \
-                crypto.address_v2_from_keys(ed_public, key) == address:
+        if len(key) != pq_sig.PUBLIC_BYTES:
+            continue
+        if need.get("kind") == "policy":
+            if pq_sig.commitment(key) == need.get("commit"):
+                return key
+        elif crypto.address_v2_from_keys(need.get("ed") or b"", key) \
+                == need.get("address"):
             return key
     return None
 
 
 def pq_problems(tx: dict, needs, tid_hex: str) -> list[str]:
-    """Both signatures of a hybrid spend: one ML-DSA signature per address.
+    """Both signatures of a hybrid spend: one ML-DSA signature per requirement.
 
-    Rule: every v2 address spent must be answered by an entry whose key makes
-    that address together with the witness Ed25519 key, and whose ML-DSA
-    signature covers the txid; an entry that answers nothing is rejected too
-    (the list is not free space). A quantum attacker needs BOTH Ed25519 and
+    Every requirement of the satisfied path must be answered by an entry whose
+    key matches it (the address pair, or the policy commitment) and whose
+    ML-DSA signature covers the txid; an entry that answers nothing is rejected
+    too (the list is not free space). A quantum attacker needs BOTH Ed25519 and
     ML-DSA, a classical one still needs Ed25519.
     """
-    needs = list(needs)
+    uniq, seen = [], set()
+    for need in needs:
+        tag = (need.get("kind"), need.get("address"), need.get("commit"),
+               need.get("ed"))
+        if tag in seen:
+            continue
+        seen.add(tag)
+        uniq.append(need)
+    needs = uniq
     entries = tx.get("pq") or []
     if not needs and not entries:
         return []
     msg = bytes.fromhex(tid_hex)
     problems = []
     used = set()
-    for address, ed_public in needs:
-        key = pq_key_for(tx, address, ed_public)
+    for need in needs:
+        key = pq_key_for(tx, need)
         if key is None:
             problems.append(rc.problem(
                 rc.TX_PQ_MISSING,
-                "pq: a hybrid address is spent without its ML-DSA key"))
+                "pq: a hybrid output is spent without its ML-DSA key"))
             continue
         used.add(key)
         signature = None

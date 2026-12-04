@@ -35,3 +35,17 @@ def derive_key(master_seed: bytes, index: int) -> dict:
     public = crypto.public_key_from_seed(seed)
     return {"seed": seed, "public_key": public.hex(),
             "address": crypto.address_from_public(public), "index": int(index)}
+
+
+def policy_seed(master_seed: bytes, label: bytes) -> bytes:
+    """The PQ seed of a POLICY this wallet coordinates (m-of-n, option "a").
+
+    It is not derived from a participant's key: the policy gets its own PQ key,
+    deterministic from the wallet's master seed and the policy label (the
+    canonical policy without `pq_sha256`). Only this wallet can sign the PQ
+    half, which is what "independent of the participants" means here.
+    """
+    if len(master_seed) != 32:
+        raise ValueError("master seed must be 32 bytes")
+    return hmac.new(master_seed, b"cp2k-policy-pq-v1|" + bytes(label),
+                    hashlib.sha256).digest()

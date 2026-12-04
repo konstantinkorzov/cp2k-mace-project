@@ -163,6 +163,13 @@ The rule, checked by `validate_tx` and by the block gate:
    space;
 3. a v1 address needs no PQ part (old coins keep their rules).
 
+An `m_of_n` policy may carry `"pq_sha256": <64 hex>`: one PQ key **of the
+policy**, independent of the participants. The key is the coordinator's
+(deterministic from the coordinator wallet's master seed and the canonical
+policy without `pq_sha256`), and spending such an output needs the m Ed25519
+signatures **and** one `pq` entry whose key hashes to `pq_sha256`. Without the
+field the policy stays v1 (Ed25519 only).
+
 Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
 carry at most 8 such addresses, which stays inside the 512 KiB limit of one
 tx-*.json.

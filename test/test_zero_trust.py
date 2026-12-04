@@ -7448,6 +7448,55 @@ def pq_tests():
         check("pq: the list shape is checked before any crypto",
               bool(chain.tx_shape_problems(shaped)))
 
+        # ---- an m-of-n policy with its own PQ key (option "a") ----
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        ms_wallet = wallet_store.create_wallet(conn, "ms", WALLET_PW)
+        ms_wallet.add_key()
+        pubs2 = [k["public_key"] for k in ms_wallet.keys()[:2]]
+        ms_policy = ms_wallet.attach_policy_pq(
+            {"type": "m_of_n", "m": 2, "keys": pubs2})
+        check("pq: an m-of-n policy takes the policy PQ commitment",
+              len(str(ms_policy.get("pq_sha256"))) == 64
+              and not chain.policy_problems(ms_policy))
+        check("pq: a broken policy commitment is refused",
+              bool(chain.policy_problems(
+                  dict(ms_policy, pq_sha256="00" * 31))))
+        check("pq: the PQ key is the policy's own, not a participant's",
+              ms_wallet.policy_pq_sign(ms_policy, b"x")["key"]
+              not in [k["pq_public_key"] for k in ms_wallet.keys()])
+
+        # build and sign a spend of that multisig output by the same wallet
+        ms_utxo = {(spent_txid, 0): {"value": 1000, "policy": ms_policy,
+                                     "height": 1}}
+        ms_tx = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
+                                    [{"value": 900, "address": addr}],
+                                    chain_id=TEST_CHAIN_ID)
+        chain.sign_transaction(ms_tx, ms_wallet, ms_utxo)
+        ms_tx["txid"] = chain.txid_of(ms_tx)
+        check("pq: the multisig spend carries the policy PQ signature",
+              len(ms_tx.get("pq") or []) == 1)
+        ok7, p7 = chain.validate_tx(ms_tx, tmp, height=2, confirmations=0,
+                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+        check("pq: a multisig spend with both signatures passes", ok7, p7[:2])
+
+        no_ms_pq = json.loads(json.dumps(ms_tx))
+        del no_ms_pq["pq"]
+        ok8, p8 = chain.validate_tx(no_ms_pq, tmp, height=2, confirmations=0,
+                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+        check("pq: the multisig spend without the policy PQ part is refused",
+              not ok8 and reasons.has_code(p8, reasons.TX_PQ_MISSING), p8[:2])
+
+        other_ms = wallet_store.create_wallet(conn, "ms2", WALLET_PW)
+        foreign_ms = json.loads(json.dumps(ms_tx))
+        foreign_ms["pq"] = [other_ms.policy_pq_sign(
+            dict(ms_policy, pq_sha256=other_ms.policy_pq_commitment(
+                {"type": "m_of_n", "m": 2, "keys": pubs2})),
+            bytes.fromhex(ms_tx["txid"]))]
+        ok9, p9 = chain.validate_tx(foreign_ms, tmp, height=2, confirmations=0,
+                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+        check("pq: another wallet's policy key does not answer this policy",
+              not ok9 and reasons.has_code(p9, reasons.TX_PQ_MISSING), p9[:2])
+
         # the v1 form still spends without a PQ part (old coins keep the rules)
         v1 = crypto.address_from_public(ed_pub)
         old_policy = {"type": "p2pkh", "address": v1}
