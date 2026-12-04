@@ -1768,7 +1768,7 @@ def audit3_tests():
     saved = {k: app_cfg.get(k) for k in
              ("output_dir", "element", "composition", "formula_size", "atom_diameter")}
     old_verify = cp2k_runner.verify_state_from_wfn
-    old_sync = main.sync_all_peers
+    old_sync = peer_loop.sync_all_peers
     seen = {}
     try:
         edir = os.path.join(tmp, "Cu")
@@ -1944,16 +1944,16 @@ def audit3_tests():
                 check(f"F2: {name} rejected", True)
 
         # ---------- F3: announce single-flight ----------
-        main._SYNC_ACTIVE.clear()
-        main._ANNOUNCE_LAST = 0.0
+        peer_loop.sync_active.clear()
+        peer_loop.reset_announce()
         calls = []
 
         def fake_sync():
             calls.append(time.time())
             time.sleep(0.2)
 
-        main.sync_all_peers = fake_sync
-        started = sum(1 for _ in range(50) if main._start_sync("test"))
+        peer_loop.sync_all_peers = fake_sync
+        started = sum(1 for _ in range(50) if peer_loop.start_sync("test"))
         time.sleep(0.4)
         check("F3: 50 requests -> one sync thread", started == 1 and len(calls) <= 1,
               (started, len(calls)))
@@ -2019,8 +2019,8 @@ def audit3_tests():
               and chain.DEFAULT_FEE == 100_000)
     finally:
         cp2k_runner.verify_state_from_wfn = old_verify
-        main.sync_all_peers = old_sync
-        main._SYNC_ACTIVE.clear()
+        peer_loop.sync_all_peers = old_sync
+        peer_loop.sync_active.clear()
         chain.BROKEN_BLOCKS.clear()
         state_q.hits.clear()
         app_cfg.update(saved)
@@ -2178,27 +2178,27 @@ def audit12_tests():
             return {"peers": [f"http://10.9.0.{i}:8000" for i in range(1000)]}
 
     old_get, old_master = peer_http.get, peer_http.is_master
-    old_p1, old_p2 = main._persist_peers, main._persist_candidates
+    old_p1, old_p2 = peer_loop.persist_peers, peer_loop.persist_candidates
     saved_peers = list(app_cfg.get("peers") or [])
     try:
         peer_http.get = lambda url, params=None, timeout=None, **k: _R()
         peer_http.is_master = lambda url, **k: True
-        main._persist_peers = lambda *a, **k: None
-        main._persist_candidates = lambda *a, **k: None
+        peer_loop.persist_peers = lambda *a, **k: None
+        peer_loop.persist_candidates = lambda *a, **k: None
         app_cfg["peers"] = ["http://10.9.9.9:8000"]
-        added = main._gossip_peers()
+        added = peer_loop.gossip_peers()
         check("M-03: at most MAX_GOSSIP_ADD are accepted per cycle",
-              len(added) <= main.MAX_GOSSIP_ADD, len(added))
+              len(added) <= peerloop.MAX_GOSSIP_ADD, len(added))
         peer_http.is_master = lambda url, **k: False
         got = []
-        main._persist_candidates = lambda c: got.extend(c)
+        peer_loop.persist_candidates = lambda c: got.extend(c)
         app_cfg["peers"] = ["http://10.9.9.9:8000"]
-        main._gossip_peers()
+        peer_loop.gossip_peers()
         check("M-03: candidates per cycle are within the limit",
-              len(got) <= main.MAX_GOSSIP_CANDIDATES, len(got))
+              len(got) <= peerloop.MAX_GOSSIP_CANDIDATES, len(got))
     finally:
         peer_http.get, peer_http.is_master = old_get, old_master
-        main._persist_peers, main._persist_candidates = old_p1, old_p2
+        peer_loop.persist_peers, peer_loop.persist_candidates = old_p1, old_p2
         app_cfg["peers"] = saved_peers
 
     # L-01: the ticket dictionary is bounded
@@ -2278,14 +2278,14 @@ def audit14_tests():
                                                              "accepted": 0}
         bad_peers["http://dead-peer:8000"] = time.time() + 300
         app_cfg["peers"] = ["http://dead-peer:8000"]
-        main.sync_all_peers()
+        peer_loop.sync_all_peers()
         check("M-01: a quarantined peer is not polled", not called, called)
         # L-02: `errors` may be an empty list; indexing it used to raise
         # IndexError and kill the sync thread (live probe 2026-12-03).
         sync.sync_from_peer = lambda p, **kw: {"ok": False, "accepted": 0,
                                          "errors": []}
         app_cfg["peers"] = ["http://empty-errors:8000"]
-        res_sync = main.sync_all_peers()
+        res_sync = peer_loop.sync_all_peers()
         check("L-02: an empty errors list does not raise",
               len(res_sync) == 1, res_sync)
         bad_peers.pop("http://empty-errors:8000", None)
@@ -4596,7 +4596,7 @@ def audit8_tests():
         peer_http.get = lambda *a, **k: _R()
         peer_http.is_master = lambda u, **k: False
         try:
-            added = main._gossip_peers()
+            added = peer_loop.gossip_peers()
         finally:
             peer_http.get, peer_http.is_master = old_get, old_master
         with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
@@ -4614,7 +4614,7 @@ def audit8_tests():
         peer_http.is_master = lambda u, **k: True
         app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
         try:
-            added2 = main._gossip_peers()
+            added2 = peer_loop.gossip_peers()
         finally:
             peer_http.get, peer_http.is_master = old_get, old_master
         check("M4: a confirmed master is added to active peers",
@@ -5135,7 +5135,7 @@ def peer_tests():
         sync.sync_from_peer = good_sync
         res = sync.catch_up_chain(
                 busy=master_busy.app_busy(), local_head=main._local_head,
-                peer_heights=main._peer_heights,
+                peer_heights=peer_loop.peer_heights,
                 sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
                 max_rounds=main.MAX_CATCHUP_ROUNDS)
@@ -5147,7 +5147,7 @@ def peer_tests():
         sync.sync_from_peer = lambda peer, **kw: {"ok": False, "accepted": 0, "errors": ["boom"]}
         res2 = sync.catch_up_chain(
                 busy=master_busy.app_busy(), local_head=main._local_head,
-                peer_heights=main._peer_heights,
+                peer_heights=peer_loop.peer_heights,
                 sync_from_peer=sync.sync_from_peer,
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
                 max_rounds=main.MAX_CATCHUP_ROUNDS)
@@ -5157,7 +5157,7 @@ def peer_tests():
         check("without rounds catch-up is not successful",
               sync.catch_up_chain(
                   busy=master_busy.app_busy(), local_head=main._local_head,
-                  peer_heights=main._peer_heights,
+                  peer_heights=peer_loop.peer_heights,
                   sync_from_peer=sync.sync_from_peer,
                   bad_cooldown=main.BAD_PEER_COOLDOWN,
                   max_rounds=0)["ok"] is False)
@@ -6212,14 +6212,14 @@ def gossip_tests():
     saved_results = app_cfg["results_root"]
     saved_peers_file = app_cfg.get("peers_file")
     saved_promote = peer_http.is_master
-    saved_ask = main._ask_get_masters
+    saved_ask = peer_loop.ask_get_masters
     try:
         app_cfg["results_root"] = tmp
         app_cfg["peers_file"] = os.path.join(tmp, "peers.json")
         app_cfg["peers"] = ["http://p1:8000", "http://p2:8000"]
         peers.app_peers().clear()
         peers.app_peers().mark_ok("http://p1:8000")
-        for _ in range(main.PEER_DEAD_AFTER):
+        for _ in range(peerloop.PEER_DEAD_AFTER):
             peers.app_peers().mark_fail("http://p2:8000")
 
         masters = chain_routes.get_masters(request=None, limit=8)
@@ -6232,12 +6232,12 @@ def gossip_tests():
         peers.app_peers().clear()
         peers.app_peers().mark_ok("http://p2:8000")
         check("gossip: a fresh peer moves up",
-              main._alive_peers() == ["http://p2:8000"], main._alive_peers())
+              peer_loop.alive_peers() == ["http://p2:8000"], peer_loop.alive_peers())
 
         # masters from a worker -> candidates (the SSRF probe is deferred to gossip)
         app_cfg["peers"] = []
-        main._WORKER_GOSSIP_HITS.clear()
-        main._absorb_worker_masters(
+        peer_loop.reset_worker_gossip()
+        peer_loop.absorb_worker_masters(
             ["http://169.254.169.254/", "http://good:8000"], "w1")
         with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
             cand = json.load(f)
@@ -6249,7 +6249,7 @@ def gossip_tests():
         # a candidate is confirmed and becomes a peer
         peer_http.is_master = lambda url, **k: True
         peers.app_peers().mark_ok("http://good:8000")
-        added = main._promote_candidates()
+        added = peer_loop.promote_candidates()
         check("gossip: the candidate is confirmed and added",
               added == ["http://good:8000"], added)
         app_cfg["peers"].extend(added)
@@ -6260,7 +6260,7 @@ def gossip_tests():
         peer_http.is_master = lambda url, **k: False
         with open(gossip.candidates_file(app_cfg["results_root"]), "w", encoding="utf-8") as f:
             json.dump(["http://bad:8000"], f)
-        main._promote_candidates()
+        peer_loop.promote_candidates()
         with open(gossip.candidates_file(app_cfg["results_root"]), encoding="utf-8") as f:
             check("gossip: an unconfirmed candidate is forgotten",
                   not json.load(f))
@@ -6270,8 +6270,8 @@ def gossip_tests():
         peers.app_peers().clear()
         peers.app_peers().mark_ok("http://p1:8000")
         peer_http.is_master = lambda url, **k: True
-        main._ask_get_masters = lambda sources: ["http://new:8000"]
-        added = main._gossip_peers()
+        peer_loop.ask_get_masters = lambda sources: ["http://new:8000"]
+        added = peer_loop.gossip_peers()
         check("gossip: with too few alive, adds from get_masters",
               added == ["http://new:8000"], added)
         check("gossip: a new master is in the list",
@@ -6292,15 +6292,15 @@ def gossip_tests():
         peers.app_peers().clear()
         bad_peers.clear()
         try:
-            res = main._ping_peers()
+            res = peer_loop.ping_peers()
         finally:
             peer_http.get = old_get
             bad_peers.update(old_bad)
         check("gossip: the ping marks live peers",
               res["alive"] == 2
-              and set(main._alive_peers()) == {"http://a:8000",
+              and set(peer_loop.alive_peers()) == {"http://a:8000",
                                                "http://b:8000"},
-              (res, main._alive_peers()))
+              (res, peer_loop.alive_peers()))
 
         # worker: ping + get_masters
         class _Resp:
@@ -6339,13 +6339,13 @@ def gossip_tests():
             worker._MASTER_STATE.clear()
     finally:
         peer_http.is_master = saved_promote
-        main._ask_get_masters = saved_ask
+        peer_loop.ask_get_masters = saved_ask
         app_cfg["results_root"] = saved_results
         app_cfg["peers"] = saved_peers
         if saved_peers_file is not None:
             app_cfg["peers_file"] = saved_peers_file
         peers.app_peers().clear()
-        main._WORKER_GOSSIP_HITS.clear()
+        peer_loop.reset_worker_gossip()
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -6578,7 +6578,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
-    global gossip, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global gossip, peerloop, peer_loop, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6597,6 +6597,7 @@ def run(argv: list[str] | None = None) -> int:
         peer_blocks,
         peer_budget,
         peer_http,
+        peerloop,
         peers,
         policy,
         quotas,
@@ -6633,6 +6634,9 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.worker import runner as worker
     from i18n import tr, trf
     app_cfg = config_load.app_config()
+    # The live loop object of the entry point: same config dict, same liveness
+    # and bad-peer books; the tests patch its callbacks, not `main`.
+    peer_loop = main.PEER_LOOP
     bad_peers = peer_budget.app_bad_peers()
     state_q = state_quota.app_state_quota()
     quota = quotas.app_quota()

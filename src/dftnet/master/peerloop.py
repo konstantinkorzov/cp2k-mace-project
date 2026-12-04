@@ -1,0 +1,407 @@
+"""The periodic part of the peer work: liveness, address gossip, catch-up.
+
+The entry point keeps only the wiring: who the peers are (the config), how to
+talk to them (the encrypted client), how to sync ONE peer
+(`sync.sync_from_peer`) and how to quarantine a bad one. Everything that runs in
+the background - pings, address exchange, the single catch-up thread - lives
+here, so a test exercises the same code the master runs and `main.py` keeps no
+one-line adapters.
+
+Money and blocks are not touched here: a candidate or a new address is only an
+address, and nothing is written to the chain by this module.
+"""
+
+import os
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
+
+from ..core import log, netpolicy
+from . import gossip, peer_http
+from . import peers as peer_liveness
+from .peer_budget import app_bad_peers
+
+MAX_PEERS = 64                 # how many peer addresses the master keeps
+MAX_GOSSIP_ADD = 8             # how many new ones are accepted per gossip cycle
+# Candidates are limited too: otherwise a peer hands out 1000 URLs and each
+# gets an outgoing HTTP check (blind SSRF + minutes of busy) - audit 12, M-03.
+MAX_GOSSIP_CANDIDATES = 8
+PEER_GOSSIP_INTERVAL = 120     # how often to exchange addresses with peers
+# Peer liveness: ping once a minute; alive if it answered in the last 3 minutes.
+# Dead ones sink down the list, recent responders rise.
+PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
+PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
+PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
+PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
+# How many master addresses are accepted from a worker submission and how often
+# (a cap is needed: otherwise a result submission becomes an SSRF probe channel).
+WORKER_GOSSIP_MAX = 8
+WORKER_GOSSIP_PER_HOUR = 60
+# /chain/announce without auth: every request used to start its own sync thread,
+# and 300 requests per second gave 301 threads with sockets to a black hole.
+ANNOUNCE_MIN_INTERVAL = 3.0
+PEER_HEIGHTS_TIMEOUT = 2.0     # peer height poll: short and parallel
+
+
+class PeerLoop:
+    """Liveness, gossip and the single catch-up thread for one master.
+
+    The callbacks are the node's: `sync_one(peer) -> dict` is the entry point's
+    wiring for `sync.sync_from_peer`, `bad_peer(peer, why)` quarantines a peer
+    that lied, and `persist_peers(list)` writes peers.json for the panel and the
+    CLI. Defaults of the object keep the process-wide liveness and bad-peer
+    books, so the master and the tests see one history.
+    """
+
+    def __init__(self, cfg: dict, *, client: Callable[[], Any],
+                 secure: Any, sync_one: Callable[[str], dict],
+                 bad_peer: Callable[[str, str], None],
+                 persist_peers: Callable[[list[str]], None],
+                 liveness: Any = None, bad_peers: Any = None) -> None:
+        self.cfg = cfg
+        self.client = client
+        self.secure = secure
+        self.sync_one = sync_one
+        self.bad_peer = bad_peer
+        self.persist_peers = persist_peers
+        self.liveness = liveness if liveness is not None else peer_liveness.app_peers()
+        self.bad_peers = bad_peers if bad_peers is not None else app_bad_peers()
+        self._gossip_lock = threading.Lock()
+        self._worker_gossip_hits: list[float] = []
+        self._announce_lock = threading.Lock()
+        self._announce_last = 0.0
+        self.sync_active = threading.Event()
+
+    # ---------------- liveness ----------------
+    def mark_ok(self, url: str) -> None:
+        """A peer answered: remember the time and move it up the list."""
+        self.liveness.mark_ok(peer_liveness.normalize(str(url)))
+
+    def mark_fail(self, url: str) -> None:
+        """A peer did not answer (it is not quarantined: pings are cheap)."""
+        self.liveness.mark_fail(peer_liveness.normalize(str(url)))
+
+    def is_alive(self, url: str, now: float | None = None) -> bool:
+        """Did this peer answer within PEER_ALIVE_SEC? (answered, not "is honest")."""
+        now = time.time() if now is None else now
+        return self.liveness.is_alive(peer_liveness.normalize(str(url)), now,
+                                      PEER_ALIVE_SEC, PEER_DEAD_AFTER)
+
+    def alive_peers(self, now: float | None = None) -> list[str]:
+        """Configured peers that answered recently, in the list order."""
+        now = time.time() if now is None else now
+        return self.liveness.alive(self.cfg.get("peers") or [], now,
+                                   PEER_ALIVE_SEC, PEER_DEAD_AFTER)
+
+    def order_peers(self) -> None:
+        """Live first (freshest first), dead last; and into peers.json."""
+        now = time.time()
+        peers = list(self.cfg.get("peers") or [])
+        if not peers:
+            return
+
+        def _rank(url):
+            alive = self.is_alive(url, now)
+            return (0 if alive else 1,
+                    -self.liveness.last_ok(peer_liveness.normalize(url)))
+
+        ordered = sorted(peers, key=_rank)
+        if ordered != peers:
+            self.cfg["peers"] = ordered
+            try:
+                self.persist_peers(ordered)
+            except Exception:  # noqa: BLE001
+                pass
+
+    def ping_peers(self) -> dict:
+        """Pings known masters in parallel and reorders the list."""
+        now = time.time()
+        peers = [p for p in (self.cfg.get("peers") or [])
+                 if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
+        if not peers:
+            return {"alive": 0, "total": 0}
+
+        def _one(peer):
+            try:
+                r = peer_http.get(f"{peer}/chain/height", timeout=5,
+                                  client=self.client())
+                if r.status_code == 200 and \
+                        (r.json() or {}).get("element") == self.cfg["element"]:
+                    return peer, True
+            except Exception:  # noqa: BLE001
+                pass
+            return peer, False
+
+        ok = 0
+        with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
+            for peer, alive in ex.map(_one, peers):
+                if alive:
+                    self.mark_ok(peer)
+                    ok += 1
+                else:
+                    self.mark_fail(peer)
+        self.order_peers()
+        return {"alive": ok, "total": len(peers)}
+
+    def ping_loop(self, interval: int = PEER_PING_INTERVAL) -> None:
+        """Background: ping the peers and keep the liveness history fresh."""
+        while True:
+            time.sleep(interval)
+            try:
+                res = self.ping_peers()
+                log.event(f"[Peer] ping: alive {res['alive']}/{res['total']}",
+                          event="peer.ping", level="info")
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Peer] ping error: {e}", event="peer.ping_error",
+                          level="warn")
+
+    # ---------------- gossip ----------------
+    def absorb_worker_masters(self, urls, worker_id: str) -> None:
+        """A worker submission may bring master addresses (a worker is a client).
+
+        They are not checked here: a request to a foreign address is an SSRF
+        probe, and doing it on every /submit-result is not acceptable. We keep
+        them as candidates, and the gossip loop checks them with a signed
+        /secure/hello no more than once per cycle.
+        """
+        if not urls:
+            return
+        now = time.time()
+        with self._gossip_lock:
+            self._worker_gossip_hits[:] = [t for t in self._worker_gossip_hits
+                                           if now - t < 3600]
+            if len(self._worker_gossip_hits) >= WORKER_GOSSIP_PER_HOUR:
+                return
+        known = {peer_liveness.normalize(p) for p in (self.cfg.get("peers") or [])}
+        add: list[str] = []
+        for raw in list(urls)[:WORKER_GOSSIP_MAX]:
+            url = peer_liveness.normalize(str(raw))
+            if not url or url in known or url in add:
+                continue
+            if not netpolicy.url_allowed(url):
+                continue
+            add.append(url)
+        if not add:
+            return
+        self.persist_candidates(add)
+        with self._gossip_lock:
+            self._worker_gossip_hits.extend([now] * len(add))
+        log.event(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}",
+                  event="worker.candidates", level="info")
+
+    def promote_candidates(self, limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
+        """Checks candidates (from workers/previous gossip) and adds the live ones."""
+        urls = gossip.load(self.cfg["results_root"])
+        known = {peer_liveness.normalize(p) for p in (self.cfg.get("peers") or [])}
+        added: list[str] = []
+        remaining: list[str] = []
+        for url in urls:
+            normalized = peer_liveness.normalize(url)
+            if not normalized or normalized in known:
+                continue
+            if len(added) >= limit or len(known) + len(added) >= MAX_PEERS:
+                remaining.append(url)
+                continue
+            if not netpolicy.url_allowed(normalized):
+                continue
+            if peer_http.is_master(normalized, client=self.client(),
+                                   secure=self.secure):
+                added.append(normalized)
+                known.add(normalized)
+                self.mark_ok(normalized)
+            # not confirmed - forget it: if it is alive, it will be sent again
+        gossip.save(self.cfg["results_root"], remaining)
+        return added
+
+    def ask_get_masters(self, sources: list[str]) -> list[str]:
+        """get_masters from masters; /peers is a fallback for older versions."""
+        out: list[str] = []
+        for peer in sources:
+            urls = []
+            try:
+                r = peer_http.get(f"{peer}/get_masters", timeout=5,
+                                  params={"element": self.cfg["element"],
+                                          "limit": MAX_GOSSIP_ADD},
+                                  client=self.client())
+                body = (r.json() or {}) if r.status_code == 200 else {}
+                if "masters" in body:
+                    urls = list(body.get("masters") or [])
+                else:
+                    # an old master without get_masters - ask /peers
+                    r = peer_http.get(f"{peer}/peers", timeout=5,
+                                      client=self.client())
+                    urls = list((r.json() or {}).get("peers") or [])
+            except Exception:  # noqa: BLE001
+                continue
+            for raw in urls[:MAX_PEERS * 2]:
+                normalized = peer_liveness.normalize(str(raw))
+                if not normalized or normalized in out:
+                    continue
+                if not netpolicy.url_allowed(normalized):
+                    continue
+                out.append(normalized)
+                if len(out) >= MAX_GOSSIP_CANDIDATES * 2:
+                    return out
+        return out
+
+    def persist_candidates(self, urls: list[str]) -> None:
+        """Candidates (addresses not confirmed as masters), accumulated and capped.
+
+        The list comes from strangers, so the cap lives in `gossip`: merged,
+        deduplicated, at most MAX_CANDIDATES addresses of a sane length.
+        """
+        gossip.persist(self.cfg["results_root"], urls)
+
+    def gossip_peers(self) -> list[str]:
+        """Address exchange: candidates + get_masters when too few are alive.
+
+        An address comes from a foreign node, so there are two checks:
+        netpolicy and a signed /secure/hello (it really is our master, not an
+        arbitrary internal service). Unconfirmed ones are discarded.
+        """
+        now = time.time()
+        known = [p.rstrip("/") for p in (self.cfg.get("peers") or [])
+                 if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
+        added = self.promote_candidates()
+        candidates: list[str] = []
+        alive = [p for p in known if self.is_alive(p, now)]
+        if len(alive) < PEER_MIN_ALIVE:
+            # Few alive - broadcast a request for the list to the known peers.
+            sources = alive or known[:MAX_GOSSIP_CANDIDATES]
+            for url in self.ask_get_masters(sources):
+                if (len(added) >= MAX_GOSSIP_ADD
+                        or len(known) + len(added) >= MAX_PEERS):
+                    break
+                if url in known or url in added or url in candidates:
+                    continue
+                if peer_http.is_master(url, client=self.client(),
+                                       secure=self.secure):
+                    added.append(url)
+                    self.mark_ok(url)
+                elif len(candidates) < MAX_GOSSIP_CANDIDATES:
+                    # Not confirmed by signature - keep as a candidate, not
+                    # active: it may be a master that is currently unreachable.
+                    candidates.append(url)
+        if added:
+            self.cfg["peers"] = list(self.cfg.get("peers") or []) + added
+            self.persist_peers(self.cfg["peers"])
+            log.event(f"[Peer] learned new master addresses: {', '.join(added)}",
+                      event="peer.learned", level="info")
+        if candidates:
+            self.persist_candidates(candidates)
+        self.order_peers()
+        return added
+
+    def gossip_loop(self, interval: int = PEER_GOSSIP_INTERVAL) -> None:
+        """Background: address exchange + catch-up, even if an announce was lost."""
+        while True:
+            time.sleep(interval)
+            try:
+                self.gossip_peers()
+                if self.cfg.get("peers"):
+                    self.start_sync("gossip")
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Peer] gossip error: {e}", event="peer.gossip_error",
+                          level="warn")
+
+    # ---------------- catch-up ----------------
+    def sync_all_peers(self) -> list[dict]:
+        """Sync with all peers, with a negative cache.
+
+        A dead address in peers.json used to be polled every cycle: 9 timeouts
+        of 10 s and 9 log lines - 17 MB/day on an idle node (audit-14, M-01).
+        """
+        out = []
+        now = time.time()
+        for peer in list(self.cfg.get("peers") or []):
+            if self.bad_peers.bad(peer, now):
+                continue
+            res = self.sync_one(peer)
+            out.append({"peer": peer, **res})
+            if res["accepted"]:
+                log.event(f"[Peer] {peer}: accepted blocks {res['accepted']}",
+                          event="peer.sync_result", level="info")
+                continue
+            # A peer that is merely level, behind, or on a lighter branch is not
+            # faulty: only a refusal with errors is a reason to quarantine.
+            if res.get("ok") and not res.get("errors"):
+                continue
+            if res.get("ignored") or res.get("not_heavier") or res.get("stale"):
+                continue
+            # Failure - quarantine, so as not to hammer the address every cycle
+            # and not to flood the log.
+            self.bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")
+        return out
+
+    def peer_heights(self) -> list[tuple[str, int]]:
+        """Heights of healthy peers: in parallel and with a short timeout.
+
+        A sequential poll of 60 peers with a 10 s timeout kept BUSY for ten
+        minutes (audit-11, F-04).
+        """
+        now = time.time()
+        peers = [p for p in (self.cfg.get("peers") or [])
+                 if not self.bad_peers.bad(p, now)]
+        if not peers:
+            return []
+
+        def _one(peer):
+            try:
+                r = peer_http.get(f"{peer}/chain/height",
+                                  timeout=PEER_HEIGHTS_TIMEOUT,
+                                  client=self.client())
+                r.raise_for_status()
+                info = r.json()
+            except Exception:  # noqa: BLE001
+                return None
+            if info.get("element") != self.cfg["element"]:
+                return None
+            try:
+                return peer, int(info.get("height", 0))
+            except (TypeError, ValueError):
+                return None
+
+        with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
+            results = list(ex.map(_one, peers))
+        return [r for r in results if r is not None]
+
+    def announce_to_peers(self, height: int) -> None:
+        """Tell the peers our height; a lost announcement is not an error."""
+        for peer in list(self.cfg.get("peers") or []):
+            try:
+                peer_http.post(f"{peer_liveness.normalize(peer)}/chain/announce",
+                               json_body={"height": height,
+                                          "element": self.cfg["element"]},
+                               timeout=5, client=self.client())
+            except Exception:  # noqa: BLE001
+                pass
+
+    def reset_worker_gossip(self) -> None:
+        """Forget the per-hour window of addresses taken from workers (tests)."""
+        with self._gossip_lock:
+            self._worker_gossip_hits.clear()
+
+    def reset_announce(self, now: float = 0.0) -> None:
+        """Forget the cooldown (tests and a manual kick)."""
+        with self._announce_lock:
+            self._announce_last = now
+
+    def start_sync(self, reason: str) -> bool:
+        """Starts `sync_all_peers` in a single thread (single-flight + cooldown)."""
+        now = time.time()
+        with self._announce_lock:
+            if self.sync_active.is_set() or \
+                    now - self._announce_last < ANNOUNCE_MIN_INTERVAL:
+                return False
+            self._announce_last = now
+            self.sync_active.set()
+
+        def _run():
+            try:
+                self.sync_all_peers()
+            finally:
+                self.sync_active.clear()
+
+        threading.Thread(target=_run, daemon=True, name=f"sync:{reason}").start()
+        return True

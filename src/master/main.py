@@ -87,6 +87,7 @@ from dftnet.master import (
     peer_blocks,
     peer_budget,
     peer_http,
+    peerloop,
     quotas,
     rate,
     state,
@@ -98,7 +99,6 @@ from dftnet.master import (
 )
 from dftnet.master import blocks as block_assembly
 from dftnet.master import geometry as master_geometry
-from dftnet.master import gossip as peer_gossip
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
@@ -702,7 +702,7 @@ def _catch_up_quick(force: bool = False) -> dict:
         _LAST_CATCHUP = now
     try:
         return sync.catch_up_chain(
-            busy=BUSY, local_head=_local_head, peer_heights=_peer_heights,
+            busy=BUSY, local_head=_local_head, peer_heights=PEER_LOOP.peer_heights,
             sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS)
     except Exception as e:  # noqa: BLE001
@@ -721,7 +721,7 @@ def _after_block_write() -> None:
                       event="sync.stage_error", level="warn")
         try:
             seq = chain_mod.next_seq(CONFIG["output_dir"]) - 1
-            _announce_to_peers(seq)
+            PEER_LOOP.announce_to_peers(seq)
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master] ! block announce: {e}",
                       event="sync.announce_error", level="warn")
@@ -748,7 +748,6 @@ def _blob_gc_loop(interval: float = 120.0) -> None:
                    BLOBS_MAX_BYTES, BLOB_PENDING_SEC, BLOB_ORPHAN_SEC, interval)
 
 
-PEER_HEIGHTS_TIMEOUT = 2.0               # peer height poll: short and parallel
 MEMPOOL_SAVE_INTERVAL = 2.0      # write debounce (the file used to be written on every submit)
 
 
@@ -1238,22 +1237,6 @@ def _ready_binding(payload: dict, sid: str):
 # =====================================================================
 PEER_TIMEOUT = 10
 PEER_TOL_ENERGY_EV = 0.02
-MAX_PEERS = 64                 # how many peer addresses the master keeps
-MAX_GOSSIP_ADD = 8             # how many new ones are accepted per gossip cycle
-# Candidates are limited too: otherwise a peer hands out 1000 URLs and each
-# gets an outgoing HTTP check (blind SSRF + minutes of busy) - audit 12, M-03.
-MAX_GOSSIP_CANDIDATES = 8
-PEER_GOSSIP_INTERVAL = 120     # how often to exchange addresses with peers
-# Peer liveness: ping once a minute; alive if it answered in the last 3 minutes.
-# Dead ones sink down the list, recent responders rise.
-PEER_PING_INTERVAL = int(os.environ.get("MASTER_PEER_PING_INTERVAL") or 60)
-PEER_ALIVE_SEC = int(os.environ.get("MASTER_PEER_ALIVE_SEC") or 180)
-PEER_DEAD_AFTER = int(os.environ.get("MASTER_PEER_DEAD_AFTER") or 3)
-PEER_MIN_ALIVE = int(os.environ.get("MASTER_PEER_MIN_ALIVE") or 3)
-# How many master addresses are accepted from a worker submission and how often
-# (a cap is needed: otherwise a result submission becomes an SSRF probe channel).
-WORKER_GOSSIP_MAX = 8
-WORKER_GOSSIP_PER_HOUR = 60
 # Observables in dft.json must reproduce at a peer: recomputation uses the SAME
 # density and the same CP2K, so tolerances are an order tighter than for energy.
 PEER_TOL_GAP_EV = 0.01
@@ -1503,318 +1486,12 @@ def sync_from_peer(peer: str) -> dict:
 
 
 
-# Peer liveness: who answered recently (see master.peers). In memory: after a
-# restart liveness is unknown and the ping loop fills it again.
-_PEERS = peer_liveness.app_peers()
-_GOSSIP_LOCK = threading.Lock()
-_WORKER_GOSSIP_HITS: list[float] = []
-
-
-def _peer_mark_ok(url: str) -> None:
-    _PEERS.mark_ok(peer_liveness.normalize(str(url)))
-
-
-def _peer_mark_fail(url: str) -> None:
-    _PEERS.mark_fail(peer_liveness.normalize(str(url)))
-
-
-def _peer_is_alive(url: str, now: float | None = None) -> bool:
-    now = time.time() if now is None else now
-    return _PEERS.is_alive(peer_liveness.normalize(str(url)), now, PEER_ALIVE_SEC,
-                           PEER_DEAD_AFTER)
-
-
-def _alive_peers(now: float | None = None) -> list[str]:
-    now = time.time() if now is None else now
-    return _PEERS.alive(CONFIG.get("peers") or [], now, PEER_ALIVE_SEC,
-                        PEER_DEAD_AFTER)
-
-
-def _order_peers() -> None:
-    """Live first (freshest first), dead last; and into peers.json."""
-    now = time.time()
-    peers = list(CONFIG.get("peers") or [])
-    if not peers:
-        return
-
-    def rank(url):
-        alive = _peer_is_alive(url, now)
-        return (0 if alive else 1, -_PEERS.last_ok(peer_liveness.normalize(url)))
-
-    ordered = sorted(peers, key=rank)
-    if ordered != peers:
-        CONFIG["peers"] = ordered
-        try:
-            _persist_peers(ordered)
-        except Exception:  # noqa: BLE001
-            pass
-
-
-def _ping_peers() -> dict:
-    """Pings known masters in parallel and reorders the list."""
-    now = time.time()
-    peers = [p for p in (CONFIG.get("peers") or [])
-             if not _BAD_PEERS.bad(peer_liveness.normalize(p), now)]
-    if not peers:
-        return {"alive": 0, "total": 0}
-
-    def one(peer):
-        try:
-            r = peer_http.get(f"{peer}/chain/height", timeout=5,
-                              client=_peer_client())
-            if r.status_code == 200 and (r.json() or {}).get("element") == CONFIG["element"]:
-                return peer, True
-        except Exception:  # noqa: BLE001
-            pass
-        return peer, False
-
-    from concurrent.futures import ThreadPoolExecutor
-    ok = 0
-    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
-        for peer, alive in ex.map(one, peers):
-            if alive:
-                _peer_mark_ok(peer)
-                ok += 1
-            else:
-                _peer_mark_fail(peer)
-    _order_peers()
-    return {"alive": ok, "total": len(peers)}
-
-
-def _peer_ping_loop(interval: int = PEER_PING_INTERVAL):
-    while True:
-        time.sleep(interval)
-        try:
-            res = _ping_peers()
-            log.event(f"[Peer] ping: alive {res['alive']}/{res['total']}",
-                      event="peer.ping", level="info")
-        except Exception as e:  # noqa: BLE001
-            log.event(f"[Peer] ping error: {e}", event="peer.ping_error",
-                      level="warn")
-
-
-def _absorb_worker_masters(urls, worker_id: str) -> None:
-    """A worker submission may bring master addresses (a worker is just a client).
-
-    They are not checked here: a request to a foreign address is an SSRF probe,
-    and doing it on every /submit-result is not acceptable. We keep them as
-    candidates, and the gossip loop checks them with a signed /secure/hello no
-    more than once per cycle.
-    """
-    if not urls:
-        return
-    now = time.time()
-    with _GOSSIP_LOCK:
-        _WORKER_GOSSIP_HITS[:] = [t for t in _WORKER_GOSSIP_HITS
-                                  if now - t < 3600]
-        if len(_WORKER_GOSSIP_HITS) >= WORKER_GOSSIP_PER_HOUR:
-            return
-    known = {peer_liveness.normalize(p) for p in (CONFIG.get("peers") or [])}
-    add = []
-    for raw in list(urls)[:WORKER_GOSSIP_MAX]:
-        url = peer_liveness.normalize(str(raw))
-        if not url or url in known or url in add:
-            continue
-        if not netpolicy.url_allowed(url):
-            continue
-        add.append(url)
-    if not add:
-        return
-    _persist_candidates(add)
-    with _GOSSIP_LOCK:
-        _WORKER_GOSSIP_HITS.extend([now] * len(add))
-    log.event(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}",
-              event="worker.candidates", level="info")
-
-
-def _promote_candidates(limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
-    """Checks candidates (from workers/previous gossip) and adds the live ones."""
-    urls = peer_gossip.load(CONFIG["results_root"])
-    known = {peer_liveness.normalize(p) for p in (CONFIG.get("peers") or [])}
-    added, remaining = [], []
-    for url in urls:
-        normalized = peer_liveness.normalize(url)
-        if not normalized or normalized in known:
-            continue
-        if len(added) >= limit or len(known) + len(added) >= MAX_PEERS:
-            remaining.append(url)
-            continue
-        if not netpolicy.url_allowed(normalized):
-            continue
-        if peer_http.is_master(normalized, client=_peer_client(), secure=secure):
-            added.append(normalized)
-            known.add(normalized)
-            _peer_mark_ok(normalized)
-        # not confirmed - forget it: if it is alive, it will be sent again
-    peer_gossip.save(CONFIG["results_root"], remaining)
-    return added
-
-
-def _ask_get_masters(sources: list[str]) -> list[str]:
-    """get_masters from masters; /peers is a fallback for older versions."""
-    out: list[str] = []
-    for peer in sources:
-        urls = []
-        try:
-            r = peer_http.get(f"{peer}/get_masters", timeout=5,
-                              params={"element": CONFIG["element"],
-                                      "limit": MAX_GOSSIP_ADD},
-                              client=_peer_client())
-            body = (r.json() or {}) if r.status_code == 200 else {}
-            if "masters" in body:
-                urls = list(body.get("masters") or [])
-            else:
-                # an old master without get_masters - ask /peers
-                r = peer_http.get(f"{peer}/peers", timeout=5,
-                                  client=_peer_client())
-                urls = list((r.json() or {}).get("peers") or [])
-        except Exception:  # noqa: BLE001
-            continue
-        for raw in urls[:MAX_PEERS * 2]:
-            normalized = peer_liveness.normalize(str(raw))
-            if not normalized or normalized in out:
-                continue
-            if not netpolicy.url_allowed(normalized):
-                continue
-            out.append(normalized)
-            if len(out) >= MAX_GOSSIP_CANDIDATES * 2:
-                return out
-    return out
-
-
-def _persist_candidates(urls: list[str]) -> None:
-    """Candidates (addresses not confirmed as masters), accumulated and capped.
-
-    The list comes from strangers, so the cap lives in `dftnet.master.gossip`:
-    merged, deduplicated, at most MAX_CANDIDATES addresses of a sane length.
-    """
-    peer_gossip.persist(CONFIG["results_root"], urls)
-
-
-def _gossip_peers() -> list[str]:
-    """Address exchange: candidates + get_masters when too few are alive.
-
-    An address comes from a foreign node, so there are two checks: netpolicy and
-    a signed /secure/hello (it really is our master, not an arbitrary internal
-    service). Unconfirmed ones are discarded.
-    """
-    now = time.time()
-    known = [p.rstrip("/") for p in (CONFIG.get("peers") or [])
-             if not _BAD_PEERS.bad(peer_liveness.normalize(p), now)]
-    added = _promote_candidates()
-    candidates: list[str] = []
-    alive = [p for p in known if _peer_is_alive(p, now)]
-    if len(alive) < PEER_MIN_ALIVE:
-        # Few alive - broadcast a request for the list to the known peers.
-        sources = alive or known[:MAX_GOSSIP_CANDIDATES]
-        for url in _ask_get_masters(sources):
-            if len(added) >= MAX_GOSSIP_ADD or len(known) + len(added) >= MAX_PEERS:
-                break
-            if url in known or url in added or url in candidates:
-                continue
-            if peer_http.is_master(url, client=_peer_client(), secure=secure):
-                added.append(url)
-                _peer_mark_ok(url)
-            elif len(candidates) < MAX_GOSSIP_CANDIDATES:
-                # Not confirmed by signature - keep as a candidate, not active:
-                # it may be a master that is currently unreachable.
-                candidates.append(url)
-    if added:
-        CONFIG["peers"] = list(CONFIG.get("peers") or []) + added
-        _persist_peers(CONFIG["peers"])
-        log.event(f"[Peer] learned new master addresses: {', '.join(added)}",
-                  event="peer.learned", level="info")
-    if candidates:
-        _persist_candidates(candidates)
-    _order_peers()
-    return added
-
-
-def _gossip_loop(interval: int = PEER_GOSSIP_INTERVAL):
-    """Background: address exchange + catch-up, even if an announcement was lost."""
-    while True:
-        time.sleep(interval)
-        try:
-            _gossip_peers()
-            if CONFIG.get("peers"):
-                _start_sync("gossip")
-        except Exception as e:  # noqa: BLE001
-            log.event(f"[Peer] gossip error: {e}", event="peer.gossip_error",
-                      level="warn")
-
-
-def sync_all_peers() -> list[dict]:
-    """Sync with all peers, with a negative cache.
-
-    A dead address in peers.json used to be polled every cycle: 9 timeouts of
-    10 s and 9 log lines - 17 MB/day on an idle node (audit-14, M-01).
-    """
-    out = []
-    now = time.time()
-    for peer in list(CONFIG.get("peers") or []):
-        if _BAD_PEERS.bad(peer, now):
-            continue
-        res = sync_from_peer(peer)
-        out.append({"peer": peer, **res})
-        if res["accepted"]:
-            log.event(f"[Peer] {peer}: accepted blocks {res['accepted']}",
-                      event="peer.sync_result", level="info")
-            continue
-        # A peer that is merely level, behind, or on a lighter branch is not
-        # faulty: only a refusal with errors is a reason to quarantine.
-        if res.get("ok") and not res.get("errors"):
-            continue
-        if res.get("ignored") or res.get("not_heavier") or res.get("stale"):
-            continue
-        # Failure - quarantine, so as not to hammer the address every cycle and
-        # not to flood the log.
-        _bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")
-    return out
-
-
-def _peer_heights() -> list[tuple[str, int]]:
-    """Heights of healthy peers: in parallel and with a short timeout.
-
-    A sequential poll of 60 peers with a 10 s timeout kept BUSY for ten
-    minutes (audit-11, F-04).
-    """
-    now = time.time()
-    peers = [p for p in (CONFIG.get("peers") or [])
-             if not _BAD_PEERS.bad(p, now)]
-    if not peers:
-        return []
-
-    def one(peer):
-        try:
-            r = peer_http.get(f"{peer}/chain/height",
-                              timeout=PEER_HEIGHTS_TIMEOUT,
-                              client=_peer_client())
-            r.raise_for_status()
-            info = r.json()
-        except Exception:  # noqa: BLE001
-            return None
-        if info.get("element") != CONFIG["element"]:
-            return None
-        try:
-            return peer, int(info.get("height", 0))
-        except (TypeError, ValueError):
-            return None
-
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
-        results = list(ex.map(one, peers))
-    return [r for r in results if r is not None]
-
-
-def _announce_to_peers(height: int):
-    for peer in list(CONFIG.get("peers") or []):
-        try:
-            peer_http.post(f"{peer_liveness.normalize(peer)}/chain/announce",
-                           json_body={"height": height,
-                                      "element": CONFIG["element"]},
-                           timeout=5, client=_peer_client())
-        except Exception:  # noqa: BLE001
-            pass
+# The periodic peer work (liveness, gossip, one catch-up thread) is
+# `dftnet.master.peerloop`: the entry point only says how to sync one peer and
+# who to quarantine.
+PEER_LOOP = peerloop.PeerLoop(
+    CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
+    bad_peer=_bad_peer, persist_peers=_persist_peers)
 
 
 def _tx_shape_problem(tx: dict) -> str | None:
@@ -1871,35 +1548,6 @@ def _tx_shape_problem(tx: dict) -> str | None:
     return None
 
 
-# ---------- sync: a single thread, no more than once per N seconds ----------
-# /chain/announce without auth: every request used to start its own sync thread,
-# and 300 requests per second gave 301 threads with sockets to a black hole.
-ANNOUNCE_MIN_INTERVAL = 3.0
-_ANNOUNCE_LOCK = threading.Lock()
-_ANNOUNCE_LAST = 0.0
-_SYNC_ACTIVE = threading.Event()
-
-
-def _start_sync(reason: str) -> bool:
-    """Starts sync_all_peers in a single thread (single-flight + cooldown)."""
-    global _ANNOUNCE_LAST
-    now = time.time()
-    with _ANNOUNCE_LOCK:
-        if _SYNC_ACTIVE.is_set() or now - _ANNOUNCE_LAST < ANNOUNCE_MIN_INTERVAL:
-            return False
-        _ANNOUNCE_LAST = now
-        _SYNC_ACTIVE.set()
-
-    def run():
-        try:
-            sync_all_peers()
-        finally:
-            _SYNC_ACTIVE.clear()
-
-    threading.Thread(target=run, daemon=True, name=f"sync:{reason}").start()
-    return True
-
-
 # =====================================================================
 # ADMIN API FOR master-cli.py (control of a running master)
 # =====================================================================
@@ -1933,7 +1581,7 @@ def _persist_config_value(key: str, value):
 submit_routes.use(submit_routes.SubmitContext(
     cfg=CONFIG, state=_STATE, struct_id_re=STRUCT_ID_RE,
     auth_worker=_auth_worker, rate_limit=_rate_limit,
-    absorb_masters=_absorb_worker_masters,
+    absorb_masters=PEER_LOOP.absorb_worker_masters,
     master_context=lambda: MasterContext(
         cfg=CONFIG, state=_STATE, chain=chain_mod, lock=_STATE.task_queue_lock,
         busy=BUSY,
@@ -2006,7 +1654,7 @@ chain_routes.use(chain_routes.ChainContext(
     mempool_lock=_MEMPOOL.lock, client_ip=guards.client_ip,
     is_loopback=_is_loopback_client, ip_rate_ok=rate.ip_ok,
     bytes_rate_ok=rate.bytes_ok, local_head=_local_head,
-    read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=_start_sync,
+    read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=PEER_LOOP.start_sync,
     tr=tr, trf=trf,
     busy=BUSY, tx_shape_problem=_tx_shape_problem,
     tx_input_keys=_MEMPOOL.input_keys, save_mempool=_save_mempool,
@@ -2014,8 +1662,8 @@ chain_routes.use(chain_routes.ChainContext(
     sig_rate_ok=lambda ip, n: rate.ip_ok("sig", ip, LIMITS.sig_per_min, cost=n),
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
     mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
-    peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=_peer_is_alive,
-    last_ok=_PEERS.last_ok, forks=forks.app_forks()))
+    peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=PEER_LOOP.is_alive,
+    last_ok=PEER_LOOP.liveness.last_ok, forks=forks.app_forks()))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.
@@ -2027,7 +1675,7 @@ admin_routes.use(admin_routes.AdminContext(
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
     catch_up=lambda: sync.catch_up_chain(
-        busy=BUSY, local_head=_local_head, peer_heights=_peer_heights,
+        busy=BUSY, local_head=_local_head, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,
         max_rounds=MAX_CATCHUP_ROUNDS),
     tr=tr, trf=trf))
@@ -2166,11 +1814,11 @@ def _start_background_threads() -> None:
                   event="master.peers", level="info")
         threading.Thread(target=functools.partial(
             sync.catch_up_chain, busy=BUSY, local_head=_local_head,
-            peer_heights=_peer_heights, sync_from_peer=sync_from_peer,
+            peer_heights=PEER_LOOP.peer_heights, sync_from_peer=sync_from_peer,
             bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS), daemon=True).start()
-    for target in (_watchdog_loop, _mempool_flush_loop, _gossip_loop,
-                   _peer_ping_loop, _blob_gc_loop):
+    for target in (_watchdog_loop, _mempool_flush_loop, PEER_LOOP.gossip_loop,
+                   PEER_LOOP.ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
     try:
         frames.export_from_chain(CONFIG, chain_mod)
