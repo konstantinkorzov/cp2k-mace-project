@@ -90,6 +90,11 @@ def sq_refund(worker_id, size, ip=None):
 
 
 
+def expire_tasks(now=None):
+    """Expire the leases the way the watchdog does (master.tasks.expire)."""
+    return tasks.app_policy().expire(now, policy=main.EXPIRY)
+
+
 def accept_peer(peer, seq, head, data):
     """A peer block through the module, wired the way the master wires it."""
     return peer_blocks.accept_peer_block(
@@ -117,7 +122,7 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
             max_workers=limits.max_registered_workers,
             session_max=main.WORKER_SESSION_MAX,
             forget_sec=main.WORKER_FORGET_SEC,
-            requeue=main._requeue_worker_tasks,
+            requeue=tasks.app_policy().requeue_worker,
             drop=main._drop_worker_locked,
             reasons={"restarted": tr("worker restarted"),
                      "silent": tr("no connection"),
@@ -1326,7 +1331,7 @@ def busy_tests():
               all(t["struct_id"] != sid for t in master_state.pending_tasks))
         check("the task stays with the worker until the timeout",
               sid in master_state.active_tasks)
-        main._expire_tasks(now=master_state.active_tasks[sid]["time_sent"]
+        expire_tasks(now=master_state.active_tasks[sid]["time_sent"]
                                + main._task_timeout() + 1)
         check("on timeout the task returned to the queue",
               any(t["struct_id"] == sid for t in master_state.pending_tasks))
@@ -1448,11 +1453,11 @@ def lease_tests():
 
         # the worker sends a heartbeat -> the task is not withdrawn
         master_state.registered_workers[wid]["last_seen"] = t0 + 100
-        main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC - 1)
+        expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC - 1)
         check("lease: a live worker holds the task", "L1" in master_state.active_tasks)
 
         # the worker went silent -> the task returned to the queue in 3 minutes, not task_timeout
-        main._expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC + 1)
+        expire_tasks(now=t0 + 100 + main.WORKER_LEASE_SEC + 1)
         check("lease: the lost worker task returned to the queue",
               "L1" not in master_state.active_tasks
               and any(t["struct_id"] == "L1" for t in master_state.pending_tasks))
@@ -1465,7 +1470,7 @@ def lease_tests():
         t1 = master_state.active_tasks["L2"]["time_sent"]
         late = t1 + main._task_timeout() + 1
         master_state.registered_workers[wid]["last_seen"] = late
-        main._expire_tasks(now=late)
+        expire_tasks(now=late)
         check("lease: the hard timeout also returns the task", "L2" not in master_state.active_tasks)
 
         # a worker restart (same pubkey) returns its current task
@@ -6573,7 +6578,7 @@ def run(argv: list[str] | None = None) -> int:
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
     global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
-    global taskqueue, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
     global TaskResult, TxSubmit, WorkerRegistration
@@ -6599,6 +6604,7 @@ def run(argv: list[str] | None = None) -> int:
         state_quota,
         sync,
         taskqueue,
+        tasks,
         verification,
         workers,
     )

@@ -15,7 +15,7 @@ import os
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
 from ..core import log
 
@@ -54,10 +54,19 @@ class ExpiryPolicy:
 
 
 class TaskPolicy:
-    """Leases and attempts for the tasks that are out at workers."""
+    """Leases and attempts for the tasks that are out at workers.
 
-    def __init__(self, state) -> None:
+    The attempt policy (the failed-id file and the two caps) is bound once at
+    construction: the entry point no longer passes three kwargs on every call,
+    so the watchdog, the routes and the tests cannot be half-wired.
+    """
+
+    def __init__(self, state, *, failed_ids_file: str | None = None,
+                 max_attempts: int = 5, max_soft: int = 20) -> None:
         self.state = state
+        self.failed_ids_file = failed_ids_file
+        self.max_attempts = int(max_attempts)
+        self.max_soft = int(max_soft)
 
     # ---------------- lease ----------------
 
@@ -69,8 +78,9 @@ class TaskPolicy:
     # ---------------- attempts ----------------
 
     def requeue_or_fail(self, task_data: dict, reason: str, *,
-                        failed_ids_file: str | None,
-                        max_attempts: int, max_soft: int,
+                        failed_ids_file: str | None = None,
+                        max_attempts: int | None = None,
+                        max_soft: int | None = None,
                         requeue_always: bool = False,
                         count_attempt: bool = True) -> None:
         """
@@ -83,6 +93,10 @@ class TaskPolicy:
         """
         state = self.state
         sid = task_data["struct_id"]
+        failed_ids_file = (self.failed_ids_file if failed_ids_file is None
+                           else failed_ids_file)
+        max_attempts = self.max_attempts if max_attempts is None else max_attempts
+        max_soft = self.max_soft if max_soft is None else max_soft
 
         if not count_attempt and not requeue_always:
             soft = int(task_data.get("soft_failures", 0)) + 1
@@ -125,8 +139,9 @@ class TaskPolicy:
     # ---------------- bulk return ----------------
 
     def requeue_worker(self, worker_id: str, reason: str, *,
-                       failed_ids_file: str | None, max_attempts: int,
-                       max_soft: int) -> list:
+                       failed_ids_file: str | None = None,
+                       max_attempts: int | None = None,
+                       max_soft: int | None = None) -> list:
         """Remove all tasks of the worker and return them (under task_queue_lock)."""
         state = self.state
         moved = [sid for sid, info in state.active_tasks.items()
@@ -180,3 +195,22 @@ class TaskPolicy:
                                      max_soft=policy.max_soft)
                 expired.append(sid)
         return expired
+
+_APP_POLICY: "TaskPolicy | None" = None
+
+
+def app_policy(state: Any = None, **policy: Any) -> "TaskPolicy":
+    """The single task book of this master (created on first use).
+
+    The first caller (the entry point) supplies the node's attempt policy; the
+    tests and the routes get the same object, so a limit changed in one place
+    is the limit everywhere.
+    """
+    global _APP_POLICY
+    if _APP_POLICY is None:
+        if state is None:
+            from .state import app_state
+            state = app_state()
+        _APP_POLICY = TaskPolicy(state, **policy)
+    return _APP_POLICY
+

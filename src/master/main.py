@@ -367,7 +367,9 @@ def _master_password() -> str | None:
 _RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
 # The pending queue: stage rebuild and refill (see master.taskqueue).
 _QUEUE = taskqueue.TaskQueue(_STATE, chain_mod, _RUN_TAG)
-_TASKS = task_policy.TaskPolicy(_STATE)  # leases, attempts, bans
+_TASKS = task_policy.app_policy(  # leases, attempts, bans
+    _STATE, failed_ids_file=CONFIG["failed_ids_file"],
+    max_attempts=MAX_TASK_ATTEMPTS, max_soft=MAX_SOFT_ATTEMPTS)
 EXPIRY = task_policy.ExpiryPolicy(  # one policy: watchdog, routes, tests
     lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout,
     failed_ids_file=CONFIG["failed_ids_file"], max_attempts=MAX_TASK_ATTEMPTS,
@@ -816,12 +818,6 @@ def queue_status(request: Request = None):
         return out
 
 
-def _requeue_worker_tasks(worker_id: str, reason: str) -> list[str]:
-    """Removes all tasks of the worker and returns them to the queue (under task_queue_lock)."""
-    return _TASKS.requeue_worker(worker_id, reason,
-                                 failed_ids_file=CONFIG["failed_ids_file"],
-                                 max_attempts=MAX_TASK_ATTEMPTS,
-                                 max_soft=MAX_SOFT_ATTEMPTS)
 
 
 def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = False,
@@ -830,11 +826,7 @@ def _requeue_or_fail(task_data: dict, reason: str, *, requeue_always: bool = Fal
     Returns the task to the queue or finally rejects it.
     Call only under task_queue_lock (policy is in master.tasks).
     """
-    _TASKS.requeue_or_fail(task_data, reason,
-                           failed_ids_file=CONFIG["failed_ids_file"],
-                           max_attempts=MAX_TASK_ATTEMPTS,
-                           max_soft=MAX_SOFT_ATTEMPTS,
-                           requeue_always=requeue_always,
+    _TASKS.requeue_or_fail(task_data, reason, requeue_always=requeue_always,
                            count_attempt=count_attempt)
 
 
@@ -878,7 +870,7 @@ def _drop_worker_locked(worker_id: str, reason: str) -> None:
     """Unregisters the worker; its tasks return to the queue."""
     if _WORKERS.forget(worker_id) is None:
         return
-    _requeue_worker_tasks(worker_id, trf("worker removed from the registry: "
+    _TASKS.requeue_worker(worker_id, trf("worker removed from the registry: "
                                         "{reason}", reason=reason))
 
 
@@ -910,7 +902,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                 lock=_STATE.task_queue_lock,
                 max_workers=LIMITS.max_registered_workers,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
-                requeue=_requeue_worker_tasks, drop=_drop_worker_locked,
+                requeue=_TASKS.requeue_worker, drop=_drop_worker_locked,
                 reasons={"restarted": tr("worker restarted"),
                          "silent": tr("no connection"),
                          "keyless": tr("no key, master overloaded"),
@@ -924,9 +916,8 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
             detail=tr("master is overloaded with workers: retry later"))
 
 
-def _expire_tasks(now: float | None = None) -> list[str]:
-    """Returns tasks nobody can answer for any more (see master.tasks.expire)."""
-    return EXPIRY.expire(_TASKS, now)
+# The watchdog, the routes and the tests expire through the same pair.
+EXPIRE = functools.partial(EXPIRY.expire, _TASKS)
 
 
 def _forget_dead_workers(now: float | None = None) -> list[str]:
@@ -945,7 +936,7 @@ def _watchdog_loop(interval: int = 30):
     while True:
         time.sleep(interval)
         try:
-            _expire_tasks()
+            EXPIRE()
             _forget_dead_workers()
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master Watchdog] error: {e}", event="watchdog.error",
@@ -2015,7 +2006,7 @@ submit_routes.use(submit_routes.SubmitContext(
 # Task issuing (/get-task) lives in task_routes.py.
 task_routes.use(task_routes.TaskContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
-    auth_worker=_auth_worker, expire_tasks=_expire_tasks,
+    auth_worker=_auth_worker, expire_tasks=EXPIRE,
     task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
     tr=tr, trf=trf))
 
