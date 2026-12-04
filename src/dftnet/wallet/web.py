@@ -24,6 +24,7 @@ import requests
 from .. import chain
 from ..core import money
 from ..core.paths import project_root
+from . import file as wallet_file
 from . import store as wallet_store
 from .core import _element
 from .remote import _masters_info, _mempool, _mempool_rows, locked_utxos
@@ -108,13 +109,18 @@ def list_chains(root: str) -> dict:
     return {"ok": True, "root": root, "element": current, "chains": out}
 
 
+def _has_wallets(root: str) -> bool:
+    """Wallet files next to the legacy database (which is imported on demand)."""
+    return (os.path.isdir(wallet_file.wallets_dir(root))
+            or os.path.exists(os.path.join(root, "keys.db")))
+
+
 def list_wallets(root: str) -> dict:
     """Wallet names for the panel (no secrets: a name is not a secret)."""
     root = _root(root)
-    db_path = os.path.join(root, "keys.db")
-    if not os.path.exists(db_path):
+    if not _has_wallets(root):
         return {"ok": True, "root": root, "wallets": []}
-    conn = wallet_store.open_db(db_path)
+    conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     return {"ok": True, "root": root, "wallets": wallet_store.list_wallets(conn)}
 
 
@@ -127,7 +133,7 @@ def create_wallet(root: str, name: str, password: str) -> dict:
     except wallet_store.WalletError as e:
         return {"ok": False, "error": str(e)}
     return {"ok": True, "name": wallet.name,
-            "address": wallet.latest_key()["address"],
+            "address": (wallet.latest_key() or {}).get("address"),
             "wallets": wallet_store.list_wallets(conn)}
 
 
@@ -142,9 +148,9 @@ def collect(root: str, name: str, password: str, confirmations: int,
     key.
     """
     root = _root(root)
-    db_path = os.path.join(root, "keys.db")
-    if not os.path.exists(db_path):
-        return {"ok": False, "error": f"no wallet database: {db_path}",
+    if not _has_wallets(root):
+        return {"ok": False,
+                "error": f"no wallets in {root} (create one first)",
                 "root": root, "wallet": None}
 
     try:
@@ -152,7 +158,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
     except ValueError as e:
         return {"ok": False, "error": str(e), "root": root, "wallet": None}
 
-    conn = wallet_store.open_db(db_path)
+    conn = wallet_store.open_db(os.path.join(root, "keys.db"))
     tip = (chain.next_seq(element_dir) - 1) if os.path.isdir(element_dir) else 0
     tip = max(0, tip)
 

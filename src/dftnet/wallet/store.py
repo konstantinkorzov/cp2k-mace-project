@@ -1,42 +1,33 @@
-#!/usr/bin/env python3
-"""
-Single wallet store for the master and workers (SQLite).
+"""Wallets: one encrypted file per wallet (see wallet/file.py), HD addresses.
 
-One database (results/keys.db by default) holds wallets:
+The public API did not change when the storage did - `open_db`, `create_wallet`,
+`open_wallet`, `unlock`, `list_wallets`, `rename_wallet` and the `Wallet` object
+are the same, so the master, the worker, the panel and the CLI keep working:
 
-    wallets(id, name UNIQUE, password_salt, password_hash, enc_salt, created_at)
-    wallet_keys(id, wallet_id, created_at, public_key, address UNIQUE, enc_private)
+    store = open_db("results/keys.db")     # a handle: wallets live in ./wallets/
+    wallet = create_wallet(store, "masterA", password)
+    wallet.add_key()                       # a fresh HD address
+    wallet.sign(address, txid_bytes)
 
-A wallet is a self-contained entity: whether it is used by a master or a
-worker is decided by the process that uses it, not by the money. A wallet is
-identified by "name + password": names are distinct while the password may be
-shared - one password for several wallets.
+A wallet is identified by "name + password": names are files, the password is
+the key. Password policy (Argon2id, length >= 12, no default) applies when a
+password is SET; an existing wallet opens with its old password.
 
-By default the database has NO wallet at all: one appears only on an explicit
-`wallet.py create` command (or the "Create" button in the panel). Neither the
-master nor the worker creates wallets on their own.
-
-* The password is checked against scrypt(password, password_salt).
-* Private keys (Ed25519 seed) are encrypted with scrypt(password, enc_salt)
-  (encrypt-then-MAC, see src/crypto.py) - no clear key is in the database.
-* Salts are random: the same password in two different wallets (or databases)
-  gives different encryption keys and different addresses.
-* The password is changed with wallet.py --change-to (in the panel - "Change
-  password").
-
-Cryptography is stdlib only (scrypt/HMAC/SHA-256/Ed25519 from crypto.py).
+Legacy `keys.db` is not deleted: a wallet that is still only there is imported
+into a wallet file the first time it is opened with its password (and the panel
+still lists it). Nothing in the chain changes: a wallet is a local file.
 """
 
-import hmac
+import json
 import os
-import re
-import secrets
 import sqlite3
-import time
 
-from ..protocol import crypto
+from . import file as wallet_file
+from . import hd
+from .file import WalletError, check_name, check_password  # noqa: F401
 
-DEFAULT_PASSWORD = "root"
+# Re-exported: callers used wallet_store.MIN_PASSWORD before the files.
+MIN_PASSWORD = wallet_file.MIN_PASSWORD
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wallets (
@@ -55,348 +46,279 @@ CREATE TABLE IF NOT EXISTS wallet_keys (
     address    TEXT    NOT NULL UNIQUE,
     enc_private BLOB   NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_keys_wallet ON wallet_keys(wallet_id);
 """
 
 
-class WalletError(Exception):
-    pass
+class Store:
+    """A wallet directory: the legacy DB path decides where `wallets/` lives."""
+
+    def __init__(self, db_path: str) -> None:
+        self.db = os.path.abspath(db_path)
+        self.root = os.path.dirname(self.db)
 
 
+def open_db(path: str) -> Store:
+    """Open the wallet store next to `path` (kept for the old call sites)."""
+    store = Store(path)
+    os.makedirs(store.root, exist_ok=True)
+    os.makedirs(wallet_file.wallets_dir(store.root), exist_ok=True)
+    return store
+
+
+# ---------------------------------------------------------------- the wallet
 class Wallet:
-    """An unlocked wallet: creates keys and signs."""
+    """An unlocked wallet: HD addresses, explicit (imported) keys, signing."""
 
-    def __init__(self, conn: sqlite3.Connection, row: sqlite3.Row, password: str):
-        self.conn = conn
-        self.id = row["id"]
-        self.name = row["name"]
-        self._enc_key = crypto.kdf(password, row["enc_salt"])
+    def __init__(self, doc: dict, path: str, mkey: bytes) -> None:
+        self.doc = doc
+        self.path = path
+        self._mkey = mkey
+        self.name = str(doc.get("name") or "")
+        self._hd_seed: bytes | None = None
+        self._derived: dict[int, dict] = {}      # index -> derived key
+        self._by_address: dict[str, int] = {}    # address -> index
+
+    # ---- crypto material ----
+    def _seed(self) -> bytes:
+        if self._hd_seed is None:
+            self._hd_seed = wallet_file.hd_seed(self.doc, self._mkey)
+        return self._hd_seed
+
+    def _derive(self, index: int) -> dict:
+        if index not in self._derived:
+            key = hd.derive_key(self._seed(), index)
+            self._derived[index] = key
+            self._by_address[key["address"]] = index
+        return self._derived[index]
+
+    def _next_index(self) -> int:
+        return int((self.doc.get("hd") or {}).get("next_index") or 0)
 
     # ---- keys ----
     def keys(self) -> list[dict]:
-        rows = self.conn.execute(
-            "SELECT id, created_at, public_key, address FROM wallet_keys "
-            "WHERE wallet_id = ? ORDER BY id ASC", (self.id,)).fetchall()
-        return [{"id": r["id"], "created_at": r["created_at"],
-                 "public_key": r["public_key"], "address": r["address"]} for r in rows]
+        """Every address of the wallet: HD first, then explicit (imported)."""
+        created = str(self.doc.get("created_at") or "")
+        out = []
+        for index in range(self._next_index()):
+            key = self._derive(index)
+            out.append({"id": index + 1, "hd_index": index,
+                        "address": key["address"],
+                        "public_key": key["public_key"], "created_at": created})
+        base = len(out)
+        for i, entry in enumerate(wallet_file.explicit_keys(self.doc)):
+            out.append({"id": base + i + 1, "hd_index": None,
+                        "address": entry["address"],
+                        "public_key": entry.get("public_key", ""),
+                        "created_at": entry.get("created_at", "")})
+        return out
 
     def addresses(self) -> set[str]:
         return {k["address"] for k in self.keys()}
 
     def latest_key(self) -> dict | None:
-        rows = self.conn.execute(
-            "SELECT id, created_at, public_key, address FROM wallet_keys "
-            "WHERE wallet_id = ? ORDER BY id DESC LIMIT 1", (self.id,)).fetchone()
-        return None if rows is None else {"id": rows["id"], "created_at": rows["created_at"],
-                                          "public_key": rows["public_key"],
-                                          "address": rows["address"]}
+        keys = self.keys()
+        return keys[-1] if keys else None
 
     def add_key(self) -> dict:
-        seed = secrets.token_bytes(32)
+        """Derive and issue the next HD address (the change address of a send)."""
+        index = self._next_index()
+        key = self._derive(index)
+        self.doc.setdefault("hd", {})["next_index"] = index + 1
+        wallet_file.save(self.path, self.doc)
+        return {"id": index + 1, "hd_index": index, "address": key["address"],
+                "public_key": key["public_key"],
+                "created_at": str(self.doc.get("created_at") or "")}
+
+    def add_imported_key(self, seed: bytes, *, created_at: str | None = None) -> dict:
+        """Store a seed that is not part of the HD chain (migration, import)."""
+        from ..protocol import crypto
         public = crypto.public_key_from_seed(seed)
         address = crypto.address_from_public(public)
-        # Encryption AAD does NOT depend on the address format: otherwise the
-        # address migration (bech32) would break private key decryption.
-        enc = crypto.encrypt(self._enc_key, seed,
-                             crypto.legacy_address_from_public(public).encode("ascii"))
-        created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        cur = self.conn.execute(
-            "INSERT INTO wallet_keys (wallet_id, created_at, public_key, address, enc_private) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (self.id, created_at, public.hex(), address, enc))
-        self.conn.commit()
-        return {"id": cur.lastrowid, "created_at": created_at,
-                "public_key": public.hex(), "address": address}
+        entry = wallet_file.add_explicit_key(
+            self.doc, self._mkey, address=address, public_key=public.hex(),
+            seed=seed, created_at=created_at)
+        wallet_file.save(self.path, self.doc)
+        return {"address": entry["address"], "public_key": entry["public_key"]}
 
     def private_seed(self, address: str) -> bytes:
-        row = self.conn.execute(
-            "SELECT enc_private, public_key FROM wallet_keys "
-            "WHERE wallet_id = ? AND address = ?",
-            (self.id, address)).fetchone()
-        if row is not None:
-            try:
-                pub = bytes.fromhex(row["public_key"])
-                return crypto.decrypt(
-                    self._enc_key, row["enc_private"],
-                    crypto.legacy_address_from_public(pub).encode("ascii"))
-            except Exception:  # noqa: BLE001
-                pass
-        if row is None:
+        index = self._by_address.get(address)
+        if index is None:
+            for i in range(self._next_index()):
+                if self._derive(i)["address"] == address:
+                    index = i
+                    break
+        if index is not None:
+            return self._derive(index)["seed"]
+        seed = wallet_file.explicit_seed(self.doc, self._mkey, address)
+        if seed is None:
             raise WalletError(f"address {address} does not belong to the wallet")
-        return crypto.decrypt(self._enc_key, row["enc_private"], address.encode("ascii"))
-
-    def migrate_addresses(self) -> int:
-        """Rewrite old addresses (64 hex) as bech32 with a checksum.
-
-        The chain is empty and there is no UTXO on old addresses; the address
-        is derived from the public key, so the migration is unambiguous.
-        UNIQUE(address) can only clash with an already fixed record - then the
-        row is deleted as a duplicate.
-        """
-        fixed = 0
-        for row in self.conn.execute(
-                "SELECT id, public_key, address FROM wallet_keys WHERE wallet_id=?",
-                (self.id,)).fetchall():
-            try:
-                pub = bytes.fromhex(row["public_key"])
-                want = crypto.address_from_public(pub)
-            except (ValueError, TypeError):
-                continue
-            if row["address"] == want:
-                continue
-            try:
-                self.conn.execute(
-                    "UPDATE wallet_keys SET address=? WHERE id=?",
-                    (want, row["id"]))
-            except Exception:  # noqa: BLE001
-                self.conn.execute("DELETE FROM wallet_keys WHERE id=?",
-                                  (row["id"],))
-            fixed += 1
-        if fixed:
-            self.conn.commit()
-        return fixed
+        return seed
 
     def public_for(self, address: str) -> bytes:
-        row = self.conn.execute(
-            "SELECT public_key FROM wallet_keys WHERE wallet_id = ? AND address = ?",
-            (self.id, address)).fetchone()
-        if row is None:
-            raise WalletError(f"address {address} does not belong to the wallet")
-        return bytes.fromhex(row["public_key"])
+        seed = self.private_seed(address)
+        from ..protocol import crypto
+        return crypto.public_key_from_seed(seed)
 
     def sign(self, address: str, message: bytes) -> bytes:
+        from ..protocol import crypto
         return crypto.sign(self.private_seed(address), message)
 
-    def change_password(self, old: str, new: str):
-        if len(new) < MIN_PASSWORD:
-            raise WalletError(f"wallet password is shorter than {MIN_PASSWORD} characters")
-        row = self.conn.execute("SELECT * FROM wallets WHERE id = ?", (self.id,)).fetchone()
-        if not _check_password(row, old):
+    def change_password(self, old: str, new: str) -> None:
+        """Open with the old password and re-seal the master key with the new one."""
+        opened = wallet_file.unlock_document(self.doc, old)
+        if opened != self._mkey:
             raise WalletError("wrong old password")
-        # re-encrypt all private keys with the new key
-        new_enc_salt = os.urandom(16)
-        new_enc_key = crypto.kdf(new, new_enc_salt)
-        pw_salt, pw_hash = crypto.hash_password(new)
-
-        keys = self.conn.execute(
-            "SELECT address, public_key, enc_private FROM wallet_keys "
-            "WHERE wallet_id = ?", (self.id,)).fetchall()
-        for k in keys:
-            aad = crypto.legacy_address_from_public(
-                bytes.fromhex(k["public_key"])).encode("ascii")
-            seed = crypto.decrypt(self._enc_key, k["enc_private"], aad)
-            enc = crypto.encrypt(new_enc_key, seed, aad)
-            self.conn.execute("UPDATE wallet_keys SET enc_private = ? "
-                              "WHERE wallet_id = ? AND address = ?",
-                              (enc, self.id, k["address"]))
-
-        self.conn.execute(
-            "UPDATE wallets SET password_salt = ?, password_hash = ?, enc_salt = ? WHERE id = ?",
-            (pw_salt, pw_hash, new_enc_salt, self.id))
-        self.conn.commit()
-        self._enc_key = new_enc_key
+        self._mkey = wallet_file.rewrap_password(self.doc, self._mkey, new)
+        wallet_file.save(self.path, self.doc)
 
 
-# ---------- database ----------
-def migrate_all_addresses(conn: sqlite3.Connection) -> int:
-    """Rewrite all addresses as bech32 (no password needed).
+# ---------------------------------------------------------------- lifecycle
+def create_wallet(store: Store, name: str, password: str) -> Wallet:
+    """Explicit wallet creation: a new file, a fresh HD seed, the first address.
 
-    The address is derived from the public key, so the migration does not
-    depend on unlocking a wallet and works for the panel and the CLI at once.
+    There is no auto-creation anywhere: a typo in a name must not cost coins.
     """
-    fixed = 0
-    for row in conn.execute("SELECT id, public_key, address FROM wallet_keys"):
-        try:
-            want = crypto.address_from_public(bytes.fromhex(row["public_key"]))
-        except (ValueError, TypeError):
-            continue
-        if row["address"] == want:
-            continue
-        try:
-            conn.execute("UPDATE wallet_keys SET address=? WHERE id=?",
-                         (want, row["id"]))
-        except Exception:  # noqa: BLE001
-            conn.execute("DELETE FROM wallet_keys WHERE id=?", (row["id"],))
-        fixed += 1
-    if fixed:
-        conn.commit()
-    return fixed
-
-
-def open_db(path: str) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    conn = sqlite3.connect(path, check_same_thread=False, timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    # The master and the panel write to keys.db at the same time: without
-    # busy_timeout the second one gets "database is locked", and WAL removes
-    # reader blocking.
-    try:
-        conn.execute("PRAGMA busy_timeout = 5000")
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-    except sqlite3.DatabaseError:
-        pass
-    conn.executescript(SCHEMA)
-    # keys must not be readable by other users of the machine (used to be 0644)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    _migrate(conn)
-    # Addresses with a checksum: rewrite old 64-hex from the public key.
-    migrate_all_addresses(conn)
-    conn.commit()
-    return conn
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    """
-    Bring old databases to the current schema. Keys, passwords and ids are
-    untouched: wallet_keys rows still reference the same wallets.
-
-      * v1 (role + name): role is a property of the process, not of money; drop
-        it, keep the name (it is the wallet identifier);
-      * v2 (no name): the name was lost during migration - substitute a
-        technical "wallet-<id>", the user can set their own with rename.
-    """
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(wallets)")}
-    if "role" in cols:
-        conn.execute("PRAGMA foreign_keys = OFF")
-        conn.executescript(
-            """
-            CREATE TABLE wallets_v3 (
-                id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                name          TEXT    NOT NULL UNIQUE,
-                password_salt BLOB    NOT NULL,
-                password_hash BLOB    NOT NULL,
-                enc_salt      BLOB    NOT NULL,
-                created_at    TEXT    NOT NULL
-            );
-            INSERT INTO wallets_v3 (id, name, password_salt, password_hash, enc_salt, created_at)
-                SELECT id, name, password_salt, password_hash, enc_salt, created_at FROM wallets;
-            DROP TABLE wallets;
-            ALTER TABLE wallets_v3 RENAME TO wallets;
-            """)
-        conn.commit()
-        return
-    if "name" not in cols:
-        conn.execute("ALTER TABLE wallets ADD COLUMN name TEXT")
-        conn.execute("UPDATE wallets SET name = 'wallet-' || id")
-        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_wallets_name ON wallets(name)")
-        conn.commit()
-
-
-def _check_password(row: sqlite3.Row, password: str) -> bool:
-    _, digest = crypto.hash_password(password, row["password_salt"])
-    return hmac.compare_digest(digest, row["password_hash"])
-
-
-MIN_PASSWORD = 4
-NAME_RE = re.compile(r"^[\w.+-]{1,64}$")
-
-
-def _check_name(name: str) -> str:
-    name = str(name or "").strip()
-    if not NAME_RE.match(name):
-        raise WalletError("wallet name: 1-64 characters, letters/digits/dot/"
-                          "dash/underscore, no spaces")
-    return name
-
-
-def _create(conn, name: str, password: str) -> Wallet:
-    name = _check_name(name)
-    pw_salt, pw_hash = crypto.hash_password(password)
-    enc_salt = os.urandom(16)
-    created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    try:
-        cur = conn.execute(
-            "INSERT INTO wallets (name, password_salt, password_hash, enc_salt, created_at) "
-            "VALUES (?, ?, ?, ?, ?)", (name, pw_salt, pw_hash, enc_salt, created_at))
-        conn.commit()
-    except sqlite3.IntegrityError:
+    name = check_name(name)
+    check_password(password)
+    path = wallet_file.wallet_path(store.root, name)
+    if os.path.exists(path):
         raise WalletError(f"wallet '{name}' already exists")
-    row = conn.execute("SELECT * FROM wallets WHERE id = ?", (cur.lastrowid,)).fetchone()
-    wallet = Wallet(conn, row, password)
-    wallet.add_key()  # the first key is created right away
+    doc, mkey = wallet_file.create_document(name, password)
+    wallet = Wallet(doc, path, mkey)
+    wallet.add_key()          # the first address exists right away
+    wallet_file.save(path, doc)
     return wallet
 
 
-def create_wallet(conn, name: str, password: str) -> Wallet:
-    """
-    Explicit wallet creation. There is no auto-creation anywhere: not in the
-    master, not in the worker, not in the panel - only on a user command.
-    """
-    name = _check_name(name)
-    password = str(password or "")
-    if len(password) < MIN_PASSWORD:
-        raise WalletError(f"wallet password is shorter than {MIN_PASSWORD} characters")
-    return _create(conn, name, password)
+def _legacy_rows(store: Store, name: str | None = None):
+    """Wallets still in keys.db (not migrated yet), as rows."""
+    if not os.path.exists(store.db):
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{store.db}?mode=ro", uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return []
+    conn.row_factory = sqlite3.Row
+    try:
+        if name is None:
+            return conn.execute(
+                "SELECT id, name, created_at FROM wallets ORDER BY name").fetchall()
+        return conn.execute("SELECT * FROM wallets WHERE name = ?",
+                            (str(name).strip(),)).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
 
 
-def unlock(conn, name: str, password: str) -> Wallet | None:
-    """Wallet by name and password (name is the identifier, password the key)."""
-    row = conn.execute("SELECT * FROM wallets WHERE name = ?",
-                       (str(name or "").strip(),)).fetchone()
-    if row is None or not _check_password(row, password):
+def _import_legacy(store: Store, name: str, password: str) -> Wallet | None:
+    """Import a keys.db wallet into a wallet file on its first open.
+
+    The old file used scrypt(password) + encrypt-then-MAC with the legacy hex
+    address as AAD; the seeds are decrypted once and re-sealed with the new
+    master key. The legacy DB is left untouched (a backup).
+    """
+    rows = _legacy_rows(store, name)
+    if not rows:
         return None
-    return Wallet(conn, row, password)
+    row = rows[0]
+    from ..protocol import crypto
+
+    if not _check_legacy_password(row, password):
+        return None
+    doc, mkey = wallet_file.create_document(str(row["name"]), password,
+                                             enforce_policy=False)
+    enc_key = crypto.kdf(password, row["enc_salt"])
+    conn = sqlite3.connect(f"file:{store.db}?mode=ro", uri=True, timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        keys = conn.execute(
+            "SELECT created_at, public_key, address, enc_private FROM wallet_keys "
+            "WHERE wallet_id = ? ORDER BY id", (row["id"],)).fetchall()
+    finally:
+        conn.close()
+    for key in keys:
+        try:
+            public = bytes.fromhex(key["public_key"])
+            aad = crypto.legacy_address_from_public(public).encode("ascii")
+            seed = crypto.decrypt(enc_key, key["enc_private"], aad)
+        except Exception:  # noqa: BLE001
+            continue
+        wallet_file.add_explicit_key(
+            doc, mkey, address=crypto.address_from_public(public),
+            public_key=key["public_key"], seed=seed,
+            created_at=str(key["created_at"] or ""))
+    path = wallet_file.wallet_path(store.root, str(row["name"]))
+    wallet_file.save(path, doc)
+    return Wallet(doc, path, mkey)
 
 
-def list_wallets(conn) -> list[dict]:
-    """Wallet names for the panel (no secrets here)."""
-    rows = conn.execute(
-        "SELECT w.id, w.name, w.created_at, "
-        "(SELECT COUNT(*) FROM wallet_keys k WHERE k.wallet_id = w.id) AS keys "
-        "FROM wallets w ORDER BY w.name COLLATE NOCASE").fetchall()
-    return [dict(r) for r in rows]
+def _check_legacy_password(row, password: str) -> bool:
+    import hmac as hmac_mod
+
+    from ..protocol import crypto
+    _, digest = crypto.hash_password(password, row["password_salt"])
+    return hmac_mod.compare_digest(digest, row["password_hash"])
 
 
-def open_wallet(conn, name: str, password: str) -> Wallet:
-    """
-    Open an existing wallet. If it is missing - a clear error, not creation of
-    an empty one: a typo in the name must not cost lost coins.
-    """
+def open_wallet(store: Store, name: str, password: str) -> Wallet:
+    """Open an existing wallet: a file first, then a not-yet-migrated keys.db."""
     name = str(name or "").strip()
     if not name:
         raise WalletError("wallet name is required (--wallet NAME); list: wallet.py list")
-    row = conn.execute("SELECT * FROM wallets WHERE name = ?", (name,)).fetchone()
-    if row is None:
-        names = [w["name"] for w in list_wallets(conn)]
-        hint = ("no wallets yet - create one: "
-                f"python3 src/wallet/wallet.py create --name {name}")
-        if names:
-            hint = "available: " + ", ".join(names)
-        raise WalletError(f"wallet '{name}' not found ({hint})")
-    if not _check_password(row, password):
-        raise WalletError(f"wrong password for wallet '{name}'")
-    wallet = Wallet(conn, row, password)
-    # Old keys.db stored the address as 64 hex: convert to bech32 with a
-    # checksum (the address is derived from the key, the chain is empty - no
-    # losses).
-    wallet.migrate_addresses()
-    return wallet
+    path = wallet_file.wallet_path(store.root, name)
+    if os.path.exists(path):
+        doc = wallet_file.load(path)
+        mkey = wallet_file.unlock_document(doc, password)
+        return Wallet(doc, path, mkey)
+    imported = _import_legacy(store, name, password)
+    if imported is not None:
+        return imported
+    names = [w["name"] for w in list_wallets(store)]
+    hint = ("no wallets yet - create one: "
+            f"python3 src/wallet/wallet.py create --name {name}")
+    if names:
+        hint = "available: " + ", ".join(names)
+    raise WalletError(f"wallet '{name}' not found ({hint})")
 
 
-def rename_wallet(conn, name: str, new_name: str) -> dict:
-    """Rename a wallet: id, keys and password are unchanged."""
+def unlock(store: Store, name: str, password: str) -> Wallet | None:
+    """Wallet by name and password; None when the name or the password is wrong."""
+    try:
+        return open_wallet(store, name, password)
+    except WalletError:
+        return None
+
+
+def list_wallets(store: Store) -> list[dict]:
+    """Wallet names for the panel: files first, then keys.db-only leftovers."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for entry in wallet_file.list_files(store.root):
+        out.append({"id": len(out) + 1, "name": entry["name"],
+                    "created_at": entry["created_at"],
+                    "keys": entry["keys"], "storage": "file"})
+        seen.add(entry["name"])
+    for row in _legacy_rows(store):
+        if row["name"] in seen:
+            continue
+        out.append({"id": len(out) + 1, "name": row["name"],
+                    "created_at": row["created_at"] or "", "keys": None,
+                    "storage": "keys.db"})
+    return out
+
+
+def rename_wallet(store: Store, name: str, new_name: str) -> dict:
+    """Rename a wallet file (the name is a label; the password is unchanged)."""
     name = str(name or "").strip()
-    new_name = _check_name(new_name)
-    row = conn.execute("SELECT * FROM wallets WHERE name = ?", (name,)).fetchone()
-    if row is None:
+    new_name = check_name(new_name)
+    path = wallet_file.wallet_path(store.root, name)
+    if not os.path.exists(path):
         raise WalletError(f"wallet '{name}' not found")
-    if conn.execute("SELECT 1 FROM wallets WHERE name = ?", (new_name,)).fetchone():
-        raise WalletError(f"wallet '{new_name}' already exists")
-    conn.execute("UPDATE wallets SET name = ? WHERE id = ?", (new_name, row["id"]))
-    conn.commit()
-    return {"id": row["id"], "name": new_name}
+    wallet_file.rename_file(store.root, name, new_name)
+    return {"id": None, "name": new_name}
 
 
 if __name__ == "__main__":
-    import json
-
-    conn = open_db(os.path.join("results", "keys.db"))
-    rows = conn.execute(
-        "SELECT w.id, w.name, w.created_at, "
-        "(SELECT COUNT(*) FROM wallet_keys k WHERE k.wallet_id = w.id) AS keys "
-        "FROM wallets w ORDER BY w.name").fetchall()
-    print(json.dumps([dict(r) for r in rows], ensure_ascii=False, indent=2))
+    store = open_db(os.path.join("results", "keys.db"))
+    print(json.dumps(list_wallets(store), ensure_ascii=False, indent=2))

@@ -161,7 +161,8 @@ def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
 
 def _tx_payload(tx: dict, index: dict, block: int | None,
                 confirmations: int) -> dict:
-    inputs, total_in = [], 0.0
+    inputs: list[dict] = []
+    total_in = 0.0
     for i in tx.get("inputs", []):
         if i.get("coinbase"):
             inputs.append({"coinbase": True, "address": None,
@@ -176,7 +177,7 @@ def _tx_payload(tx: dict, index: dict, block: int | None,
                        "owners": owners, "value": value,
                        "txid": i.get("txid"), "vout": i.get("vout")})
 
-    outputs = [{"vout": n,
+    outputs: list[dict] = [{"vout": n,
                 "address": (chain.primary_address(o.get("policy"))
                             or chain.policy_label(o.get("policy"))),
                 "policy": chain.policy_label(o.get("policy")),

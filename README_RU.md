@@ -777,7 +777,7 @@ python3 src/master/master-cli.py sync
 python3 src/wallet/wallet.py --list
 
 # создать кошелёк: имя + пароль (только так; мастер и воркер ничего не создают)
-python3 src/wallet/wallet.py --create master --password root
+python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
 python3 src/wallet/wallet.py --wallet master --password root

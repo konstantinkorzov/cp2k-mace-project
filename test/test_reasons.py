@@ -107,7 +107,7 @@ def header():
 def transactions(tmp):
     from dftnet.wallet import store as wallet_store
     conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-    w = wallet_store.create_wallet(conn, "a", "root")
+    w = wallet_store.create_wallet(conn, "a", "test-wallet-12")
     addr = w.latest_key()["address"]
     pol = {"type": "p2pkh", "address": addr}
     tid = "ab" * 32

@@ -21,7 +21,6 @@ Example:
 import argparse
 import json
 import os
-import sqlite3
 import sys
 
 import requests
@@ -30,6 +29,7 @@ from .. import chain
 from ..core import money
 from ..core.paths import project_root
 from ..protocol import crypto
+from . import file as wallet_file
 from . import store as wallet_store
 from .scan import _scan  # noqa: F401 - the CLI/test surface keeps wallet._scan
 from .views import (  # noqa: F401 - re-exported for the CLI dispatcher and tests
@@ -100,24 +100,54 @@ def _prompt(label: str) -> str:
     return getpass.getpass(label)
 
 
+def _stdin_password(args) -> str | None:
+    """A password for scripts: --password-stdin, then WALLET_PASSWORD."""
+    if args.password_stdin:
+        return sys.stdin.readline().rstrip("\n")
+    env = os.environ.get("WALLET_PASSWORD")
+    return env if env else None
+
+
+def _warn_password_flag(args) -> None:
+    if args.password:
+        sys.stderr.write("WARN --password is visible in ps and in the shell "
+                         "history; use --password-stdin, WALLET_PASSWORD or the "
+                         "prompt\n")
+
+
+def _new_password(args, label: str = "New password: ") -> str:
+    """A password being SET: stdin/env or two prompts (no echo)."""
+    given = _stdin_password(args)
+    if given is not None:
+        return given
+    first = _prompt(label)
+    if _prompt("Repeat password: ") != first:
+        sys.stderr.write("FAIL passwords do not match\n")
+        sys.exit(2)
+    return first
+
+
 def backup_db(db_path: str, dest: str) -> str:
-    """Copy of the wallet database (sqlite backup API) - insurance for the only
-    copy of the keys."""
+    """Copy of the wallet files - insurance for the only copy of the keys.
+
+    The wallet is a directory of encrypted files now; the copy keeps the same
+    names and permissions, so it opens with the same passwords.
+    """
+    import shutil
+    store = wallet_store.open_db(db_path)
+    src = wallet_file.wallets_dir(store.root)
     dest = os.path.abspath(dest)
     if os.path.exists(dest):
         raise FileExistsError(dest)
-    parent = os.path.dirname(dest)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    src = sqlite3.connect(db_path)
-    try:
-        dst = sqlite3.connect(dest)
+    if not os.path.isdir(src):
+        raise FileNotFoundError(src)
+    shutil.copytree(src, dest)
+    for name in os.listdir(dest):
         try:
-            src.backup(dst)
-        finally:
-            dst.close()
-    finally:
-        src.close()
+            os.chmod(os.path.join(dest, name), 0o600)
+        except OSError:
+            pass
+    return dest
     try:
         os.chmod(dest, 0o600)
     except OSError:
@@ -177,8 +207,8 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
           f"fee {money.fmt(fee)} {money.TICKER}")
     print(f"  txid: {tx.get('txid')}")
     print(f"  accepted by masters: {accepted}/{len(masters)}")
-    for e in errors:
-        print(f"  FAIL {e}")
+    for err in errors:
+        print(f"  FAIL {err}")
     return 0 if accepted else 1
 
 
@@ -192,11 +222,13 @@ def main():
                     help="create a wallet with this name (password from --password or a prompt)")
     ap.add_argument("--wallet", "--name", dest="wallet", default=None,
                     help="wallet name for balance operations")
-    ap.add_argument("--password", default=None,
-                    help="wallet password (otherwise a prompt); visible in ps - "
-                         "prefer --password-env")
-    ap.add_argument("--change-to", default=None,
-                    help="new password for this wallet")
+    ap.add_argument("--password-stdin", action="store_true",
+                    help="read the password from stdin (for scripts; no echo, "
+                         "not in ps)")
+    ap.add_argument("--password", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--change-password", action="store_true",
+                    help="change the wallet password (asks for the new one twice)")
+    ap.add_argument("--change-to", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--element", "--system", dest="element", default=None,
                     help="element/system: chain results/<element> "
                          "(default: system.name from config.json)")
@@ -271,11 +303,8 @@ def main():
         return
 
     if args.create:
-        password = args.password or _prompt("New password: ")
-        if not args.password:
-            if _prompt("Repeat password: ") != password:
-                print("FAIL passwords do not match", file=sys.stderr)
-                sys.exit(2)
+        _warn_password_flag(args)
+        password = args.password or _new_password(args)
         try:
             made = wallet_store.create_wallet(conn, args.create, password)
         except wallet_store.WalletError as e:
@@ -298,7 +327,9 @@ def main():
               "(list - --list, create - --create NAME)", file=sys.stderr)
         sys.exit(2)
 
-    password = args.password or _prompt(f"Wallet '{args.wallet}' password: ")
+    _warn_password_flag(args)
+    password = (args.password or _stdin_password(args)
+                or _prompt(f"Wallet '{args.wallet}' password: "))
     try:
         wallet = wallet_store.open_wallet(conn, args.wallet, password)
     except wallet_store.WalletError as e:
@@ -337,8 +368,13 @@ def main():
         print("OK signature is valid" if ok else "FAIL signature does not match")
         sys.exit(0 if ok else 1)
 
-    if args.change_to:
-        wallet.change_password(password, args.change_to)
+    if args.change_password or args.change_to:
+        new_password = args.change_to or _new_password(args)
+        try:
+            wallet.change_password(password, new_password)
+        except wallet_store.WalletError as e:
+            sys.stderr.write(f"FAIL {e}\n")
+            sys.exit(2)
         print(f"OK password of wallet '{wallet.name}' changed")
         return
 

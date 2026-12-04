@@ -764,7 +764,7 @@ Everything else applies on the next start.
 python3 src/wallet/wallet.py --list
 
 # create a wallet: name + password (the only way; the master and the worker create nothing)
-python3 src/wallet/wallet.py --create master --password root
+python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # a wallet by name and password: addresses, balances, transactions with confirmations
 python3 src/wallet/wallet.py --wallet master --password root

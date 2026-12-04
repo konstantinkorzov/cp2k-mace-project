@@ -71,7 +71,7 @@ def _chain_with(tmp, policies):
 def policies(tmp):
     """audit_policies2 + audit_nested_or: a wrapper must not lock the money."""
     conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-    wa = wallet_store.create_wallet(conn, "a", "root")
+    wa = wallet_store.create_wallet(conn, "a", "test-wallet-12")
     addr = wa.latest_key()["address"]
     pre = "11" * 32
     digest = chain.htlc_hash(bytes.fromhex(pre))

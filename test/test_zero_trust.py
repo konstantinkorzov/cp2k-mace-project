@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import time
@@ -45,6 +46,10 @@ RESULTS = []
 # An identity for fixtures that never create a real block 1 (synthetic UTXO
 # snapshots, shape checks). A real chain takes its id from its first block.
 TEST_CHAIN_ID = "cd" * 32
+# Wallet passwords: the policy (12+) applies when one is SET, and the
+# tests create wallets through the same API the CLI uses.
+WALLET_PW = "test-wallet-12"
+WALLET_PW2 = "test-wallet-34"
 
 
 def bech(seed: str) -> str:
@@ -798,7 +803,7 @@ def chain_tests():
               chain.state_digest(gz) == hashlib.sha256(b"state" * 1000).hexdigest())
 
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "master", "root")
+        wallet = wallet_store.create_wallet(conn, "master", WALLET_PW)
         master = wallet.latest_key()["address"]
         worker = bech("b")
         cp2k = {"cp2k_version": "2024.3",
@@ -1155,13 +1160,19 @@ def wallet_tests():
 
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         import stat as _stat
-        _mode = _stat.S_IMODE(os.stat(os.path.join(tmp, "keys.db")).st_mode)
-        check("keys.db is accessible only to the owner", _mode == 0o600, oct(_mode))
-        check("a fresh database has no wallets", wallet_store.list_wallets(conn) == [])
+        check("a fresh store has no wallets", wallet_store.list_wallets(conn) == [])
         check("a non-existent wallet does not open silently",
-              err(lambda: wallet_store.open_wallet(conn, "master", "root")) is not None)
+              err(lambda: wallet_store.open_wallet(conn, "master", WALLET_PW)) is not None)
 
-        m = wallet_store.create_wallet(conn, "master", "root")
+        m = wallet_store.create_wallet(conn, "master", WALLET_PW)
+        wallet_path = os.path.join(tmp, "wallets", "master.wallet.json")
+        _mode = _stat.S_IMODE(os.stat(wallet_path).st_mode)
+        check("the wallet is a separate file only the owner can read",
+              os.path.exists(wallet_path) and _mode == 0o600, (wallet_path, oct(_mode)))
+        raw = open(wallet_path, encoding="utf-8").read()
+        check("the file keeps no seed in clear",
+              '"seed"' in raw and '"blob"' in raw and "argon2id" in raw
+              and len(raw) > 200, raw[:40])
         check("a wallet is created only by an explicit command",
               m.name == "master" and len(m.keys()) == 1)
         check("a taken name is an error",
@@ -1169,13 +1180,13 @@ def wallet_tests():
         check("a short password is not accepted",
               err(lambda: wallet_store.create_wallet(conn, "short", "123")) is not None)
         check("a malformed name is not accepted",
-              err(lambda: wallet_store.create_wallet(conn, "bad name", "root")) is not None)
+              err(lambda: wallet_store.create_wallet(conn, "bad name", WALLET_PW)) is not None)
 
-        w1 = wallet_store.create_wallet(conn, "worker1", "root")
-        w2 = wallet_store.create_wallet(conn, "worker2", "root")
+        w1 = wallet_store.create_wallet(conn, "worker1", WALLET_PW)
+        w2 = wallet_store.create_wallet(conn, "worker2", WALLET_PW)
         check("one password opens several wallets",
-              wallet_store.unlock(conn, "worker1", "root") is not None
-              and wallet_store.unlock(conn, "worker2", "root") is not None)
+              wallet_store.unlock(conn, "worker1", WALLET_PW) is not None
+              and wallet_store.unlock(conn, "worker2", WALLET_PW) is not None)
         check("wallets with a shared password have different addresses",
               w1.latest_key()["address"] != w2.latest_key()["address"])
         check("a wrong password does not open",
@@ -1188,19 +1199,25 @@ def wallet_tests():
         sig = m.sign(addr, b"hello")
         check("the wallet Ed25519 signature is checked",
               crypto.verify(m.public_for(addr), b"hello", sig))
+        second = m.add_key()
+        check("HD: add_key gives a different address",
+              second["address"] != addr and len(m.keys()) == 2)
+        check("HD: both seeds are recoverable",
+              crypto.verify(m.public_for(second["address"]), b"x",
+                            m.sign(second["address"], b"x")))
 
-        m.change_password("root", "newpass")
+        m.change_password(WALLET_PW, WALLET_PW2)
         check("the old master password does not work after a change",
-              wallet_store.unlock(conn, "master", "root") is None)
-        m2 = wallet_store.unlock(conn, "master", "newpass")
+              wallet_store.unlock(conn, "master", WALLET_PW) is None)
+        m2 = wallet_store.unlock(conn, "master", WALLET_PW2)
         check("the new password works, keys are intact",
-              m2 is not None and m2.latest_key()["address"] == addr)
+              m2 is not None and m2.latest_key()["address"] == second["address"])
         sig2 = m2.sign(addr, b"x")
         check("keys are re-encrypted and the signature is valid",
               crypto.verify(m2.public_for(addr), b"x", sig2))
         check("changing one wallet password does not touch others",
-              wallet_store.unlock(conn, "worker1", "root") is not None
-              and wallet_store.unlock(conn, "worker2", "root") is not None)
+              wallet_store.unlock(conn, "worker1", WALLET_PW) is not None
+              and wallet_store.unlock(conn, "worker2", WALLET_PW) is not None)
 
         names = {w["name"] for w in wallet_store.list_wallets(conn)}
         check("the wallet list shows names", names == {"master", "worker1", "worker2"})
@@ -1219,17 +1236,17 @@ def wallet_tests():
         check("the panel gets the wallet list without a password",
               listed.get("ok") and {w["name"] for w in listed["wallets"]}
               == {"master", "worker1", "worker2"})
-        made = webwallet.create_wallet(tmp, "panelw", "pass1234")
+        made = webwallet.create_wallet(tmp, "panelw", WALLET_PW)
         check("the panel creates a wallet explicitly",
               made.get("ok") and any(w["name"] == "panelw" for w in made["wallets"]))
         check("the panel does not allow a duplicate name",
-              not webwallet.create_wallet(tmp, "panelw", "pass1234").get("ok"))
+              not webwallet.create_wallet(tmp, "panelw", WALLET_PW).get("ok"))
 
-        info = webwallet.collect(tmp, "worker1", "root", 1, element="Cu")
+        info = webwallet.collect(tmp, "worker1", WALLET_PW, 1, element="Cu")
         check("the wallet opens by name and password",
               info.get("ok") and info["wallet"]["name"] == "worker1")
         check("a wrong name is an error, no auto-creation",
-              not webwallet.collect(tmp, "nosuch", "root", 1, element="Cu").get("ok")
+              not webwallet.collect(tmp, "nosuch", WALLET_PW, 1, element="Cu").get("ok")
               and "nosuch" not in {w["name"] for w in webwallet.list_wallets(tmp)["wallets"]})
         check("the panel reads the selected chain (element)",
               info.get("element") == "Cu")
@@ -1239,7 +1256,7 @@ def wallet_tests():
         os.makedirs(zn, exist_ok=True)
         with open(os.path.join(zn, "000001_Zn_2.zip"), "wb") as f:
             f.write(b"not a zip")
-        warned = webwallet.collect(tmp, "worker1", "root", 1, element="Zn")
+        warned = webwallet.collect(tmp, "worker1", WALLET_PW, 1, element="Zn")
         check("an unreadable block is reported in warnings",
               warned.get("ok") and any(
                   w.get("what") in ("block", "balances")
@@ -1253,18 +1270,18 @@ def wallet_tests():
         check("both chains are visible in the directory (Cu and Fe)",
               {c["name"] for c in info["chains"]} >= {"Cu", "Fe"})
         check("a foreign element (path traversal) is rejected",
-              not webwallet.collect(tmp, "worker1", "root", 1, element="../etc").get("ok"))
-        got = webwallet.new_address(tmp, "worker1", "root")
+              not webwallet.collect(tmp, "worker1", WALLET_PW, 1, element="../etc").get("ok"))
+        got = webwallet.new_address(tmp, "worker1", WALLET_PW)
         check("a new address is added to the selected wallet",
               got.get("ok") and len(got.get("addresses") or []) == 2)
-        changed = webwallet.change_password(tmp, "worker2", "root", "new2")
+        changed = webwallet.change_password(tmp, "worker2", WALLET_PW, WALLET_PW2)
         check("a password change from the panel changes only its wallet",
               changed.get("ok")
-              and wallet_store.unlock(conn, "worker2", "new2") is not None
-              and wallet_store.unlock(conn, "worker1", "root") is not None)
+              and wallet_store.unlock(conn, "worker2", WALLET_PW2) is not None
+              and wallet_store.unlock(conn, "worker1", WALLET_PW) is not None)
 
         # --- wallet commands: address, rename, copy, sign ---
-        w2x = wallet_store.unlock(conn, "worker2", "new2")
+        w2x = wallet_store.unlock(conn, "worker2", WALLET_PW2)
         n_before = len(w2x.keys())
         key = w2x.add_key()
         check("--new-address adds an address",
@@ -1272,8 +1289,8 @@ def wallet_tests():
         renamed = wallet_store.rename_wallet(conn, "worker2", "worker2x")
         check("--rename changes only the name",
               renamed["name"] == "worker2x"
-              and wallet_store.unlock(conn, "worker2x", "new2") is not None
-              and wallet_store.unlock(conn, "worker2", "new2") is None)
+              and wallet_store.unlock(conn, "worker2x", WALLET_PW2) is not None
+              and wallet_store.unlock(conn, "worker2", WALLET_PW2) is None)
         check("--rename to a taken name is an error",
               err(lambda: wallet_store.rename_wallet(conn, "worker2x", "master")) is not None)
 
@@ -1286,7 +1303,7 @@ def wallet_tests():
         check("--backup does not overwrite an existing file",
               err(lambda: wallet.backup_db(os.path.join(tmp, "keys.db"), dest)) is not None)
 
-        w2y = wallet_store.unlock(conn, "worker2x", "new2")
+        w2y = wallet_store.unlock(conn, "worker2x", WALLET_PW2)
         addr2 = w2y.latest_key()["address"]
         sig = wallet.sign_text(w2y, addr2, "cp2k-mace")
         check("--sign-message/--verify-message: a correct signature",
@@ -1756,7 +1773,7 @@ def money_int_tests():
 
         # build_transfer: exactly enough for amount+fee, without 1e-9
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "m", "root")
+        wallet = wallet_store.create_wallet(conn, "m", WALLET_PW)
         addr = wallet.latest_key()["address"]
         check("the balance of an empty wallet is int",
               all(type(v) is int for r in chain.balances(tmp, {addr}).values()
@@ -1999,9 +2016,9 @@ def audit3_tests():
 
         # ---------- F9: a short password on change ----------
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        w = wallet_store.create_wallet(conn, "pwtest", "root")
+        w = wallet_store.create_wallet(conn, "pwtest", WALLET_PW)
         try:
-            w.change_password("root", "x")
+            w.change_password(WALLET_PW, "x")
             check("F9: a password change shorter than the minimum is rejected", False)
         except wallet_store.WalletError:
             check("F9: a password change shorter than the minimum is rejected", True)
@@ -2639,7 +2656,7 @@ def audit4_tests():
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "m", "root")
+        wallet = wallet_store.create_wallet(conn, "m", WALLET_PW)
         master = wallet.latest_key()["address"]
 
         wfn = os.path.join(tmp, "s.wfn")
@@ -2925,12 +2942,18 @@ def audit4_tests():
               reasons.has_code(problems, reasons.BLOCK_CHEMISTRY), problems[:2])
         os.remove(p4b)
 
-        # ---------- L2: sqlite WAL + busy_timeout ----------
+        # ---------- L2: the wallet is a file, written atomically ----------
         conn2 = wallet_store.open_db(os.path.join(tmp, "w2.db"))
-        mode = conn2.execute("PRAGMA journal_mode").fetchone()[0]
-        busy = conn2.execute("PRAGMA busy_timeout").fetchone()[0]
-        check("L2: keys.db in WAL", str(mode).lower() == "wal", mode)
-        check("L2: busy_timeout is set", int(busy) == 5000, busy)
+        made2 = wallet_store.create_wallet(conn2, "atomic", WALLET_PW)
+        path2 = os.path.join(tmp, "wallets", "atomic.wallet.json")
+        check("L2: the wallet file exists next to keys.db",
+              os.path.exists(path2) and not os.path.exists(path2 + ".tmp"), path2)
+        made2.add_key()                    # a change: .bak keeps the previous file
+        check("L2: a change keeps the previous file as .bak",
+              os.path.exists(path2 + ".bak"))
+        check("L2: both files are readable only by the owner",
+              all(stat.S_IMODE(os.stat(p).st_mode) == 0o600
+                  for p in (path2, path2 + ".bak")))
 
         # ---------- canonicalisation: the same block gives one block_id ----------
         header1, _d1, _t1, _n1 = chain.read_block(p1)
@@ -3042,7 +3065,7 @@ def audit5_tests():
                             "composition": {"Cu": 1}, "formula_size": 1,
                             "atom_diameter": 2.56})
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "m", "root")
+        wallet = wallet_store.create_wallet(conn, "m", WALLET_PW)
         master = wallet.latest_key()["address"]
 
         wfn = os.path.join(tmp, "s.wfn")
@@ -5925,22 +5948,32 @@ def address_tests():
     tmp = tempfile.mkdtemp(prefix="addr_")
     try:
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "old", "root")
+        wallet = wallet_store.create_wallet(conn, "old", WALLET_PW)
         key = wallet.keys()[0]
-        legacy = crypto.legacy_address_from_public(bytes.fromhex(key["public_key"]))
-        conn.execute("UPDATE wallet_keys SET address=? WHERE id=?",
-                     (legacy, key["id"]))
-        conn.commit()
-        reopened = wallet_store.open_wallet(conn, "old", "root")
-        check("migration: the old 64-hex address became bech32",
-              chain.is_address(reopened.latest_key()["address"]),
-              reopened.latest_key()["address"][:12] + "…")
-        # The private key was encrypted with AAD = legacy hash: after an address change
-        # decryption must still work, otherwise the wallet cannot sign.
-        new_addr = reopened.latest_key()["address"]
-        seed2 = reopened.private_seed(new_addr)
+        check("the wallet address is the bech32 hash of its public key",
+              chain.is_address(key["address"])
+              and crypto.address_from_public(bytes.fromhex(key["public_key"]))
+              == key["address"], key["address"][:12] + "…")
+        # A seed is sealed with its address in the AAD: a blob moved to another
+        # key must not decrypt (otherwise a wrong seed would sign for it).
+        imported = wallet.add_imported_key(os.urandom(32))
+        path = os.path.join(tmp, "wallets", "old.wallet.json")
+        doc = json.load(open(path, encoding="utf-8"))
+        for entry in doc["keys"]:
+            if entry["address"] == imported["address"]:
+                entry["seed"] = {"nonce": "00" * 12, "blob": "00" * 32}
+        wallet_file.save(path, doc)
+        tampered = wallet_store.open_wallet(conn, "old", WALLET_PW)
+        moved = False
+        try:
+            tampered.private_seed(imported["address"])
+        except wallet_store.WalletError:
+            moved = True
+        check("a seed blob moved to another address is refused", moved)
+        # The untouched wallet still signs.
+        seed2 = wallet.private_seed(key["address"])
         sig2 = crypto.sign(seed2, b"aad-test")
-        check("migration: the private key decrypts and signs",
+        check("the private key decrypts and signs",
               crypto.verify(crypto.public_key_from_seed(seed2), b"aad-test",
                             sig2))
     finally:
@@ -5954,7 +5987,7 @@ def policy_tests():
     try:
         # three keys in one wallet - for 2-of-3
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        wallet = wallet_store.create_wallet(conn, "p3", "root")
+        wallet = wallet_store.create_wallet(conn, "p3", WALLET_PW)
         wallet.add_key()
         wallet.add_key()
         keys = wallet.keys()
@@ -6089,8 +6122,8 @@ def htlc_tests():
     saved_dir = app_cfg.get("output_dir")
     try:
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
-        seller = wallet_store.create_wallet(conn, "seller", "root")
-        buyer = wallet_store.create_wallet(conn, "buyer", "root")
+        seller = wallet_store.create_wallet(conn, "seller", WALLET_PW)
+        buyer = wallet_store.create_wallet(conn, "buyer", WALLET_PW)
         s_addr = seller.latest_key()["address"]
         b_addr = buyer.latest_key()["address"]
 
@@ -6587,7 +6620,7 @@ def run(argv: list[str] | None = None) -> int:
 
     global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
     global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
-    global crypto, consensus, wallet_store, wallet, money, reasons, master_geometry
+    global crypto, consensus, wallet_store, wallet_file, wallet, money, reasons, master_geometry
     global gossip, peerloop, peer_loop, blocks, submit, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
@@ -6640,6 +6673,7 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.protocol import consensus, crypto
     from dftnet.protocol import geometry as structure_generator
     from dftnet.wallet import core as wallet
+    from dftnet.wallet import file as wallet_file
     from dftnet.wallet import store as wallet_store
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.worker import cp2k_run
