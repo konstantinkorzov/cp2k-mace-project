@@ -5950,10 +5950,13 @@ def address_tests():
         conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
         wallet = wallet_store.create_wallet(conn, "old", WALLET_PW)
         key = wallet.keys()[0]
-        check("the wallet address is the bech32 hash of its public key",
+        check("the wallet address commits to both keys (v2)",
               chain.is_address(key["address"])
-              and crypto.address_from_public(bytes.fromhex(key["public_key"]))
-              == key["address"], key["address"][:12] + "…")
+              and crypto.address_pq_commitment(key["address"]) is not None
+              and crypto.address_v2_from_keys(
+                  bytes.fromhex(key["public_key"]),
+                  bytes.fromhex(key["pq_public_key"])) == key["address"],
+              key["address"][:12] + "…")
         # A seed is sealed with its address in the AAD: a blob moved to another
         # key must not decrypt (otherwise a wrong seed would sign for it).
         imported = wallet.add_imported_key(os.urandom(32))
@@ -6040,12 +6043,13 @@ def policy_tests():
         utxo = chain.utxo_set(d)
         key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
         info = utxo[key]
+        owners_v1 = [crypto.address_from_public(bytes.fromhex(p)) for p in pubs]
         check("UTXO: multisig owners are all three addresses",
-              set(info.get("addresses") or []) == set(owners),
+              set(info.get("addresses") or []) == set(owners_v1),
               info.get("addresses"))
         check("balances: multisig is visible by each address",
               all(chain.balances(d).get(a, {}).get("total") == chain.COINBASE_VALUE
-                  for a in owners))
+                  for a in owners_v1))
 
         tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                  [{"value": 1000, "address": owners[0]}],
@@ -7364,7 +7368,108 @@ def forks_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def pq_tests():
+    print("\n--- 60. Hybrid signatures: Ed25519 + ML-DSA-65 ---")
+    from dftnet.protocol import pq as pq_sig
+
+    seed = os.urandom(32)
+    ed_pub = crypto.public_key_from_seed(seed)
+    pq_seed = pq_sig.seed_from_ed25519(seed)
+    pq_pub = pq_sig.public_from_seed(pq_seed)
+    addr = crypto.address_v2_from_keys(ed_pub, pq_pub)
+    policy = {"type": "p2pkh", "address": addr}
+
+    check("pq: ML-DSA-65 sizes are FIPS 204",
+          len(pq_pub) == 1952 and len(pq_sig.sign(pq_seed, b"x")) == 3309)
+    check("pq: a v2 address is valid and commits to both keys",
+          crypto.address_is_valid(addr)
+          and len(crypto.address_payload(addr)) == 33
+          and crypto.address_pq_commitment(addr) is not None)
+    check("pq: the policy with a v2 address is valid",
+          not chain.policy_problems(policy))
+
+    spent_txid = "ab" * 32
+    base = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
+                               [{"value": 900, "address": addr}],
+                               chain_id=TEST_CHAIN_ID)
+    tid = chain.txid_of(base)
+    msg = bytes.fromhex(tid)
+    entry = {"key": pq_pub.hex(), "signature": pq_sig.sign(pq_seed, msg).hex()}
+    base["inputs"][0]["witness"] = [{"key": ed_pub.hex(),
+                                     "signature": crypto.sign(seed, msg).hex()}]
+    base["pq"] = [dict(entry)]
+    base["txid"] = tid
+    check("pq: the pq part is not part of the txid",
+          chain.txid_of(base) == chain.txid_of(dict(base, pq=[])))
+
+    tmp = tempfile.mkdtemp(prefix="pq_")
+    try:
+        utxo = {(spent_txid, 0): {"value": 1000, "policy": policy,
+                                  "height": 1}}
+        ok, problems = chain.validate_tx(base, tmp, height=2, confirmations=0,
+                                         utxo=utxo, chain_id=TEST_CHAIN_ID)
+        check("pq: both signatures of a hybrid spend pass", ok, problems[:2])
+
+        no_pq = json.loads(json.dumps(base))
+        del no_pq["pq"]
+        ok2, p2 = chain.validate_tx(no_pq, tmp, height=2, confirmations=0,
+                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+        check("pq: a hybrid address without ML-DSA is rejected",
+              not ok2 and reasons.has_code(p2, reasons.TX_PQ_MISSING), p2[:2])
+
+        # a foreign PQ key cannot answer the address (it commits to both keys)
+        other_seed = os.urandom(32)
+        foreign = {"key": pq_sig.public_from_seed(other_seed).hex(),
+                   "signature": pq_sig.sign(other_seed, msg).hex()}
+        wrong_key = json.loads(json.dumps(base))
+        wrong_key["pq"] = [foreign]
+        ok3, p3 = chain.validate_tx(wrong_key, tmp, height=2, confirmations=0,
+                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+        check("pq: a foreign PQ key does not stand for the address",
+              not ok3 and (reasons.has_code(p3, reasons.TX_PQ_MISSING)
+                           or reasons.has_code(p3, reasons.TX_PQ_KEY)), p3[:2])
+
+        bad_sig = json.loads(json.dumps(base))
+        bad_sig["pq"] = [{"key": pq_pub.hex(), "signature": "00" * 3309}]
+        ok4, p4 = chain.validate_tx(bad_sig, tmp, height=2, confirmations=0,
+                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+        check("pq: a broken ML-DSA signature is rejected",
+              not ok4 and reasons.has_code(p4, reasons.TX_PQ_SIGNATURE), p4[:2])
+
+        extra = json.loads(json.dumps(base))
+        extra["pq"] = [dict(entry), dict(foreign)]
+        ok5, p5 = chain.validate_tx(extra, tmp, height=2, confirmations=0,
+                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+        check("pq: an entry that answers no output is rejected",
+              not ok5 and reasons.has_code(p5, reasons.TX_PQ_KEY), p5[:2])
+
+        shaped = json.loads(json.dumps(base))
+        shaped["pq"] = [{"key": "01", "signature": "02"}]
+        check("pq: the list shape is checked before any crypto",
+              bool(chain.tx_shape_problems(shaped)))
+
+        # the v1 form still spends without a PQ part (old coins keep the rules)
+        v1 = crypto.address_from_public(ed_pub)
+        old_policy = {"type": "p2pkh", "address": v1}
+        old_tx = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
+                                     [{"value": 900, "address": v1}],
+                                     chain_id=TEST_CHAIN_ID)
+        old_tid = chain.txid_of(old_tx)
+        old_tx["inputs"][0]["witness"] = [
+            {"key": ed_pub.hex(),
+             "signature": crypto.sign(seed, bytes.fromhex(old_tid)).hex()}]
+        old_tx["txid"] = old_tid
+        ok6, p6 = chain.validate_tx(
+            old_tx, tmp, height=2, confirmations=0,
+            utxo={(spent_txid, 0): {"value": 1000, "policy": old_policy,
+                                    "height": 1}}, chain_id=TEST_CHAIN_ID)
+        check("pq: a v1 address still spends with Ed25519 alone", ok6, p6[:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TEST_GROUPS = (
+    pq_tests,
     worker_tests,
     queue_tests,
     restart_tests,

@@ -1,4 +1,4 @@
-# Hash format (protocol v21, tx v4)
+# Hash format (protocol v23, tx v5)
 
 Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
 a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
@@ -59,13 +59,14 @@ never collide:
 
 ```
 block_id   = sha256( "cp2k-block-v3\0" + Wire(header without block_id) )
-txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, witness, branch,
-                                               preimage, signatures and keys) )
+txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, pq, witness,
+                                               branch, preimage, signatures and
+                                               keys) )
 dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 ```
 
-The transaction body carries `version` (=`TX_VERSION` = 4) and `chain_id` (the
+The transaction body carries `version` (=`TX_VERSION` = 5) and `chain_id` (the
 identity of the chain: 32 bytes of hex), and a coinbase also carries `height`.
 Both `version` and `chain_id` are part of `txid` and of the signature.
 
@@ -143,11 +144,41 @@ force tolerance is `0.02` eV/Å. Nano-units keep every significant digit (an
 energy of 10³ eV → 10¹², far inside int64) and remove ULP noise at the same
 time.
 
+## Hybrid signatures: `pq` (tx v5)
+
+A transaction may carry `"pq": [{"key": <hex>, "signature": <hex>}]`, at most 8
+entries. `key` is an ML-DSA-65 (FIPS 204) public key (1952 bytes) and
+`signature` is 3309 bytes over the **txid bytes** (the same message the
+Ed25519 witness signs). The list is not part of `txid`: it is witness data, and
+its authenticity comes from the address, which commits to both keys.
+
+The rule, checked by `validate_tx` and by the block gate:
+
+1. for every spent output whose policy is `p2pkh` with a v2 address, the
+   satisfied path (the p2pkh itself, the inner of a timelock/hashlock, or the
+   chosen branch of an `or`) must be answered by exactly one entry whose key
+   makes that address together with the witness Ed25519 key
+   (`address_v2_from_keys(ed, pq) == address`) and whose signature verifies;
+2. an entry that answers no spent output is rejected - the list is not free
+   space;
+3. a v1 address needs no PQ part (old coins keep their rules).
+
+Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
+carry at most 8 such addresses, which stays inside the 512 KiB limit of one
+tx-*.json.
+
 ## Compatibility
 
 What each bump of `BLOCK_VERSION`, `TX_VERSION` and `GEOM_VERSION` changed, and
 what it breaks: [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
+- `BLOCK_VERSION = 23`, `TX_VERSION = 5` (hybrid signatures). A `p2pkh` output
+  may pay to a **v2 address** `dft1…` of 33 bytes of payload:
+  `0x02 ‖ sha256("cp2k-addr-v2" ‖ ed25519_pub ‖ ml_dsa_65_pub)`, and spending it
+  requires **both** signatures - the Ed25519 one (in the witness, as before) and
+  one ML-DSA-65 entry in the transaction field `pq` (see below). v1 addresses
+  (32-byte payload, Ed25519 only) keep their rules, so old coins do not change.
+  The chain was empty (or test) at the switch: no migration.
 - `BLOCK_VERSION = 22`, `TX_VERSION = 4`. Blocks and transactions of older
   versions are invalid under these rules. The chain was empty at the time of
   the switch, so no migration is required. Version 22 sizes the vacuum cell as

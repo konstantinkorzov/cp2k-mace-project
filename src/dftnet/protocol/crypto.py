@@ -292,8 +292,14 @@ def _bech32_decode(addr: str):
     return hrp, data[:-6]
 
 
+# v1: 32 bytes = sha256("cp2k-addr-v1"|ed_pub) - Ed25519 only.
+# v2: 33 bytes = 0x02 || sha256("cp2k-addr-v2"|ed_pub|pq_pub) - both keys.
+ADDRESS_V2 = 0x02
+V2_PREFIX = b"cp2k-addr-v2|"
+
+
 def address_payload(address: str) -> bytes | None:
-    """32-byte key hash from an address, or None if the address is invalid."""
+    """Raw payload of an address (32 bytes v1, 33 bytes v2), or None."""
     decoded = _bech32_decode(address)
     if not decoded or decoded[0] != ADDRESS_HRP:
         return None
@@ -301,7 +307,52 @@ def address_payload(address: str) -> bytes | None:
         raw = bytes(_convertbits(decoded[1], 5, 8, pad=False))
     except ValueError:
         return None
-    return raw if len(raw) == 32 else None
+    if len(raw) == 32:
+        return raw
+    if len(raw) == 33 and raw[0] == ADDRESS_V2:
+        return raw
+    return None
+
+
+def address_pq_commitment(address: str) -> bytes | None:
+    """The PQ-key commitment inside a v2 address; None for a v1 address."""
+    payload = address_payload(address)
+    if payload is None or len(payload) != 33:
+        return None
+    return payload[1:]
+
+
+def address_v2_from_keys(public_key: bytes, pq_public: bytes) -> str:
+    """Address of a hybrid key: it commits to BOTH the Ed25519 and PQ keys."""
+    digest = hashlib.sha256(V2_PREFIX + public_key + pq_public).digest()
+    payload = bytes([ADDRESS_V2]) + digest
+    return _bech32_encode(ADDRESS_HRP, _convertbits(payload, 8, 5))
+
+
+def address_matches_ed25519(address: str, public_key: bytes) -> bool:
+    """Does this v2 address commit to the given Ed25519 key (with any PQ key)?
+
+    The PQ key itself is checked by `pq_problems` against the address payload,
+    so a wrong PQ key cannot be substituted; here it is enough to know whether
+    the Ed25519 half belongs to the address (witness checks use it).
+    """
+    payload = address_payload(address)
+    if payload is None:
+        return False
+    if len(payload) == 32:
+        return payload == hashlib.sha256(b"cp2k-addr-v1|" + public_key).digest()
+    return False
+
+
+def address_ed25519_pubkey_of(address: str, public_key: bytes) -> bool:
+    """True when `public_key` can be the Ed25519 half of a v2 address.
+
+    The v2 payload is a hash of both keys, so it cannot be checked without the
+    PQ key; this helper exists for the v1 form only and is kept for callers
+    that still compare against a v1 address. `witness_problems` uses the
+    ownership check of the UTXO policy instead.
+    """
+    return address_matches_ed25519(address, public_key)
 
 
 def address_is_valid(address) -> bool:

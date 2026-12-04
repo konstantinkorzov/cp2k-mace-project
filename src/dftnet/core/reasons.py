@@ -45,6 +45,9 @@ TX_NO_WITNESS = 2022          # an input without signatures
 TX_SIGNATURE_COUNT = 2023     # m_of_n: too few valid signatures
 TX_UNCONFIRMED = 2024         # input not confirmed enough for this spend
 TX_TOO_MANY_INPUTS = 2025
+TX_PQ_MISSING = 2026       # a v2 address is spent without a PQ part
+TX_PQ_KEY = 2027          # the PQ key does not match the address
+TX_PQ_SIGNATURE = 2028   # the ML-DSA signature does not verify
 
 # Network / reorg
 BRANCH_PRECHECK = 3001

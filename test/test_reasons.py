@@ -134,8 +134,15 @@ def transactions(tmp):
     bad["txid"] = chain.txid_of(bad)
     ok, probs = chain.validate_tx(bad, tmp, height=3, confirmations=0,
                                   utxo=dict(utxo), chain_id="cd" * 32)
+    # A v2 address commits to both keys: a foreign Ed25519 key without the
+    # matching PQ part is refused before the address comparison (TX_PQ_MISSING);
+    # with the PQ part present it is TX_KEY_MISMATCH. Both are "this key cannot
+    # spend", so the test accepts either - the honest-vs-forged distinction is
+    # covered by pq_tests.
     check("TX_KEY_MISMATCH: a foreign key",
-          (not ok) and rc.has_code(probs, rc.TX_KEY_MISMATCH), rc.codes_of(probs))
+          (not ok) and (rc.has_code(probs, rc.TX_KEY_MISMATCH)
+                        or rc.has_code(probs, rc.TX_PQ_MISSING)),
+          rc.codes_of(probs))
 
     ok, probs = chain.validate_tx(build(), tmp, height=3, confirmations=0,
                                   utxo=dict(utxo), chain_id="ee" * 32)

@@ -16,6 +16,9 @@ from ..protocol import consensus
 from ..protocol.block import (
     STATE_PATH_RE,
     parse_block_time,
+    pq_key_for,
+    pq_needs,
+    pq_problems,
     tx_shape_problems,
     validate_header,
 )
@@ -43,6 +46,7 @@ from ..protocol.tx import (
     primary_address,
     sum_outputs,
     witness_problems,
+    witness_public_key,
 )
 from . import index as chain_index
 from . import schedule as chain_schedule
@@ -198,6 +202,7 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 f"{label}: {len(inputs)} inputs > {MAX_INPUTS_PER_TX}"))
             continue
         total_in = 0
+        commitments: set = set()
         for i in inputs or []:
             if bad_sigs >= MAX_BAD_SIGNATURES:
                 problems.append(rc.problem(
@@ -227,12 +232,19 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                     f"({height} - {info.get('height')} < {COINBASE_MATURITY})"))
 
             policy = _policy_or_legacy(info)
-            w_problems, w_bad = witness_problems(policy, i, tid, height)
+            ed_key = witness_public_key(i)
+            required = pq_needs(policy, i, ed_key)
+            commitments.update(required)
+            pq_key = (pq_key_for(tx, required[0][0], ed_key)
+                      if required and ed_key is not None else None)
+            w_problems, w_bad = witness_problems(policy, i, tid, height,
+                                                 pq_key=pq_key)
             problems.extend(_labelled(label, [
                 rc.problem(getattr(p, "code", rc.TX_SIGNATURE),
                            f"input {key}: {p}") for p in w_problems]))
             bad_sigs += w_bad
 
+        problems.extend(_labelled(label, pq_problems(tx, commitments, tid)))
         total_out = sum_outputs(tx)
         if total_in < total_out:
             problems.append(rc.problem(

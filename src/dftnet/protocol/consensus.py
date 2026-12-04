@@ -53,7 +53,7 @@ import re
 # Small clusters got a 20 A box that cost 4.6x more per SCF step with the same
 # trajectory (live Al2O3 probe); 4 A of vacuum per side still lets the
 # wavefunction decay, and the cell grows with the cluster.
-BLOCK_VERSION = 22
+BLOCK_VERSION = 23
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -94,7 +94,7 @@ MAX_OUTPUT_VALUE = 10 ** 15
 # name was not an identity - every chain of Cu has it - so a transfer signed for
 # one chain was replayable on another one of the same element. The id is 32
 # bytes fixed by block 1 (see dftnet/protocol/block.py::validate_header).
-TX_VERSION = 4
+TX_VERSION = 5
 # m_of_n: maximum number of keys and maximum nesting depth for timelock.
 POLICY_MAX_KEYS = 15
 POLICY_MAX_DEPTH = 4

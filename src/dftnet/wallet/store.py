@@ -22,6 +22,8 @@ import json
 import os
 import sqlite3
 
+from ..protocol import crypto
+from ..protocol import pq as pq_sig
 from . import file as wallet_file
 from . import hd
 from .file import WalletError, check_name, check_password  # noqa: F401
@@ -85,8 +87,19 @@ class Wallet:
         return self._hd_seed
 
     def _derive(self, index: int) -> dict:
+        """Address `index`: Ed25519 + ML-DSA-65 from one seed, v2 address.
+
+        The PQ seed is derived from the Ed25519 seed, so the wallet file keeps
+        one seed per address and both keys are recoverable from it.
+        """
         if index not in self._derived:
             key = hd.derive_key(self._seed(), index)
+            pq_seed = pq_sig.seed_from_ed25519(key["seed"])
+            pq_public = pq_sig.public_from_seed(pq_seed)
+            key["pq_seed"] = pq_seed
+            key["pq_public_key"] = pq_public.hex()
+            key["address"] = crypto.address_v2_from_keys(
+                bytes.fromhex(key["public_key"]), pq_public)
             self._derived[index] = key
             self._by_address[key["address"]] = index
         return self._derived[index]
@@ -103,12 +116,15 @@ class Wallet:
             key = self._derive(index)
             out.append({"id": index + 1, "hd_index": index,
                         "address": key["address"],
-                        "public_key": key["public_key"], "created_at": created})
+                        "public_key": key["public_key"],
+                        "pq_public_key": key["pq_public_key"],
+                        "created_at": created})
         base = len(out)
         for i, entry in enumerate(wallet_file.explicit_keys(self.doc)):
             out.append({"id": base + i + 1, "hd_index": None,
                         "address": entry["address"],
                         "public_key": entry.get("public_key", ""),
+                        "pq_public_key": None,
                         "created_at": entry.get("created_at", "")})
         return out
 
@@ -127,6 +143,7 @@ class Wallet:
         wallet_file.save(self.path, self.doc)
         return {"id": index + 1, "hd_index": index, "address": key["address"],
                 "public_key": key["public_key"],
+                "pq_public_key": key["pq_public_key"],
                 "created_at": str(self.doc.get("created_at") or "")}
 
     def add_imported_key(self, seed: bytes, *, created_at: str | None = None) -> dict:
@@ -155,13 +172,63 @@ class Wallet:
         return seed
 
     def public_for(self, address: str) -> bytes:
-        seed = self.private_seed(address)
-        from ..protocol import crypto
-        return crypto.public_key_from_seed(seed)
+        return crypto.public_key_from_seed(self.private_seed(address))
 
     def sign(self, address: str, message: bytes) -> bytes:
-        from ..protocol import crypto
         return crypto.sign(self.private_seed(address), message)
+
+    def pq_public_for(self, address: str) -> bytes:
+        """The ML-DSA-65 public key of an address (None for an imported key)."""
+        index = self._index_of(address)
+        if index is None:
+            raise WalletError("the address has no PQ key (imported key)")
+        return bytes.fromhex(self._derive(index)["pq_public_key"])
+
+    def pq_sign(self, address: str, message: bytes) -> dict | None:
+        """{key, signature} of the second signature, or None for a v1 key."""
+        index = self._index_of(address)
+        if index is None:
+            return None
+        key = self._derive(index)
+        signature = pq_sig.sign(key["pq_seed"], message)
+        return {"key": key["pq_public_key"], "signature": signature.hex()}
+
+    def address_for_public(self, public_key: bytes) -> str | None:
+        """The wallet address of an Ed25519 public key (any form), or None."""
+        for entry in self.keys():
+            try:
+                if bytes.fromhex(str(entry.get("public_key") or "")) == public_key:
+                    return entry["address"]
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    def sign_for_public(self, public_key: bytes, message: bytes) -> bytes:
+        """Sign with the key behind `public_key` (m-of-n policies hold keys)."""
+        address = self.address_for_public(public_key)
+        if address is None:
+            raise WalletError("the key does not belong to the wallet")
+        return self.sign(address, message)
+
+    def legacy_addresses(self) -> set[str]:
+        """v1 addresses of the keys: policies (m-of-n) are built from v1 forms."""
+        out = set()
+        for entry in self.keys():
+            try:
+                out.add(crypto.address_from_public(
+                    bytes.fromhex(str(entry.get("public_key") or ""))))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def _index_of(self, address: str) -> int | None:
+        index = self._by_address.get(address)
+        if index is not None:
+            return index
+        for i in range(self._next_index()):
+            if self._derive(i)["address"] == address:
+                return i
+        return None
 
     def change_password(self, old: str, new: str) -> None:
         """Open with the old password and re-seal the master key with the new one."""

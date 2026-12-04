@@ -19,7 +19,7 @@ def txid_of(tx: dict) -> str:
     public_key of inputs are not part of the body (otherwise a signature would
     depend on itself).
     """
-    body = {k: v for k, v in tx.items() if k not in ("txid", "_file")}
+    body = {k: v for k, v in tx.items() if k not in ("txid", "_file", "pq")}
     if "inputs" in body:
         body = dict(body)
         body["inputs"] = [

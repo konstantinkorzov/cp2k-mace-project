@@ -20,6 +20,7 @@ chain has them anyway) and the panel shows balances without a password.
 Nothing here is consensus: a wallet is a local file, the chain does not see it.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -248,16 +249,12 @@ def save(path: str, doc: dict) -> None:
             f.flush()
             os.fsync(f.fileno())
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(tmp)
-        except OSError:
-            pass
         raise
     if os.path.exists(path):
-        try:
+        with contextlib.suppress(OSError):
             os.replace(path, path + ".bak")
-        except OSError:
-            pass
     os.replace(tmp, path)
 
 
@@ -284,6 +281,8 @@ def list_files(root: str) -> list[dict]:
         try:
             doc = load(path)
         except WalletError:
+            doc = None          # a broken file is not a wallet (it stays on disk)
+        if doc is None:
             continue
         hd_count = int((doc.get("hd") or {}).get("next_index") or 0)
         out.append({"name": str(doc.get("name") or entry), "path": path,
@@ -304,7 +303,5 @@ def rename_file(root: str, old: str, new: str) -> None:
     doc["name"] = check_name(new)
     save(old_path, doc)
     os.replace(old_path, new_path)
-    try:
+    with contextlib.suppress(OSError):
         os.remove(old_path + ".bak")
-    except OSError:
-        pass

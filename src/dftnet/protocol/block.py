@@ -11,7 +11,8 @@ import time
 from datetime import datetime
 
 from ..core import reasons as rc
-from . import consensus, wire  # noqa: F401 - re-exported by dftnet.chain
+from . import consensus, crypto, wire  # noqa: F401 - re-exported by dftnet.chain
+from . import pq as pq_sig
 from .consensus import BLOCK_VERSION
 from .hashing import block_id_of
 from .tx import KEY_RE, SHA_RE
@@ -44,7 +45,7 @@ SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 MAX_NONCE = 2 ** 64 - 1
 
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
-                             "height", "chain_id"})
+                             "height", "chain_id", "pq"})
 
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
                            "witness", "branch", "preimage", "coinbase"})
@@ -104,6 +105,8 @@ def tx_shape_problems(tx) -> list[str]:
         problems.append(rc.problem(
             rc.TX_SHAPE,
             f"version {tx.get('version')!r} != {consensus.TX_VERSION}"))
+    if "pq" in tx:
+        problems.extend(pq_shape_problems(tx.get("pq")))
     allowed = TX_ALLOWED_KEYS if tx.get("type") == "coinbase" else \
         (TX_ALLOWED_KEYS - {"height"})
     extra = set(tx) - allowed - {"_file"}
@@ -522,4 +525,133 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             problems.append(rc.problem(rc.BLOCK_ID,
                                        f"block_id cannot be computed: {e}"))
 
+    return problems
+
+# ---------------------------------------------------------------- PQ part
+PQ_MAX_ENTRIES = 8          # distinct hybrid keys one transaction may spend
+
+
+def pq_shape_problems(pq_part) -> list[str]:
+    """The `pq` list: {key, signature} of ML-DSA-65, no duplicates."""
+    if pq_part is None:
+        return []
+    if not isinstance(pq_part, list):
+        return [rc.problem(rc.TX_SHAPE, "pq is not a list")]
+    if len(pq_part) > PQ_MAX_ENTRIES:
+        return [rc.problem(rc.TX_SHAPE,
+                           f"pq: {len(pq_part)} entries > {PQ_MAX_ENTRIES}")]
+    problems = []
+    seen = set()
+    for entry in pq_part:
+        if not isinstance(entry, dict) or set(entry) != {"key", "signature"}:
+            problems.append(rc.problem(
+                rc.TX_SHAPE, "pq: an entry is {key, signature}"))
+            continue
+        try:
+            key = bytes.fromhex(str(entry.get("key") or ""))
+            sig = bytes.fromhex(str(entry.get("signature") or ""))
+        except (TypeError, ValueError):
+            problems.append(rc.problem(rc.TX_SHAPE, "pq: key/signature is not hex"))
+            continue
+        if len(key) != pq_sig.PUBLIC_BYTES:
+            problems.append(rc.problem(
+                rc.TX_SHAPE, f"pq: key must be {pq_sig.PUBLIC_BYTES} bytes"))
+            continue
+        if len(sig) != pq_sig.SIGNATURE_BYTES:
+            problems.append(rc.problem(
+                rc.TX_SHAPE, f"pq: signature must be "
+                             f"{pq_sig.SIGNATURE_BYTES} bytes"))
+            continue
+        if key in seen:
+            problems.append(rc.problem(rc.TX_SHAPE, "pq: the same key twice"))
+        seen.add(key)
+    return problems
+
+
+def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[tuple[str, bytes]]:
+    """Hybrid p2pkh addresses of the SATISFIED path: (v2 address, Ed25519 key).
+
+    The path is the one the witness uses: the p2pkh itself, the inner of a
+    timelock/hashlock, or the chosen branch of an `or`. The v2 payload is a hash
+    of BOTH keys, so the address answers "which PQ key" only together with the
+    Ed25519 key of the witness - that is why the pair is carried here.
+    """
+    if not isinstance(policy, dict):
+        return []
+    kind = policy.get("type")
+    if kind == "p2pkh":
+        if ed_public is None or len(ed_public) != 32:
+            return []
+        addr = policy.get("address")
+        if not isinstance(addr, str) or crypto.address_pq_commitment(addr) is None:
+            return []
+        return [(addr, ed_public)]
+    if kind in ("timelock", "hashlock"):
+        return pq_needs(policy.get("inner") or {}, inp, ed_public)
+    if kind == "or":
+        branches = policy.get("branches") or []
+        branch = inp.get("branch")
+        if type(branch) is not int or not 0 <= branch < len(branches):
+            return []
+        return pq_needs(branches[branch], inp, ed_public)
+    return []
+
+
+def pq_key_for(tx: dict, address: str, ed_public: bytes) -> bytes | None:
+    """The PQ public key whose address (with `ed_public`) is `address`."""
+    for entry in tx.get("pq") or []:
+        try:
+            key = bytes.fromhex(str((entry or {}).get("key") or ""))
+        except (TypeError, ValueError):
+            key = b""
+        if len(key) == pq_sig.PUBLIC_BYTES and \
+                crypto.address_v2_from_keys(ed_public, key) == address:
+            return key
+    return None
+
+
+def pq_problems(tx: dict, needs, tid_hex: str) -> list[str]:
+    """Both signatures of a hybrid spend: one ML-DSA signature per address.
+
+    Rule: every v2 address spent must be answered by an entry whose key makes
+    that address together with the witness Ed25519 key, and whose ML-DSA
+    signature covers the txid; an entry that answers nothing is rejected too
+    (the list is not free space). A quantum attacker needs BOTH Ed25519 and
+    ML-DSA, a classical one still needs Ed25519.
+    """
+    needs = list(needs)
+    entries = tx.get("pq") or []
+    if not needs and not entries:
+        return []
+    msg = bytes.fromhex(tid_hex)
+    problems = []
+    used = set()
+    for address, ed_public in needs:
+        key = pq_key_for(tx, address, ed_public)
+        if key is None:
+            problems.append(rc.problem(
+                rc.TX_PQ_MISSING,
+                "pq: a hybrid address is spent without its ML-DSA key"))
+            continue
+        used.add(key)
+        signature = None
+        for entry in entries:
+            try:
+                candidate = bytes.fromhex(str((entry or {}).get("key") or ""))
+            except (TypeError, ValueError):
+                candidate = b""
+            if candidate == key:
+                try:
+                    signature = bytes.fromhex(
+                        str((entry or {}).get("signature") or ""))
+                except (TypeError, ValueError):
+                    signature = None
+                break
+        if signature is None or not pq_sig.verify(key, msg, signature):
+            problems.append(rc.problem(
+                rc.TX_PQ_SIGNATURE,
+                "pq: the ML-DSA signature does not verify"))
+    if len(used) < len([e for e in entries if isinstance(e, dict)]):
+        problems.append(rc.problem(
+            rc.TX_PQ_KEY, "pq: an entry answers no spent output"))
     return problems

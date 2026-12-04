@@ -8,6 +8,11 @@ the spendable set comes from (index, files, or a test fixture).
 from ..core import reasons as rc
 from ..core.money import DEFAULT_FEE
 from ..protocol import consensus, crypto
+from ..protocol.block import (  # noqa: F401
+    pq_key_for,
+    pq_needs,
+    pq_problems,
+)
 from ..protocol.consensus import (
     COINBASE_MATURITY,
     COINBASE_VALUE,
@@ -27,6 +32,7 @@ from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
     primary_address,
     sum_outputs,
     witness_problems,
+    witness_public_key,
 )
 from . import identity
 from . import index as chain_index
@@ -85,14 +91,22 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
         for key in policy.get("keys") or []:
             try:
                 key = str(key).lower()
-                addr = crypto.address_from_public(bytes.fromhex(key))
+                raw = bytes.fromhex(key)
+                addr = crypto.address_from_public(raw)
             except (ValueError, TypeError):
                 continue
-            if addr in addresses:
+            if hasattr(signer, "address_for_public"):
+                owned = signer.address_for_public(raw) is not None
+                if owned:
+                    signature = signer.sign_for_public(raw, msg).hex()
+                else:
+                    continue
+                out.append({"key": key, "signature": signature})
+            elif addr in addresses:
                 out.append({"key": key,
                             "signature": signer.sign(addr, msg).hex()})
-                if len(out) >= need:
-                    break
+            if len(out) >= need:
+                break
         return out, None, None
     return [], None, None
 
@@ -108,6 +122,8 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
     tid = txid_of(tx)
     msg = bytes.fromhex(tid)
     have = signer.addresses() if hasattr(signer, "addresses") else set()
+    if hasattr(signer, "legacy_addresses"):
+        have = set(have) | set(signer.legacy_addresses())
     for i in tx.get("inputs", []):
         if "coinbase" in i:
             continue
@@ -122,6 +138,37 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
             i["branch"] = branch
         if preimage is not None:
             i["preimage"] = preimage
+
+    # The second (ML-DSA) signature: one entry per hybrid address actually used
+    # by the witness, not per input - many inputs of one address share it.
+    pq_entries: dict[str, dict] = {}
+    for i in tx.get("inputs", []):
+        if "coinbase" in i:
+            continue
+        info = utxo[(i["txid"], int(i["vout"]))]
+        policy = _policy_or_legacy(info)
+        used = set()
+        for w in i.get("witness") or []:
+            try:
+                used.add(bytes.fromhex(str(w.get("key") or "")))
+            except (TypeError, ValueError):
+                continue
+        for addr in policy_addresses(policy):
+            if addr not in have or not hasattr(signer, "pq_sign"):
+                continue
+            try:
+                public = signer.public_for(addr)
+            except Exception:  # noqa: BLE001
+                continue
+            if public not in used:
+                continue
+            entry = signer.pq_sign(addr, msg)
+            if entry:
+                pq_entries[entry["key"]] = entry
+    if pq_entries:
+        tx["pq"] = list(pq_entries.values())
+    else:
+        tx.pop("pq", None)
     return tx
 
 
@@ -248,7 +295,12 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
     """Builds and signs a transfer from the wallet addresses (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
     change = wallet.latest_key()["address"]
-    tx = build_transfer(element_dir, wallet.addresses(), to_address, change,
+    # Policies built from public keys (m-of-n) live in the v1 address space:
+    # the wallet must see those outputs too, not only its hybrid addresses.
+    from_addresses = set(wallet.addresses())
+    if hasattr(wallet, "legacy_addresses"):
+        from_addresses |= wallet.legacy_addresses()
+    tx = build_transfer(element_dir, from_addresses, to_address, change,
                         value=value, confirmations=confirmations,
                         height=height, fee=fee, exclude=exclude,
                         to_policy=to_policy, secrets=secrets,
@@ -313,6 +365,7 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     total_in = 0
     seen = set()
     bad_sigs = 0
+    commitments: set = set()
     for i in inputs:
         if bad_sigs >= MAX_BAD_SIGNATURES:
             problems.append(rc.problem(
@@ -352,7 +405,13 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         total_in += info["value"]
 
         policy = _policy_or_legacy(info)
-        w_problems, w_bad = witness_problems(policy, i, tid, height)
+        ed_key = witness_public_key(i)
+        required = pq_needs(policy, i, ed_key)
+        commitments.update(required)
+        pq_key = (pq_key_for(tx, required[0][0], ed_key)
+                  if required and ed_key is not None else None)
+        w_problems, w_bad = witness_problems(policy, i, tid, height,
+                                             pq_key=pq_key)
         problems.extend(rc.problem(getattr(p, "code", rc.TX_SIGNATURE),
                                    f"input {key}: {p}") for p in w_problems)
         bad_sigs += w_bad
@@ -364,6 +423,8 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     total_out = sum_outputs(tx)
     if total_out <= 0:
         problems.append(rc.problem(rc.TX_SHAPE, "zero output sum"))
+    # Hybrid spends: one ML-DSA signature per hybrid address, or none.
+    problems.extend(pq_problems(tx, commitments, tid))
     # Strict, no epsilon: sums are integers, no rounding allowance is possible.
     # It used to be 1e-8 - and the mempool accepted an input of 10^30 for an output of 10^30+1.
     if total_in < total_out:

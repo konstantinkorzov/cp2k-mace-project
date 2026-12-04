@@ -19,6 +19,7 @@ Example:
 """
 
 import argparse
+import contextlib
 import json
 import os
 import sys
@@ -145,10 +146,8 @@ def backup_db(db_path: str, dest: str) -> str:
         raise FileNotFoundError(src)
     shutil.copytree(src, dest)
     for name in os.listdir(dest):
-        try:
+        with contextlib.suppress(OSError):
             os.chmod(os.path.join(dest, name), 0o600)
-        except OSError:
-            pass
     return dest
     try:
         os.chmod(dest, 0o600)

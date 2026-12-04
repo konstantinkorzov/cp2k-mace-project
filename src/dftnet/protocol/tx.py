@@ -14,7 +14,8 @@ from . import consensus, crypto
 from .consensus import COINBASE_VALUE, MAX_OUTPUTS_PER_TX, subsidy_for
 
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{58}$")
+# v1: 32-byte payload -> 58 data chars; v2: 33-byte payload -> 59.
+ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{58,59}$")
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 HTLC_DOMAIN = b"cp2k-htlc-v1\x00"
 
@@ -119,7 +120,7 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
             return [rc.problem(
                 rc.TX_POLICY,
-                "policy p2pkh: address must be dft1... (bech32, 32 bytes)")]
+                "policy p2pkh: address must be dft1... (bech32, 32 or 33 bytes)")]
         if not crypto.address_is_valid(addr):
             return [rc.problem(rc.TX_POLICY, "policy p2pkh: bad address checksum")]
         return []
@@ -310,14 +311,30 @@ def _policy_uses_or(policy) -> bool:
     return False
 
 
+def witness_public_key(inp: dict) -> bytes | None:
+    """The Ed25519 key of the witness (legacy single-sig or a list entry)."""
+    for entry in _witness_entries(inp):
+        try:
+            key = bytes.fromhex(str(entry.get("key") or ""))
+        except (TypeError, ValueError):
+            continue
+        if len(key) == 32:
+            return key
+    return None
+
+
 def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
-                     top: bool = True) -> tuple[list[str], int]:
+                     top: bool = True,
+                     pq_key: bytes | None = None) -> tuple[list[str], int]:
     """Checks input signatures against the policy. Returns (problems, errors).
 
     `branch` in the input is the index chosen at the `or` of this path; it is
     read at the `or` node even when that node sits under a timelock or a
     hashlock, so those wrappers do not make an output unspendable. A policy
     without any reachable `or` must not carry the field at all.
+
+    pq_key - the ML-DSA public key of this input (a v2 address commits to BOTH
+    keys, so the Ed25519 half cannot be checked against the address without it).
     """
     if not isinstance(policy, dict):
         return ["input: no policy"], 0
@@ -339,7 +356,7 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
         if h < nb:
             return [f"timelock: spendable from height {nb} (now {h})"], 0
         return witness_problems(policy.get("inner"), inp, tid_hex, height,
-                                top=False)
+                                top=False, pq_key=pq_key)
     if kind == "hashlock":
         try:
             pre = bytes.fromhex(str(inp.get("preimage") or ""))
@@ -350,14 +367,14 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
         if htlc_hash(pre) != str(policy.get("hash") or "").lower():
             return ["hashlock: preimage does not match hash"], 0
         return witness_problems(policy.get("inner"), inp, tid_hex, height,
-                                top=False)
+                                top=False, pq_key=pq_key)
     if kind == "or":
         branches = policy.get("branches") or []
         branch = inp.get("branch")
         if type(branch) is not int or not 0 <= branch < len(branches):
             return [f"or: branch 0..{len(branches) - 1} required"], 0
         return witness_problems(branches[branch], inp, tid_hex, height,
-                                top=False)
+                                top=False, pq_key=pq_key)
 
     entries = _witness_entries(inp)
     if not entries:
@@ -381,7 +398,22 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
             bad += 1
             return False
         if expected_address is not None:
-            if crypto.address_from_public(key) != expected_address:
+            if crypto.address_payload(expected_address) is None:
+                problems.append(rc.problem(rc.TX_KEY_MISMATCH,
+                                           "input: the address is not valid"))
+                bad += 1
+                return False
+            if (crypto.address_pq_commitment(expected_address) is not None
+                    and pq_key is None):
+                problems.append(rc.problem(
+                    rc.TX_PQ_MISSING,
+                    "pq: a hybrid address is spent without its ML-DSA key"))
+                bad += 1
+                return False
+            want = (crypto.address_v2_from_keys(key, pq_key)
+                    if pq_key is not None
+                    else crypto.address_from_public(key))
+            if want != expected_address:
                 problems.append(rc.problem(rc.TX_KEY_MISMATCH,
                                            "input: key does not match the address"))
                 bad += 1
