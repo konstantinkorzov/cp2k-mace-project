@@ -36,7 +36,8 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Ключи, операции кошелька, адаптер панели | `dftnet/wallet/` |
 | Шаблон входа CP2K, ячейка и &KIND | `dftnet/worker/cp2k_input.py` |
 | Запуск CP2K: argv/env, отпечаток сборки, цикл прогона | `dftnet/worker/cp2k_run.py` |
-| Приёмочный прогон (state → E/силы) и цикл структур | `dftnet/worker/cp2k.py` |
+| Приёмочный прогон (state → E/силы) и эталон E_iso | `dftnet/worker/cp2k_verify.py` |
+| Цикл структур, fail-cache, записи результата | `dftnet/worker/cp2k.py` |
 | Разбор лога CP2K: энергия, силы, SCF | `dftnet/worker/cp2k_log.py` |
 | Цикл воркера (задача → CP2K → результат) | `dftnet/worker/runner.py` |
 | Клиент воркера: регистрация, отправка, heartbeat | `dftnet/worker/client.py` |

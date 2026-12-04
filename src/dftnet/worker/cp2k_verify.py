@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Acceptance: one CP2K run from the submitted state, and the E_iso reference.
+
+The master does not take worker numbers as truth. It copies the submitted
+-RESTART.wfn into a scratch directory, runs its own SCF from that density for a
+few steps (RESTART_VERIFY_SCF), and takes E/forces/gap/mag only from that run.
+A state that is not stationary for this exact geometry/method is rejected.
+
+The isolated-atom reference is the same kind of run: the neutral atom in its
+ground state, with its own SCF floor (ISOLATED_ATOM_EPS_SCF).
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from ..core.elements import get_potential, ground_state_multiplicity
+from .cp2k_input import (
+    CP2K_PARAMS,
+    _num,
+    render_cp2k_input,
+    resolve_cell_size,
+    write_cp2k_input,
+)
+from .cp2k_log import (
+    check_restart_reading,
+    cleanup_cube_files,
+    parse_cp2k_system_info,
+    parse_energy,
+    parse_first_ot_step,
+    parse_homo_lumo,
+    parse_magnetic_moment,
+    parse_scf_status,
+    read_forces,
+)
+from .cp2k_run import _emit, cp2k_argv, cp2k_env, run_cp2k_with_live_log
+from .observables import collect_physical_props
+from .wfn import parse_wfn_header
+
+# ---------- State acceptance policy (-RESTART.wfn) ----------
+RESTART_VERIFY_SCF = 3                 # the SCF from the submitted state must converge in 3 steps
+REQUIRE_RESTART_READ_CONFIRMATION = True
+TOL_GRAD = 1e-4                        # frame metadata only, does not decide acceptance
+CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
+# ---------- AO matrix parsing (moved from master-worker.py) ----------
+# ============================================================
+# Parsing the CP2K wavefunction file (-RESTART.wfn)
+# ============================================================
+# The format was established by the probe test/probe_wfn.py on CP2K 2024.3 and
+# confirmed unchanged on 2026.2 (nao/nspin/columns read from the same records):
+#   * Fortran unformatted, 4-byte length markers;
+#   * a 20-byte record (5 int32): nspin, ?, nao, ?, ?
+#   * 8*nao-byte blocks - columns of the coefficient matrix, nspin*n_occ of them;
+#   * an 8*nspin*n_occ-byte record - eigenvalues;
+#   * there is NO geometry, element name, basis or functional in the file.
+# How many records we are ready to parse. A legitimate wfn has nspin*n_occ matrix
+# blocks (for Cu at n=2000 that is 22 000) plus a dozen service ones. The cap is
+# needed against a garbage file of 8-byte records: 64 MiB of that is 8M records,
+# and parsing would cost more than CP2K itself.
+
+
+
+
+
+
+def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "master_state",
+                          max_scf: int | None = None, timeout: int | None = None,
+                          verbose: bool = False) -> dict:
+    """
+    ONE CP2K run FROM the submitted state (SCF_GUESS RESTART +
+    WFN_RESTART_FILE_NAME): checks that the state is stationary for MY task
+    (element, basis, potential, cell, functional, geometry) and returns the
+    energy, forces, gap, mag computed by the master.
+
+    :param max_scf: how many OT steps are allowed (default RESTART_VERIFY_SCF = 3)
+    :return: dict with keys ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
+    """
+    workdir = tempfile.mkdtemp(prefix="master_state_")
+    try:
+        project = re.sub(r"[^a-zA-Z0-9_]", "_", project)
+        max_scf = int(max_scf or RESTART_VERIFY_SCF)
+        timeout = int(timeout or cfg.get("cp2k_timeout_sec") or CP2K_TIMEOUT)
+
+        local_wfn = os.path.join(workdir, f"{project}-RESTART.wfn")
+        shutil.copyfile(wfn_path, local_wfn)
+        submitted = parse_wfn_header(local_wfn)
+
+        inp = os.path.join(workdir, f"{project}.inp")
+        out = os.path.join(workdir, f"{project}.out")
+
+        text = render_cp2k_input(
+            project, coords, cfg,
+            run_type="ENERGY_FORCE",
+            max_scf=max_scf,
+            ignore_convergence=True,
+            scf_guess="RESTART",
+            wfn_restart_file=os.path.basename(local_wfn),
+        )
+        with open(inp, "w", encoding="utf-8") as f:
+            f.write(text)
+
+        cmd = cp2k_argv(cfg)
+        t0 = time.time()
+        try:
+            with open(out, "w", encoding="utf-8") as fout:
+                proc = subprocess.run(cmd + ["-i", os.path.basename(inp)],
+                                      cwd=workdir, stdout=fout,
+                                      stderr=subprocess.STDOUT,
+                                      text=True, timeout=timeout,
+                                      env=cp2k_env(cfg))
+                rc = int(proc.returncode)
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "reason": f"timeout {timeout} s while verifying the state",
+                    "submitted": submitted, "elapsed": time.time() - t0}
+        except FileNotFoundError:
+            return {"ok": False, "reason": f"CP2K command '{cmd}' not found",
+                    "submitted": submitted}
+        elapsed = time.time() - t0
+
+        if cfg.get("cleanup_cubes", CP2K_PARAMS["cleanup_cubes"]):
+            cleanup_cube_files(workdir, project)
+
+        res = {
+            "ok": False, "reason": "",
+            # The return code is needed to distinguish "SCF did not converge" from
+            # "CP2K crashed" - otherwise an ABORT verdict blamed non-convergence
+            # while the SCF had not even started (audit 9, I3).
+            "returncode": rc,
+            "submitted": submitted,
+            "sysinfo": parse_cp2k_system_info(out),
+            "scf": parse_scf_status(out),
+            "restart": check_restart_reading(out, os.path.basename(local_wfn)),
+            "first_step": parse_first_ot_step(out),
+            "log_path": out,
+            "elapsed": elapsed,
+        }
+
+        if verbose:
+            print(f"    | [state] log: {out}")
+
+        # 1) the state was really read, without incompatibility warnings
+        if res["restart"]["warnings"]:
+            res["reason"] = ("CP2K warned about an incompatible restart: "
+                             + " | ".join(res["restart"]["warnings"][:2]))
+            return res
+        if REQUIRE_RESTART_READ_CONFIRMATION and not res["restart"].get("read_ok"):
+            res["reason"] = ("no confirmation of restart reading in the log "
+                             "(ATOMIC guess or input echo instead of reading)")
+            return res
+
+        # 2) convergence certificate - BEFORE parsing energy: a non-converged run may
+        #    have no energy at all, and then the reason "CP2K did not produce energy"
+        #    is misleading (audit 6, F11).
+        if not res["scf"]["converged"]:
+            conv = res["scf"].get("last_conv")
+            eps = _num(cfg, "eps_scf")
+            if res.get("returncode"):
+                res["reason"] = (f"CP2K exited with code {res['returncode']} before "
+                                 f"SCF convergence - the state was not verified "
+                                 f"(see log {os.path.basename(out)})")
+            else:
+                res["reason"] = (f"the state does not converge in {max_scf} steps "
+                                 f"(last residual {conv}, eps_scf={eps}); "
+                                 "not stationary for this geometry/method")
+            return res
+
+        # 3) energy of our own run
+        try:
+            energy_h = parse_energy(out)
+        except Exception as e:
+            res["reason"] = f"CP2K produced no energy: {e}"
+            return res
+        res["energy_hartree"] = energy_h
+        res["energy_ev"] = energy_h * cfg["hartree_to_ev"]
+
+        # 4) forces and metadata - computed by the master from the same state
+        try:
+            forces = read_forces(workdir, project, out)
+        except Exception as e:
+            res["reason"] = f"could not read forces: {e}"
+            return res
+        if len(forces) != len(coords):
+            res["reason"] = f"{len(forces)} force rows, but {len(coords)} atoms"
+            return res
+
+        res["forces_ev_ang"] = [[fx * cfg["hartree_bohr_to_ev_ang"],
+                                 fy * cfg["hartree_bohr_to_ev_ang"],
+                                 fz * cfg["hartree_bohr_to_ev_ang"]] for fx, fy, fz in forces]
+        res["gap"] = parse_homo_lumo(out, cfg["hartree_to_ev"])
+        res["mag"] = parse_magnetic_moment(out)
+        # Physical observables - from this master run (not from worker numbers).
+        res["props"] = collect_physical_props(out, res["forces_ev_ang"],
+                                              cfg["hartree_to_ev"])
+
+        # 5) canonical wfn that CP2K wrote itself for this task
+        canon = local_wfn
+        if os.path.exists(canon):
+            res["canonical"] = parse_wfn_header(canon)
+
+        res["ok"] = True
+        return res
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+# ---------- Isolated atom energy ----------
+# A single atom's OT gradient floors at ~2.6e-4 (degenerate open shell) while
+# the energy is stable to ~1e-6 Ha per step. The reference stops at that
+# floor deterministically; a cluster run keeps the consensus 1e-6.
+ISOLATED_ATOM_EPS_SCF = 5e-4
+
+
+def isolated_atom_config(cfg: dict, sym: str) -> dict:
+    """Config of the E_iso reference: the neutral atom in its ground state.
+
+    The system's charge and multiplicity must not leak in: a charged chain
+    would compute an ion, and multiplicity=0 lets CP2K pick a closed shell by
+    electron parity (O became a singlet and did not converge - live probe,
+    BLOCK_VERSION 21).
+    """
+    piece = dict(cfg)
+    piece["element"] = sym
+    piece["potential"] = get_potential(sym)
+    piece["charge"] = 0
+    piece["multiplicity"] = ground_state_multiplicity(sym)
+    piece["eps_scf"] = ISOLATED_ATOM_EPS_SCF
+    return piece
+
+
+def calculate_isolated_atom_energy(cfg: dict):
+    """Computes (or takes from cache) the isolated atom energy, eV."""
+    _emit(cfg, "\n" + "=" * 60)
+    _emit(cfg, f"ISOLATED ATOM ENERGY {cfg['element']}")
+    _emit(cfg, "=" * 60)
+
+    cache = cfg["isolated_atom_energy_file"]
+    if os.path.exists(cache):
+        try:
+            with open(cache, "r") as f:
+                energy_ev = float(f.read().strip())
+            _emit(cfg, f"OK from cache: {energy_ev:.6f} eV")
+            return energy_ev
+        except Exception as e:
+            _emit(cfg, f"WARN cache error: {e}; recomputing")
+            try:
+                os.remove(cache)
+            except OSError:
+                pass
+
+    project = f"{cfg['element']}_isolated_atom"
+    inp_path = os.path.join(cfg["output_dir"], f"{project}.inp")
+    out_path = os.path.join(cfg["output_dir"], f"{project}.out")
+
+    half = resolve_cell_size([(0.0, 0.0, 0.0)], cfg) / 2.0
+    coords = [(half, half, half)]
+    write_cp2k_input(inp_path, project, coords, cfg)
+
+    is_cp2k_error, rc = run_cp2k_with_live_log(
+        inp_path, out_path, int(cfg.get("cp2k_timeout_sec") or CP2K_TIMEOUT),
+        cfg["output_dir"], cfg
+    )
+    if cfg.get("cleanup_cubes", CP2K_PARAMS["cleanup_cubes"]):
+        cleanup_cube_files(cfg["output_dir"], project)
+    if is_cp2k_error or rc != 0:
+        _emit(cfg, "FAIL could not compute the isolated atom - binding energy will be missing")
+        return None
+
+    try:
+        energy_hartree = parse_energy(out_path)
+        energy_ev = energy_hartree * cfg["hartree_to_ev"]
+        _emit(cfg, f"OK E_iso = {energy_ev:.6f} eV ({energy_hartree:.8f} Ha)")
+        with open(cache, "w") as f:
+            f.write(f"{energy_ev:.8f}\n")
+        return energy_ev
+    except Exception as e:
+        _emit(cfg, f"FAIL E_iso parse error: {e}")
+        return None
+
+
