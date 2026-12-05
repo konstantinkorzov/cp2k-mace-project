@@ -392,7 +392,9 @@ env wins over the file: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
 `MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,
 `MASTER_MPI_RANKS` / `MASTER_OMP_THREADS` / `MASTER_PRINT_LEVEL` (master),
-`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (worker).
+`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (worker),
+`WORKER_CP2K_TIMEOUT` / `WORKER_MAX_SCF` (worker: the stopping limits of a
+production run - raise them for a slowly converging system).
 
 **Quarantine and addresses.** Invalid assembled blocks go to
 `results/<system>/quarantine/<date>/` and are deleted after a week (forensics without
@@ -721,6 +723,7 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 | `MASTER_PASSWORD` | master, panel | master wallet password |
 | `WORKER_PASSWORD` | worker | worker wallet password |
 | `WORKER_MASTERS` | worker | comma-separated master list |
+| `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF` | worker | stopping limits of a production run (seconds, SCF steps); not consensus |
 | `MASTER_PEERS` | master | comma-separated peers |
 | `MASTER_HOST`, `MASTER_PORT` | worker | primary master address |
 | `MASTER_RESULTS_DIR` | master | results directory |

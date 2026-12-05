@@ -392,7 +392,9 @@ env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
 `MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,
 `MASTER_MPI_RANKS` / `MASTER_OMP_THREADS` / `MASTER_PRINT_LEVEL` (мастер),
-`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (воркер).
+`WORKER_MPI_RANKS` / `WORKER_OMP_THREADS` / `WORKER_PRINT_LEVEL` (воркер),
+`WORKER_CP2K_TIMEOUT` / `WORKER_MAX_SCF` (воркер: пределы остановки
+production-прогона — поднять для медленно сходящейся системы).
 
 **Карантин и адреса.** Невалидные собранные блоки уносятся в
 `results/<system>/quarantine/<дата>/` и удаляются через неделю (форензика без
@@ -736,6 +738,7 @@ HTTP 8080 наружу не публикуется.
 | `MASTER_PASSWORD` | мастер, панель | пароль кошелька мастера |
 | `WORKER_PASSWORD` | воркер | пароль кошелька воркера |
 | `WORKER_MASTERS` | воркер | список мастеров через запятую |
+| `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF` | воркер | пределы остановки production-прогона (секунды, шаги SCF); не консенсус |
 | `MASTER_PEERS` | мастер | пиры через запятую |
 | `MASTER_HOST`, `MASTER_PORT` | воркер | адрес основного мастера |
 | `MASTER_RESULTS_DIR` | мастер | каталог результатов |

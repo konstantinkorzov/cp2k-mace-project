@@ -75,7 +75,9 @@
       "execution": {
         "mpi_ranks": 1,
         "omp_threads": 0,
-        "print_level": "LOW"
+        "print_level": "LOW",
+        "cp2k_timeout_sec": 86400,
+        "max_scf": 200
       },
       "help": {
         "limits": {
@@ -98,7 +100,9 @@
         "execution": {
           "mpi_ranks": "How many MPI ranks CP2K gets on THIS node (>1 - launch via mpirun/srun). Not written into a block and not checked by consensus (v8).",
           "omp_threads": "OMP threads per rank; 0 - auto (cores / ranks). Local performance setting.",
-          "print_level": "CP2K log verbosity (LOW/DEBUG). Affects log parsing and size."
+          "print_level": "CP2K log verbosity (LOW/DEBUG). Affects log parsing and size.",
+          "cp2k_timeout_sec": "Worker: timeout of one production CP2K run, seconds (default 86400). A stopping rule, not physics: raise it for a slowly converging system. Env WORKER_CP2K_TIMEOUT wins over this file.",
+          "max_scf": "Worker: SCF step limit of the production run (default 200 = the consensus profile). A stopping rule, not physics: raise it for a slowly converging system. Env WORKER_MAX_SCF wins. The block keeps the consensus profile and the master re-runs the state with RESTART_VERIFY_SCF = 3, so this number never enters a block."
         }
       }
     },

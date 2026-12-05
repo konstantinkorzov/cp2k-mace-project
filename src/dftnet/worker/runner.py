@@ -110,7 +110,10 @@ def setup_logger(worker_id: str, log_dir: str):
 # timeouts and directories. Otherwise the master (or a spoofed master address)
 # sends cp2k_cmd = "sh -c id" and gets command execution on the worker machine.
 LOCAL_CP2K_CMD = os.environ.get("CP2K_CMD") or "cp2k"
-LOCAL_CP2K_TIMEOUT = int(os.environ.get("WORKER_CP2K_TIMEOUT") or 86400)
+# Defaults; the operator may raise them per worker (config.json ->
+# cluster.execution, env wins) for a slowly converging system (TODO §8).
+LOCAL_CP2K_TIMEOUT = 86400
+MAX_LOCAL_SCF = 10_000
 _SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 
@@ -163,7 +166,6 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     # local execution: command, timeout, directories are ours
     out_dir = os.path.join(results_root, element)
     cfg["cp2k_cmd"] = LOCAL_CP2K_CMD
-    cfg["cp2k_timeout_sec"] = LOCAL_CP2K_TIMEOUT
 
     # Execution, not physics: mpi_ranks/omp_threads/print_level define how to
     # compute on THIS node. They are not part of consensus (protocol v8), so they
@@ -174,15 +176,33 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     execution = cluster.get("execution") if isinstance(cluster.get("execution"), dict) else {}
     for key, env_name in (("mpi_ranks", "WORKER_MPI_RANKS"),
                           ("omp_threads", "WORKER_OMP_THREADS"),
-                          ("print_level", "WORKER_PRINT_LEVEL")):
+                          ("print_level", "WORKER_PRINT_LEVEL"),
+                          # stopping rules of a slow run (TODO §8)
+                          ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
+                          ("max_scf", "WORKER_MAX_SCF")):
         raw = os.environ.get(env_name)
         value = raw if raw not in (None, "") else execution.get(key)
         if value is None:
             continue
         try:
-            cfg[key] = str(value) if key == "print_level" else int(value)
+            if key == "print_level":
+                cfg[key] = str(value)
+            else:
+                number = int(value)
+                if key in ("cp2k_timeout_sec", "max_scf") and number <= 0:
+                    raise ValueError(value)
+                cfg[key] = number
         except (TypeError, ValueError):
             print(f"[Worker] ! cluster.execution.{key}={value!r} - skipping")
+    # Limits of a slow run (TODO §8): a stopping rule, not physics. Env wins,
+    # then config.json -> cluster.execution, then the default; max_scf falls
+    # back to the master's profile value carried by the task. The block keeps
+    # the profile and the master re-runs the state with RESTART_VERIFY_SCF = 3,
+    # so a bigger local limit changes neither the block nor the acceptance - it
+    # only lets a slowly converging system finish.
+    cfg.setdefault("cp2k_timeout_sec", LOCAL_CP2K_TIMEOUT)
+    if int(cfg.get("max_scf") or 0) > MAX_LOCAL_SCF:
+        cfg["max_scf"] = MAX_LOCAL_SCF
     cfg["output_dir"] = out_dir
     cfg["failed_ids_file"] = os.path.join(out_dir, f"{element}_failed_ids.txt")
     if verbose is not None:

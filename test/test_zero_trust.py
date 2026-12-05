@@ -3372,6 +3372,52 @@ def worker_profile_tests():
           and cfg.get("eps_scf") == cp2k_runner.CP2K_PARAMS["eps_scf"],
           (cfg.get("cutoff"), cfg.get("eps_scf")))
 
+    # TODO §8: a slow system gets more time and SCF steps, per worker
+    real_defaults = worker._config_defaults
+    saved_env = {k: os.environ.get(k)
+                 for k in ("WORKER_MAX_SCF", "WORKER_CP2K_TIMEOUT")}
+
+    def local_with(execution):
+        worker._config_defaults = lambda: {"cluster": {"execution": execution}}
+        try:
+            return worker._local_cfg(dict(base), "/workspace", "/tmp/res_lim")
+        finally:
+            worker._config_defaults = real_defaults
+
+    try:
+        for key in saved_env:
+            os.environ.pop(key, None)
+        cfg_lim = local_with({"max_scf": 450, "cp2k_timeout_sec": 7200})
+        check("§8: max_scf comes from cluster.execution",
+              cfg_lim.get("max_scf") == 450, cfg_lim.get("max_scf"))
+        check("§8: cp2k_timeout_sec comes from cluster.execution",
+              cfg_lim.get("cp2k_timeout_sec") == 7200,
+              cfg_lim.get("cp2k_timeout_sec"))
+        os.environ["WORKER_MAX_SCF"] = "600"
+        os.environ["WORKER_CP2K_TIMEOUT"] = "9000"
+        cfg_env = local_with({"max_scf": 450, "cp2k_timeout_sec": 7200})
+        check("§8: env beats cluster.execution",
+              cfg_env.get("max_scf") == 600
+              and cfg_env.get("cp2k_timeout_sec") == 9000,
+              (cfg_env.get("max_scf"), cfg_env.get("cp2k_timeout_sec")))
+        os.environ["WORKER_MAX_SCF"] = "not-a-number"
+        cfg_bad = local_with({})
+        check("§8: an invalid env value is skipped (the task profile stays)",
+              cfg_bad.get("max_scf") == cp2k_runner.CP2K_PARAMS["max_scf"],
+              cfg_bad.get("max_scf"))
+        os.environ["WORKER_MAX_SCF"] = "999999"
+        cfg_cap = local_with({})
+        check("§8: a typo guard caps max_scf",
+              cfg_cap.get("max_scf") == worker.MAX_LOCAL_SCF,
+              cfg_cap.get("max_scf"))
+    finally:
+        for key, value in saved_env.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        worker._config_defaults = real_defaults
+
     # species: a length mismatch is an explicit error before CP2K
     ok, data = worker.run_task(
         {"struct_id": "n2_d3_0000", "n_atoms": 2, "dim": 3,
