@@ -24,7 +24,6 @@ UTXO), consensus - src/consensus.py, transport - src/secure*.py.
 """
 TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 
-import argparse
 import functools
 import json
 import os
@@ -43,8 +42,6 @@ except Exception:         # noqa: BLE001
     class Request:        # noqa: D101
         pass
 import warnings
-
-import uvicorn
 
 # e3nn 0.4.x reads its constants.pt via torch.load(weights_only=False) on import,
 # and torch>=2.4 warns about it. The file is inside the e3nn package itself
@@ -70,7 +67,7 @@ for _p in (_SRC_DIR, os.path.join(_SRC_DIR, "master"),
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from dftnet.core import cli, log
+from dftnet.core import log
 from dftnet.master import (
     blobs,
     busy,
@@ -301,22 +298,6 @@ _WORKERS.limits = LIMITS      # the per-IP registration cap is live
 
 
 # ---------- CLI / Port ----------
-def get_args():
-    cli.refuse_password_flag("MASTER_PASSWORD")
-    parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--port", type=int, default=None,
-                        help="FastAPI server port (otherwise port from config.json or 8000)")
-    parser.add_argument("--wallet", type=str, default=None,
-                        help="master wallet name (otherwise MASTER_WALLET); wallets "
-                             "are created explicitly: wallet.py create --name NAME")
-    parser.add_argument("--peer", action="append", default=None,
-                        help="URL of another master for sync (several allowed)")
-    parser.add_argument("--results-dir", default=None,
-                        help="results directory (for a second master on the same machine)")
-    args, _ = parser.parse_known_args()
-    return args
-
-
 def _master_password() -> str | None:
     """Master password: MASTER_PASSWORD (env) -> interactive prompt."""
     if os.environ.get("MASTER_PASSWORD"):
@@ -1122,10 +1103,6 @@ def _apply_cluster_settings() -> dict:
             "ready_quota_per_ip_per_hour": LIMITS.ready_quota_per_ip_per_hour}
 
 
-def run_fastapi_server(port: int):
-    uvicorn.run(app, host=MASTER_BIND, port=port, log_level="warning")
-
-# ---------- main ----------
 def main():
     install_tee_logger()
     if guards.admin_token():
@@ -1257,7 +1234,7 @@ def _compute_e_isolated_atom() -> None:
 
 def _main_impl():
     """Bootstrap in phases, then the HTTP server (routes are defined above)."""
-    args = get_args()
+    args = startup.get_args()
     # The startup gates get the node's wiring once (see src/master/startup.py).
     ctx = startup.StartupContext(
         cfg=CONFIG, secure=bool(_SECURE_TRANSPORT), bind=MASTER_BIND,
@@ -1282,7 +1259,8 @@ def _main_impl():
 
     log.event(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...",
               event="server.starting", level="info")
-    threading.Thread(target=run_fastapi_server, args=(port,), daemon=True).start()
+    threading.Thread(target=startup.run_fastapi_server,
+                     args=(app, MASTER_BIND, port), daemon=True).start()
     log.event("\n[Worker step] The server is ready to accept registrations and hand "
               "out tasks. Press Ctrl+C to exit.",
               event="server.ready", level="info")

@@ -10,12 +10,16 @@ state, bind address, blobs, worker state, the quarantine sweep, the password
 prompt): the entry point wires it once and the checks stay testable.
 """
 
+import argparse
 import os
 import sys
 from dataclasses import dataclass
 from typing import Any, Callable
 
+import uvicorn
+
 from dftnet import chain as chain_mod
+from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
 from dftnet.wallet import store as wallet_store
 from dftnet.worker import cp2k as cp2k_runner
@@ -258,3 +262,25 @@ def prepare_tasks(ctx: StartupContext) -> None:
           f"{stage['blocks']} blocks per stage ({stage['done']} done)")
     with ctx.queue_lock:
         print(f"[Server] Queue filled. Total tasks: {len(ctx.state.pending_tasks)}")
+
+
+def get_args():
+    """Master command line: port, wallet name, extra peers, results directory."""
+    cli.refuse_password_flag("MASTER_PASSWORD")
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--port", type=int, default=None,
+                        help="FastAPI server port (otherwise port from config.json or 8000)")
+    parser.add_argument("--wallet", type=str, default=None,
+                        help="master wallet name (otherwise MASTER_WALLET); wallets "
+                             "are created explicitly: wallet.py create --name NAME")
+    parser.add_argument("--peer", action="append", default=None,
+                        help="URL of another master for sync (several allowed)")
+    parser.add_argument("--results-dir", default=None,
+                        help="results directory (for a second master on the same machine)")
+    args, _ = parser.parse_known_args()
+    return args
+
+
+def run_fastapi_server(app: Any, bind: str, port: int) -> None:
+    """Serve the app; the entry point passes its own app and bind address."""
+    uvicorn.run(app, host=bind, port=port, log_level="warning")
