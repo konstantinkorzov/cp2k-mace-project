@@ -38,6 +38,10 @@ usage() {
     echo "  --master-host HOST  Master hostname/IP for worker to connect to (default: host.docker.internal)"
     echo "  --no-pull           Skip 'docker pull' before starting container"
     echo ""
+    echo "Env for --worker (read from the host env and passed to the container):"
+    echo "  WORKER_WALLET, WORKER_PASSWORD   required: the worker opens an EXISTING wallet"
+    echo "  WORKER_MASTERS, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
+    echo ""
     echo "Bind (env):"
     echo "  PANEL_BIND          host interface for the HTTPS panel (default: 0.0.0.0)"
     echo "                      set PANEL_BIND=127.0.0.1 to keep it local-only"
@@ -255,7 +259,28 @@ if [[ "$MODE" == "gpu" ]]; then
     EXTRA_FLAGS="--gpus all"
 fi
 
-docker run $DOCKER_FLAGS $EXTRA_FLAGS \
+# Worker credentials go through an env FILE (0600), not `-e`: `-e` would put the
+# password into the host `ps` and `docker inspect`. The file is read when the
+# container is created and removed right after.
+WORKER_ENV_FILE=""
+ENV_FILE_FLAG=""
+if [[ "$ROLE" == "worker" ]]; then
+    for var in WORKER_WALLET WORKER_PASSWORD WORKER_MASTERS \
+               WORKER_CP2K_TIMEOUT WORKER_MAX_SCF; do
+        if [[ -n "${!var:-}" ]]; then
+            if [[ -z "$WORKER_ENV_FILE" ]]; then
+                WORKER_ENV_FILE="$(mktemp)"
+                chmod 600 "$WORKER_ENV_FILE"
+            fi
+            printf '%s=%s\n' "$var" "${!var}" >> "$WORKER_ENV_FILE"
+        fi
+    done
+    if [[ -n "$WORKER_ENV_FILE" ]]; then
+        ENV_FILE_FLAG="--env-file $WORKER_ENV_FILE"
+    fi
+fi
+
+docker run $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     --add-host=host.docker.internal:host-gateway \
     -e MASTER_HOST="$MASTER_HOST" \
     -e WEBUI_TLS_SAN="${WEBUI_TLS_SAN:-}" \
@@ -268,6 +293,10 @@ docker run $DOCKER_FLAGS $EXTRA_FLAGS \
     --name "$CONTAINER_NAME" \
     "$IMAGE_TO_RUN" \
     bash -c "$CONTAINER_CMD"
+
+if [[ -n "$WORKER_ENV_FILE" ]]; then
+    rm -f "$WORKER_ENV_FILE"
+fi
 
 if [[ "$PRUNE_OLD" == "true" ]]; then
     echo ">>> Cleaning up dangling images..."

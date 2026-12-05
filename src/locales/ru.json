@@ -284,7 +284,7 @@
   "wallet is not open": "кошелёк не открыт",
   "error": "ошибка",
   "a wallet name is required": "нужно имя кошелька",
-  "password shorter than 4 characters": "пароль короче 4 символов",
+  "password shorter than 12 characters": "пароль короче 12 символов",
   "creating...": "создаю…",
   "could not create": "не удалось создать",
   "wallet \"{name}\" created, address {addr}...": "кошелёк «{name}» создан, адрес {addr}…",

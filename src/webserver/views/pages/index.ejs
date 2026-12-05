@@ -1036,7 +1036,7 @@ async function createWallet() {
   const password = document.getElementById('wal-new-pass').value;
   const box = document.getElementById('wal-create-msg');
   if (!name) { box.innerHTML = '<span class="err">' + t('a wallet name is required') + '</span>'; return; }
-  if (password.length < 4) { box.innerHTML = '<span class="err">' + t('password shorter than 4 characters') + '</span>'; return; }
+  if (password.length < 12) { box.innerHTML = '<span class="err">' + t('password shorter than 12 characters') + '</span>'; return; }
   box.textContent = t('creating...');
   const r = await api('/api/wallet/create', {
     name, password,

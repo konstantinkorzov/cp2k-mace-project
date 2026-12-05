@@ -41,27 +41,73 @@
 - Linux: Docker ставится автоматически скриптом `run.sh` (нужны `sudo` и интернет);
   вручную — <https://docs.docker.com/engine/install/ubuntu/>.
 
+### Что именно вы запускаете
+
+Сеть считает кластеры **одного вещества**. По умолчанию это медь — `Cu`: каталог
+`results/Cu`, монеты Cu и датасет Cu. Другое вещество (Fe, NaCl, Al2O3, …)
+выбирается **до первого блока**: в карточке мастера есть поле «Элемент»
+(Au/Ag/Cu/Fe/Al) — панель запишет его в `src/config.json` → `system`; составные
+(Al2O3, NaCl) задаются там же вручную и запускаются пунктом «Config.json — своя
+композиция». Смена элемента — это другая цепочка со своими монетами; старая
+остаётся на диске.
+
+Каждый принятый рассчёт мастер записывает в **цепочку блоков**: новый блок
+ссылается на предыдущий и содержит проверенный результат, поэтому незаметно
+подменить историю нельзя. В цепочке живут и монеты (ими платят за расчёты), и
+датасет для MACE. Подробности — в [whitepaper](doc/ru/WHITEPAPER.md); для запуска
+этого достаточно.
+
+### Порядок запуска
+
+1. Код и контейнер:
+
 ```bash
-# 1. Код
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
+./run.sh --cpu -d      # скачает образ, поднимет мастер-контейнер в фоне
 
-# 2. Контейнер (скачает образ, поднимет мастер-контейнер в фоне)
-./run.sh --cpu -d
-
-# 3. Веб-панель внутри контейнера
-#    (если node_modules ещё нет — контейнер стартовал без интернета — добавьте `npm install &&`)
+# веб-панель внутри контейнера
+# (если node_modules ещё нет — контейнер стартовал без интернета — добавьте `npm install &&`)
 docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
 ```
 
-Откройте <https://127.0.0.1:8443> (сертификат самоподписанный: «Дополнительно → Перейти»)
-и нажмите:
+2. Откройте <https://127.0.0.1:8443> (сертификат самоподписанный: «Дополнительно →
+   Перейти») и войдите. Пароль администратора при первом запуске записывается в
+   `results/webui_admin_password.txt` (права 600; в лог он не печатается).
 
-1. вкладка **Мастер** → «Запустить мастера» (порт и папка — «авто», пароль `master`);
-2. вкладка **Воркер** → «Запустить воркера» (пароль `worker`).
+3. Вкладка **Кошелёк** → «Создать»: имя `master`, пароль `master2026!!`.
+   Пароль — минимум 12 символов (короткий панель не примет) и **не
+   восстанавливается** — запишите его. Кошелёк сразу откроется: мастер берёт
+   открытый кошелёк для адреса выплат, без кошелька он не стартует.
 
-Всё. Первый воркер возьмёт задачу, посчитает Cu₂ и отправит мастеру.
+4. Вкладка **Мастер** → «Элемент» (по умолчанию медь — Cu) → «Запустить
+   мастера» (порт и папка — «авто»). Первый старт занимает несколько минут:
+   мастер проверяет цепочку, считает эталонную энергию изолированного атома и
+   делает пробный прогон CP2K. Готовность видна в логе (`The server is ready to
+   accept registrations`) и в карточке мастера. Если в `peers` указаны другие
+   мастера, после старта начинается **автоматическая синхронизация цепочки**:
+   мастер скачивает и проверяет блоки, которых у него нет. Пока она идёт,
+   мастер не выдаёт задач, а на присланный результат отвечает «busy»: работа
+   не теряется (воркер повторит или отнесёт её другому мастеру), но засчитана
+   она будет только после синхронизации. На чистой машине без пиров
+   синхронизировать нечего — цепочка начинается с первого принятого расчёта.
+
+5. Вкладка **Кошелёк** → «Создать»: имя `worker`, пароль `worker2026!!`
+   (награды воркера пойдут на этот кошелёк). После создания открыт уже
+   он — если позже перезапускаете **мастера**, сначала снова откройте
+   кошелёк `master`.
+
+6. Вкладка **Воркер** → отметьте мастер галочкой → «Запустить воркера».
+   Если мастер ещё синхронизируется, воркер ничего не потеряет: он повторяет
+   запрос и получает «busy»; но задачи начнутся только у готового мастера —
+   поэтому либо дождитесь своего, либо укажите в списке уже синхронизированный
+   чужой.
+
+7. Дальше всё само: воркер возьмёт задачу (первая — кластер Cu из 2 атомов; для
+   другого состава — его формульная единица), посчитает и пришлёт файл
+   плотности; мастер проверит его своим CP2K за 3 шага SCF и запишет блок.
+   Монеты за расчёт появятся на вкладке «Кошелёк».
 
 **Проверка, что окружение в порядке** (внутри контейнера):
 
@@ -76,13 +122,20 @@ python3 test/check_project.py      # ожидаем FAIL=0
 ```bash
 docker exec -it cp2k-mace-cpu bash
 
-# мастер (в первом терминале)
-MASTER_PASSWORD=master python3 src/master/main.py --port 8000
+# кошельки (один раз): имя + пароль от 12 символов
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD=worker2026!! python3 src/wallet/wallet.py --create worker
 
-# воркер (во втором терминале)
-docker exec -it cp2k-mace-cpu env WORKER_PASSWORD=worker python3 src/worker/worker.py \
-    --name worker1 --master http://127.0.0.1:8000
+# мастер (первый терминал): «The server is ready…» — можно подключать воркеров
+MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master
+
+# воркер (второй терминал)
+WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py \
+    --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
+
+Воркер можно запустить и первым: он повторяет регистрацию, пока мастер не
+поднимется, а пока мастер синхронизирует цепочку — ждёт с «busy».
 </details>
 
 ---
@@ -93,7 +146,7 @@ docker exec -it cp2k-mace-cpu env WORKER_PASSWORD=worker python3 src/worker/work
 
 | Вкладка | Что делает |
 |---|---|
-| **Мастер** | Запуск/остановка; порт — «авто» (свободный с 8000) или явно; каталог результатов выбирает код (`results`, затем `results-<порт>`); кошелёк выбирается по имени + пароль (создаётся на вкладке «Кошелёк»); очередь, высота цепочки, пиры (добавить/удалить), «Настройки» (`src/config.json`). |
+| **Мастер** | Запуск/остановка; элемент (по умолчанию медь — Cu); порт — «авто» (свободный с 8000) или явно; каталог результатов выбирает код (`results`, затем `results-<порт>`); кошелёк выбирается по имени + пароль (создаётся на вкладке «Кошелёк»); очередь, высота цепочки, пиры (добавить/удалить), «Настройки» (`src/config.json`). |
 | **Воркер** | Запуск/остановка; имя — ярлык процесса, отдельно выбираются кошелёк и пароль; список мастеров галочками (панель + пиры); чекбокс «подробный лог CP2K» (только для этого запуска); живой лог SCF и лог CP2K. |
 | **MACE** | Запуск `mace_pipeline/run_mace.py` и его лог. |
 | **Кошелёк** | Кошелёк — самостоятельная сущность, роли у него нет (мастер и воркер просто пользуются им). **Ничего не создаётся само:** по умолчанию список пуст, кошелёк появляется по кнопке «Создать» (имя + пароль). Имя — идентификатор, пароль — ключ; **пароль может быть общим у нескольких кошельков**. **«Система (элемент)»** — отдельная цепочка, как отдельный металл: у Cu и Fe свои монеты, свой UTXO и своя высота; монеты одной цепочки в другой не тратятся. Детали tx по клику, перевод **всем известным мастерам**, **«＋ адрес»**. |
@@ -109,8 +162,9 @@ docker exec -it cp2k-mace-cpu env WORKER_PASSWORD=worker python3 src/worker/work
 
 **Вход в панель обязателен.** Пароль администратора хранится scrypt-хэшем в
 `results/webui.db` (не в открытом виде). При первом запуске он генерируется и
-пишется в `results/webui_admin_password.txt` (права 600) и в лог панели;
-задать свой можно через `WEBUI_ADMIN_PASSWORD` до первого старта. Смена пароля —
+пишется в `results/webui_admin_password.txt` (права 600) — в лог он сознательно
+не печатается, лог говорит только, куда записан файл; задать свой можно через
+`WEBUI_ADMIN_PASSWORD` до первого старта. Смена пароля —
 страница `/password` (ссылка в шапке), после смены все сессии инвалидируются.
 Сессия — HttpOnly + SameSite=Strict cookie на 12 часов; перебор ограничен
 5 попытками в минуту с одного IP. Без входа API отвечает `401`, страницы
@@ -152,7 +206,7 @@ flowchart LR
 |---|---|
 | `--cpu` / `--gpu` | какой образ запускать (по умолчанию CPU) |
 | `-d`, `--detach` | в фоне (иначе интерактивная оболочка) |
-| `-w`, `--worker` | сразу запустить `src/worker/worker.py` внутри контейнера |
+| `-w`, `--worker` | сразу запустить `src/worker/worker.py` внутри контейнера; нужны `WORKER_WALLET` и `WORKER_PASSWORD` (см. ниже) |
 | `-n`, `--name NAME` | имя контейнера: `cp2k-mace-<cpu\|gpu>-NAME` (по умолчанию `cp2k-mace-cpu`) |
 | `--port 8443` | порт хоста для веб-панели |
 | `--port2 8000` | порт хоста для API мастера |
@@ -163,7 +217,7 @@ flowchart LR
 ### Мастер: main.py
 
 ```bash
-MASTER_PASSWORD=root python3 src/master/main.py --port 8000 --wallet master \
+MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -183,7 +237,7 @@ MASTER_PASSWORD=root python3 src/master/main.py --port 8000 --wallet master \
 Чтобы управлять мастером с другой машины, задайте длинный случайный токен:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=root python3 src/master/main.py \
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=master2026!! python3 src/master/main.py \
     --wallet master
 ```
 
@@ -204,7 +258,7 @@ gossip, секрета там нет.
 ### Воркер: worker.py
 
 ```bash
-WORKER_PASSWORD=root python3 src/worker/worker.py --name worker1 --wallet worker1 \
+WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py --name worker1 --wallet worker1 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -225,9 +279,12 @@ WORKER_PASSWORD=root python3 src/worker/worker.py --name worker1 --wallet worker
 (`cutoff`, `rel_cutoff`, `eps_scf`, `eps_default`, `max_scf`, ячейка, решатель)
 приходят в задании, и воркер считает ровно этими числами: иначе присланная
 плотность не будет стационарна на сетке мастера и SCF не сойдётся за
-`RESTART_VERIFY_SCF` шагов. Своё у воркера — только исполнение: `cp2k_cmd`
-(`CP2K_CMD`), таймаут, каталоги, `omp_threads` и `print_level` (последние два —
-из его `config.json`; задание их не переопределяет).
+`RESTART_VERIFY_SCF` шагов. Своё у воркера — исполнение: `cp2k_cmd` (`CP2K_CMD`),
+таймаут и предел шагов SCF (`WORKER_CP2K_TIMEOUT`/`WORKER_MAX_SCF` или
+`cluster.execution.cp2k_timeout_sec`/`max_scf` в его `config.json`), каталоги,
+`omp_threads` и `print_level`. Таймаут и `max_scf` — правила остановки: они не
+меняют сошедшийся результат и не попадают в блок (заголовок несёт консенсусный
+профиль), но позволяют довести медленно сходящуюся систему.
 
 Значения профиля при этом не подставляются в `.inp` как текст: числа
 разбираются и печатаются заново, ключевые слова проверяются по маске
@@ -432,11 +489,11 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
 
 ```bash
 # 2 из 3: платёж на общий счёт (ключи — открытые, hex, по 32 байта)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
 # вестинг: получатель сможет потратить не раньше высоты 100000
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
   --send-to <адрес> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
@@ -466,7 +523,7 @@ WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
 
 ```bash
 # 1) продавец блокирует монеты: секрет — у покупателя, возврат — после высоты 100000
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet seller --amount 10 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
       "inner":{"type":"p2pkh","address":"<адрес покупателя>"}},
@@ -475,7 +532,7 @@ WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --master http://127.0.0.1:8000
 
 # 2) покупатель забирает, раскрывая preimage; --spend — именно HTLC-выход
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet buyer --amount 10 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet buyer --amount 10 \
   --preimage <32 байта hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
@@ -737,6 +794,7 @@ HTTP 8080 наружу не публикуется.
 |---|---|---|
 | `MASTER_PASSWORD` | мастер, панель | пароль кошелька мастера |
 | `WORKER_PASSWORD` | воркер | пароль кошелька воркера |
+| `WORKER_WALLET` | воркер | имя кошелька (как `--wallet`); воркер не создаёт кошелёк сам |
 | `WORKER_MASTERS` | воркер | список мастеров через запятую |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF` | воркер | пределы остановки production-прогона (секунды, шаги SCF); не консенсус |
 | `MASTER_PEERS` | мастер | пиры через запятую |
@@ -783,26 +841,26 @@ python3 src/wallet/wallet.py --list
 python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master
 
 # адреса и содержимое кошелька
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --new-address   # новый адрес
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --info          # сводка
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --unspent       # непотраченные выходы
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --tx <txid>     # детали транзакции
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --address <адрес>
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --new-address   # новый адрес
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --info          # сводка
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --unspent       # непотраченные выходы
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --tx <txid>     # детали транзакции
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --address <адрес>
 
 # копия базы (пароль не нужен) и переименование кошелька
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --rename main
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --rename main
 
 # подписать и проверить текст ключом кошелька (--address — какой адрес, по умолчанию последний)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --sign-message "hello"
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --sign-message "hello"
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
 
 # то же по конкретной цепочке (элементу): results/<element>
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --element Fe
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --element Fe
 
 # настройка кошелька: сколько блоков ждать до доступности монет
 python3 src/wallet/wallet.py --set-confirmations 2
@@ -819,7 +877,7 @@ python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # перевод (уйдёт всем перечисленным мастерам)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # смена пароля одного кошелька (другие не затрагиваются)
@@ -899,30 +957,53 @@ cp2k-mace-project/
 
 ### Несколько воркеров на одной машине
 
+Воркер не создаёт кошелёк сам — он открывает готовый по имени. Один раз
+создайте его в контейнере проекта:
+
 ```bash
-./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
-./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
+docker exec -it cp2k-mace-cpu bash -c \
+  'WALLET_PASSWORD=worker-2026!! python3 src/wallet/wallet.py --create worker'
 ```
 
-Не проще ли из панели? Вкладка «Воркер» → запускайте сколько нужно, порты не нужны
-(у воркера их нет), папка общая.
+Дальше — сколько нужно (порты 8444/8001 нужны только панели самого воркера):
+
+```bash
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
+```
+
+`run.sh` передаёт эти переменные в контейнер через временный env-файл 0600 —
+в `ps` и `docker inspect` пароль не попадает.
+
+Проще из панели: вкладка «Воркер» — порты не нужны (у воркера их нет), папка общая.
 
 ### Мастер на удалённом сервере
 
 ```bash
-# на сервере
+# на сервере: контейнер + панель; мастер стартует из панели :8443
 sudo ufw allow 8000/tcp && sudo ufw allow 8443/tcp
 ./run.sh --cpu --name master --port 8443 --port2 8000 -d
 
-# на машине воркера
-./run.sh --cpu --name worker1 --port 8444 --port2 8001 \
-        --master-host 203.0.113.10 --worker -d
-# или изнутри контейнера:
-python3 src/worker/worker.py --server 203.0.113.10 --port 8000 --name worker1
+# на машине воркера — проще всего через панель :8444:
+#   «Кошелёк» → создать worker; «Воркер» → добавить адрес мастера, запустить
+./run.sh --cpu --name worker1 --port 8444 --port2 8001 -d
+```
+
+Из CLI воркер запускается так же, если кошелёк уже создан (например, панелью):
+
+```bash
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh --cpu --name worker1 --master-host 203.0.113.10 --worker -d
 ```
 
 Если порт закрыт — пробросьте его по SSH: `ssh -L 8000:127.0.0.1:8000 user@server`,
 затем `--master http://127.0.0.1:8000`.
+
+Если у сервера в `peers` есть другие мастера, после старта он сначала
+синхронизирует цепочку (высота растёт, задач нет). Воркеры можно запускать сразу
+— они будут повторять запрос и получат работу, когда высота установится.
 
 ### Фон и остановка
 
@@ -991,13 +1072,13 @@ python3 test/check_project.py          # полная проверка (моду
 python3 test/check_project.py --no-cp2k
 ```
 
-Ожидаемое: `test_zero_trust.py` — 889/889, `attack_suite.py` — 21/21,
-`test_secure.py` — 15/15, `check_project.py` — `PASS=16 WARN=0 FAIL=0`.
+Ожидаемое: `test_zero_trust.py` — 1040/1040, `attack_suite.py` — 21/21,
+`test_secure.py` — 15/15, `check_project.py` — `PASS=27 WARN=0 FAIL=0`.
 Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
 
 Признаки нормальной работы в `results/main.log`:
-`1. состояние прочитано: nao=..., столбцов=...` → `2. SCF сошёлся за N шагов` →
-`3. E = ... eV (посчитал мастер)` → `✅ PASS`.
+`1. state read: nao=..., columns=...` → `2. SCF converged in N steps` →
+`3. E = ... eV (computed by the master)` → `OK worker ... verification passed`.
 
 ---
 
@@ -1009,7 +1090,7 @@ python3 test/check_project.py --no-cp2k
 | `Docker daemon not accessible` | `run.sh` добавляет пользователя в группу `docker`; перезайдите в систему. |
 | `port is already allocated` | занят порт хоста: `--port2 8002` или `--port 8445`. |
 | Панель не открывается | проверьте, что веб-сервер запущен: `docker exec -it cp2k-mace-cpu bash -c "ps aux | grep node"`. |
-| Мастер не платит награду | у воркера нет подтверждённых монет или адрес не похож на адрес (64 hex) — смотрите лог мастера. |
+| Мастер не платит награду | у воркера нет подтверждённых монет или адрес не `dft1...` (bech32) — смотрите лог мастера. |
 | Воркер не находит работу | мастер занят синхронизацией (`busy`) — подождите; или укажите другого мастера. |
 | Панель показывает «мастер запущен вне панели» | мастер поднят из терминала: панель его видит, но остановить может только терминал. |
 

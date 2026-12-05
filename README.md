@@ -42,28 +42,71 @@ Docs: **[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
 - Linux: `run.sh` installs Docker automatically (needs `sudo` and the internet);
   manually - <https://docs.docker.com/engine/install/ubuntu/>.
 
+### What you are starting
+
+The network computes clusters of **one substance**. By default it is copper -
+`Cu`: the `results/Cu` directory, Cu coins and the Cu dataset. Another substance
+(Fe, NaCl, Al2O3, ...) is chosen **before the first block**: the master card has an
+"Element" field (Au/Ag/Cu/Fe/Al) - the panel writes it into `src/config.json` ->
+`system`; composites (Al2O3, NaCl) are set there by hand and started with the
+"Config.json - custom composition" item. Changing the element means another chain
+with its own coins; the old one stays on disk.
+
+Every accepted calculation is written into a **chain of blocks**: a new block
+links to the previous one and carries the verified result, so history cannot be
+silently replaced. The same chain holds the coins (they pay for calculations) and
+the MACE dataset. Details: [whitepaper](doc/en/WHITEPAPER.md); this is enough to
+start.
+
+### Order of start
+
+1. Code and container:
+
 ```bash
-# 1. Code
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
+./run.sh --cpu -d      # pulls the image, starts the master container in the background
 
-# 2. Container (pulls the image, starts the master container in the background)
-./run.sh --cpu -d
-
-# 3. Web panel inside the container
-#    (if node_modules is missing - the container started without internet -
-#     prepend `npm install &&`)
+# web panel inside the container
+# (if node_modules is missing - the container started without internet - prepend `npm install &&`)
 docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
 ```
 
-Open <https://127.0.0.1:8443> (the certificate is self-signed: "Advanced -> Proceed")
-and click:
+2. Open <https://127.0.0.1:8443> (the certificate is self-signed: "Advanced ->
+   Proceed") and log in. The admin password is generated on the first run into
+   `results/webui_admin_password.txt` (mode 0600; it is not printed to the log).
 
-1. **Master** tab -> "Start the master" (port and directory are auto, password `master`);
-2. **Worker** tab -> "Start the worker" (password `worker`).
+3. **Wallet** tab -> "Create": name `master`, password `master2026!!`. The
+   password is at least 12 characters (a shorter one is refused) and **cannot be
+   recovered** - write it down. The wallet opens at once: the master uses the
+   opened wallet for its payout address and does not start without one.
 
-That is it. The first worker takes a task, computes Cu2 and sends it to the master.
+4. **Master** tab -> "Element" (copper - Cu - by default) -> "Start the master"
+   (port and directory are auto). The first start takes a few minutes: the master
+   checks the chain, computes the isolated-atom reference energy and does a dry
+   CP2K run; readiness is the `The server is ready to accept registrations` line
+   in the log and the chain height in the master card. If `peers` lists other
+   masters, an **automatic chain sync** starts right after the server is up:
+   the master downloads and verifies the blocks it does not have. While it runs,
+   the master issues no tasks and answers a submitted result with "busy": the
+   work is not lost (the worker retries or carries it to another master), but
+   it is credited only after the sync. On a clean machine with no peers there
+   is nothing to sync - the chain starts with the first accepted calculation.
+
+5. **Wallet** tab -> "Create": name `worker`, password `worker2026!!`
+   (the worker's rewards go to this wallet). It becomes the opened one - if you
+   restart the **master** later, open the `master` wallet again first.
+
+6. **Worker** tab -> tick the master -> "Start the worker". If the master is
+   still synchronising, the worker loses nothing: it retries and gets "busy",
+   but tasks start only on a ready master - wait for yours or point the worker
+   at an already synced one.
+
+7. From there it runs by itself: the worker takes a task (the first one is a
+   2-atom Cu cluster; for another composition - its formula unit), computes it
+   and sends the density file back; the master verifies it with its own CP2K in
+   3 SCF steps and writes the block. The coins appear on the Wallet tab.
 
 **Check that the environment is healthy** (inside the container):
 
@@ -78,13 +121,20 @@ python3 test/check_project.py      # expect FAIL=0
 ```bash
 docker exec -it cp2k-mace-cpu bash
 
-# master (first terminal)
-MASTER_PASSWORD=master python3 src/master/main.py --port 8000
+# wallets (once): name + password of at least 12 characters
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD=worker2026!! python3 src/wallet/wallet.py --create worker
+
+# master (first terminal): "The server is ready..." - workers can connect
+MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master
 
 # worker (second terminal)
-docker exec -it cp2k-mace-cpu env WORKER_PASSWORD=worker python3 src/worker/worker.py \
-    --name worker1 --master http://127.0.0.1:8000
+WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py \
+    --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
+
+The worker may also be started first: it retries the registration until the
+master is up, and waits with "busy" while the master syncs the chain.
 </details>
 
 ---
@@ -95,7 +145,7 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 | Tab | What it does |
 |---|---|
-| **Master** | Start/stop; the port is auto (a free one from 8000) or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); the wallet is selected by name + password (created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
+| **Master** | Start/stop; element (copper - Cu - by default); the port is auto (a free one from 8000) or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); the wallet is selected by name + password (created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
 | **Worker** | Start/stop; the name is a process label; wallet and password are selected separately; master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
@@ -111,8 +161,9 @@ master/worker. Without a wallet neither starts - the log says so.
 
 **Signing in is mandatory.** The administrator password is stored as a scrypt hash in
 `results/webui.db` (never in clear text). On the first start it is generated and
-written to `results/webui_admin_password.txt` (mode 600) and to the panel log; you can
-set your own with `WEBUI_ADMIN_PASSWORD` before the first start. Change it on
+written to `results/webui_admin_password.txt` (mode 600) - deliberately not to the
+panel log, which only says where the file is; you can set your own with
+`WEBUI_ADMIN_PASSWORD` before the first start. Change it on
 `/password` (link in the header); after a change all sessions are invalidated.
 The session is an HttpOnly + SameSite=Strict cookie for 12 hours; brute force is
 limited to 5 attempts per minute per IP. Without a sign-in the API answers `401` and
@@ -155,7 +206,7 @@ variables, CLI and API. If you only change the element and the number of tasks,
 |---|---|
 | `--cpu` / `--gpu` | which image to run (CPU by default) |
 | `-d`, `--detach` | in the background (otherwise an interactive shell) |
-| `-w`, `--worker` | immediately run `src/worker/worker.py` inside the container |
+| `-w`, `--worker` | immediately run `src/worker/worker.py` inside the container; needs `WORKER_WALLET` and `WORKER_PASSWORD` (see below) |
 | `-n`, `--name NAME` | container name: `cp2k-mace-<cpu\|gpu>-NAME` (default `cp2k-mace-cpu`) |
 | `--port 8443` | host port for the web panel |
 | `--port2 8000` | host port for the master API |
@@ -166,7 +217,7 @@ variables, CLI and API. If you only change the element and the number of tasks,
 ### Master: main.py
 
 ```bash
-MASTER_PASSWORD=root python3 src/master/main.py --port 8000 --wallet master \
+MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -186,7 +237,7 @@ localhost - enough for the panel and `master-cli` on the same machine. To contro
 master from another machine, set a long random token:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=root python3 src/master/main.py \
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=master2026!! python3 src/master/main.py \
     --wallet master
 ```
 
@@ -207,7 +258,7 @@ and there is no secret in it.
 ### Worker: worker.py
 
 ```bash
-WORKER_PASSWORD=root python3 src/worker/worker.py --name worker1 --wallet worker1 \
+WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py --name worker1 --wallet worker1 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -228,9 +279,13 @@ comes from the master: element, potential, composition, charge, multiplicity and
 whole CP2K profile (`cutoff`, `rel_cutoff`, `eps_scf`, `eps_default`, `max_scf`, cell,
 solver) arrive in the task, and the worker computes with exactly those numbers -
 otherwise the submitted density would not be stationary on the master's grid and the
-SCF would not converge within `RESTART_VERIFY_SCF` steps. The worker owns only
-execution: `cp2k_cmd` (`CP2K_CMD`), timeout, directories, `omp_threads` and
-`print_level` (the last two from its `config.json`; the task does not override them).
+SCF would not converge within `RESTART_VERIFY_SCF` steps. The worker owns the
+execution: `cp2k_cmd` (`CP2K_CMD`), the timeout and the SCF step limit
+(`WORKER_CP2K_TIMEOUT`/`WORKER_MAX_SCF` or
+`cluster.execution.cp2k_timeout_sec`/`max_scf` in its `config.json`), directories,
+`omp_threads` and `print_level`. The timeout and `max_scf` are stopping rules: they
+change no converged result and never enter a block (the header carries the consensus
+profile), but they let a slowly converging system finish.
 
 Profile values are not pasted into the `.inp` as text: numbers are parsed and printed
 again, keywords are checked against `[A-Za-z0-9_]`. A line like `400\n&END MGRID ...`
@@ -434,11 +489,11 @@ New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (60) and `MASTER_PEER_VERIFY_PER_
 
 ```bash
 # 2 of 3: payment to a shared account (public keys, hex, 32 bytes each)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
 # vesting: the recipient can spend only from height 100000
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
   --send-to <address> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
@@ -466,7 +521,7 @@ The panel and the API accept any policy: `POST /api/wallet/send` with a `policy`
 
 ```bash
 # 1) the seller locks coins: the secret is with the buyer, refund after height 100000
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet seller --amount 10 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
       "inner":{"type":"p2pkh","address":"<buyer address>"}},
@@ -475,7 +530,7 @@ WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --master http://127.0.0.1:8000
 
 # 2) the buyer claims by revealing the preimage; --spend selects the HTLC output
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet buyer --amount 10 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet buyer --amount 10 \
   --preimage <32 bytes hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
@@ -722,6 +777,7 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 |---|---|---|
 | `MASTER_PASSWORD` | master, panel | master wallet password |
 | `WORKER_PASSWORD` | worker | worker wallet password |
+| `WORKER_WALLET` | worker | wallet name (same as `--wallet`); the worker never creates a wallet |
 | `WORKER_MASTERS` | worker | comma-separated master list |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF` | worker | stopping limits of a production run (seconds, SCF steps); not consensus |
 | `MASTER_PEERS` | master | comma-separated peers |
@@ -770,26 +826,26 @@ python3 src/wallet/wallet.py --list
 python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # a wallet by name and password: addresses, balances, transactions with confirmations
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master
 
 # addresses and wallet contents
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --new-address   # new address
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --info          # summary
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --unspent       # unspent outputs
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --tx <txid>     # transaction details
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --address <address>
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --new-address   # new address
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --info          # summary
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --unspent       # unspent outputs
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --tx <txid>     # transaction details
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --address <address>
 
 # database copy (no password needed) and wallet rename
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --rename main
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --rename main
 
 # sign and verify text with the wallet key (--address selects the address, last by default)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --sign-message "hello"
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --sign-message "hello"
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
 
 # the same for a specific chain (element): results/<element>
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --element Fe
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --element Fe
 
 # wallet setting: how many blocks to wait until coins are available
 python3 src/wallet/wallet.py --set-confirmations 2
@@ -806,7 +862,7 @@ python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # transfer (goes to all listed masters)
-WALLET_PASSWORD=root python3 src/wallet/wallet.py --wallet master --send-to <address> --amount 5 \
+WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --send-to <address> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # change the password of one wallet (others are unaffected)
@@ -887,30 +943,55 @@ and background operation.
 
 ### Several workers on one machine
 
+A worker never creates a wallet - it opens an existing one by name. Create it
+once in the project container:
+
 ```bash
-./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
-./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
+docker exec -it cp2k-mace-cpu bash -c \
+  'WALLET_PASSWORD=worker-2026!! python3 src/wallet/wallet.py --create worker'
 ```
 
-Why not use the panel? Worker tab -> start as many as needed, no ports required
+Then start as many as needed (ports 8444/8001 belong to the worker's own panel):
+
+```bash
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
+```
+
+`run.sh` passes these variables into the container through a temporary 0600
+env-file, so the password does not appear in `ps` or `docker inspect`.
+
+Or use the panel: Worker tab -> start as many as needed, no ports required
 (a worker has none), the directory is shared.
 
 ### Master on a remote server
 
 ```bash
-# on the server
+# on the server: the container and its panel; start the master in the panel :8443
 sudo ufw allow 8000/tcp && sudo ufw allow 8443/tcp
 ./run.sh --cpu --name master --port 8443 --port2 8000 -d
 
-# on the worker machine
-./run.sh --cpu --name worker1 --port 8444 --port2 8001 \
-        --master-host 203.0.113.10 --worker -d
-# or from inside the container:
-python3 src/worker/worker.py --server 203.0.113.10 --port 8000 --name worker1
+# on the worker machine - the easiest is its panel :8444:
+#   Wallet -> create worker; Worker -> add the master address, start
+./run.sh --cpu --name worker1 --port 8444 --port2 8001 -d
+```
+
+The same worker from the CLI, once its wallet exists (created by the panel, for
+example):
+
+```bash
+WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+  ./run.sh --cpu --name worker1 --master-host 203.0.113.10 --worker -d
 ```
 
 If the port is closed, tunnel it over SSH: `ssh -L 8000:127.0.0.1:8000 user@server`,
 then `--master http://127.0.0.1:8000`.
+
+If the server lists other masters in `peers`, it syncs the chain first after the
+start (the height grows, no tasks are issued). Workers may be started right away:
+they retry the request and get work once the height stops moving.
 
 ### Background and stopping
 
@@ -980,8 +1061,8 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 889/889, `attack_suite.py` - 21/21,
-`test_secure.py` - 15/15, `check_project.py` - `PASS=16 WARN=0 FAIL=0`.
+Expected: `test_zero_trust.py` - 1040/1040, `attack_suite.py` - 21/21,
+`test_secure.py` - 15/15, `check_project.py` - `PASS=27 WARN=0 FAIL=0`.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `results/main.log`:
