@@ -52,13 +52,26 @@ Docs: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
 
 The network computes clusters of **one substance**. By default it is copper -
 `Cu`: the `results/Cu` directory, Cu coins and the Cu dataset. Another substance
-(Fe, NaCl, Al2O3, ...) is chosen **before the master starts** (or after it is
-stopped) - the "Element" field in the master card; while the master runs, its
-element does not change. Composites are set in `src/config.json` (`system`, ASCII
-field names) and started by picking **"Config.json - custom composition"**. **A
-chain starts only if it does not exist yet** in `results/<name>` - otherwise the
-master continues it; changing the substance means switching to another chain with
-its own coins.
+is chosen **before the master starts** (or after it is stopped) - the `Element`
+field in the master card; while the master runs, its element does not change. For
+simple substances picking the element from the list is enough; a composite system
+is set in `src/config.json`, object `system`:
+
+```json
+"system": {
+  "value": {
+    "name": "Al2O3",
+    "composition": {"Al": 2, "O": 3},
+    "atom_diameter": 1.8
+  }
+}
+```
+
+Then pick **`Config.json - custom composition`** in the `Element` list. `name` is
+the chain name and the `results/Al2O3` directory; keys and symbols are ASCII.
+**A chain starts only if it does not exist yet** in `results/<name>` - otherwise
+the master continues it; changing the substance means switching to another chain
+with its own coins.
 
 Every accepted calculation is written into a **chain of blocks**: a new block
 links to the previous one and carries the verified result, so history cannot be
@@ -159,8 +172,8 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 | Tab | What it does |
 |---|---|
-| **Master** | Start/stop; element (copper - Cu - by default); the port is auto (a free one from 8000) or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); the wallet is selected by name + password (created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
-| **Worker** | Start/stop; the name is a process label; wallet and password are selected separately; master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
+| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **the master starts with the opened wallet** (name in `--wallet`, password in `MASTER_PASSWORD`; the wallet is created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
+| **Worker** | Start/stop; the name is a process label; **the worker is given the opened wallet** (`--wallet` + `WORKER_PASSWORD`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 

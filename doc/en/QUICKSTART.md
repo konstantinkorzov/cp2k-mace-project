@@ -10,24 +10,43 @@ here is done **once**; the full parameter reference is in
 
 ## 1. What you are starting (30 seconds)
 
-- The network computes clusters of **one substance**. By default it is copper,
-  `Cu`: the `results/Cu` chain, Cu coins, the Cu dataset. **Another substance** is
-  chosen **before the master starts** (or after it is stopped) - the "Element"
-  field in the master card; while the master runs, its element does not change.
-  Composites (Al2O3, NaCl) are set in `src/config.json` (`system`; all field names
-  there are ASCII) and started by picking **"Config.json - custom composition"** in
-  the same "Element" list.
-- **A chain starts only if it does not exist yet.** Every substance has its own
-  chain in `results/<name>`: if blocks for that substance already exist, the
-  master continues them instead of starting over. Changing the substance means
-  switching to another chain with its own coins; the old one stays on disk.
-- Every accepted calculation becomes a block of the **chain**: a block links to
-  the previous one and carries the verified result, so history cannot be silently
-  replaced. The same chain holds the coins (they pay for calculations) and the
-  MACE dataset. You do not need to know this to start.
-- **Nothing is created automatically.** A wallet is created by hand, and the
-  master does not start without one. A wallet password is at least 12 characters
-  and cannot be recovered.
+**One substance - one chain.** By default it is copper: the chain in `results/Cu`,
+Cu coins and the Cu dataset.
+
+**Another substance** is chosen **before the master starts** (or after it is
+stopped) - the `Element` field in the master card; while the master runs, its
+element does not change. For simple substances (Au, Ag, Cu, Fe, Al) picking the
+element from the list is enough. A composite system is set in `src/config.json`,
+object `system`:
+
+```json
+"system": {
+  "value": {
+    "name": "Al2O3",
+    "composition": {"Al": 2, "O": 3},
+    "atom_diameter": 1.8
+  }
+}
+```
+
+`name` is the chain name and the `results/Al2O3` directory; `composition` is the
+formula unit; keys and element symbols are ASCII. After the edit pick
+**`Config.json - custom composition`** in the `Element` list and start the master -
+it reads this object.
+
+**A chain starts only if it does not exist yet.** If blocks for that substance
+already exist in `results/<name>`, the master continues them instead of starting
+over. Changing the substance means switching to another chain with its own coins;
+the old one stays on disk.
+
+**The chain of blocks.** Every accepted calculation is a block: it links to the
+previous one and carries the verified result, so history cannot be silently
+replaced. The same chain holds the coins (they pay for calculations) and the MACE
+dataset. You do not need to know this to start.
+
+**Nothing is created automatically.** A wallet is created by hand, and the master
+does not start without one. A wallet password is at least 12 characters and cannot
+be recovered.
 
 ## 2. What you need
 
@@ -83,13 +102,17 @@ names: the name only tells wallets apart. In this guide the master wallet is cal
   password from the documentation: it cannot be recovered, and a short one is
   refused.
 
-The wallet opens at once. The master uses the **opened** wallet as its payout
-address; without a wallet it exits with `FAIL`.
+The wallet opens at once. **How the master learns its wallet:** the panel remembers
+the opened wallet (name + password) and starts the master with `--wallet <name>` and
+the password in `MASTER_PASSWORD`. It never creates a wallet or guesses one - so
+before "Start the master" the wallet open on the Wallet tab must be `master`.
+Without a wallet the master exits with `FAIL`.
 
 ## 5. The master: first start and sync
 
-**Master** tab -> "Element" (copper - Cu - by default) -> "Start the master"
-(port and directory are auto).
+**Master** tab -> `Element` (copper - Cu - by default) -> "Start the master"
+(port and directory are auto). The master wallet is already open (step 4) - the
+panel passes it into the start.
 
 The first start takes **a few minutes**; the master, in order:
 
@@ -113,12 +136,15 @@ Where to look: the master card (height, queue), its log, or from a console -
 
 **Wallet** tab -> "Create": name `worker` (in this guide; technically any), a
 password of **your own**, at least 12 characters. The worker's rewards go to this
-wallet. It becomes the opened one - if you restart the **master** later, open the
-`master` wallet again first.
+wallet. It becomes the opened one; when the worker starts, the panel passes it
+the same way as to the master in step 4. If you restart the **master** later, open
+the `master` wallet again first.
 
 ## 7. The worker
 
-**Worker** tab -> tick the master -> "Start the worker".
+**Worker** tab -> tick the master -> "Start the worker". The panel passes the worker
+the **opened** wallet (`--wallet` + `WORKER_PASSWORD`) - so the wallet open on the
+Wallet tab before the start must be `worker`.
 
 A worker is a client with no port of its own: it registers with the master and
 asks for work every 3 seconds. If the master is still syncing, the worker gets
