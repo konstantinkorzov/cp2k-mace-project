@@ -350,7 +350,8 @@ transfer) - that is a finding, not an "accepted risk".
   a reward address it does not own.
 - Branch choice by work (`dftnet/master/forks.py`): candidates are headers
   only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
-  `n_atoms^3 * clamp(created_at - prev_created_at, 1, 1200)`, ties keep
+  `n_atoms^3` (the difficulty of a block; how long it took buys nothing, v24),
+  ties keep
   first-seen, a foreign `chain_id` is not a branch; limits 8 branches /
   64 headers / 24 h / 1 MiB. Check: a lighter equal-height branch changes
   nothing and does not quarantine the peer; a heavier one goes through the

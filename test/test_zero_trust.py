@@ -7254,24 +7254,27 @@ def startup_smoke_tests():
 
 
 def forks_tests():
-    print("\n--- 60. Fork candidates: work = n^3 * time, first-seen, limits ---")
+    print("\n--- 60. Fork candidates: work = n^3 (difficulty), first-seen, limits ---")
     from dftnet.master import forks
     from dftnet.protocol.block import format_block_time
 
     t = 1_700_000_000
     h2 = {"n_atoms": 2, "created_at": format_block_time(t)}
-    check("forks: work is n^3 * clamped interval",
-          forks.block_work(h2, t - 10) == 8 * 10, forks.block_work(h2, t - 10))
-    check("forks: a long gap is clamped to the block interval cap",
-          forks.block_work(h2, t - 10 ** 6) == 8 * 1200)
-    check("forks: no previous time uses the cap (genesis/branch start)",
-          forks.block_work(h2, None) == 8 * 1200)
+    check("forks: work is the difficulty n^3", forks.block_work(h2) == 8,
+          forks.block_work(h2))
+    check("forks: how long a block took buys no work (v24)",
+          forks.block_work(h2, t - 10 ** 6) == 8
+          and forks.block_work(h2, t - 10) == 8)
+    check("forks: a missing time does not change the work",
+          forks.block_work({**h2, "created_at": None}) == 8)
     check("forks: an invalid n has no work",
-          forks.block_work({"n_atoms": 0, "created_at": format_block_time(t)}, t) == 0)
+          forks.block_work({"n_atoms": 0, "created_at": format_block_time(t)}) == 0)
+    check("forks: n=3 is 27, whatever the time",
+          forks.block_work({"n_atoms": 3, "created_at": format_block_time(t)}) == 27)
 
     later = {**h2, "created_at": format_block_time(t + 5)}
-    check("forks: cumulative work uses each block's own interval",
-          forks.headers_work([h2, later], t) == 8 * 1 + 8 * 5,
+    check("forks: cumulative work is the sum of difficulties",
+          forks.headers_work([h2, later], t) == 16,
           forks.headers_work([h2, later], t))
 
     tmp = tempfile.mkdtemp(prefix="forks_")

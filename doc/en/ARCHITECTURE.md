@@ -86,9 +86,10 @@ only place importing `fastapi`.
   in place - a test or an operator cannot patch a name that the code no longer
   reads.
 - Fork choice is node policy, not consensus: the heavier branch wins, where work
-  is `sum(n_atoms^3 * clamp(block interval, 1, 1200 s))` above the common
-  ancestor. Equal work keeps the first-seen tip. A different `chain_id` is
-  another network, not a branch. A competing branch is kept as headers (bounded:
+  is `sum(n_atoms^3)` above the common
+  ancestor. Equal work keeps the first-seen tip. A chain with another genesis
+  (another `chain_id`) is another branch from height 0: it is ranked the same way
+  and may replace the whole chain when it is heavier (v24). A competing branch is kept as headers (bounded:
   8 branches, 64 headers, 24 h) and is never written or served as chain data
   before its numbers were recomputed.
 - One entity, one way to reach it: no aliases between `main` and modules.

@@ -224,6 +224,8 @@ def reorg_two_pass():
     busy.set()
 
     class _Chain:
+        blocks_count = 1
+
         def previous_hash(self, element_dir, seq):
             return "aa" * 32
 
@@ -235,7 +237,12 @@ def reorg_two_pass():
             return [], []
 
         def list_blocks(self, element_dir):
-            return []
+            # Local work above the ancestor = blocks_count * 2^3 (v24).
+            return [{"seq": i, "path": f"local-{i}", "block_id": "aa" * 32}
+                    for i in range(1, self.blocks_count + 1)]
+
+        def read_header(self, path):
+            return {"block_id": "aa" * 32, "n_atoms": 2}
 
         def restore_blocks(self, removed):
             pass
@@ -337,6 +344,7 @@ def reorg_two_pass():
     sync.reorg.precheck_branch = lambda *a, **k: order.append("precheck")
     peer_http.fetch_block = lambda peer, seq, limit_bytes=None: dict(branch)[seq]
     sync.chain_handle = _Chain()
+    sync.chain_handle.blocks_count = 5
     try:
         res3 = sync.reorg_from_peer(
             "http://peer:1", 1, 3, cfg={"output_dir": "/tmp/none", "element": "Cu"},
@@ -354,8 +362,9 @@ def reorg_two_pass():
         sync.reorg.precheck_branch = real_precheck
         peer_http.fetch_block = real_fetch
         sync.chain_handle = real_chain
-    check("reorg: a branch we grew past is reported stale, not applied",
-          res3.get("stale") is True and res3.get("errors") == [], res3)
+    check("reorg: a branch we grew past is stale/heavier-less, not applied",
+          (res3.get("stale") is True or res3.get("not_heavier") is True)
+          and res3.get("accepted") == 0 and res3.get("errors") == [], res3)
 
     # The budget: one branch costs one peer attempt and `blocks` node units.
     from dftnet.master.peer_budget import PeerBudget

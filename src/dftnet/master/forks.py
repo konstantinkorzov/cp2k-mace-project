@@ -7,11 +7,12 @@ prev_id chain, chain_id, schedule size and time) and remembered with a work
 value. Full blocks and state files are downloaded only when the branch claims
 more work than our own segment above the common ancestor.
 
-Work is `n_atoms^3 * interval`, where interval is the block's distance from the
-previous block clamped to V17_INTERVAL_CAP_SEC. The clamp matters: `created_at`
-may legally be a day after the previous block, and without it a peer could
-inflate a branch by spacing fake blocks far apart. A tie (equal work) keeps the
-incumbent: first-seen wins, as in Bitcoin.
+Work is `n_atoms^3` - the difficulty of the block, not how long it took. Bitcoin
+ranks a chain by the sum of its targets' difficulty, never by wall-clock time;
+`created_at` is chosen by the producer, so leaving it out is what makes the
+ranking unforgeable (a peer used to inflate a branch by spacing fake blocks up
+to the interval cap). A tie (equal work) keeps the incumbent: first-seen wins,
+as in Bitcoin.
 
 The store is bounded: 8 branches, 64 headers each, 24 h TTL, 1 MiB file. It is
 runtime data under results/<element>/ and never part of the chain API.
@@ -42,32 +43,23 @@ _COMPACT = ("version", "seq", "system", "chain_id", "n_atoms", "dim",
             "state_sha256", "dft_sha256", "tx_root", "nonce", "geom_version")
 
 
-def block_work(header: dict, prev_time: int | None) -> int:
-    """Work of one block: n^3 * clamp(created_at - prev_time, 1, cap)."""
+def block_work(header: dict, prev_time: int | None = None) -> int:
+    """Work of one block: n^3 - the difficulty, NOT how long it took.
+
+    Like Bitcoin: the work of a block is its difficulty (here the cluster size),
+    not the distance to the previous block. `created_at` is chosen by the block
+    producer, so it must not buy work; `prev_time` is accepted for the call
+    sites and ignored.
+    """
     n = header.get("n_atoms")
     if type(n) is not int or n < 1:
         return 0
-    created = parse_block_time(header.get("created_at"))
-    if created is None:
-        return 0
-    if prev_time is None:
-        interval = consensus.V17_INTERVAL_CAP_SEC
-    else:
-        interval = min(max(1, created - int(prev_time)),
-                       consensus.V17_INTERVAL_CAP_SEC)
-    return int(n) ** 3 * interval
+    return int(n) ** 3
 
 
-def headers_work(headers: list[dict], ancestor_time: int | None) -> int:
+def headers_work(headers: list[dict], ancestor_time: int | None = None) -> int:
     """Cumulative work of a header list above the common ancestor."""
-    total = 0
-    prev = ancestor_time
-    for header in headers:
-        total += block_work(header, prev)
-        created = parse_block_time(header.get("created_at"))
-        if created is not None:
-            prev = created
-    return total
+    return sum(block_work(header) for header in headers)
 
 
 def _compact(header: dict) -> dict:
