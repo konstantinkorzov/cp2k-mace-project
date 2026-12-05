@@ -135,8 +135,14 @@ class Mempool:
                 if len(self.txs) >= max_tx or self.total_bytes() >= max_bytes:
                     dropped += 1
                     continue
+                # These transactions were MINED on the branch that is being
+                # rolled back, so their inputs count as confirmed - this is not
+                # wallet selection (audit 2026-12-05, F-03). Otherwise a child
+                # of a parent re-admitted above would need
+                # DEFAULT_CONFIRMATIONS blocks that do not exist yet.
                 ok, _why = chain.validate_tx(tx, cfg["output_dir"],
-                                             utxo=dict(utxo))
+                                             utxo=dict(utxo),
+                                             confirmations=0)
                 if not ok:
                     # The input is spent by the new branch or the tx is stale:
                     # it must not occupy the pool.

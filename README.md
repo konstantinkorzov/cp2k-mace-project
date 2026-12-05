@@ -52,11 +52,13 @@ Docs: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
 
 The network computes clusters of **one substance**. By default it is copper -
 `Cu`: the `results/Cu` directory, Cu coins and the Cu dataset. Another substance
-(Fe, NaCl, Al2O3, ...) is chosen **before the first block**: the master card has an
-"Element" field (Au/Ag/Cu/Fe/Al) - the panel writes it into `src/config.json` ->
-`system`; composites (Al2O3, NaCl) are set there by hand and started with the
-"Config.json - custom composition" item. Changing the element means another chain
-with its own coins; the old one stays on disk.
+(Fe, NaCl, Al2O3, ...) is chosen **before the master starts** (or after it is
+stopped) - the "Element" field in the master card; while the master runs, its
+element does not change. Composites are set in `src/config.json` (`system`, ASCII
+field names) and started by picking **"Config.json - custom composition"**. **A
+chain starts only if it does not exist yet** in `results/<name>` - otherwise the
+master continues it; changing the substance means switching to another chain with
+its own coins.
 
 Every accepted calculation is written into a **chain of blocks**: a new block
 links to the previous one and carries the verified result, so history cannot be
@@ -83,36 +85,42 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
    Proceed") and log in. The admin password is generated on the first run into
    `results/webui_admin_password.txt` (mode 0600; it is not printed to the log).
 
-3. **Wallet** tab -> "Create": name `master`, password `master2026!!`. The
-   password is at least 12 characters (a shorter one is refused) and **cannot be
-   recovered** - write it down. The wallet opens at once: the master uses the
-   opened wallet for its payout address and does not start without one.
+3. **Wallet** tab -> "Create". You may create as many wallets and names as you
+   like; in this guide the master wallet is `master`. **Make up your own
+   password**, at least 12 characters (a shorter one is refused), and write it
+   down - it **cannot be recovered**. The wallet opens at once: the master uses
+   the opened wallet for its payout address and does not start without one.
 
 4. **Master** tab -> "Element" (copper - Cu - by default) -> "Start the master"
-   (port and directory are auto). The first start takes a few minutes: the master
-   checks the chain, computes the isolated-atom reference energy and does a dry
-   CP2K run; readiness is the `The server is ready to accept registrations` line
-   in the log and the chain height in the master card. If `peers` lists other
-   masters, an **automatic chain sync** starts right after the server is up:
+   (port and directory are auto). The element is chosen before the master starts
+   (or after it is stopped); **a chain starts only if it does not exist yet** in
+   `results/<name>`, otherwise the master continues it. The first start takes a
+   few minutes: it checks the chain, computes the isolated-atom reference energy
+   and does a dry CP2K run; readiness is the `The server is ready to accept
+   registrations` line in the log and the chain height in the master card. If
+   `peers` lists other masters, an **automatic chain sync** starts right after the
+   server is up:
    the master downloads and verifies the blocks it does not have. While it runs,
    the master issues no tasks and answers a submitted result with "busy": the
    work is not lost (the worker retries or carries it to another master), but
    it is credited only after the sync. On a clean machine with no peers there
    is nothing to sync - the chain starts with the first accepted calculation.
 
-5. **Wallet** tab -> "Create": name `worker`, password `worker2026!!`
-   (the worker's rewards go to this wallet). It becomes the opened one - if you
-   restart the **master** later, open the `master` wallet again first.
+5. **Wallet** tab -> "Create": name `worker` (in this guide; any), a password of
+   your own. The worker's rewards go to this wallet. It becomes the opened one -
+   if you restart the **master** later, open the `master` wallet again first.
 
 6. **Worker** tab -> tick the master -> "Start the worker". If the master is
    still synchronising, the worker loses nothing: it retries and gets "busy",
    but tasks start only on a ready master - wait for yours or point the worker
    at an already synced one.
 
-7. From there it runs by itself: the worker takes a task (the first one is a
-   2-atom Cu cluster; for another composition - its formula unit), computes it
-   and sends the density file back; the master verifies it with its own CP2K in
-   3 SCF steps and writes the block. The coins appear on the Wallet tab.
+7. From there it runs by itself: the worker takes a task from the master (the
+   substance and the number of atoms are set by that master's chain - on a fresh
+   Cu chain it is a two-atom cluster, but that is not a rule), computes it and
+   sends the density file back; the master verifies it with its own CP2K in 3 SCF
+   steps and writes the block. The coins appear on the Wallet tab and become
+   available after `coinbase_confirmations` blocks (5 by default).
 
 **Check that the environment is healthy** (inside the container):
 
@@ -128,14 +136,14 @@ python3 test/check_project.py      # expect FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # wallets (once): name + password of at least 12 characters
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD=worker2026!! python3 src/wallet/wallet.py --create worker
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --create worker
 
 # master (first terminal): "The server is ready..." - workers can connect
-MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master
+MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet master
 
 # worker (second terminal)
-WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py \
+WORKER_PASSWORD='your-password' python3 src/worker/worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
 
@@ -223,7 +231,7 @@ variables, CLI and API. If you only change the element and the number of tasks,
 ### Master: main.py
 
 ```bash
-MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master \
+MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet master \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -243,7 +251,7 @@ localhost - enough for the panel and `master-cli` on the same machine. To contro
 master from another machine, set a long random token:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=master2026!! python3 src/master/main.py \
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD='your-password' python3 src/master/main.py \
     --wallet master
 ```
 
@@ -264,7 +272,7 @@ and there is no secret in it.
 ### Worker: worker.py
 
 ```bash
-WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py --name worker1 --wallet worker1 \
+WORKER_PASSWORD='your-password' python3 src/worker/worker.py --name worker1 --wallet worker1 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -495,11 +503,11 @@ New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (60) and `MASTER_PEER_VERIFY_PER_
 
 ```bash
 # 2 of 3: payment to a shared account (public keys, hex, 32 bytes each)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
 # vesting: the recipient can spend only from height 100000
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master \
   --send-to <address> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
@@ -527,7 +535,7 @@ The panel and the API accept any policy: `POST /api/wallet/send` with a `policy`
 
 ```bash
 # 1) the seller locks coins: the secret is with the buyer, refund after height 100000
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amount 10 \
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
       "inner":{"type":"p2pkh","address":"<buyer address>"}},
@@ -536,7 +544,7 @@ WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amou
   --master http://127.0.0.1:8000
 
 # 2) the buyer claims by revealing the preimage; --spend selects the HTLC output
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet buyer --amount 10 \
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet buyer --amount 10 \
   --preimage <32 bytes hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
@@ -768,7 +776,7 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 | `restart_max_mb` | **unused** (kept for config compatibility): the actual state limit is `consensus.max_state_bytes(n)` |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
-| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`) |
+| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`); 5 by default |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
@@ -818,9 +826,9 @@ python3 src/master/master-cli.py sync
 Changeable at runtime: `verbose_cp2k`. `atom_diameter` - only before the first block:
 it is a chain property and the master will refuse to assemble a block with another
 diameter. `print_level`/`omp_threads` are read when the worker starts.
-`coinbase_confirmations` is a **wallet** setting, not a master one:
-`python3 src/wallet/wallet.py --set-confirmations N` (applies on the next master start).
-Everything else applies on the next start.
+`coinbase_confirmations` is a **wallet** setting, not a master one: 5 blocks by
+default, `python3 src/wallet/wallet.py --set-confirmations N` (applies on the next
+master start). Everything else applies on the next start.
 
 ### wallet.py and webwallet.py
 
@@ -832,26 +840,26 @@ python3 src/wallet/wallet.py --list
 python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # a wallet by name and password: addresses, balances, transactions with confirmations
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master
 
 # addresses and wallet contents
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --new-address   # new address
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --info          # summary
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --unspent       # unspent outputs
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --tx <txid>     # transaction details
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --address <address>
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --new-address   # new address
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --info          # summary
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --unspent       # unspent outputs
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --tx <txid>     # transaction details
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --address <address>
 
 # database copy (no password needed) and wallet rename
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --rename main
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --rename main
 
 # sign and verify text with the wallet key (--address selects the address, last by default)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --sign-message "hello"
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --sign-message "hello"
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
 
 # the same for a specific chain (element): results/<element>
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --element Fe
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --element Fe
 
 # wallet setting: how many blocks to wait until coins are available
 python3 src/wallet/wallet.py --set-confirmations 2
@@ -868,7 +876,7 @@ python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # transfer (goes to all listed masters)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --send-to <address> --amount 5 \
+WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --send-to <address> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # change the password of one wallet (others are unaffected)

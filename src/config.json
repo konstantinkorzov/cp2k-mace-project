@@ -50,8 +50,8 @@
     "help": "Hard limit on holding a task by a worker (2 h). Must exceed cp2k_timeout_sec. Usually a task returns much earlier - after 3 minutes without a heartbeat; this value is only a safeguard."
   },
   "coinbase_confirmations": {
-    "value": 1,
-    "help": "How many blocks must pass before a coinbase output becomes available for REGULAR transfers (default 1). This is a wallet setting: python3 src/wallet.py --set-confirmations N. IMPORTANT: coinbase maturity inside a block is consensus (COINBASE_MATURITY = 1 in src/consensus.py); this key does NOT change it."
+    "value": 5,
+    "help": "How many blocks must pass before a coinbase output becomes available for REGULAR transfers (default 5). This is a wallet setting: python3 src/wallet/wallet.py --set-confirmations N. IMPORTANT: coinbase maturity inside a block is consensus (COINBASE_MATURITY = 1 in src/dftnet/protocol/consensus.py); this key does NOT change it."
   },
   "cluster": {
     "value": {

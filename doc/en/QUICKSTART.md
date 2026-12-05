@@ -12,18 +12,22 @@ here is done **once**; the full parameter reference is in
 
 - The network computes clusters of **one substance**. By default it is copper,
   `Cu`: the `results/Cu` chain, Cu coins, the Cu dataset. **Another substance** is
-  chosen before the first block: the "Element" field in the master card
-  (Au/Ag/Cu/Fe/Al) - the panel writes it into `src/config.json` -> `system`;
-  composites (Al2O3, NaCl) are set in `src/config.json` by hand and started with
-  the "Config.json - custom composition" item. Changing the element means another
-  chain with its own coins; the old one stays on disk.
+  chosen **before the master starts** (or after it is stopped) - the "Element"
+  field in the master card; while the master runs, its element does not change.
+  Composites (Al2O3, NaCl) are set in `src/config.json` (`system`; all field names
+  there are ASCII) and started by picking **"Config.json - custom composition"** in
+  the same "Element" list.
+- **A chain starts only if it does not exist yet.** Every substance has its own
+  chain in `results/<name>`: if blocks for that substance already exist, the
+  master continues them instead of starting over. Changing the substance means
+  switching to another chain with its own coins; the old one stays on disk.
 - Every accepted calculation becomes a block of the **chain**: a block links to
   the previous one and carries the verified result, so history cannot be silently
   replaced. The same chain holds the coins (they pay for calculations) and the
   MACE dataset. You do not need to know this to start.
 - **Nothing is created automatically.** A wallet is created by hand, and the
-  master does not start without one. A wallet password is **at least 12
-  characters** and **cannot be recovered**.
+  master does not start without one. A wallet password is at least 12 characters
+  and cannot be recovered.
 
 ## 2. What you need
 
@@ -50,22 +54,37 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
 ```
 
 Open <https://127.0.0.1:8443> - the certificate is self-signed, "Advanced ->
-Proceed". Signing in is mandatory: the administrator password is generated on the
-first run into `results/webui_admin_password.txt` (mode 600; it is deliberately
-**not** printed to the log). You may set your own in advance with
-`WEBUI_ADMIN_PASSWORD`.
+Proceed". Signing in is mandatory: on its **first** run the panel generates the
+administrator password and writes it to `results/webui_admin_password.txt` (mode
+600; it is deliberately **not** printed to the log).
+
+You may set your own password in advance by passing it as an environment variable to
+the **first** panel start:
+
+```bash
+docker exec -d cp2k-mace-cpu bash -c \
+  "WEBUI_ADMIN_PASSWORD='your-password' node src/webserver/index.js"
+```
+
+The variable is used only when the administrator is created: if `results/webui.db`
+already exists, change the password on the `/password` page.
 
 Optional check that the environment is healthy (inside the container):
 `python3 test/check_project.py` -> `FAIL=0`.
 
 ## 4. The master wallet
 
-**Wallet** tab -> "Create": name `master`, password `master2026!!` (any 12+
-characters). The wallet opens at once. The master uses the **opened** wallet as
-its payout address; without a wallet it exits with `FAIL`.
+**Wallet** tab -> "Create". You may create as many wallets as you like, with any
+names: the name only tells wallets apart. In this guide the master wallet is called
+`master` and the worker wallet `worker`, so it is clear whose coins are whose.
 
-The password cannot be recovered - write it down. The name is just an identifier;
-the password may be shared by several wallets.
+- **Name**: `master` (in this guide; technically any).
+- **Password**: **make up your own**, at least 12 characters. Do not reuse a
+  password from the documentation: it cannot be recovered, and a short one is
+  refused.
+
+The wallet opens at once. The master uses the **opened** wallet as its payout
+address; without a wallet it exits with `FAIL`.
 
 ## 5. The master: first start and sync
 
@@ -92,9 +111,10 @@ Where to look: the master card (height, queue), its log, or from a console -
 
 ## 6. The worker wallet
 
-**Wallet** tab -> "Create": name `worker`, password `worker2026!!`. The worker's
-rewards go to this wallet. It becomes the opened one - if you restart the
-**master** later, open the `master` wallet again first.
+**Wallet** tab -> "Create": name `worker` (in this guide; technically any), a
+password of **your own**, at least 12 characters. The worker's rewards go to this
+wallet. It becomes the opened one - if you restart the **master** later, open the
+`master` wallet again first.
 
 ## 7. The worker
 
@@ -107,34 +127,41 @@ the registration is retried until the master is up.
 
 ## 8. The first result
 
-The worker takes a task (the first one is a 2-atom Cu cluster; for another
-composition - its formula unit), computes it and sends the density file to the
-master. The master verifies it with **its own** CP2K: the SCF must converge within
-3 steps, otherwise the task returns to the queue. An accepted result becomes a block.
+The worker gets a task from one of the masters in its list: the substance and the
+number of atoms are set by that master's chain. On a freshly started Cu chain it is
+a two-atom cluster, but that is not a rule - the master may compute another
+substance, and the chain may already be grown.
+
+The worker computes the issued geometry and sends the density file to the master.
+The master verifies it with **its own** CP2K: the SCF must converge within 3 steps,
+otherwise the task returns to the queue. An accepted result becomes a block.
 
 - in `results/main.log`: `1. state read: nao=...` -> `2. SCF converged in N steps`
   -> `3. E = ... eV (computed by the master)` -> `OK worker ... verification passed`;
-- on the Wallet tab - the coins for the calculation (available after
-  `coinbase_confirmations` blocks, 1 by default); the master gets its share of the
-  emission;
-- from there the cluster size grows by schedule; the dataset feeds `mace_pipeline`.
+- on the Wallet tab - the coins for the calculation become available after
+  `coinbase_confirmations` blocks, **5** by default (how to change it -
+  [README, src/config.json](../../README.md#srcconfigjson)).
 
 ## 9. Without the panel (pure CLI)
 
 ```bash
 docker exec -it cp2k-mace-cpu bash
 
-# wallets (once): name + password of at least 12 characters
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD=worker2026!! python3 src/wallet/wallet.py --create worker
+# wallets (once): any name, a password of your own, at least 12 characters
+WALLET_PASSWORD='your-password-1' python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD='your-password-2' python3 src/wallet/wallet.py --create worker
 
 # master (first terminal): "The server is ready..." - workers can connect
-MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master
+MASTER_PASSWORD='your-password-1' python3 src/master/main.py --port 8000 --wallet master
 
 # worker (second terminal)
-WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py \
+WORKER_PASSWORD='your-password-2' python3 src/worker/worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
+
+`your-password-1` and `your-password-2` are placeholders: replace them with your own
+(at least 12 characters). Do not copy passwords from the documentation - they cannot
+be recovered.
 
 The worker may also be started first: it retries the registration until the
 master is up, and waits with "busy" while the master syncs the chain.

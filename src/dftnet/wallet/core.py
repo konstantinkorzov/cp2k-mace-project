@@ -378,9 +378,9 @@ def main():
     else:
         try:
             with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
-                confirmations = int(json.load(f).get("coinbase_confirmations", {}).get("value", 1))
+                confirmations = int(json.load(f).get("coinbase_confirmations", {}).get("value", 5))
         except Exception:  # noqa: BLE001
-            confirmations = 1
+            confirmations = 5
 
     element = args.element or _element()
     element_dir = os.path.join(PROJECT_ROOT, "results", element)

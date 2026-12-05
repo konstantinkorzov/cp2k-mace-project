@@ -51,11 +51,12 @@
 
 Сеть считает кластеры **одного вещества**. По умолчанию это медь — `Cu`: каталог
 `results/Cu`, монеты Cu и датасет Cu. Другое вещество (Fe, NaCl, Al2O3, …)
-выбирается **до первого блока**: в карточке мастера есть поле «Элемент»
-(Au/Ag/Cu/Fe/Al) — панель запишет его в `src/config.json` → `system`; составные
-(Al2O3, NaCl) задаются там же вручную и запускаются пунктом «Config.json — своя
-композиция». Смена элемента — это другая цепочка со своими монетами; старая
-остаётся на диске.
+выбирается **до запуска мастера** (или после его остановки) — поле «Элемент» в
+карточке мастера; пока мастер работает, элемент у него не меняется. Составные
+системы задаются в `src/config.json` (поле `system`, имена полей — латиницей) и
+запускаются выбором пункта **«Config.json — свой состав»**. **Новая цепочка
+начинается, только если её ещё нет** в `results/<имя>` — иначе мастер продолжит
+существующую; смена вещества — это переход на другую цепочку со своими монетами.
 
 Каждый принятый рассчёт мастер записывает в **цепочку блоков**: новый блок
 ссылается на предыдущий и содержит проверенный результат, поэтому незаметно
@@ -82,13 +83,17 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
    Перейти») и войдите. Пароль администратора при первом запуске записывается в
    `results/webui_admin_password.txt` (права 600; в лог он не печатается).
 
-3. Вкладка **Кошелёк** → «Создать»: имя `master`, пароль `master2026!!`.
-   Пароль — минимум 12 символов (короткий панель не примет) и **не
-   восстанавливается** — запишите его. Кошелёк сразу откроется: мастер берёт
-   открытый кошелёк для адреса выплат, без кошелька он не стартует.
+3. Вкладка **Кошелёк** → «Создать». Кошельков можно завести сколько угодно, с любыми
+   именами; в этой инструкции кошелёк мастера — `master`. **Пароль придумайте свой**,
+   минимум 12 символов (короткий панель не примет), и запишите его: он **не
+   восстанавливается**. Кошелёк сразу откроется: мастер берёт открытый кошелёк для
+   адреса выплат, без кошелька он не стартует.
 
 4. Вкладка **Мастер** → «Элемент» (по умолчанию медь — Cu) → «Запустить
-   мастера» (порт и папка — «авто»). Первый старт занимает несколько минут:
+   мастера» (порт и папка — «авто»). Элемент выбирается до запуска мастера (или
+   после его остановки); **новая цепь начинается, только если её ещё нет** в
+   `results/<имя>`, иначе мастер продолжает существующую. Первый старт занимает
+   несколько минут:
    мастер проверяет цепочку, считает эталонную энергию изолированного атома и
    делает пробный прогон CP2K. Готовность видна в логе (`The server is ready to
    accept registrations`) и в карточке мастера. Если в `peers` указаны другие
@@ -99,8 +104,8 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
    она будет только после синхронизации. На чистой машине без пиров
    синхронизировать нечего — цепочка начинается с первого принятого расчёта.
 
-5. Вкладка **Кошелёк** → «Создать»: имя `worker`, пароль `worker2026!!`
-   (награды воркера пойдут на этот кошелёк). После создания открыт уже
+5. Вкладка **Кошелёк** → «Создать»: имя `worker` (в этой инструкции; любое), пароль
+   — свой. Награды воркера пойдут на этот кошелёк. После создания открыт уже
    он — если позже перезапускаете **мастера**, сначала снова откройте
    кошелёк `master`.
 
@@ -110,10 +115,12 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
    поэтому либо дождитесь своего, либо укажите в списке уже синхронизированный
    чужой.
 
-7. Дальше всё само: воркер возьмёт задачу (первая — кластер Cu из 2 атомов; для
-   другого состава — его формульная единица), посчитает и пришлёт файл
-   плотности; мастер проверит его своим CP2K за 3 шага SCF и запишет блок.
-   Монеты за расчёт появятся на вкладке «Кошелёк».
+7. Дальше всё само: воркер возьмёт задачу у мастера (элемент и число атомов
+   определяет цепь мастера — на только что начатой цепи Cu это кластер из двух
+   атомов, но это не правило), посчитает и пришлёт файл плотности; мастер
+   проверит его своим CP2K за 3 шага SCF и запишет блок. Монеты за расчёт
+   появятся на вкладке «Кошелёк»: доступны через `coinbase_confirmations` блоков
+   (по умолчанию 5).
 
 **Проверка, что окружение в порядке** (внутри контейнера):
 
@@ -129,14 +136,14 @@ python3 test/check_project.py      # ожидаем FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # кошельки (один раз): имя + пароль от 12 символов
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD=worker2026!! python3 src/wallet/wallet.py --create worker
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --create worker
 
 # мастер (первый терминал): «The server is ready…» — можно подключать воркеров
-MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master
+MASTER_PASSWORD='ваш-пароль' python3 src/master/main.py --port 8000 --wallet master
 
 # воркер (второй терминал)
-WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py \
+WORKER_PASSWORD='ваш-пароль' python3 src/worker/worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
 
@@ -223,7 +230,7 @@ flowchart LR
 ### Мастер: main.py
 
 ```bash
-MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet master \
+MASTER_PASSWORD='ваш-пароль' python3 src/master/main.py --port 8000 --wallet master \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
@@ -243,7 +250,7 @@ MASTER_PASSWORD=master2026!! python3 src/master/main.py --port 8000 --wallet mas
 Чтобы управлять мастером с другой машины, задайте длинный случайный токен:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD=master2026!! python3 src/master/main.py \
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD='ваш-пароль' python3 src/master/main.py \
     --wallet master
 ```
 
@@ -264,7 +271,7 @@ gossip, секрета там нет.
 ### Воркер: worker.py
 
 ```bash
-WORKER_PASSWORD=worker2026!! python3 src/worker/worker.py --name worker1 --wallet worker1 \
+WORKER_PASSWORD='ваш-пароль' python3 src/worker/worker.py --name worker1 --wallet worker1 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -495,11 +502,11 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
 
 ```bash
 # 2 из 3: платёж на общий счёт (ключи — открытые, hex, по 32 байта)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master \
   --multisig 2:KEY1,KEY2,KEY3 --amount 10 --master http://127.0.0.1:8000
 
 # вестинг: получатель сможет потратить не раньше высоты 100000
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master \
   --send-to <адрес> --lock-until 100000 --amount 5 \
   --master http://127.0.0.1:8000
 ```
@@ -529,7 +536,7 @@ WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master \
 
 ```bash
 # 1) продавец блокирует монеты: секрет — у покупателя, возврат — после высоты 100000
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amount 10 \
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet seller --amount 10 \
   --policy-json '{"type":"or","branches":[
      {"type":"hashlock","hash":"<SHA256(preimage)>",
       "inner":{"type":"p2pkh","address":"<адрес покупателя>"}},
@@ -538,7 +545,7 @@ WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet seller --amou
   --master http://127.0.0.1:8000
 
 # 2) покупатель забирает, раскрывая preimage; --spend — именно HTLC-выход
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet buyer --amount 10 \
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet buyer --amount 10 \
   --preimage <32 байта hex> --spend <TXID>:<VOUT> \
   --master http://127.0.0.1:8000
 ```
@@ -784,7 +791,7 @@ HTTP 8080 наружу не публикуется.
 | `restart_max_mb` | **не используется** (оставлен для совместимости конфигов): фактический лимит состояния — `consensus.max_state_bytes(n)` |
 | `cp2k_timeout_sec` | таймаут одного прогона CP2K, секунды (по умолчанию 1 ч; для димера хватает, для десятков атомов увеличьте) |
 | `task_timeout_sec` | жёсткий предел удержания задачи (2 ч) — предохранитель; обычно задача возвращается через 3 минуты после пропажи heartbeat |
-| `coinbase_confirmations` | через сколько блоков доступны новые монеты (настройка кошелька: `wallet.py --set-confirmations N`) |
+| `coinbase_confirmations` | через сколько блоков доступны новые монеты (настройка кошелька: `wallet.py --set-confirmations N`); по умолчанию 5 |
 
 > ⚠️ **Чего в config.json нет и не должно быть.** Расписание размеров
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) и чередование
@@ -833,7 +840,7 @@ python3 src/master/master-cli.py sync
 Меняемые на лету: `verbose_cp2k`. `atom_diameter` — только
 до первого блока: он свойство цепочки, и мастер откажется собирать блок с
 другим диаметром. `print_level`/`omp_threads` читаются при старте воркера.
-`coinbase_confirmations` — настройка **кошелька**, не мастера:
+`coinbase_confirmations` — настройка **кошелька**, не мастера: по умолчанию 5 блоков,
 `python3 src/wallet/wallet.py --set-confirmations N` (применится к следующему запуску
 мастера). Остальное — при следующем запуске.
 
@@ -847,26 +854,26 @@ python3 src/wallet/wallet.py --list
 python3 src/wallet/wallet.py --create master --password-stdin   # 12+ characters, asked twice without --password-stdin
 
 # кошелёк по имени и паролю: адреса, балансы, транзакции с подтверждениями
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master
 
 # адреса и содержимое кошелька
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --new-address   # новый адрес
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --info          # сводка
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --unspent       # непотраченные выходы
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --tx <txid>     # детали транзакции
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --address <адрес>
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --new-address   # новый адрес
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --info          # сводка
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --balance       # available=/pending=/total=
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --unspent       # непотраченные выходы
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --tx <txid>     # детали транзакции
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --address <адрес>
 
 # копия базы (пароль не нужен) и переименование кошелька
 python3 src/wallet/wallet.py --backup ~/keys-backup.db
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --rename main
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --rename main
 
 # подписать и проверить текст ключом кошелька (--address — какой адрес, по умолчанию последний)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --sign-message "hello"
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --sign-message "hello"
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --verify-message "hello" --signature <hex>
 
 # то же по конкретной цепочке (элементу): results/<element>
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --element Fe
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --element Fe
 
 # настройка кошелька: сколько блоков ждать до доступности монет
 python3 src/wallet/wallet.py --set-confirmations 2
@@ -883,7 +890,7 @@ python3 src/wallet/webwallet.py info --name master --password root --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # перевод (уйдёт всем перечисленным мастерам)
-WALLET_PASSWORD=master2026!! python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
+WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
 # смена пароля одного кошелька (другие не затрагиваются)
