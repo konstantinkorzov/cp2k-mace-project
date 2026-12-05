@@ -7,7 +7,8 @@ with CP2K across a network of machines: a **master** hands out tasks, **workers*
 compute, the master **independently verifies** every result, accepted data goes
 into a blockchain with a UTXO economy, and a MACE model is trained from it.
 
-Docs: **[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
+Docs: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
+**[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
 [Measurements and performance](doc/en/MEASUREMENTS.md) ·
 [Publishing (Docker, GitHub)](doc/en/PUBLISHING.md)
 
@@ -15,23 +16,28 @@ Docs: **[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
 
 ## Contents
 
-1. [Quick start (defaults)](#quick-start-defaults)
-2. [Web panel](#web-panel)
-3. [What happens inside](#what-happens-inside)
-4. [Parameter reference](#parameter-reference)
+1. [First run: QUICKSTART](doc/en/QUICKSTART.md) - step by step, with the usual mistakes
+2. [Quick start (defaults)](#quick-start-defaults)
+3. [Web panel](#web-panel)
+4. [What happens inside](#what-happens-inside)
+5. [Parameter reference](#parameter-reference)
    - [run.sh](#runsh) · [main.py](#master-mainpy) · [worker.py](#worker-workerpy)
    - [src/config.json](#srcconfigjson) · [Environment variables](#environment-variables)
    - [master-cli.py](#master-clipy) · [wallet.py / webwallet.py](#walletpy-and-webwalletpy)
    - [Master HTTP API](#master-http-api) · [Ports](#ports)
-5. [Project layout](#project-layout)
-6. [Run scenarios](#run-scenarios)
-7. [MACE pipeline](#mace-pipeline)
-8. [Results, tests, diagnostics](#results-tests-diagnostics)
-9. [Troubleshooting](#troubleshooting)
+6. [Project layout](#project-layout)
+7. [Run scenarios](#run-scenarios)
+8. [MACE pipeline](#mace-pipeline)
+9. [Results, tests, diagnostics](#results-tests-diagnostics)
+10. [Troubleshooting](#troubleshooting)
 
 ---
 
 ## Quick start (defaults)
+
+> A step-by-step guide with each step explained, the first run without the panel
+> and the usual mistakes of the first 10 minutes:
+> **[doc/en/QUICKSTART.md](doc/en/QUICKSTART.md)**. Below is the condensed version.
 
 **Requirements:** Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk
 (~13 GB CPU / ~21 GB GPU image plus calculation data).
@@ -1075,6 +1081,7 @@ Signs of a healthy run in `results/main.log`:
 
 | Symptom | Cause and fix |
 |---|---|
+| The first run does not work | step by step: [QUICKSTART §10](doc/en/QUICKSTART.md#10-if-something-is-wrong-in-the-first-10-minutes) |
 | `libcuda.so.1: cannot open shared object file` | GPU image without a GPU/drivers: run with `--cpu` or install the NVIDIA Container Toolkit. |
 | `Docker daemon not accessible` | `run.sh` adds the user to the `docker` group; sign in again. |
 | `port is already allocated` | the host port is taken: `--port2 8002` or `--port 8445`. |
