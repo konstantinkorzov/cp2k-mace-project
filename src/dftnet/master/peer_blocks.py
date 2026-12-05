@@ -133,17 +133,26 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         created_blob = False
         accepted = False
         try:
+            # The block itself first: block_id, tx_root, prev_id, dft_sha256 and
+            # the transactions are cheap, while a state file is up to
+            # max_state_bytes(n) of download and disk. A peer must not get a
+            # blob written by sending a block that fails a hash check
+            # (audit 2026-12-05, F-01).
+            v = chain_mod.verify_block(element_dir, path,
+                                       expected_seq=seq, expected_prev=head,
+                                       parsed=(header, dft, _txs, _names),
+                                       chain_id=expected_id,
+                                       require_state=False)
+            if not v["ok"]:
+                return False, v["problems"][:4]
+
             if not os.path.exists(blob_path):
                 if ctx.fetch_blob(peer, sha, n_atoms) is None:
                     return False, [f"peer did not give blob {sha[:12]}..."]
                 created_blob = True
-
-            v = chain_mod.verify_block(element_dir, path,
-                                       expected_seq=seq, expected_prev=head,
-                                       parsed=(header, dft, _txs, _names),
-                                       chain_id=expected_id)
-            if not v["ok"]:
-                return False, v["problems"][:4]
+            state_problems = chain_mod.state_problems(element_dir, header)
+            if state_problems:
+                return False, state_problems[:4]
 
             # The blob on disk may be gzip (store_blob compresses if it saves >=5%).
             # CP2K cannot read gzip: without unpacking it gets garbage, the SCF does

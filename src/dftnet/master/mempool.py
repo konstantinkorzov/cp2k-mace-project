@@ -120,6 +120,11 @@ class Mempool:
         if not txs:
             return 0
         utxo = chain.utxo_set(cfg["output_dir"])
+        # Outputs of the returned transactions are applied to this snapshot as
+        # they are admitted: a child of a parent in the same list used to be
+        # "unknown input" and the transfer was lost (audit 2026-12-05, F-03).
+        # The height is the current head: a mempool tx is one confirmation away.
+        head = max(0, int(chain.next_seq(cfg["output_dir"])) - 1)
         added = skipped = dropped = 0
         with self.lock:
             for tx in txs:
@@ -139,6 +144,16 @@ class Mempool:
                     continue
                 self.put(tid, tx)
                 added += 1
+                for vout, out in enumerate(tx.get("outputs") or []):
+                    if not isinstance(out, dict) or type(out.get("value")) is not int:
+                        continue
+                    policy = out.get("policy")
+                    utxo[(tid, vout)] = {
+                        "value": int(out["value"]),
+                        "address": ptx.primary_address(policy),
+                        "addresses": sorted(ptx.policy_addresses(policy)),
+                        "policy": policy if isinstance(policy, dict) else {},
+                        "height": head, "coinbase": False}
         if added or skipped or dropped:
             log(f"[Reorg] mempool: returned {added}, dropped invalid {skipped}, "
                 f"did not fit the limit {dropped}")

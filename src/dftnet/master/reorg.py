@@ -107,19 +107,26 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             if n_atoms not in (want_n, want_n + 1):
                 raise RuntimeError(f"block {seq}: n_atoms {n_atoms} != schedule "
                                    f"{want_n} (at most one atom more)")
+            # The block itself first; its state costs up to max_state_bytes(n)
+            # of download and disk, so a peer must not get a blob written by a
+            # block that fails a hash check (audit 2026-12-05, F-01).
+            v = chain.verify_block(element_dir, path, expected_seq=seq,
+                                   expected_prev=prev, utxo=utxo,
+                                   expected_n_atoms=want_n,
+                                   prev_time=prev_time, time_window=window,
+                                   chain_id=chain_id if seq > 1 else None,
+                                   require_state=False)
+            if not v["ok"]:
+                raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
             blob_abs = os.path.join(chain.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if fetch_blob(peer, sha, n_atoms) is None:
                     raise RuntimeError(f"block {seq}: peer did not give blob "
                                        f"{sha[:12]}...")
                 fetched.append(f"blobs/{sha}.wfn")
-            v = chain.verify_block(element_dir, path, expected_seq=seq,
-                                   expected_prev=prev, utxo=utxo,
-                                   expected_n_atoms=want_n,
-                                   prev_time=prev_time, time_window=window,
-                                   chain_id=chain_id if seq > 1 else None)
-            if not v["ok"]:
-                raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
+            state_problems = chain.state_problems(element_dir, header)
+            if state_problems:
+                raise RuntimeError(f"block {seq}: {state_problems[0]}")
             branch_time = parse_block_time(header.get("created_at"))
             if branch_time is not None:
                 prev_time = branch_time
@@ -129,10 +136,15 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             sched.record(branch_time if branch_time is not None
                          else (prev_time or 0), n_atoms)
             # Outputs are needed by the next branch block (UTXO grows along the way).
-            chain._check_txs(txs, utxo, f"precheck {seq}", add_outputs=True,
-                             height=seq, n_atoms=n_atoms,
-                             chain_id=(chain_id if isinstance(chain_id, str)
-                                       else chain.chain_id(element_dir)))
+            # The problems are NOT ignored: this is the cheap pass, and a block it
+            # rejects must not reach the deep CP2K pass (audit 2026-12-05, F-02).
+            _, tx_problems = chain._check_txs(
+                txs, utxo, f"precheck {seq}", add_outputs=True,
+                height=seq, n_atoms=n_atoms,
+                chain_id=(chain_id if isinstance(chain_id, str)
+                          else chain.chain_id(element_dir)))
+            if tx_problems:
+                raise RuntimeError(f"block {seq}: {tx_problems[0]}")
             prev = str(header.get("block_id") or prev)
     except Exception:
         # The branch failed - downloaded states are not needed (audit 15, H-01).

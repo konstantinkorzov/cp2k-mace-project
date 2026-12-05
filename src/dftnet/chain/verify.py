@@ -416,6 +416,51 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     return problems
 
 
+def state_problems(element_dir: str, header: dict) -> list[str]:
+    """The state file a block references: name, presence, size and sha256.
+
+    Split out of `_verify_block` so a caller can check the block itself first
+    and download its state only when the block is structurally valid. A blob is
+    up to `max_state_bytes(n)` (64 MiB even at n=2, ~15 GiB at n=2000), and a
+    peer must not get one written by sending a block that fails a hash check
+    (audit 2026-12-05, F-01).
+    """
+    try:
+        n_atoms = int(header.get("n_atoms", -1))
+    except (TypeError, ValueError):
+        n_atoms = -1
+    sha = header.get("state_sha256")
+    rel = header.get("state_path")
+    if not sha or not rel:
+        return [rc.problem(rc.BLOCK_STATE, "no state_sha256/state_path")]
+    if not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
+        return [rc.problem(
+            rc.BLOCK_STATE, "state_sha256/state_path have an invalid format")]
+    if str(rel) != f"blobs/{sha}.wfn":
+        # Otherwise the block references one file while another is downloaded/removed
+        # (audit 19, H-01/L-02).
+        return [rc.problem(
+            rc.BLOCK_STATE,
+            f"state_path {rel!r} does not match state_sha256 "
+            f"(blobs/{sha}.wfn required)")]
+    blob = blob_path(element_dir, str(rel))
+    if not os.path.exists(blob):
+        return [rc.problem(
+            rc.BLOCK_STATE,
+            f"no state file {rel} (a blob from a peer is needed)")]
+    limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
+    try:
+        if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
+            return [rc.problem(rc.BLOCK_STATE,
+                               "state file sha256 does not match")]
+    except BlobTooBig as e:
+        return [rc.problem(rc.BLOCK_STATE, f"state file {e}")]
+    except Exception as e:  # noqa: BLE001
+        return [rc.problem(rc.BLOCK_STATE,
+                           f"state file is unreadable: {e}")]
+    return []
+
+
 def verify_block(element_dir: str, block_path: str,
                  expected_seq: int | None = None,
                  expected_prev: str | None = None,
@@ -425,7 +470,8 @@ def verify_block(element_dir: str, block_path: str,
                  prev_time: int | None = None,
                  time_window: list[int] | None = None,
                  now_sec: int | None = None,
-                 chain_id: str | None = None) -> dict:
+                 chain_id: str | None = None,
+                 require_state: bool = True) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
@@ -434,13 +480,18 @@ def verify_block(element_dir: str, block_path: str,
     The v17 schedule size and the block-time context are DERIVED from the chain
     in `element_dir` unless the caller passes them: a branch precheck must pass
     its own `prev_time`/`time_window`, because the local chain is not the branch.
+
+    require_state=False skips the state file (presence, size, sha256): a peer's
+    block is checked first, its blob is downloaded only after that
+    (audit 2026-12-05, F-01). `state_problems` checks the file separately.
     """
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
                              expected_prev=expected_prev, utxo=utxo,
                              parsed=parsed, expected_n_atoms=expected_n_atoms,
                              prev_time=prev_time, time_window=time_window,
-                             now_sec=now_sec, chain_id=chain_id)
+                             now_sec=now_sec, chain_id=chain_id,
+                             require_state=require_state)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -456,7 +507,8 @@ def _verify_block(element_dir: str, block_path: str,
                   prev_time: int | None = None,
                   time_window: list[int] | None = None,
                   now_sec: int | None = None,
-                  chain_id: str | None = None) -> dict:
+                  chain_id: str | None = None,
+                  require_state: bool = True) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -522,38 +574,12 @@ def _verify_block(element_dir: str, block_path: str,
     seq = header.get("seq") if type(header.get("seq")) is int else -1
 
     n_atoms = int(header.get("n_atoms", -1))
-    sha = header.get("state_sha256")
-    rel = header.get("state_path")
-    blob = ""
-    if not sha or not rel:
-        problems.append(rc.problem(rc.BLOCK_STATE, "no state_sha256/state_path"))
-    elif not SHA_RE.match(str(sha)) or not STATE_PATH_RE.match(str(rel)):
-        problems.append(rc.problem(
-            rc.BLOCK_STATE, "state_sha256/state_path have an invalid format"))
-    elif str(rel) != f"blobs/{sha}.wfn":
-        # Otherwise the block references one file while another is downloaded/removed
-        # (audit 19, H-01/L-02).
-        problems.append(rc.problem(
-            rc.BLOCK_STATE,
-            f"state_path {rel!r} does not match state_sha256 "
-            f"(blobs/{sha}.wfn required)"))
-    else:
-        blob = blob_path(element_dir, str(rel))
-        if not os.path.exists(blob):
-            problems.append(rc.problem(
-                rc.BLOCK_STATE,
-                f"no state file {rel} (a blob from a peer is needed)"))
-        else:
-            limit = consensus.max_state_bytes(n_atoms) if n_atoms > 0 else None
-            try:
-                if blob_sha256(element_dir, str(rel), max_bytes=limit) != sha:
-                    problems.append(rc.problem(rc.BLOCK_STATE,
-                                               "state file sha256 does not match"))
-            except BlobTooBig as e:
-                problems.append(rc.problem(rc.BLOCK_STATE, f"state file {e}"))
-            except Exception as e:  # noqa: BLE001
-                problems.append(rc.problem(rc.BLOCK_STATE,
-                                           f"state file is unreadable: {e}"))
+    # The state file is the only expensive part of this check (a hash of up to
+    # max_state_bytes(n)). A caller that verifies a foreign block first asks
+    # with require_state=False, and downloads the blob only after the block
+    # itself passed (audit 2026-12-05, F-01).
+    if require_state:
+        problems.extend(state_problems(element_dir, header))
 
     if tx_root_of(txs) != header.get("tx_root"):
         problems.append(rc.problem(rc.BLOCK_TX_ROOT,

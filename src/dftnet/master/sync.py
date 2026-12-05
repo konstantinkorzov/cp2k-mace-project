@@ -23,6 +23,34 @@ def is_fork_conflict(text: str) -> bool:
     return ("prev_id does not match" in text or "prev_sha256" in text)
 
 
+def branch_identity(chain, element_dir: str, branch: list,
+                    ancestor: int) -> str | None:
+    """The forkid a branch must carry: its own for a genesis fork, OURS otherwise.
+
+    v24: the identity of a chain is the `block_id` of its block 1. A branch from
+    height 0 is another chain, so its own block 1 defines the id; a branch above
+    a shared ancestor must continue OUR chain, so the expected id is ours. Pass 1
+    used to run with `None` for the second case and checked the branch
+    transactions against nothing (audit 2026-12-05, F-02).
+
+    Returns None only when nothing can be derived (a broken branch): the
+    precheck reports that as a problem of the block.
+    """
+    if not branch:
+        return None
+    try:
+        header = chain.read_block_bytes(branch[0][1])[0]
+    except Exception:  # noqa: BLE001 - the precheck reports the broken block
+        header = {}
+    if int(ancestor) == 0:
+        return header.get("block_id")
+    try:
+        own = chain.chain_id(element_dir)
+    except Exception:  # noqa: BLE001 - a stand-in chain without identity
+        own = None
+    return own or header.get("chain_id")
+
+
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  branch: list | None, *, cfg: dict, chain, blobs,
                  store_block, local_head, requeue_orphan_txs,
@@ -423,15 +451,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
         branch.append((seq, data))
 
     # v24: the forkid of the branch is the block_id of ITS block 1 (ours when
-    # the branch grows from a shared ancestor). Every transaction of the branch
-    # carries that value.
-    branch_id = None
-    if branch and int(ancestor) == 0:
-        try:
-            branch_header = chain_handle.read_block_bytes(branch[0][1])[0]
-            branch_id = branch_header.get("block_id")
-        except Exception:  # noqa: BLE001 - precheck reports the broken block
-            branch_id = None
+    # the branch grows from a shared ancestor); see `branch_identity`.
+    branch_id = branch_identity(chain_handle, element_dir, branch, int(ancestor))
 
     # Work gate: a branch that is longer but lighter is not worth a single CP2K
     # run. The metric is the same n^3 * time as the candidate store's.

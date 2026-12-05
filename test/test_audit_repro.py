@@ -623,6 +623,192 @@ def audit_20261204():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit_20261205():
+    """The 2026-12-05 audit: three findings in the peer/reorg/mempool path.
+
+    F-01: pass 1 of a reorg downloaded (and wrote) a branch block's state blob
+    before checking the block's own hashes - a peer could make the node write up
+    to max_state_bytes(n) per structurally broken block.
+    F-02: a branch above a shared ancestor was prechecked with chain_id=None, so
+    a transaction carrying another chain's forkid passed the cheap pass and the
+    whole branch was downloaded before the deep pass refused it.
+    F-03: `requeue_orphan` re-admitted transactions without applying their
+    outputs, so a child of a parent in the same discarded branch was lost.
+    """
+    import json
+    import zipfile
+
+    from dftnet.master import mempool, reorg, sync
+
+    tmp = tempfile.mkdtemp(prefix="audit_1205_")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        w = wallet_store.create_wallet(conn, "aud", "test-wallet-12")
+        own = {"type": "p2pkh", "address": w.latest_key()["address"]}
+
+        def put(directory, seq, outputs, extra=(), wfn=b"x" * 1200):
+            """Write the next block of `directory`; returns the index row."""
+            hdr = {"prev_id": chain.previous_hash(directory, seq), "nonce": seq,
+                   "n_atoms": 2,
+                   "dim": consensus.dim_for_height(seq - 1, 2.56, 1, n_atoms=2),
+                   "atom_diameter": 2.56, "system": "Cu",
+                   "composition": {"Cu": 1}, "charge": 0, "multiplicity": 1}
+            path = os.path.join(tmp, f"{os.path.basename(directory)}"
+                                     f"-{seq}-{len(wfn)}.wfn")
+            with open(path, "wb") as f:
+                f.write(wfn)
+            sha, rel = chain.store_blob(directory, path)
+            chain.write_block(
+                directory, "Cu", 2, sha, rel,
+                [chain.make_coinbase_outputs(seq, outputs)] + list(extra),
+                cp2k_version="audit", cp2k_build="",
+                cp2k_params=dict(consensus.CP2K_PROFILE),
+                dft={"energy_ev": -1.0,
+                     "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                     "geometry": chain.expected_geometry(hdr).tolist(),
+                     "species": ["Cu", "Cu"]},
+                nonce=seq, atom_diameter=2.56, composition={"Cu": 1})
+            return chain.list_blocks(directory)[-1]
+
+        class _Blobs:
+            def mark_unused(self, rel):
+                pass
+
+            def schedule_delete(self, rel):
+                pass
+
+        def precheck(directory, branch, chain_id, fetch_blob):
+            cfg = {"output_dir": directory, "element": "Cu",
+                   "formula_size": 1}
+            reorg.precheck_branch(cfg, chain, "http://peer", 1, [(2, branch)],
+                                  fetch_blob=fetch_blob, blobs=_Blobs(),
+                                  chain_id=chain_id)
+
+        # ---- F-01: no state download before the block's own hashes ----
+        d1 = os.path.join(tmp, "f01", "Cu")
+        os.makedirs(d1)
+        put(d1, 1, [{"value": chain.COINBASE_VALUE, "policy": own}])
+        cb = chain.txid_of(chain.read_block_txs(
+            chain.list_blocks(d1)[0]["path"])[0])
+        tx = chain.build_wallet_transfer(
+            w, d1, "", 20_000_000, fee=100_000, height=2, confirmations=0,
+            to_policy=own, include=[(cb, 0)])
+        b2dir = os.path.join(tmp, "f01b", "Cu")
+        shutil.copytree(d1, b2dir)
+        chain.index.invalidate(b2dir)
+        b2 = put(b2dir, 2, [{"value": chain.COINBASE_VALUE, "policy": own}],
+                 [tx], wfn=b"z" * 4321)   # a blob our chain does not have
+        with zipfile.ZipFile(b2["path"]) as z:
+            names = sorted(z.namelist())
+            data = {n: z.read(n) for n in names}
+        header = json.loads(data["header.json"])
+        header["tx_root"] = "0" * 64          # broken on purpose
+        header["block_id"] = chain.block_id_of(header)
+        with zipfile.ZipFile(b2["path"] + ".n", "w",
+                             compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("header.json",
+                       json.dumps(header, separators=(",", ":")))
+            for name in names:
+                if name != "header.json":
+                    z.writestr(name, data[name])
+        os.replace(b2["path"] + ".n", b2["path"])
+        fetched = []
+        why = ""
+        try:
+            precheck(d1, open(b2["path"], "rb").read(), None,
+                     fetch_blob=lambda *a, **k: fetched.append(a) or None)
+        except Exception as e:  # noqa: BLE001
+            why = str(e)
+        check("F-01: a broken block is refused before its state is fetched",
+              "tx_root" in why and not fetched,
+              f"{why[:60]}; fetch calls {len(fetched)}")
+
+        # ---- F-02: a branch above a shared ancestor carries our forkid ----
+        d2 = os.path.join(tmp, "f02", "Cu")
+        os.makedirs(d2)
+        put(d2, 1, [{"value": chain.COINBASE_VALUE, "policy": own}])
+        cb2 = chain.txid_of(chain.read_block_txs(
+            chain.list_blocks(d2)[0]["path"])[0])
+        tx2 = chain.build_wallet_transfer(
+            w, d2, "", 20_000_000, fee=100_000, height=2, confirmations=0,
+            to_policy=own, include=[(cb2, 0)])
+        b2b = os.path.join(tmp, "f02b", "Cu")
+        shutil.copytree(d2, b2b)
+        chain.index.invalidate(b2b)
+        row = put(b2b, 2, [{"value": chain.COINBASE_VALUE, "policy": own}],
+                  [tx2])
+        with zipfile.ZipFile(row["path"]) as z:
+            names = sorted(z.namelist())
+            data = {n: z.read(n) for n in names}
+        header = json.loads(data["header.json"])
+        txs = [json.loads(data[n]) for n in names if n.startswith("tx-")]
+        txs[1]["chain_id"] = "ab" * 32
+        txs[1]["txid"] = chain.txid_of(txs[1])
+        chain.sign_transaction(txs[1], w,
+                               chain.utxo_set(b2b, before_seq=2), height=2)
+        txs[1]["txid"] = chain.txid_of(txs[1])
+        header["tx_root"] = chain.tx_root_of(txs)
+        header["block_id"] = chain.block_id_of(header)
+        with zipfile.ZipFile(row["path"] + ".n", "w",
+                             compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("header.json",
+                       json.dumps(header, separators=(",", ":")))
+            for name in names:
+                if name.startswith("tx-") or name == "header.json":
+                    continue
+                z.writestr(name, data[name])
+            for idx, item in enumerate(txs):
+                z.writestr(f"tx-{idx:04d}-{item['type']}.json",
+                           json.dumps(item, separators=(",", ":")))
+        os.replace(row["path"] + ".n", row["path"])
+        branch2 = open(row["path"], "rb").read()
+        own_id = chain.chain_id(b2b)
+        check("F-02: the identity of a fork above 0 is OUR chain's",
+              sync.branch_identity(chain, b2b, [(2, branch2)], 1) == own_id,
+              f"{str(sync.branch_identity(chain, b2b, [(2, branch2)], 1))[:16]}")
+        why = ""
+        try:
+            precheck(b2b, branch2, own_id,
+                     fetch_blob=lambda *a, **k: None)
+        except Exception as e:  # noqa: BLE001
+            why = str(e)
+        check("F-02: a foreign forkid is refused by the cheap pass",
+              "another chain" in why, why[:70])
+
+        # ---- F-03: parent and child both come back to the mempool ----
+        d3 = os.path.join(tmp, "f03", "Cu")
+        os.makedirs(d3)
+        put(d3, 1, [{"value": chain.COINBASE_VALUE, "policy": own}])
+        cb3 = chain.txid_of(chain.read_block_txs(
+            chain.list_blocks(d3)[0]["path"])[0])
+        cid3 = chain.chain_id(d3)
+        utxo3 = chain.utxo_set(d3)
+        parent = chain.make_transfer([{"txid": cb3, "vout": 0}],
+                                     [{"value": 20_000_000, "policy": own}],
+                                     cid3)
+        chain.sign_transaction(parent, w, utxo3, height=2)
+        parent["txid"] = chain.txid_of(parent)
+        with_parent = dict(utxo3)
+        with_parent[(parent["txid"], 0)] = {
+            "value": 20_000_000, "address": own["address"],
+            "addresses": [own["address"]], "policy": own,
+            "height": 2, "coinbase": False}
+        child = chain.make_transfer([{"txid": parent["txid"], "vout": 0}],
+                                    [{"value": 10_000_000, "policy": own}],
+                                    cid3)
+        chain.sign_transaction(child, w, with_parent, height=2)
+        child["txid"] = chain.txid_of(child)
+        mp = mempool.Mempool()
+        got = mp.requeue_orphan([parent, child], {"output_dir": d3},
+                                max_tx=100, max_bytes=10 ** 7,
+                                log=lambda *a: None)
+        check("F-03: a parent and its child both return to the mempool",
+              got == 2 and set(mp.txs) == {parent["txid"], child["txid"]},
+              f"added {got} of 2")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
@@ -634,6 +820,7 @@ def main():
     reorg_two_pass()
     audit_20261203()
     audit_20261204()
+    audit_20261205()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")
