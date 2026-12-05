@@ -99,7 +99,7 @@ The audit at revision `3b3af94` found:
 | L-02 | Low | `attack_suite.transfer()` created transactions without `chain`, so attacks were rejected by an unrelated rule | **fixed**: `chain="Cu"`, canonical outputs, expected-reason checks |
 | I-01 | Info | Docs/versions and the `400/400.0` comment lagged the code | **fixed**: FORMAT/WHITEPAPER v16/tx3, wire canon comment |
 | I-02 | Info | `wire` integer handling on huge values | **fixed**: `INT_MAX = 2^63-1` |
-| I-03 | Info | Peer verification budget is charged before DFT but not on a structural branch precheck | **open** (limited impact; tracked in the prompt) |
+| I-03 | Info | Peer verification budget is charged before DFT but not on a structural branch precheck | **fixed**: the branch attempt is charged before `precheck_branch` (`sync.reorg_from_peer`), so a broken branch costs the peer one unit |
 
 ## Reproduce
 
