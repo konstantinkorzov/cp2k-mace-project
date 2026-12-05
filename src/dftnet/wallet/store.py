@@ -13,14 +13,12 @@ A wallet is identified by "name + password": names are files, the password is
 the key. Password policy (Argon2id, length >= 12, no default) applies when a
 password is SET; an existing wallet opens with its old password.
 
-Legacy `keys.db` is not deleted: a wallet that is still only there is imported
-into a wallet file the first time it is opened with its password (and the panel
-still lists it). Nothing in the chain changes: a wallet is a local file.
+There is no database any more: `open_db` takes its path only to know the
+directory, and the wallet directory next to it is the whole store.
 """
 
 import json
 import os
-import sqlite3
 
 from ..protocol import crypto
 from ..protocol import pq as pq_sig
@@ -30,25 +28,6 @@ from .file import WalletError, check_name, check_password  # noqa: F401
 
 # Re-exported: callers used wallet_store.MIN_PASSWORD before the files.
 MIN_PASSWORD = wallet_file.MIN_PASSWORD
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS wallets (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT    NOT NULL UNIQUE,
-    password_salt BLOB    NOT NULL,
-    password_hash BLOB    NOT NULL,
-    enc_salt      BLOB    NOT NULL,
-    created_at    TEXT    NOT NULL
-);
-CREATE TABLE IF NOT EXISTS wallet_keys (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    wallet_id  INTEGER NOT NULL REFERENCES wallets(id),
-    created_at TEXT    NOT NULL,
-    public_key TEXT    NOT NULL,
-    address    TEXT    NOT NULL UNIQUE,
-    enc_private BLOB   NOT NULL
-);
-"""
 
 
 class Store:
@@ -291,79 +270,8 @@ def create_wallet(store: Store, name: str, password: str) -> Wallet:
     return wallet
 
 
-def _legacy_rows(store: Store, name: str | None = None):
-    """Wallets still in keys.db (not migrated yet), as rows."""
-    if not os.path.exists(store.db):
-        return []
-    try:
-        conn = sqlite3.connect(f"file:{store.db}?mode=ro", uri=True, timeout=5.0)
-    except sqlite3.Error:
-        return []
-    conn.row_factory = sqlite3.Row
-    try:
-        if name is None:
-            return conn.execute(
-                "SELECT id, name, created_at FROM wallets ORDER BY name").fetchall()
-        return conn.execute("SELECT * FROM wallets WHERE name = ?",
-                            (str(name).strip(),)).fetchall()
-    except sqlite3.Error:
-        return []
-    finally:
-        conn.close()
-
-
-def _import_legacy(store: Store, name: str, password: str) -> Wallet | None:
-    """Import a keys.db wallet into a wallet file on its first open.
-
-    The old file used scrypt(password) + encrypt-then-MAC with the legacy hex
-    address as AAD; the seeds are decrypted once and re-sealed with the new
-    master key. The legacy DB is left untouched (a backup).
-    """
-    rows = _legacy_rows(store, name)
-    if not rows:
-        return None
-    row = rows[0]
-    from ..protocol import crypto
-
-    if not _check_legacy_password(row, password):
-        return None
-    doc, mkey = wallet_file.create_document(str(row["name"]), password,
-                                             enforce_policy=False)
-    enc_key = crypto.kdf(password, row["enc_salt"])
-    conn = sqlite3.connect(f"file:{store.db}?mode=ro", uri=True, timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    try:
-        keys = conn.execute(
-            "SELECT created_at, public_key, address, enc_private FROM wallet_keys "
-            "WHERE wallet_id = ? ORDER BY id", (row["id"],)).fetchall()
-    finally:
-        conn.close()
-    for key in keys:
-        try:
-            public = bytes.fromhex(key["public_key"])
-            aad = crypto.legacy_address_from_public(public).encode("ascii")
-            seed = crypto.decrypt(enc_key, key["enc_private"], aad)
-        except Exception:  # noqa: BLE001
-            continue
-        wallet_file.add_explicit_key(
-            doc, mkey, address=crypto.address_from_public(public),
-            public_key=key["public_key"], seed=seed,
-            created_at=str(key["created_at"] or ""))
-    path = wallet_file.wallet_path(store.root, str(row["name"]))
-    wallet_file.save(path, doc)
-    return Wallet(doc, path, mkey)
-
-
-def _check_legacy_password(row, password: str) -> bool:
-    import hmac as hmac_mod
-
-    from ..protocol import crypto
-    _, digest = crypto.hash_password(password, row["password_salt"])
-    return hmac_mod.compare_digest(digest, row["password_hash"])
-
-
 def open_wallet(store: Store, name: str, password: str) -> Wallet:
-    """Open an existing wallet: a file first, then a not-yet-migrated keys.db."""
+    """Open an existing wallet file by name and password."""
     name = str(name or "").strip()
     if not name:
         raise WalletError("wallet name is required (--wallet NAME); list: wallet.py list")
@@ -372,9 +280,6 @@ def open_wallet(store: Store, name: str, password: str) -> Wallet:
         doc = wallet_file.load(path)
         mkey = wallet_file.unlock_document(doc, password)
         return Wallet(doc, path, mkey)
-    imported = _import_legacy(store, name, password)
-    if imported is not None:
-        return imported
     names = [w["name"] for w in list_wallets(store)]
     hint = ("no wallets yet - create one: "
             f"python3 src/wallet/wallet.py create --name {name}")
@@ -392,20 +297,12 @@ def unlock(store: Store, name: str, password: str) -> Wallet | None:
 
 
 def list_wallets(store: Store) -> list[dict]:
-    """Wallet names for the panel: files first, then keys.db-only leftovers."""
+    """Wallet names for the panel and the CLI."""
     out: list[dict] = []
-    seen: set[str] = set()
     for entry in wallet_file.list_files(store.root):
         out.append({"id": len(out) + 1, "name": entry["name"],
                     "created_at": entry["created_at"],
                     "keys": entry["keys"], "storage": "file"})
-        seen.add(entry["name"])
-    for row in _legacy_rows(store):
-        if row["name"] in seen:
-            continue
-        out.append({"id": len(out) + 1, "name": row["name"],
-                    "created_at": row["created_at"] or "", "keys": None,
-                    "storage": "keys.db"})
     return out
 
 

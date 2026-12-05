@@ -110,8 +110,7 @@ address = bech32( hrp="dft", data = sha256("cp2k-addr-v1|" + ed25519_public) )
 length 62:
 `dft1xjnvkynqtq49ycrch622llvkeyqz09nk5w308fru3gkcmm440y9q8v6wls`.
 A typo in one or two characters breaks the checksum and is rejected before
-sending; the old "64 hex" format is invalid (`keys.db` migrates
-automatically).
+sending; the old "64 hex" format is invalid.
 
 Since v23 a `p2pkh` may also pay to a **v2 address** with a 33-byte payload,
 committing to both keys:

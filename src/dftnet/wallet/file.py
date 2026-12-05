@@ -6,7 +6,7 @@ Layout (JSON, ``<results>/wallets/<name>.wallet.json``)::
     kdf:  argon2id (m, t, p, salt) -> KEK            # only the password opens it
     mkey: ChaCha20-Poly1305(KEK, random 32-byte key) # wrong password = tag failure
     hd:   the master seed for address derivation (sealed with mkey) + next_index
-    keys: seeds that do not come from hd (migrated from keys.db), sealed with mkey
+    keys: seeds that do not come from hd (imported keys), sealed with mkey
 
 Two levels, as in Bitcoin Core:
 

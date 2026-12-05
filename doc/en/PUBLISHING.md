@@ -108,7 +108,7 @@ To avoid typing it every time: `git config --global credential.helper store`.
 
 | Path | Why |
 |---|---|
-| `results/`, `results2/`, `results-*/` | calculation results, blocks, `keys.db` with (encrypted) keys |
+| `results/`, `results2/`, `results-*/` | calculation results, blocks, `wallets/*.wallet.json` with (encrypted) keys |
 | `.webui/` | panel process logs |
 | `node_modules/`, `__pycache__/` | dependencies and cache |
 | `*.wfn`, `*.out`, `*.xyz`, `*.zip` | CP2K artefacts and data |

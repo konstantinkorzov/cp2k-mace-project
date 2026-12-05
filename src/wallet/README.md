@@ -10,9 +10,9 @@
   `HMAC-SHA256(seed, "cp2k-hd-v1" || i)`; a transfer sends change to a fresh
   address (`add_key`).
 - `wallet/store.py` - the API over the files (`open_db`, `create_wallet`,
-  `open_wallet`, `unlock`, `list_wallets`, `rename_wallet`). A wallet still in
-  the legacy `results/keys.db` is imported into a file the first time it is
-  opened with its password; the old database is left as a backup.
+  `open_wallet`, `unlock`, `list_wallets`, `rename_wallet`). The store is the
+  `wallets/` directory: there is no database any more, and the path passed to
+  `open_db` is only the directory anchor.
 - `--password` on the command line is deprecated (it is visible in `ps`): use
   `--password-stdin`, `WALLET_PASSWORD` or the prompt. A new password is asked
   twice and must be at least 12 characters.

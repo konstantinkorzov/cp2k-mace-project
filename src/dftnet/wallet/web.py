@@ -110,9 +110,8 @@ def list_chains(root: str) -> dict:
 
 
 def _has_wallets(root: str) -> bool:
-    """Wallet files next to the legacy database (which is imported on demand)."""
-    return (os.path.isdir(wallet_file.wallets_dir(root))
-            or os.path.exists(os.path.join(root, "keys.db")))
+    """A wallet store is the wallet directory; there is no database any more."""
+    return os.path.isdir(wallet_file.wallets_dir(root))
 
 
 def list_wallets(root: str) -> dict:
