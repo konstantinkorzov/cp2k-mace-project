@@ -175,7 +175,6 @@
   "Iron (Fe)": "Железо (Fe)",
   "Aluminium (Al)": "Алюминий (Al)",
   "auto": "авто",
-  "Two clicks: pick an element, then Start. Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item. The master uses the wallet opened on the Wallet tab (it needs an address for emission).": "Два клика: выбрать элемент, затем «Запустить». Составные системы (Al2O3, NaCl) задаются в src/config.json вручную — пункт «Config.json». Кошелёк мастер берёт тот, что открыт на вкладке «Кошелёк» (ему нужен адрес для эмиссии).",
   "Settings": "Настройки",
   "src/config.json - master parameters": "src/config.json — параметры мастера",
   "The file is shared by the master and the worker. Changes apply to the next run; for a running master use master-cli.py config set.": "Файл общий для мастера и воркера. Изменения применяются к следующему запуску; у уже работающего мастера — через master-cli.py config set.",
@@ -189,7 +188,6 @@
   "Start the worker": "Запустить воркера",
   "Process name": "Имя процесса",
   "auto: worker1, worker2...": "авто: worker1, worker2…",
-  "The worker uses the wallet from the Wallet tab: the address is needed to receive the block reward, and the key signature to get a task from the master.": "Кошелёк воркер берёт с вкладки «Кошелёк»: адрес нужен, чтобы получить награду за блок, а подпись ключа — чтобы мастер выдал задачу.",
   "Master addresses on the network": "Адреса мастеров в сети",
   "The list is built from the masters of this panel and the addresses a master reports to the worker (its peers). Tick the ones you need - they go to the worker.": "Список строится из мастеров этой панели и адресов, которые мастер сообщает воркеру (его пиры). Отметьте нужные — они уйдут воркеру.",
   "Add an address manually": "Добавить адрес вручную",
@@ -233,7 +231,6 @@
   "Stop the process?": "Остановить процесс?",
   "no workers": "воркеров нет",
   "Stop the worker?": "Остановить воркера?",
-  "open a wallet on the Wallet tab first": "сначала откройте кошелёк на вкладке «Кошелёк»",
   "The master will start with the composition from src/config.json. Continue?": "Мастер будет запущен с составом из src/config.json. Продолжить?",
   "no masters yet - start one on the Master tab": "мастеров пока нет — запустите мастера на вкладке «Мастер»",
   "height ": "высота ",
@@ -366,5 +363,11 @@
   "work": "работа",
   "ancestor": "общий предок",
   "first seen": "впервые замечена",
-  "master did not answer": "мастер не ответил"
+  "master did not answer": "мастер не ответил",
+  "Start": "Запустить",
+  "Cancel": "Отмена",
+  "wallet name and password are required": "нужны имя кошелька и пароль",
+  "The wallet is not created here: enter the name of an existing wallet and its password.": "Кошелёк здесь не создаётся: введите имя существующего кошелька и его пароль.",
+  "Two clicks: pick an element, then Start (the panel asks for the wallet name and its password; the master needs an address for emission). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.": "Два клика: выбрать элемент, затем «Запустить» (панель спросит имя и пароль кошелька; мастеру нужен адрес для эмиссии). Составные системы (Al2O3, NaCl) задаются в src/config.json вручную — пункт «Config.json».",
+  "At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.": "При запуске панель спросит имя и пароль кошелька: адрес получает награду за блок, подпись ключа — задачу у мастера."
 }

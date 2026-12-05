@@ -131,6 +131,17 @@
   tr.tx-row { cursor: pointer; }
   tr.tx-row:hover { background: #f7fafc; }
   details summary { cursor: pointer; color: var(--accent); font-size: 12.5px; }
+  .modal {
+    position: fixed; inset: 0; background: rgba(15, 23, 32, .55);
+    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+  }
+  .modal[hidden] { display: none; }
+  .modal .box {
+    background: #fff; border-radius: 8px; padding: 16px; width: min(440px, 100%);
+    box-shadow: 0 12px 40px rgba(15, 23, 32, .35);
+  }
+  .modal .box h3 { margin: 0 0 6px; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); }
+  .modal .box label { margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -189,7 +200,7 @@
           </div>
         </div>
         <p class="muted" style="margin:2px 0 0">
-          <%= T("Two clicks: pick an element, then Start. Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item. The master uses the wallet opened on the Wallet tab (it needs an address for emission).") %>
+          <%= T("Two clicks: pick an element, then Start (the panel asks for the wallet name and its password; the master needs an address for emission). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.") %>
         </p>
         <div class="actions">
           <button class="btn" id="btn-master-start"><%= T("Start the master") %></button>
@@ -258,7 +269,7 @@
           </div>
         </div>
         <p class="muted" style="margin:2px 0 0">
-          <%= T("The worker uses the wallet from the Wallet tab: the address is needed to receive the block reward, and the key signature to get a task from the master.") %>
+          <%= T("At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.") %>
         </p>
 
         <h3><%= T("Master addresses on the network") %></h3>
@@ -372,6 +383,23 @@
 <section class="tab" id="tab-wallet"></section>
 
 </main>
+
+<div class="modal" id="wallet-modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="wm-title">
+    <h3 id="wm-title"></h3>
+    <p class="muted" id="wm-hint" style="margin:0 0 4px"></p>
+    <label for="wm-name"><%= T("Wallet") %></label>
+    <input id="wm-name" type="text" list="wm-names" autocomplete="off" spellcheck="false" />
+    <datalist id="wm-names"></datalist>
+    <label for="wm-password"><%= T("Password") %></label>
+    <input id="wm-password" type="password" autocomplete="current-password" />
+    <div class="actions">
+      <button class="btn" id="wm-ok"><%= T("Start") %></button>
+      <button class="btn secondary" id="wm-cancel"><%= T("Cancel") %></button>
+      <span id="wm-msg" class="muted"></span>
+    </div>
+  </div>
+</div>
 
 <script src="/money.js"></script>
 <script>
@@ -669,27 +697,87 @@ $('#master-log-refresh').addEventListener('click', () => pollLog('master'));
 $('#worker-log-refresh').addEventListener('click', () => pollLog('worker'));
 $('#mace-log-refresh').addEventListener('click', () => pollLog('mace'));
 
+/* ==================== wallet prompt (start buttons) ==================== */
+
+// The start buttons ask for the wallet name and password in a modal: the panel
+// no longer requires a wallet to be opened on the Wallet tab first, and it
+// never creates one - only the start request carries the pair.
+let walletPromptResolve = null;
+
+function walletPrompt(title, hint) {
+  $('#wm-title').textContent = title;
+  $('#wm-hint').textContent = hint;
+  $('#wm-msg').textContent = '';
+  $('#wm-password').value = '';
+  if (!$('#wm-name').value) {
+    $('#wm-name').value = openedWallet ? openedWallet.name : '';
+  }
+  // Names of existing wallets as a hint; the field stays free text (another
+  // results directory, an imported wallet).
+  api('/api/wallet/list', { resultsRoot: $('#wal-root') ? ($('#wal-root').value || null) : null })
+    .then((data) => {
+      const dl = $('#wm-names');
+      dl.innerHTML = '';
+      ((data && data.ok && data.wallets) || []).forEach((w) => {
+        const opt = document.createElement('option');
+        opt.value = w.name;
+        dl.appendChild(opt);
+      });
+    })
+    .catch(() => {});
+  $('#wallet-modal').hidden = false;
+  $('#wm-name').focus();
+  return new Promise((resolve) => { walletPromptResolve = resolve; });
+}
+
+function closeWalletPrompt(result) {
+  $('#wallet-modal').hidden = true;
+  const resolve = walletPromptResolve;
+  walletPromptResolve = null;
+  if (resolve) resolve(result);
+}
+
+$('#wm-cancel').addEventListener('click', () => closeWalletPrompt(null));
+$('#wm-ok').addEventListener('click', () => {
+  const name = $('#wm-name').value.trim();
+  const password = $('#wm-password').value;
+  if (!name || !password) {
+    $('#wm-msg').innerHTML = '<span class="err">'
+      + t('wallet name and password are required') + '</span>';
+    return;
+  }
+  closeWalletPrompt({ name, password });
+});
+$('#wm-password').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') $('#wm-ok').click();
+});
+$('#wm-name').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') $('#wm-password').focus();
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('#wallet-modal').hidden) closeWalletPrompt(null);
+});
+
 /* ==================== starting the master ==================== */
 
 $('#btn-master-start').addEventListener('click', async () => {
   const btn = $('#btn-master-start');
   const msg = $('#m-msg');
-  if (!openedWallet) {
-    msg.innerHTML = '<span class="err">' + t('open a wallet on the Wallet tab first') + '</span>';
-    return;
-  }
   const element = $('#m-element').value;
   if (element === '__config__') {
     // custom composition: the panel rewrites nothing, the master reads config.json
     if (!confirm(t('The master will start with the composition from src/config.json. Continue?'))) return;
   }
+  const cred = await walletPrompt(t('Start the master'),
+    t('The wallet is not created here: enter the name of an existing wallet and its password.'));
+  if (!cred) return;
   btn.disabled = true;
   msg.textContent = t('starting...');
   const r = await api('/api/master/start', {
     port: $('#m-port').value || null,
     element: element === '__config__' ? null : element,
-    wallet: openedWallet.name,
-    password: openedWallet.password,
+    wallet: cred.name,
+    password: cred.password,
   });
   btn.disabled = false;
   if (r.ok) {
@@ -804,17 +892,15 @@ $('#btn-worker-start').addEventListener('click', async () => {
     $('#w-msg').innerHTML = '<span class="err">' + t('tick at least one master') + '</span>';
     return;
   }
+  const cred = await walletPrompt(t('Start the worker'),
+    t('The wallet is not created here: enter the name of an existing wallet and its password.'));
+  if (!cred) return;
   btn.disabled = true;
   $('#w-msg').textContent = t('starting...');
-  if (!openedWallet) {
-    btn.disabled = false;
-    $('#w-msg').innerHTML = '<span class="err">' + t('open a wallet on the Wallet tab first') + '</span>';
-    return;
-  }
   const r = await api('/api/worker/start', {
     name: $('#w-name').value.trim() || null,
-    wallet: openedWallet.name,
-    password: openedWallet.password,
+    wallet: cred.name,
+    password: cred.password,
     masters,
     verbose: $('#w-verbose').checked,
   });
@@ -1000,7 +1086,8 @@ async function refreshWalletNames(ids, root) {
   return list;
 }
 
-// The wallet opened on the Wallet tab: used by the master and the worker.
+// The wallet opened on the Wallet tab is used for balances and transfers; the
+// start buttons ask for a wallet name + password in their own modal.
 // The password is kept only in page memory, never written to disk.
 let openedWallet = null;
 

@@ -102,17 +102,17 @@ names: the name only tells wallets apart. In this guide the master wallet is cal
   password from the documentation: it cannot be recovered, and a short one is
   refused.
 
-The wallet opens at once. **How the master learns its wallet:** the panel remembers
-the opened wallet (name + password) and starts the master with `--wallet <name>` and
-the password in `MASTER_PASSWORD`. It never creates a wallet or guesses one - so
-before "Start the master" the wallet open on the Wallet tab must be `master`.
-Without a wallet the master exits with `FAIL`.
+The wallet is created only here, with the Create button. **When you press
+"Start the master", the panel opens a dialog for the wallet name (`master`) and
+its password** and passes the pair to the master (`--wallet` +
+`MASTER_PASSWORD`); it never creates a wallet itself. The wallet does not have to
+be open on the Wallet tab to start.
 
 ## 5. The master: first start and sync
 
 **Master** tab -> `Element` (copper - Cu - by default) -> "Start the master"
-(port and directory are auto). The master wallet is already open (step 4) - the
-panel passes it into the start.
+(port and directory are auto) -> in the dialog enter `master` and the password
+from step 4.
 
 The first start takes **a few minutes**; the master, in order:
 
@@ -136,15 +136,14 @@ Where to look: the master card (height, queue), its log, or from a console -
 
 **Wallet** tab -> "Create": name `worker` (in this guide; technically any), a
 password of **your own**, at least 12 characters. The worker's rewards go to this
-wallet. It becomes the opened one; when the worker starts, the panel passes it
-the same way as to the master in step 4. If you restart the **master** later, open
-the `master` wallet again first.
+wallet. When the worker starts, the panel asks for its name and password the same
+way as for the master in step 4.
 
 ## 7. The worker
 
-**Worker** tab -> tick the master -> "Start the worker". The panel passes the worker
-the **opened** wallet (`--wallet` + `WORKER_PASSWORD`) - so the wallet open on the
-Wallet tab before the start must be `worker`.
+**Worker** tab -> tick the master -> "Start the worker" -> in the dialog enter
+`worker` and its password (step 6): the panel passes them to the worker
+(`--wallet` + `WORKER_PASSWORD`).
 
 A worker is a client with no port of its own: it registers with the master and
 asks for work every 3 seconds. If the master is still syncing, the worker gets

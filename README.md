@@ -101,8 +101,9 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
 3. **Wallet** tab -> "Create". You may create as many wallets and names as you
    like; in this guide the master wallet is `master`. **Make up your own
    password**, at least 12 characters (a shorter one is refused), and write it
-   down - it **cannot be recovered**. The wallet opens at once: the master uses
-   the opened wallet for its payout address and does not start without one.
+   down - it **cannot be recovered**. When you press "Start the master", the
+   panel asks for this wallet's name and password - it does not have to be opened
+   on the Wallet tab beforehand.
 
 4. **Master** tab -> "Element" (copper - Cu - by default) -> "Start the master"
    (port and directory are auto). The element is chosen before the master starts
@@ -120,8 +121,8 @@ docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.
    is nothing to sync - the chain starts with the first accepted calculation.
 
 5. **Wallet** tab -> "Create": name `worker` (in this guide; any), a password of
-   your own. The worker's rewards go to this wallet. It becomes the opened one -
-   if you restart the **master** later, open the `master` wallet again first.
+   your own. The worker's rewards go to this wallet; when the worker starts, the
+   panel asks for its name and password.
 
 6. **Worker** tab -> tick the master -> "Start the worker". If the master is
    still synchronising, the worker loses nothing: it retries and gets "busy",
@@ -172,8 +173,8 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 | Tab | What it does |
 |---|---|
-| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **the master starts with the opened wallet** (name in `--wallet`, password in `MASTER_PASSWORD`; the wallet is created on the Wallet tab); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
-| **Worker** | Start/stop; the name is a process label; **the worker is given the opened wallet** (`--wallet` + `WORKER_PASSWORD`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
+| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for the wallet name and password on start** and passes them to the master (`--wallet` + `MASTER_PASSWORD`); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
+| **Worker** | Start/stop; the name is a process label; **asks for the wallet name and password on start** and passes them to the worker (`--wallet` + `WORKER_PASSWORD`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
@@ -183,8 +184,9 @@ on the first start. The language is English by default; **EN | RU** in the heade
 switches it and stores the choice in the `lang` cookie.
 
 There are no wallets initially: create one on the Wallet tab
-(or `python3 src/wallet/wallet.py --create NAME`) and select it when starting the
-master/worker. Without a wallet neither starts - the log says so.
+(or `python3 src/wallet/wallet.py --create NAME`); the panel asks for its name
+and password when the master/worker starts.
+Without that pair the master and the worker do not start.
 
 **Signing in is mandatory.** The administrator password is stored as a scrypt hash in
 `results/webui.db` (never in clear text). On the first start it is generated and
