@@ -229,7 +229,7 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     # an explicit pin in config.json keeps the node on one identity.
     expected = local_id or (cfg.get("chain_id") or "")
     if peer_id and expected and peer_id != expected:
-        pinned = bool(cfg.get("chain_id"))
+        pinned = bool(cfg.get("chain_id_pinned"))
         observed = None
         if not pinned and observe_fork is not None:
             observed = observe_fork(peer, remote, peer_head,
@@ -251,7 +251,7 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                     "budget_exceeded": bool(res.get("budget_exceeded"))}
         log.event(f"[Sync] {peer}: another chain_id "
                   f"({peer_id[:16]}...) - {'pinned chain, ' if pinned else ''}"
-                  f"not heavier than ours - kept ours",
+                  f"not heavier than ours ({observed})",
                   event="sync.foreign_chain", level="info", peer=peer)
         return {"ok": True, "accepted": 0, "ignored": True,
                 "errors": [f"{peer}: another chain identity - ignored"]}
@@ -505,7 +505,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "errors": [f"block {seq}: unreadable ({e})"],
                             "reason_code": rc.BRANCH_PRECHECK}
                 ok, why = branch_check(peer, seq, prev, data,
-                                       chain_id=branch_id)
+                                       chain_id=branch_id if seq > 1 else None)
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
                     # slot or a budget miss must not blame the peer.

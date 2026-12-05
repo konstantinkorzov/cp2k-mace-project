@@ -79,7 +79,11 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
     # block_id of block 1). A branch of another genesis passes it explicitly;
     # the append path takes the identity on disk. Block 1 carries zeros.
     expected_id = chain_id
-    if expected_id is None and seq > 1:
+    if seq <= 1:
+        # Block 1 carries zeros by definition (its own block_id is the
+        # identity); validate_header enforces that.
+        expected_id = None
+    elif expected_id is None:
         expected_id = chain_mod.chain_id(element_dir)
     blocks_dir = chain_mod.blocks_dir(element_dir)
     os.makedirs(blocks_dir, exist_ok=True)

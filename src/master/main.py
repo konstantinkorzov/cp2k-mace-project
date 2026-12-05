@@ -960,7 +960,7 @@ def sync_from_peer(peer: str) -> dict:
         observe_fork=lambda p, h, head, **kw: forks.observe_peer_tip(
             cfg=CONFIG, chain=chain_mod, peer=p, remote=h, peer_head=head,
             fetch_header=lambda pp, s: peer_http.fetch_header(
-                pp, s, client=_peer_client())),
+                pp, s, client=_peer_client()), **kw),
         tr=tr, bad_cooldown=BAD_PEER_COOLDOWN)
 
 
