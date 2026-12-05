@@ -113,8 +113,9 @@ complete.
   - `python3 test/attack_suite.py`
   - `python3 test/test_secure.py`
   - `python3 test/test_imports.py`
-  - `python3 test/test_audit_repro.py`, `test/test_reasons.py` (the audit
-    regressions and the reason codes)
+  - `python3 test/test_audit_repro.py`, `test/test_audit_fixes.py`,
+    `python3 test/test_reasons.py` (the audit regressions and the reason
+    codes)
   - `python3 test/test_architecture.py` (ratchet: only down)
   - `python3 test/test_types.py` (mypy ratchet), `test/test_docs.py`,
     `test/test_logs.py`
@@ -204,8 +205,10 @@ does not depend on it.
    a wrong checksum, upper case and the old "64 hex" form are rejected before
    sending.
 8. **Transaction version.** `version` is mandatory and part of `txid`; changing
-   the format without changing the version is a network divergence. A v5 body
-   carries `chain_id`, and a v3 body (element name in `chain`) is invalid.
+   the format without changing the version is a network divergence. A version
+   6 body carries `chain_id`; any other version (v5 and older, where `chain`
+   held the element name) is refused as `TX_SHAPE` (2003): the check is exact
+   equality with `TX_VERSION`, not "v3 or newer".
 9. **Hybrid signatures.** Spending a v2 output needs BOTH signatures: Ed25519 in
    the witness and one ML-DSA-65 entry in `pq` whose key reproduces that
    address. `pq` is witness data (not in `txid`): a missing entry, a foreign
@@ -241,6 +244,13 @@ transfer) - that is a finding, not an "accepted risk".
 ## 5. What to check: layers and scenarios
 
 ### 5.1 Money and consensus
+
+Every refusal carries a stable integer reason code (`src/dftnet/core/reasons.py`:
+1xxx acceptance, 2xxx mempool/transactions, 3xxx network/reorg, 4xxx
+block/history and `dft.json`); `/tx/submit` returns it as `code`. "Refused" is
+not a result: a refusal by a side rule while the intended check never ran is a
+finding (audit-20 L-02 was exactly that) - require the code, as
+`attack_suite.expect_problem(..., code=)` does.
 
 - Emission: coinbase +1, two coinbases, negative/fractional/string/bool/NaN/
   10^16, a fee above the cap, `coinbase.height != seq`, `value = 0`.
@@ -360,7 +370,7 @@ transfer) - that is a finding, not an "accepted risk".
   accepted; a candidate is never served as chain data; re-announcing the same
   branch cannot spend the per-peer budget twice; fork depth stays <= 64.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
-  after authentication, the password in argv/logs/files.
+  after authentication, the password in argv/logs/files (see 5.8).
 - Gossip v2: liveness ping `/chain/height`, "live first" ordering and
   `peers.json`; `/get_masters` (element/limit, rate limit, live only); when too
   few are alive - a broadcast request; candidates from `peers_candidates.json`
@@ -460,6 +470,33 @@ Two things live outside the network and must stay that way:
   peer-verified `e_binding_per_atom_ev`, split grouped by seed. A filter that
   silently mixes spin states, splits near-duplicates, or falls back to absolute
   energy without saying so is a data-quality finding.
+
+### 5.8 Wallet files and key storage (the operator's side, a leak is High)
+
+The wallet is a **file store**: `wallets/<name>.wallet.json`, one file per
+wallet, no database (`keys.db` and its migration are gone). Check:
+
+- encryption: Argon2id (m = 64 MiB, t = 3, p = 4, a per-file salt) -> KEK ->
+  ChaCha20-Poly1305; the master key (32 B) wraps the HD seed and every
+  imported key, and the AAD of a seed is its **address**, so a ciphertext
+  moved to another address does not decrypt;
+- a wrong password is refused by the AEAD tag, not by a string compare; the
+  password policy (`MIN_PASSWORD = 12`) applies when a password is set, and
+  an existing wallet still opens with its old password;
+- the file is written atomically (tmp + `os.replace`) with mode 0600 and a
+  `.bak` of the previous version; a truncated or edited file gives a clean
+  error, not a crash and not a half wallet;
+- the HD seed is one per wallet (Ed25519, the ML-DSA-65 seed is derived from
+  it): a corrupted index or a wrong password must not make the wallet sign
+  for a foreign address; a backup opens only with its password;
+- `--password` on the command line is refused by the master and the worker
+  (`core/cli.refuse_password_flag`, exit 2) and hidden in the wallet CLI
+  (`--password-stdin` is the way); the password must not appear in logs, the
+  panel, `ps` or the file; `MASTER_PASSWORD`/`WORKER_PASSWORD` is the path;
+- the store root is a directory, not a DB path: a wallet name with `/`, `..`
+  or an absolute path must not escape `wallets/`, and `--list` works without
+  a password (names only).
+
 ## 6. Repro requirements
 
 1. Every High/Critical finding is an **executable** script that reproduces the
@@ -486,6 +523,10 @@ docker cp repro.py <container>:/tmp/repro.py
 docker exec <container> bash -lc 'cd /workspace && python3 /tmp/repro.py'
 ```
 
+The wallet store is a directory of files: `open_at(root)` opens it, and
+`open_db(path)` remains only as the old handle (its `path` just says which
+directory holds `wallets/`). There is no `keys.db`.
+
 ```python
 import copy, os, sys, tempfile
 sys.path[:0] = ["src"]
@@ -498,7 +539,7 @@ element = "Cu"                 # IMPORTANT: system == the chain directory name
 d = os.path.join(tmp, element)
 os.makedirs(d, exist_ok=True)
 
-conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+conn = wallet_store.open_at(tmp)  # the store is <root>/wallets/, no keys.db
 w = wallet_store.create_wallet(conn, "audit", "AuditOnly-2026")  # 12+ chars
 addr = w.latest_key()["address"]  # v2: 63 chars, commits to both keys
 
@@ -608,8 +649,8 @@ are Russian text. English is allowed only inside code/log quotes.
 - spending conditions: p2pkh/m_of_n/timelock/hashlock/or, witness and `txid`;
 - hybrid signatures: Ed25519 + ML-DSA-65, `pq` as witness data, the m-of-n
   policy key, v1/v2 coexistence;
-- address with a checksum (bech32), 62 (v1) vs 63 (v2) characters, migration of
-  old keys;
+- address with a checksum (bech32), 62 (v1) vs 63 (v2) characters, v1 coins
+  stay spendable next to v2 ones;
 - peer exchange: liveness, `get_masters`, the worker as an address source;
 - atomic swaps: HTLC semantics and its boundaries;
 - engineering maturity: tests (unit/attack/secure), format documentation, no
