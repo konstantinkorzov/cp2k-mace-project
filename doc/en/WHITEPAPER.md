@@ -1,6 +1,6 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-**Whitepaper · protocol v20 · November 2026**
+**Whitepaper · protocol v24 (tx v6) · November 2026**
 
 > [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
@@ -372,9 +372,10 @@ and keys do **not** enter `txid` (otherwise a signature would depend on itself).
 This is not a stack interpreter: every type has exactly one verification rule, no loops,
 no stored state, no "non-standard but valid" transactions - anything outside the schema
 makes the block invalid. Limits: 512 inputs/outputs per tx, 15 keys in a multisig,
-timelock nesting depth <= 3.
+timelock nesting depth <= 4.
 
-`timelock` is vesting and an on-chain escrow: the recipient (or a multisig) cannot spend
+`timelock` is vesting and conditional deposit built from primitives (the escrow
+service itself is not part of the protocol): the recipient (or a multisig) cannot spend
 before height `not_before`. Arbitration and the "real money <-> DFT" exchange remain
 outside the protocol, as decided.
 

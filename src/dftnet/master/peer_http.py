@@ -17,6 +17,9 @@ def get(url: str, params: dict | None = None, timeout: float = 10,
     """GET a peer URL; the signed client is used when the master has a wallet."""
     if not netpolicy.peer_url_ok(url):
         raise ValueError("admin path is forbidden for a peer")
+    if not netpolicy.fetch_allowed(url):
+        raise ValueError("address is not allowed for an outgoing request "
+                         "(link-local/metadata or unresolvable)")
     if client is None:
         return requests.get(url, params=params, timeout=timeout)
     return client.get(url, params=params, timeout=timeout)
@@ -27,6 +30,9 @@ def post(url: str, json_body: dict | None = None, timeout: float = 10,
     """POST to a peer URL, same admin guard as get()."""
     if not netpolicy.peer_url_ok(url):
         raise ValueError("admin path is forbidden for a peer")
+    if not netpolicy.fetch_allowed(url):
+        raise ValueError("address is not allowed for an outgoing request "
+                         "(link-local/metadata or unresolvable)")
     if client is None:
         return requests.post(url, json=json_body, timeout=timeout)
     return client.post(url, json=json_body, timeout=timeout)
@@ -60,6 +66,8 @@ def fetch_header(peer: str, seq: int, *, timeout: float = 10,
     url = f"{peer}/chain/header/{int(seq)}"
     if not netpolicy.peer_url_ok(url):
         return None
+    if not netpolicy.fetch_allowed(url):
+        return None
     try:
         if client is None:
             r = requests.get(url, timeout=timeout, allow_redirects=False)
@@ -85,6 +93,8 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
     an SSRF client for whatever service sits behind the address.
     """
     try:
+        if not netpolicy.fetch_allowed(peer):
+            return None
         with requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
                           stream=True, allow_redirects=False) as r:
             if r.status_code != 200:

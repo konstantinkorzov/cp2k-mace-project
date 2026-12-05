@@ -259,15 +259,17 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         _utxo_apply(work, tx, tid, height)
 
     if coinbases and height is not None:
-        # coinbase.height must equal the block height: otherwise two blocks give ONE
-        # txid (it is computed from the body, height is not in it) and share one
-        # UTXO key - history and coin attribution are lost.
+        # coinbase.height must equal the block height: `height` is part of the
+        # body and of txid (`hashing.txid_of`), so a coinbase minted for another
+        # height has another txid and would not be the one this block
+        # references; the equality also keeps one coinbase (and one UTXO key)
+        # per height.
         cb_height = coinbases[0].get("height")
         if type(cb_height) is not int or cb_height != int(height):
             problems.append(rc.problem(
                 rc.BLOCK_COINBASE,
                 f"{label}: coinbase.height {cb_height!r} != block height {height} "
-                f"(the coinbase txid would stop being unique)"))
+                f"(the coinbase would not belong to this block)"))
 
     if coinbases:
         # sum_outputs does not raise on garbage: the block is rejected by

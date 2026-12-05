@@ -6,6 +6,8 @@ masters): the address comes from a foreign node, while the request is made by
 our own process.
 """
 
+import ipaddress
+import socket
 from urllib.parse import urlsplit
 
 # Link-local and cloud metadata: the only addresses that must never be fetched.
@@ -14,6 +16,16 @@ from urllib.parse import urlsplit
 _BLOCKED_HOSTS = {"169.254.169.254", "metadata.google.internal"}
 _BLOCKED_PREFIXES = ("169.254.",)
 _ALLOWED_SCHEMES = ("http", "https")
+
+# The same rule by ADDRESS: a hostname check alone is not enough, because a name
+# that resolves to 169.254.169.254 passes it and `requests` resolves it itself
+# (audit 2026-12-05, F-08). Every outgoing request also checks the resolved
+# address.
+_BLOCKED_NETS = (
+    ipaddress.ip_network("169.254.0.0/16"),      # link-local (IPv4 metadata)
+    ipaddress.ip_network("fe80::/10"),           # link-local (IPv6)
+    ipaddress.ip_network("fd00:ec2::254/128"),   # AWS metadata over IPv6
+)
 
 # A peer address is compared, logged and written to peers.json / peers_candidates
 # .json, and it arrives from a foreign node (worker gossip, /get_masters): an
@@ -50,6 +62,48 @@ def url_allowed(url: str) -> bool:
     if any(host.startswith(prefix) for prefix in _BLOCKED_PREFIXES):
         return False
     return True
+
+
+def _address_blocked(text) -> bool:
+    """A resolved address that must never be fetched (metadata / link-local)."""
+    try:
+        addr = ipaddress.ip_address(str(text).split("%")[0])
+    except ValueError:
+        return True                  # a resolver that gives garbage is refused
+    return any(addr in net for net in _BLOCKED_NETS)
+
+
+def resolve_blocked(host: str, *, resolver=None) -> bool:
+    """Does `host` resolve to a blocked address? Unresolvable counts as blocked.
+
+    `resolver` is `socket.getaddrinfo`-shaped (tests pass a stub): the answer is
+    a list of `(family, type, proto, canonname, sockaddr)`.
+    """
+    resolver = resolver or socket.getaddrinfo
+    try:
+        infos = list(resolver(host, None))
+    except (OSError, UnicodeError, TypeError):
+        return True
+    if not infos:
+        return True
+    return any(_address_blocked(info[4][0]) for info in infos)
+
+
+def fetch_allowed(url: str, *, resolver=None) -> bool:
+    """May THIS node fetch the URL: the string rules AND the resolved address.
+
+    `url_allowed` is a pure string check and stays cheap; every outgoing request
+    to an address that came from a foreign node goes through this one, which
+    also refuses a name that resolves to link-local/metadata (audit 2026-12-05,
+    F-08). Private ranges stay allowed: the network lives in a LAN.
+    """
+    if not url_allowed(url):
+        return False
+    try:
+        host = urlsplit(url.strip()).hostname or ""
+    except ValueError:
+        return False
+    return not resolve_blocked(host, resolver=resolver)
 
 
 def peer_url_ok(url: str) -> bool:

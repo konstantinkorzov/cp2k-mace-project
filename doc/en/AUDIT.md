@@ -46,13 +46,32 @@ data-derived identity) are in the full history: [../ru/AUDIT.md](../ru/AUDIT.md)
 | Item | Value |
 |---|---|
 | `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 24 / 6 / 4 |
-| `test_zero_trust.py` | 1034/1034 |
+| `test_zero_trust.py` | 1035/1035 |
 | `attack_suite.py` | 21/21 |
 | `test_secure.py` | 15/15 |
-| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 46/46 |
+| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 50/50 |
 | `check_project.py --no-cp2k` | PASS=27 WARN=0 FAIL=0 |
 
-## Latest independent audit (2026-12-03, HEAD `9237b29`)
+## Latest independent audit (2026-12-05, HEAD `06e4217`)
+
+Protocol v24 / tx v6: 0 Critical, 0 High, 1 Medium (F-01), 3 Low (F-02, F-03,
+F-08), 4 Info. Report `AUDIT_REPORT_2026-12-05.md`, reproductions
+`audit-repro-cp2k-2026-12-05.zip`, regressions
+`test/test_audit_repro.py::audit_20261205` (4 checks). Consensus was not
+changed; a block does not become invalid.
+
+| ID | Severity | Issue | State |
+|---|---|---|---|
+| F-01 | Medium | A branch block's state blob was downloaded and written **before** the block's own hashes were checked (`peer_blocks`, `precheck_branch`): up to `max_state_bytes(n)` per structurally broken block | **fixed**: `verify_block(require_state=False)` + `chain.state_problems()`; blob only after the cheap pass |
+| F-02 | Low | A branch above a shared ancestor was prechecked with `chain_id=None`, so its transactions' forkid was checked against nothing | **fixed**: `sync.branch_identity()` (our id for a fork above 0); `_check_txs` problems in the precheck are a refusal |
+| F-03 | Low | `requeue_orphan` re-admitted transactions without applying their outputs: a child of a parent in the same discarded branch was lost | **fixed**: outputs are applied to the snapshot |
+| F-04 | Info | WHITEPAPER (ru/en) title said v20 | **fixed**: v24 (tx v6) |
+| F-05 | Info | This file said 1034 and 46/46 | **fixed**: current numbers above |
+| F-06 | Info | WHITEPAPER: "timelock nesting <= 3" (the schema allows 4) and "on-chain escrow" | **fixed**: <= 4; "conditional deposit built from primitives" |
+| F-07 | Info | Stale comments (the coinbase `height` *is* in `txid`; parent -> child no longer breaks `verify_chain`) and dead code in `wallet/core.py` | **fixed** |
+| F-08 | Low | `netpolicy` blocked link-local/metadata by NAME only: a DNS name resolving to `169.254.169.254` passed (blind SSRF) | **fixed**: `netpolicy.fetch_allowed()` checks the resolved address too |
+
+## Independent audit (2026-12-03, HEAD `9237b29`)
 
 The audit covered protocol v19/tx v4 and found one High in the policy schema, two
 Low on the HTTP surface and three Info. Reproductions:

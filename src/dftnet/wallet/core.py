@@ -148,11 +148,6 @@ def backup_db(db_path: str, dest: str) -> str:
         with contextlib.suppress(OSError):
             os.chmod(os.path.join(dest, name), 0o600)
     return dest
-    try:
-        os.chmod(dest, 0o600)
-    except OSError:
-        pass
-    return dest
 
 
 def sign_text(wallet, address: str, text: str) -> str:

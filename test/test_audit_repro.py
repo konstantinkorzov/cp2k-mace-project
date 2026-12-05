@@ -805,6 +805,20 @@ def audit_20261205():
         check("F-03: a parent and its child both return to the mempool",
               got == 2 and set(mp.txs) == {parent["txid"], child["txid"]},
               f"added {got} of 2")
+
+        # ---- F-08: the resolved address is checked, not only the spelling ----
+        check("F-08: a metadata address is refused",
+              not netpolicy.fetch_allowed("http://169.254.169.254/latest"))
+        check("F-08: an IPv6 link-local literal is refused",
+              not netpolicy.fetch_allowed("http://[fe80::1]/"))
+        link_local = [("AF_INET", None, None, "", ("169.254.169.254", 0))]
+        loopback = [("AF_INET", None, None, "", ("127.0.0.1", 0))]
+        check("F-08: a name resolving to metadata is refused",
+              not netpolicy.fetch_allowed("http://peer.example:8000",
+                                          resolver=lambda h, p: link_local))
+        check("F-08: localhost stays allowed (the LAN is by design)",
+              netpolicy.fetch_allowed("http://peer.example:8000",
+                                      resolver=lambda h, p: loopback))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

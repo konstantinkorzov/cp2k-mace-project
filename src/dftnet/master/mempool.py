@@ -284,9 +284,10 @@ class Mempool:
             if not ok:
                 drop.append(tid)          # garbage: it cannot be included anyway
                 continue
-            # Do not include an input created in THIS block: a parent -> child
-            # chain inside a block breaks verify_chain (audit 7, H1). It stays in
-            # the mempool until the next block.
+            # One level per block is master policy, not a validity rule: the
+            # chain itself accepts a parent -> child pair inside one block
+            # (outputs are applied during its check). A child waits for the next
+            # block here, so a block never depends on its own transactions.
             fresh = False
             for i in tx.get("inputs") or []:
                 info = utxo.get((i["txid"], int(i["vout"])))

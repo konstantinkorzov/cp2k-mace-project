@@ -18,7 +18,7 @@ import time
 import requests
 
 from .. import chain
-from ..core import log
+from ..core import log, netpolicy
 from ..protocol import consensus
 
 
@@ -148,6 +148,10 @@ def fetch_blob(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None = None, 
     and is served outside via /chain/blob (audit-19, H-01).
     """
     if not re.fullmatch(r"[0-9a-f]{64}", str(sha or "")):
+        return None
+    # A worker/peer supplies the address, the request is made by us: the name
+    # may resolve to link-local/metadata (audit 2026-12-05, F-08).
+    if not netpolicy.fetch_allowed(str(peer)):
         return None
     limit = consensus.max_state_bytes(n_atoms or 2)
     # Hard directory quota: when it runs out an honest block will be rejected,

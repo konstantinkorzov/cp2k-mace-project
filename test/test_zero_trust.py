@@ -5151,7 +5151,7 @@ def peer_tests():
     old_bad = dict(bad_peers)
     bad_peers.clear()
     try:
-        app_cfg.update({"output_dir": tmp, "peers": ["http://peer1"], "element": "Cu"})
+        app_cfg.update({"output_dir": tmp, "peers": ["http://127.0.0.1:8000"], "element": "Cu"})
         state = {"h": 0}
         def fake_head():
             """The chain head the catch-up loop must see in this test."""
@@ -5184,7 +5184,7 @@ def peer_tests():
                 bad_cooldown=main.BAD_PEER_COOLDOWN,
                 max_rounds=main.MAX_CATCHUP_ROUNDS)
         check("a bad peer is excluded, work continues",
-              res2["ok"] and "http://peer1" in bad_peers, res2)
+              res2["ok"] and "http://127.0.0.1:8000" in bad_peers, res2)
 
         check("without rounds catch-up is not successful",
               sync.catch_up_chain(
@@ -5683,7 +5683,7 @@ def audit19_tests():
 
         blobs.requests.get = fake_get
         try:
-            got = blobs.fetch_blob(blobs.app_blobs(), "http://peer:8000", "ab" * 32, 2,
+            got = blobs.fetch_blob(blobs.app_blobs(), "http://127.0.0.1:8000", "ab" * 32, 2,
                             cfg=app_cfg, max_bytes=64 * 1024 ** 2)
         finally:
             blobs.requests.get = saved_get
