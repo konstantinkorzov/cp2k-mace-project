@@ -196,9 +196,9 @@ master is up, and waits with "busy" while the master syncs the chain.
 | Symptom | Cause and what to do |
 |---|---|
 | The panel asks for a password and there is no file | `results/webui_admin_password.txt` is written by the panel on its first start; if you set `WEBUI_ADMIN_PASSWORD`, that is the password |
-| "open a wallet on the Wallet tab first" | the master needs an **opened** wallet: Wallet tab -> "Create"/open |
+| "open a wallet on the Wallet tab first" | no longer appears: the start dialog asks for the wallet name and password |
+| In the start dialog: "the master exited right after the start ... FAIL wallet ..." | no wallet with that name, or a wrong password; the dialog stays open - fix the name/password (names are suggested) |
 | "wallet password is shorter than 12 characters" | a new wallet password is at least 12 characters |
-| The master exited with `FAIL ... wallet` | there is no wallet with that name: wallets are created only by hand (panel or `wallet.py --create`) |
 | The master is silent for minutes | that is the first start: `E_iso` + a dry CP2K run; watch the master log |
 | The worker logs `No work: busy` | the master is syncing the chain: wait or point the worker at another (already synced) master |
 | `port is already allocated` | `./run.sh --port2 8002` (API) or `--port 8445` (panel) |

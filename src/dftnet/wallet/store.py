@@ -292,7 +292,7 @@ def open_wallet(store: Store, name: str, password: str) -> Wallet:
         return Wallet(doc, path, mkey)
     names = [w["name"] for w in list_wallets(store)]
     hint = ("no wallets yet - create one: "
-            f"python3 src/wallet/wallet.py create --name {name}")
+            f"python3 src/wallet/wallet.py --create {name}")
     if names:
         hint = "available: " + ", ".join(names)
     raise WalletError(f"wallet '{name}' not found ({hint})")

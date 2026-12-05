@@ -144,6 +144,43 @@ function start(rec, cmd, args, extraEnv) {
     return rec;
 }
 
+function logTail(rec, lines = 10) {
+    // The last lines of a process log (empty string when unreadable). The
+    // failure reason ("[Master] FAIL ...") can be buried under the archive
+    // lines the process prints on exit, so it is always included.
+    try {
+        const text = fs.readFileSync(rec.logFile, 'utf8');
+        const all = text.split('\n').map((l) => l.trimEnd()).filter(Boolean);
+        const tail = all.slice(-lines);
+        if (!tail.some((l) => l.includes('FAIL'))) {
+            for (let i = all.length - 1; i >= 0; i -= 1) {
+                if (all[i].includes('FAIL')) {
+                    tail.unshift(all[i]);
+                    break;
+                }
+            }
+        }
+        return tail.join('\n').trim();
+    } catch (e) {
+        return '';
+    }
+}
+
+async function diedImmediately(rec, ms = 1500) {
+    // Did the process exit right after the start (bad wallet, bad args)?
+    //
+    // A master/worker that cannot open its wallet exits with code 2 in about a
+    // second, and the API used to answer ok - the operator saw "started" and a
+    // dead process. We wait a moment and turn that into an error with the log
+    // tail, which names the wallet or the password problem.
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+        if (rec.endedAt || rec.exitCode !== null) return true;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return false;
+}
+
 function addRecord(kind, name) {
     counter += 1;
     return {
@@ -188,6 +225,12 @@ async function startMaster(opts = {}) {
     rec.wallet = wallet;
 
     start(rec, 'python3', args, { MASTER_PASSWORD: password });
+    if (await diedImmediately(rec)) {
+        const tail = logTail(rec);
+        processes.delete(rec.id);
+        throw new Error(`the master exited right after the start (code ${rec.exitCode});`
+            + ` the log says:\n${tail}`);
+    }
     return publicRecord(rec);
 }
 
@@ -227,6 +270,12 @@ async function startWorker(opts = {}) {
     rec.wallet = wallet;
 
     start(rec, 'python3', args, { WORKER_PASSWORD: password, WORKER_MASTERS: masters.join(',') });
+    if (await diedImmediately(rec)) {
+        const tail = logTail(rec);
+        processes.delete(rec.id);
+        throw new Error(`the worker exited right after the start (code ${rec.exitCode});`
+            + ` the log says:\n${tail}`);
+    }
     return publicRecord(rec);
 }
 

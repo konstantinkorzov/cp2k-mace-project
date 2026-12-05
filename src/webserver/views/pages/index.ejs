@@ -701,10 +701,13 @@ $('#mace-log-refresh').addEventListener('click', () => pollLog('mace'));
 
 // The start buttons ask for the wallet name and password in a modal: the panel
 // no longer requires a wallet to be opened on the Wallet tab first, and it
-// never creates one - only the start request carries the pair.
+// never creates one - only the start request carries the pair. The modal stays
+// open while the request runs, so a wrong name or password is shown in it and
+// can be corrected without opening the dialog again.
 let walletPromptResolve = null;
+let walletPromptSubmit = null;
 
-function walletPrompt(title, hint) {
+function walletPrompt(title, hint, submit) {
   $('#wm-title').textContent = title;
   $('#wm-hint').textContent = hint;
   $('#wm-msg').textContent = '';
@@ -725,6 +728,7 @@ function walletPrompt(title, hint) {
       });
     })
     .catch(() => {});
+  walletPromptSubmit = submit || null;
   $('#wallet-modal').hidden = false;
   $('#wm-name').focus();
   return new Promise((resolve) => { walletPromptResolve = resolve; });
@@ -732,22 +736,44 @@ function walletPrompt(title, hint) {
 
 function closeWalletPrompt(result) {
   $('#wallet-modal').hidden = true;
+  walletPromptSubmit = null;
   const resolve = walletPromptResolve;
   walletPromptResolve = null;
   if (resolve) resolve(result);
 }
 
-$('#wm-cancel').addEventListener('click', () => closeWalletPrompt(null));
-$('#wm-ok').addEventListener('click', () => {
+async function submitWalletPrompt() {
   const name = $('#wm-name').value.trim();
   const password = $('#wm-password').value;
+  const msg = $('#wm-msg');
   if (!name || !password) {
-    $('#wm-msg').innerHTML = '<span class="err">'
+    msg.innerHTML = '<span class="err">'
       + t('wallet name and password are required') + '</span>';
     return;
   }
+  const submit = walletPromptSubmit;
+  if (!submit) return;
+  const okBtn = $('#wm-ok');
+  okBtn.disabled = true;
+  msg.textContent = t('starting...');
+  let error = null;
+  try {
+    error = await submit({ name, password });
+  } catch (e) {
+    error = String(e);
+  }
+  okBtn.disabled = false;
+  if (error) {
+    // Wrong wallet name / password: the start process exits with its reason,
+    // the server returns it, and the dialog stays open for a retry.
+    msg.innerHTML = '<span class="err">' + esc(error) + '</span>';
+    return;
+  }
   closeWalletPrompt({ name, password });
-});
+}
+
+$('#wm-cancel').addEventListener('click', () => closeWalletPrompt(null));
+$('#wm-ok').addEventListener('click', submitWalletPrompt);
 $('#wm-password').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') $('#wm-ok').click();
 });
@@ -761,33 +787,29 @@ document.addEventListener('keydown', (ev) => {
 /* ==================== starting the master ==================== */
 
 $('#btn-master-start').addEventListener('click', async () => {
-  const btn = $('#btn-master-start');
   const msg = $('#m-msg');
   const element = $('#m-element').value;
   if (element === '__config__') {
     // custom composition: the panel rewrites nothing, the master reads config.json
     if (!confirm(t('The master will start with the composition from src/config.json. Continue?'))) return;
   }
-  const cred = await walletPrompt(t('Start the master'),
-    t('The wallet is not created here: enter the name of an existing wallet and its password.'));
-  if (!cred) return;
-  btn.disabled = true;
-  msg.textContent = t('starting...');
-  const r = await api('/api/master/start', {
-    port: $('#m-port').value || null,
-    element: element === '__config__' ? null : element,
-    wallet: cred.name,
-    password: cred.password,
-  });
-  btn.disabled = false;
-  if (r.ok) {
-    msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
-      + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
-    refreshOverview();
-    loadConfigForm('master');
-  } else {
-    msg.innerHTML = `<span class="err">${esc(r.error)}</span>`;
-  }
+  msg.textContent = '';
+  await walletPrompt(t('Start the master'),
+    t('The wallet is not created here: enter the name of an existing wallet and its password.'),
+    async (cred) => {
+      const r = await api('/api/master/start', {
+        port: $('#m-port').value || null,
+        element: element === '__config__' ? null : element,
+        wallet: cred.name,
+        password: cred.password,
+      });
+      if (!r.ok) return r.error || t('could not start the master');
+      msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
+        + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
+      refreshOverview();
+      loadConfigForm('master');
+      return null;
+    });
 });
 
 /* ==================== network and workers ==================== */
@@ -886,31 +908,27 @@ $('#w-add-manual').addEventListener('click', () => {
 });
 
 $('#btn-worker-start').addEventListener('click', async () => {
-  const btn = $('#btn-worker-start');
   const masters = Array.from($('#w-master-checks').querySelectorAll('input:checked')).map((i) => i.value);
   if (!masters.length) {
     $('#w-msg').innerHTML = '<span class="err">' + t('tick at least one master') + '</span>';
     return;
   }
-  const cred = await walletPrompt(t('Start the worker'),
-    t('The wallet is not created here: enter the name of an existing wallet and its password.'));
-  if (!cred) return;
-  btn.disabled = true;
-  $('#w-msg').textContent = t('starting...');
-  const r = await api('/api/worker/start', {
-    name: $('#w-name').value.trim() || null,
-    wallet: cred.name,
-    password: cred.password,
-    masters,
-    verbose: $('#w-verbose').checked,
-  });
-  btn.disabled = false;
-  if (r.ok) {
-    $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
-    refreshOverview();
-  } else {
-    $('#w-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
-  }
+  $('#w-msg').textContent = '';
+  await walletPrompt(t('Start the worker'),
+    t('The wallet is not created here: enter the name of an existing wallet and its password.'),
+    async (cred) => {
+      const r = await api('/api/worker/start', {
+        name: $('#w-name').value.trim() || null,
+        wallet: cred.name,
+        password: cred.password,
+        masters,
+        verbose: $('#w-verbose').checked,
+      });
+      if (!r.ok) return r.error || t('could not start the worker');
+      $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
+      refreshOverview();
+      return null;
+    });
 });
 
 /* ==================== CP2K log ==================== */

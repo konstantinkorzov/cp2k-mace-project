@@ -369,5 +369,7 @@
   "wallet name and password are required": "нужны имя кошелька и пароль",
   "The wallet is not created here: enter the name of an existing wallet and its password.": "Кошелёк здесь не создаётся: введите имя существующего кошелька и его пароль.",
   "Two clicks: pick an element, then Start (the panel asks for the wallet name and its password; the master needs an address for emission). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.": "Два клика: выбрать элемент, затем «Запустить» (панель спросит имя и пароль кошелька; мастеру нужен адрес для эмиссии). Составные системы (Al2O3, NaCl) задаются в src/config.json вручную — пункт «Config.json».",
-  "At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.": "При запуске панель спросит имя и пароль кошелька: адрес получает награду за блок, подпись ключа — задачу у мастера."
+  "At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.": "При запуске панель спросит имя и пароль кошелька: адрес получает награду за блок, подпись ключа — задачу у мастера.",
+  "could not start the master": "не удалось запустить мастера",
+  "could not start the worker": "не удалось запустить воркера"
 }
