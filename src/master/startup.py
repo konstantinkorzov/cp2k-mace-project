@@ -180,7 +180,7 @@ def open_wallet(ctx: StartupContext) -> None:
     (wallet.py create / the "Create" button in the panel). A typo in the name must
     not silently create an empty wallet and divert the emission there.
     """
-    conn = wallet_store.open_db(ctx.cfg["wallet_store_db"])
+    conn = wallet_store.open_wallets(ctx.cfg["wallet_dir"])
     ctx.cfg["wallet_conn"] = conn
     wallet_name = ctx.args.wallet or os.environ.get("MASTER_WALLET")
     try:

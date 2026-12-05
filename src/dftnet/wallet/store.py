@@ -13,8 +13,9 @@ A wallet is identified by "name + password": names are files, the password is
 the key. Password policy (Argon2id, length >= 12, no default) applies when a
 password is SET; an existing wallet opens with its old password.
 
-There is no database any more: `open_db` takes its path only to know the
-directory, and the wallet directory next to it is the whole store.
+There is no database any more: the store is the `wallets/` directory of a
+results root. `open_at(root)` takes that root; `open_db(path)` is the old
+handle and only uses the directory `path` sits in.
 """
 
 import json
@@ -31,19 +32,28 @@ MIN_PASSWORD = wallet_file.MIN_PASSWORD
 
 
 class Store:
-    """A wallet directory: the legacy DB path decides where `wallets/` lives."""
+    """A wallet store: the results root whose `wallets/` holds the files."""
 
-    def __init__(self, db_path: str) -> None:
-        self.db = os.path.abspath(db_path)
-        self.root = os.path.dirname(self.db)
+    def __init__(self, root: str) -> None:
+        self.root = os.path.abspath(root)
 
 
-def open_db(path: str) -> Store:
-    """Open the wallet store next to `path` (kept for the old call sites)."""
-    store = Store(path)
+def open_at(root: str) -> Store:
+    """Open the wallet store of a results root (`<root>/wallets/`)."""
+    store = Store(root)
     os.makedirs(store.root, exist_ok=True)
     os.makedirs(wallet_file.wallets_dir(store.root), exist_ok=True)
     return store
+
+
+def open_wallets(wallets_dir: str) -> Store:
+    """Open the store whose files live in `wallets_dir` (root is its parent)."""
+    return open_at(os.path.dirname(os.path.abspath(wallets_dir)))
+
+
+def open_db(path: str) -> Store:
+    """Old handle: the store of the directory `path` sits in."""
+    return open_at(os.path.dirname(os.path.abspath(path)))
 
 
 # ---------------------------------------------------------------- the wallet

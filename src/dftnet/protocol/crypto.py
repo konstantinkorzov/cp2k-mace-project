@@ -4,15 +4,14 @@ Cryptographic primitives with no external dependencies.
 
   * Ed25519 (RFC 8032) - signing and verification. The implementation is the
     reference one, slow but sufficient for a few transactions per block.
-  * Private key encryption: scrypt (hashlib) as KDF + HMAC-SHA256 in counter
-    mode (encrypt-then-MAC). Format: nonce(16) | tag(32) | ciphertext.
-  * Password hash: scrypt(password, salt).
+  * Password hash: scrypt(password, salt) - the panel's administrators.
+    Wallet files are encrypted elsewhere: Argon2id + ChaCha20-Poly1305
+    (dftnet/wallet/file.py).
 
-Stdlib only: hashlib, hmac, os, secrets.
+Stdlib only: hashlib, os.
 """
 
 import hashlib
-import hmac
 import os
 
 # ============================================================
@@ -173,8 +172,6 @@ SCRYPT_N = 2 ** 14
 SCRYPT_R = 8
 SCRYPT_P = 1
 KEY_LEN = 32
-NONCE_LEN = 16
-TAG_LEN = 32
 
 
 def kdf(password: str, salt: bytes, length: int = KEY_LEN) -> bytes:
@@ -187,35 +184,6 @@ def hash_password(password: str, salt: bytes | None = None) -> tuple[bytes, byte
     """Return (salt, hash). The salt is random, so equal passwords differ."""
     salt = salt or os.urandom(16)
     return salt, kdf(password, salt)
-
-
-def _keystream(key: bytes, nonce: bytes, length: int) -> bytes:
-    out = b""
-    counter = 0
-    while len(out) < length:
-        out += hashlib.sha256(key + nonce + counter.to_bytes(8, "big")).digest()
-        counter += 1
-    return out[:length]
-
-
-def encrypt(key: bytes, plaintext: bytes, aad: bytes = b"") -> bytes:
-    """nonce | tag | ciphertext (encrypt-then-MAC)."""
-    nonce = os.urandom(NONCE_LEN)
-    stream = _keystream(key, nonce, len(plaintext))
-    ct = bytes(a ^ b for a, b in zip(plaintext, stream))
-    tag = hmac.new(key, aad + nonce + ct, hashlib.sha256).digest()
-    return nonce + tag + ct
-
-
-def decrypt(key: bytes, blob: bytes, aad: bytes = b"") -> bytes:
-    if len(blob) < NONCE_LEN + TAG_LEN:
-        raise ValueError("ciphertext too short")
-    nonce, tag, ct = blob[:NONCE_LEN], blob[NONCE_LEN:NONCE_LEN + TAG_LEN], blob[NONCE_LEN + TAG_LEN:]
-    expect = hmac.new(key, aad + nonce + ct, hashlib.sha256).digest()
-    if not hmac.compare_digest(tag, expect):
-        raise ValueError("bad tag (wrong password or corrupted key)")
-    stream = _keystream(key, nonce, len(ct))
-    return bytes(a ^ b for a, b in zip(ct, stream))
 
 
 # ---------- address: bech32 (BIP173) with checksum ----------
@@ -357,11 +325,6 @@ def address_ed25519_pubkey_of(address: str, public_key: bytes) -> bool:
 
 def address_is_valid(address) -> bool:
     return address_payload(address) is not None
-
-
-def legacy_address_from_public(public_key: bytes) -> str:
-    """Old address (64 hex) - only for migrating old keys.db files."""
-    return hashlib.sha256(b"cp2k-addr-v1|" + public_key).hexdigest()
 
 
 def address_from_public(public_key: bytes) -> str:

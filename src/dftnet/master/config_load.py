@@ -115,7 +115,8 @@ def load(cfg, results_root: str, *, tr):
         element_dir, f"{cfg['element']}_generated_structures.xyz")
     cfg["output_all_xyz_name"] = f"{cfg['element']}_all_data.xyz"
     cfg["frames_dir"] = os.path.join(element_dir, "frames")
-    cfg["wallet_store_db"] = os.path.join(root, "keys.db")
+    # Wallet files live in <root>/wallets/; there is no database (file store).
+    cfg["wallet_dir"] = os.path.join(root, "wallets")
     # Chain identity (protocol v24, audit 6e0b05f M-01): the `block_id` of block
     # 1, derived from the data. `chain_id` in config.json is only an optional
     # PIN (an expected identity) for a private network; `chain_id_pinned` keeps
