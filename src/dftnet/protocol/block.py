@@ -187,9 +187,10 @@ def _build_text_ok(build) -> bool:
     A global whitelist of two digests used to live here, so a block with a
     "local" build (local CP2K, cluster image) failed even its own check: after
     a restart the chain was declared broken, and a master with an unknown digest
-    did not start at all. A build is now a property of the CHAIN: verify_chain
-    requires all blocks of one chain to be computed by one build. Whether a
-    build may join the network is decided by the node
+    did not start at all. A build is now a reproducibility LABEL, not a gate:
+    verify_chain allows blocks of different builds in one chain, because the
+    numbers are verified by recomputation. Whether a build may join the network
+    is decided by the node
     (cp2k_runner.cp2k_build_allowed + CP2K_ALLOW_BUILD), not by reading a block.
     """
     if not isinstance(build, str) or len(build) > 200:

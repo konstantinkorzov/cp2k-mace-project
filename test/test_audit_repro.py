@@ -827,6 +827,181 @@ def audit_20261205():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit_20261206():
+    """Regression checks for the external audit of 2026-12-06."""
+    print("\n--- audit 2026-12-06: SSRF, binding, deadlines, seed, zip "
+          "members ---")
+    import io
+    import zipfile
+
+    from dftnet.master import acceptance, forks, peer_http
+    from dftnet.master import blocks as master_blocks
+
+    # A-01: no outgoing peer request may follow a redirect.
+    seen = []
+
+    class _Resp:
+        status_code = 302
+        content = b""
+        headers = {}
+        text = ""
+
+        def json(self):
+            return {}
+
+    class _FakeRequests:
+        def get(self, url, **kw):
+            seen.append(("get", kw))
+            return _Resp()
+
+        def post(self, url, **kw):
+            seen.append(("post", kw))
+            return _Resp()
+
+    saved_requests = peer_http.requests
+    peer_http.requests = _FakeRequests()
+    try:
+        peer_http.get("http://127.0.0.1:9/chain/height")
+        peer_http.post("http://127.0.0.1:9/chain/announce", json_body={})
+    finally:
+        peer_http.requests = saved_requests
+    check("A-01: peer GET/POST never follow redirects",
+          len(seen) == 2 and all(kw.get("allow_redirects") is False
+                                 for _m, kw in seen), seen)
+
+    # A-03: a claimed binding is checked even without e_isolated_atom_ev.
+    dft = {"energy_ev": -100.0,
+           "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+           "e_binding_per_atom_ev": 999.0}
+    res = {"energy_ev": -100.0,
+           "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+           "props": {}}
+    problems, _bad = acceptance.recompute_mismatch(
+        dft, res, e_iso=-50.0, expected_n=2, tol_energy_ev=0.02,
+        tol_prop={}, tol_force_ev_ang=0.02)
+    check("A-03: a foreign e_binding is rejected without the optional field",
+          any("e_binding_per_atom_ev" in p for p in problems), problems[:2])
+
+    # A-05: the header walk has a wall-clock deadline.
+    class _FakeChain:
+        def list_blocks(self, _d):
+            return [{"seq": i, "block_id": f"{i:064x}"}
+                    for i in range(1, 101)]
+
+        def chain_id(self, _d):
+            return "a" * 64
+
+    res = forks.observe_peer_tip(
+        cfg={"output_dir": "/tmp/none", "element": "Cu"},
+        chain=_FakeChain(), peer="http://peer:8000", remote=164,
+        peer_head="b" * 64,
+        fetch_header=lambda _p, s: {"seq": s, "block_id": "b" * 64,
+                                    "prev_id": "c" * 64},
+        deadline_sec=0)
+    check("A-05: header ranking stops on its deadline",
+          not res.get("ok") and "exceeded" in str(res.get("reason")), res)
+
+    # A-06: the master's seed wins over the worker payload.
+    cfg = {"element": "Cu", "composition": {"Cu": 1},
+           "atom_diameter": 2.56, "charge": 0}
+    dft = master_blocks.dft_payload(
+        {"energy_ev": -1.0, "state": {}},
+        {"seed": "attacker-chosen"}, cfg, 1, "master-seed")
+    check("A-06: geometry_seed comes from the task, not the payload",
+          dft.get("geometry_seed") == "master-seed", dft.get("geometry_seed"))
+
+    # A-09: a block zip carries only header.json, dft.json and tx-*.json.
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("header.json", "{}")
+        z.writestr("evil.txt", b"x")
+    try:
+        chain.read_block_bytes(buf.getvalue())
+        extra_rejected = False
+    except ValueError:
+        extra_rejected = True
+    check("A-09: an unexpected zip member is refused", extra_rejected)
+
+    # A-02: the deep pass does not re-check structure against the local chain.
+    from dftnet.master import peer_blocks
+
+    captured = {}
+    saved_accept = peer_blocks.accept_peer_block
+
+    def _fake_accept(*_a, **kw):
+        captured.update(kw)
+        return True, []
+
+    class _Lock:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    empty = lambda *a, **k: None  # noqa: E731
+    wiring = peer_blocks.PeerBlockWiring(
+        cfg={}, chain_lock=_Lock(), bad_peer=empty, fetch_blob=empty,
+        blobs=empty, verify_busy=RuntimeError, tol_prop={},
+        tol_force_ev_ang=0.1, slot=_Lock, cp2k_run=empty, budget_ok=None,
+        budget_error=RuntimeError, timeout_sec=1)
+    peer_blocks.accept_peer_block = _fake_accept
+    try:
+        wiring.check_branch_block("http://peer", 2, "a" * 64, b"x")
+    finally:
+        peer_blocks.accept_peer_block = saved_accept
+    check("A-02: the deep pass trusts the branch precheck (no local re-check)",
+          captured.get("structure_checked") is True, captured)
+
+    # A-04: index parity compares policy/owners, and a corrupted row is rebuilt.
+    import json as _json
+    import sqlite3
+
+    tmp = tempfile.mkdtemp(prefix="audit_parity_")
+    try:
+        d = os.path.join(tmp, "Cu")
+        os.makedirs(d)
+        conn = wallet_store.open_at(tmp)
+        w = wallet_store.create_wallet(conn, "audit-parity", "AuditOnly-2026")
+        keys = [w.latest_key()["public_key"]] + [
+            w.add_key()["public_key"] for _ in range(2)]
+        policy = {"type": "m_of_n", "m": 2,
+                  "keys": [k.lower() for k in keys]}
+        wfn = os.path.join(d, "s.wfn")
+        open(wfn, "wb").write(b"x" * 1200)
+        sha, rel = chain.store_blob(d, wfn)
+        hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+               "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
+               "system": "Cu", "composition": {"Cu": 1}}
+        chain.write_block(
+            d, "Cu", 2, sha, rel,
+            [chain.make_coinbase_outputs(1, [{"value": 50_000_000,
+                                              "policy": policy}])],
+            cp2k_version="audit", cp2k_build="",
+            cp2k_params=dict(consensus.CP2K_PROFILE),
+            dft={"energy_ev": -1.0,
+                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                 "geometry": chain.expected_geometry(hdr).tolist(),
+                 "species": ["Cu", "Cu"]},
+            nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        check("A-04: the intact index passes parity",
+              chain.index.assert_parity(d).get("ok") is True)
+        db = os.path.join(d, "index.db")
+        con = sqlite3.connect(db)
+        txid, vout = con.execute("SELECT txid, vout FROM utxo").fetchone()
+        con.execute("UPDATE utxo SET policy=? WHERE txid=? AND vout=?",
+                    (_json.dumps({"type": "p2pkh",
+                                  "address": w.latest_key()["address"]},
+                                 sort_keys=True), txid, vout))
+        con.commit()
+        con.close()
+        par = chain.index.assert_parity(d)
+        check("A-04: a corrupted policy is caught and rebuilt",
+              par.get("ok") is False and par.get("rebuilt") is True, par)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
@@ -839,6 +1014,7 @@ def main():
     audit_20261203()
     audit_20261204()
     audit_20261205()
+    audit_20261206()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

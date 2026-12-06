@@ -61,7 +61,8 @@ class SecureClient:
         # The caller's timeout, not a hard 10 s: otherwise polling an
         # unreachable peer stretches catch-up/announce (audit 11, F-05).
         r = self._http.get(base + "/secure/hello",
-                           timeout=timeout or getattr(self, "timeout", 10))
+                           timeout=timeout or getattr(self, "timeout", 10),
+                           allow_redirects=False)
         r.raise_for_status()
         payload = r.json()
         why = secure.verify_hello(payload)
@@ -94,7 +95,8 @@ class SecureClient:
         env = secure.seal_request(self.seed, self.peer_key(base, timeout),
                                   method, path, query=query, body=body)
         r = self._http.post(base + path, json=env, timeout=timeout or self.timeout,
-                            headers={"X-Secure": "1"})
+                            headers={"X-Secure": "1"},
+                            allow_redirects=False)
         if r.status_code != 200:
             # A 426/403 from the master is not an envelope but an error text
             return SecureResponse(r.status_code, r.content)
@@ -145,5 +147,6 @@ class SecureClient:
             params={"ticket": ticket, "worker_id": params.get("worker_id"),
                     "struct_id": params.get("struct_id")},
             data=fileobj, timeout=timeout,
-            headers={"Content-Type": "application/octet-stream"})
+            headers={"Content-Type": "application/octet-stream"},
+            allow_redirects=False)
         return SecureResponse(r.status_code, r.content)

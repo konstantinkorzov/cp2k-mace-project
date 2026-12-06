@@ -195,15 +195,15 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 charge: int = 0,
                 multiplicity: int = 1,
                 chain_id: str | None = None) -> str:
-    """Creates the next block of the element chain (protocol v18).
+    """Creates the next block of the element chain.
 
     block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
     prev_id). Block geometry must be a function of (prev_id, nonce).
 
-    chain_id - the identity of the chain. For block 1 of an empty chain None
-    means "generate one" (32 random bytes): the block then DEFINES the chain.
-    Every later block repeats block 1's id, and a different value is refused - a
-    chain cannot change its identity mid-way.
+    chain_id - the identity of the chain. For block 1 None becomes ZERO_HASH:
+    the block cannot know its own hash, and that hash DEFINES the chain. Every
+    later block repeats block 1's id, and a different value is refused - a chain
+    cannot change its identity mid-way.
     """
 
     if geom_version is None:

@@ -124,7 +124,7 @@ def make_coinbase(seq: int, chain_id: str | None, outputs: list) -> dict:
 
 
 def dft_payload(verdict: dict, payload: dict, cfg: dict,
-                multiplicity: int) -> dict:
+                multiplicity: int, seed: str | None = None) -> dict:
     """dft.json: E/F/geometry/species from the payload, observables from the run."""
     verdict = verdict or {}
     dft = {
@@ -143,7 +143,9 @@ def dft_payload(verdict: dict, payload: dict, cfg: dict,
         # whether the geometry was checked against the master issue (template mode only)
         "geometry_verified": bool(verdict.get("geometry_verified")),
         "geometry_policy": verdict.get("geometry_policy"),
-        "geometry_seed": payload.get("seed"),
+        # The master's seed, not the worker's payload: the seed decides the
+        # MACE train/valid split, so a worker must not choose it (A-06).
+        "geometry_seed": seed,
         # generation parameter (not consensus): needed to reproduce the sample
         "atom_diameter": cfg.get("atom_diameter"),
         # actual electronic state: for one element the multiplicity depends on
@@ -339,7 +341,8 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     coinbase = make_coinbase(seq, identity_now if seq > 1 else None, outputs)
     txs = [coinbase] + mem_txs
 
-    dft = dft_payload(verdict, payload, cfg, multiplicity)
+    dft = dft_payload(verdict, payload, cfg, multiplicity,
+                      task_data.get("seed"))
 
     utxo_before = utxo            # state BEFORE the block (the view was not mutated)
     path = chain_mod.write_block(
@@ -521,8 +524,9 @@ def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
             "worker_elapsed_sec": payload.get("elapsed"),
             "worker_energy_claim_ev": payload.get("energy_ev"),
             "worker_wfn_size": payload.get("wfn_size"),
-            # geometry seed: same seed + same generator version = same frame
-            "seed": payload.get("seed"),
+            # geometry seed: same seed + same generator version = same frame;
+            # it comes from the master's task, never from the worker payload.
+            "seed": task_data.get("seed"),
             "atom_diameter": cfg.get("atom_diameter"),
             # true - submitted geometry matched the issued one (template mode)
             "geometry_verified": bool(verdict.get("geometry_verified")),

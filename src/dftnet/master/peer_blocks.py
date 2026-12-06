@@ -61,7 +61,8 @@ class PeerBlockContext:
 def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                       ctx: PeerBlockContext,
                       write: bool = True,
-                      chain_id: str | None = None) -> tuple[bool, list[str]]:
+                      chain_id: str | None = None,
+                      structure_checked: bool = False) -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
@@ -105,14 +106,21 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         # The block name is built only from the CONSENSUS n_atoms for this height:
         # a foreign n_atoms gave a second name with the same seq and broke the chain.
         expected_n = expected_n_atoms(cfg, seq)
-        problems = block_assembly.peer_header_problems(element_dir, cfg,
-                                                       header, seq, expected_n)
-        if problems:
-            return False, problems[:3]
-        # A harder block (expected + 1) is legal but its size is the ACTUAL
-        # one: blob limits, species list and binding energy use n, not the
-        # schedule value.
-        n_atoms = int(header.get("n_atoms") or expected_n)
+        if structure_checked:
+            # The reorg precheck already verified this exact byte string with the
+            # BRANCH's UTXO, schedule, times and block-1 properties. Re-checking
+            # it here against the LOCAL chain rejected every real branch whose
+            # block 3 spends a branch block 2 (audit 2026-12-06, A-02).
+            n_atoms = int(header.get("n_atoms") or expected_n)
+        else:
+            problems = block_assembly.peer_header_problems(
+                element_dir, cfg, header, seq, expected_n)
+            if problems:
+                return False, problems[:3]
+            # A harder block (expected + 1) is legal but its size is the ACTUAL
+            # one: blob limits, species list and binding energy use n, not the
+            # schedule value.
+            n_atoms = int(header.get("n_atoms") or expected_n)
 
         # Non-numeric/non-finite values - before blob download and DFT:
         # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
@@ -138,13 +146,14 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             # max_state_bytes(n) of download and disk. A peer must not get a
             # blob written by sending a block that fails a hash check
             # (audit 2026-12-05, F-01).
-            v = chain_mod.verify_block(element_dir, path,
-                                       expected_seq=seq, expected_prev=head,
-                                       parsed=(header, dft, _txs, _names),
-                                       chain_id=expected_id,
-                                       require_state=False)
-            if not v["ok"]:
-                return False, v["problems"][:4]
+            if not structure_checked:
+                v = chain_mod.verify_block(element_dir, path,
+                                           expected_seq=seq, expected_prev=head,
+                                           parsed=(header, dft, _txs, _names),
+                                           chain_id=expected_id,
+                                           require_state=False)
+                if not v["ok"]:
+                    return False, v["problems"][:4]
 
             if not os.path.exists(blob_path):
                 if ctx.fetch_blob(peer, sha, n_atoms) is None:
@@ -332,7 +341,8 @@ class PeerBlockWiring:
         """The reorg deep pass: verify one branch block, write nothing."""
         return accept_peer_block(peer, seq, head, block_bytes,
                                  ctx=self.ctx(charge=False), write=False,
-                                 chain_id=chain_id)
+                                 chain_id=chain_id,
+                                 structure_checked=True)
 
     def store_branch_block(self, peer: str, seq: int,
                            block_bytes: bytes) -> list[str]:

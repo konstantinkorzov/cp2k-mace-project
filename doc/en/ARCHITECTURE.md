@@ -23,7 +23,7 @@ only place importing `fastapi`.
 | Block header rules | `dftnet/protocol/block.py` |
 | Transactions, policies, fees, HTLC | `dftnet/protocol/tx.py` |
 | Geometry from seed | `dftnet/protocol/geometry.py` |
-| Ed25519, scrypt, addresses | `dftnet/protocol/crypto.py` |
+| Ed25519, hybrid addresses, key ids | `dftnet/protocol/crypto.py` |
 | Block zip, guarded reads, sizes | `dftnet/chain/store.py` |
 | Block write, rollback, balances | `dftnet/chain/blocks.py` |
 | UTXO views and queries | `dftnet/chain/{queries,files_views}.py` |

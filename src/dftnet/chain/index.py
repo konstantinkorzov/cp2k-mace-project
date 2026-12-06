@@ -16,6 +16,7 @@ selection by seq - exactly SQL. A native KV library would require building for
 every platform and would give nothing at our scale.
 """
 
+import json
 import os
 import sqlite3
 import threading
@@ -280,7 +281,8 @@ def assert_parity(element_dir: str, repair: bool = True) -> dict:
 
     Comparing COUNT/SUM misses an address substitution or a value swap: the
     aggregates match while coins belong to a foreign address (audit 8, M2).
-    We compare the full set (txid, vout, value, address, height, coinbase).
+    We compare the full set (txid, vout, value, address, policy, owners,
+    height, coinbase).
     The recomputation is O(n), so it runs at startup, not per request.
     """
     files = utxo_set_files(element_dir)
@@ -290,14 +292,18 @@ def assert_parity(element_dir: str, repair: bool = True) -> dict:
         try:
             _ensure_synced(conn, blocks)
             got = {}
-            for r in conn.execute("SELECT txid, vout, value, address, height, "
-                                  "coinbase FROM utxo"):
+            for r in conn.execute("SELECT txid, vout, value, address, policy, "
+                                  "owners, height, coinbase FROM utxo"):
                 got[(r["txid"], int(r["vout"]))] = {
                     "value": int(r["value"]), "address": r["address"],
+                    "policy": r["policy"], "owners": r["owners"],
                     "height": int(r["height"]), "coinbase": bool(r["coinbase"])}
         finally:
             conn.close()
     want = {k: {"value": int(v["value"]), "address": v["address"],
+                "policy": json.dumps(v.get("policy") or {}, sort_keys=True),
+                "owners": json.dumps(sorted(v.get("addresses") or []),
+                                     sort_keys=True),
                 "height": int(v["height"]), "coinbase": bool(v["coinbase"])}
             for k, v in files.items()}
     info = {"ok": got == want, "index_count": len(got), "files_count": len(want)}

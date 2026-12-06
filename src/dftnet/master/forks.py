@@ -34,6 +34,9 @@ FORK_MAX_HEADERS = 64
 FORK_TTL_SEC = 24 * 3600
 FORK_MAX_FILE_BYTES = 1024 * 1024
 FORK_FILE = "forks.json"
+# One announcement may not hold catch-up BUSY for 64 x fetch timeout: the whole
+# header walk has its own clock (audit 2026-12-06, A-05).
+FORK_OBSERVE_MAX_SEC = 120.0
 
 # Header fields worth keeping: enough to re-rank and to show the branch, no
 # cp2k_params/composition bulk. The full block is downloaded again before it can
@@ -293,7 +296,8 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
                      fetch_header: Callable[[str, int], dict | None],
                      ancestor: int | None = None,
                      expected_chain_id: str | None = None,
-                     now: float | None = None) -> dict:
+                     now: float | None = None,
+                     deadline_sec: float | None = FORK_OBSERVE_MAX_SEC) -> dict:
     """Cheap look at a peer tip: headers only, no blocks and no CP2K.
 
     Returns ok/same/better/ancestor/work/local_work/reason.
@@ -305,6 +309,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     the genesis, and the work of both whole chains decides (v24, Bitcoin-like
     selection: the most work wins, nothing is configured).
     """
+    started = time.monotonic()
     element_dir = cfg["output_dir"]
     local_blocks = chain.list_blocks(element_dir)
     local_by_seq = {int(b["seq"]): str(b["block_id"]) for b in local_blocks}
@@ -328,6 +333,9 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         floor = max(0, min(local_height, int(remote)) - FORK_MAX_HEADERS)
         ancestor = None
         for seq in range(min(local_height, int(remote)), floor - 1, -1):
+            if deadline_sec is not None and time.monotonic() - started > deadline_sec:
+                return {"ok": False,
+                        "reason": f"ancestor search exceeded {deadline_sec:.0f} s"}
             if seq == 0:
                 ancestor = 0
                 break
@@ -354,6 +362,9 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     prev = local_by_seq.get(int(ancestor)) if ancestor else ZERO_HASH
     now_sec = int(time.time() if now is None else now)
     for seq in range(int(ancestor) + 1, int(remote) + 1):
+        if deadline_sec is not None and time.monotonic() - started > deadline_sec:
+            return {"ok": False,
+                    "reason": f"header walk exceeded {deadline_sec:.0f} s"}
         header = fetch_header(peer, seq)
         if not header:
             return {"ok": False, "reason": f"peer did not give header {seq}"}

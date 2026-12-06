@@ -53,6 +53,12 @@ def _zip_guard(z: zipfile.ZipFile) -> None:
     total = 0
     for info in infos:
         name = info.filename
+        # A block carries exactly header.json, dft.json and tx-*.json. Any
+        # other member is not part of the format and must not be read/served
+        # (A-09).
+        if name not in (HEADER_NAME, DFT_NAME) and not (
+                name.startswith("tx-") and name.endswith(".json")):
+            raise ValueError(f"unexpected block member: {name!r}")
         limit = _member_limit(name)
         if info.file_size > limit:
             raise ValueError(f"{name}: unpacked size {info.file_size} > {limit}")

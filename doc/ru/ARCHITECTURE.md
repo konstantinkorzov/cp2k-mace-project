@@ -23,7 +23,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Правила заголовка блока | `dftnet/protocol/block.py` |
 | Транзакции, политики, комиссии, HTLC | `dftnet/protocol/tx.py` |
 | Геометрия по seed | `dftnet/protocol/geometry.py` |
-| Ed25519, scrypt, адреса | `dftnet/protocol/crypto.py` |
+| Ed25519, гибридные адреса, id ключей | `dftnet/protocol/crypto.py` |
 | Zip блоков, защищённое чтение, лимиты | `dftnet/chain/store.py` |
 | Запись блока, откат, балансы | `dftnet/chain/blocks.py` |
 | UTXO-вью и запросы | `dftnet/chain/{queries,files_views}.py` |

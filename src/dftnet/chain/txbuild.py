@@ -12,6 +12,8 @@ from ..protocol.block import (  # noqa: F401
     pq_key_for,
     pq_needs,
     pq_problems,
+    pq_shape_problems,
+    tx_shape_problems,
 )
 from ..protocol.consensus import (
     COINBASE_MATURITY,
@@ -323,6 +325,8 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
     on this disk (tests, tools).
     """
     problems = []
+    if not isinstance(tx, dict):
+        return False, [rc.problem(rc.TX_SHAPE, "transaction is not an object")]
     if tx.get("type") != "transfer":
         return False, [rc.problem(rc.TX_SHAPE, "transaction is not a transfer")]
     expected = chain_id if chain_id is not None else identity.chain_id(element_dir)
@@ -429,4 +433,9 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         problems.append(rc.problem(
             rc.TX_SUM,
             f"sum of inputs {total_in} < sum of outputs {total_out}"))
+    # A public `validate_tx` must not accept a transaction its own block gate
+    # rejects: exact shape and `pq` structure are checked here too (A-08).
+    # They run last, so a more specific reason (bad txid/signature/sum) wins.
+    problems.extend(tx_shape_problems(tx))
+    problems.extend(pq_shape_problems(tx.get("pq")))
     return (not problems), problems

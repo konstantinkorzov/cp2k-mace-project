@@ -21,7 +21,8 @@ def get(url: str, params: dict | None = None, timeout: float = 10,
         raise ValueError("address is not allowed for an outgoing request "
                          "(link-local/metadata or unresolvable)")
     if client is None:
-        return requests.get(url, params=params, timeout=timeout)
+        return requests.get(url, params=params, timeout=timeout,
+                            allow_redirects=False)
     return client.get(url, params=params, timeout=timeout)
 
 
@@ -34,7 +35,8 @@ def post(url: str, json_body: dict | None = None, timeout: float = 10,
         raise ValueError("address is not allowed for an outgoing request "
                          "(link-local/metadata or unresolvable)")
     if client is None:
-        return requests.post(url, json=json_body, timeout=timeout)
+        return requests.post(url, json=json_body, timeout=timeout,
+                             allow_redirects=False)
     return client.post(url, json=json_body, timeout=timeout)
 
 

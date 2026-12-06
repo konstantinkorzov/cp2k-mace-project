@@ -424,13 +424,17 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
             return ([f"e_isolated_atom_ev: block has {claimed_iso}, "
                      f"master has {float(block_iso):.6f} eV"],
                     "e_isolated_atom_ev does not match")
-        claimed_bind = dft.get("e_binding_per_atom_ev")
-        if claimed_bind is not None:
-            mine_bind = (float(block_iso) * expected_n - mine_e) / expected_n
-            if abs(float(claimed_bind) - mine_bind) > tol_energy_ev:
-                return ([f"e_binding_per_atom_ev: block has {claimed_bind}, "
-                         f"recompute {mine_bind:.6f} eV"],
-                        "e_binding_per_atom_ev does not match")
+    # The binding energy is a DERIVED value, and the MACE pipeline uses it as
+    # the main source of E_form. It used to be checked only when the optional
+    # `e_isolated_atom_ev` was present, so a block without that field could
+    # claim any binding (audit 2026-12-06, A-03).
+    claimed_bind = dft.get("e_binding_per_atom_ev")
+    if claimed_bind is not None and block_iso is not None:
+        mine_bind = (float(block_iso) * expected_n - mine_e) / expected_n
+        if abs(float(claimed_bind) - mine_bind) > tol_energy_ev:
+            return ([f"e_binding_per_atom_ev: block has {claimed_bind}, "
+                     f"recompute {mine_bind:.6f} eV"],
+                    "e_binding_per_atom_ev does not match")
 
     claimed_f = dft.get("forces_ev_ang")
     mine_f = res.get("forces_ev_ang")

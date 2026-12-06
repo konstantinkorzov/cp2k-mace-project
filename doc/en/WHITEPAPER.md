@@ -295,9 +295,10 @@ Comparison tolerances: energy 0.02 eV, gap 0.01 eV, magnetic moment 0.05 uB, dip
   worker is a client without a port, it passes the live masters it knows together with
   a result submission. Worker registration is confirmed by a one-time nonce signature -
   otherwise a foreign address could be "occupied" and tasks withdrawn.
-- **Catch-up and reorg.** The longer valid branch is chosen; when switching, transactions
-  of the discarded branch return to the mempool. Every block of the branch passes a full
-  check.
+- **Catch-up and reorg.** The heavier valid branch is chosen; when switching,
+  transactions of the discarded branch return to the mempool. Every block of the branch
+  passes a full check. The comparison window is 64 blocks: a deeper branch is not
+  accepted by one reorg, so "the most work" is guaranteed within that window.
 - **Blobs.** Densities live in a local content-addressed store and are downloaded from
   peers by hash; garbage from unaccepted blocks is removed.
 - **CP2K build.** The build fingerprint is written into the header and is part of
@@ -323,15 +324,17 @@ Comparison tolerances: energy 0.02 eV, gap 0.01 eV, magnetic moment 0.05 uB, dip
 | Geometry substitution | the master issues the geometry, comparison, physical minimum | the random mode does not promise a distribution |
 | History rewrite | `seed(prev_id)`: K blocks = K DFT | 51 % of power |
 | Emission through amounts | integers, positive outputs, coinbase <= subsidy + fees | - |
-| Double spend | UTXO and Ed25519 signatures | - |
+| Double spend | UTXO and hybrid Ed25519 + ML-DSA-65 signatures | - |
 | Worker impersonation | proof-of-key (nonce + signature) | - |
 | Flood | rate limits on issuance and acceptance, body limit, fee-based mempool | distributed flood |
 | Garbage blocks from a peer | full verification, limits, quarantine | CPU spent on verification |
 | Generator desync | `geom_version` in the header | update = new protocol version |
 
-Ed25519 keys are stored encrypted (scrypt + encrypt-then-MAC); a transaction signature
-is computed over `txid`, which does not include signatures, so substituting an output
-after signing is impossible.
+Wallet keys are stored encrypted: Argon2id derives the key-encryption key and
+ChaCha20-Poly1305 seals the HD seed and every imported key (each address commits
+to Ed25519 and ML-DSA-65). A transaction signature is computed over `txid`,
+which does not include signatures, so substituting an output after signing is
+impossible.
 
 The transaction body carries the **chain identity** (`chain_id`): the `block_id` of
 block 1, repeated by every header, so it is part of every `txid` and of the
