@@ -260,14 +260,16 @@ def _bech32_decode(addr: str):
     return hrp, data[:-6]
 
 
-# v1: 32 bytes = sha256("cp2k-addr-v1"|ed_pub) - Ed25519 only.
-# v2: 33 bytes = 0x02 || sha256("cp2k-addr-v2"|ed_pub|pq_pub) - both keys.
+# A payable address is 33 bytes: 0x02 || sha256("cp2k-addr-v2"|ed_pub|pq_pub).
+# It commits to BOTH keys, so every output is spendable only with the pair.
 ADDRESS_V2 = 0x02
 V2_PREFIX = b"cp2k-addr-v2|"
+KEY_ID_HRP = "dftk"
+KEY_ID_PREFIX = b"cp2k-keyid-v1|"
 
 
 def address_payload(address: str) -> bytes | None:
-    """Raw payload of an address (32 bytes v1, 33 bytes v2), or None."""
+    """Raw payload of a payable (hybrid) address: 33 bytes, or None."""
     decoded = _bech32_decode(address)
     if not decoded or decoded[0] != ADDRESS_HRP:
         return None
@@ -275,17 +277,15 @@ def address_payload(address: str) -> bytes | None:
         raw = bytes(_convertbits(decoded[1], 5, 8, pad=False))
     except ValueError:
         return None
-    if len(raw) == 32:
-        return raw
     if len(raw) == 33 and raw[0] == ADDRESS_V2:
         return raw
     return None
 
 
 def address_pq_commitment(address: str) -> bytes | None:
-    """The PQ-key commitment inside a v2 address; None for a v1 address."""
+    """The PQ-key commitment inside a payable address, or None."""
     payload = address_payload(address)
-    if payload is None or len(payload) != 33:
+    if payload is None:
         return None
     return payload[1:]
 
@@ -297,39 +297,21 @@ def address_v2_from_keys(public_key: bytes, pq_public: bytes) -> str:
     return _bech32_encode(ADDRESS_HRP, _convertbits(payload, 8, 5))
 
 
-def address_matches_ed25519(address: str, public_key: bytes) -> bool:
-    """Does this v2 address commit to the given Ed25519 key (with any PQ key)?
-
-    The PQ key itself is checked by `pq_problems` against the address payload,
-    so a wrong PQ key cannot be substituted; here it is enough to know whether
-    the Ed25519 half belongs to the address (witness checks use it).
-    """
-    payload = address_payload(address)
-    if payload is None:
-        return False
-    if len(payload) == 32:
-        return payload == hashlib.sha256(b"cp2k-addr-v1|" + public_key).digest()
-    return False
-
-
-def address_ed25519_pubkey_of(address: str, public_key: bytes) -> bool:
-    """True when `public_key` can be the Ed25519 half of a v2 address.
-
-    The v2 payload is a hash of both keys, so it cannot be checked without the
-    PQ key; this helper exists for the v1 form only and is kept for callers
-    that still compare against a v1 address. `witness_problems` uses the
-    ownership check of the UTXO policy instead.
-    """
-    return address_matches_ed25519(address, public_key)
-
-
 def address_is_valid(address) -> bool:
+    """A payable address: hybrid only."""
     return address_payload(address) is not None
 
 
-def address_from_public(public_key: bytes) -> str:
-    payload = hashlib.sha256(b"cp2k-addr-v1|" + public_key).digest()
-    return _bech32_encode(ADDRESS_HRP, _convertbits(payload, 8, 5))
+def key_id_from_public(public_key: bytes) -> str:
+    """Owner id of an Ed25519 key inside an m-of-n policy.
+
+    This is NOT a payable address: an m-of-n policy carries raw Ed25519 keys,
+    and the wallet needs a stable id to recognise its outputs. The `dftk`
+    prefix keeps it apart from payable `dft` addresses. Payouts always use
+    `address_v2_from_keys`.
+    """
+    payload = hashlib.sha256(KEY_ID_PREFIX + public_key).digest()
+    return _bech32_encode(KEY_ID_HRP, _convertbits(payload, 8, 5))
 
 
 if __name__ == "__main__":

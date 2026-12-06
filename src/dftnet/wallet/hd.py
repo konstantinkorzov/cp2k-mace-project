@@ -15,6 +15,7 @@ import hashlib
 import hmac
 
 from ..protocol import crypto
+from ..protocol import pq as pq_sig
 
 PREFIX = b"cp2k-hd-v1"
 
@@ -30,11 +31,13 @@ def derive_seed(master_seed: bytes, index: int) -> bytes:
 
 
 def derive_key(master_seed: bytes, index: int) -> dict:
-    """(seed, public_key hex, bech32 address) of one HD address."""
+    """(seed, public_key hex, hybrid address) of one HD address."""
     seed = derive_seed(master_seed, index)
     public = crypto.public_key_from_seed(seed)
+    pq_public = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
     return {"seed": seed, "public_key": public.hex(),
-            "address": crypto.address_from_public(public), "index": int(index)}
+            "address": crypto.address_v2_from_keys(public, pq_public),
+            "index": int(index)}
 
 
 def policy_seed(master_seed: bytes, label: bytes) -> bytes:

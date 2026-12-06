@@ -98,16 +98,22 @@ def write_block(element_dir, txs, dft=None, sha=None, rel=None, n_atoms=2, nonce
 
 
 def keypair():
+    from dftnet.protocol import pq
     seed = os.urandom(32)
     pub = crypto.public_key_from_seed(seed)
-    return seed, pub, crypto.address_from_public(pub)
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed))
+    return seed, pub, crypto.address_v2_from_keys(pub, pq_pub)
 
 
 def sign_tx(tx, seed, pub):
+    from dftnet.protocol import pq
     tid = chain.txid_of(tx)
     for i in tx["inputs"]:
         i["public_key"] = pub.hex()
         i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+    pq_seed = pq.seed_from_ed25519(seed)
+    tx["pq"] = [{"key": pq.public_from_seed(pq_seed).hex(),
+                 "signature": pq.sign(pq_seed, bytes.fromhex(tid)).hex()}]
     tx["txid"] = chain.txid_of(tx)
     return tx
 
@@ -264,7 +270,7 @@ def test_wrong_key_signature():
         write_block(d, [chain.make_coinbase(2, addr_a, 50.0), tx])
         v = chain.verify_chain(d, "Cu")
         expect_problem("signature with a foreign key", v,
-                       code=rc.TX_KEY_MISMATCH)
+                       code=rc.TX_PQ_MISSING)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 
@@ -406,18 +412,22 @@ def test_worker_registration_nonce():
           f"{attack_id} vs {victim_id}")
 
     # nonce: a correct signature is ok, a replay is rejected, a foreign key is rejected
+    from dftnet.protocol import pq
+    victim_pq = pq.public_from_seed(pq.seed_from_ed25519(victim[0]))
     nonce = workers.app_proof().issue()
     sig = crypto.sign(victim[0], workers.RegistrationProof.SIGN_PREFIX + bytes.fromhex(nonce)).hex()
     check("nonce: correct signature", workers.app_proof().verify(
-        nonce, victim[1].hex(), victim[2], sig) is None)
+        nonce, victim[1].hex(), victim[2], sig, victim_pq.hex()) is None)
     check("nonce: replay rejected",
-          workers.app_proof().verify(nonce, victim[1].hex(), victim[2], sig) is not None)
+          workers.app_proof().verify(nonce, victim[1].hex(), victim[2], sig,
+                                     victim_pq.hex()) is not None)
 
     nonce2 = workers.app_proof().issue()
     other = keypair()
     sig2 = crypto.sign(other[0], workers.RegistrationProof.SIGN_PREFIX + bytes.fromhex(nonce2)).hex()
     check("nonce: signature by another key rejected",
-          workers.app_proof().verify(nonce2, victim[1].hex(), victim[2], sig2) is not None)
+          workers.app_proof().verify(nonce2, victim[1].hex(), victim[2], sig2,
+                                     victim_pq.hex()) is not None)
 
     master_state.registered_workers.clear()
     master_state.worker_by_pubkey.clear()

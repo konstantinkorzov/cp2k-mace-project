@@ -21,8 +21,8 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 24`, `TX_VERSION = 6`,
-`GEOM_VERSION = 4` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on v2
+At the time of writing: `BLOCK_VERSION = 25`, `TX_VERSION = 7`,
+`GEOM_VERSION = 4` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
 addresses, the chain identity is the `block_id` of block 1 (forkid in every
 transaction, no setting), and competing chains are ranked by work (§5.4). If the
 numbers differ, believe the code and say so.
@@ -144,7 +144,7 @@ Adversaries:
   of an off-chain "payment confirmation", irreversibility of a transfer;
 - **the network as a whole**: Sybil (keys are free), parallel forks, reorgs;
 - **hybrid signature attacker**: forge the Ed25519 half (a future quantum
-  adversary), substitute the ML-DSA-65 half of a v2 address, replay one PQ
+  adversary), substitute the ML-DSA-65 half of an address, replay one PQ
   signature on another address, drop the `pq` entry, or use the 8-entry list
   as free space, a CPU burn or a way around the transaction size limit;
 - **peer master with branches**: offer equal-height or shorter-but-heavier
@@ -209,14 +209,14 @@ does not depend on it.
    6 body carries `chain_id`; any other version (v5 and older, where `chain`
    held the element name) is refused as `TX_SHAPE` (2003): the check is exact
    equality with `TX_VERSION`, not "v3 or newer".
-9. **Hybrid signatures.** Spending a v2 output needs BOTH signatures: Ed25519 in
+9. **Hybrid signatures.** Spending a `p2pkh` output needs BOTH signatures: Ed25519 in
    the witness and one ML-DSA-65 entry in `pq` whose key reproduces that
    address. `pq` is witness data (not in `txid`): a missing entry, a foreign
    key, an entry that answers no spent output, or a broken signature is
    refused. An `m_of_n` policy may carry `pq_sha256` - a key of the policy
    itself (the coordinator's), independent of the participants; spending needs
-   the m Ed25519 signatures and one entry that hashes to `pq_sha256`. v1
-   outputs keep their Ed25519-only rules.
+   the m Ed25519 signatures and one entry that hashes to `pq_sha256`. A
+   32-byte key hash is not a payable address: only hybrid addresses are accepted.
 10. **Branch choice.** A candidate branch is headers only and never chain data;
    it has to earn a reorg by work, ties keep the first seen, and a foreign
    `chain_id` is not a branch. Node policy, not a block-validity rule.
@@ -232,8 +232,8 @@ does not depend on it.
 - chains of different elements are independent, there is no cross-chain bridge;
 - local files (`results/`, `wallets/*.wallet.json`, `index.db`,
   `.verified.json`) are the operator's trusted side;
-- v1 addresses (32-byte payload) stay valid forever: old coins keep their
-  Ed25519-only rule, so a hybrid chain holds both kinds of outputs;
+- a 32-byte key hash is not a payable address: `p2pkh` accepts only hybrid
+  addresses; m-of-n participant keys are key ids (`dftk...`), not payouts;
 - PQ transport is deliberately not implemented: authenticity of a transaction
   is the address commitment, not channel encryption;
 - the panel on `0.0.0.0:8443` with a password is the owner's decision.
@@ -261,7 +261,7 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   substituted character, the old 64-hex, a 32-byte payload where 33 is
   expected and the reverse; a foreign key, a signature over another message,
   `(R=identity, S=0)`, `S=q`.
-- Hybrid spend (`pq`, tx v6): no entry (`TX_PQ_MISSING`), an entry whose key
+- Hybrid spend (`pq`): no entry (`TX_PQ_MISSING`), an entry whose key
   does not reproduce the address (`TX_PQ_KEY`), a broken ML-DSA-65 signature
   (`TX_PQ_SIGNATURE`), one entry answering two different addresses, two
   entries for one address, an entry that answers no spent output (it must not
@@ -297,13 +297,13 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   `chain_id`; changing any hashed field without recomputing makes the tx
   invalid, while adding or replacing `pq` legitimately keeps the same `txid`
   (witness data - check that the address still binds it).
-- Block v24: the identity of the chain is the `block_id` of block 1; block 1
+- The identity of the chain is the `block_id` of block 1; block 1
   carries zero `chain_id`, every later header and every transaction repeats it.
   A chain with another genesis is another chain - the node follows the most
   work (check that a switch rolls back the whole chain and re-verifies it, and
   that a pin in `config.json` is the only thing that keeps one identity).
-- Block v24 also carries the pq rules: a `p2pkh` output may pay to a v2
-  address, an `m_of_n` policy may carry `pq_sha256`. Check that the block gate
+- A `p2pkh` output pays only to a hybrid address; an `m_of_n` policy may
+  carry `pq_sha256`. Check that the block gate
   applies the same `pq` rules as
   `validate_tx` (a block must not be a way around a mempool refusal) and that
   the unsigned coinbase cannot be made to pay an address of a foreign key.
@@ -353,10 +353,10 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 - Admin API: loopback vs token, proxy (`request.client.host`), `?token=`.
 - Registration: proof-of-key (`GET /register-challenge` -> sign
   `"cp2k-mace-register:"+nonce` -> POST), one-time nonce with a TTL, per-IP
-  window. A v2 address is provable only with `pq_public_key`
+  window. The payout address is provable only with `pq_public_key`
   (`address_v2_from_keys(ed, pq) == pubkey_hash`): check that a worker cannot
-  register somebody else's payout address, that a v1 address still registers,
-  that a replayed nonce is refused and that a registration body cannot choose
+  register somebody else's payout address, that a plain 32-byte address is
+  refused, that a replayed nonce is refused and that a registration body cannot choose
   a reward address it does not own.
 - Branch choice by work (`dftnet/master/forks.py`): candidates are headers
   only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
@@ -585,7 +585,7 @@ refund = chain.build_wallet_transfer(
     to_policy={"type": "p2pkh", "address": addr}, include=[key])
 print("refund:", chain.validate_tx(refund, d, height=10, confirmations=0))
 
-# the claim pays to a v2 address, so it carries one `pq` entry; without it the
+# the claim pays to a hybrid address, so it carries one `pq` entry; without it the
 # same transaction is refused (TX_PQ_MISSING = 2026)
 no_pq = copy.deepcopy(claim)
 no_pq["pq"] = []

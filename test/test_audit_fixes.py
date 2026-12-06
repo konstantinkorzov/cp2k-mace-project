@@ -141,10 +141,12 @@ def m01(tmp):
     block 1 - and it is in the header (block_id) and in the body (txid, hence
     the signature).
     """
+    from dftnet.protocol import pq
     e = "Cu"
     seed = bytes(range(32))
     pub = crypto.public_key_from_seed(seed)
-    addr = crypto.address_from_public(pub)
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed))
+    addr = crypto.address_v2_from_keys(pub, pq_pub)
 
     def make_chain(name, nonce):
         d = os.path.join(tmp, name)
@@ -192,6 +194,9 @@ def m01(tmp):
     for i in tx["inputs"]:
         i["public_key"] = pub.hex()
         i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+    pq_seed = pq.seed_from_ed25519(seed)
+    tx["pq"] = [{"key": pq.public_from_seed(pq_seed).hex(),
+                 "signature": pq.sign(pq_seed, bytes.fromhex(tid)).hex()}]
     tx["txid"] = chain.txid_of(tx)
 
     ok_a, pr_a = chain.validate_tx(tx, a, height=2, confirmations=0)

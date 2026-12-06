@@ -28,13 +28,16 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ..protocol import crypto
+from ..protocol import pq as pq_sig
 
 
 def register(base_url: str) -> tuple[str, str, str] | None:
     """Register with proof of key -> (worker_id, session, address)."""
     seed = secrets.token_bytes(32)
     public_key = crypto.public_key_from_seed(seed)
-    pubkey_hash = crypto.address_from_public(public_key)
+    pq_seed = pq_sig.seed_from_ed25519(seed)
+    pq_public = pq_sig.public_from_seed(pq_seed)
+    pubkey_hash = crypto.address_v2_from_keys(public_key, pq_public)
 
     ch = requests.get(base_url + "/register-challenge", timeout=10)
     ch.raise_for_status()
@@ -45,6 +48,7 @@ def register(base_url: str) -> tuple[str, str, str] | None:
         "name": "stub",
         "pubkey_hash": pubkey_hash,
         "public_key": public_key.hex(),
+        "pq_public_key": pq_public.hex(),
         "nonce": nonce,
         "signature": sig,
     }, timeout=10)

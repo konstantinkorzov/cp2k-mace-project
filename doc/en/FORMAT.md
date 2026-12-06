@@ -98,27 +98,18 @@ the `or` even when it sits under a wrapper, so `timelock{or{..}}` is spendable;
 
 ## Address
 
-```
-address = bech32( hrp="dft", data = sha256("cp2k-addr-v1|" + ed25519_public) )
-```
-
-32 hash bytes → 52 characters + 6 checksum characters, lower case only, total
-length 62:
-`dft1xjnvkynqtq49ycrch622llvkeyqz09nk5w308fru3gkcmm440y9q8v6wls`.
-A typo in one or two characters breaks the checksum and is rejected before
-sending; a 64-hex address is invalid.
-
-A `p2pkh` may also pay to a **hybrid address** with a 33-byte payload,
-committing to both keys:
+A payable address commits to **both** keys:
 
 ```
 address = bech32( hrp="dft", data = 0x02 + sha256("cp2k-addr-v2" + ed25519_public + ml_dsa_65_public) )
 ```
 
-33 bytes -> 53 data characters + 6 checksum, 63 characters in total (a plain
-address is 62); the same `dft1...` pattern of 58-59 data characters covers both.
-Spending it needs both signatures (see below); plain addresses (32-byte payload,
-Ed25519 only) keep their rules.
+33 bytes -> 53 data characters + 6 checksum, 63 characters, lower case only:
+`dft1qt8xz9d43j7w0u4e8nazmpl08v68cjy2vc4h9z6slz9rhc29qrgkxhav8x3`.
+A typo in one or two characters breaks the checksum and is rejected before
+sending; a 64-hex address is invalid. Spending it needs both signatures (see
+below). An `m_of_n` policy does not use addresses: it carries raw Ed25519 keys,
+and a wallet identifies its outputs by the key id.
 
 ## Examples (reference vectors)
 
@@ -162,14 +153,14 @@ its authenticity comes from the address, which commits to both keys.
 
 The rule, checked by `validate_tx` and by the block gate:
 
-1. for every spent output whose policy is `p2pkh` with a hybrid address, the
+1. for every spent output whose policy is `p2pkh`, the
    satisfied path (the p2pkh itself, the inner of a timelock/hashlock, or the
    chosen branch of an `or`) must be answered by exactly one entry whose key
    makes that address together with the witness Ed25519 key
    (`address_v2_from_keys(ed, pq) == address`) and whose signature verifies;
 2. an entry that answers no spent output is rejected - the list is not free
    space;
-3. a plain address needs no PQ part (Ed25519 only).
+3. an m-of-n participant still signs with Ed25519; the policy PQ key is separate.
 
 An `m_of_n` policy may carry `"pq_sha256": <64 hex>`: one PQ key **of the
 policy**, independent of the participants. The key is the coordinator's
@@ -184,7 +175,7 @@ tx-*.json.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 24, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 25, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 

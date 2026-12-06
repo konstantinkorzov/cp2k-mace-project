@@ -359,10 +359,9 @@ class RegistrationProof:
                pq_public_key=None) -> str | None:
         """None when the key is proven; otherwise the refusal reason.
 
-        A v2 address (33-byte payload) commits to BOTH keys, so it is proven
-        only with the ML-DSA-65 half as well (`pq_public_key`): the Ed25519 key
-        alone cannot answer it, and a worker must not register somebody else's
-        payout address.
+        The payout address commits to BOTH keys, so it is proven only with the
+        ML-DSA-65 half as well (`pq_public_key`): the Ed25519 key alone cannot
+        answer it, and a worker must not register somebody else's address.
         """
         tr = self.tr
         if not nonce or not public_key or not signature:
@@ -382,19 +381,15 @@ class RegistrationProof:
             return tr("key/signature/nonce is not hex")
         if len(pub) != 32 or len(sig) != 64 or len(nonce_bytes) != 32:
             return tr("wrong key/signature/nonce length")
-        payload = crypto.address_payload(str(pubkey_hash))
-        if payload is None:
-            return tr("address is invalid")
-        if len(payload) == 33:
-            try:
-                pq_pub = bytes.fromhex(str(pq_public_key or ""))
-            except ValueError:
-                return tr("pq key is not hex")
-            if len(pq_pub) != pq_sig.PUBLIC_BYTES:
-                return tr("wrong pq key length")
-            if crypto.address_v2_from_keys(pub, pq_pub) != str(pubkey_hash):
-                return tr("key does not match the address")
-        elif crypto.address_from_public(pub) != str(pubkey_hash):
+        if crypto.address_payload(str(pubkey_hash)) is None:
+            return tr("address must be hybrid (33 bytes)")
+        try:
+            pq_pub = bytes.fromhex(str(pq_public_key or ""))
+        except ValueError:
+            return tr("pq key is not hex")
+        if len(pq_pub) != pq_sig.PUBLIC_BYTES:
+            return tr("wrong pq key length")
+        if crypto.address_v2_from_keys(pub, pq_pub) != str(pubkey_hash):
             return tr("key does not match the address")
         if not crypto.verify(pub, self.SIGN_PREFIX + nonce_bytes, sig):
             return tr("invalid nonce signature")

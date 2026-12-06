@@ -22,10 +22,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
-from dftnet.protocol import consensus  # noqa: E402
+from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 
 RESULTS = []
-ADDR = "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"
+_SEED = bytes(range(32))
+ADDR = crypto.address_v2_from_keys(
+    crypto.public_key_from_seed(_SEED),
+    pq.public_from_seed(pq.seed_from_ed25519(_SEED)))
 
 
 def check(name, ok, extra=""):

@@ -14,8 +14,8 @@ from . import consensus, crypto
 from .consensus import COINBASE_VALUE, MAX_OUTPUTS_PER_TX, subsidy_for
 
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-# v1: 32-byte payload -> 58 data chars; v2: 33-byte payload -> 59.
-ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{58,59}$")
+# A payable address is 33 bytes -> 59 data characters.
+ADDRESS_RE = re.compile(r"^dft1[0-9ac-hj-np-z]{59}$")
 KEY_RE = re.compile(r"^[0-9a-f]{64}$")
 HTLC_DOMAIN = b"cp2k-htlc-v1\x00"
 
@@ -62,7 +62,7 @@ def policy_addresses(policy) -> set[str]:
         out = set()
         for key in policy.get("keys") or []:
             try:
-                out.add(crypto.address_from_public(bytes.fromhex(str(key))))
+                out.add(crypto.key_id_from_public(bytes.fromhex(str(key))))
             except (ValueError, TypeError):
                 continue
         return out
@@ -120,7 +120,7 @@ def policy_problems(policy, depth: int = 0, inside_or: bool = False) -> list[str
         if not isinstance(addr, str) or not ADDRESS_RE.match(addr):
             return [rc.problem(
                 rc.TX_POLICY,
-                "policy p2pkh: address must be dft1... (bech32, 32 or 33 bytes)")]
+                "policy p2pkh: address must be a hybrid dft1... (33 bytes)")]
         if not crypto.address_is_valid(addr):
             return [rc.problem(rc.TX_POLICY, "policy p2pkh: bad address checksum")]
         return []
@@ -250,7 +250,7 @@ def policy_spendable(policy, addresses: set[str], height: int,
         have = 0
         for key in policy.get("keys") or []:
             try:
-                if crypto.address_from_public(bytes.fromhex(str(key))) in addresses:
+                if crypto.key_id_from_public(bytes.fromhex(str(key))) in addresses:
                     have += 1
             except (ValueError, TypeError):
                 continue
@@ -341,8 +341,8 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
     hashlock, so those wrappers do not make an output unspendable. A policy
     without any reachable `or` must not carry the field at all.
 
-    pq_key - the ML-DSA public key of this input (a v2 address commits to BOTH
-    keys, so the Ed25519 half cannot be checked against the address without it).
+    pq_key - the ML-DSA public key of this input (the address commits to BOTH
+    keys, so the Ed25519 half cannot be checked against it without the PQ key).
     """
     if not isinstance(policy, dict):
         return ["input: no policy"], 0
@@ -406,21 +406,18 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
             bad += 1
             return False
         if expected_address is not None:
-            if crypto.address_payload(expected_address) is None:
+            if crypto.address_pq_commitment(expected_address) is None:
                 problems.append(rc.problem(rc.TX_KEY_MISMATCH,
-                                           "input: the address is not valid"))
+                                           "input: the address is not a hybrid address"))
                 bad += 1
                 return False
-            if (crypto.address_pq_commitment(expected_address) is not None
-                    and pq_key is None):
+            if pq_key is None:
                 problems.append(rc.problem(
                     rc.TX_PQ_MISSING,
                     "pq: a hybrid address is spent without its ML-DSA key"))
                 bad += 1
                 return False
-            want = (crypto.address_v2_from_keys(key, pq_key)
-                    if pq_key is not None
-                    else crypto.address_from_public(key))
+            want = crypto.address_v2_from_keys(key, pq_key)
             if want != expected_address:
                 problems.append(rc.problem(rc.TX_KEY_MISMATCH,
                                            "input: key does not match the address"))

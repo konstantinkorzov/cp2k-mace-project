@@ -390,7 +390,11 @@ def audit_20261203():
     """
     import asyncio
 
-    a = "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"
+    from dftnet.protocol import crypto, pq
+    seed = bytes(range(32))
+    pub = crypto.public_key_from_seed(seed)
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed))
+    a = crypto.address_v2_from_keys(pub, pq_pub)
     own = {"type": "p2pkh", "address": a}
     wrapped_tl = {"type": "or", "branches": [
         dict(own),

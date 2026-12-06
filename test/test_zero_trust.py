@@ -53,13 +53,27 @@ WALLET_PW2 = "test-wallet-34"
 
 
 def bech(seed: str) -> str:
-    """A valid address with a checksum from an arbitrary seed (no key needed).
+    """A valid hybrid address from arbitrary bytes (no private key needed)."""
+    from dftnet.protocol import pq
+    raw = hashlib.sha256((seed * 32).encode("utf-8")).digest()
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(raw))
+    return crypto.address_v2_from_keys(raw, pq_pub)
 
-    Tests that need an address only as a recipient do not need a private key:
-    the bech32 hash is computed from any 32 bytes.
-    """
-    raw = (seed * 32)[:64]
-    return crypto.address_from_public(bytes.fromhex(raw))
+
+def v2_addr(seed: bytes) -> str:
+    """Hybrid address of an Ed25519 seed (PQ seed is derived from it)."""
+    from dftnet.protocol import pq
+    pub = crypto.public_key_from_seed(seed)
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed))
+    return crypto.address_v2_from_keys(pub, pq_pub)
+
+
+def pq_entry(seed: bytes, tid_hex: str) -> dict:
+    """The ML-DSA-65 witness entry for a transaction signed by `seed`."""
+    from dftnet.protocol import pq
+    pq_seed = pq.seed_from_ed25519(seed)
+    return {"key": pq.public_from_seed(pq_seed).hex(),
+            "signature": pq.sign(pq_seed, bytes.fromhex(tid_hex)).hex()}
 
 
 def quota_ok(worker_id, kind="normal"):
@@ -3478,7 +3492,7 @@ def audit5_d_tests():
         # ---------- D1: a transaction spends an output of the previous one in the same block ----------
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
         state = os.path.join(tmp, "state.wfn")
         with open(state, "wb") as f:
             f.write(b"d1-test" * 100)
@@ -3505,6 +3519,7 @@ def audit5_d_tests():
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
                 i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+                tx["pq"] = [pq_entry(seed, tid)]
             tx["txid"] = chain.txid_of(tx)
             return tx
 
@@ -3735,7 +3750,7 @@ def chain_utxo_index_tests():
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def wfn(seq):
             p = os.path.join(tmp, f"s{seq}.wfn")
@@ -3769,6 +3784,7 @@ def chain_utxo_index_tests():
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
             i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+            tx["pq"] = [pq_entry(seed, tid)]
         tx["txid"] = chain.txid_of(tx)
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
         p2 = block(2, 22, h1, [cb2, tx])
@@ -4084,7 +4100,7 @@ def audit6_batch3_tests():
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def wfn(seq):
             p = os.path.join(tmp, f"b{seq}.wfn")
@@ -4118,6 +4134,7 @@ def audit6_batch3_tests():
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
             i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+            tx["pq"] = [pq_entry(seed, tid)]
         tx["txid"] = chain.txid_of(tx)
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100)
         block(2, 52, h1, [cb2, tx])
@@ -4310,7 +4327,7 @@ def audit7_tests():
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def wfn(seq):
             p = os.path.join(edir, f"w{seq}.wfn")
@@ -4341,6 +4358,7 @@ def audit7_tests():
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
                 i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+                tx["pq"] = [pq_entry(seed, tid)]
             tx["txid"] = chain.txid_of(tx)
             return tx
 
@@ -4515,7 +4533,7 @@ def audit8_tests():
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def edir_of(name):
             d = os.path.join(tmp, name)
@@ -4551,6 +4569,7 @@ def audit8_tests():
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
                 i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+                tx["pq"] = [pq_entry(seed, tid)]
             tx["txid"] = chain.txid_of(tx)
             return tx
 
@@ -5146,7 +5165,7 @@ def mempool_policy_tests():
 
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         state = os.path.join(tmp, "state.wfn")
         with open(state, "wb") as f:
@@ -5171,6 +5190,7 @@ def mempool_policy_tests():
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
                 i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+                tx["pq"] = [pq_entry(seed, tid)]
             tx["txid"] = chain.txid_of(tx)
             return tx
 
@@ -5371,26 +5391,26 @@ def worker_registry_tests():
 
     seed = b"\x11" * 32
     pub = crypto.public_key_from_seed(seed)
-    addr = crypto.address_from_public(pub)
+    addr = v2_addr(seed)
+    from dftnet.protocol import pq as pq_sig
+    pq_pub = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
     nonce = workers.app_proof().issue()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
     signed = worker_routes.register_worker(WorkerRegistration(
         name="signed", pubkey_hash=addr, public_key=pub.hex(),
-        nonce=nonce, signature=sig.hex()))
+        pq_public_key=pq_pub.hex(), nonce=nonce, signature=sig.hex()))
     check("registration with a signature is accepted",
           signed.get("status") == "ok" and bool(signed.get("session")), str(signed))
     try:
         worker_routes.register_worker(WorkerRegistration(
             name="signed", pubkey_hash=addr, public_key=pub.hex(),
-            nonce=nonce, signature=sig.hex()))
+            pq_public_key=pq_pub.hex(), nonce=nonce, signature=sig.hex()))
         check("a nonce replay is rejected", False)
     except Exception as e:
         check("a nonce replay is rejected",
               getattr(e, "status_code", None) == 403, str(e))
 
-    # --- a v2 address is proven with BOTH keys (hybrid registration) ---
-    from dftnet.protocol import pq as pq_sig
-    pq_pub = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
+    # --- a payable address is proven with BOTH keys (hybrid registration) ---
     addr2 = crypto.address_v2_from_keys(pub, pq_pub)
     nonce = workers.app_proof().issue()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
@@ -5398,16 +5418,16 @@ def worker_registry_tests():
         worker_routes.register_worker(WorkerRegistration(
             name="hybrid", pubkey_hash=addr2, public_key=pub.hex(),
             nonce=nonce, signature=sig.hex()))
-        check("a v2 address without its PQ key is rejected", False)
+        check("a hybrid address without its PQ key is rejected", False)
     except Exception as e:
-        check("a v2 address without its PQ key is rejected",
+        check("a hybrid address without its PQ key is rejected",
               getattr(e, "status_code", None) == 403, str(e))
     nonce = workers.app_proof().issue()
     sig = crypto.sign(seed, b"cp2k-mace-register:" + bytes.fromhex(nonce))
     hybrid = worker_routes.register_worker(WorkerRegistration(
         name="hybrid", pubkey_hash=addr2, public_key=pub.hex(),
         pq_public_key=pq_pub.hex(), nonce=nonce, signature=sig.hex()))
-    check("a v2 address with both keys registers",
+    check("a hybrid address with both keys registers",
           hybrid.get("status") == "ok" and bool(hybrid.get("session")), str(hybrid))
 
     # --- the worker count cap ---
@@ -5689,7 +5709,7 @@ def audit19_tests():
     try:
         seed = os.urandom(32)
         pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def make_chain(name):
             d = os.path.join(tmp, name)
@@ -5721,6 +5741,7 @@ def audit19_tests():
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
             i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+        tx["pq"] = [pq_entry(seed, tid)]
         tx["txid"] = chain.txid_of(tx)
 
         ok_cu, pr_cu = chain.validate_tx(tx, cu, height=2, confirmations=0)
@@ -5982,8 +6003,7 @@ def wave_c_tests():
     saved_dir = app_cfg.get("output_dir")
     try:
         seed = os.urandom(32)
-        pub = crypto.public_key_from_seed(seed)
-        addr = crypto.address_from_public(pub)
+        addr = v2_addr(seed)
 
         def block(seq, nonce, prev):
             hdr = {"prev_id": prev, "nonce": nonce, "n_atoms": 2,
@@ -6042,20 +6062,25 @@ def wave_c_tests():
 
 def address_tests():
     print("\n--- 56. Address with a checksum (bech32) and key migration ---")
-    good = crypto.address_from_public(bytes.fromhex("11" * 32))
+    good = v2_addr(bytes.fromhex("11" * 32))
     bad = good[:-1] + ("q" if good[-1] != "q" else "p")
-    check("address: dft1... format, 62 characters",
-          good.startswith("dft1") and len(good) == 62, good)
+    check("address: dft1... format, 63 characters",
+          good.startswith("dft1") and len(good) == 63, good)
     check("address: a one-character typo is rejected",
           not crypto.address_is_valid(bad))
     check("address: upper case is rejected",
           not crypto.address_is_valid(good.upper()))
     check("address: the old 64-hex form is rejected",
           not crypto.address_is_valid("a" * 64))
-    check("address: payload is 32 bytes of the key hash",
-          len(crypto.address_payload(good) or b"") == 32)
+    check("address: payload is 33 bytes (Ed25519 + PQ)",
+          len(crypto.address_payload(good) or b"") == 33)
     check("address: a policy with a broken checksum is rejected",
           bool(chain.policy_problems({"type": "p2pkh", "address": bad})))
+    plain = crypto.key_id_from_public(bytes.fromhex("11" * 32))
+    check("address: a plain key id is not a payable address",
+          not chain.is_address(plain)
+          and bool(chain.policy_problems(
+              {"type": "p2pkh", "address": plain})))
 
     tmp = tempfile.mkdtemp(prefix="addr_")
     try:
@@ -6155,7 +6180,7 @@ def policy_tests():
         utxo = chain.utxo_set(d)
         key = (chain.txid_of(chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]), 0)
         info = utxo[key]
-        owners_v1 = [crypto.address_from_public(bytes.fromhex(p)) for p in pubs]
+        owners_v1 = [crypto.key_id_from_public(bytes.fromhex(p)) for p in pubs]
         check("UTXO: multisig owners are all three addresses",
               set(info.get("addresses") or []) == set(owners_v1),
               info.get("addresses"))
@@ -6527,7 +6552,7 @@ def audit20_tests():
         seeds = [os.urandom(32) for _ in range(3)]
         pubs = [crypto.public_key_from_seed(s) for s in seeds]
         ms = {"type": "m_of_n", "m": 2, "keys": [p.hex() for p in pubs]}
-        addr_c = crypto.address_from_public(pubs[2])
+        addr_c = v2_addr(seeds[2])
 
         def make_dft(prev_id, nonce, seq):
             hdr = {"prev_id": prev_id, "nonce": nonce, "n_atoms": 2,
@@ -7612,22 +7637,12 @@ def pq_tests():
         check("pq: another wallet's policy key does not answer this policy",
               not ok9 and reasons.has_code(p9, reasons.TX_PQ_MISSING), p9[:2])
 
-        # the v1 form still spends without a PQ part (old coins keep the rules)
-        v1 = crypto.address_from_public(ed_pub)
-        old_policy = {"type": "p2pkh", "address": v1}
-        old_tx = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
-                                     [{"value": 900, "address": v1}],
-                                     chain_id=TEST_CHAIN_ID)
-        old_tid = chain.txid_of(old_tx)
-        old_tx["inputs"][0]["witness"] = [
-            {"key": ed_pub.hex(),
-             "signature": crypto.sign(seed, bytes.fromhex(old_tid)).hex()}]
-        old_tx["txid"] = old_tid
-        ok6, p6 = chain.validate_tx(
-            old_tx, tmp, height=2, confirmations=0,
-            utxo={(spent_txid, 0): {"value": 1000, "policy": old_policy,
-                                    "height": 1}}, chain_id=TEST_CHAIN_ID)
-        check("pq: a v1 address still spends with Ed25519 alone", ok6, p6[:2])
+        # a plain key id is an m-of-n owner label, not a payout address
+        plain = crypto.key_id_from_public(ed_pub)
+        check("pq: a plain key id is refused as a payout address",
+              not chain.is_address(plain)
+              and bool(chain.policy_problems(
+                  {"type": "p2pkh", "address": plain})))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -7692,8 +7707,7 @@ def join_tests():
             with open(wfn, "wb") as f:
                 f.write(b"x" * 1200)
             sha, rel = chain.store_blob(real_dir, wfn)
-            addr = crypto.address_from_public(
-                crypto.public_key_from_seed(b"\x11" * 32))
+            addr = v2_addr(b"\x11" * 32)
             cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
             chain.write_block(real_dir, "Cu", 2, sha, rel, [cb],
                               dft=block_dft(real_dir),

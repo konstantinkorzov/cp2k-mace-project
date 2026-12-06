@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-Worker identity on Ed25519 (a utility; inside the worker itself keys are kept
-by wallet_store in the shared results/keys.db).
+Worker identity: Ed25519 + ML-DSA-65 (a utility; inside the worker itself keys
+are kept by wallet_store).
 
-The private key is 32 random bytes (seed), the public key is Ed25519, and
-pubkey_hash is a bech32 address (dft1...): sha256("cp2k-addr-v1|" + key) plus
-a checksum.
+The private key is 32 random bytes (seed); the PQ seed is derived from it, so
+pubkey_hash is a payable hybrid address (dft1..., 33-byte payload).
 """
 
 import secrets
 
 from ..protocol import crypto
+from ..protocol import pq as pq_sig
 
 
 def make_identity(name: str) -> dict:
@@ -19,11 +19,15 @@ def make_identity(name: str) -> dict:
         raise ValueError("worker name must not be empty")
     seed = secrets.token_bytes(32)
     public = crypto.public_key_from_seed(seed)
+    pq_seed = pq_sig.seed_from_ed25519(seed)
+    pq_public = pq_sig.public_from_seed(pq_seed)
     return {
         "name": name,
         "private_key": seed.hex(),
         "public_key": public.hex(),
-        "pubkey_hash": crypto.address_from_public(public),
+        "pq_private_key": pq_seed.hex(),
+        "pq_public_key": pq_public.hex(),
+        "pubkey_hash": crypto.address_v2_from_keys(public, pq_public),
     }
 
 

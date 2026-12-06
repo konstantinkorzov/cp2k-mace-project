@@ -6,7 +6,7 @@ field `system`), and every chain of the same element shares it. The identity is
 the `block_id` of block 1 - the hash of the very block that defines the chain
 (diameter, chemistry, nonce, time). Block 1 carries `ZERO_HASH` in its
 `chain_id` field (it cannot know its own hash); every later header repeats the
-identity, and every transaction body carries it too (tx v6, the forkid), so a
+identity, and every transaction body carries it too (the forkid), so a
 transfer signed on one chain is invalid on another even when both compute Cu
 (audit 6e0b05f, M-01: two chains of Cu accepted each other's signatures).
 

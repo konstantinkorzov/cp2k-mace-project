@@ -56,9 +56,9 @@ import re
 # v24 (2026-12-04): the chain identity is the `block_id` of block 1, not a
 # random field. Block 1 carries zeros in `chain_id` (it cannot know its own
 # hash); every later block repeats the identity, every transaction body carries
-# it (forkid, tx v6). Nothing is generated or configured: two independently
+# it (the forkid). Nothing is generated or configured: two independently
 # started chains differ because their block 1 differs (nonce, time).
-BLOCK_VERSION = 24
+BLOCK_VERSION = 25
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -106,7 +106,7 @@ MAX_OUTPUT_VALUE = 10 ** 15
 # the chain's data, so no operator sets it; a transfer is valid only on the
 # chain whose block 1 hashes to it (EIP-155-style). The genesis coinbase has no
 # `chain_id`: block 1 cannot know its own hash.
-TX_VERSION = 6
+TX_VERSION = 7
 # m_of_n: maximum number of keys and maximum nesting depth for timelock.
 POLICY_MAX_KEYS = 15
 POLICY_MAX_DEPTH = 4

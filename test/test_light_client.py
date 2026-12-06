@@ -35,9 +35,11 @@ def check(name, ok, extra=""):
 
 
 def build_chain(element_dir, count=2):
+    from dftnet.protocol import pq
     seed_key = bytes(range(32))
     pub = crypto.public_key_from_seed(seed_key)
-    addr = crypto.address_from_public(pub)
+    pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed_key))
+    addr = crypto.address_v2_from_keys(pub, pq_pub)
     blobs = {}
     for _ in range(count):
         seq = chain.next_seq(element_dir)

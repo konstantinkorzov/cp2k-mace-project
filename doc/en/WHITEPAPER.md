@@ -144,10 +144,9 @@ reference and the hash.
 
 ### 5.1.1 Hybrid signatures: the hybrid address and the `pq` field
 
-A wallet address may commit to **two** keys: Ed25519 and ML-DSA-65
-(FIPS 204). A plain address is 32 bytes `sha256("cp2k-addr-v1"|ed)` (62 characters);
-a hybrid address is 33 bytes `0x02 || sha256("cp2k-addr-v2"|ed|pq)` (63 characters).
-Spending a hybrid output needs both signatures: Ed25519 in the `witness`
+A wallet address commits to **two** keys: Ed25519 and ML-DSA-65 (FIPS 204).
+It is 33 bytes `0x02 || sha256("cp2k-addr-v2"|ed|pq)`, 63 characters.
+Spending an output needs both signatures: Ed25519 in the `witness`
 and one `{"key","signature"}` entry in the transaction field `pq` - an ML-DSA-65
 signature (1952 and 3309 bytes) over the `txid` bytes.
 
@@ -159,8 +158,8 @@ key; an entry that answers no spent output is rejected, and the list is capped a
 independent of the participants: spending it needs the m Ed25519 signatures and
 one entry with that key.
 
-outputs to a plain address (32 bytes) keep the Ed25519-only rule, so one chain holds both
-kinds. Exact rules, reason codes and vectors: [FORMAT](FORMAT.md).
+All payout outputs use such an address. Exact rules, reason codes and vectors:
+[FORMAT](FORMAT.md).
 
 ### 5.2 Seed and the reproduction rule
 
@@ -352,7 +351,7 @@ An output is `{value, policy}`, where `policy` is a small descriptor with these 
 
 | policy | Who can spend |
 |---|---|
-| `{"type":"p2pkh","address":"dft1..."}` | the private key owner (a bech32 address: plain or hybrid) |
+| `{"type":"p2pkh","address":"dft1..."}` | the owner of the Ed25519 + ML-DSA-65 pair (a bech32 address) |
 | `{"type":"m_of_n","m":2,"keys":["<key hex>", ...]}` (may carry `pq_sha256`) | m signatures out of n (n <= 15) |
 | `{"type":"timelock","not_before":H,"inner":<policy>}` | via `inner`, but not before height H |
 | `{"type":"hashlock","hash":"<sha256>","inner":<policy>}` | knows the preimage (32 bytes) and passes `inner` |
@@ -455,7 +454,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 24 |
+| `BLOCK_VERSION` | 25 |
 | `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |

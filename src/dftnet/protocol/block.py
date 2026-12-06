@@ -591,7 +591,7 @@ def pq_needs(policy, inp: dict, ed_public: bytes | None) -> list[dict]:
     """PQ requirements of the SATISFIED path of one spent output.
 
     Two kinds:
-      * {"kind": "address", "address": v2, "ed": ed_pub} - a v2 p2pkh; the
+      * {"kind": "address", "address": hybrid, "ed": ed_pub} - a p2pkh; the
         address commits to both keys, so the pair answers "which PQ key";
       * {"kind": "policy", "commit": 32 bytes} - an m-of-n policy with its own
         PQ key (`pq_sha256`): the key belongs to the policy, not to a participant.

@@ -183,10 +183,12 @@ def seal_seed(address: str, seed: bytes) -> None:
 
 
 def add_explicit_key(doc: dict, mkey: bytes, *, address: str, public_key: str,
-                     seed: bytes, created_at: str | None = None) -> dict:
+                     seed: bytes, pq_public_key: str | None = None,
+                     created_at: str | None = None) -> dict:
     """Store a seed that does not come from the HD chain (migration/import)."""
     seal_seed(address, seed)
     entry = {"address": str(address), "public_key": str(public_key),
+             "pq_public_key": str(pq_public_key or ""),
              "created_at": created_at or _now(),
              "seed": _seal(mkey, _seed_aad(address), seed)}
     keys = doc.setdefault("keys", [])
@@ -207,6 +209,7 @@ def explicit_seed(doc: dict, mkey: bytes, address: str) -> bytes | None:
 def explicit_keys(doc: dict) -> list[dict]:
     """Public part of the explicit keys (no seeds)."""
     return [{"address": k["address"], "public_key": k.get("public_key", ""),
+             "pq_public_key": k.get("pq_public_key", ""),
              "created_at": k.get("created_at", ""), "hd_index": None}
             for k in doc.get("keys") or []]
 

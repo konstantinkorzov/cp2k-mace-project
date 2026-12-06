@@ -11,7 +11,7 @@
   },
   "chain_id": {
     "value": "",
-    "help": "Identity of this chain: the block_id of block 1 (protocol v24, audit 6e0b05f M-01). Empty (default) - nothing is configured: block 1 defines the identity itself (its nonce and time make it unique), the hash is repeated in every header and carried by every transaction as the forkid, and a node follows the chain with the most work - a chain with another genesis is just another branch. Set it to 64 hex to PIN a private network: a node pointed at another chain refuses it instead of switching."
+    "help": "Identity of this chain: the block_id of block 1 (audit 6e0b05f M-01). Empty (default) - nothing is configured: block 1 defines the identity itself (its nonce and time make it unique), the hash is repeated in every header and carried by every transaction as the forkid, and a node follows the chain with the most work - a chain with another genesis is just another branch. Set it to 64 hex to PIN a private network: a node pointed at another chain refuses it instead of switching."
   },
   "language": {
     "value": "en",

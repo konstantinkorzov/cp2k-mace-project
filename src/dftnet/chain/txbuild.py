@@ -20,7 +20,7 @@ from ..protocol.consensus import (
     MAX_INPUTS_PER_TX,
     REWARD_VALUE,
 )
-from ..protocol.crypto import address_from_public, verify  # noqa: F401
+from ..protocol.crypto import key_id_from_public, verify  # noqa: F401
 from ..protocol.hashing import txid_of
 from ..protocol.tx import (  # noqa: F401 - the last three feed dftnet.chain
     _policy_or_legacy,
@@ -92,7 +92,7 @@ def _witness_for(policy: dict, signer, msg: bytes, addresses: set[str],
             try:
                 key = str(key).lower()
                 raw = bytes.fromhex(key)
-                addr = crypto.address_from_public(raw)
+                addr = crypto.key_id_from_public(raw)
             except (ValueError, TypeError):
                 continue
             if hasattr(signer, "address_for_public"):
@@ -122,8 +122,8 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
     tid = txid_of(tx)
     msg = bytes.fromhex(tid)
     have = signer.addresses() if hasattr(signer, "addresses") else set()
-    if hasattr(signer, "legacy_addresses"):
-        have = set(have) | set(signer.legacy_addresses())
+    if hasattr(signer, "key_ids"):
+        have = set(have) | set(signer.key_ids())
     for i in tx.get("inputs", []):
         if "coinbase" in i:
             continue
@@ -293,11 +293,11 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
     """Builds and signs a transfer from the wallet addresses (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
     change = wallet.latest_key()["address"]
-    # Policies built from public keys (m-of-n) live in the v1 address space:
-    # the wallet must see those outputs too, not only its hybrid addresses.
+    # m-of-n outputs are identified by their participant keys, not by a payout
+    # address: the wallet must see those outputs too.
     from_addresses = set(wallet.addresses())
-    if hasattr(wallet, "legacy_addresses"):
-        from_addresses |= wallet.legacy_addresses()
+    if hasattr(wallet, "key_ids"):
+        from_addresses |= wallet.key_ids()
     tx = build_transfer(element_dir, from_addresses, to_address, change,
                         value=value, confirmations=confirmations,
                         height=height, fee=fee, exclude=exclude,
