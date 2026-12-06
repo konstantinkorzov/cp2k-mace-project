@@ -527,7 +527,7 @@ function fillDirSelects(dirs) {
   if (!dirs.length) {
     $('#cp2k-dir').innerHTML = '<option value="">results</option>';
   }
-  fillWalletRoots(dirs);
+  fillWalletMasters();
 }
 
 function renderMasters(all, alive, external) {
@@ -741,7 +741,7 @@ function walletPrompt(title, hint, submit) {
   }
   // Names of existing wallets as a hint; the field stays free text (another
   // results directory, an imported wallet).
-  api('/api/wallet/list', { resultsRoot: $('#wal-root') ? ($('#wal-root').value || null) : null })
+  api('/api/wallet/list', { resultsRoot: walletRootValue() })
     .then((data) => {
       const dl = $('#wm-names');
       dl.innerHTML = '';
@@ -1022,10 +1022,6 @@ function buildWalletTab() {
           </div>
           <div class="row">
             <div>
-              <label>${t('Results directory')}</label>
-              <select id="wal-root"></select>
-            </div>
-            <div>
               <label>${t('System (element)')}</label>
               <select id="wal-chain"></select>
             </div>
@@ -1101,10 +1097,6 @@ function buildWalletTab() {
   $('#wal-send').addEventListener('click', sendCoins);
   $('#wal-conf-save').addEventListener('click', saveConfirmations);
   $('#wal-chain').addEventListener('change', () => { if (walletState) refreshWallet(); });
-  $('#wal-root').addEventListener('change', () => {
-    refreshChains();
-    refreshWalletNames(['wal-name'], $('#wal-root').value || null);
-  });
 
   $('#wal-content').addEventListener('click', async (ev) => {
     const add = ev.target.closest('[data-newkey]');
@@ -1150,7 +1142,7 @@ async function openWallet() {
   msg.textContent = t('reading...');
   const data = await api('/api/wallet/info', {
     name, password,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1180,7 +1172,7 @@ async function createWallet() {
   box.textContent = t('creating...');
   const r = await api('/api/wallet/create', {
     name, password,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
   });
   if (!r.ok) {
     box.innerHTML = `<span class="err">${esc(r.error || t('could not create'))}</span>`;
@@ -1190,7 +1182,7 @@ async function createWallet() {
   document.getElementById('wal-new-name').value = '';
   document.getElementById('wal-new-pass').value = '';
   await refreshWalletNames(['wal-name'],
-                           document.getElementById('wal-root').value || null);
+                           walletRootValue());
   document.getElementById('wal-name').value = r.name;
   document.getElementById('wal-password').value = password;
   openWallet();
@@ -1272,7 +1264,7 @@ async function showTxDetails(txid) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
   const data = await api('/api/wallet/tx', {
-    txid, resultsRoot: document.getElementById('wal-root').value || null,
+    txid, resultsRoot: walletRootValue(),
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1324,7 +1316,7 @@ async function refreshWallet() {
   const data = await api('/api/wallet/info', {
     name: document.getElementById('wal-name').value,
     password: document.getElementById('wal-password').value,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1364,7 +1356,7 @@ async function newAddress() {
   msg.textContent = t('generating an address...');
   const r = await api('/api/wallet/newkey', {
     name, password,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
   });
   if (r.ok) {
     msg.innerHTML = `<span class="ok">${t('new address:')} <span class="mono">${esc(r.address)}</span></span>`;
@@ -1383,7 +1375,7 @@ async function changePassword() {
   if (!newPassword) return;
   const r = await api('/api/wallet/passwd', {
     name, password, newPassword,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
   });
   msg.innerHTML = r.ok
     ? `<span class="ok">${t('wallet "{name}" password changed - update the password field', { name: esc(r.name) })}</span>`
@@ -1427,7 +1419,7 @@ async function sendCoins() {
   msg.textContent = t('sending...');
   const r = await api('/api/wallet/send', {
     name, password, to, amount: amountText, fee: feeText,
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1450,7 +1442,7 @@ async function refreshChains() {
   const sel = document.getElementById('wal-chain');
   if (!sel) return;
   const data = await api('/api/wallet/chains', {
-    resultsRoot: document.getElementById('wal-root').value || null,
+    resultsRoot: walletRootValue(),
   });
   if (!data.ok) {
     sel.innerHTML = '<option value="">' + t('no chains') + '</option>';
@@ -1482,6 +1474,12 @@ function applyChains(chains, current) {
   if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
 }
 
+function walletRootValue() {
+  // The wallet root is not a choice in the panel: wallets live in the main
+  // results directory (the first one the panel finds).
+  return (overview.dirs && overview.dirs[0]) || null;
+}
+
 function walletMasters() {
   const urls = [
     ...overview.masters.map((m) => `http://127.0.0.1:${m.port}`),
@@ -1491,14 +1489,7 @@ function walletMasters() {
   return [...new Set(urls.map((u) => String(u).replace(/\/+$/, '')).filter(Boolean))];
 }
 
-function fillWalletRoots(dirs) {
-  const sel = document.getElementById('wal-root');
-  if (sel) {
-    const cur = sel.value;
-    sel.innerHTML = dirs.map((d) =>
-      `<option value="${esc(d)}">${esc(d.replace(overview.root + '/', ''))}</option>`).join('');
-    if (cur) sel.value = cur;
-  }
+function fillWalletMasters() {
   // master list for sending tx: own ones + discovered outside the panel
   const box = document.getElementById('wal-masters');
   if (box) {
@@ -1995,10 +1986,9 @@ fillDirSelects = function (dirs) {
 };
 
 refreshOverview().then(() => {
-  fillWalletRoots(overview.dirs);
-  $('#wal-root').value = overview.dirs[0] || '';
+  fillWalletMasters();
   refreshChains();
-  refreshWalletNames(['wal-name'], $('#wal-root').value || null);
+  refreshWalletNames(['wal-name'], walletRootValue());
   loadElements();
 });
 
