@@ -65,7 +65,7 @@ dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 ```
 
-The transaction body carries `version` (=`TX_VERSION` = 6) and `chain_id` (the
+The transaction body carries `version` and `chain_id` (the
 forkid: the `block_id` of block 1, 64 hex), and a coinbase also carries
 `height`. Both `version` and `chain_id` are part of `txid` and of the signature.
 The genesis coinbase carries no `chain_id` (block 1 cannot know its own hash).
@@ -78,7 +78,7 @@ the identity, every later header repeats it and every body carries it (the
 forkid, EIP-155-style). A signature therefore belongs to exactly one chain,
 and two independently started chains differ because their block 1 differs
 (nonce, time) - nothing is configured. An element name in `chain_id` is
-refused, and so is a transaction whose `version` differs from `TX_VERSION`.
+refused, and so is a transaction whose `version` is not the current one.
 
 Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
 `m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
@@ -108,16 +108,16 @@ length 62:
 A typo in one or two characters breaks the checksum and is rejected before
 sending; a 64-hex address is invalid.
 
-A `p2pkh` may also pay to a **v2 address** with a 33-byte payload,
+A `p2pkh` may also pay to a **hybrid address** with a 33-byte payload,
 committing to both keys:
 
 ```
 address = bech32( hrp="dft", data = 0x02 + sha256("cp2k-addr-v2" + ed25519_public + ml_dsa_65_public) )
 ```
 
-33 bytes -> 53 data characters + 6 checksum, 63 characters in total (a v1
+33 bytes -> 53 data characters + 6 checksum, 63 characters in total (a plain
 address is 62); the same `dft1...` pattern of 58-59 data characters covers both.
-Spending it needs both signatures (see below); v1 addresses (32-byte payload,
+Spending it needs both signatures (see below); plain addresses (32-byte payload,
 Ed25519 only) keep their rules.
 
 ## Examples (reference vectors)
@@ -162,21 +162,21 @@ its authenticity comes from the address, which commits to both keys.
 
 The rule, checked by `validate_tx` and by the block gate:
 
-1. for every spent output whose policy is `p2pkh` with a v2 address, the
+1. for every spent output whose policy is `p2pkh` with a hybrid address, the
    satisfied path (the p2pkh itself, the inner of a timelock/hashlock, or the
    chosen branch of an `or`) must be answered by exactly one entry whose key
    makes that address together with the witness Ed25519 key
    (`address_v2_from_keys(ed, pq) == address`) and whose signature verifies;
 2. an entry that answers no spent output is rejected - the list is not free
    space;
-3. a v1 address needs no PQ part (Ed25519 only).
+3. a plain address needs no PQ part (Ed25519 only).
 
 An `m_of_n` policy may carry `"pq_sha256": <64 hex>`: one PQ key **of the
 policy**, independent of the participants. The key is the coordinator's
 (deterministic from the coordinator wallet's master seed and the canonical
 policy without `pq_sha256`), and spending such an output needs the m Ed25519
 signatures **and** one `pq` entry whose key hashes to `pq_sha256`. Without the
-field the policy stays v1 (Ed25519 only).
+field the policy stays Ed25519-only.
 
 Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
 carry at most 8 such addresses, which stays inside the 512 KiB limit of one
@@ -184,8 +184,7 @@ tx-*.json.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 24, `TX_VERSION` = 6,
-`GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 24, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
@@ -288,7 +287,7 @@ just another branch from height 0 (the most-work selection).
 
 ### 2. `chain_id` in the transaction
 
-The body carries the same value (`TX_VERSION = 6`), so it is part of `txid` and
+The body carries the same value, so it is part of `txid` and
 of the signature. Every transaction of a block must carry that block's id; a
 missing or foreign id makes the block invalid. The genesis coinbase is the one
 exception: it cannot know the hash, so it carries none; every other coinbase

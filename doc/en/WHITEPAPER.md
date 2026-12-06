@@ -142,12 +142,12 @@ fingerprint and the method parameters. The density file is not put into the bloc
 stored once in `blobs/<sha256>.wfn` (content-addressed storage), the header keeps only a
 reference and the hash.
 
-### 5.1.1 Hybrid signatures: the v2 address and the `pq` field
+### 5.1.1 Hybrid signatures: the hybrid address and the `pq` field
 
 A wallet address may commit to **two** keys: Ed25519 and ML-DSA-65
-(FIPS 204). A v1 address is 32 bytes `sha256("cp2k-addr-v1"|ed)` (62 characters);
-a v2 address is 33 bytes `0x02 || sha256("cp2k-addr-v2"|ed|pq)` (63 characters).
-Spending a v2 output needs both signatures: Ed25519 in the `witness`
+(FIPS 204). A plain address is 32 bytes `sha256("cp2k-addr-v1"|ed)` (62 characters);
+a hybrid address is 33 bytes `0x02 || sha256("cp2k-addr-v2"|ed|pq)` (63 characters).
+Spending a hybrid output needs both signatures: Ed25519 in the `witness`
 and one `{"key","signature"}` entry in the transaction field `pq` - an ML-DSA-65
 signature (1952 and 3309 bytes) over the `txid` bytes.
 
@@ -159,7 +159,7 @@ key; an entry that answers no spent output is rejected, and the list is capped a
 independent of the participants: spending it needs the m Ed25519 signatures and
 one entry with that key.
 
-v1 outputs (32-byte address) keep the Ed25519-only rule, so one chain holds both
+outputs to a plain address (32 bytes) keep the Ed25519-only rule, so one chain holds both
 kinds. Exact rules, reason codes and vectors: [FORMAT](FORMAT.md).
 
 ### 5.2 Seed and the reproduction rule
@@ -345,14 +345,14 @@ refused.
 
 ### 9.1 Policy outputs
 
-The `version` field in the body is mandatory (`TX_VERSION = 6`) and is part of `txid`:
+The `version` field in the body is mandatory and is part of `txid`:
 two formats of one payment cannot give one txid.
 
 An output is `{value, policy}`, where `policy` is a small descriptor with these types:
 
 | policy | Who can spend |
 |---|---|
-| `{"type":"p2pkh","address":"dft1..."}` | the private key owner (a bech32 address, v1 or v2) |
+| `{"type":"p2pkh","address":"dft1..."}` | the private key owner (a bech32 address: plain or hybrid) |
 | `{"type":"m_of_n","m":2,"keys":["<key hex>", ...]}` (may carry `pq_sha256`) | m signatures out of n (n <= 15) |
 | `{"type":"timelock","not_before":H,"inner":<policy>}` | via `inner`, but not before height H |
 | `{"type":"hashlock","hash":"<sha256>","inner":<policy>}` | knows the preimage (32 bytes) and passes `inner` |
@@ -456,7 +456,6 @@ masters produce blocks of different sizes at one height.
 | Constant | Value |
 |---|---|
 | `BLOCK_VERSION` | 24 |
-| `TX_VERSION` | 6 (the body carries the forkid `chain_id`; `pq` is witness data) |
 | `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |
