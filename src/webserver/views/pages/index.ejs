@@ -313,6 +313,9 @@
           <%= T("This file belongs to the worker alone: the master's config.json is not read here and is not changed. Changes apply on the next worker start.") %>
         </p>
         <div id="cfg-worker" class="cfg-form"><span class="muted"><%= T("open the block to read") %></span></div>
+        <p class="muted" style="margin:8px 0 0">
+          <%= T("Advanced settings - CP2K command, CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.") %>
+        </p>
         <div class="actions">
           <button class="btn" id="cfg-worker-save"><%= T("Save") %></button>
           <button class="btn secondary" id="cfg-worker-reload"><%= T("Reload") %></button>
@@ -1461,7 +1464,7 @@ function applyChains(chains, current) {
   // composite systems from config.json).
   const sel = document.getElementById('wal-chain');
   if (!sel) return;
-  const keep = sel.value || current || '';
+  const keep = sel.value || current || 'Cu';
   const byName = new Map((chains || []).map((c) => [c.name, c]));
   const rows = [];
   for (const el of ELEMENT_LIST) {
@@ -1879,6 +1882,9 @@ const WORKER_META = {
   },
 };
 
+// Advanced worker settings: no controls here, they are edited in src/worker.json.
+const HIDDEN_WORKER = new Set(['cp2k.command', 'cp2k.data_dir', 'results_dir']);
+
 function workerField(path, value) {
   const meta = WORKER_META[path] || {};
   const label = meta.label || humanize(path);
@@ -1917,9 +1923,10 @@ async function loadWorkerForm() {
   const cp2k = cfg.cp2k && typeof cfg.cp2k === 'object' ? cfg.cp2k : {};
   let html = `<div class="cfg-section"><h3>${esc(t('Execution'))}</h3>`
     + `<div class="muted">${esc(t('How CP2K runs on THIS worker. Not consensus and never used by the master.'))}</div>`
-    + Object.keys(cp2k).map((k) => workerField('cp2k.' + k, cp2k[k])).join('')
+    + Object.keys(cp2k).filter((k) => !HIDDEN_WORKER.has('cp2k.' + k))
+      .map((k) => workerField('cp2k.' + k, cp2k[k])).join('')
     + '</div>';
-  const keys = Object.keys(cfg).filter((k) => k !== 'cp2k');
+  const keys = Object.keys(cfg).filter((k) => k !== 'cp2k' && !HIDDEN_WORKER.has(k));
   if (keys.length) {
     html += `<div class="cfg-section"><h3>${esc(t('Worker'))}</h3>`
       + keys.map((k) => workerField(k, cfg[k])).join('') + '</div>';
@@ -2012,6 +2019,7 @@ async function loadElements() {
   if (mace) {
     mace.innerHTML = ELEMENT_LIST.map((el) =>
       `<option value="${esc(el.symbol)}">${esc(el.name)} (${esc(el.symbol)})</option>`).join('');
+    if ([...mace.options].some((o) => o.value === 'Cu')) mace.value = 'Cu';
   }
   if (walletState && walletState.chains) {
     applyChains(walletState.chains, walletState.element);

@@ -471,5 +471,6 @@
   "Wallet policy: how many blocks before new coins can be spent. Consensus maturity is 1 block.": "Политика кошелька: через сколько блоков новые монеты можно тратить. Консенсусная зрелость — 1 блок.",
   "confirmations must be a non-negative integer": "число подтверждений должно быть целым и неотрицательным",
   "Wallet confirmations": "Подтверждения кошелька",
-  "How many blocks a received transfer waits before the wallet spends it. Coinbase rewards mature by consensus after 1 block; the master accepts any transaction valid by consensus.": "Через сколько блоков полученный перевод станет доступен кошельку. Награда coinbase созревает по консенсусу за 1 блок; мастер принимает любую валидную по консенсусу транзакцию."
+  "How many blocks a received transfer waits before the wallet spends it. Coinbase rewards mature by consensus after 1 block; the master accepts any transaction valid by consensus.": "Через сколько блоков полученный перевод станет доступен кошельку. Награда coinbase созревает по консенсусу за 1 блок; мастер принимает любую валидную по консенсусу транзакцию.",
+  "Advanced settings - CP2K command, CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.": "Дополнительные настройки — CP2K command, CP2K data directory и Results directory — здесь не показываются: их вводят вручную в src/worker.json (корень проекта). Воркер читает файл при следующем запуске; переменная CP2K_CMD важнее файла."
 }
