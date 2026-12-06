@@ -120,6 +120,7 @@ exports.handle = function (app) {
     app.post('/api/wallet/passwd', onWalletPasswd);
     app.post('/api/wallet/newkey', onWalletNewKey);
     app.post('/api/wallet/tx', onWalletTx);
+    app.post('/api/wallet/confirmations', onWalletConfirmations);
 
     // MACE
     app.post('/api/mace/run', onMaceRun);
@@ -362,6 +363,38 @@ function walletRoot(body) {
     const abs = path.resolve(raw);
     if (!isInsideRoot(abs)) throw new Error('the results directory must be inside the project');
     return abs;
+}
+
+function onWalletConfirmations(req, res) {
+    // Wallet policy, not a master setting: how many blocks must pass before a
+    // coinbase output can be spent. Consensus maturity is COINBASE_MATURITY = 1;
+    // this only decides what the wallet and the master's mempool offer.
+    try {
+        const body = req.body || {};
+        const value = Number(body.value);
+        if (!Number.isInteger(value) || value < 0) {
+            return bad(res, 400, 'confirmations must be a non-negative integer');
+        }
+        const target = global.paths.CONFIG_PATH;
+        const current = _readJsonFile(target, {});
+        const entry = current.coinbase_confirmations;
+        const help = (entry && typeof entry === 'object' && entry.help)
+            ? entry.help
+            : 'Wallet policy: how many blocks before a coinbase output is '
+              + 'available for regular transfers.';
+        current.coinbase_confirmations = { value, help };
+        let owner = null;
+        try { owner = fs.statSync(target); } catch (e) { owner = null; }
+        const tmp = target + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(current, null, 2) + '\n', 'utf8');
+        if (owner) {
+            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
+        }
+        fs.renameSync(tmp, target);
+        res.json({ ok: true, value });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
 }
 
 async function onWalletInfo(req, res) {

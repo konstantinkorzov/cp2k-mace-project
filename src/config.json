@@ -10,7 +10,7 @@
     "help": "What we compute: name is the system name (results/<name> directory, header field), composition is the formula unit, atom_diameter is the atom diameter (A); min_dist = diameter, max_dist = 2*diameter. Examples: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Every element must exist in PSEUDOPOTENTIALS (src/cp2k_runner.py)."
   },
   "language": {
-    "value": "ru",
+    "value": "en",
     "help": "User-facing language: en or ru. Reads src/locales/<lang>.json for translations; missing keys fall back to English. The panel also stores the choice in the lang cookie; CP2K_LANG overrides this file."
   },
   "charge": {
@@ -43,7 +43,7 @@
   },
   "coinbase_confirmations": {
     "value": 5,
-    "help": "How many blocks must pass before a coinbase output becomes available for REGULAR transfers (default 5). This is a wallet setting: python3 src/wallet/wallet.py --set-confirmations N. IMPORTANT: coinbase maturity inside a block is consensus (COINBASE_MATURITY = 1 in src/dftnet/protocol/consensus.py); this key does NOT change it."
+    "help": "Wallet policy: how many blocks must pass before a coinbase output can be spent by a regular transfer (default 5). Set it on the Wallet tab or with `python3 src/wallet/wallet.py --set-confirmations N`. Consensus maturity inside a block is COINBASE_MATURITY = 1 and this key does NOT change it."
   },
   "cluster": {
     "value": {

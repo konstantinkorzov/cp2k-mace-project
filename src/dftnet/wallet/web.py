@@ -210,6 +210,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
         totals["total"] = totals["available"] + totals["pending"]
 
     return {"ok": True, "root": root, "element": element, "height": tip,
+            "confirmations": int(confirmations),
             "wallet": {
                 "name": wallet.name,
                 "addresses": [{"address": k["address"],

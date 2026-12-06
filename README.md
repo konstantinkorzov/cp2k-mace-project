@@ -814,7 +814,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
-| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`); 5 by default |
+| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: the Wallet tab or `wallet.py --set-confirmations N`); 5 by default |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are

@@ -1031,6 +1031,14 @@ function buildWalletTab() {
             <button class="btn" id="wal-open">${t('Open')}</button>
             <span class="muted" id="wal-msg"></span>
           </div>
+          <div class="row" id="wal-conf-row" style="display:none;margin-top:10px">
+            <div>
+              <label>${t('Coinbase confirmations')}</label>
+              <input type="number" id="wal-confirmations" min="0" step="1" />
+              <div class="muted">${t('Wallet policy: how many blocks before new coins can be spent. Consensus maturity is 1 block.')}</div>
+            </div>
+            <div style="flex:0 0 auto"><button class="btn secondary" id="wal-conf-save">${t('Save')}</button></div>
+          </div>
           <details style="margin-top:10px">
             <summary>${t('Create a wallet')}</summary>
             <div class="row" style="margin-top:8px">
@@ -1088,6 +1096,7 @@ function buildWalletTab() {
   $('#wal-create').addEventListener('click', createWallet);
   $('#wal-chpass').addEventListener('click', changePassword);
   $('#wal-send').addEventListener('click', sendCoins);
+  $('#wal-conf-save').addEventListener('click', saveConfirmations);
   $('#wal-chain').addEventListener('change', () => { if (walletState) refreshWallet(); });
   $('#wal-root').addEventListener('change', () => {
     refreshChains();
@@ -1145,6 +1154,8 @@ async function openWallet() {
   if (!data.ok) {
     walletState = null;
     document.getElementById('wal-send-card').style.display = 'none';
+    const confRowOff = document.getElementById('wal-conf-row');
+    if (confRowOff) confRowOff.style.display = 'none';
     document.getElementById('wal-content').innerHTML = '<span class="muted">' + t('wallet is not open') + '</span>';
     msg.innerHTML = `<span class="err">${esc(data.error || t('error'))}</span>`;
     return;
@@ -1319,11 +1330,21 @@ async function refreshWallet() {
     // The password changed (or another directory): the old wallet is no longer open.
     walletState = null;
     document.getElementById('wal-send-card').style.display = 'none';
+    const confRowOff = document.getElementById('wal-conf-row');
+    if (confRowOff) confRowOff.style.display = 'none';
     document.getElementById('wal-content').innerHTML = '<span class="muted">' + t('wallet is not open') + '</span>';
     if (msg) msg.innerHTML = `<span class="err">${esc(data.error || t('error'))}</span>`;
     return;
   }
   walletState = data;
+  const confRow = document.getElementById('wal-conf-row');
+  const confInput = document.getElementById('wal-confirmations');
+  if (confRow && confInput) {
+    confRow.style.display = 'flex';
+    if (document.activeElement !== confInput && data.confirmations != null) {
+      confInput.value = data.confirmations;
+    }
+  }
   if (data.chains) applyChains(data.chains, data.element);
   renderWallet(data);
   if (msg) {
@@ -1364,6 +1385,24 @@ async function changePassword() {
   msg.innerHTML = r.ok
     ? `<span class="ok">${t('wallet "{name}" password changed - update the password field', { name: esc(r.name) })}</span>`
     : `<span class="err">${esc(r.error)}</span>`;
+}
+
+async function saveConfirmations() {
+  const input = document.getElementById('wal-confirmations');
+  const msg = document.getElementById('wal-msg');
+  const value = Number(input.value);
+  if (!Number.isInteger(value) || value < 0) {
+    msg.innerHTML = `<span class="err">${esc(t('confirmations must be a non-negative integer'))}</span>`;
+    return;
+  }
+  msg.textContent = t('saving...');
+  const r = await api('/api/wallet/confirmations', { value });
+  if (r.ok) {
+    msg.innerHTML = `<span class="ok">${t('saved - it will apply on the next run')}</span>`;
+    refreshWallet();
+  } else {
+    msg.innerHTML = `<span class="err">${esc(r.error || t('not saved'))}</span>`;
+  }
 }
 
 async function sendCoins() {
@@ -1472,7 +1511,8 @@ function fillWalletRoots(dirs) {
 // The system block is set by the element preset above; composite systems are
 // edited in config.json. These settings stay out of the master tab: the element
 // preset and the chain data define them.
-const HIDDEN_IN_MASTER = ['system', 'charge', 'multiplicity'];
+const HIDDEN_IN_MASTER = ['system', 'charge', 'multiplicity',
+  'coinbase_confirmations'];  // wallet policy - edited on the Wallet tab
 const HIDDEN_CLUSTER = new Set([
   'cluster.execution.omp_threads',
 ]);
@@ -1512,11 +1552,6 @@ const CONFIG_META = {
   task_timeout_sec: {
     label: 'Task timeout, s',
     help: 'Hard limit on holding a task by a worker, seconds. Must exceed the CP2K timeout.',
-  },
-  coinbase_confirmations: {
-    label: 'Coinbase confirmations',
-    help: 'Wallet policy: how many blocks before a coinbase output is available for ' +
-      'regular transfers. Consensus maturity is COINBASE_MATURITY = 1.',
   },
 };
 
