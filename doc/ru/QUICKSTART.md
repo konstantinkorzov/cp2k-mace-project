@@ -107,6 +107,33 @@ docker exec -d cp2k-mace-cpu bash -c \
 Переменная действует только при создании администратора: если `results/webui.db`
 уже есть, пароль меняется на странице `/password`.
 
+### Остановить и перезапустить панель
+
+Панель — это Node-процесс внутри контейнера. `panel.sh` останавливает только его;
+мастера и воркеры, запущенные из панели, продолжают работать.
+
+```bash
+chmod +x panel.sh          # один раз
+./panel.sh stop
+./panel.sh start
+./panel.sh restart
+./panel.sh status
+./panel.sh logs 80
+```
+
+Без скрипта — те же команды:
+
+```bash
+docker exec cp2k-mace-cpu pkill -f "src/webserver/index.js"
+docker exec cp2k-mace-cpu bash -c \
+  "cd /workspace && (nohup node src/webserver/index.js >> results/panel.log 2>&1 &)"
+```
+
+`docker stop cp2k-mace-cpu` или `docker restart cp2k-mace-cpu` останавливает **весь
+контейнер**, включая мастеров и воркеров; используйте это, только если нужно
+остановить всё. После перезапуска панели сессия в браузере теряется (сессии живут
+в памяти панели): откройте <https://127.0.0.1:8443> и войдите снова.
+
 Проверка, что окружение в порядке (по желанию, внутри контейнера):
 `python3 test/check_project.py` → `FAIL=0`.
 
@@ -219,7 +246,7 @@ WORKER_PASSWORD='ваш-пароль-2' python3 src/worker/worker.py \
 | Мастер «молчит» минутами | это первый старт: `E_iso` + пробный прогон CP2K; смотрите лог мастера |
 | Воркер пишет `No work: busy` | мастер синхронизирует цепочку: подождите или укажите другой (уже синхронизированный) мастер |
 | `port is already allocated` | `./run.sh --port2 8002` (API) или `--port 8445` (панель) |
-| Панель не открывается | не запущен `node src/webserver/index.js` — см. шаг 3 |
+| Панель не открывается | `./panel.sh status`; запустите/перезапустите: `./panel.sh start` / `./panel.sh restart` — см. шаг 3 |
 
 ## 11. Куда дальше
 

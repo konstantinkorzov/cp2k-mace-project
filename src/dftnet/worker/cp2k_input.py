@@ -57,7 +57,7 @@ TEMPLATE = """&GLOBAL
     &XC
       &XC_FUNCTIONAL PBE
       &END XC_FUNCTIONAL
-    &END XC
+{vdw_block}    &END XC
     &POISSON
       POISSON_SOLVER WAVELET
       PERIODIC NONE
@@ -326,6 +326,33 @@ def _coords_block(coords, cfg, cell_size: float | None = None) -> str:
     )
 
 
+# D3(BJ) is consensus data: the block is built from CP2K_PROFILE, never from
+# a task/config string (the same reason profile numbers are validated: a raw
+# string could add arbitrary CP2K sections).
+def build_vdw_block() -> str:
+    """CP2K `&VDW_POTENTIAL` for the network's D3(BJ) correction ("" if off)."""
+    if not consensus.CP2K_PROFILE.get("dftd3"):
+        return ""
+    kind = str(consensus.CP2K_PROFILE.get("dftd3_type") or "DFTD3(BJ)")
+    if kind not in ("DFTD3", "DFTD3(BJ)"):
+        raise ValueError(f"dftd3_type: unsupported value {kind!r}")
+    reference = str(consensus.CP2K_PROFILE.get("dftd3_reference") or "PBE")
+    if not _KEYWORD_RE.match(reference):
+        raise ValueError(f"dftd3_reference: invalid value {reference!r}")
+    cutoff = _as_number("dftd3_r_cutoff",
+                        consensus.CP2K_PROFILE.get("dftd3_r_cutoff", 15.0))
+    return f"""      &VDW_POTENTIAL
+        POTENTIAL_TYPE PAIR_POTENTIAL
+        &PAIR_POTENTIAL
+          TYPE {kind}
+          PARAMETER_FILE_NAME dftd3.dat
+          REFERENCE_FUNCTIONAL {reference}
+          R_CUTOFF {cutoff:g}
+        &END PAIR_POTENTIAL
+      &END VDW_POTENTIAL
+"""
+
+
 def render_cp2k_input(
     project: str,
     coords,
@@ -404,6 +431,7 @@ def render_cp2k_input(
         kinds_block=kinds_block,
         charge_line=charge_line,
         multiplicity_line=multiplicity_line,
+        vdw_block=build_vdw_block(),
         element=element,
         potential=potential,
         diag_line=diag_line,
@@ -437,6 +465,10 @@ def check_data_files(chemistry: dict) -> list[str]:
     if not root:
         return []
     problems = []
+    if consensus.CP2K_PROFILE.get("dftd3"):
+        d3_path = os.path.join(root, "dftd3.dat")
+        if not os.path.exists(d3_path):
+            problems.append(f"dftd3.dat is not in the CP2K data directory {root}")
     basis_path = os.path.join(root, "BASIS_MOLOPT")
     pot_path = os.path.join(root, "GTH_POTENTIALS")
     basis_text = ""

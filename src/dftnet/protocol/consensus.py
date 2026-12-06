@@ -58,7 +58,12 @@ import re
 # hash); every later block repeats the identity, every transaction body carries
 # it (the forkid). Nothing is generated or configured: two independently
 # started chains differ because their block 1 differs (nonce, time).
-BLOCK_VERSION = 25
+# v26 (2026-12-06): the network profile is PBE-D3(BJ), not plain PBE.
+# Grimme D3 with Becke-Johnson damping is part of the consensus, so it is in
+# cp2k_params and block_id: a node that forgot dftd3.dat or used D3(zero) must
+# not compute "the same" block. The numbers change, so blocks of v25 are not
+# valid under v26 (there is no migration: the project is still in development).
+BLOCK_VERSION = 26
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -233,6 +238,14 @@ CP2K_PROFILE = {
     # truncated.
     "cell_padding_frac": 0.2,
     "cell_max_factor": 4.0,
+    # PBE is semilocal and has no long-range dispersion. D3(BJ) is part of
+    # the method, not a local option: the same functional reference, the same
+    # damping and the same pair cutoff must be on every node. `dftd3.dat`
+    # comes with CP2K (CP2K_DATA_DIR).
+    "dftd3": True,
+    "dftd3_type": "DFTD3(BJ)",
+    "dftd3_reference": "PBE",
+    "dftd3_r_cutoff": 15.0,
     "ot_minimizer": "DIIS",
     "ot_preconditioner": "FULL_SINGLE_INVERSE",
 }

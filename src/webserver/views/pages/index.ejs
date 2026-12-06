@@ -124,6 +124,14 @@
   details.card > summary .muted { font-weight: 400; font-size: 12px; }
   .cfg-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 16px; }
   @media (max-width: 900px) { .cfg-form { grid-template-columns: 1fr; } }
+  .cfg-section {
+    grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr;
+    gap: 10px 16px; border-top: 1px solid var(--line); padding-top: 10px;
+  }
+  @media (max-width: 900px) { .cfg-section { grid-template-columns: 1fr; } }
+  .cfg-section h3, .cfg-section h4, .cfg-section > .muted { grid-column: 1 / -1; margin: 0; }
+  .cfg-section h3 { font-size: 15px; }
+  .cfg-section h4 { font-size: 13px; color: var(--muted); }
   .cfg-field label { font-family: ui-monospace, Consolas, monospace; font-size: 12px; color: var(--ink); }
   .cfg-field .muted { margin-top: 2px; font-size: 11.5px; }
   .cfg-field.wide { grid-column: 1 / -1; }
@@ -1448,30 +1456,239 @@ function fillWalletRoots(dirs) {
 
 /* ==================== settings (src/config.json) ==================== */
 
-// These keys are not shown in the master settings: they are either set by the
-// master itself (port, confirmations) or are fine tuning for specific hardware
-// and a specific system - their place is src/config.json, not the panel.
-const HIDDEN_IN_MASTER = ['port', 'coinbase_confirmations', 'charge',
-  'multiplicity', 'cp2k_timeout_sec', 'task_timeout_sec',
-  'system'];   // the element is picked from the list above, composites - in config.json
+// The system block is set by the element preset above; composite systems are
+// edited in config.json. Everything else is a separate field below.
+const HIDDEN_IN_MASTER = ['system'];
 
-function configField(key, entry) {
+const CONFIG_META = {
+  chain_id: {
+    label: 'Chain ID (pin)',
+    help: 'Optional 64-hex pin of the chain identity (the block_id of block 1). ' +
+      'Leave it empty in normal use: the first block defines the chain. Set it ' +
+      'only to keep a private network from switching to another chain.',
+  },
+  language: {
+    label: 'Language',
+    help: 'Panel, master and worker language (en or ru). The choice is saved in ' +
+      'config.json and in the browser cookie; a running master picks it up on restart.',
+  },
+  charge: {
+    label: 'Charge',
+    help: 'Total charge of the system (0 = neutral). It is part of the block header.',
+  },
+  multiplicity: {
+    label: 'Multiplicity',
+    help: 'Spin multiplicity 2S+1. 0 = let CP2K choose from the electron parity.',
+  },
+  port: {
+    label: 'Port',
+    help: 'Default master HTTP port when --port is not given; the panel uses it for auto-start.',
+  },
+  peers: {
+    label: 'Peers (JSON list)',
+    help: 'URLs of other masters for chain sync, for example ' +
+      '["http://127.0.0.1:8001"]. Also --peer and MASTER_PEERS.',
+  },
+  verbose_cp2k: {
+    label: 'Verbose CP2K log',
+    help: 'Print key CP2K output lines in real time.',
+  },
+  cp2k_timeout_sec: {
+    label: 'CP2K timeout, s',
+    help: 'Timeout of one master verification run, seconds. Not a consensus parameter.',
+  },
+  task_timeout_sec: {
+    label: 'Task timeout, s',
+    help: 'Hard limit on holding a task by a worker, seconds. Must exceed the CP2K timeout.',
+  },
+  coinbase_confirmations: {
+    label: 'Coinbase confirmations',
+    help: 'Wallet policy: how many blocks before a coinbase output is available for ' +
+      'regular transfers. Consensus maturity is COINBASE_MATURITY = 1.',
+  },
+};
+
+const CLUSTER_META = {
+  limits: {
+    label: 'Limits',
+    help: 'How many workers and requests per hour this node accepts.',
+  },
+  execution: {
+    label: 'Execution',
+    help: 'MPI/OMP and CP2K logging for this node; never enters a block.',
+  },
+  'limits.max_registered_workers': {
+    label: 'Max registered workers',
+    help: 'How many workers the master keeps in memory. Raise it for a cluster (1000+).',
+  },
+  'limits.reg_limit_per_ip': {
+    label: 'Registrations per IP, /min',
+    help: 'Registration requests (challenge + register) per minute from one IP. ' +
+      'Behind NAT all nodes share one IP - raise it on a cluster.',
+  },
+  'limits.verify_max_concurrent': {
+    label: 'Concurrent verifications',
+    help: 'How many CP2K verifications run at once. 0 = auto: min(cores/8, RAM_GB/7).',
+  },
+  'limits.verify_quota_per_hour': {
+    label: 'Normal acceptances per worker, /h',
+    help: 'Hourly quota of normal acceptances per worker (its own tasks).',
+  },
+  'limits.ready_quota_per_hour': {
+    label: 'Ready acceptances per worker, /h',
+    help: 'Hourly quota of ready acceptances per worker (frames computed for another master).',
+  },
+  'limits.ready_quota_total_per_hour': {
+    label: 'Node acceptances, /h',
+    help: 'Hourly acceptance budget of the whole node (both paths) - the main CPU limiter.',
+  },
+  'limits.ready_quota_per_ip_per_hour': {
+    label: 'Acceptances per IP, /h',
+    help: 'Hourly acceptance quota per IP. 0 = unlimited (trusted network or one NAT).',
+  },
+  'limits.new_key_ready_per_hour': {
+    label: 'New-key ready, /h',
+    help: 'Ready acceptances per hour for a key without accepted work (Sybil budget).',
+  },
+  'limits.new_key_verify_per_hour': {
+    label: 'New-key normal, /h',
+    help: 'Normal acceptances per hour for a key without accepted work.',
+  },
+  'limits.new_key_total_per_hour': {
+    label: 'New-key node total, /h',
+    help: 'Total hourly budget of new keys on the node; the rest is reserved for keys with history.',
+  },
+  'limits.new_key_ip_per_hour': {
+    label: 'New-key per IP, /h',
+    help: 'Acceptances of new keys from one IP per hour.',
+  },
+  'limits.tx_submit_per_min': {
+    label: 'Transactions per IP, /min',
+    help: 'Transactions per minute accepted from one IP.',
+  },
+  'limits.sig_per_min': {
+    label: 'Signature checks per IP, /min',
+    help: 'Signature checks per minute from one IP; 0 disables the limit.',
+  },
+  'limits.chain_read_per_min': {
+    label: 'Chain reads per IP, /min',
+    help: 'Requests to /chain/block and /chain/blob per minute from one IP.',
+  },
+  'limits.peers_per_min': {
+    label: 'Peer requests per IP, /min',
+    help: 'Requests to /peers per minute from one IP.',
+  },
+  'execution.mpi_ranks': {
+    label: 'MPI ranks',
+    help: 'How many MPI ranks CP2K gets on THIS node (>1 means mpirun/srun). Local, not consensus.',
+  },
+  'execution.omp_threads': {
+    label: 'OMP threads',
+    help: 'OMP threads per rank; 0 = auto (cores / ranks). Local performance setting.',
+  },
+  'execution.print_level': {
+    label: 'CP2K print level',
+    help: 'CP2K log verbosity (LOW or DEBUG); affects log parsing and size.',
+  },
+  'execution.cp2k_timeout_sec': {
+    label: 'Worker CP2K timeout, s',
+    help: 'Timeout of one production CP2K run on the worker. Raise it for a slowly converging system.',
+  },
+  'execution.max_scf': {
+    label: 'Worker max SCF',
+    help: 'SCF step limit of the production run (default 200). The master verifies with 3 steps.',
+  },
+};
+
+function humanize(path) {
+  return String(path).split('.').pop().replace(/_/g, ' ');
+}
+
+const SYSTEM_META = {
+  name: {
+    label: 'System name',
+    help: 'Name of the system (results/<name> directory and header field). ' +
+      'Changing it starts another chain; for an element use the preset above.',
+  },
+  composition: {
+    label: 'Composition (JSON)',
+    help: 'Formula unit, for example {"Cu": 1} or {"Al": 2, "O": 3}. ' +
+      'Changing it starts another chain.',
+  },
+  atom_diameter: {
+    label: 'Atom diameter, A',
+    help: 'Nearest-neighbour distance used by the geometry generator; ' +
+      'min_dist = diameter, max_dist = 2*diameter. One value per chain.',
+  },
+};
+
+function metaFor(path) {
+  return CONFIG_META[path]
+    || SYSTEM_META[String(path).replace(/^system\./, '')]
+    || CLUSTER_META[String(path).replace(/^cluster\./, '')]
+    || {};
+}
+
+function configField(path, entry, fallbackHelp) {
   const wrapped = entry && typeof entry === 'object' && 'value' in entry;
   const value = wrapped ? entry.value : entry;
-  const help = wrapped ? (entry.help || '') : '';
+  const meta = metaFor(path);
+  const label = meta.label || humanize(path);
+  const help = meta.help || (wrapped ? (entry.help || '') : '') || fallbackHelp || '';
   const wide = (value !== null && typeof value === 'object') ? ' wide' : '';
   let control;
-  if (typeof value === 'boolean') {
-    control = `<label class="cfg-bool"><input type="checkbox" data-key="${esc(key)}" data-type="bool" ${value ? 'checked' : ''}/></label>`;
+  if (path === 'language') {
+    control = `<select data-key="${esc(path)}" data-type="string">`
+      + `<option value="en" ${value === 'en' ? 'selected' : ''}>${esc(t('English'))}</option>`
+      + `<option value="ru" ${value === 'ru' ? 'selected' : ''}>${esc(t('Russian'))}</option>`
+      + '</select>';
+  } else if (path === 'cluster.execution.print_level') {
+    control = `<select data-key="${esc(path)}" data-type="string">`
+      + ['LOW', 'DEBUG'].map((v) =>
+        `<option value="${v}" ${value === v ? 'selected' : ''}>${v}</option>`).join('')
+      + '</select>';
+  } else if (typeof value === 'boolean') {
+    control = `<label class="cfg-bool"><input type="checkbox" data-key="${esc(path)}" data-type="bool" ${value ? 'checked' : ''}/></label>`;
   } else if (typeof value === 'number') {
-    control = `<input type="number" step="any" data-key="${esc(key)}" data-type="number" value="${value}" />`;
+    control = `<input type="number" step="any" data-key="${esc(path)}" data-type="number" value="${value}" />`;
   } else if (typeof value === 'string') {
-    control = `<input type="text" data-key="${esc(key)}" data-type="string" value="${esc(value)}" />`;
+    control = `<input type="text" data-key="${esc(path)}" data-type="string" value="${esc(value)}" />`;
   } else {
-    control = `<textarea data-key="${esc(key)}" data-type="json">${esc(JSON.stringify(value, null, 2))}</textarea>`;
+    control = `<textarea data-key="${esc(path)}" data-type="json">${esc(JSON.stringify(value, null, 2))}</textarea>`;
   }
-  return `<div class="cfg-field${wide}"><label>${esc(key)}</label>${control}`
-    + (help ? `<div class="muted">${esc(help)}</div>` : '') + '</div>';
+  return `<div class="cfg-field${wide}"><label>${esc(t(label))}</label>${control}`
+    + (help ? `<div class="muted">${esc(t(help))}</div>` : '') + '</div>';
+}
+
+function clusterSection(cluster) {
+  const value = (cluster && cluster.value) || cluster || {};
+  const helps = value.help || {};
+  let html = `<div class="cfg-section"><h3>${esc(t('Cluster and execution'))}</h3>`
+    + `<div class="muted">${esc(t('Node policy: limits and CP2K execution. Not consensus; applies on the next master start.'))}</div>`;
+  for (const [groupName, title] of [['limits', 'Limits'], ['execution', 'Execution']]) {
+    const group = value[groupName];
+    if (!group || typeof group !== 'object') continue;
+    html += `<h4>${esc(t(title))}</h4>`;
+    html += Object.keys(group).map((key) =>
+      configField(`cluster.${groupName}.${key}`, group[key],
+        (helps[groupName] || {})[key] || '')).join('');
+  }
+  html += '</div>';
+  return html;
+}
+
+function systemSection(system) {
+  const value = (system && system.value) || system || {};
+  const helps = value.help || {};
+  let html = `<div class="cfg-section"><h3>${esc(t('System'))}</h3>`
+    + `<div class="muted">${esc(t('Changing the system starts another chain. For a simple element use the preset above; composite systems can be edited here.'))}</div>`;
+  for (const key of Object.keys(value)) {
+    if (key === 'help') continue;
+    html += configField(`system.${key}`, value[key],
+      (typeof helps === 'object' && helps[key]) || '');
+  }
+  html += '</div>';
+  return html;
 }
 
 async function loadConfigForm(which) {
@@ -1486,18 +1703,27 @@ async function loadConfigForm(which) {
   }
   const cfg = data.config || {};
   box.dataset.json = JSON.stringify(cfg);
-  const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k));
-  box.innerHTML = keys.map((k) => configField(k, cfg[k])).join('')
-    || '<span class="muted">' + t('no fields') + '</span>';
+  const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k) && k !== 'cluster');
+  let html = `<div class="cfg-section"><div class="muted">${esc(t('System (element, composition, diameter) is chosen in the element preset above; composite systems are edited in the system block of config.json.'))}</div></div>`;
+  if (cfg.system) html += systemSection(cfg.system);
+  html += keys.map((k) => configField(k, cfg[k])).join('');
+  if (cfg.cluster) html += clusterSection(cfg.cluster);
+  box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
   if (msg) msg.textContent = '';
 }
 
 async function saveConfigForm(which) {
   const box = document.getElementById('cfg-' + which);
   const msg = document.getElementById('cfg-' + which + '-msg');
+  const current = box.dataset.json ? JSON.parse(box.dataset.json) : {};
+  const system = current.system && current.system.value
+    ? JSON.parse(JSON.stringify(current.system.value)) : {};
+  const cluster = current.cluster && current.cluster.value
+    ? JSON.parse(JSON.stringify(current.cluster.value)) : {};
   const outgoing = {};
+  let languageChanged = null;
   for (const el of box.querySelectorAll('[data-key]')) {
-    const key = el.dataset.key;
+    const path = el.dataset.key;
     const type = el.dataset.type;
     let value;
     if (type === 'bool') {
@@ -1505,24 +1731,43 @@ async function saveConfigForm(which) {
     } else if (type === 'number') {
       value = Number(el.value);
       if (!Number.isFinite(value)) {
-        msg.innerHTML = `<span class="err">${esc(key)}: ${t('a number is required')}</span>`;
+        msg.innerHTML = `<span class="err">${esc(path)}: ${t('a number is required')}</span>`;
         return;
       }
     } else if (type === 'json') {
       try {
         value = JSON.parse(el.value);
       } catch (e) {
-        msg.innerHTML = `<span class="err">${esc(key)}: ${t('invalid JSON')}</span>`;
+        msg.innerHTML = `<span class="err">${esc(path)}: ${t('invalid JSON')}</span>`;
         return;
       }
     } else {
       value = el.value;
     }
-    outgoing[key] = { value };
+    if (path.startsWith('cluster.') || path.startsWith('system.')) {
+      const root = path.startsWith('cluster.') ? cluster : system;
+      const parts = path.split('.');
+      const start = path.startsWith('cluster.') ? 1 : 1;
+      let obj = root;
+      for (let i = start; i < parts.length - 1; i += 1) {
+        if (!obj[parts[i]] || typeof obj[parts[i]] !== 'object') obj[parts[i]] = {};
+        obj = obj[parts[i]];
+      }
+      obj[parts[parts.length - 1]] = value;
+    } else {
+      outgoing[path] = { value };
+      if (path === 'language') languageChanged = String(value);
+    }
   }
+  if (current.system) outgoing.system = { value: system };
+  if (current.cluster) outgoing.cluster = { value: cluster };
   msg.textContent = t('saving...');
   const r = await api('/api/config', { config: outgoing });
   if (r.ok) {
+    if (languageChanged && ['en', 'ru'].includes(languageChanged) && languageChanged !== LANG) {
+      window.location.href = '/lang/' + languageChanged;
+      return;
+    }
     msg.innerHTML = '<span class="ok">' + t('saved - it will apply on the next run') + '</span>';
     if (box.dataset.json) box.dataset.json = JSON.stringify(r.config || {});
   } else {
@@ -1541,6 +1786,7 @@ async function saveConfigForm(which) {
   document.getElementById('cfg-' + which + '-save')
     .addEventListener('click', () => saveConfigForm(which));
 });
+
 
 /* ==================== initialisation ==================== */
 

@@ -457,7 +457,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 25 |
+| `BLOCK_VERSION` | 26 |
 | `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |
@@ -467,7 +467,7 @@ masters produce blocks of different sizes at one height.
 | Geometry tolerance | 1e-6 A |
 | Peer comparison: E / gap / mag / dipole | 0.02 eV / 0.01 eV / 0.05 uB / 0.01 D |
 | `MIN_ATOM_DISTANCE_ANG` / `MIN_DIAMETER_ANG` | 0.5 A |
-| CP2K profile (`cutoff`, `rel_cutoff`, `eps_*`, `max_scf`, cell, solver) | consensus, checked at a peer |
+| CP2K profile (`cutoff`, `rel_cutoff`, `eps_*`, `max_scf`, cell, solver, **PBE-D3(BJ)**) | consensus, checked at a peer |
 | `chemistry` (basis, pseudopotential, valence) | consensus: in the header and `block_id`, one per chain |
 | `mpi_ranks`, `omp_threads`, `print_level` | **local node execution**, not written to the block |
 | `DIAMETER_DECIMALS` | 3 (string `"2.560"`, truncation) |

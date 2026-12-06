@@ -32,6 +32,7 @@ from dftnet.protocol.hashing import (
     geometry_seed,
     tx_root_of,  # noqa: E402
 )
+from dftnet.worker import cp2k_input  # noqa: E402
 
 RESULTS = []
 
@@ -237,9 +238,32 @@ def m01(tmp):
           "another chain" in raised, raised)
 
 
+def d3():
+    """v26: PBE-D3(BJ) is consensus data, not a local option."""
+    profile = consensus.CP2K_PROFILE
+    check("v26: the profile carries D3(BJ)",
+          profile.get("dftd3") is True
+          and profile.get("dftd3_type") == "DFTD3(BJ)"
+          and profile.get("dftd3_reference") == "PBE"
+          and profile.get("dftd3_r_cutoff") == 15.0,
+          {k: v for k, v in profile.items() if k.startswith("dftd3")})
+    check("v26: a different damping is a different profile",
+          bool(consensus.profile_mismatch(dict(profile, dftd3_type="DFTD3"))),
+          consensus.profile_mismatch(dict(profile, dftd3_type="DFTD3"))[:2])
+    cfg = {"element": "Cu", "composition": {"Cu": 1}, "charge": 0,
+           "multiplicity": 1, "potential": cp2k_input.get_potential("Cu"),
+           "atom_diameter": 2.56}
+    text = cp2k_input.render_cp2k_input("d3_regression",
+                                       [[0.0, 0.0, 0.0], [2.56, 0.0, 0.0]], cfg)
+    check("v26: the CP2K input contains &VDW_POTENTIAL",
+          "&VDW_POTENTIAL" in text and "TYPE DFTD3(BJ)" in text
+          and "REFERENCE_FUNCTIONAL PBE" in text, "")
+
+
 def main():
     c01()
     h01()
+    d3()
     tmp = tempfile.mkdtemp(prefix="audit_fix_")
     try:
         l01(tmp)

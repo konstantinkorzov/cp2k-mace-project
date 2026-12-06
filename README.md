@@ -111,6 +111,9 @@ chmod +x run.sh
 docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
 ```
 
+Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
+`./panel.sh restart` (see QUICKSTART §3).
+
 2. Open <https://127.0.0.1:8443> (the certificate is self-signed: "Advanced ->
    Proceed") and log in. The admin password is generated on the first run into
    `results/webui_admin_password.txt` (mode 0600; it is not printed to the log).

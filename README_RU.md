@@ -110,6 +110,9 @@ chmod +x run.sh
 docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
 ```
 
+Остановить/перезапустить только панель: `./panel.sh stop`, `./panel.sh start`,
+`./panel.sh restart` (см. QUICKSTART §3).
+
 2. Откройте <https://127.0.0.1:8443> (сертификат самоподписанный: «Дополнительно →
    Перейти») и войдите. Пароль администратора при первом запуске записывается в
    `results/webui_admin_password.txt` (права 600; в лог он не печатается).

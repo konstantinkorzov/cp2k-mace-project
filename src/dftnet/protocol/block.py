@@ -29,7 +29,8 @@ HEADER_FIELDS = frozenset({
 
 REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
                         "max_scf", "min_cell_size", "cell_padding_frac",
-                        "cell_max_factor", "box_padding")
+                        "cell_max_factor", "box_padding", "dftd3",
+                        "dftd3_type", "dftd3_reference", "dftd3_r_cutoff")
 
 SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 

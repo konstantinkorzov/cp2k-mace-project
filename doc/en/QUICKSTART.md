@@ -111,6 +111,33 @@ docker exec -d cp2k-mace-cpu bash -c \
 The variable is used only when the administrator is created: if `results/webui.db`
 already exists, change the password on the `/password` page.
 
+### Stop and restart the panel
+
+The panel is a Node process inside the container. `panel.sh` stops only it; it does
+**not** stop the masters and workers started from the panel.
+
+```bash
+chmod +x panel.sh          # once
+./panel.sh stop
+./panel.sh start
+./panel.sh restart
+./panel.sh status
+./panel.sh logs 80
+```
+
+Without the helper (the same commands):
+
+```bash
+docker exec cp2k-mace-cpu pkill -f "src/webserver/index.js"
+docker exec cp2k-mace-cpu bash -c \
+  "cd /workspace && (nohup node src/webserver/index.js >> results/panel.log 2>&1 &)"
+```
+
+`docker stop cp2k-mace-cpu` or `docker restart cp2k-mace-cpu` stops the **whole
+container**, including masters and workers; use it only when you want everything
+down. After a panel restart the browser session is lost (sessions live in the panel
+process): open <https://127.0.0.1:8443> and sign in again.
+
 Optional check that the environment is healthy (inside the container):
 `python3 test/check_project.py` -> `FAIL=0`.
 
@@ -225,7 +252,7 @@ master is up, and waits with "busy" while the master syncs the chain.
 | The master is silent for minutes | that is the first start: `E_iso` + a dry CP2K run; watch the master log |
 | The worker logs `No work: busy` | the master is syncing the chain: wait or point the worker at another (already synced) master |
 | `port is already allocated` | `./run.sh --port2 8002` (API) or `--port 8445` (panel) |
-| The panel does not open | `node src/webserver/index.js` is not running - see step 3 |
+| The panel does not open | `./panel.sh status`; start/restart it with `./panel.sh start` / `./panel.sh restart` - see step 3 |
 
 ## 11. Where to go next
 

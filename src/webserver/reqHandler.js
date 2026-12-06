@@ -589,6 +589,14 @@ function onSaveConfig(req, res) {
             try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
         }
         fs.renameSync(tmp, global.paths.CONFIG_PATH);
+        // Keep the panel in sync even when the language was changed through
+        // the API rather than the /lang/... link.
+        const lang = updated.language && updated.language.value;
+        if (['en', 'ru'].includes(String(lang))) {
+            res.cookie('lang', String(lang), {
+                httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 3600 * 1000,
+            });
+        }
         res.json({ ok: true, config: updated });
     } catch (e) {
         bad(res, 500, String(e));

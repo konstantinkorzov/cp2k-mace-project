@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 
 const FILE = path.join(__dirname, '..', 'locales', 'ru.json');
+const CONFIG = path.join(__dirname, '..', 'config.json');
 const LANGS = ['en', 'ru'];
 const DEFAULT = 'en';
 
@@ -43,9 +44,45 @@ function cookies(header) {
     return out;
 }
 
+function configLang() {
+    try {
+        const raw = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+        const entry = raw && raw.language;
+        const value = entry && typeof entry === 'object' && 'value' in entry
+            ? entry.value : entry;
+        return LANGS.includes(String(value)) ? String(value) : null;
+    } catch (e) {
+        return null;
+    }
+}
+
+function saveConfigLang(lang) {
+    // The cookie controls this panel; the file controls the master, worker and
+    // the next panel start. Keep them in sync, or the panel is Russian while
+    // the master still prints English.
+    try {
+        const raw = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+        const entry = raw && raw.language;
+        if (entry && typeof entry === 'object' && 'value' in entry) {
+            entry.value = lang;
+        } else {
+            raw.language = { value: lang, help: '' };
+        }
+        const st = fs.statSync(CONFIG);
+        const tmp = CONFIG + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
+        try { fs.chownSync(tmp, st.uid, st.gid); } catch (e) { /* not root */ }
+        fs.renameSync(tmp, CONFIG);
+    } catch (e) {
+        // The cookie still changes the panel; the file is simply not writable.
+    }
+}
+
 function langOf(req) {
     const value = cookies(req.headers && req.headers.cookie).lang;
-    return LANGS.includes(value) ? value : DEFAULT;
+    if (LANGS.includes(value)) return value;
+    // No cookie yet: the saved file is the initial choice, then English.
+    return configLang() || DEFAULT;
 }
 
 function t(lang, text) {
@@ -69,6 +106,7 @@ function install(app) {
         res.cookie('lang', lang, {
             httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 3600 * 1000,
         });
+        saveConfigLang(lang);
         res.redirect('/');
     });
 }
