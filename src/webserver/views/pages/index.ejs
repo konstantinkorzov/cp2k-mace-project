@@ -1626,6 +1626,109 @@ const CLUSTER_META = {
   },
 };
 
+// Hardware presets: the operator picks one class of node, the panel fills the
+// limits and the CP2K execution with values that fit it. The master does not
+// read the preset name: it sees the resulting numbers in config.json.
+const HARDWARE_PRESETS = {
+  desktop: {
+    label: 'Desktop without GPU',
+    limits: {
+      max_registered_workers: 200, reg_limit_per_ip: 60,
+      verify_max_concurrent: 0, verify_quota_per_hour: 40,
+      ready_quota_per_hour: 12, ready_quota_total_per_hour: 60,
+      ready_quota_per_ip_per_hour: 24, new_key_ready_per_hour: 2,
+      new_key_verify_per_hour: 2, new_key_total_per_hour: 15,
+      new_key_ip_per_hour: 4, tx_submit_per_min: 60, sig_per_min: 20000,
+      chain_read_per_min: 120, peers_per_min: 30,
+    },
+    execution: { mpi_ranks: 1, omp_threads: 0, print_level: 'LOW' },
+  },
+  gpu: {
+    label: 'Computer with GPU',
+    limits: {
+      max_registered_workers: 200, reg_limit_per_ip: 60,
+      verify_max_concurrent: 1, verify_quota_per_hour: 40,
+      ready_quota_per_hour: 12, ready_quota_total_per_hour: 60,
+      ready_quota_per_ip_per_hour: 24, new_key_ready_per_hour: 2,
+      new_key_verify_per_hour: 2, new_key_total_per_hour: 15,
+      new_key_ip_per_hour: 4, tx_submit_per_min: 60, sig_per_min: 20000,
+      chain_read_per_min: 120, peers_per_min: 30,
+    },
+    execution: { mpi_ranks: 1, omp_threads: 0, print_level: 'LOW' },
+  },
+  cluster: {
+    label: 'Cluster / supercomputer',
+    limits: {
+      max_registered_workers: 1000, reg_limit_per_ip: 600,
+      verify_max_concurrent: 0, verify_quota_per_hour: 100,
+      ready_quota_per_hour: 20, ready_quota_total_per_hour: 600,
+      ready_quota_per_ip_per_hour: 0, new_key_ready_per_hour: 4,
+      new_key_verify_per_hour: 4, new_key_total_per_hour: 60,
+      new_key_ip_per_hour: 12, tx_submit_per_min: 120, sig_per_min: 40000,
+      chain_read_per_min: 600, peers_per_min: 120,
+    },
+    execution: { mpi_ranks: 1, omp_threads: 0, print_level: 'LOW' },
+  },
+};
+
+// Which fields a preset shows; the rest are still written with the preset
+// values (and can be revealed with "Show all settings").
+const PRESET_FIELDS = {
+  desktop: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
+    'execution.mpi_ranks', 'execution.print_level']),
+  gpu: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
+    'execution.mpi_ranks', 'execution.print_level']),
+  cluster: new Set(['limits.max_registered_workers', 'limits.verify_max_concurrent',
+    'limits.reg_limit_per_ip', 'limits.ready_quota_total_per_hour',
+    'limits.ready_quota_per_ip_per_hour', 'limits.tx_submit_per_min',
+    'limits.sig_per_min', 'execution.mpi_ranks', 'execution.print_level']),
+};
+
+let hardware = { preset: 'desktop', cores: 0, ram_gb: 0, gpu: false };
+let clusterShowAll = false;
+
+function storedPreset(cluster) {
+  const value = (cluster && cluster.value) || cluster || {};
+  return typeof value.preset === 'string' && value.preset ? value.preset : 'auto';
+}
+
+function effectivePreset(cluster) {
+  const key = storedPreset(cluster);
+  return key === 'auto' ? (hardware.preset || 'desktop') : key;
+}
+
+function mergePreset(cfg, key, storeKey) {
+  const preset = HARDWARE_PRESETS[key];
+  if (!preset || !cfg.cluster) return;
+  const value = cfg.cluster.value || cfg.cluster;
+  value.limits = Object.assign({}, value.limits || {}, preset.limits);
+  value.execution = Object.assign({}, value.execution || {}, preset.execution);
+  value.preset = storeKey || key;
+}
+
+function presetSection(cluster) {
+  const stored = storedPreset(cluster);
+  const detected = HARDWARE_PRESETS[hardware.preset] || HARDWARE_PRESETS.desktop;
+  const detectedLine = t('Detected: {preset} - {cores} cores, {ram} GB RAM, GPU: {gpu}', {
+    preset: t(detected.label), cores: hardware.cores || '?',
+    ram: hardware.ram_gb || '?', gpu: hardware.gpu ? t('yes') : t('no'),
+  });
+  const option = (value, label) => `<option value="${value}"`
+    + `${stored === value ? ' selected' : ''}>${esc(label)}</option>`;
+  return `<div class="cfg-section"><h3>${esc(t('Hardware'))}</h3>`
+    + `<div class="muted">${esc(detectedLine)}</div>`
+    + `<div class="cfg-field"><label>${esc(t('Preset'))}</label>`
+    + '<select id="cluster-preset">'
+    + option('auto', `${t('Auto (detected)')}: ${t(detected.label)}`)
+    + option('desktop', t('Desktop without GPU'))
+    + option('gpu', t('Computer with GPU'))
+    + option('cluster', t('Cluster / supercomputer'))
+    + `</select><div class="muted">${esc(t('The preset fills the limits and CP2K execution with values that fit this node; adjust them below if needed.'))}</div></div>`
+    + `<div class="actions"><button class="btn secondary" id="cluster-preset-apply">${esc(t('Apply preset defaults'))}</button>`
+    + `<label class="cfg-bool" style="margin-left:12px"><input type="checkbox" id="cluster-show-all"${clusterShowAll ? ' checked' : ''}/> ${esc(t('Show all settings'))}</label></div></div>`;
+}
+
+
 function humanize(path) {
   return String(path).split('.').pop().replace(/_/g, ' ');
 }
@@ -1686,9 +1789,11 @@ function configField(path, entry, fallbackHelp) {
     + (help ? `<div class="muted">${esc(t(help))}</div>` : '') + '</div>';
 }
 
-function clusterSection(cluster) {
+function clusterSection(cluster, presetKey) {
   const value = (cluster && cluster.value) || cluster || {};
   const helps = value.help || {};
+  const allowed = clusterShowAll ? null
+    : (PRESET_FIELDS[presetKey] || PRESET_FIELDS.desktop);
   let html = `<div class="cfg-section"><h3>${esc(t('Cluster and execution'))}</h3>`
     + `<div class="muted">${esc(t('Node policy: limits and CP2K execution. Not consensus; applies on the next master start.'))}</div>`;
   for (const [groupName, title] of [['limits', 'Limits'], ['execution', 'Execution']]) {
@@ -1697,7 +1802,8 @@ function clusterSection(cluster) {
     html += `<h4>${esc(t(title))}</h4>`;
     html += Object.keys(group).map((key) => {
       const path = `cluster.${groupName}.${key}`;
-      if (HIDDEN_CLUSTER.has(path)) return '';
+      const rel = `${groupName}.${key}`;
+      if (HIDDEN_CLUSTER.has(path) || (allowed && !allowed.has(rel))) return '';
       return configField(path, group[key],
         (helps[groupName] || {})[key] || '');
     }).join('');
@@ -1720,24 +1826,59 @@ function systemSection(system) {
   return html;
 }
 
+function wirePreset(box, cfg) {
+  const sel = box.querySelector('#cluster-preset');
+  const msg = document.getElementById('cfg-master-msg');
+  const apply = (key, storeKey) => {
+    mergePreset(cfg, key, storeKey);
+    box.dataset.json = JSON.stringify(cfg);
+    renderConfig(box, cfg);
+    if (msg) msg.textContent = t('preset applied - press Save to keep it');
+  };
+  if (sel) sel.addEventListener('change', () => {
+    const picked = sel.value;
+    apply(picked === 'auto' ? (hardware.preset || 'desktop') : picked, picked);
+  });
+  const btn = box.querySelector('#cluster-preset-apply');
+  if (btn) btn.addEventListener('click', () => {
+    const picked = sel ? sel.value : storedPreset(cfg.cluster);
+    apply(picked === 'auto' ? (hardware.preset || 'desktop') : picked, picked);
+  });
+  const show = box.querySelector('#cluster-show-all');
+  if (show) show.addEventListener('change', () => {
+    clusterShowAll = show.checked;
+    renderConfig(box, cfg);
+  });
+}
+
+function renderConfig(box, cfg) {
+  const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k) && k !== 'cluster');
+  let html = `<div class="cfg-section"><div class="muted">${esc(t('Atom diameter, charge and multiplicity stay in src/config.json; the panel shows the other master settings. Worker execution settings live in src/worker.json (Worker tab).'))}</div></div>`;
+  if (cfg.system) html += systemSection(cfg.system);
+  html += keys.map((k) => configField(k, cfg[k])).join('');
+  if (cfg.cluster) {
+    const presetKey = effectivePreset(cfg.cluster);
+    html += presetSection(cfg.cluster);
+    html += clusterSection(cfg.cluster, presetKey);
+  }
+  box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
+  if (cfg.cluster) wirePreset(box, cfg);
+}
+
 async function loadConfigForm(which) {
   const box = document.getElementById('cfg-' + which);
   const msg = document.getElementById('cfg-' + which + '-msg');
   if (!box) return;
   box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
-  const data = await api('/api/config');
+  const [data, hw] = await Promise.all([api('/api/config'), api('/api/hardware')]);
+  if (hw && hw.ok) hardware = hw;
   if (!data.ok) {
     box.innerHTML = `<span class="err">${esc(data.error || t('config.json cannot be read'))}</span>`;
     return;
   }
   const cfg = data.config || {};
   box.dataset.json = JSON.stringify(cfg);
-  const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k) && k !== 'cluster');
-  let html = `<div class="cfg-section"><div class="muted">${esc(t('Atom diameter, charge and multiplicity stay in src/config.json; the panel shows the other master settings. Worker execution settings live in src/worker.json (Worker tab).'))}</div></div>`;
-  if (cfg.system) html += systemSection(cfg.system);
-  html += keys.map((k) => configField(k, cfg[k])).join('');
-  if (cfg.cluster) html += clusterSection(cfg.cluster);
-  box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
+  renderConfig(box, cfg);
   if (msg) msg.textContent = '';
 }
 

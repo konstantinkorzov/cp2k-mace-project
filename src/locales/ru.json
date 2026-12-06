@@ -472,5 +472,18 @@
   "confirmations must be a non-negative integer": "число подтверждений должно быть целым и неотрицательным",
   "Wallet confirmations": "Подтверждения кошелька",
   "How many blocks a received transfer waits before the wallet spends it. Coinbase rewards mature by consensus after 1 block; the master accepts any transaction valid by consensus.": "Через сколько блоков полученный перевод станет доступен кошельку. Награда coinbase созревает по консенсусу за 1 блок; мастер принимает любую валидную по консенсусу транзакцию.",
-  "Advanced settings - CP2K command, CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.": "Дополнительные настройки — CP2K command, CP2K data directory и Results directory — здесь не показываются: их вводят вручную в src/worker.json (корень проекта). Воркер читает файл при следующем запуске; переменная CP2K_CMD важнее файла."
+  "Advanced settings - CP2K command, CP2K data directory and Results directory - are not shown here: edit them by hand in src/worker.json (project root). The worker reads the file on its next start; env CP2K_CMD wins over the file.": "Дополнительные настройки — CP2K command, CP2K data directory и Results directory — здесь не показываются: их вводят вручную в src/worker.json (корень проекта). Воркер читает файл при следующем запуске; переменная CP2K_CMD важнее файла.",
+  "Hardware": "Оборудование",
+  "Detected: {preset} - {cores} cores, {ram} GB RAM, GPU: {gpu}": "Определено: {preset} — {cores} ядер, {ram} ГБ RAM, GPU: {gpu}",
+  "yes": "да",
+  "no": "нет",
+  "Auto (detected)": "Авто (определено)",
+  "Desktop without GPU": "Настольный компьютер без GPU",
+  "Computer with GPU": "Компьютер с GPU",
+  "Cluster / supercomputer": "Кластер / суперкомпьютер",
+  "Preset": "Пресет",
+  "The preset fills the limits and CP2K execution with values that fit this node; adjust them below if needed.": "Пресет заполняет лимиты и исполнение CP2K значениями, подходящими этому узлу; при необходимости поправьте их ниже.",
+  "Apply preset defaults": "Применить значения пресета",
+  "Show all settings": "Показать все настройки",
+  "preset applied - press Save to keep it": "пресет применён — нажмите «Сохранить», чтобы оставить"
 }

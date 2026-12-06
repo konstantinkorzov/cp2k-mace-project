@@ -43,6 +43,7 @@
   },
   "cluster": {
     "value": {
+      "preset": "auto",
       "limits": {
         "max_registered_workers": 200,
         "reg_limit_per_ip": 60,

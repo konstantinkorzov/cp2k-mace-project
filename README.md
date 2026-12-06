@@ -481,6 +481,13 @@ node offers to the network is policy, not consensus, so it lives in one place:
 }
 ```
 
+**Hardware presets in the panel.** Master → Settings offers three presets - desktop
+without GPU, computer with GPU, cluster/supercomputer. The panel detects the default
+(an NVIDIA device, a scheduler environment such as SLURM/PBS, or 32+ cores) and
+preselects it, but the operator can change it. A preset fills the limits and the
+CP2K execution with values that fit the node; adjust them before Save. The master
+ignores the preset name and reads only the resulting numbers.
+
 `verify_max_concurrent = 0` means auto: `min(cores/8, RAM_GB/7)` - the node decides
 how many CP2K verifications to keep running (each ~6.5 GB at n=2). For a cluster
 behind one NAT set `ready_quota_per_ip_per_hour: 0` (per-IP quota disabled) and raise

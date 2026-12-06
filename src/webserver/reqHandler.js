@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const { execFile } = require('child_process');
@@ -89,6 +90,7 @@ exports.handle = function (app) {
 
     // legacy panel endpoints of main.py (kept for compatibility)
     app.get('/api/elements', onGetElements);
+    app.get('/api/hardware', onHardware);
     app.get('/api/config', onGetConfig);
     app.post('/api/config', onSaveConfig);
     app.get('/api/worker/config', onGetWorkerConfig);
@@ -586,6 +588,28 @@ function onGetElements(req, res) {
     }
 }
 
+
+function onHardware(req, res) {
+    // The panel guesses the node class once: a scheduler environment or many
+    // cores means a cluster, a visible NVIDIA device means a GPU machine.
+    // The guess only pre-selects a preset; the operator can change it.
+    try {
+        const cores = (os.cpus() || []).length;
+        const ramGb = Math.round(os.totalmem() / (1024 ** 3));
+        const gpu = fs.existsSync('/dev/nvidia0')
+            || fs.existsSync('/dev/nvidiactl')
+            || Boolean(String(process.env.CUDA_VISIBLE_DEVICES || '').trim())
+            || Boolean(String(process.env.NVIDIA_VISIBLE_DEVICES || '').trim());
+        const scheduler = ['SLURM_JOB_ID', 'SLURM_CLUSTER_NAME', 'PBS_JOBID',
+            'LSB_JOBID', 'KUBERNETES_SERVICE_HOST']
+            .some((name) => Boolean(String(process.env[name] || '').trim()));
+        const cluster = scheduler || cores >= 32;
+        const preset = cluster ? 'cluster' : (gpu ? 'gpu' : 'desktop');
+        res.json({ ok: true, preset, cores, ram_gb: ramGb, gpu, cluster });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
 
 function onGetConfig(req, res) {
     try {
