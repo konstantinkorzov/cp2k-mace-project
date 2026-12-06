@@ -1441,6 +1441,46 @@ def busy_tests():
             logging.getLogger("busy_test"), attempts=1)
         check("the worker carries the work to another master",
               target == "http://p2" and res.get("status") == "accepted", target)
+
+        # --- worker: the head moved -> no registration, no state upload ---
+        seen.clear()
+        moved = {"post": 0}
+
+        def fake_get_head(url, params=None, timeout=None):
+            seen.append(("get", url))
+            if url.endswith("/work/height"):
+                head = "b" * 64 if "p4" in url else "a" * 64
+                return R(200, {"status": "ok", "element": "Cu",
+                               "height": 7, "head_sha256": head})
+            return R(200, {"nonce": "22" * 32})
+
+        def fake_post_head(url, json=None, timeout=None):
+            seen.append(("post", url))
+            if "p4" in url:
+                moved["post"] += 1
+                return R(200, {"status": "stale"})
+            if url.endswith("/register-worker"):
+                return R(200, {"status": "ok", "worker_id": "w5",
+                               "session": "sess_w5"})
+            return R(200, {"status": "accepted", "kept": "accepted"})
+
+        worker.client.requests.get = fake_get_head
+        worker.client.requests.post = fake_post_head
+        target, res = worker.deliver_result(
+            ["http://p4", "http://p5"], "http://p4", "Cu", "w", "h",
+            "sid_head", {}, logging.getLogger("head_test"), attempts=1,
+            task={"prev_id": "a" * 64, "nonce": 1})
+        check("a moved master is skipped, the one on the task head takes the work",
+              target == "http://p5" and moved["post"] == 0, (target, moved))
+
+        seen.clear()
+        target, res = worker.deliver_result(
+            ["http://p4"], "http://p4", "Cu", "w", "h", "sid_head2", {},
+            logging.getLogger("head_test"), attempts=3, delay=0,
+            task={"prev_id": "a" * 64, "nonce": 1})
+        check("work for an old head stops after one pass",
+              target is None and moved["post"] == 0
+              and len([s for s in seen if s[0] == "get"]) == 1, seen)
     finally:
         verification.verify_state_payload, frames.app_writer().write_verified = old_verify, old_persist
         reset_quota()

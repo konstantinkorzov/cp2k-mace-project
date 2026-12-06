@@ -195,11 +195,17 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
     The ready request carries prev_id and nonce from the task: the work is bound
     to the chain head, and only a master with the same head can verify the frame
     (geometry == Generate(seed(prev_id, nonce))) and put it into a block.
-    Registration is per master: another master's worker_id proves nothing, and
-    without a key signature nobody accepts a ready result.
+    `/work/height` returns that head, so a master that has already moved on is
+    skipped before registration and before the state upload; when every
+    reachable master is past the task head, the work cannot be credited and the
+    retries stop. Registration is per master: another master's worker_id proves
+    nothing, and without a key signature nobody accepts a ready result.
     """
     order = [primary] + [m for m in masters if m != primary]
+    want_head = str((task or {}).get("prev_id") or "")
     for attempt in range(1, attempts + 1):
+        up = 0
+        moved = 0
         for url in order:
             try:
                 r = _http().get(url + "/work/height",
@@ -209,6 +215,14 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                 info = r.json()
                 if info.get("status") != "ok":
                     logger.info(f"{url}: {info.get('status')} - skipping")
+                    continue
+                up += 1
+                head = str(info.get("head_sha256") or "")
+                if want_head and head and head != want_head:
+                    moved += 1
+                    logger.info(
+                        f"{url}: head {head[:12]}... is not the task head "
+                        f"{want_head[:12]}... - work for an old head, skipping")
                     continue
                 reg = _register_once(url + "/register-worker", name, pubkey_hash,
                                      public_key, wallet)
@@ -262,6 +276,11 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                 logger.warning(f"{url}: {res.get('status')} {res.get('reason', '')}")
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"{url}: {e}")
+        if want_head and up and moved == up:
+            logger.warning(
+                f"Every reachable master has moved past the task head "
+                f"{want_head[:12]}... - the work cannot be credited")
+            break
         if attempt < attempts:
             logger.info(f"All masters are busy (attempt {attempt}/{attempts}), "
                         f"waiting {delay} s and retrying")
