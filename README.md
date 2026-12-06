@@ -404,9 +404,10 @@ rules.
 
 Ready acceptance costs the master one CP2K run, so it is limited:
 `READY_QUOTA_PER_HOUR = 12` per worker and no repeated verification of the same
-`(prev_id, nonce)`. If the master head moves while the run is in progress, no block is
-assembled: the frame stays in the dataset, the worker gets `stale` and looks for a
-master with that head.
+`(prev_id, nonce)`. If the master accepts a new block during the run and its head
+moves, no block on the old head is assembled: the master answers `stale` and the frame
+does not enter the dataset. The worker carries the result to a master whose `prev_id`
+still matches the issued task; there the frame is verified and goes into a block.
 
 **Element catalogue - `src/elements.json`.** One file for everything: symbol, name,
 atom diameter (metallic bond length), GTH pseudopotential, valence and the **element

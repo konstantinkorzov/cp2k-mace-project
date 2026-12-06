@@ -122,9 +122,10 @@ def accept_normal(ctx, result, sid: str, w_id: str) -> dict:
                 kept = persist(task_data, payload, verdict,
                                block_info=block_info, sync=cu)
                 if not block_info.get("block"):
-                    # The frame is in the dataset, but there is no block - the reward was not paid.
-                    # Do not present it as accepted: the worker must see the work was not credited
-                    # (audit 6, F7).
+                    # No block - write_verified returns before the dataset record, so the
+                    # frame is not written either, and the reward was not paid.
+                    # Do not present it as accepted: the worker must see the work was not
+                    # credited (audit 6, F7).
                     state.completed_tasks.discard(sid)
                     ctx.requeue_or_fail(task_data, ctx.trf(
                         "block not assembled: {reason}",
