@@ -75,10 +75,14 @@ def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
             if i.get("coinbase"):
                 continue
             key = (i.get("txid"), int(i.get("vout", -1)))
-            addr, value = index.get(key, (None, None))
+            owners, value = index.get(key, (None, None))
             if value:
                 total_in += value
-            if addr in addresses and value:
+            # owners is a set of addresses (scan._outputs_index); a legacy
+            # single string is accepted too.
+            if isinstance(owners, str):
+                owners = {owners}
+            if value and owners and (set(owners) & addresses):
                 sent += value
         if not received and not sent:
             continue

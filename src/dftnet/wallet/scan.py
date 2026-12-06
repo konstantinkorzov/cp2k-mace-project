@@ -154,7 +154,8 @@ def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
             for n, out in enumerate(tx.get("outputs", [])):
-                owners = sorted(chain.output_owners(out))
+                # A set, not a list: _mempool_rows checks `owners & addresses`.
+                owners = set(chain.output_owners(out))
                 index[(tid, n)] = (owners, int(out.get("value") or 0))
     return index, warnings
 
@@ -169,12 +170,12 @@ def _tx_payload(tx: dict, index: dict, block: int | None,
                            "value": None, "txid": None, "vout": None})
             continue
         key = (i.get("txid"), int(i.get("vout", -1)))
-        owners, value = index.get(key, ([], None))
+        owners, value = index.get(key, (set(), None))
         if value:
             total_in += value
         inputs.append({"coinbase": False,
-                       "address": ", ".join(owners) if owners else None,
-                       "owners": owners, "value": value,
+                       "address": ", ".join(sorted(owners)) if owners else None,
+                       "owners": sorted(owners), "value": value,
                        "txid": i.get("txid"), "vout": i.get("vout")})
 
     outputs: list[dict] = [{"vout": n,

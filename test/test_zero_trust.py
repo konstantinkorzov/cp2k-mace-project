@@ -1324,6 +1324,23 @@ def wallet_tests():
               wallet.verify_text(w2y, addr2, "cp2k-mace", sig))
         check("--verify-message: another text does not pass",
               not wallet.verify_text(w2y, addr2, "cp2k-mace!", sig))
+
+        # The mempool view must not crash on output owners: a list used to be
+        # tested against a set of wallet addresses ("unhashable type: list").
+        from dftnet.wallet import remote as wallet_remote
+        owner = "ab" * 32
+        mem_tx = {"type": "transfer",
+                  "inputs": [{"txid": "cd" * 32, "vout": 0}],
+                  "outputs": [{"value": 500,
+                               "policy": {"type": "p2pkh", "address": owner}}]}
+        rows = wallet_remote._mempool_rows(
+            {"ef" * 32: mem_tx}, {("cd" * 32, 0): ({owner}, 500)}, {owner})
+        check("mempool rows: owners as a set",
+              len(rows) == 1 and rows[0]["sent"] == 500, rows)
+        rows = wallet_remote._mempool_rows(
+            {"ef" * 32: mem_tx}, {("cd" * 32, 0): ([owner], 500)}, {owner})
+        check("mempool rows: a legacy list of owners is accepted",
+              len(rows) == 1 and rows[0]["sent"] == 500, rows)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
