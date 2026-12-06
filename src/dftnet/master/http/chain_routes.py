@@ -255,11 +255,13 @@ def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignmen
     with _CTX.mempool_lock:
         if known_tid in _CTX.mempool.txs and _CTX.mempool.txs[known_tid] == tx:
             return {"status": "accepted", "txid": known_tid}
-    conf = int(_CTX.cfg.get("coinbase_confirmations", _CTX.chain.DEFAULT_CONFIRMATIONS))
+    # Consensus only: coinbase maturity is COINBASE_MATURITY, ordinary outputs
+    # have no extra requirement. The wallet's own confirmations policy decides
+    # what IT spends, but the master must relay any valid transaction.
     # A view, not a dict: /tx/submit needs outputs of this transaction only.
     utxo = _CTX.chain.utxo_view(_CTX.cfg["output_dir"])
     ok, problems = _CTX.chain.validate_tx(tx, _CTX.cfg["output_dir"],
-                                         confirmations=conf, utxo=utxo)
+                                         confirmations=0, utxo=utxo)
     if not ok:
         return {"status": "rejected", "reason": "; ".join(problems[:5]),
                 "code": rc.codes_of(problems)}

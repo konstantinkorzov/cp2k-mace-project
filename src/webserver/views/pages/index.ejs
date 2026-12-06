@@ -1033,9 +1033,9 @@ function buildWalletTab() {
           </div>
           <div class="row" id="wal-conf-row" style="display:none;margin-top:10px">
             <div>
-              <label>${t('Coinbase confirmations')}</label>
+              <label>${t('Wallet confirmations')}</label>
               <input type="number" id="wal-confirmations" min="0" step="1" />
-              <div class="muted">${t('Wallet policy: how many blocks before new coins can be spent. Consensus maturity is 1 block.')}</div>
+              <div class="muted">${t('How many blocks a received transfer waits before the wallet spends it. Coinbase rewards mature by consensus after 1 block; the master accepts any transaction valid by consensus.')}</div>
             </div>
             <div style="flex:0 0 auto"><button class="btn secondary" id="wal-conf-save">${t('Save')}</button></div>
           </div>

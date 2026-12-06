@@ -380,8 +380,8 @@ function onWalletConfirmations(req, res) {
         const entry = current.coinbase_confirmations;
         const help = (entry && typeof entry === 'object' && entry.help)
             ? entry.help
-            : 'Wallet policy: how many blocks before a coinbase output is '
-              + 'available for regular transfers.';
+            : 'Wallet policy: how many blocks a received transfer waits before '
+              + 'the wallet spends it.';
         current.coinbase_confirmations = { value, help };
         let owner = null;
         try { owner = fs.statSync(target); } catch (e) { owner = null; }

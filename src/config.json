@@ -43,7 +43,7 @@
   },
   "coinbase_confirmations": {
     "value": 5,
-    "help": "Wallet policy: how many blocks must pass before a coinbase output can be spent by a regular transfer (default 5). Set it on the Wallet tab or with `python3 src/wallet/wallet.py --set-confirmations N`. Consensus maturity inside a block is COINBASE_MATURITY = 1 and this key does NOT change it."
+    "help": "Wallet policy: how many blocks a received (non-coinbase) output waits before the wallet spends it or counts it as available (default 5). Coinbase rewards mature by consensus after COINBASE_MATURITY = 1. The master's mempool and block assembly use consensus only and never read this key; set it on the Wallet tab or with `python3 src/wallet/wallet.py --set-confirmations N`."
   },
   "cluster": {
     "value": {

@@ -317,8 +317,6 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         fail(e.reason)
         return None
     worker_address = (registered_workers.get(w_id) or {}).get("pubkey_hash")
-    confirmations = int(cfg.get("coinbase_confirmations",
-                                chain_mod.DEFAULT_CONFIRMATIONS))
 
     # The worker reward is a share of THIS block emission (the second coinbase
     # output), not a transfer from the master coins. As n grows the subsidy grows
@@ -329,8 +327,12 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     # Lazy view: block assembly does not materialize the whole chain UTXO.
     # The mempool works on ITS OWN change layer - it never touches the index.
     utxo = chain_mod.utxo_view(cfg["output_dir"])
+    # Consensus only: a coinbase output matures by COINBASE_MATURITY (1 block),
+    # ordinary outputs need no extra confirmations. How long a WALLET waits
+    # before spending received coins is its own policy (coinbase_confirmations)
+    # and must not block a transaction that is valid for the network.
     mem_txs, mem_fee = drain_mempool(
-        utxo.child() if hasattr(utxo, "child") else utxo, seq, confirmations)
+        utxo.child() if hasattr(utxo, "child") else utxo, seq, 0)
 
     outputs, _subsidy, worker_share, total = coinbase_outputs(
         n_atoms, worker_address, latest["address"], mem_fee)

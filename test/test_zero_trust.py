@@ -5238,6 +5238,24 @@ def mempool_policy_tests():
         check("the rest stayed in the mempool for the next block",
               len(master_state.MEMPOOL) == 2, f"remaining {len(master_state.MEMPOOL)}")
         check("the block fee is computed", fee == 400_000, fee)
+
+        # The master validates by consensus, not by the wallet's confirmations
+        # policy: a valid tx must not be refused because a wallet would wait
+        # longer before spending it.
+        seen = {}
+        real_validate = chain_routes._CTX.chain.validate_tx
+
+        def spy(tx, chain_dir, height=None, confirmations=5, utxo=None):
+            seen["confirmations"] = confirmations
+            return False, ["stop after the call"]
+
+        chain_routes._CTX.chain.validate_tx = spy
+        try:
+            submit(make_tx(coinbases[0], 10_000))
+        finally:
+            chain_routes._CTX.chain.validate_tx = real_validate
+        check("the master validates with consensus confirmations (0)",
+              seen.get("confirmations") == 0, seen)
     finally:
         chain.MAX_TXS_PER_BLOCK = old_block
         main.MEMPOOL_MAX_TX = old_max

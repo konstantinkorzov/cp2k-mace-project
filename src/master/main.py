@@ -540,11 +540,9 @@ def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
 def _prune_mempool(reason: str = "") -> int:
     """Cleans the mempool after a new block: drop what is invalid at the new head."""
     out_dir = CONFIG["output_dir"]
-    return _MEMPOOL.prune(
-        out_dir,
-        chain_mod.next_seq(out_dir),
-        int(CONFIG.get("coinbase_confirmations", chain_mod.DEFAULT_CONFIRMATIONS)),
-        mempool.path(CONFIG), reason)
+    # Consensus only (coinbase maturity): a wallet policy must not evict a valid tx.
+    return _MEMPOOL.prune(out_dir, chain_mod.next_seq(out_dir), 0,
+                          mempool.path(CONFIG), reason)
 
 
 @app.get("/queue-status")

@@ -814,7 +814,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
-| `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: the Wallet tab or `wallet.py --set-confirmations N`); 5 by default |
+| `coinbase_confirmations` | how many blocks a received transfer waits before the wallet spends it (the Wallet tab or `wallet.py --set-confirmations N`); 5 by default. Coinbase rewards: 1 block by consensus. The master's mempool/block assembly use consensus only |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
@@ -883,8 +883,10 @@ Changeable at runtime: `verbose_cp2k`. `atom_diameter` - only before the first b
 it is a chain property and the master will refuse to assemble a block with another
 diameter. `print_level`/`omp_threads` are read when the worker starts.
 `coinbase_confirmations` is a **wallet** setting, not a master one: 5 blocks by
-default, `python3 src/wallet/wallet.py --set-confirmations N` (applies on the next
-master start). Everything else applies on the next start.
+default, `python3 src/wallet/wallet.py --set-confirmations N`. The wallet applies
+it immediately; the master's own balance view picks it up on the next start, and
+the master's mempool/block assembly ignore it (consensus only). Everything else
+applies on the next start.
 
 ### wallet.py and webwallet.py
 

@@ -469,5 +469,7 @@
   "Panel and master language (en or ru). The choice is saved in config.json and in the browser cookie; a running master picks it up on restart.": "Язык панели и мастера (en или ru). Выбор сохраняется в config.json и в cookie браузера; работающий мастер подхватит его при перезапуске.",
   "Print key CP2K output lines of the master in real time. The worker has its own src/worker.json.": "Печатать ключевые строки вывода CP2K мастера в реальном времени. У воркера свой src/worker.json.",
   "Wallet policy: how many blocks before new coins can be spent. Consensus maturity is 1 block.": "Политика кошелька: через сколько блоков новые монеты можно тратить. Консенсусная зрелость — 1 блок.",
-  "confirmations must be a non-negative integer": "число подтверждений должно быть целым и неотрицательным"
+  "confirmations must be a non-negative integer": "число подтверждений должно быть целым и неотрицательным",
+  "Wallet confirmations": "Подтверждения кошелька",
+  "How many blocks a received transfer waits before the wallet spends it. Coinbase rewards mature by consensus after 1 block; the master accepts any transaction valid by consensus.": "Через сколько блоков полученный перевод станет доступен кошельку. Награда coinbase созревает по консенсусу за 1 блок; мастер принимает любую валидную по консенсусу транзакцию."
 }

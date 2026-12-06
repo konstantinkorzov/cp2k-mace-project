@@ -248,6 +248,8 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
 def admin_balances(token: str | None = None):
     _CTX.check_admin(token)
     master_addresses = _CTX.cfg["wallet"].addresses()
+    # A display of the master's own wallet, not a mempool rule: available/
+    # pending follow the wallet policy like the wallet tab does.
     conf = int(_CTX.cfg.get("coinbase_confirmations", _CTX.chain.DEFAULT_CONFIRMATIONS))
     all_bal = _CTX.chain.balances(_CTX.cfg["output_dir"], None, conf)
     return {
