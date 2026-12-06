@@ -9,6 +9,7 @@ leak into the selected wallet.
 import requests
 
 from .. import chain
+from .scan import OutputRef
 
 
 def _master_chain(url: str) -> dict | None:
@@ -62,7 +63,8 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     return out
 
 
-def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
+def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
+                  addresses: set[str]) -> list[dict]:
     """Unconfirmed transactions touching wallet addresses."""
     rows = []
     for tid, tx in txs.items():
@@ -75,15 +77,11 @@ def _mempool_rows(txs: dict, index: dict, addresses: set[str]) -> list[dict]:
             if i.get("coinbase"):
                 continue
             key = (i.get("txid"), int(i.get("vout", -1)))
-            owners, value = index.get(key, (None, None))
-            if value:
-                total_in += value
-            # owners is a set of addresses (scan._outputs_index); a legacy
-            # single string is accepted too.
-            if isinstance(owners, str):
-                owners = {owners}
-            if value and owners and (set(owners) & addresses):
-                sent += value
+            ref = index.get(key)
+            if ref is not None and ref.value:
+                total_in += ref.value
+            if ref is not None and ref.value and (ref.owners & addresses):
+                sent += ref.value
         if not received and not sent:
             continue
         total_out = sum(int(o.get("value") or 0) for o in tx.get("outputs", []))

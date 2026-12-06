@@ -8,10 +8,18 @@ prints or mutates: views.py renders, core.py sends.
 """
 
 import os
+from typing import NamedTuple
 
 from .. import chain
 
 _scan_cache: dict[str, tuple] = {}
+
+
+class OutputRef(NamedTuple):
+    """One output in the scan index: who can spend it and how much."""
+
+    owners: frozenset[str]
+    value: int
 
 
 def block_warning(block: dict, err: BaseException) -> dict:
@@ -141,7 +149,8 @@ def _unique_warnings(warnings: list[dict]) -> list[dict]:
     return out
 
 
-def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
+def _outputs_index(element_dir: str) -> tuple[dict[tuple[str, int], OutputRef],
+                                                list[dict]]:
     """(txid, vout) -> (address, value) over all blocks, plus skipped blocks."""
     index: dict = {}
     warnings: list[dict] = []
@@ -154,13 +163,15 @@ def _outputs_index(element_dir: str) -> tuple[dict, list[dict]]:
         for tx in txs:
             tid = tx.get("txid") or chain.txid_of(tx)
             for n, out in enumerate(tx.get("outputs", [])):
-                # A set, not a list: _mempool_rows checks `owners & addresses`.
-                owners = set(chain.output_owners(out))
-                index[(tid, n)] = (owners, int(out.get("value") or 0))
+                # A typed ref, not a bare tuple: the consumers get owners and
+                # value by name, and mypy catches a change of shape.
+                owners = frozenset(chain.output_owners(out))
+                index[(tid, n)] = OutputRef(owners, int(out.get("value") or 0))
     return index, warnings
 
 
-def _tx_payload(tx: dict, index: dict, block: int | None,
+def _tx_payload(tx: dict, index: dict[tuple[str, int], OutputRef],
+                block: int | None,
                 confirmations: int) -> dict:
     inputs: list[dict] = []
     total_in = 0.0
@@ -170,7 +181,9 @@ def _tx_payload(tx: dict, index: dict, block: int | None,
                            "value": None, "txid": None, "vout": None})
             continue
         key = (i.get("txid"), int(i.get("vout", -1)))
-        owners, value = index.get(key, (set(), None))
+        ref = index.get(key)
+        owners = ref.owners if ref is not None else frozenset()
+        value = ref.value if ref is not None else None
         if value:
             total_in += value
         inputs.append({"coinbase": False,
