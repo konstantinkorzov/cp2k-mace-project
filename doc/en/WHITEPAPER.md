@@ -1,6 +1,6 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-**Whitepaper · protocol v24 (tx v6) · November 2026**
+**Whitepaper · November 2026**
 
 > [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
@@ -49,7 +49,7 @@ permissionless: anyone may join.
 
 **Assumptions.** The method (functional, grid, tolerances, cell) is fixed by protocol
 constants, and the chemistry of the system - the basis, pseudopotential and valence of
-each element - is part of the block header (v9): nodes with different element
+each element - is part of the block header: nodes with different element
 catalogues cannot compute different chemistry under one `block_id` - the block is
 reproducible byte for byte, but the build is not a gate: a foreign block is verified by
 recomputation from its `.wfn`, and the numbers within tolerances decide. Honest
@@ -110,7 +110,7 @@ parameters (composition, diameter); the worker does not choose it: no templates,
 external structures. The submitted geometry is compared with the issued one before DFT;
 additionally a physical minimum of `0.5 A` between atoms applies.
 
-`atom_diameter` is a consensus header field (protocol v7+): a string with **exactly
+`atom_diameter` is a consensus header field: a string with **exactly
 three decimals** (`"2.560"`), one diameter per chain, minimum `0.5 A`
 (`MIN_DIAMETER_ANG`). A JSON number does not keep the trailing zero, so 2.56 and 2.560
 would give different `block_id`s; the string rules that out. Extra digits are discarded
@@ -120,7 +120,7 @@ on write (truncation, not rounding); a block with a foreign diameter is a foreig
 
 ## 5. Chain and history binding
 
-### 5.1 Block v18
+### 5.1 Block
 
 ```
 block_id   = sha256("cp2k-block-v3\0" || Wire(header without block_id))
@@ -142,12 +142,12 @@ fingerprint and the method parameters. The density file is not put into the bloc
 stored once in `blobs/<sha256>.wfn` (content-addressed storage), the header keeps only a
 reference and the hash.
 
-### 5.1.1 Hybrid signatures: the v2 address and the `pq` field (v23+, tx v6)
+### 5.1.1 Hybrid signatures: the v2 address and the `pq` field
 
-Since v23 a wallet address commits to **two** keys: Ed25519 and ML-DSA-65
+A wallet address may commit to **two** keys: Ed25519 and ML-DSA-65
 (FIPS 204). A v1 address is 32 bytes `sha256("cp2k-addr-v1"|ed)` (62 characters);
 a v2 address is 33 bytes `0x02 || sha256("cp2k-addr-v2"|ed|pq)` (63 characters).
-Spending a v2 output needs both signatures: Ed25519 in the `witness` (as before)
+Spending a v2 output needs both signatures: Ed25519 in the `witness`
 and one `{"key","signature"}` entry in the transaction field `pq` - an ML-DSA-65
 signature (1952 and 3309 bytes) over the `txid` bytes.
 
@@ -198,14 +198,14 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ### 5.4 Header format
 
-23 fields with fixed types; an extra or missing field makes the block invalid.
+22 fields with fixed types; an extra or missing field makes the block invalid.
 
 | Field | Purpose |
 |---|---|
 | `version`, `seq`, `system`, `composition`, `dim`, `n_atoms`, `atom_diameter` | block and generation parameters |
-| `chain_id` | identity of the chain: the `block_id` of block 1 (v24), repeated by every later block; it is in every `txid`, so two chains of one element are different chains |
-| `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain (v9) |
-| `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting (v10) |
+| `chain_id` | identity of the chain: the `block_id` of block 1, repeated by every later block; it is in every `txid`, so two chains of one element are different chains |
+| `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain |
+| `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting |
 | `prev_id`, `block_id` | link and identity |
 | `tx_root`, `dft_sha256`, `state_sha256` | commitments to transactions, results, density |
 | `nonce`, `geom_version` | geometry reproducibility |
@@ -214,15 +214,14 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ---
 
-### 5.5 Block time and the adaptive schedule (v17, rules wired)
+### 5.5 Block time and the adaptive schedule
 
-The history already has a per-block timestamp (`created_at`, part of `block_id`),
-but nothing checked it. v17 makes it consensus data:
+A block time (`created_at`) is part of `block_id` and is checked by consensus:
 
 - a block's time must stay within one day of the previous block, strictly after
   the median of the last 11, and no more than 2 hours ahead of the local clock;
 - the schedule stops being a function of height alone. The first 170 blocks keep
-  the v16 staircase (2, 3, 4, 5 atoms); afterwards the chain moves in epochs of
+  the bootstrap staircase (2, 3, 4, 5 atoms); afterwards the chain moves in epochs of
   10 blocks and the expected `n` follows the measured block time: the cost of a
   block grows about as `n^3`, so the rule predicts `T(m) = T * (m/n)^3` for the
   neighbouring sizes and takes a step only when the neighbour is at least 15 %
@@ -336,15 +335,15 @@ is computed over `txid`, which does not include signatures, so substituting an o
 after signing is impossible.
 
 The transaction body carries the **chain identity** (`chain_id`): the `block_id` of
-block 1 (v24), repeated by every header, so it is part of every `txid` and of the
+block 1, repeated by every header, so it is part of every `txid` and of the
 signature. A node has one wallet and one address for all systems, so without this field a
-transfer signed on one chain was valid on any other chain with the same UTXO. The element
-name (`chain`, tx v3) was not an identity: every chain of Cu has it, so two independent Cu
-chains accepted each other's signatures (audit 6e0b05f, M-01). Since v24 the identity is
-derived from the data (block 1 carries zeros, its hash is the id), nothing is configured,
-and an element name in `chain_id` is refused.
+transfer signed on one chain was valid on any other chain with the same UTXO. An
+element name is not an identity: every chain of Cu has it, so two independent Cu chains
+accepted each other's signatures. The identity is derived from the data (block 1 carries
+zeros, its hash is the id), nothing is configured, and an element name in `chain_id` is
+refused.
 
-### 9.1 Transactions v2: policy outputs
+### 9.1 Policy outputs
 
 The `version` field in the body is mandatory (`TX_VERSION = 6`) and is part of `txid`:
 two formats of one payment cannot give one txid.
@@ -362,8 +361,7 @@ An output is `{value, policy}`, where `policy` is a small descriptor with these 
 An `or` may sit under a `timelock`/`hashlock` wrapper (`timelock{or{a,b}}` is a
 shared vesting account): the single `branch` index belongs to that `or`. A second
 `or` anywhere on a path - directly nested, or under a wrapper inside a branch -
-is refused: one index cannot address two `or`s (v19 for the direct case, v20 for
-any depth).
+is refused: one index cannot address two `or`s.
 
 An input carries `witness` - a list of `{key, signature}`; the Ed25519 signature hangs
 on `txid`, which covers the whole body (all inputs and outputs) and `chain_id`. Signatures
@@ -429,31 +427,21 @@ quality and volume, not with hash rate.
   is checkpoints and a trusted snapshot with a signature quorum.
 - **Finality.** Currently probabilistic (confirmation depth). Quorum checkpoints will
   make it deterministic.
-- **Templates.** A template goes into the block and takes part in consensus; different
-  templates on different masters are different samples, not a fork.
 - **Privacy** of transactions and structures is not provided.
 - **Scale.** One calculation per block; growing N increases the block cost
   superlinearly.
 
 ---
 
-## Appendix A. Size schedule
+## Appendix A. Bootstrap staircase
 
-Stage `s` corresponds to a cluster `n = start + (s-1)*formula`; the number of blocks per
-stage is `B(s) = base * s^1.5` (`base = 10`, `exponent = 1.5`). Growth faster than linear
-reflects the growing number of local minima with system size.
+The first 170 blocks follow the bootstrap staircase: `n = 2, 3, 4, 5`, with
+`B(s) = base * s^1.5` blocks per step (`base = 10`, `exponent = 1.5`, `s = 1..4`).
+After that the size is not a function of height: it adapts to the measured block
+time (section 5.5), with a floor of 2 and the cap `max_atoms = 2000`.
 
-| System | Stage for n | Blocks per stage | Total blocks up to n |
-|---|---|---|---|
-| Cu, n = 55 | 54 | 3 968 | 83 741 |
-| Cu, n = 200 | 199 | 28 072 | 2 220 543 |
-| Cu, n = 2000 (cap) | 1999 | 893 756 | 715 094 595 |
-
-The numbers are exact sums over the discrete schedule (an earlier revision gave 85 710
-for n = 55: that was the integral estimate `int 10*s^1.5`, not a sum).
-
-`max_atoms = 2000` is the cap on the CLUSTER SIZE, not on the number of blocks: after it
-stages continue with n = 2000 and the same 50 000 000 subsidy per block. This is a
+`max_atoms = 2000` is the cap on the CLUSTER SIZE, not on the number of blocks: at the
+cap n stays 2000 and the subsidy is the same 50 000 000 per block. This is a
 deliberate decision: "per block" emission does not limit total supply, and moving to
 halving/stopping is a separate protocol fork, not a current rule.
 
@@ -479,7 +467,7 @@ masters produce blocks of different sizes at one height.
 | Peer comparison: E / gap / mag / dipole | 0.02 eV / 0.01 eV / 0.05 uB / 0.01 D |
 | `MIN_ATOM_DISTANCE_ANG` / `MIN_DIAMETER_ANG` | 0.5 A |
 | CP2K profile (`cutoff`, `rel_cutoff`, `eps_*`, `max_scf`, cell, solver) | consensus, checked at a peer |
-| `chemistry` (basis, pseudopotential, valence) | consensus v9: in the header and `block_id`, one per chain |
-| `mpi_ranks`, `omp_threads`, `print_level` (v8) | **local node execution**, not written to the block |
+| `chemistry` (basis, pseudopotential, valence) | consensus: in the header and `block_id`, one per chain |
+| `mpi_ranks`, `omp_threads`, `print_level` | **local node execution**, not written to the block |
 | `DIAMETER_DECIMALS` | 3 (string `"2.560"`, truncation) |
 | `READY_QUOTA_PER_HOUR` / `TOTAL` / `PER_IP` (node policy) | 12 / 60 / 24 |

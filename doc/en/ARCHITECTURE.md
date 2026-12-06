@@ -89,7 +89,7 @@ only place importing `fastapi`.
   is `sum(n_atoms^3)` above the common
   ancestor. Equal work keeps the first-seen tip. A chain with another genesis
   (another `chain_id`) is another branch from height 0: it is ranked the same way
-  and may replace the whole chain when it is heavier (v24). A competing branch is kept as headers (bounded:
+  and may replace the whole chain when it is heavier. A competing branch is kept as headers (bounded:
   8 branches, 64 headers, 24 h) and is never written or served as chain data
   before its numbers were recomputed.
 - One entity, one way to reach it: no aliases between `main` and modules.
@@ -103,7 +103,7 @@ log.event("[Master] OK ready result ...", event="submit.accept",
           worker=w_id, task=sid)
 ```
 
-The default output is the sentence the operator always saw. `CP2K_LOG_JSON=1`
+The default output is a human-readable sentence. `CP2K_LOG_JSON=1`
 turns every line into one NDJSON object (`ts`, `level`, `event`, `code`, the
 fields, `msg`), so a long run can be grepped and counted instead of read;
 `CP2K_LOG_LEVEL=warn` drops the info lines. Event names are stable dotted

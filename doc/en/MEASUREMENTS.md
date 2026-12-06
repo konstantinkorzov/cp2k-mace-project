@@ -4,7 +4,7 @@
 
 This page collects the numbers behind the project constants. Everything was measured on
 a live CP2K 2024.3/2026.2 in the `cp2k-mace-cpu` container (6 cores, `mpi_ranks = 1`) on Cu2,
-unless stated otherwise. Since v8 `mpi_ranks`/`omp_threads` are local node settings
+unless stated otherwise. `mpi_ranks`/`omp_threads` are local node settings
 (`config.json -> cluster.execution`) and are not part of a block or consensus.
 
 ---
@@ -90,9 +90,8 @@ takes tens of minutes.
 
 ## 5a. Scaling of the structure generator
 
-The generation cube used to grow as `max_dist*sqrt(n)*4`: for 55 atoms that is ~118 A -
-atoms flew apart into a cloud and the CP2K cell hit the 30 A limit. Now it is
-`max_dist*n^(1/3)*1.5` - the cluster grows like the radius of a sphere.
+The generation cube grows as `max_dist*n^(1/3)*1.5` - the cluster grows like the
+radius of a sphere.
 
 | n (Cu) | cluster diameter | CP2K cell | generation time |
 |---|---|---|---|
@@ -104,8 +103,7 @@ atoms flew apart into a cloud and the CP2K cell hit the 30 A limit. Now it is
 
 The cell is dynamic: `diameter + 2*padding`, where `padding >= 0.2*diameter` (at least
 `box_padding` = 6 A), and the upper bound is `cell_max_factor` = 4x the required size,
-i.e. protection against garbage. The static 100 A ceiling clipped 3D clusters from
-n~1100 - atoms ended up outside the cell.
+i.e. protection against garbage.
 
 ---
 
