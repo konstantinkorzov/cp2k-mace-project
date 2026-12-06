@@ -150,14 +150,14 @@ python3 test/check_project.py      # expect FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # wallets (once): name + password of at least 12 characters
-WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --create worker
+WALLET_PASSWORD='your-password-1' python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD='your-password-2' python3 src/wallet/wallet.py --create worker
 
 # master (first terminal): "The server is ready..." - workers can connect
-MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet master
+MASTER_PASSWORD='your-password-1' python3 src/master/main.py --port 8000 --wallet master
 
 # worker (second terminal)
-WORKER_PASSWORD='your-password' python3 src/worker/worker.py \
+WORKER_PASSWORD='your-password-2' python3 src/worker/worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
 
@@ -254,7 +254,7 @@ MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet 
 |---|---|---|
 | `--port` | `port` from `config.json`, else 8000 | HTTP API port |
 | `--wallet` / `MASTER_WALLET` | - | master wallet name (required; created explicitly) |
-| `MASTER_PASSWORD` | console prompt | password of that wallet; `--password` is refused (visible in `ps`) |
+| `MASTER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
 | `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
 | `MASTER_ADMIN_TOKEN` | empty | token for the **remote** admin API; empty - localhost only |
@@ -295,7 +295,7 @@ WORKER_PASSWORD='your-password' python3 src/worker/worker.py --name worker1 --wa
 |---|---|---|
 | `--name` | generated | process label for logs and the panel |
 | `--wallet` / `WORKER_WALLET` | - | worker wallet name (required) |
-| `WORKER_PASSWORD` | console prompt | password of that wallet; `--password` is refused (visible in `ps`) |
+| `WORKER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
 | `--master URL` (repeatable) / `WORKER_MASTERS` | `http://<server>:<port>` | masters; the first one is primary |
 | `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | primary master address when `--master` is not given |
 | `--verbose` / `--no-verbose` | as passed by the master | print SCF steps for this worker run |
@@ -879,23 +879,27 @@ WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --e
 # wallet setting: how many blocks to wait until coins are available
 python3 src/wallet/wallet.py --set-confirmations 2
 
-# a new address (key) in a wallet
-python3 src/wallet/webwallet.py newkey --name worker1 --password root
+# a new address (key) in a wallet (password from WEBUI_WALLET_PASSWORD, not argv)
+WEBUI_WALLET_PASSWORD='your-worker-password' \
+    python3 src/wallet/webwallet.py newkey --name worker1
 
 # JSON version (same logic; used by the web panel)
 python3 src/wallet/webwallet.py list
-python3 src/wallet/webwallet.py create --name worker1 --password root
-python3 src/wallet/webwallet.py info --name master --password root \
-    --master http://127.0.0.1:8000
-python3 src/wallet/webwallet.py info --name master --password root --element Fe
+WEBUI_WALLET_PASSWORD='your-worker-password' \
+    python3 src/wallet/webwallet.py create --name worker1
+WEBUI_WALLET_PASSWORD='your-password-1' \
+    python3 src/wallet/webwallet.py info --name master --master http://127.0.0.1:8000
+WEBUI_WALLET_PASSWORD='your-password-1' \
+    python3 src/wallet/webwallet.py info --name master --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # transfer (goes to all listed masters)
 WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --send-to <address> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
-# change the password of one wallet (others are unaffected)
-WALLET_PASSWORD=old python3 src/wallet/wallet.py --wallet master --change-to new
+# change the password of one wallet (others are unaffected): the old one is
+# asked once, the new one twice
+python3 src/wallet/wallet.py --wallet master --change-password
 ```
 
 ### Master HTTP API
@@ -977,15 +981,15 @@ once in the project container:
 
 ```bash
 docker exec -it cp2k-mace-cpu bash -c \
-  'WALLET_PASSWORD=worker-2026!! python3 src/wallet/wallet.py --create worker'
+  'WALLET_PASSWORD=your-worker-password python3 src/wallet/wallet.py --create worker'
 ```
 
 Then start as many as needed (ports 8444/8001 belong to the worker's own panel):
 
 ```bash
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=your-worker-password \
   ./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=your-worker-password \
   ./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
 ```
 
@@ -1011,7 +1015,7 @@ The same worker from the CLI, once its wallet exists (created by the panel, for
 example):
 
 ```bash
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=your-worker-password \
   ./run.sh --cpu --name worker1 --master-host 203.0.113.10 --worker -d
 ```
 

@@ -78,12 +78,14 @@ Each invariant has an owner module and a check; a violation is a finding.
 6. **Money is integer, fees and subsidies are consensus.** No float reaches an
    amount. Owner: `core.money`, `protocol.tx`, `protocol.consensus`.
 7. **Admin API is local or token-authenticated**, never via query string, and a
-   proxy in front of loopback is external. Owner: `src/master/guards.py`.
+   proxy in front of loopback is external. Owner:
+   `src/dftnet/master/http/guards.py`.
 8. **A peer cannot make the master fetch arbitrary URLs**: scheme/host policy for
    outbound calls, no redirects on downloads, no admin paths. Owner:
    `core.netpolicy`, `master.peer_http`.
 9. **Bounded work per request**: body size and read timeout, blob and block size,
-   reorg depth/bytes/time, per-hour peer recompute budget. Owner: `guards.py`,
+   reorg depth/bytes/time, per-hour peer recompute budget. Owner:
+   `master.http.guards`,
    `master.reorg`, `master.sync`, `master.peer_budget`.
 
 ## Attack surfaces -> tests

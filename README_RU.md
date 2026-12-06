@@ -149,14 +149,14 @@ python3 test/check_project.py      # ожидаем FAIL=0
 docker exec -it cp2k-mace-cpu bash
 
 # кошельки (один раз): имя + пароль от 12 символов
-WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --create worker
+WALLET_PASSWORD='ваш-пароль-1' python3 src/wallet/wallet.py --create master
+WALLET_PASSWORD='ваш-пароль-2' python3 src/wallet/wallet.py --create worker
 
 # мастер (первый терминал): «The server is ready…» — можно подключать воркеров
-MASTER_PASSWORD='ваш-пароль' python3 src/master/main.py --port 8000 --wallet master
+MASTER_PASSWORD='ваш-пароль-1' python3 src/master/main.py --port 8000 --wallet master
 
 # воркер (второй терминал)
-WORKER_PASSWORD='ваш-пароль' python3 src/worker/worker.py \
+WORKER_PASSWORD='ваш-пароль-2' python3 src/worker/worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
 
@@ -252,7 +252,7 @@ MASTER_PASSWORD='ваш-пароль' python3 src/master/main.py --port 8000 --w
 |---|---|---|
 | `--port` | `port` из `config.json`, иначе 8000 | порт HTTP API |
 | `--wallet` / `MASTER_WALLET` | — | имя кошелька мастера (обязательно; создаётся явно) |
-| `MASTER_PASSWORD` | запрос в консоли | пароль этого кошелька; `--password` отвергается (виден в `ps`) |
+| `MASTER_PASSWORD` | запрос в консоли | пароль этого кошелька (только env или запрос) |
 | `--peer URL` (можно несколько) / `MASTER_PEERS` | пусто | другие мастера для синхронизации |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | каталог цепочки, кошельков и логов |
 | `MASTER_ADMIN_TOKEN` | пусто | токен для **удалённого** админ-API; пусто — админка только с localhost |
@@ -293,7 +293,7 @@ WORKER_PASSWORD='ваш-пароль' python3 src/worker/worker.py --name worker
 |---|---|---|
 | `--name` | генерируется | ярлык процесса для логов и панели |
 | `--wallet` / `WORKER_WALLET` | — | имя кошелька воркера (обязательно) |
-| `WORKER_PASSWORD` | запрос в консоли | пароль этого кошелька; `--password` отвергается (виден в `ps`) |
+| `WORKER_PASSWORD` | запрос в консоли | пароль этого кошелька (только env или запрос) |
 | `--master URL` (можно несколько) / `WORKER_MASTERS` | `http://<server>:<port>` | мастера; первый — основной |
 | `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | адрес основного мастера, если не задан `--master` |
 | `--verbose` / `--no-verbose` | как передал мастер | печатать шаги SCF для этого запуска воркера |
@@ -809,9 +809,9 @@ HTTP 8080 наружу не публикуется.
 
 > ⚠️ **Чего в config.json нет и не должно быть.** Расписание размеров
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) и чередование
-> размерностей — **константы протокола** в `src/master/main.py` (`ATOM_SCHEDULE`,
-> `DIM_CYCLE`). Если два мастера задают их по-разному, они начнут минтить блоки
-> разных размеров на одной высоте — это неконтролируемый форк. Поменять правило
+> размерностей — **константы протокола** в `src/dftnet/protocol/consensus.py`
+> (`ATOM_SCHEDULE`, `DIM_CYCLE`). Если два мастера задают их по-разному, они начнут
+> минтить блоки разных размеров на одной высоте — это неконтролируемый форк. Поменять правило
 > = выпустить новую версию протокола и поднять сеть с новым генезисом.
 
 
@@ -828,9 +828,11 @@ HTTP 8080 наружу не публикуется.
 | `MASTER_HOST`, `MASTER_PORT` | воркер | адрес основного мастера |
 | `MASTER_RESULTS_DIR` | мастер | каталог результатов |
 | `MASTER_URL` | master-cli | адрес мастера (команды — только с localhost) |
+| `MASTER_ADMIN_TOKEN` | мастер, master-cli | токен для удалённого админ-API |
 | `WEBUI_PORT`, `WEBUI_SSL_PORT` | панель | HTTP-порт (8080) и HTTPS-порт (8443) |
 | `WEBUI_HTTP_BIND` | панель | адрес HTTP (по умолчанию `127.0.0.1`) |
 | `WEBUI_ADMIN_PASSWORD` | панель | пароль admin при ПЕРВОМ создании базы панели |
+| `CP2K_LANG` | мастер, воркер, панель | язык сообщений: `en` (по умолчанию) или `ru` |
 
 ### master-cli.py
 
@@ -892,23 +894,27 @@ WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet mast
 # настройка кошелька: сколько блоков ждать до доступности монет
 python3 src/wallet/wallet.py --set-confirmations 2
 
-# новый адрес (ключ) в кошельке
-python3 src/wallet/webwallet.py newkey --name worker1 --password root
+# новый адрес (ключ) в кошельке (пароль — из WEBUI_WALLET_PASSWORD, не в argv)
+WEBUI_WALLET_PASSWORD='ваш-пароль-воркера' \
+    python3 src/wallet/webwallet.py newkey --name worker1
 
 # JSON-версия (та же логика; её использует веб-панель)
 python3 src/wallet/webwallet.py list
-python3 src/wallet/webwallet.py create --name worker1 --password root
-python3 src/wallet/webwallet.py info --name master --password root \
-    --master http://127.0.0.1:8000
-python3 src/wallet/webwallet.py info --name master --password root --element Fe
+WEBUI_WALLET_PASSWORD='ваш-пароль-воркера' \
+    python3 src/wallet/webwallet.py create --name worker1
+WEBUI_WALLET_PASSWORD='ваш-пароль-1' \
+    python3 src/wallet/webwallet.py info --name master --master http://127.0.0.1:8000
+WEBUI_WALLET_PASSWORD='ваш-пароль-1' \
+    python3 src/wallet/webwallet.py info --name master --element Fe
 python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 
 # перевод (уйдёт всем перечисленным мастерам)
 WALLET_PASSWORD='ваш-пароль' python3 src/wallet/wallet.py --wallet master --send-to <адрес> --amount 5 \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 
-# смена пароля одного кошелька (другие не затрагиваются)
-WALLET_PASSWORD=old python3 src/wallet/wallet.py --wallet master --change-to new
+# смена пароля одного кошелька (другие не затрагиваются): старый спросят,
+# новый — дважды
+python3 src/wallet/wallet.py --wallet master --change-password
 ```
 
 ### HTTP API мастера
@@ -989,15 +995,15 @@ cp2k-mace-project/
 
 ```bash
 docker exec -it cp2k-mace-cpu bash -c \
-  'WALLET_PASSWORD=worker-2026!! python3 src/wallet/wallet.py --create worker'
+  'WALLET_PASSWORD=ваш-пароль-воркера python3 src/wallet/wallet.py --create worker'
 ```
 
 Дальше — сколько нужно (порты 8444/8001 нужны только панели самого воркера):
 
 ```bash
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=ваш-пароль-воркера \
   ./run.sh -d --cpu --name worker1 --port 8444 --port2 8001 --worker
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=ваш-пароль-воркера \
   ./run.sh -d --cpu --name worker2 --port 8445 --port2 8002 --worker
 ```
 
@@ -1021,7 +1027,7 @@ sudo ufw allow 8000/tcp && sudo ufw allow 8443/tcp
 Из CLI воркер запускается так же, если кошелёк уже создан (например, панелью):
 
 ```bash
-WORKER_WALLET=worker WORKER_PASSWORD=worker-2026!! \
+WORKER_WALLET=worker WORKER_PASSWORD=ваш-пароль-воркера \
   ./run.sh --cpu --name worker1 --master-host 203.0.113.10 --worker -d
 ```
 
