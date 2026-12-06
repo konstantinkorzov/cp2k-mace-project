@@ -808,7 +808,6 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 | `port` | master port when `--port` is not passed (the panel uses it for "auto") |
 | `peers` | list of URLs of other masters |
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
-| `restart_max_mb` | **unused**: the actual state limit is `consensus.max_state_bytes(n)` |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
 | `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`); 5 by default |

@@ -341,7 +341,6 @@ def build_cfgs(cfg, cfg_cmd):
         "hartree_to_ev": cfg.get("hartree_to_ev", 27.211386),
         "hartree_bohr_to_ev_ang": cfg.get("hartree_bohr_to_ev_ang", 51.422067),
         "atom_diameter": cfg.get("atom_diameter", 2.0),
-        "restart_max_mb": 50,
     }
 
 

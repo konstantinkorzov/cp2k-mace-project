@@ -61,7 +61,6 @@ def load(cfg, results_root: str, *, tr):
     cfg.setdefault("verbose_cp2k", True)
     # Acceptance is always one: by -RESTART.wfn. The SCF step count and the restart
     # read confirmation are constants in cp2k_runner.py (RESTART_VERIFY_SCF).
-    cfg.setdefault("restart_max_mb", 50)                  # accepted wfn size cap
 
     # The master needs a system description
     _require(cfg, ["system"])

@@ -37,10 +37,6 @@
     "value": true,
     "help": "Print key CP2K output lines in real time."
   },
-  "restart_max_mb": {
-    "value": 512,
-    "help": "Size cap for an accepted state file (-RESTART.wfn), MB. For 55+ atoms the wfn is much larger than for the dimer."
-  },
   "cp2k_timeout_sec": {
     "value": 3600,
     "help": "Timeout of one CP2K run, seconds (1 h). Enough for the dimer with margin; raise it for dozens of atoms (not a consensus parameter - each master has its own)."

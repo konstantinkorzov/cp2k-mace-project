@@ -1452,7 +1452,7 @@ function fillWalletRoots(dirs) {
 // master itself (port, confirmations) or are fine tuning for specific hardware
 // and a specific system - their place is src/config.json, not the panel.
 const HIDDEN_IN_MASTER = ['port', 'coinbase_confirmations', 'charge',
-  'multiplicity', 'restart_max_mb', 'cp2k_timeout_sec', 'task_timeout_sec',
+  'multiplicity', 'cp2k_timeout_sec', 'task_timeout_sec',
   'system'];   // the element is picked from the list above, composites - in config.json
 
 function configField(key, entry) {
