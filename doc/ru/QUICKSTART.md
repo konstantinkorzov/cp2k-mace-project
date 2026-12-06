@@ -210,8 +210,8 @@ docker exec cp2k-mace-cpu bash -c \
 - в `logs/master.log`: `1. state read: nao=...` → `2. SCF converged in N steps` →
   `3. E = ... eV (computed by the master)` → `OK worker ... verification passed`;
 - на вкладке «Кошелёк» — монеты за расчёт: они становятся доступны через
-  `coinbase_confirmations` блоков, по умолчанию **5** (как изменить —
-  [README, src/config.json](../../README_RU.md#srcconfigjson)).
+  `confirmations` блоков из `src/wallet.json`, по умолчанию **5** (как изменить —
+  [README, src/wallet.json](../../README_RU.md#srcwalletjson)).
 
 ## 9. Без панели (чистый CLI)
 

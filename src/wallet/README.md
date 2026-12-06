@@ -18,6 +18,10 @@
   twice and must be at least 12 characters.
 - `webwallet.py` - what the panel calls: JSON commands `info/list/chains/
   create/send/passwd/tx/newkey`.
+- `src/wallet.json` - wallet-local settings: `results_dir`, the default
+  `element`, `confirmations` for received transfers, and `masters` used
+  when none are passed. The panel and `webwallet.py` read it on every
+  call; command-line flags override the file.
 - `money.py` - money as integers: parsing and display of "1 DFT = 1 000 000 base units".
 
 One wallet per node, shared by all chains (Cu, Fe, ...); the address is

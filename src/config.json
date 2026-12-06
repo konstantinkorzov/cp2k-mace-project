@@ -41,10 +41,6 @@
     "value": 7200,
     "help": "Hard limit on holding a task by a worker (2 h). Must exceed cp2k_timeout_sec. Usually a task returns much earlier - after 3 minutes without a heartbeat; this value is only a safeguard."
   },
-  "coinbase_confirmations": {
-    "value": 5,
-    "help": "Wallet policy: how many blocks a received (non-coinbase) output waits before the wallet spends it or counts it as available (default 5). Coinbase rewards mature by consensus after COINBASE_MATURITY = 1. The master's mempool and block assembly use consensus only and never read this key; set it on the Wallet tab or with `python3 src/wallet/wallet.py --set-confirmations N`."
-  },
   "cluster": {
     "value": {
       "limits": {

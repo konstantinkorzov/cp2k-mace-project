@@ -961,7 +961,7 @@ PEER_LOOP = peerloop.app_loop(
 ADMIN_SETTINGS = {
     "verbose_cp2k": bool,
     "atom_diameter": float,
-    # coinbase_confirmations is a wallet setting (wallet.py --set-confirmations),
+    # confirmations is a wallet setting (src/wallet.json, wallet.py --set-confirmations),
     # not a master one: removed from the admin API.
 }
 

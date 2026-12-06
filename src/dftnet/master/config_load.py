@@ -135,7 +135,6 @@ def load(cfg, results_root: str, *, tr):
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master] WARN {tr('could not read')} {cfg['peers_file']}: {e}",
                       event="config.peers_unreadable", level="warn")
-    cfg.setdefault("coinbase_confirmations", chain.DEFAULT_CONFIRMATIONS)
     cfg["failed_ids_file"] = os.path.join(
         element_dir, f"{cfg['element']}_failed_ids.txt")
     cfg["verified_ids_file"] = os.path.join(

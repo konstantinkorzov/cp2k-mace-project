@@ -741,7 +741,7 @@ function walletPrompt(title, hint, submit) {
   }
   // Names of existing wallets as a hint; the field stays free text (another
   // results directory, an imported wallet).
-  api('/api/wallet/list', { resultsRoot: walletRootValue() })
+  api('/api/wallet/list', {})
     .then((data) => {
       const dl = $('#wm-names');
       dl.innerHTML = '';
@@ -1106,8 +1106,8 @@ function buildWalletTab() {
   });
 }
 
-async function refreshWalletNames(ids, root) {
-  const data = await api('/api/wallet/list', { resultsRoot: root || null });
+async function refreshWalletNames(ids) {
+  const data = await api('/api/wallet/list', {});
   const list = (data && data.ok && data.wallets) ? data.wallets : [];
   for (const id of ids) {
     const sel = document.getElementById(id);
@@ -1142,7 +1142,7 @@ async function openWallet() {
   msg.textContent = t('reading...');
   const data = await api('/api/wallet/info', {
     name, password,
-    resultsRoot: walletRootValue(),
+
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1172,7 +1172,7 @@ async function createWallet() {
   box.textContent = t('creating...');
   const r = await api('/api/wallet/create', {
     name, password,
-    resultsRoot: walletRootValue(),
+
   });
   if (!r.ok) {
     box.innerHTML = `<span class="err">${esc(r.error || t('could not create'))}</span>`;
@@ -1181,8 +1181,7 @@ async function createWallet() {
   box.innerHTML = `<span class="ok">${t('wallet "{name}" created, address {addr}...', { name: esc(r.name), addr: esc(String(r.address).slice(0, 16)) })}</span>`;
   document.getElementById('wal-new-name').value = '';
   document.getElementById('wal-new-pass').value = '';
-  await refreshWalletNames(['wal-name'],
-                           walletRootValue());
+  await refreshWalletNames(['wal-name']);
   document.getElementById('wal-name').value = r.name;
   document.getElementById('wal-password').value = password;
   openWallet();
@@ -1264,7 +1263,7 @@ async function showTxDetails(txid) {
   card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
   const data = await api('/api/wallet/tx', {
-    txid, resultsRoot: walletRootValue(),
+    txid,
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1316,7 +1315,7 @@ async function refreshWallet() {
   const data = await api('/api/wallet/info', {
     name: document.getElementById('wal-name').value,
     password: document.getElementById('wal-password').value,
-    resultsRoot: walletRootValue(),
+
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1356,7 +1355,7 @@ async function newAddress() {
   msg.textContent = t('generating an address...');
   const r = await api('/api/wallet/newkey', {
     name, password,
-    resultsRoot: walletRootValue(),
+
   });
   if (r.ok) {
     msg.innerHTML = `<span class="ok">${t('new address:')} <span class="mono">${esc(r.address)}</span></span>`;
@@ -1375,7 +1374,7 @@ async function changePassword() {
   if (!newPassword) return;
   const r = await api('/api/wallet/passwd', {
     name, password, newPassword,
-    resultsRoot: walletRootValue(),
+
   });
   msg.innerHTML = r.ok
     ? `<span class="ok">${t('wallet "{name}" password changed - update the password field', { name: esc(r.name) })}</span>`
@@ -1419,7 +1418,7 @@ async function sendCoins() {
   msg.textContent = t('sending...');
   const r = await api('/api/wallet/send', {
     name, password, to, amount: amountText, fee: feeText,
-    resultsRoot: walletRootValue(),
+
     element: document.getElementById('wal-chain').value || null,
     masters: walletMasters(),
   });
@@ -1442,7 +1441,7 @@ async function refreshChains() {
   const sel = document.getElementById('wal-chain');
   if (!sel) return;
   const data = await api('/api/wallet/chains', {
-    resultsRoot: walletRootValue(),
+
   });
   if (!data.ok) {
     sel.innerHTML = '<option value="">' + t('no chains') + '</option>';
@@ -1472,12 +1471,6 @@ function applyChains(chains, current) {
   }
   sel.innerHTML = rows.join('') || '<option value="">' + t('no chains') + '</option>';
   if (keep && [...sel.options].some((o) => o.value === keep)) sel.value = keep;
-}
-
-function walletRootValue() {
-  // The wallet root is not a choice in the panel: wallets live in the main
-  // results directory (the first one the panel finds).
-  return (overview.dirs && overview.dirs[0]) || null;
 }
 
 function walletMasters() {
@@ -1988,7 +1981,7 @@ fillDirSelects = function (dirs) {
 refreshOverview().then(() => {
   fillWalletMasters();
   refreshChains();
-  refreshWalletNames(['wal-name'], walletRootValue());
+  refreshWalletNames(['wal-name']);
   loadElements();
 });
 

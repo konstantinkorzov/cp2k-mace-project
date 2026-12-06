@@ -329,7 +329,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     utxo = chain_mod.utxo_view(cfg["output_dir"])
     # Consensus only: a coinbase output matures by COINBASE_MATURITY (1 block),
     # ordinary outputs need no extra confirmations. How long a WALLET waits
-    # before spending received coins is its own policy (coinbase_confirmations)
+    # before spending received coins is its own policy (src/wallet.json)
     # and must not block a transaction that is valid for the network.
     mem_txs, mem_fee = drain_mempool(
         utxo.child() if hasattr(utxo, "child") else utxo, seq, 0)

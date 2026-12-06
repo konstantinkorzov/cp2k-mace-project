@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from dftnet.core import log
 from dftnet.master import acceptance
 from dftnet.protocol import consensus
+from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
 
 from .app import ConfigUpdate, PasswordChange, PeerAdd, app
@@ -249,8 +250,8 @@ def admin_balances(token: str | None = None):
     _CTX.check_admin(token)
     master_addresses = _CTX.cfg["wallet"].addresses()
     # A display of the master's own wallet, not a mempool rule: available/
-    # pending follow the wallet policy like the wallet tab does.
-    conf = int(_CTX.cfg.get("coinbase_confirmations", _CTX.chain.DEFAULT_CONFIRMATIONS))
+    # pending follow the wallet policy (src/wallet.json) like the wallet tab.
+    conf = wallet_settings.confirmations()
     all_bal = _CTX.chain.balances(_CTX.cfg["output_dir"], None, conf)
     return {
         "confirmations": conf,

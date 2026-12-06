@@ -21,6 +21,7 @@ import uvicorn
 from dftnet import chain as chain_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
+from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
 from dftnet.worker import cp2k as cp2k_runner
 from i18n import tr
@@ -197,7 +198,7 @@ def open_wallet(ctx: StartupContext) -> None:
     print(f"[Master] Wallet \"{wallet.name}\": addresses {len(wallet.keys())}, "
           f"key #{mkey['id']}: {mkey['address']}")
     print(f"[Master] Confirmations before the balance is available: "
-          f"{ctx.cfg.get('coinbase_confirmations')}")
+          f"{wallet_settings.confirmations()} (src/wallet.json)")
 
 
 def check_chain_at_startup(ctx: StartupContext) -> None:

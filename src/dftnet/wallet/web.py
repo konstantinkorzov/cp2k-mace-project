@@ -24,6 +24,7 @@ import requests
 from .. import chain
 from ..core import money
 from ..core.paths import project_root
+from . import settings as wallet_settings
 from . import file as wallet_file
 from . import store as wallet_store
 from .core import _element
@@ -41,23 +42,13 @@ from .scan import (
 # flat test sandbox both work (see dftnet/core/paths.py).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = project_root(_HERE)
-DEFAULT_ROOT = os.path.join(PROJECT_ROOT, "results")
-
-
 def _root(path: str) -> str:
-    return os.path.abspath(path or DEFAULT_ROOT)
+    return os.path.abspath(path or wallet_settings.results_root())
 
 
-def _confirmations(root: str) -> int:
-    try:
-        with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
-            raw = json.load(f)
-        entry = raw.get("coinbase_confirmations")
-        if isinstance(entry, dict):
-            return int(entry.get("value", 1))
-        return int(entry or 1)
-    except Exception:  # noqa: BLE001
-        return 1
+def _confirmations(root: str | None = None) -> int:
+    """Confirmations policy of the wallet (src/wallet.json)."""
+    return wallet_settings.confirmations()
 
 
 def _password(args) -> str:
@@ -79,7 +70,7 @@ def _chain_dir(root: str, element: str | None) -> tuple[str, str]:
     One element (system) is one chain with its own genesis, UTXO and height.
     Empty - take the system from config.json (system.name).
     """
-    name = str(element or _element()).strip()
+    name = str(element or wallet_settings.element() or _element()).strip()
     if not ELEMENT_RE.match(name) or name in (".", ".."):
         raise ValueError(f"invalid element name: {name!r}")
     return name, os.path.join(_root(root), name)
@@ -398,7 +389,8 @@ def main() -> int:
     ap.add_argument("--password", default=None,
                     help="visible in ps/shell history; prefer --password-env")
     ap.add_argument("--password-env", default="WEBUI_WALLET_PASSWORD")
-    ap.add_argument("--results-root", default=DEFAULT_ROOT)
+    ap.add_argument("--results-root", default=wallet_settings.results_root(),
+                    help="results directory (default: results_dir from src/wallet.json)")
     ap.add_argument("--element", "--system", dest="element", default=None,
                     help="element/system: chain results/<element> "
                          "(default: system.name from config.json)")
@@ -445,7 +437,7 @@ def main() -> int:
         return 0 if result.get("ok") else 1
 
     if args.action == "info":
-        masters = [m for m in (args.master or []) if m]
+        masters = [m for m in (args.master or wallet_settings.masters()) if m]
         result = collect(args.results_root, args.name, password, confirmations,
                          masters=masters, element=args.element)
     elif args.action == "tx":

@@ -28,6 +28,7 @@ import requests
 from .. import chain
 from ..core import money
 from ..core.paths import project_root
+from . import settings as wallet_settings
 from ..protocol import crypto
 from . import file as wallet_file
 from . import store as wallet_store
@@ -45,27 +46,31 @@ from .views import (  # noqa: F401 - re-exported for the CLI dispatcher and test
 # flat test sandbox both work (see dftnet/core/paths.py).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = project_root(_HERE)
-DEFAULT_DB = os.path.join(PROJECT_ROOT, "results", "keys.db")
+DEFAULT_DB = os.path.join(wallet_settings.results_root(), "keys.db")
 
 
 def _save_confirmations(value: int) -> None:
-    """Write coinbase_confirmations to src/config.json, keeping the file owner."""
-    path = os.path.join(PROJECT_ROOT, "src", "config.json")
-    with open(path, encoding="utf-8") as f:
-        raw = json.load(f)
-    entry = raw.get("coinbase_confirmations")
-    if isinstance(entry, dict) and "value" in entry:
-        entry["value"] = int(value)
-    else:
-        raw["coinbase_confirmations"] = {"value": int(value)}
-    st = os.stat(path)
+    """Write confirmations to src/wallet.json, keeping the file owner."""
+    path = wallet_settings.wallet_config_path() or os.path.join(
+        wallet_settings.PROJECT_ROOT, "src", wallet_settings.WALLET_CONFIG_NAME)
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    raw["confirmations"] = int(value)
+    st = os.stat(path) if os.path.exists(path) else None
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(raw, f, ensure_ascii=False, indent=2)
-    try:
-        os.chown(tmp, st.st_uid, st.st_gid)
-    except OSError:
-        pass
+        f.write("\n")
+    if st is not None:
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
     os.replace(tmp, path)
 
 
@@ -78,6 +83,9 @@ def _element() -> str:
     a fallback - otherwise the wallet would silently look into results/Cu while
     the system is Al2O3.
     """
+    preferred = wallet_settings.element()
+    if preferred:
+        return preferred
     try:
         with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
             raw = json.load(f)
@@ -282,8 +290,7 @@ def main():
             print("FAIL --set-confirmations cannot be negative", file=sys.stderr)
             sys.exit(2)
         _save_confirmations(value)
-        print(f"OK coinbase_confirmations = {value} "
-              f"(applies to the next master start)")
+        print(f"OK confirmations = {value} (src/wallet.json)")
         return
 
     conn = wallet_store.open_db(args.db)
@@ -373,17 +380,11 @@ def main():
         print(f"OK password of wallet '{wallet.name}' changed")
         return
 
-    if args.confirmations is not None:
-        confirmations = args.confirmations
-    else:
-        try:
-            with open(os.path.join(PROJECT_ROOT, "src", "config.json"), encoding="utf-8") as f:
-                confirmations = int(json.load(f).get("coinbase_confirmations", {}).get("value", 5))
-        except Exception:  # noqa: BLE001
-            confirmations = 5
+    confirmations = (args.confirmations if args.confirmations is not None
+                     else wallet_settings.confirmations())
 
     element = args.element or _element()
-    element_dir = os.path.join(PROJECT_ROOT, "results", element)
+    element_dir = os.path.join(wallet_settings.results_root(), element)
 
     if args.info:
         sys.exit(show_info(wallet, element, element_dir, confirmations))
@@ -419,8 +420,9 @@ def main():
             print("FAIL recipient address must be dft1... (bech32 with a checksum)",
                   file=sys.stderr)
             sys.exit(2)
-        masters = [m.rstrip("/") for m in (args.master or
-                   [os.environ.get("MASTER_URL", "http://127.0.0.1:8000")]) if m]
+        masters = [m.rstrip("/") for m in (
+            args.master or wallet_settings.masters()
+            or [os.environ.get("MASTER_URL", "http://127.0.0.1:8000")]) if m]
         secrets = None
         if args.preimage:
             try:

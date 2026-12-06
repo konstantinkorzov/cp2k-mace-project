@@ -93,8 +93,8 @@ MAX_INPUTS_PER_TX = 512
 MAX_OUTPUTS_PER_TX = 512
 MAX_TXS_PER_BLOCK = 2_000
 # Fallback for the wallet policy "coins are available after N blocks": the
-# wallet and the master's balance view read `coinbase_confirmations` from
-# config.json, this value is used when the key is absent. NOT consensus - a
+# wallet and the master's balance view read `confirmations` from
+# src/wallet.json, this value is used when the key is absent. NOT consensus - a
 # block is valid whatever the number is (the consensus rule is COINBASE_MATURITY
 # below), and the master's mempool/block building use consensus only.
 DEFAULT_CONFIRMATIONS = 5

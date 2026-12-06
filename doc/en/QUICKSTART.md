@@ -214,8 +214,8 @@ otherwise the task returns to the queue. An accepted result becomes a block.
 - in `logs/master.log`: `1. state read: nao=...` -> `2. SCF converged in N steps`
   -> `3. E = ... eV (computed by the master)` -> `OK worker ... verification passed`;
 - on the Wallet tab - the coins for the calculation become available after
-  `coinbase_confirmations` blocks, **5** by default (how to change it -
-  [README, src/config.json](../../README.md#srcconfigjson)).
+  `confirmations` blocks from `src/wallet.json`, **5** by default (how to change
+  it - [README, src/wallet.json](../../README.md#srcwalletjson)).
 
 ## 9. Without the panel (pure CLI)
 

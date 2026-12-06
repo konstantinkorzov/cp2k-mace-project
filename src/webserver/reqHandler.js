@@ -359,10 +359,19 @@ async function onMasterPeers(req, res) {
 // ---------- Wallet ----------
 
 function walletRoot(body) {
-    const raw = (body && body.resultsRoot) || path.join(procs.ROOT, 'results');
-    const abs = path.resolve(raw);
+    // No explicit root: webwallet reads results_dir from src/wallet.json.
+    const raw = body && body.resultsRoot;
+    if (!raw) return null;
+    const abs = path.resolve(String(raw));
     if (!isInsideRoot(abs)) throw new Error('the results directory must be inside the project');
     return abs;
+}
+
+function walletArgs(base, body) {
+    const args = base.slice();
+    const root = walletRoot(body);
+    if (root) args.push('--results-root', root);
+    return args;
 }
 
 function onWalletConfirmations(req, res) {
@@ -375,14 +384,12 @@ function onWalletConfirmations(req, res) {
         if (!Number.isInteger(value) || value < 0) {
             return bad(res, 400, 'confirmations must be a non-negative integer');
         }
-        const target = global.paths.CONFIG_PATH;
-        const current = _readJsonFile(target, {});
-        const entry = current.coinbase_confirmations;
-        const help = (entry && typeof entry === 'object' && entry.help)
-            ? entry.help
-            : 'Wallet policy: how many blocks a received transfer waits before '
-              + 'the wallet spends it.';
-        current.coinbase_confirmations = { value, help };
+        const target = global.paths.WALLET_CONFIG_PATH;
+        let current = _readJsonFile(target, {});
+        if (!current || typeof current !== 'object' || Array.isArray(current)) {
+            current = {};
+        }
+        current.confirmations = value;
         let owner = null;
         try { owner = fs.statSync(target); } catch (e) { owner = null; }
         const tmp = target + '.tmp';
@@ -401,8 +408,7 @@ async function onWalletInfo(req, res) {
     try {
         const body = req.body || {};
         if (!body.password) return bad(res, 400, 'wallet password required');
-        const root = walletRoot(body);
-        const args = ['src/wallet/webwallet.py', 'info', '--results-root', root];
+        const args = walletArgs(['src/wallet/webwallet.py', 'info'], body);
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
         for (const url of (body.masters || [])) {
@@ -422,7 +428,7 @@ async function onWalletList(req, res) {
     try {
         const body = req.body || {};
         const out = await runPython(
-            ['src/wallet/webwallet.py', 'list', '--results-root', walletRoot(body)], {}, 20000);
+            walletArgs(['src/wallet/webwallet.py', 'list'], body), {}, 20000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));
@@ -436,8 +442,8 @@ async function onWalletCreate(req, res) {
         const name = String(body.name || '').trim();
         if (!name) return bad(res, 400, 'wallet name required');
         if (!body.password) return bad(res, 400, 'wallet password required');
-        const args = ['src/wallet/webwallet.py', 'create', '--results-root', walletRoot(body),
-            '--name', name];
+        const args = walletArgs(['src/wallet/webwallet.py', 'create'], body);
+        args.push('--name', name);
         const out = await runPython(
             args, { WEBUI_WALLET_PASSWORD: String(body.password) }, 30000);
         res.json(out);
@@ -452,7 +458,7 @@ async function onWalletChains(req, res) {
     try {
         const body = req.body || {};
         const out = await runPython(
-            ['src/wallet/webwallet.py', 'chains', '--results-root', walletRoot(body)], {}, 20000);
+            walletArgs(['src/wallet/webwallet.py', 'chains'], body), {}, 20000);
         res.json(out);
     } catch (e) {
         bad(res, 500, String(e));
@@ -481,9 +487,8 @@ async function onWalletSend(req, res) {
             }
         }
 
-        const root = walletRoot(body);
-        const args = ['src/wallet/webwallet.py', 'send', '--results-root', root,
-            '--to', String(body.to || ''), '--amount', amountText];
+        const args = walletArgs(['src/wallet/webwallet.py', 'send'], body);
+        args.push('--to', String(body.to || ''), '--amount', amountText);
         if (body.policy) args.push('--policy', JSON.stringify(body.policy));
         if (body.preimage) args.push('--preimage', String(body.preimage));
         if (Array.isArray(body.spend) && body.spend.length)
@@ -505,8 +510,7 @@ async function onWalletNewKey(req, res) {
     try {
         const body = req.body || {};
         if (!body.password) return bad(res, 400, 'wallet password required');
-        const args = ['src/wallet/webwallet.py', 'newkey',
-            '--results-root', walletRoot(body)];
+        const args = walletArgs(['src/wallet/webwallet.py', 'newkey'], body);
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
         const out = await runPython(
@@ -523,9 +527,8 @@ async function onWalletPasswd(req, res) {
         if (!body.password || !body.newPassword) {
             return bad(res, 400, 'old and new passwords required');
         }
-        const root = walletRoot(body);
-        const args = ['src/wallet/webwallet.py', 'passwd', '--results-root', root,
-            '--change-to', String(body.newPassword)];
+        const args = walletArgs(['src/wallet/webwallet.py', 'passwd'], body);
+        args.push('--change-to', String(body.newPassword));
         if (body.name) args.push('--name', String(body.name));
         if (body.element) args.push('--element', String(body.element));
         const out = await runPython(args, { WEBUI_WALLET_PASSWORD: String(body.password) }, 30000);
@@ -539,9 +542,8 @@ async function onWalletTx(req, res) {
     try {
         const body = req.body || {};
         if (!body.txid) return bad(res, 400, 'txid required');
-        const root = walletRoot(body);
-        const args = ['src/wallet/webwallet.py', 'tx', '--results-root', root,
-            '--txid', String(body.txid)];
+        const args = walletArgs(['src/wallet/webwallet.py', 'tx'], body);
+        args.push('--txid', String(body.txid));
         if (body.element) args.push('--element', String(body.element));
         for (const url of (body.masters || [])) {
             if (url) args.push('--master', String(url));

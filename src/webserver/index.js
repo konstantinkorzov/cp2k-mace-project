@@ -32,6 +32,7 @@ const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const RESULTS_DIR = path.join(PROJECT_ROOT, 'results');
 const CONFIG_PATH = path.join(PROJECT_ROOT, 'src', 'config.json');
 const WORKER_CONFIG_PATH = path.join(PROJECT_ROOT, 'src', 'worker.json');
+const WALLET_CONFIG_PATH = path.join(PROJECT_ROOT, 'src', 'wallet.json');
 const MAIN_SCRIPT = path.join(PROJECT_ROOT, 'src', 'master', 'main.py');
 const LOG_FILE = path.join(PROJECT_ROOT, 'logs', 'master.log');
 const PID_FILE = path.join(RESULTS_DIR, 'main.pid');
@@ -39,7 +40,7 @@ const STATUS_FILE = path.join(RESULTS_DIR, 'main.status.json');
 const ARCHIVE_FILE = path.join(RESULTS_DIR, 'artifacts.zip');
 
 app.locals.paths = {
-    PROJECT_ROOT, RESULTS_DIR, CONFIG_PATH, WORKER_CONFIG_PATH, MAIN_SCRIPT,
+    PROJECT_ROOT, RESULTS_DIR, CONFIG_PATH, WORKER_CONFIG_PATH, WALLET_CONFIG_PATH, MAIN_SCRIPT,
     LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE,
 };
 

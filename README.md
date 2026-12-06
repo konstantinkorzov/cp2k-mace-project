@@ -154,7 +154,7 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
    Cu chain it is a two-atom cluster, but that is not a rule), computes it and
    sends the density file back; the master verifies it with its own CP2K in 3 SCF
    steps and writes the block. The coins appear on the Wallet tab and become
-   available after `coinbase_confirmations` blocks (5 by default).
+   available after `confirmations` blocks from `src/wallet.json` (5 by default).
 
 **Check that the environment is healthy** (inside the container):
 
@@ -814,7 +814,6 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
-| `coinbase_confirmations` | how many blocks a received transfer waits before the wallet spends it (the Wallet tab or `wallet.py --set-confirmations N`); 5 by default. Coinbase rewards: 1 block by consensus. The master's mempool/block assembly use consensus only |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
@@ -840,6 +839,22 @@ The worker's file: the master never reads it, and the worker never reads
 `WORKER_*` and `CP2K_CMD` win over the file. The panel edits it on the Worker tab
 → Settings; this is the only place where worker settings are changed (the shared
 `config.json` no longer takes part).
+
+### src/wallet.json
+
+The wallet's file: the master and the worker do not read it. Plain JSON (a value,
+or `{"value": ..., "help": ...}`).
+
+| Key | Meaning |
+|---|---|
+| `results_dir` | where `keys.db` and the chains live, relative to the project root (default `results`) |
+| `element` | system to open by default (`null` = `system.name` from `config.json`) |
+| `confirmations` | blocks a received transfer waits before the wallet spends it (5 by default); a coinbase reward matures in 1 block by consensus |
+| `masters` | default master URLs when none are passed on the command line (`--master`) |
+
+`--results-root`, `--element`, `--confirmations` and `--master` override the file.
+The panel reads it for every wallet operation and edits `confirmations` on the
+Wallet tab; everything else can be typed by hand.
 
 ### Environment variables
 
@@ -882,11 +897,11 @@ python3 src/master/master-cli.py sync
 Changeable at runtime: `verbose_cp2k`. `atom_diameter` - only before the first block:
 it is a chain property and the master will refuse to assemble a block with another
 diameter. `print_level`/`omp_threads` are read when the worker starts.
-`coinbase_confirmations` is a **wallet** setting, not a master one: 5 blocks by
-default, `python3 src/wallet/wallet.py --set-confirmations N`. The wallet applies
-it immediately; the master's own balance view picks it up on the next start, and
-the master's mempool/block assembly ignore it (consensus only). Everything else
-applies on the next start.
+`confirmations` lives in `src/wallet.json` (a **wallet** setting, not a master
+one): 5 blocks by default, `python3 src/wallet/wallet.py --set-confirmations N`.
+The wallet applies it immediately; the master's own balance view picks it up on
+the next start, and the master's mempool/block assembly ignore it (consensus
+only). Everything else applies on the next start.
 
 ### wallet.py and webwallet.py
 
@@ -1003,7 +1018,8 @@ cp2k-mace-project/
 │   ├── wallet/                # wallet.py, webwallet.py entry points
 │   ├── webserver/             # web panel (Express + EJS), i18n
 │   ├── config.json          # master settings
-│   └── worker.json          # worker settings (never read by the master)
+│   ├── worker.json          # worker settings (never read by the master)
+│   └── wallet.json          # wallet settings (results dir, confirmations)
 ├── mace_pipeline/             # MACE: training, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
 ├── doc/                       # bilingual format/architecture docs
