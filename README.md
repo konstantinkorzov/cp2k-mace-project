@@ -642,8 +642,8 @@ not change the hash; `400` and `400.0` remain different values of different type
 (`version, seq, system, composition, chemistry, charge, multiplicity, n_atoms, dim,
 atom_diameter, prev_id, created_at, state_sha256, state_path, cp2k_version, cp2k_build,
 cp2k_params, tx_root, nonce, dft_sha256, geom_version, block_id`) with fixed types; an
-extra or missing field means the block is not ours (in particular there are no
-`template*` fields - templates were removed from the protocol).
+extra or missing field means the block is not ours (in particular, the header has no
+`template*` fields).
 
 `system` is the chain slug (directory `results/<system>`,
 `[A-Za-z][A-Za-z0-9._-]{0,63}`: `cu`, `cu3`, `al2o3`, `cu10-tpl`), `composition` is the
@@ -721,8 +721,8 @@ Therefore:
 
 - the worker uploads the file with a separate request `POST /submit-state`
   (`application/octet-stream`); the master writes it to disk in chunks and hashes it on
-  the fly; `/submit-result` carries only `state_sha256` (the base64 path is kept for
-  small states and compatibility);
+  the fly; `/submit-result` carries only `state_sha256` (the base64 path is for
+  small states);
 - the limit is not a constant but `consensus.max_state_bytes(n)` (~8*(32n)^2 bytes, at
   least 64 MB): it does not bother small clusters and rejects a large request before it
   eats memory;
@@ -808,7 +808,7 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 | `port` | master port when `--port` is not passed (the panel uses it for "auto") |
 | `peers` | list of URLs of other masters |
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
-| `restart_max_mb` | **unused** (kept for config compatibility): the actual state limit is `consensus.max_state_bytes(n)` |
+| `restart_max_mb` | **unused**: the actual state limit is `consensus.max_state_bytes(n)` |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
 | `coinbase_confirmations` | how many blocks until new coins are available (a wallet setting: `wallet.py --set-confirmations N`); 5 by default |
