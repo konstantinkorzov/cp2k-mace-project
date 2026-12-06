@@ -520,7 +520,8 @@ def main():
     project_root = PROJECT_ROOT
     results_root = os.path.join(project_root,
                                 str(worker_cfg.get("results_dir") or "results"))
-    log_dir = os.path.join(results_root, "worker_logs")
+    # Logs are central (outside the chain results): logs/workers/<id>.log.
+    log_dir = os.path.join(PROJECT_ROOT, "logs", "workers")
 
     # A wallet is a self-contained entity: it is not "the worker's" and is not
     # created on the fly. The worker opens a wallet by name and password (the same

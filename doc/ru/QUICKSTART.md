@@ -126,7 +126,7 @@ chmod +x panel.sh          # один раз
 ```bash
 docker exec cp2k-mace-cpu pkill -f "src/webserver/index.js"
 docker exec cp2k-mace-cpu bash -c \
-  "cd /workspace && (nohup node src/webserver/index.js >> results/panel.log 2>&1 &)"
+  "cd /workspace && mkdir -p logs && (nohup node src/webserver/index.js >> logs/panel.log 2>&1 &)"
 ```
 
 `docker stop cp2k-mace-cpu` или `docker restart cp2k-mace-cpu` останавливает **весь
@@ -207,7 +207,7 @@ docker exec cp2k-mace-cpu bash -c \
 проверит его **своим** CP2K: SCF должен сойтись за 3 шага, иначе задача вернётся в
 очередь. Принятый результат станет блоком.
 
-- в `results/main.log`: `1. state read: nao=...` → `2. SCF converged in N steps` →
+- в `logs/master.log`: `1. state read: nao=...` → `2. SCF converged in N steps` →
   `3. E = ... eV (computed by the master)` → `OK worker ... verification passed`;
 - на вкладке «Кошелёк» — монеты за расчёт: они становятся доступны через
   `coinbase_confirmations` блоков, по умолчанию **5** (как изменить —

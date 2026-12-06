@@ -238,7 +238,7 @@ PROJECT_ROOT = os.path.dirname(_SRC_DIR)     # repository root
 CONFIG_PATH = os.path.join(_SRC_DIR, "config.json")
 RESULTS_ROOT = os.path.join(PROJECT_ROOT, "results")
 
-LOG_FILE = os.path.join(RESULTS_ROOT, "main.log")
+LOG_FILE = os.path.join(PROJECT_ROOT, "logs", "master.log")
 PID_FILE = os.path.join(RESULTS_ROOT, "main.pid")
 STATUS_FILE = os.path.join(RESULTS_ROOT, "main.status.json")
 ARCHIVE_FILE = os.path.join(RESULTS_ROOT, "artifacts.zip")

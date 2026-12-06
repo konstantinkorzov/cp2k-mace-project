@@ -15,7 +15,7 @@
   *     by <dir>/main.pid);
   *   * passwords are passed through the environment (MASTER_PASSWORD / WORKER_PASSWORD),
   *     so they do not show up in ps;
-  *   * stdout+stderr of every process go to .webui/logs/<id>.log.
+  *   * stdout+stderr of every process go to logs/processes/<id>.log.
  */
 
 const fs = require('fs');
@@ -25,7 +25,7 @@ const http = require('http');
 const { spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const LOG_DIR = path.join(ROOT, '.webui', 'logs');
+const LOG_DIR = path.join(ROOT, 'logs', 'processes');
 fs.mkdirSync(LOG_DIR, { recursive: true });
 
 const processes = new Map(); // id -> record

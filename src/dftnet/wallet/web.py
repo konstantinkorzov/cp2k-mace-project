@@ -68,7 +68,7 @@ def _password(args) -> str:
 
 
 ELEMENT_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
-# What distinguishes a chain directory from a service one (worker_logs etc.):
+# What distinguishes a chain directory from a service one (logs/ is central):
 CHAIN_MARKERS = ("blocks", "blobs", "frames", "checkup", "mempool.json")
 
 

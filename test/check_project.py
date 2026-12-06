@@ -3,7 +3,7 @@
 Quick health check of the CP2K + MACE project (zero-trust).
 
 Run this FIRST. The script changes nothing in the project but writes logs
-to results/check_project.log and mirrors them to the console.
+to logs/check_project.log and mirrors them to the console.
 
 What is checked:
   1. environment: python, packages, CP2K presence, version;
@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "src")
 TEST = os.path.join(ROOT, "test")
 RESULTS = os.path.join(ROOT, "results")
-LOG_PATH = os.path.join(RESULTS, "check_project.log")
+LOG_PATH = os.path.join(ROOT, "logs", "check_project.log")
 
 STEPS = []       # (step, status, comment)
 PROBLEMS = []    # problem lines for the final block

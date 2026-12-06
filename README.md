@@ -1126,8 +1126,11 @@ results/<element>/<element>_all_data.xyz   # all accepted frames (energy + force
 results/<element>/frames/*.xyz|*.json      # per-frame files + verification metadata
 results/<element>/blocks/*.zip             # chain blocks
 results/<element>/blobs/<sha>.wfn          # densities (deduplicated by content)
-results/main.log                           # master log
-results/worker_logs/worker_N.log           # worker logs
+logs/master.log                            # master log
+logs/workers/worker_N.log                  # worker logs
+logs/panel.log                             # panel log
+logs/check_project.log                     # full check log
+logs/processes/<id>.log                    # stdout/stderr of panel processes
 ```
 
 ```bash
@@ -1142,7 +1145,7 @@ Expected: `test_zero_trust.py` - 1040/1040, `attack_suite.py` - 21/21,
 `test_secure.py` - 15/15, `check_project.py` - `PASS=27 WARN=0 FAIL=0`.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
-Signs of a healthy run in `results/main.log`:
+Signs of a healthy run in `logs/master.log`:
 `1. state read: nao=..., columns=...` -> `2. SCF converged in N steps` ->
 `3. E = ... eV (computed by the master)` -> `PASS`.
 

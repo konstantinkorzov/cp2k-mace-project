@@ -1,5 +1,6 @@
 # --- данные расчётов и рантайм ---
 results
+logs
 results2
 results-*
 .webui

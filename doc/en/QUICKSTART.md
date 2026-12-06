@@ -130,7 +130,7 @@ Without the helper (the same commands):
 ```bash
 docker exec cp2k-mace-cpu pkill -f "src/webserver/index.js"
 docker exec cp2k-mace-cpu bash -c \
-  "cd /workspace && (nohup node src/webserver/index.js >> results/panel.log 2>&1 &)"
+  "cd /workspace && mkdir -p logs && (nohup node src/webserver/index.js >> logs/panel.log 2>&1 &)"
 ```
 
 `docker stop cp2k-mace-cpu` or `docker restart cp2k-mace-cpu` stops the **whole
@@ -211,7 +211,7 @@ The worker computes the issued geometry and sends the density file to the master
 The master verifies it with **its own** CP2K: the SCF must converge within 3 steps,
 otherwise the task returns to the queue. An accepted result becomes a block.
 
-- in `results/main.log`: `1. state read: nao=...` -> `2. SCF converged in N steps`
+- in `logs/master.log`: `1. state read: nao=...` -> `2. SCF converged in N steps`
   -> `3. E = ... eV (computed by the master)` -> `OK worker ... verification passed`;
 - on the Wallet tab - the coins for the calculation become available after
   `coinbase_confirmations` blocks, **5** by default (how to change it -

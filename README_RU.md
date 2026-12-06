@@ -1135,8 +1135,11 @@ results/<element>/<element>_all_data.xyz   # все принятые кадры 
 results/<element>/frames/*.xyz|*.json      # кадры по одному + метаданные проверок
 results/<element>/blocks/*.zip             # блоки цепочки
 results/<element>/blobs/<sha>.wfn          # плотности (дедупликация по содержимому)
-results/main.log                           # журнал мастера
-results/worker_logs/worker_N.log           # журналы воркеров
+logs/master.log                            # журнал мастера
+logs/workers/worker_N.log                  # журналы воркеров
+logs/panel.log                             # журнал панели
+logs/check_project.log                     # журнал полной проверки
+logs/processes/<id>.log                    # stdout/stderr процессов панели
 ```
 
 ```bash
@@ -1149,7 +1152,7 @@ python3 test/check_project.py --no-cp2k
 `test_secure.py` — 15/15, `check_project.py` — `PASS=27 WARN=0 FAIL=0`.
 Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
 
-Признаки нормальной работы в `results/main.log`:
+Признаки нормальной работы в `logs/master.log`:
 `1. state read: nao=..., columns=...` → `2. SCF converged in N steps` →
 `3. E = ... eV (computed by the master)` → `OK worker ... verification passed`.
 

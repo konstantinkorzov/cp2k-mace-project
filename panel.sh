@@ -17,17 +17,17 @@ set -euo pipefail
 
 CONTAINER="${CONTAINER:-cp2k-mace-cpu}"
 PATTERN="src/webserver/index.js"
-LOG="/workspace/results/panel.log"
+LOG="/workspace/logs/panel.log"
 
 usage() {
     cat <<EOF
 Usage: $0 {start|stop|restart|status|logs [N]}
 
-  start    start the panel detached (log: results/panel.log)
+  start    start the panel detached (log: logs/panel.log)
   stop     stop only the panel process
   restart  stop, wait, start
   status   show the panel PID(s)
-  logs N   last N lines of results/panel.log (default 80)
+  logs N   last N lines of logs/panel.log (default 80)
 
 Container: $CONTAINER (override with CONTAINER=name)
 EOF
@@ -44,7 +44,7 @@ start_panel() {
         return 0
     fi
     docker exec "$CONTAINER" bash -c \
-        "cd /workspace && mkdir -p results && (nohup node $PATTERN >> results/panel.log 2>&1 &)"
+        "cd /workspace && mkdir -p results logs && (nohup node $PATTERN >> logs/panel.log 2>&1 &)"
     sleep 1
     if ! running; then
         echo "panel did not start; last log lines:" >&2

@@ -15,6 +15,7 @@ import os
 
 from .. import chain
 from ..core import log
+from ..core.paths import project_root
 from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
 
@@ -155,7 +156,9 @@ def load(cfg, results_root: str, *, tr):
     )
 
     cfg["results_root"] = root
-    cfg["log_file"] = os.path.join(root, "main.log")
+    # Logs are central, outside the per-chain results directory: one place
+    # for the panel, the master and the workers (see logs/).
+    cfg["log_file"] = os.path.join(project_root(__file__), "logs", "master.log")
     cfg["pid_file"] = os.path.join(root, "main.pid")
     cfg["status_file"] = os.path.join(root, "main.status.json")
     cfg["archive_file"] = os.path.join(root, "artifacts.zip")

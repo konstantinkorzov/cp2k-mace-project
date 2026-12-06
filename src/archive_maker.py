@@ -15,7 +15,7 @@ What is NOT packed from results/:
   - intermediate CP2K files: *.inp, *.out, *.forces;
   - service files: failed_ids.txt, *_isolated_atom_energy.txt;
   - optimization log: opt.log;
-  - web panel service files: main.log, main.pid, main.status.json;
+  - web panel service files: main.pid, main.status.json;
   - the archive itself and its .tmp;
   - any other file not ending with ".xyz".
 """
