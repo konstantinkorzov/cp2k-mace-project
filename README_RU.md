@@ -1028,7 +1028,6 @@ cp2k-mace-project/
 │   │   └── master/            # состояние, очередь, мемпул, воркеры, blobs, API
 │   ├── i18n.py                # перевод (каталоги en/ru)
 │   ├── config_loader.py       # загрузка config.json
-│   ├── archive_maker.py       # архив результатов
 │   ├── webadmin.py            # админ-хелпер
 │   ├── master/                # точка входа main.py
 │   ├── worker/                # точки входа worker.py, worker_stub.py

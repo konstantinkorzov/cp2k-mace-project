@@ -105,7 +105,6 @@ except Exception as _e:  # noqa: BLE001
               event="transport.unavailable", level="warn")
 import startup
 
-import archive_maker
 from config_loader import Config
 from dftnet import chain as chain_mod
 from dftnet.master.http import (
@@ -241,7 +240,6 @@ RESULTS_ROOT = os.path.join(PROJECT_ROOT, "results")
 LOG_FILE = os.path.join(PROJECT_ROOT, "logs", "master.log")
 PID_FILE = os.path.join(RESULTS_ROOT, "main.pid")
 STATUS_FILE = os.path.join(RESULTS_ROOT, "main.status.json")
-ARCHIVE_FILE = os.path.join(RESULTS_ROOT, "artifacts.zip")
 
 
 
@@ -1135,13 +1133,6 @@ def main():
         final_state = "failed"
     finally:
         try:
-            log.event("\n[main] Building the artifacts archive...",
-                      event="master.archive", level="info")
-            archive_maker.make_artifacts_archive(CONFIG)
-        except Exception as e:
-            log.event(f"[main] archive error: {e}", event="master.archive_error",
-                      level="error")
-        try:
             _save_mempool(force=True)
         except Exception:  # noqa: BLE001
             pass
@@ -1152,7 +1143,7 @@ def main():
 
 def _bootstrap_config(args) -> int:
     """Config, node limits, port and the startup banner. Returns the port."""
-    global CONFIG, RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE
+    global CONFIG, RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE
     results_dir = args.results_dir or os.environ.get("MASTER_RESULTS_DIR")
     if results_dir:
         # Update the LIVE dict: the HTTP contexts hold this object (a new dict
@@ -1160,9 +1151,9 @@ def _bootstrap_config(args) -> int:
         CONFIG.clear()
         CONFIG.update(Config.load(CONFIG_PATH))
         config_load.load(CONFIG, results_dir, tr=tr)
-        RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE, ARCHIVE_FILE = (
+        RESULTS_ROOT, LOG_FILE, PID_FILE, STATUS_FILE = (
             CONFIG[k] for k in ("results_root", "log_file", "pid_file",
-                                "status_file", "archive_file"))
+                                "status_file"))
     CONFIG["peers"] = peerloop.collect_peers(CONFIG, args, os.environ)
 
     # Node limits: config.json -> "cluster" (env wins). Automatic verification

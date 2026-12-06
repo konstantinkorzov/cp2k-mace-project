@@ -160,7 +160,6 @@ def load(cfg, results_root: str, *, tr):
     cfg["log_file"] = os.path.join(project_root(__file__), "logs", "master.log")
     cfg["pid_file"] = os.path.join(root, "main.pid")
     cfg["status_file"] = os.path.join(root, "main.status.json")
-    cfg["archive_file"] = os.path.join(root, "artifacts.zip")
 
     global _APP_CONFIG
     _APP_CONFIG = cfg

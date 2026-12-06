@@ -98,7 +98,6 @@ exports.handle = function (app) {
     app.get('/api/status', onStatus);
     app.get('/api/cluster', onClusterStatus);
     app.get('/api/log', onLog);
-    app.get('/download', onDownload);
 
     // new: processes
     app.get('/api/overview', onOverview);
@@ -730,10 +729,4 @@ function onLog(req, res) {
     } catch (e) {
         bad(res, 500, String(e));
     }
-}
-
-function onDownload(req, res) {
-    const file = global.paths.ARCHIVE_FILE;
-    if (!fs.existsSync(file)) return res.status(404).send('artifacts.zip not found yet');
-    res.download(file, 'artifacts.zip');
 }

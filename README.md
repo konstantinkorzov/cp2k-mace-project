@@ -1018,7 +1018,6 @@ cp2k-mace-project/
 │   │   └── master/            # state, queue, mempool, workers, blobs, API
 │   ├── i18n.py                # translation helper (en/ru catalogues)
 │   ├── config_loader.py       # config.json loader
-│   ├── archive_maker.py       # results archive
 │   ├── webadmin.py            # admin helper
 │   ├── master/                # main.py entry point
 │   ├── worker/                # worker.py, worker_stub.py entry points

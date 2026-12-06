@@ -146,8 +146,8 @@ function start(rec, cmd, args, extraEnv) {
 
 function logTail(rec, lines = 10) {
     // The last lines of a process log (empty string when unreadable). The
-    // failure reason ("[Master] FAIL ...") can be buried under the archive
-    // lines the process prints on exit, so it is always included.
+    // failure reason ("[Master] FAIL ...") can be buried under the exit
+    // lines the process prints, so it is always included.
     try {
         const text = fs.readFileSync(rec.logFile, 'utf8');
         const all = text.split('\n').map((l) => l.trimEnd()).filter(Boolean);

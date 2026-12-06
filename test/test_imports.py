@@ -31,7 +31,7 @@ LAYER = {
 }
 LEGACY = {
     "chain", "chain_index", "consensus", "crypto", "wire", "reasons", "money",
-    "cp2k_runner", "structure_generator", "config_loader", "archive_maker",
+    "cp2k_runner", "structure_generator", "config_loader",
     "identity", "secure", "secure_http", "secure_client", "netpolicy",
     "main", "worker", "worker_stub", "wallet", "wallet_store", "webwallet",
 }
