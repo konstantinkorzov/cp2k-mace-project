@@ -110,14 +110,13 @@ def chain_height(request: Request = None):  # type: ignore[assignment]
                             detail=_CTX.trf("too many requests: at most {n} "
                                        "per minute", n=_CTX.read_per_min()))
     h, sha = _CTX.local_head()
-    # chain_id: two chains of one element are different chains (v18). A wallet
+    # forkid: two chains of one element are different chains (v18). A wallet
     # merges the mempools of masters of ITS chain, so it needs the identity, not
     # only the element (audit 6e0b05f, M-01).
     return {"element": _CTX.cfg["element"], "height": h, "head_sha256": sha,
             # From the chain, not from the config: a master that bootstrapped
             # from a peer serves the identity of THAT chain.
-            "chain_id": (_CTX.chain.chain_id(_CTX.cfg["output_dir"])
-                         or _CTX.cfg.get("chain_id"))}
+            "forkid": _CTX.chain.forkid(_CTX.cfg["output_dir"])}
 
 
 @app.get("/chain/header/{seq}")

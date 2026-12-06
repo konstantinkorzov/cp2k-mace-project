@@ -9,10 +9,6 @@
     },
     "help": "What we compute: name is the system name (results/<name> directory, header field), composition is the formula unit, atom_diameter is the atom diameter (A); min_dist = diameter, max_dist = 2*diameter. Examples: {'name':'Cu','composition':{'Cu':1},'atom_diameter':2.0}; {'name':'Al2O3','composition':{'Al':2,'O':3},'atom_diameter':1.8}. Every element must exist in PSEUDOPOTENTIALS (src/cp2k_runner.py)."
   },
-  "chain_id": {
-    "value": "",
-    "help": "Identity of this chain: the block_id of block 1 (audit 6e0b05f M-01). Empty (default) - nothing is configured: block 1 defines the identity itself (its nonce and time make it unique), the hash is repeated in every header and carried by every transaction as the forkid, and a node follows the chain with the most work - a chain with another genesis is just another branch. Set it to 64 hex to PIN a private network: a node pointed at another chain refuses it instead of switching."
-  },
   "language": {
     "value": "ru",
     "help": "User-facing language: en or ru. Reads src/locales/<lang>.json for translations; missing keys fall back to English. The panel also stores the choice in the lang cookie; CP2K_LANG overrides this file."
@@ -35,11 +31,11 @@
   },
   "verbose_cp2k": {
     "value": true,
-    "help": "Print key CP2K output lines in real time."
+    "help": "Print key CP2K output lines of the MASTER in real time. The worker has its own src/worker.json -> verbose_cp2k."
   },
   "cp2k_timeout_sec": {
     "value": 3600,
-    "help": "Timeout of one CP2K run, seconds (1 h). Enough for the dimer with margin; raise it for dozens of atoms (not a consensus parameter - each master has its own)."
+    "help": "Timeout of one master verification run, seconds. Not a consensus parameter. The worker has its own timeout in src/worker.json."
   },
   "task_timeout_sec": {
     "value": 7200,
@@ -71,9 +67,7 @@
       "execution": {
         "mpi_ranks": 1,
         "omp_threads": 0,
-        "print_level": "LOW",
-        "cp2k_timeout_sec": 86400,
-        "max_scf": 200
+        "print_level": "LOW"
       },
       "help": {
         "limits": {
@@ -96,9 +90,7 @@
         "execution": {
           "mpi_ranks": "How many MPI ranks CP2K gets on THIS node (>1 - launch via mpirun/srun). Not written into a block and not checked by consensus (v8).",
           "omp_threads": "OMP threads per rank; 0 - auto (cores / ranks). Local performance setting.",
-          "print_level": "CP2K log verbosity (LOW/DEBUG). Affects log parsing and size.",
-          "cp2k_timeout_sec": "Worker: timeout of one production CP2K run, seconds (default 86400). A stopping rule, not physics: raise it for a slowly converging system. Env WORKER_CP2K_TIMEOUT wins over this file.",
-          "max_scf": "Worker: SCF step limit of the production run (default 200 = the consensus profile). A stopping rule, not physics: raise it for a slowly converging system. Env WORKER_MAX_SCF wins. The block keeps the consensus profile and the master re-runs the state with RESTART_VERIFY_SCF = 3, so this number never enters a block."
+          "print_level": "CP2K log verbosity (LOW/DEBUG). Affects log parsing and size."
         }
       }
     },

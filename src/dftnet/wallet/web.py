@@ -173,7 +173,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
 
     balances, txs = {}, []
     warnings: list[dict] = []
-    mempool = _mempool(masters, element, chain.chain_id(element_dir))
+    mempool = _mempool(masters, element, chain.forkid(element_dir))
     if mempool:
         index, index_warnings = _outputs_index(element_dir)
         warnings.extend(index_warnings)
@@ -256,7 +256,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             return payload
 
     # not found in blocks - look in the mempools of known masters
-    for tid, tx in _mempool(masters, element, chain.chain_id(element_dir)).items():
+    for tid, tx in _mempool(masters, element, chain.forkid(element_dir)).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
             payload["element"] = element

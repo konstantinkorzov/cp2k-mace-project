@@ -263,6 +263,6 @@ master is up, and waits with "busy" while the master syncs the chain.
 - [whitepaper](WHITEPAPER.md) - why the chain exists, how a calculation is verified.
 - [FORMAT](FORMAT.md) - block, transaction, hashes; [AUDIT](AUDIT.md) - audit history.
 - A second master and peers: [run scenarios](../../README.md#run-scenarios) in the README.
-- Slowly converging systems: `cluster.execution.cp2k_timeout_sec` / `max_scf` and
+- Slowly converging systems: `cp2k.cp2k_timeout_sec` / `cp2k.max_scf` in `src/worker.json` and
   `WORKER_CP2K_TIMEOUT` / `WORKER_MAX_SCF` - see the
   [parameter reference](../../README.md#parameter-reference).

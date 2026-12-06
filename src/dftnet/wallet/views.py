@@ -15,7 +15,7 @@ from .scan import _address_map, _output_value, _totals, _transactions
 def show(wallet, element_dir: str, confirmations: int,
          element_name: str = "") -> int:
     chain_name = element_name or os.path.basename(os.path.abspath(element_dir))
-    chain_identity = chain.chain_id(element_dir)
+    chain_identity = chain.forkid(element_dir)
     keys = wallet.keys()
     addrs = wallet.addresses()
     print("=" * 70)

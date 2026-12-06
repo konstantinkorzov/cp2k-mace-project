@@ -17,7 +17,7 @@ from ..protocol.consensus import (
     DEFAULT_CONFIRMATIONS,
 )
 from ..protocol.geometry import expected_geometry
-from ..protocol.hashing import ZERO_HASH, block_id_of, dft_sha256, tx_root_of, txid_of
+from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
 from . import identity
 from . import index as chain_index
@@ -194,38 +194,36 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 chemistry: dict | None = None,
                 charge: int = 0,
                 multiplicity: int = 1,
-                chain_id: str | None = None) -> str:
+                forkid: str | None = None) -> str:
     """Creates the next block of the element chain.
 
     block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
     prev_id). Block geometry must be a function of (prev_id, nonce).
 
-    chain_id - the identity of the chain. For block 1 None becomes ZERO_HASH:
-    the block cannot know its own hash, and that hash DEFINES the chain. Every
-    later block repeats block 1's id, and a different value is refused - a chain
-    cannot change its identity mid-way.
+    forkid - the identity of the chain: the block_id of block 1. A block does
+    not store it in its header: a chain is already linked by prev_id, and the
+    hash of block 1 DEFINES it. Every transaction of the block carries it, so a
+    transfer cannot move to another chain. A value that disagrees with block 1
+    is refused - a chain cannot change its identity mid-way.
     """
 
     if geom_version is None:
         geom_version = consensus.GEOM_VERSION
 
-    # Chain identity (v24): the `block_id` of block 1. Block 1 carries zeros
-    # (it cannot know its own hash); every later block and every transaction
-    # repeats the identity. Nothing is generated here: the hash of block 1
-    # defines the chain, so two independently started chains differ.
+    # Chain identity: the `block_id` of block 1. Every transaction repeats it
+    # as the forkid. Nothing is generated here: the hash of block 1 defines the
+    # chain, so two independently started chains differ. An empty chain has no
+    # identity yet, and its genesis coinbase stays untagged.
     first = list_blocks(element_dir)
-    if first:
-        fixed = identity.chain_id(element_dir)
-        if fixed is None:
-            raise ValueError(
-                f"the chain in {element_dir} has no identity (the first block "
-                f"has no block_id): rebuild it")
-        if chain_id is not None and str(chain_id) != fixed:
-            raise ValueError(f"chain_id {str(chain_id)[:16]}... != chain identity "
-                             f"{fixed[:16]}... (a chain keeps its id)")
-        chain_id = fixed
-    else:
-        chain_id = ZERO_HASH
+    fixed = identity.forkid(element_dir) if first else None
+    if first and fixed is None:
+        raise ValueError(
+            f"the chain in {element_dir} has no identity (the first block "
+            f"has no block_id): rebuild it")
+    if forkid is not None and fixed is not None and str(forkid) != fixed:
+        raise ValueError(f"forkid {str(forkid)[:16]}... != chain identity "
+                         f"{fixed[:16]}... (a chain keeps its id)")
+    forkid = fixed
 
     seq = next_seq(element_dir)
 
@@ -250,21 +248,21 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         # txid computed outside (tests, wallet) diverges from the written one.
         # Only a coinbase is tagged silently: it is not signed, and the block is
         # what puts it into a chain. A missing id on a transfer is NOT repaired
-        # here - its chain_id is inside txid, so filling it after signing would
+        # here - its forkid is inside txid, so filling it after signing would
         # only invalidate the signature. Such a transaction is refused by
         # verification (tx_shape_problems), which is also the repair tool's view.
-        if tx.get("type") == "coinbase" and seq == 1:
+        if tx.get("type") == "coinbase" and (seq == 1 or forkid is None):
             # The genesis coinbase cannot carry the forkid: block 1's block_id
             # does not exist yet, and any value would change txid without
             # binding it to a chain.
-            tx.pop("chain_id", None)
-        elif "chain_id" not in tx and tx.get("type") == "coinbase":
-            tx["chain_id"] = str(chain_id)
-        elif "chain_id" in tx and tx["chain_id"] != chain_id:
+            tx.pop("forkid", None)
+        elif "forkid" not in tx and tx.get("type") == "coinbase":
+            tx["forkid"] = str(forkid)
+        elif "forkid" in tx and tx["forkid"] != forkid:
             raise ValueError(
                 f"transaction {str(tx.get('txid') or tx.get('type'))[:16]} belongs "
-                f"to another chain ({str(tx['chain_id'])[:16]}... != "
-                f"{str(chain_id)[:16]}...)")
+                f"to another chain ({str(tx['forkid'])[:16]}... != "
+                f"{str(forkid)[:16]}...)")
         # A block has exactly one output form ({value, policy}) and exactly one version.
         tx["version"] = consensus.TX_VERSION
         if isinstance(tx.get("outputs"), list):
@@ -295,7 +293,6 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "version": BLOCK_VERSION,
         "seq": seq,
         "system": system,
-        "chain_id": chain_id,
         "composition": composition,
         "chemistry": chemistry,
         "charge": int(charge),

@@ -2,7 +2,7 @@
 """Reading the masters for the panel: chain identity, mempool, liveness.
 
 One address exists in every chain, so these helpers filter by element AND
-chain_id: unconfirmed transfers (and locked outputs) of another chain must not
+forkid: unconfirmed transfers (and locked outputs) of another chain must not
 leak into the selected wallet.
 """
 
@@ -19,13 +19,13 @@ def _master_chain(url: str) -> dict | None:
             return None
         data = r.json() or {}
         return {"element": data.get("element"),
-                "chain_id": data.get("chain_id")}
+                "forkid": data.get("forkid")}
     except Exception:  # noqa: BLE001
         return None
 
 
 def _mempool(masters: list[str] | None, element: str | None = None,
-             chain_id: str | None = None) -> dict:
+             forkid: str | None = None) -> dict:
     """
     Merged mempool of masters of ONE chain: txid -> tx.
 
@@ -33,19 +33,19 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     filter unconfirmed transfers from the iron chain would land in the copper
     wallet - as if copper could be spent as iron. Since v18 the element name is
     not enough: two chains of Cu have their own genesis and their own UTXO, so a
-    master of another chain_id is skipped as well (audit 6e0b05f, M-01).
+    master of another forkid is skipped as well (audit 6e0b05f, M-01).
     """
     out = {}
     for url in masters or []:
         url = str(url).rstrip("/")
         if not url:
             continue
-        if element is not None or chain_id is not None:
+        if element is not None or forkid is not None:
             remote = _master_chain(url) or {}
             if element is not None and remote.get("element") not in (None, element):
                 continue
-            remote_id = remote.get("chain_id")
-            if chain_id is not None and remote_id and remote_id != chain_id:
+            remote_id = remote.get("forkid")
+            if forkid is not None and remote_id and remote_id != forkid:
                 continue
         try:
             # full=1: the client is local (the panel on the same node), and
@@ -120,7 +120,7 @@ def locked_utxos(masters: list[str] | None,
                  element_dir: str | None = None) -> set[tuple[str, int]]:
     """Outputs already spent in mempools: they must not be spent again."""
     locked = set()
-    identity = chain.chain_id(element_dir) if element_dir else None
+    identity = chain.forkid(element_dir) if element_dir else None
     for tx in _mempool(masters, element, identity).values():
         for i in tx.get("inputs", []):
             if i.get("coinbase"):

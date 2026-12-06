@@ -98,14 +98,14 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                add_outputs: bool = False,
                height: int | None = None,
                n_atoms: int | None = None,
-               chain_id: str | None = None) -> tuple[int, list[str]]:
+               forkid: str | None = None) -> tuple[int, list[str]]:
     """Money, shape and signature rules of one block's transactions.
 
-    chain_id - the identity of the block the transactions are being checked in
-    (v18). Every transaction must carry exactly that id: the id is inside txid
-    and therefore inside the signature, so a transaction of another chain is
-    invalid even when the signature itself is fine (audit 6e0b05f, M-01). None
-    means "no chain context" - a values-only call from a test or a tool.
+    forkid - the identity of the chain (the block_id of block 1). Every
+    transaction must carry exactly that id: it is inside txid and therefore
+    inside the signature, so a transaction of another chain is invalid even
+    when the signature itself is fine (audit 6e0b05f, M-01). None means "no
+    chain context" - a values-only call from a test or a tool.
     """
     problems = []
     coinbases = [t for t in txs if t.get("type") == "coinbase"]
@@ -143,15 +143,15 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # an attempt to bloat the block (audit 11, F-01). Codes are kept: the label
         # is a prefix, the `Problem` underneath still carries its own.
         problems.extend(_labelled(label, tx_shape_problems(tx)))
-        if (chain_id is not None and tx.get("chain_id") != chain_id
+        if (forkid is not None and tx.get("forkid") != forkid
                 and not (tx.get("type") == "coinbase"
                          and tx.get("height") == 1)):
             # Transaction for another chain: keep checking (a full problem list is
             # needed), but the block will be rejected anyway.
             problems.append(rc.problem(
-                rc.TX_CHAIN,
+                rc.TX_FORKID,
                 f"{label}: transaction from another chain "
-                f"({str(tx.get('chain_id'))[:16]}... != {chain_id[:16]}...)"))
+                f"({str(tx.get('forkid'))[:16]}... != {forkid[:16]}...)"))
         tid = tx.get("txid") or txid_of(tx)
         if tid != txid_of(tx):
             problems.append(rc.problem(
@@ -472,7 +472,7 @@ def verify_block(element_dir: str, block_path: str,
                  prev_time: int | None = None,
                  time_window: list[int] | None = None,
                  now_sec: int | None = None,
-                 chain_id: str | None = None,
+                 forkid: str | None = None,
                  require_state: bool = True) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
@@ -492,7 +492,7 @@ def verify_block(element_dir: str, block_path: str,
                              expected_prev=expected_prev, utxo=utxo,
                              parsed=parsed, expected_n_atoms=expected_n_atoms,
                              prev_time=prev_time, time_window=time_window,
-                             now_sec=now_sec, chain_id=chain_id,
+                             now_sec=now_sec, forkid=forkid,
                              require_state=require_state)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
@@ -509,7 +509,7 @@ def _verify_block(element_dir: str, block_path: str,
                   prev_time: int | None = None,
                   time_window: list[int] | None = None,
                   now_sec: int | None = None,
-                  chain_id: str | None = None,
+                  forkid: str | None = None,
                   require_state: bool = True) -> dict:
     """
     Checks ONE downloaded block without writing anything:
@@ -544,17 +544,6 @@ def _verify_block(element_dir: str, block_path: str,
             problems.append(rc.problem(
                 rc.BLOCK_COMPOSITION,
                 f"composition {comp} != chain composition {first_comp}"))
-        # v24: a chain keeps its identity, and the identity is the block_id of
-        # block 1. A caller that knows which chain the block belongs to passes
-        # it explicitly (the append path passes the chain on disk, a branch
-        # precheck passes the branch's own block 1); the single-block gate seen
-        # here cannot derive it for a foreign branch, so equality is checked
-        # only when the expected identity is given.
-        if chain_id is not None and header.get("chain_id") != chain_id:
-            problems.append(rc.problem(
-                rc.BLOCK_CHAIN_ID,
-                f"chain_id {str(header.get('chain_id'))[:16]}... != chain "
-                f"identity {str(chain_id)[:16]}... (another chain)"))
     if type(seq_hint) is int and seq_hint >= 1:
         if expected_n_atoms is None:
             expected_n_atoms = chain_schedule.expected_n_at(
@@ -611,7 +600,7 @@ def _verify_block(element_dir: str, block_path: str,
     try:
         _, tx_problems = _check_txs(txs, utxo, os.path.basename(block_path),
                                     height=seq, n_atoms=n_atoms,
-                                    chain_id=chain_id)
+                                    forkid=forkid)
         problems.extend(tx_problems)
     finally:
         if owns_utxo:
@@ -702,7 +691,7 @@ def verify_chain(element_dir: str, system: str | None = None,
     chain_diameter = None
     chain_chemistry = None
     chain_charge = None
-    chain_identity = None
+    chain_forkid = None
     used_blobs: set[str] = set()
     # v17: expected size from the chain's own times, block by block.
     sched: consensus.Schedule | None = None
@@ -769,17 +758,10 @@ def verify_chain(element_dir: str, system: str | None = None,
                     rc.BLOCK_CHARGE,
                     f"{b['name']}: charge {header.get('charge')} "
                     f"!= {chain_charge} (as in the first block)"))
-            # v24: the identity of the chain is the `block_id` of block 1; any
-            # later header with another id belongs to another chain, even if it
-            # continues this one's prev_id (a chain cannot be rebranded).
-            if chain_identity is None:
-                chain_identity = header.get("block_id")
-            elif header.get("chain_id") != chain_identity:
-                problems.append(rc.problem(
-                    rc.BLOCK_CHAIN_ID,
-                    f"{b['name']}: chain_id {str(header.get('chain_id'))[:16]}... "
-                    f"!= chain identity {str(chain_identity)[:16]}... "
-                    f"(the block_id of block 1)"))
+            # The forkid of the chain is the `block_id` of block 1: the
+            # transactions of every later block must carry it.
+            if chain_forkid is None:
+                chain_forkid = header.get("block_id")
             if chain_chemistry is None:
                 chain_chemistry = header.get("chemistry")
             elif header.get("chemistry") != chain_chemistry:
@@ -867,7 +849,7 @@ def verify_chain(element_dir: str, system: str | None = None,
             # verify_chain - the node then would not start (audit 7, H1).
             _, tx_problems = _check_txs(txs, utxo, b["name"], add_outputs=True,
                                         height=b["seq"], n_atoms=b["n_atoms"],
-                                        chain_id=chain_identity)
+                                        forkid=chain_forkid)
             problems.extend(tx_problems)
 
         except Exception as e:  # noqa: BLE001

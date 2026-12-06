@@ -257,6 +257,6 @@ WORKER_PASSWORD='ваш-пароль-2' python3 src/worker/worker.py \
 - [whitepaper](WHITEPAPER.md) — зачем цепочка, как проверяется расчёт.
 - [FORMAT](FORMAT.md) — блок, транзакция, хэши; [AUDIT](AUDIT.md) — история аудитов.
 - Второй мастер и пиры: [сценарии запуска](../../README_RU.md#сценарии-запуска) в README.
-- Медленно сходящиеся системы: `cluster.execution.cp2k_timeout_sec` / `max_scf` и
+- Медленно сходящиеся системы: `cp2k.cp2k_timeout_sec` / `cp2k.max_scf` в `src/worker.json` и
   `WORKER_CP2K_TIMEOUT` / `WORKER_MAX_SCF` — см. README,
   [справочник параметров](../../README_RU.md#справочник-параметров).

@@ -104,8 +104,9 @@ CP2K_PARAMS = {
     "print_level": "LOW",
     "cp2k_timeout_sec": 86400,
     # Execution (not consensus, not in the header): how many ranks and threads,
-    # log verbosity. Values come from config.json -> cluster -> execution (or
-    # env), see worker._local_cfg / main._apply_cluster_settings.
+    # log verbosity. Worker values come from src/worker.json -> cp2k (or env),
+    # see worker._local_cfg; the master's come from config.json -> cluster ->
+    # execution (main._apply_cluster_settings).
     "mpi_ranks": int(consensus.EXECUTION_DEFAULTS["mpi_ranks"]),
     "ot_energy_gap": 0.0,      # 0 - do not print (CP2K default 0.08 Ha)
     "ot_linesearch": "",       # empty - do not print (for example 3POINT)

@@ -45,7 +45,7 @@ RESULTS = []
 
 # An identity for fixtures that never create a real block 1 (synthetic UTXO
 # snapshots, shape checks). A real chain takes its id from its first block.
-TEST_CHAIN_ID = "cd" * 32
+TEST_FORKID = "cd" * 32
 # Wallet passwords: the policy (12+) applies when one is SET, and the
 # tests create wallets through the same API the CLI uses.
 WALLET_PW = "test-wallet-12"
@@ -835,7 +835,7 @@ def chain_tests():
             h1 = json.loads(z.read("header.json"))
             tx1 = json.loads(z.read("tx-0000-coinbase.json"))
 
-        expected = {"version", "seq", "system", "chain_id", "composition",
+        expected = {"version", "seq", "system", "composition",
                     "charge", "multiplicity", "n_atoms", "dim", "chemistry",
                     "atom_diameter", "prev_id", "created_at", "state_sha256",
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
@@ -1108,7 +1108,7 @@ def chain_tests():
 
         # --- audit: txid is a commitment to the transaction body ---
         tx_bad = {"version": 1, "type": "transfer",
-                  "chain_id": chain.chain_id(tmp),
+                  "forkid": chain.forkid(tmp),
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": 100, "address": bech("b")}],
                   "txid": "c" * 64}
@@ -1783,7 +1783,7 @@ def money_int_tests():
 
         def make(to_value):
             tx = {"version": 1, "type": "transfer",
-                  "chain_id": TEST_CHAIN_ID,
+                  "forkid": TEST_FORKID,
                   "inputs": [{"txid": "a" * 64, "vout": 0}],
                   "outputs": [{"value": to_value, "address": bech("c")}]}
             tx["txid"] = chain.txid_of(tx)
@@ -1791,19 +1791,19 @@ def money_int_tests():
 
         ok, problems = chain.validate_tx(make(huge + 1), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo),
-                                         chain_id=TEST_CHAIN_ID)
+                                         forkid=TEST_FORKID)
         check("input 10^30 < output 10^30+1 is rejected (no epsilon)",
               not ok and reasons.has_code(problems, reasons.TX_SUM), problems)
 
         ok, problems = chain.validate_tx(make(huge), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo),
-                                         chain_id=TEST_CHAIN_ID)
+                                         forkid=TEST_FORKID)
         check("equal huge amounts are not treated as a discrepancy",
               not reasons.has_code(problems, reasons.TX_SUM), problems)
 
         ok, problems = chain.validate_tx(make(1.5), tmp, height=10,
                                          confirmations=0, utxo=dict(utxo),
-                                         chain_id=TEST_CHAIN_ID)
+                                         forkid=TEST_FORKID)
         check("a fractional amount in an output is rejected",
               not ok and reasons.has_code(problems, reasons.TX_VALUE_TYPE), problems)
 
@@ -1906,8 +1906,8 @@ def audit3_tests():
              "cp2k_timeout_sec": 1, "composition": {"Cu": 1}},
             tmp, os.path.join(tmp, "res"))
         check("F2: cp2k_cmd is not from the task",
-              cfg["cp2k_cmd"] == worker.LOCAL_CP2K_CMD and cfg["cp2k_cmd"] != "sh -c id",
-              cfg["cp2k_cmd"])
+              cfg["cp2k_cmd"] == (os.environ.get("CP2K_CMD") or "cp2k")
+              and cfg["cp2k_cmd"] != "sh -c id", cfg["cp2k_cmd"])
         check("F2: output_dir under the worker results",
               cfg["output_dir"] == os.path.join(tmp, "res", "Cu"), cfg["output_dir"])
         check("F2: the timeout is local", cfg["cp2k_timeout_sec"] != 1)
@@ -2228,14 +2228,14 @@ def audit12_tests():
         for i in range(32):
             u[(f"{i:064x}", 0)] = {"value": 1000, "address": bech("cd"),
                                    "height": 1, "coinbase": False}
-        tx = {"type": "transfer", "chain_id": TEST_CHAIN_ID,
+        tx = {"type": "transfer", "forkid": TEST_FORKID,
               "inputs": [{"txid": f"{i:064x}", "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}
                          for i in range(32)],
               "outputs": [{"value": 1, "address": bech("cd")}]}
         tx["txid"] = chain.txid_of(tx)
         ok, pr = chain.validate_tx(tx, tmp, height=2, confirmations=0, utxo=u,
-                                   chain_id=TEST_CHAIN_ID)
+                                   forkid=TEST_FORKID)
         check("H-02: after 16 wrong signatures verification stops",
               (not ok) and reasons.has_code(pr, reasons.TX_SIGNATURE),
               pr[:2])
@@ -2537,7 +2537,7 @@ def audit17_tests():
 
     # M-1: a replay of a known tx does not go through verification again
     tx = {"version": chain.consensus.TX_VERSION, "type": "transfer",
-          "chain_id": TEST_CHAIN_ID,
+          "forkid": TEST_FORKID,
           "inputs": [{"txid": "ab" * 32, "vout": 0,
                       "witness": [{"key": "11" * 32, "signature": "22" * 64}]}],
           "outputs": [{"value": 1,
@@ -2848,14 +2848,14 @@ def audit4_tests():
         check("H1: dft.json above the limit is rejected", not heavy)
 
         # ---------- H2: input limit before cryptography ----------
-        many_in = {"type": "transfer", "chain_id": TEST_CHAIN_ID,
+        many_in = {"type": "transfer", "forkid": TEST_FORKID,
                    "inputs": [{"txid": "ab" * 32, "vout": i}
                               for i in range(chain.MAX_INPUTS_PER_TX + 1)],
                    "outputs": [{"value": 1, "address": master}]}
         many_in["txid"] = chain.txid_of(many_in)
         ok_many, pr_many = chain.validate_tx(many_in, edir, height=2,
                                              confirmations=0, utxo={},
-                                             chain_id=TEST_CHAIN_ID)
+                                             forkid=TEST_FORKID)
         check("H2: too many inputs are rejected",
               (not ok_many) and reasons.has_code(pr_many,
                                                  reasons.TX_TOO_MANY_INPUTS), pr_many[:2])
@@ -3414,8 +3414,8 @@ def worker_profile_tests():
     # print_level/omp_threads are local: the task does not override them
     task_cfg = dict(base, print_level="DEBUG", omp_threads=8)
     cfg = worker._local_cfg(task_cfg, "/workspace", "/tmp/res_c")
-    local = worker._config_defaults()
-    check("C: print_level from the local config.json, not from the task",
+    local = worker.load_worker_config().get("cp2k") or {}
+    check("C: print_level from worker.json, not from the task",
           cfg.get("print_level") == local.get("print_level", "LOW")
           and cfg.get("print_level") != "DEBUG", cfg.get("print_level"))
     check("C: omp_threads is local too",
@@ -3427,30 +3427,30 @@ def worker_profile_tests():
           (cfg.get("cutoff"), cfg.get("eps_scf")))
 
     # TODO §8: a slow system gets more time and SCF steps, per worker
-    real_defaults = worker._config_defaults
+    real_defaults = worker.load_worker_config
     saved_env = {k: os.environ.get(k)
                  for k in ("WORKER_MAX_SCF", "WORKER_CP2K_TIMEOUT")}
 
     def local_with(execution):
-        worker._config_defaults = lambda: {"cluster": {"execution": execution}}
+        worker.load_worker_config = lambda *a, **k: {"cp2k": execution}
         try:
             return worker._local_cfg(dict(base), "/workspace", "/tmp/res_lim")
         finally:
-            worker._config_defaults = real_defaults
+            worker.load_worker_config = real_defaults
 
     try:
         for key in saved_env:
             os.environ.pop(key, None)
         cfg_lim = local_with({"max_scf": 450, "cp2k_timeout_sec": 7200})
-        check("§8: max_scf comes from cluster.execution",
+        check("§8: max_scf comes from worker.json",
               cfg_lim.get("max_scf") == 450, cfg_lim.get("max_scf"))
-        check("§8: cp2k_timeout_sec comes from cluster.execution",
+        check("§8: cp2k_timeout_sec comes from worker.json",
               cfg_lim.get("cp2k_timeout_sec") == 7200,
               cfg_lim.get("cp2k_timeout_sec"))
         os.environ["WORKER_MAX_SCF"] = "600"
         os.environ["WORKER_CP2K_TIMEOUT"] = "9000"
         cfg_env = local_with({"max_scf": 450, "cp2k_timeout_sec": 7200})
-        check("§8: env beats cluster.execution",
+        check("§8: env beats worker.json",
               cfg_env.get("max_scf") == 600
               and cfg_env.get("cp2k_timeout_sec") == 9000,
               (cfg_env.get("max_scf"), cfg_env.get("cp2k_timeout_sec")))
@@ -3514,7 +3514,7 @@ def audit5_d_tests():
 
         def signed(inputs, outputs):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain_id=chain.chain_id(tmp))
+                                     forkid=chain.forkid(tmp))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -3528,11 +3528,11 @@ def audit5_d_tests():
         child = signed([{"txid": parent["txid"], "vout": 0}],
                        [{"value": 900, "address": addr}])
         cb2 = chain.make_coinbase(2, addr, chain.COINBASE_VALUE + 100,
-                                  chain_id=chain.chain_id(tmp))
+                                  forkid=chain.forkid(tmp))
         utxo_before = chain.utxo_set(tmp)
         fee, problems = chain._check_txs([cb2, parent, child], utxo_before,
                                          "t", height=2, n_atoms=2,
-                                         chain_id=chain.chain_id(tmp))
+                                         forkid=chain.forkid(tmp))
         check("D1: a parent -> child block passes verification",
               not problems, problems[:2])
         check("D1: fees of both transfers are counted",
@@ -3541,7 +3541,7 @@ def audit5_d_tests():
               utxo_before == chain.utxo_set(tmp))
         _, bad = chain._check_txs([parent, child], utxo_before, "t",
                                   height=2, n_atoms=2,
-                                  chain_id=chain.chain_id(tmp))
+                                  forkid=chain.forkid(tmp))
         check("D1: without a coinbase the block is still invalid",
               any("coinbase" in p for p in bad), bad[:2])
 
@@ -3587,7 +3587,7 @@ def audit5_d_tests():
         check("D5: a well-formed tx passes",
               submit.tx_shape_problem(tr=tr, trf=trf, tx={"version": chain.consensus.TX_VERSION,
                                       "type": "transfer",
-                                      "chain_id": TEST_CHAIN_ID,
+                                      "forkid": TEST_FORKID,
                                       "inputs": [{"txid": "0" * 64, "vout": 0}],
                                       "outputs": [{"value": 1, "policy": {
                                           "type": "p2pkh", "address": bech("1")}}]})
@@ -3779,7 +3779,7 @@ def chain_utxo_index_tests():
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain_id=chain.chain_id(tmp))
+                                 forkid=chain.forkid(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -4129,7 +4129,7 @@ def audit6_batch3_tests():
         h1 = chain.read_block(p1)[0]["block_id"]
         tx = chain.make_transfer([{"txid": chain.txid_of(cb1), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain_id=chain.chain_id(tmp))
+                                 forkid=chain.forkid(tmp))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -4353,7 +4353,7 @@ def audit7_tests():
 
         def signed(inputs, outputs):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain_id=chain.chain_id(edir))
+                                     forkid=chain.forkid(edir))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -4393,7 +4393,7 @@ def audit7_tests():
         check("H1: and verify_chain agrees with it", vc["ok"], vc["problems"][:2])
 
         # ---------- L1: empty transfer and duplicate txids ----------
-        empty = {"type": "transfer", "chain_id": chain.chain_id(edir),
+        empty = {"type": "transfer", "forkid": chain.forkid(edir),
                  "inputs": [], "outputs": []}
         empty["txid"] = chain.txid_of(empty)
         p3 = block(3, 73, chain.read_block(p2)[0]["block_id"],
@@ -4564,7 +4564,7 @@ def audit8_tests():
 
         def signed(inputs, outputs, path):
             tx = chain.make_transfer(inputs, outputs,
-                                     chain_id=chain.chain_id(path))
+                                     forkid=chain.forkid(path))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -5185,7 +5185,7 @@ def mempool_policy_tests():
             tx = chain.make_transfer(
                 [{"txid": chain.txid_of(cb), "vout": 0}],
                 [{"value": chain.COINBASE_VALUE - fee, "address": addr}],
-                chain_id=chain.chain_id(tmp))
+                forkid=chain.forkid(tmp))
             tid = chain.txid_of(tx)
             for i in tx["inputs"]:
                 i["public_key"] = pub.hex()
@@ -5731,12 +5731,12 @@ def audit19_tests():
         # no longer the tag (the genesis coinbase carries none); the chains are
         # told apart by their identity.
         check("C-01: different chains have different identities",
-              chain.chain_id(cu) != chain.chain_id(fe),
-              (chain.chain_id(cu) or "")[:16])
+              chain.forkid(cu) != chain.forkid(fe),
+              (chain.forkid(cu) or "")[:16])
 
         tx = chain.make_transfer([{"txid": chain.txid_of(cb_cu), "vout": 0}],
                                  [{"value": 1_000, "address": addr}],
-                                 chain_id=chain.chain_id(cu))
+                                 forkid=chain.forkid(cu))
         tid = chain.txid_of(tx)
         for i in tx["inputs"]:
             i["public_key"] = pub.hex()
@@ -5748,9 +5748,9 @@ def audit19_tests():
         ok_fe, pr_fe = chain.validate_tx(tx, fe, height=2, confirmations=0)
         check("C-01: a Cu transfer passes on Cu", ok_cu, pr_cu[:2])
         check("C-01: the same signed transfer is rejected on Fe",
-              not ok_fe and reasons.has_code(pr_fe, reasons.TX_CHAIN), pr_fe[:2])
+              not ok_fe and reasons.has_code(pr_fe, reasons.TX_FORKID), pr_fe[:2])
 
-        no_tag = {k: v for k, v in tx.items() if k != "chain_id"}
+        no_tag = {k: v for k, v in tx.items() if k != "forkid"}
         no_tag["txid"] = chain.txid_of(no_tag)
         ok_none, pr_none = chain.validate_tx(no_tag, cu, height=2, confirmations=0)
         check("C-01: a transfer without a chain tag is rejected", not ok_none, pr_none[:2])
@@ -5975,7 +5975,7 @@ def wave_b_tests():
 
     # M-01: invalid tx do not enter the mempool
     master_state.MEMPOOL.clear()
-    bad_tx = {"version": 1, "type": "transfer", "chain_id": TEST_CHAIN_ID,
+    bad_tx = {"version": 1, "type": "transfer", "forkid": TEST_FORKID,
               "inputs": [{"txid": "ab" * 32, "vout": 0,
                           "public_key": "11" * 32, "signature": "22" * 64}],
               "outputs": [{"value": 1, "address": bech("cd")}]}
@@ -6190,7 +6190,7 @@ def policy_tests():
 
         tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                  [{"value": 1000, "address": owners[0]}],
-                                 chain_id=chain.chain_id(d))
+                                 forkid=chain.forkid(d))
         chain.sign_transaction(tx, wallet, utxo)
         tx["txid"] = chain.txid_of(tx)
         check("2-of-3: the wallet assembled 2 signatures",
@@ -6236,7 +6236,7 @@ def policy_tests():
 
         tx2 = chain.make_transfer([{"txid": k2[0], "vout": 0}],
                                   [{"value": 1000, "address": owners[0]}],
-                                  chain_id=chain.chain_id(d2))
+                                  forkid=chain.forkid(d2))
         chain.sign_transaction(tx2, wallet, u2)
         tx2["txid"] = chain.txid_of(tx2)
         early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
@@ -6376,7 +6376,7 @@ def htlc_tests():
         # or: a branch out of range
         bad_tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
                                      [{"value": 1000, "address": b_addr}],
-                                     chain_id=chain.chain_id(d))
+                                     forkid=chain.forkid(d))
         chain.sign_transaction(bad_tx, buyer,
                                chain.utxo_set(d), height=5, secrets=secrets)
         bad_tx["txid"] = chain.txid_of(bad_tx)
@@ -6578,7 +6578,7 @@ def audit20_tests():
         tx2 = chain.make_transfer(
             [{"txid": cb_txid, "vout": 0}],
             [{"value": chain.COINBASE_VALUE - 1000, "address": addr_c}],
-            chain_id=chain.chain_id(d))
+            forkid=chain.forkid(d))
         msg = bytes.fromhex(chain.txid_of(tx2))
         tx2["inputs"][0]["witness"] = [
             {"key": pubs[0].hex(),
@@ -7458,7 +7458,7 @@ def forks_tests():
             def json(self):
                 return {"element": "Cu", "height": 5,
                         "head_sha256": "z" * 64,
-                        "chain_id": "c" * 64}
+                        "forkid": "c" * 64}
 
         old_get = sync_mod.peer_http.get
         sync_mod.peer_http.get = lambda *a, **k: _Resp()
@@ -7470,8 +7470,7 @@ def forks_tests():
                         "local_work": 20, "ancestor": 2}
 
             res = sync_mod.sync_from_peer(
-                "http://p", cfg={"element": "Cu", "output_dir": tmp,
-                                 "chain_id": "c" * 64},
+                "http://p", cfg={"element": "Cu", "output_dir": tmp},
                 client=lambda: None, fetch_block=lambda *a, **k: None,
                 accept_block=lambda *a, **k: (False, ["unused"]),
                 verify_budget_error=RuntimeError,
@@ -7489,8 +7488,7 @@ def forks_tests():
                         "local_work": 20, "ancestor": 2}
 
             res = sync_mod.sync_from_peer(
-                "http://p", cfg={"element": "Cu", "output_dir": tmp,
-                                 "chain_id": "c" * 64},
+                "http://p", cfg={"element": "Cu", "output_dir": tmp},
                 client=lambda: None, fetch_block=lambda *a, **k: None,
                 accept_block=lambda *a, **k: (False, ["unused"]),
                 verify_budget_error=RuntimeError,
@@ -7531,7 +7529,7 @@ def pq_tests():
     spent_txid = "ab" * 32
     base = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
                                [{"value": 900, "address": addr}],
-                               chain_id=TEST_CHAIN_ID)
+                               forkid=TEST_FORKID)
     tid = chain.txid_of(base)
     msg = bytes.fromhex(tid)
     entry = {"key": pq_pub.hex(), "signature": pq_sig.sign(pq_seed, msg).hex()}
@@ -7547,13 +7545,13 @@ def pq_tests():
         utxo = {(spent_txid, 0): {"value": 1000, "policy": policy,
                                   "height": 1}}
         ok, problems = chain.validate_tx(base, tmp, height=2, confirmations=0,
-                                         utxo=utxo, chain_id=TEST_CHAIN_ID)
+                                         utxo=utxo, forkid=TEST_FORKID)
         check("pq: both signatures of a hybrid spend pass", ok, problems[:2])
 
         no_pq = json.loads(json.dumps(base))
         del no_pq["pq"]
         ok2, p2 = chain.validate_tx(no_pq, tmp, height=2, confirmations=0,
-                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+                                    utxo=utxo, forkid=TEST_FORKID)
         check("pq: a hybrid address without ML-DSA is rejected",
               not ok2 and reasons.has_code(p2, reasons.TX_PQ_MISSING), p2[:2])
 
@@ -7564,7 +7562,7 @@ def pq_tests():
         wrong_key = json.loads(json.dumps(base))
         wrong_key["pq"] = [foreign]
         ok3, p3 = chain.validate_tx(wrong_key, tmp, height=2, confirmations=0,
-                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+                                    utxo=utxo, forkid=TEST_FORKID)
         check("pq: a foreign PQ key does not stand for the address",
               not ok3 and (reasons.has_code(p3, reasons.TX_PQ_MISSING)
                            or reasons.has_code(p3, reasons.TX_PQ_KEY)), p3[:2])
@@ -7572,14 +7570,14 @@ def pq_tests():
         bad_sig = json.loads(json.dumps(base))
         bad_sig["pq"] = [{"key": pq_pub.hex(), "signature": "00" * 3309}]
         ok4, p4 = chain.validate_tx(bad_sig, tmp, height=2, confirmations=0,
-                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+                                    utxo=utxo, forkid=TEST_FORKID)
         check("pq: a broken ML-DSA signature is rejected",
               not ok4 and reasons.has_code(p4, reasons.TX_PQ_SIGNATURE), p4[:2])
 
         extra = json.loads(json.dumps(base))
         extra["pq"] = [dict(entry), dict(foreign)]
         ok5, p5 = chain.validate_tx(extra, tmp, height=2, confirmations=0,
-                                    utxo=utxo, chain_id=TEST_CHAIN_ID)
+                                    utxo=utxo, forkid=TEST_FORKID)
         check("pq: an entry that answers no output is rejected",
               not ok5 and reasons.has_code(p5, reasons.TX_PQ_KEY), p5[:2])
 
@@ -7610,19 +7608,19 @@ def pq_tests():
                                      "height": 1}}
         ms_tx = chain.make_transfer([{"txid": spent_txid, "vout": 0}],
                                     [{"value": 900, "address": addr}],
-                                    chain_id=TEST_CHAIN_ID)
+                                    forkid=TEST_FORKID)
         chain.sign_transaction(ms_tx, ms_wallet, ms_utxo)
         ms_tx["txid"] = chain.txid_of(ms_tx)
         check("pq: the multisig spend carries the policy PQ signature",
               len(ms_tx.get("pq") or []) == 1)
         ok7, p7 = chain.validate_tx(ms_tx, tmp, height=2, confirmations=0,
-                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+                                    utxo=dict(ms_utxo), forkid=TEST_FORKID)
         check("pq: a multisig spend with both signatures passes", ok7, p7[:2])
 
         no_ms_pq = json.loads(json.dumps(ms_tx))
         del no_ms_pq["pq"]
         ok8, p8 = chain.validate_tx(no_ms_pq, tmp, height=2, confirmations=0,
-                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+                                    utxo=dict(ms_utxo), forkid=TEST_FORKID)
         check("pq: the multisig spend without the policy PQ part is refused",
               not ok8 and reasons.has_code(p8, reasons.TX_PQ_MISSING), p8[:2])
 
@@ -7633,7 +7631,7 @@ def pq_tests():
                 {"type": "m_of_n", "m": 2, "keys": pubs2})),
             bytes.fromhex(ms_tx["txid"]))]
         ok9, p9 = chain.validate_tx(foreign_ms, tmp, height=2, confirmations=0,
-                                    utxo=dict(ms_utxo), chain_id=TEST_CHAIN_ID)
+                                    utxo=dict(ms_utxo), forkid=TEST_FORKID)
         check("pq: another wallet's policy key does not answer this policy",
               not ok9 and reasons.has_code(p9, reasons.TX_PQ_MISSING), p9[:2])
 
@@ -7648,13 +7646,13 @@ def pq_tests():
 
 
 def join_tests():
-    print("\n--- 61. The most-work chain wins; a pin is the only override ---")
+    print("\n--- 61. The most-work chain wins; nothing is configured ---")
     from dftnet.master import peer_http, sync
 
     tmp = tempfile.mkdtemp(prefix="join_")
     try:
         info = {"element": "Cu", "height": 3, "head_sha256": "c" * 64,
-                "chain_id": "a" * 64}
+                "forkid": "a" * 64}
 
         class _Resp:
             def raise_for_status(self):
@@ -7679,7 +7677,7 @@ def join_tests():
                     return {"accepted": 2, "errors": []}
 
                 def _observe(peer, remote, head, **kw):
-                    calls["observe"] = kw.get("expected_chain_id")
+                    calls["observe"] = kw.get("expected_forkid")
                     return observe or {"ok": True, "better": False,
                                        "ancestor": 0, "work": 1,
                                        "local_work": 1}
@@ -7713,17 +7711,16 @@ def join_tests():
                               dft=block_dft(real_dir),
                               cp2k_version="x", cp2k_build="",
                               cp2k_params=dict(chain.consensus.CP2K_PROFILE))
-            identity = chain.chain_id(real_dir)
+            identity = chain.forkid(real_dir)
             empty_dir = os.path.join(tmp, "empty")
             os.makedirs(empty_dir, exist_ok=True)
 
-            fresh = {"element": "Cu", "output_dir": empty_dir,
-                     "chain_id": ""}
+            fresh = {"element": "Cu", "output_dir": empty_dir}
             res = run(fresh)
             check("join: an empty chain has no id to compare, the sync runs",
                   not res.get("ignored"), res.get("errors"))
 
-            family = {"element": "Cu", "output_dir": real_dir, "chain_id": ""}
+            family = {"element": "Cu", "output_dir": real_dir}
             # Another chain, lighter: kept ours, the peer is not quarantined.
             res = run(family, local=(1, identity),
                       observe={"ok": True, "better": False, "ancestor": 0,
@@ -7743,13 +7740,13 @@ def join_tests():
                   not res.get("ignored") and calls.get("reorg") == (0, 3),
                   (res.get("accepted"), calls.get("reorg")))
 
-            # A pin is the only manual override: another chain is refused.
-            pinned = {"element": "Cu", "output_dir": empty_dir,
-                      "chain_id": "b" * 64}
-            res = run(pinned)
-            check("join: a pinned id refuses a foreign chain",
-                  bool(res.get("ignored")) and "observe" not in calls,
-                  res.get("errors"))
+            # No pin exists any more: the config cannot keep the node on a
+            # chain, only the most-work rule decides.
+            res = run({"element": "Cu", "output_dir": empty_dir},
+                      observe={"ok": True, "better": True, "ancestor": 0,
+                               "work": 9, "local_work": 1})
+            check("join: a config cannot pin the chain any more",
+                  not res.get("ignored"), res.get("errors"))
         finally:
             peer_http.get = old_get
     finally:

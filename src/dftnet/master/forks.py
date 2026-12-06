@@ -3,7 +3,7 @@
 
 A master never stores an unverified block. A branch that does not extend our
 chain is reduced to its headers, checked against the cheap rules (block_id,
-prev_id chain, chain_id, schedule size and time) and remembered with a work
+prev_id chain, schedule size and time) and remembered with a work
 value. Full blocks and state files are downloaded only when the branch claims
 more work than our own segment above the common ancestor.
 
@@ -41,7 +41,7 @@ FORK_OBSERVE_MAX_SEC = 120.0
 # Header fields worth keeping: enough to re-rank and to show the branch, no
 # cp2k_params/composition bulk. The full block is downloaded again before it can
 # enter the chain, so nothing here is trusted as data.
-_COMPACT = ("version", "seq", "system", "chain_id", "n_atoms", "dim",
+_COMPACT = ("version", "seq", "system", "n_atoms", "dim",
             "atom_diameter", "created_at", "prev_id", "block_id",
             "state_sha256", "dft_sha256", "tx_root", "nonce", "geom_version")
 
@@ -149,12 +149,12 @@ class ForkStore:
         found = self._data.get(key)
         if found is not None:
             return found
-        found = {"chain_id": None, "branches": {}}
+        found = {"forkid": None, "branches": {}}
         try:
             with open(self._path(key), encoding="utf-8") as f:
                 raw = json.load(f)
             if isinstance(raw, dict) and isinstance(raw.get("branches"), dict):
-                found = {"chain_id": raw.get("chain_id"),
+                found = {"forkid": raw.get("forkid"),
                          "branches": raw["branches"]}
         except (OSError, ValueError):
             pass
@@ -187,7 +187,7 @@ class ForkStore:
             # Runtime diagnostics must never break block acceptance.
             pass
 
-    def record(self, element_dir: str, chain_id: str, candidate: dict,
+    def record(self, element_dir: str, forkid: str, candidate: dict,
                *, now: float | None = None) -> dict:
         """Insert or touch a branch; the first sighting keeps its timestamp."""
         now = time.time() if now is None else float(now)
@@ -196,7 +196,7 @@ class ForkStore:
             return candidate
         with self._lock:
             data = self._load(element_dir)
-            data["chain_id"] = chain_id
+            data["forkid"] = forkid
             branches = data["branches"]
             old = branches.get(tip)
             if old is not None:
@@ -295,7 +295,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
                      peer_head: str,
                      fetch_header: Callable[[str, int], dict | None],
                      ancestor: int | None = None,
-                     expected_chain_id: str | None = None,
+                     expected_forkid: str | None = None,
                      now: float | None = None,
                      deadline_sec: float | None = FORK_OBSERVE_MAX_SEC) -> dict:
     """Cheap look at a peer tip: headers only, no blocks and no CP2K.
@@ -304,7 +304,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     `unsupported` means the peer did not serve /chain/header - the caller falls
     back to the old block-based ancestor search.
 
-    `expected_chain_id` is the identity the peer advertises. When it differs
+    `expected_forkid` is the identity the peer advertises. When it differs
     from ours this is ANOTHER chain: the common ancestor is 0, its block 1 is
     the genesis, and the work of both whole chains decides (v24, Bitcoin-like
     selection: the most work wins, nothing is configured).
@@ -316,11 +316,11 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     local_height = max(local_by_seq) if local_by_seq else 0
     if str(peer_head or "") == local_by_seq.get(local_height, ""):
         return {"ok": True, "same": True}
-    ours = chain.chain_id(element_dir) or cfg.get("chain_id")
-    peer_id = str(expected_chain_id or "")
+    ours = chain.forkid(element_dir)
+    peer_id = str(expected_forkid or "")
     foreign = bool(peer_id and ours and peer_id != ours)
-    chain_id = peer_id if foreign else ours
-    if not chain_id:
+    forkid = peer_id if foreign else ours
+    if not forkid:
         return {"ok": False, "reason": "chain has no identity yet"}
 
     probe = fetch_header(peer, min(local_height, int(remote)))
@@ -368,11 +368,14 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         header = fetch_header(peer, seq)
         if not header:
             return {"ok": False, "reason": f"peer did not give header {seq}"}
-        want_id = ZERO_HASH if (foreign and seq == 1) else chain_id
         if (header.get("seq") != seq
-                or str(header.get("prev_id") or "") != str(prev)
-                or str(header.get("chain_id") or "") != str(want_id)):
+                or str(header.get("prev_id") or "") != str(prev)):
             return {"ok": False, "reason": f"header {seq} breaks the chain"}
+        if seq == 1 and foreign \
+                and str(header.get("block_id") or "") != forkid:
+            # A foreign branch must start with the block whose hash the peer
+            # advertised as its identity; prev_id is ZERO_HASH there.
+            return {"ok": False, "reason": "block 1 is not the announced chain"}
         want = sched.n_at(seq - 1)
         problems = validate_header(
             header, expected_seq=seq, expected_system=cfg.get("element"),
@@ -398,7 +401,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
 
     work = headers_work(headers, ancestor_time)
     local_work = local_segment_work(chain, element_dir, int(ancestor))
-    candidate = app_forks().record(element_dir, str(chain_id), {
+    candidate = app_forks().record(element_dir, str(forkid), {
         "peer": peer, "ancestor": int(ancestor), "tip_seq": int(remote),
         "tip_block_id": str(peer_head or headers[-1]["block_id"]),
         "work": work, "local_work": local_work, "headers": headers,

@@ -116,14 +116,9 @@ def load(cfg, results_root: str, *, tr):
     cfg["frames_dir"] = os.path.join(element_dir, "frames")
     # Wallet files live in <root>/wallets/; there is no database (file store).
     cfg["wallet_dir"] = os.path.join(root, "wallets")
-    # Chain identity (audit 6e0b05f M-01): the `block_id` of block
-    # 1, derived from the data. `chain_id` in config.json is only an optional
-    # PIN (an expected identity) for a private network; `chain_id_pinned` keeps
-    # that apart from the resolved identity, which is always set for a non-empty
-    # chain and must not stop the node from following a heavier chain.
-    configured_id = cfg.get("chain_id")
-    cfg["chain_id_pinned"] = bool(configured_id)
-    cfg["chain_id"] = chain.resolve_chain_id(element_dir, configured_id)
+    # Chain identity (audit 6e0b05f M-01) is NOT a setting: it is the
+    # `block_id` of block 1, read from the data whenever it is needed. An
+    # empty chain has no identity yet, and the first block defines it.
     cfg.setdefault("peers", [])
     if not isinstance(cfg["peers"], list):
         cfg["peers"] = [str(cfg["peers"])]

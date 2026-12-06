@@ -88,7 +88,7 @@ only place importing `fastapi`.
 - Fork choice is node policy, not consensus: the heavier branch wins, where work
   is `sum(n_atoms^3)` above the common
   ancestor. Equal work keeps the first-seen tip. A chain with another genesis
-  (another `chain_id`) is another branch from height 0: it is ranked the same way
+  (another `forkid`) is another branch from height 0: it is ranked the same way
   and may replace the whole chain when it is heavier. A competing branch is kept as headers (bounded:
   8 branches, 64 headers, 24 h) and is never written or served as chain data
   before its numbers were recomputed.

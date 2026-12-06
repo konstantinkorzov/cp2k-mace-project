@@ -45,10 +45,10 @@ def branch_identity(chain, element_dir: str, branch: list,
     if int(ancestor) == 0:
         return header.get("block_id")
     try:
-        own = chain.chain_id(element_dir)
+        own = chain.forkid(element_dir)
     except Exception:  # noqa: BLE001 - a stand-in chain without identity
         own = None
-    return own or header.get("chain_id")
+    return own
 
 
 def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
@@ -248,20 +248,19 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     remote = int(info.get("height", 0))
     local, head = local_head()
     peer_head = str(info.get("head_sha256") or "")
-    local_id = chain_handle.chain_id(cfg["output_dir"])
-    peer_id = str(info.get("chain_id") or "")
+    local_id = chain_handle.forkid(cfg["output_dir"])
+    peer_id = str(info.get("forkid") or "")
     # v24: the identity is the block_id of block 1, so an EMPTY chain has no id
     # to compare: whatever the peer's block 1 is, it defines the chain. A
     # non-empty chain follows the chain with the MOST WORK, like Bitcoin - a
-    # chain with another genesis is simply another branch from height 0. Only
-    # an explicit pin in config.json keeps the node on one identity.
-    expected = local_id or (cfg.get("chain_id") or "")
+    # chain with another genesis is simply another branch from height 0. There
+    # is no pin any more: nothing in config.json overrides that choice.
+    expected = local_id or ""
     if peer_id and expected and peer_id != expected:
-        pinned = bool(cfg.get("chain_id_pinned"))
         observed = None
-        if not pinned and observe_fork is not None:
+        if observe_fork is not None:
             observed = observe_fork(peer, remote, peer_head,
-                                    expected_chain_id=peer_id)
+                                    expected_forkid=peer_id)
         if observed is not None and observed.get("ok") \
                 and observed.get("better"):
             log.event(f"[Sync] {peer}: another chain ({peer_id[:16]}...) is "
@@ -277,8 +276,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                     "errors": res.get("errors", []),
                     "stale": bool(res.get("stale")),
                     "budget_exceeded": bool(res.get("budget_exceeded"))}
-        log.event(f"[Sync] {peer}: another chain_id "
-                  f"({peer_id[:16]}...) - {'pinned chain, ' if pinned else ''}"
+        log.event(f"[Sync] {peer}: another chain identity "
+                  f"({peer_id[:16]}...) - "
                   f"not heavier than ours ({observed})",
                   event="sync.foreign_chain", level="info", peer=peer)
         return {"ok": True, "accepted": 0, "ignored": True,
@@ -483,7 +482,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
         reorg.precheck_branch(cfg, chain_handle, peer, ancestor, branch,
                                   fetch_blob=fetch_blob,
                                   blobs=blobs_mod.app_blobs(),
-                                  chain_id=branch_id)
+                                  forkid=branch_id)
     except Exception as e:  # noqa: BLE001
         bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
         log.event(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
@@ -526,7 +525,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "errors": [f"block {seq}: unreadable ({e})"],
                             "reason_code": rc.BRANCH_PRECHECK}
                 ok, why = branch_check(peer, seq, prev, data,
-                                       chain_id=branch_id if seq > 1 else None)
+                                       forkid=branch_id if seq > 1 else None)
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
                     # slot or a budget miss must not blame the peer.

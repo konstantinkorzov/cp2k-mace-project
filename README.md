@@ -331,7 +331,7 @@ otherwise the submitted density would not be stationary on the master's grid and
 SCF would not converge within `RESTART_VERIFY_SCF` steps. The worker owns the
 execution: `cp2k_cmd` (`CP2K_CMD`), the timeout and the SCF step limit
 (`WORKER_CP2K_TIMEOUT`/`WORKER_MAX_SCF` or
-`cluster.execution.cp2k_timeout_sec`/`max_scf` in its `config.json`), directories,
+`cp2k.cp2k_timeout_sec`/`cp2k.max_scf` in its `src/worker.json`), directories,
 `omp_threads` and `print_level`. The timeout and `max_scf` are stopping rules: they
 change no converged result and never enter a block (the header carries the consensus
 profile), but they let a slowly converging system finish.
@@ -802,7 +802,8 @@ But the chain does not pin the build.
 
 ### src/config.json
 
-One file for the master and the worker, format `{"key": {"value": ..., "help": "..."}}`.
+The master's file (the worker has its own, `src/worker.json`), format
+`{"key": {"value": ..., "help": "..."}}`.
 
 | Key | Meaning |
 |---|---|
@@ -821,6 +822,24 @@ One file for the master and the worker, format `{"key": {"value": ..., "help": "
 > masters set them differently, they will mint blocks of different sizes at the same
 > height - an uncontrolled fork. Changing the rule means releasing a new protocol
 > version and starting a chain with a new genesis.
+
+### src/worker.json
+
+The worker's file: the master never reads it, and the worker never reads
+`config.json`. Plain JSON (a value, or `{"value": ..., "help": ...}`).
+
+| Key | Meaning |
+|---|---|
+| `cp2k.command` | CP2K executable on this node (`CP2K_CMD` wins) |
+| `cp2k.mpi_ranks`, `cp2k.omp_threads`, `cp2k.print_level` | how CP2K runs on this node |
+| `cp2k.cp2k_timeout_sec`, `cp2k.max_scf` | timeout and SCF step limit of a production run |
+| `cp2k.data_dir` | CP2K data directory with BASIS_MOLOPT/GTH_POTENTIALS/dftd3.dat (empty = auto) |
+| `verbose_cp2k` | print SCF steps by default (the Start checkbox overrides it) |
+| `results_dir` | worker results directory (default `results`) |
+
+`WORKER_*` and `CP2K_CMD` win over the file. The panel edits it on the Worker tab
+→ Settings; this is the only place where worker settings are changed (the shared
+`config.json` no longer takes part).
 
 ### Environment variables
 
@@ -981,7 +1000,8 @@ cp2k-mace-project/
 │   ├── worker/                # worker.py, worker_stub.py entry points
 │   ├── wallet/                # wallet.py, webwallet.py entry points
 │   ├── webserver/             # web panel (Express + EJS), i18n
-│   └── config.json
+│   ├── config.json          # master settings
+│   └── worker.json          # worker settings (never read by the master)
 ├── mace_pipeline/             # MACE: training, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
 ├── doc/                       # bilingual format/architecture docs

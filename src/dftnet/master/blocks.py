@@ -113,14 +113,14 @@ def coinbase_outputs(n_atoms: int, worker_address: str | None,
     return outputs, subsidy, worker_share, total
 
 
-def make_coinbase(seq: int, chain_id: str | None, outputs: list) -> dict:
+def make_coinbase(seq: int, forkid: str | None, outputs: list) -> dict:
     """The coinbase transaction with the given outputs.
 
-    chain_id - the identity of THIS chain (CONFIG["chain_id"]), not the element
-    name: a coinbase of another chain has another txid (audit 6e0b05f, M-01).
-    None is allowed for block 1 of an empty chain: write_block fills it in.
+    forkid - the identity of THIS chain (the block_id of its block 1), not the
+    element name: a coinbase of another chain has another txid (audit 6e0b05f,
+    M-01). None is allowed for block 1 of an empty chain.
     """
-    return chain.make_coinbase_outputs(seq, outputs, chain_id)
+    return chain.make_coinbase_outputs(seq, outputs, forkid)
 
 
 def dft_payload(verdict: dict, payload: dict, cfg: dict,
@@ -336,9 +336,8 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         n_atoms, worker_address, latest["address"], mem_fee)
     # The chain is the truth: the identity is the `block_id` of block 1, so it
     # exists only once block 1 is on disk. Nothing is generated or configured.
-    identity_now = chain_mod.chain_id(cfg["output_dir"])
-    cfg["chain_id"] = identity_now or ""
-    coinbase = make_coinbase(seq, identity_now if seq > 1 else None, outputs)
+    forkid_now = chain_mod.forkid(cfg["output_dir"])
+    coinbase = make_coinbase(seq, forkid_now if seq > 1 else None, outputs)
     txs = [coinbase] + mem_txs
 
     dft = dft_payload(verdict, payload, cfg, multiplicity,
@@ -360,12 +359,12 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         chemistry=cfg.get("chemistry"),
         charge=int(cfg.get("charge") or 0),
         multiplicity=int(multiplicity),
-        chain_id=identity_now if seq > 1 else None,
+        forkid=forkid_now if seq > 1 else None,
     )
 
     v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,
                                utxo=utxo_before,
-                               chain_id=identity_now if seq > 1 else None)
+                               forkid=forkid_now if seq > 1 else None)
     if not v["ok"]:
         # Not left next to blocks: quarantine/<date>/, the sweep removes old days.
         quarantine(cfg["output_dir"], path)

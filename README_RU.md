@@ -328,7 +328,7 @@ WORKER_PASSWORD='ваш-пароль' python3 src/worker/worker.py --name worker
 плотность не будет стационарна на сетке мастера и SCF не сойдётся за
 `RESTART_VERIFY_SCF` шагов. Своё у воркера — исполнение: `cp2k_cmd` (`CP2K_CMD`),
 таймаут и предел шагов SCF (`WORKER_CP2K_TIMEOUT`/`WORKER_MAX_SCF` или
-`cluster.execution.cp2k_timeout_sec`/`max_scf` в его `config.json`), каталоги,
+`cp2k.cp2k_timeout_sec`/`cp2k.max_scf` в его `src/worker.json`), каталоги,
 `omp_threads` и `print_level`. Таймаут и `max_scf` — правила остановки: они не
 меняют сошедшийся результат и не попадают в блок (заголовок несёт консенсусный
 профиль), но позволяют довести медленно сходящуюся систему.
@@ -814,7 +814,8 @@ HTTP 8080 наружу не публикуется.
 
 ### src/config.json
 
-Один файл на мастер и воркера, формат `{"ключ": {"value": ..., "help": "..."}}`.
+Файл мастера (у воркера свой — `src/worker.json`), формат
+`{"ключ": {"value": ..., "help": "..."}}`.
 
 | Ключ | Смысл |
 |---|---|
@@ -834,6 +835,23 @@ HTTP 8080 наружу не публикуется.
 > минтить блоки разных размеров на одной высоте — это неконтролируемый форк. Поменять правило
 > = выпустить новую версию протокола и поднять сеть с новым генезисом.
 
+### src/worker.json
+
+Файл воркера: мастер его не читает, воркер не читает `config.json`. Формат —
+обычный JSON (значение или `{"value": ..., "help": ...}`).
+
+| Ключ | Смысл |
+|---|---|
+| `cp2k.command` | исполняемый файл CP2K на этом узле (`CP2K_CMD` важнее) |
+| `cp2k.mpi_ranks`, `cp2k.omp_threads`, `cp2k.print_level` | как запускать CP2K на этом узле |
+| `cp2k.cp2k_timeout_sec`, `cp2k.max_scf` | таймаут и предел шагов SCF рабочего прогона |
+| `cp2k.data_dir` | каталог CP2K с BASIS_MOLOPT/GTH_POTENTIALS/dftd3.dat (пусто — авто) |
+| `verbose_cp2k` | печатать шаги SCF по умолчанию (чекбокс при запуске переопределяет) |
+| `results_dir` | каталог результатов воркера (по умолчанию `results`) |
+
+Переменные `WORKER_*` и `CP2K_CMD` важнее файла. Панель редактирует его на
+вкладке «Воркер» → «Настройки»; это единственное место, где меняются настройки
+воркера (общий `config.json` больше в них не участвует).
 
 ### Переменные окружения
 
@@ -992,7 +1010,8 @@ cp2k-mace-project/
 │   ├── worker/                # точки входа worker.py, worker_stub.py
 │   ├── wallet/                # точки входа wallet.py, webwallet.py
 │   ├── webserver/             # веб-панель (Express + EJS), i18n
-│   └── config.json
+│   ├── config.json          # настройки мастера
+│   └── worker.json          # настройки воркера (мастер его не читает)
 ├── mace_pipeline/             # MACE: обучение, BFGS, HTML
 ├── test/                      # test_zero_trust.py, check_project.py, probe_wfn.py
 ├── doc/                       # те же документы в en/ и ru/

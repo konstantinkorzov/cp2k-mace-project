@@ -219,7 +219,7 @@
       <details class="card" id="cfg-master-box">
         <summary><b><%= T("Settings") %></b> <span class="muted"><%= T("src/config.json - master parameters") %></span></summary>
         <p class="muted" style="margin:8px 0 10px">
-          <%= T("The file is shared by the master and the worker. Changes apply to the next run; for a running master use master-cli.py config set.") %>
+          <%= T("Master parameters only (src/config.json). The worker has its own file - src/worker.json. Changes apply to the next run; for a running master use master-cli.py config set.") %>
         </p>
         <div id="cfg-master" class="cfg-form"><span class="muted"><%= T("open the block to read") %></span></div>
         <div class="actions">
@@ -306,6 +306,19 @@
           <span id="w-msg" class="muted"></span>
         </div>
       </div>
+
+      <details class="card" id="cfg-worker-box">
+        <summary><b><%= T("Settings") %></b> <span class="muted"><%= T("src/worker.json - worker parameters") %></span></summary>
+        <p class="muted" style="margin:8px 0 10px">
+          <%= T("This file belongs to the worker alone: the master's config.json is not read here and is not changed. Changes apply on the next worker start.") %>
+        </p>
+        <div id="cfg-worker" class="cfg-form"><span class="muted"><%= T("open the block to read") %></span></div>
+        <div class="actions">
+          <button class="btn" id="cfg-worker-save"><%= T("Save") %></button>
+          <button class="btn secondary" id="cfg-worker-reload"><%= T("Reload") %></button>
+          <span class="muted" id="cfg-worker-msg"></span>
+        </div>
+      </details>
 
       <div class="card">
         <h2><%= T("Workers") %></h2>
@@ -1457,19 +1470,17 @@ function fillWalletRoots(dirs) {
 /* ==================== settings (src/config.json) ==================== */
 
 // The system block is set by the element preset above; composite systems are
-// edited in config.json. Everything else is a separate field below.
-const HIDDEN_IN_MASTER = ['system'];
+// edited in config.json. These settings stay out of the master tab: the element
+// preset and the chain data define them.
+const HIDDEN_IN_MASTER = ['system', 'charge', 'multiplicity'];
+const HIDDEN_CLUSTER = new Set([
+  'cluster.execution.omp_threads',
+]);
 
 const CONFIG_META = {
-  chain_id: {
-    label: 'Chain ID (pin)',
-    help: 'Optional 64-hex pin of the chain identity (the block_id of block 1). ' +
-      'Leave it empty in normal use: the first block defines the chain. Set it ' +
-      'only to keep a private network from switching to another chain.',
-  },
   language: {
     label: 'Language',
-    help: 'Panel, master and worker language (en or ru). The choice is saved in ' +
+    help: 'Panel and master language (en or ru). The choice is saved in ' +
       'config.json and in the browser cookie; a running master picks it up on restart.',
   },
   charge: {
@@ -1491,7 +1502,8 @@ const CONFIG_META = {
   },
   verbose_cp2k: {
     label: 'Verbose CP2K log',
-    help: 'Print key CP2K output lines in real time.',
+    help: 'Print key CP2K output lines of the master in real time. The worker ' +
+      'has its own src/worker.json.',
   },
   cp2k_timeout_sec: {
     label: 'CP2K timeout, s',
@@ -1590,14 +1602,6 @@ const CLUSTER_META = {
     label: 'CP2K print level',
     help: 'CP2K log verbosity (LOW or DEBUG); affects log parsing and size.',
   },
-  'execution.cp2k_timeout_sec': {
-    label: 'Worker CP2K timeout, s',
-    help: 'Timeout of one production CP2K run on the worker. Raise it for a slowly converging system.',
-  },
-  'execution.max_scf': {
-    label: 'Worker max SCF',
-    help: 'SCF step limit of the production run (default 200). The master verifies with 3 steps.',
-  },
 };
 
 function humanize(path) {
@@ -1669,9 +1673,12 @@ function clusterSection(cluster) {
     const group = value[groupName];
     if (!group || typeof group !== 'object') continue;
     html += `<h4>${esc(t(title))}</h4>`;
-    html += Object.keys(group).map((key) =>
-      configField(`cluster.${groupName}.${key}`, group[key],
-        (helps[groupName] || {})[key] || '')).join('');
+    html += Object.keys(group).map((key) => {
+      const path = `cluster.${groupName}.${key}`;
+      if (HIDDEN_CLUSTER.has(path)) return '';
+      return configField(path, group[key],
+        (helps[groupName] || {})[key] || '');
+    }).join('');
   }
   html += '</div>';
   return html;
@@ -1683,7 +1690,7 @@ function systemSection(system) {
   let html = `<div class="cfg-section"><h3>${esc(t('System'))}</h3>`
     + `<div class="muted">${esc(t('Changing the system starts another chain. For a simple element use the preset above; composite systems can be edited here.'))}</div>`;
   for (const key of Object.keys(value)) {
-    if (key === 'help') continue;
+    if (key === 'help' || key === 'atom_diameter') continue;
     html += configField(`system.${key}`, value[key],
       (typeof helps === 'object' && helps[key]) || '');
   }
@@ -1704,7 +1711,7 @@ async function loadConfigForm(which) {
   const cfg = data.config || {};
   box.dataset.json = JSON.stringify(cfg);
   const keys = Object.keys(cfg).filter((k) => !HIDDEN_IN_MASTER.includes(k) && k !== 'cluster');
-  let html = `<div class="cfg-section"><div class="muted">${esc(t('System (element, composition, diameter) is chosen in the element preset above; composite systems are edited in the system block of config.json.'))}</div></div>`;
+  let html = `<div class="cfg-section"><div class="muted">${esc(t('Atom diameter, charge and multiplicity stay in src/config.json; the panel shows the other master settings. Worker execution settings live in src/worker.json (Worker tab).'))}</div></div>`;
   if (cfg.system) html += systemSection(cfg.system);
   html += keys.map((k) => configField(k, cfg[k])).join('');
   if (cfg.cluster) html += clusterSection(cfg.cluster);
@@ -1786,6 +1793,154 @@ async function saveConfigForm(which) {
   document.getElementById('cfg-' + which + '-save')
     .addEventListener('click', () => saveConfigForm(which));
 });
+
+
+/* ==================== worker settings (src/worker.json) ==================== */
+
+// The worker has its own file. The master's config.json is not read here: the
+// two roles may run on different machines and must not overwrite each other.
+const WORKER_META = {
+  'cp2k.command': {
+    label: 'CP2K command',
+    help: 'CP2K executable on this worker (a name from PATH or an absolute ' +
+      'path). Env CP2K_CMD wins.',
+  },
+  'cp2k.mpi_ranks': {
+    label: 'MPI ranks',
+    help: 'How many MPI ranks CP2K gets on this worker (>1 means mpirun/srun).',
+  },
+  'cp2k.omp_threads': {
+    label: 'OMP threads',
+    help: 'OMP threads per rank on this worker; 0 = auto (cores / ranks).',
+  },
+  'cp2k.print_level': {
+    label: 'CP2K print level',
+    help: 'CP2K log verbosity of this worker (LOW or DEBUG).',
+  },
+  'cp2k.cp2k_timeout_sec': {
+    label: 'CP2K timeout, s',
+    help: 'Timeout of one production CP2K run on this worker. Raise it for a ' +
+      'slowly converging system.',
+  },
+  'cp2k.max_scf': {
+    label: 'Max SCF',
+    help: 'SCF step limit of one production run on this worker. The master ' +
+      'verifies with 3 steps, so a bigger limit only lets a slow run finish.',
+  },
+  'cp2k.data_dir': {
+    label: 'CP2K data directory',
+    help: 'Directory with BASIS_MOLOPT, GTH_POTENTIALS and dftd3.dat. Empty = ' +
+      'auto-detect (CP2K_DATA_DIR, /opt/cp2k/data).',
+  },
+  verbose_cp2k: {
+    label: 'Verbose CP2K log',
+    help: 'Print SCF steps of this worker by default. The Start checkbox ' +
+      'overrides it for one run.',
+  },
+  results_dir: {
+    label: 'Results directory',
+    help: 'Where this worker keeps frames, logs and state files, relative to ' +
+      'the project root.',
+  },
+};
+
+function workerField(path, value) {
+  const meta = WORKER_META[path] || {};
+  const label = meta.label || humanize(path);
+  const help = meta.help || '';
+  let control;
+  if (path === 'cp2k.print_level') {
+    control = `<select data-wkey="${esc(path)}" data-wtype="string">`
+      + ['LOW', 'DEBUG'].map((v) =>
+        `<option value="${v}" ${value === v ? 'selected' : ''}>${v}</option>`).join('')
+      + '</select>';
+  } else if (typeof value === 'boolean') {
+    control = `<label class="cfg-bool"><input type="checkbox" data-wkey="${esc(path)}" data-wtype="bool" ${value ? 'checked' : ''}/></label>`;
+  } else if (typeof value === 'number') {
+    control = `<input type="number" step="any" data-wkey="${esc(path)}" data-wtype="number" value="${value}" />`;
+  } else if (typeof value === 'string') {
+    control = `<input type="text" data-wkey="${esc(path)}" data-wtype="string" value="${esc(value)}" />`;
+  } else {
+    control = `<textarea data-wkey="${esc(path)}" data-wtype="json">${esc(JSON.stringify(value, null, 2))}</textarea>`;
+  }
+  return `<div class="cfg-field"><label>${esc(t(label))}</label>${control}`
+    + (help ? `<div class="muted">${esc(t(help))}</div>` : '') + '</div>';
+}
+
+async function loadWorkerForm() {
+  const box = document.getElementById('cfg-worker');
+  const msg = document.getElementById('cfg-worker-msg');
+  if (!box) return;
+  box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
+  const data = await api('/api/worker/config');
+  if (!data.ok) {
+    box.innerHTML = `<span class="err">${esc(data.error || t('worker.json cannot be read'))}</span>`;
+    return;
+  }
+  const cfg = data.config || {};
+  box.dataset.json = JSON.stringify(cfg);
+  const cp2k = cfg.cp2k && typeof cfg.cp2k === 'object' ? cfg.cp2k : {};
+  let html = `<div class="cfg-section"><h3>${esc(t('Execution'))}</h3>`
+    + `<div class="muted">${esc(t('How CP2K runs on THIS worker. Not consensus and never used by the master.'))}</div>`
+    + Object.keys(cp2k).map((k) => workerField('cp2k.' + k, cp2k[k])).join('')
+    + '</div>';
+  const keys = Object.keys(cfg).filter((k) => k !== 'cp2k');
+  if (keys.length) {
+    html += `<div class="cfg-section"><h3>${esc(t('Worker'))}</h3>`
+      + keys.map((k) => workerField(k, cfg[k])).join('') + '</div>';
+  }
+  box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
+  if (msg) msg.textContent = '';
+}
+
+async function saveWorkerForm() {
+  const box = document.getElementById('cfg-worker');
+  const msg = document.getElementById('cfg-worker-msg');
+  if (!box) return;
+  let cfg = box.dataset.json ? JSON.parse(box.dataset.json) : {};
+  cfg = JSON.parse(JSON.stringify(cfg));
+  try {
+    $$('[data-wkey]', box).forEach((el) => {
+      const path = el.dataset.wkey;
+      const type = el.dataset.wtype;
+      let value;
+      if (type === 'bool') value = Boolean(el.checked);
+      else if (type === 'number') value = Number(el.value);
+      else if (type === 'json') value = JSON.parse(el.value);
+      else value = el.value;
+      const parts = path.split('.');
+      let obj = cfg;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        if (!obj[parts[i]] || typeof obj[parts[i]] !== 'object') obj[parts[i]] = {};
+        obj = obj[parts[i]];
+      }
+      obj[parts[parts.length - 1]] = value;
+    });
+  } catch (e) {
+    if (msg) msg.innerHTML = `<span class="err">${esc(String(e.message || e))}</span>`;
+    return;
+  }
+  msg.textContent = t('saving...');
+  const r = await api('/api/worker/config', { config: cfg });
+  if (r.ok) {
+    msg.innerHTML = '<span class="ok">' + t('saved - it will apply on the next run') + '</span>';
+    if (box.dataset.json) box.dataset.json = JSON.stringify(r.config || cfg);
+  } else {
+    msg.innerHTML = `<span class="err">${esc(r.error || t('not saved'))}</span>`;
+  }
+}
+
+(function wireWorkerSettings() {
+  const details = document.getElementById('cfg-worker-box');
+  if (!details) return;
+  details.addEventListener('toggle', () => {
+    if (details.open) loadWorkerForm();
+  });
+  document.getElementById('cfg-worker-reload')
+    .addEventListener('click', () => loadWorkerForm());
+  document.getElementById('cfg-worker-save')
+    .addEventListener('click', () => saveWorkerForm());
+})();
 
 
 /* ==================== initialisation ==================== */

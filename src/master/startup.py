@@ -213,7 +213,8 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
     # element are different chains (audit 6e0b05f, M-01). It goes out with the
     # chain line above - this module is UI and does not mix print with the sink.
     print(f"[Master] Chain: {chk['blocks']} block(s), intact | identity "
-          f"{(ctx.cfg.get('chain_id') or 'none yet (block 1 defines it)')[:16]}")
+          f"{(chain_mod.forkid(ctx.cfg['output_dir'])
+             or 'none yet (block 1 defines it)')[:16]}")
     with ctx.blobs.lock:
         ctx.blobs.used.update(chk.get("used_blobs") or ())
     print(f"[Master] Blobs: in use {len(ctx.blobs.used)}, "

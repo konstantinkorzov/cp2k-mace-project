@@ -73,7 +73,7 @@ def branch_schedule(cfg: dict, chain: Any, ancestor: int) -> tuple[
 
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                     branch: list, *, fetch_blob: Callable,
-                    blobs: Any, chain_id: str | None = None) -> None:
+                    blobs: Any, forkid: str | None = None) -> None:
     """Reorg phase 1: download blobs and verify the branch WITHOUT rollback.
 
     Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
@@ -114,7 +114,7 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                                    expected_prev=prev, utxo=utxo,
                                    expected_n_atoms=want_n,
                                    prev_time=prev_time, time_window=window,
-                                   chain_id=chain_id if seq > 1 else None,
+                                   forkid=forkid if seq > 1 else None,
                                    require_state=False)
             if not v["ok"]:
                 raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
@@ -141,8 +141,8 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             _, tx_problems = chain._check_txs(
                 txs, utxo, f"precheck {seq}", add_outputs=True,
                 height=seq, n_atoms=n_atoms,
-                chain_id=(chain_id if isinstance(chain_id, str)
-                          else chain.chain_id(element_dir)))
+                forkid=(forkid if isinstance(forkid, str)
+                          else chain.forkid(element_dir)))
             if tx_problems:
                 raise RuntimeError(f"block {seq}: {tx_problems[0]}")
             prev = str(header.get("block_id") or prev)

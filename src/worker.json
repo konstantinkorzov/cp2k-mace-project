@@ -1,0 +1,13 @@
+{
+  "cp2k": {
+    "command": "cp2k",
+    "mpi_ranks": 1,
+    "omp_threads": 0,
+    "print_level": "LOW",
+    "cp2k_timeout_sec": 86400,
+    "max_scf": 200,
+    "data_dir": ""
+  },
+  "verbose_cp2k": true,
+  "results_dir": "results"
+}

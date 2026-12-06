@@ -14,13 +14,13 @@ from ..core import reasons as rc
 from . import consensus, crypto, wire  # noqa: F401 - re-exported by dftnet.chain
 from . import pq as pq_sig
 from .consensus import BLOCK_VERSION
-from .hashing import ZERO_HASH, block_id_of
+from .hashing import block_id_of
 from .tx import KEY_RE, SHA_RE
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
 
 HEADER_FIELDS = frozenset({
-    "version", "seq", "system", "chain_id", "composition", "chemistry", "charge",
+    "version", "seq", "system", "composition", "chemistry", "charge",
     "multiplicity", "n_atoms", "dim", "atom_diameter",
     "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
     "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
@@ -34,19 +34,19 @@ REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
 
 SYSTEM_RE = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,63}$")
 
-# Chain identity: 32 bytes, lowercase hex (v18). It is written into every header
-# (so into block_id) and into every transaction body (so into txid, and through
-# it into the signature). The system name stays in `system` as a human label; it
-# is NOT the identity: two chains of Cu share it (audit 6e0b05f, M-01).
-CHAIN_ID_RE = re.compile(r"^[0-9a-f]{64}$")
-CHAIN_ID_BYTES = 32
+# Forkid: 32 bytes, lowercase hex. It is written into every transaction body
+# (so into txid, and through it into the signature) and means "the block_id of
+# block 1" (audit 6e0b05f, M-01). The system name stays in `system` as a human
+# label; it is NOT the identity: two chains of Cu share it.
+FORKID_RE = re.compile(r"^[0-9a-f]{64}$")
+FORKID_BYTES = 32
 
 SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 MAX_NONCE = 2 ** 64 - 1
 
 TX_ALLOWED_KEYS = frozenset({"version", "type", "inputs", "outputs", "txid",
-                             "height", "chain_id", "pq"})
+                             "height", "forkid", "pq"})
 
 TX_INPUT_KEYS = frozenset({"txid", "vout", "public_key", "signature",
                            "witness", "branch", "preimage", "coinbase"})
@@ -155,19 +155,19 @@ def tx_shape_problems(tx) -> list[str]:
             if extra_o:
                 problems.append(rc.problem(
                     rc.TX_SHAPE, f"unknown output fields: {sorted(extra_o)}"))
-    chain_id = tx.get("chain_id")
+    forkid = tx.get("forkid")
     genesis_coinbase = tx.get("type") == "coinbase" and tx.get("height") == 1
     if genesis_coinbase:
         # The forkid is the block_id of block 1: the genesis coinbase cannot
         # carry it (the hash does not exist yet), and storing anything there
         # would change txid without binding it to a chain.
-        if chain_id is not None:
+        if forkid is not None:
             problems.append(rc.problem(
-                rc.TX_CHAIN, "the genesis coinbase carries no chain_id (forkid)"))
-    elif not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
+                rc.TX_FORKID, "the genesis coinbase carries no forkid"))
+    elif not isinstance(forkid, str) or not FORKID_RE.match(forkid):
         problems.append(rc.problem(
-            rc.TX_CHAIN,
-            f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity "
+            rc.TX_FORKID,
+            f"forkid {str(forkid)[:16]!r} is not 64 hex of a chain identity "
             f"(the block_id of block 1, not the element name)"))
     return problems
 
@@ -320,23 +320,6 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     elif expected_system is not None and system != expected_system:
         problems.append(rc.problem(rc.BLOCK_SYSTEM,
                                    f"block system {system} != {expected_system}"))
-
-    # v24: the identity of a chain is the `block_id` of its block 1, so block 1
-    # itself carries ZERO_HASH there (it cannot know its own hash). Every later
-    # block carries the identity; equality with block 1 is checked by the chain
-    # (verify_chain) and by the branch precheck - here only the form and the
-    # genesis rule are value checks.
-    chain_id = header.get("chain_id")
-    if type(seq) is int and seq == 1:
-        if chain_id != ZERO_HASH:
-            problems.append(rc.problem(
-                rc.BLOCK_CHAIN_ID,
-                f"block 1 must carry the zero chain_id (its block_id defines "
-                f"the chain), got {str(chain_id)[:16]!r}"))
-    elif not isinstance(chain_id, str) or not CHAIN_ID_RE.match(chain_id):
-        problems.append(rc.problem(
-            rc.BLOCK_CHAIN_ID,
-            f"chain_id {str(chain_id)[:16]!r} is not 64 hex of a chain identity"))
 
     n_atoms = header.get("n_atoms")
     if type(n_atoms) is not int or not 1 <= n_atoms <= consensus.MAX_N_ATOMS:

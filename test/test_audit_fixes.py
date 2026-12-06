@@ -4,7 +4,7 @@
 C-01: the v17 epoch step must keep n_atoms a multiple of the formula.
 H-01: the light client must use the v17 schedule, not the v16 staircase.
 L-01: the single-block gate must refuse a mid-chain composition change.
-M-01: two chains of one element are different chains (chain_id, v18/tx v4).
+M-01: two chains of one element are different chains (forkid, tx v4+).
 No CP2K, no network.
 
 Run: python3 test/test_audit_fixes.py
@@ -103,7 +103,6 @@ def h01():
     seq = boot + 1
     hdr = {
         "version": consensus.BLOCK_VERSION, "seq": seq, "system": e,
-        "chain_id": "ab" * 32,
         "composition": {e: 1}, "chemistry": chemistry_for({e: 1}),
         "charge": 0, "multiplicity": 2, "n_atoms": n17,
         "dim": consensus.dim_for_height(seq - 1, 2.56, 1, n_atoms=n17),
@@ -138,9 +137,8 @@ def m01(tmp):
     Before v18 the only chain tag in a transaction was `chain` - the element
     name, which every chain of that element shares. A transfer signed on one Cu
     chain was therefore valid on another Cu chain: same body, same txid, same
-    signature, same UTXO. The identity is now `chain_id` - 32 bytes fixed by
-    block 1 - and it is in the header (block_id) and in the body (txid, hence
-    the signature).
+    signature, same UTXO. The identity is now the `forkid` - the block_id of
+    block 1 - carried by every transaction body (txid, hence the signature).
     """
     from dftnet.protocol import pq
     e = "Cu"
@@ -171,26 +169,24 @@ def m01(tmp):
 
     a, cb_a = make_chain("a", 11)
     b, cb_b = make_chain("b", 12)
-    id_a, id_b = chain.chain_id(a), chain.chain_id(b)
+    id_a, id_b = chain.forkid(a), chain.forkid(b)
     check("M-01: two chains of one element have different identities",
           bool(id_a) and bool(id_b) and id_a != id_b, (id_a, id_b))
     h_a = chain.read_header(chain.list_blocks(a)[0]["path"])
-    check("M-01: block 1 carries the zero tag, its block_id is the identity",
-          h_a.get("chain_id") == chain.ZERO_HASH and h_a.get("block_id") == id_a)
-    check("M-01: the identity is the block_id, not a stored field",
-          chain.block_id_of(dict(h_a, chain_id="ab" * 32))
-          != h_a["block_id"])
+    check("M-01: the header stores no identity, its block_id is the identity",
+          "chain_id" not in h_a and "forkid" not in h_a
+          and h_a.get("block_id") == id_a)
     check("M-01: an element name is not a chain identity",
-          any("chain_id" in p for p in chain.tx_shape_problems(
+          any("forkid" in p for p in chain.tx_shape_problems(
               {"version": consensus.TX_VERSION, "type": "coinbase",
-               "chain_id": "Cu", "inputs": [{"coinbase": "block-000001"}],
+               "forkid": "Cu", "inputs": [{"coinbase": "block-000001"}],
                "outputs": [{"value": 1, "policy": {"type": "p2pkh",
                                                    "address": addr}}]})))
 
     # A signed transfer of chain A, spending the coinbase of chain A.
     tx = chain.make_transfer([{"txid": chain.txid_of(cb_a), "vout": 0}],
                              [{"value": 1_000, "address": addr}],
-                             chain_id=id_a)
+                             forkid=id_a)
     tid = chain.txid_of(tx)
     for i in tx["inputs"]:
         i["public_key"] = pub.hex()
@@ -204,19 +200,17 @@ def m01(tmp):
     check("M-01: the transfer passes on its own chain", ok_a, pr_a[:2])
     ok_b, pr_b = chain.validate_tx(tx, b, height=2, confirmations=0)
     check("M-01: the same signed transfer is rejected on the other chain",
-          (not ok_b) and rc.has_code(pr_b, rc.TX_CHAIN), pr_b[:2])
+          (not ok_b) and rc.has_code(pr_b, rc.TX_FORKID), pr_b[:2])
     check("M-01: and it does not pass through the block gate",
           bool(chain._check_txs([chain.make_coinbase(2, addr), tx], {}, "t",
-                                 height=2, n_atoms=2, chain_id=id_b)[1]))
+                                 height=2, n_atoms=2, forkid=id_b)[1]))
 
-    # A block of chain A is not a block of chain B (a peer cannot append it):
-    # the append path passes the identity it expects, and the block carries
-    # another one.
-    v = chain.verify_block(b, chain.list_blocks(a)[0]["path"], expected_seq=2,
-                           chain_id=id_b)
-    check("M-01: the block gate refuses a block of another chain",
-          (not v["ok"]) and rc.has_code(v["problems"], rc.BLOCK_CHAIN_ID),
-          v["problems"][:2])
+    # A block of chain A is not a block of chain B: the coinbase of the next
+    # block is tagged with A's identity, while the append path expects B's.
+    cb_b = chain.make_coinbase(2, addr, forkid=id_a)
+    check("M-01: the block gate refuses a coinbase of another chain",
+          rc.has_code(chain._check_txs([cb_b], {}, "t", height=2, n_atoms=2,
+                                       forkid=id_b)[1], rc.TX_FORKID))
 
     # Assembling a block of chain B with a transaction of chain A is refused
     # before anything is written: the master must not publish such a block.

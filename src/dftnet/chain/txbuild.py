@@ -173,18 +173,18 @@ def sign_transaction(tx: dict, signer, utxo: dict, height: int | None = None,
 
 
 def make_coinbase(height: int, address: str, value: int = COINBASE_VALUE,
-                  chain_id: str | None = None) -> dict:
+                  forkid: str | None = None) -> dict:
     return make_coinbase_outputs(height, [{"value": value, "address": address}],
-                                 chain_id=chain_id)
+                                 forkid=forkid)
 
 
 def make_coinbase_outputs(height: int, outputs: list[dict],
-                          chain_id: str | None = None) -> dict:
+                          forkid: str | None = None) -> dict:
     """Coinbase with an arbitrary set of outputs (master + worker).
 
-    chain_id - the identity of the chain this coinbase belongs to. None is
-    allowed for an unsigned coinbase that a block carries into its own chain
-    (write_block fills it in).
+    forkid - the identity of the chain this coinbase belongs to (the block_id
+    of block 1). None is allowed for an unsigned coinbase that a block carries
+    into its own chain (write_block fills it in).
     """
     tx = {
         "version": consensus.TX_VERSION,
@@ -196,22 +196,22 @@ def make_coinbase_outputs(height: int, outputs: list[dict],
             {"value": int(o["value"]), "address": o["address"]})
             for o in outputs],
     }
-    if chain_id is not None:
-        tx["chain_id"] = str(chain_id)
+    if forkid is not None:
+        tx["forkid"] = str(forkid)
     return tx
 
 
 def make_transfer(inputs: list[dict], outputs: list[dict],
-                  chain_id: str | None = None) -> dict:
-    """Transfer body. chain_id is part of txid, hence of the signature."""
+                  forkid: str | None = None) -> dict:
+    """Transfer body. forkid is part of txid, hence of the signature."""
     tx = {
         "version": consensus.TX_VERSION,
         "type": "transfer",
         "inputs": [{"txid": i["txid"], "vout": int(i["vout"])} for i in inputs],
         "outputs": [canonical_output(o) for o in outputs],
     }
-    if chain_id is not None:
-        tx["chain_id"] = str(chain_id)
+    if forkid is not None:
+        tx["forkid"] = str(forkid)
     return tx
 
 
@@ -220,9 +220,9 @@ def chain_name(element_dir: str) -> str:
     return identity.chain_name(element_dir)
 
 
-def chain_id(element_dir: str) -> str | None:
+def forkid(element_dir: str) -> str | None:
     """Identity of the chain fixed by block 1 (None - the chain is empty)."""
-    return identity.chain_id(element_dir)
+    return identity.forkid(element_dir)
 
 
 def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
@@ -280,7 +280,7 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     change = int(total - value - fee)
     if change > 0:
         outputs.append({"value": change, "address": change_address})
-    return make_transfer(chosen, outputs, chain_id=chain_id(element_dir))
+    return make_transfer(chosen, outputs, forkid=forkid(element_dir))
 
 
 def build_wallet_transfer(wallet, element_dir: str, to_address: str,
@@ -316,10 +316,10 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
 def validate_tx(tx: dict, element_dir: str, height: int | None = None,
                 confirmations: int = DEFAULT_CONFIRMATIONS,
                 utxo: dict | None = None,
-                chain_id: str | None = None) -> tuple[bool, list[str]]:
+                forkid: str | None = None) -> tuple[bool, list[str]]:
     """Checks a transfer: chain identity, UTXO, confirmations, signatures, sums.
 
-    chain_id - the identity to check against. None means "the chain in
+    forkid - the identity to check against. None means "the chain in
     element_dir" (what the master always does); an explicit value is for an
     offline check of a transaction against a UTXO snapshot of a chain that is not
     on this disk (tests, tools).
@@ -329,26 +329,26 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         return False, [rc.problem(rc.TX_SHAPE, "transaction is not an object")]
     if tx.get("type") != "transfer":
         return False, [rc.problem(rc.TX_SHAPE, "transaction is not a transfer")]
-    expected = chain_id if chain_id is not None else identity.chain_id(element_dir)
+    expected = forkid if forkid is not None else identity.forkid(element_dir)
     if expected is None:
         return False, [rc.problem(
-            rc.TX_CHAIN,
+            rc.TX_FORKID,
             "the chain in " + str(element_dir) + " has no identity yet "
             "(block 1 is missing)")]
-    if tx.get("chain_id") != expected:
+    if tx.get("forkid") != expected:
         # The signature hangs on txid, and txid on the body: a transaction of
         # another chain must not be spendable here, even another chain of the
         # same element (audit 6e0b05f, M-01).
         return False, [rc.problem(
-            rc.TX_CHAIN,
-            f"transaction from another chain: chain_id="
-            f"{str(tx.get('chain_id'))[:16]}..., expected {expected[:16]}...")]
+            rc.TX_FORKID,
+            f"transaction from another chain: forkid="
+            f"{str(tx.get('forkid'))[:16]}..., expected {expected[:16]}...")]
     height = height if height is not None else next_seq(element_dir)
     if utxo is None:
         # The view lives only during the check; closed on exit.
         with chain_index.utxo_view(element_dir) as view:
             return validate_tx(tx, element_dir, height, confirmations,
-                               utxo=view, chain_id=expected)
+                               utxo=view, forkid=expected)
 
     # txid is a commitment to the body: the signature is checked against it, so
     # the submitted value must equal the canonical hash.

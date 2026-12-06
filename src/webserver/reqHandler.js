@@ -91,6 +91,8 @@ exports.handle = function (app) {
     app.get('/api/elements', onGetElements);
     app.get('/api/config', onGetConfig);
     app.post('/api/config', onSaveConfig);
+    app.get('/api/worker/config', onGetWorkerConfig);
+    app.post('/api/worker/config', onSaveWorkerConfig);
     app.get('/api/status', onStatus);
     app.get('/api/cluster', onClusterStatus);
     app.get('/api/log', onLog);
@@ -597,6 +599,52 @@ function onSaveConfig(req, res) {
                 httpOnly: true, sameSite: 'lax', maxAge: 365 * 24 * 3600 * 1000,
             });
         }
+        res.json({ ok: true, config: updated });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+function _readJsonFile(file, fallback) {
+    try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+        return fallback;
+    }
+}
+
+function onGetWorkerConfig(req, res) {
+    // Worker-local settings live in their own src/worker.json: the master's
+    // config.json is never exposed here, so the two roles cannot overwrite
+    // each other's parameters.
+    try {
+        const cfg = _readJsonFile(global.paths.WORKER_CONFIG_PATH, {});
+        res.json({ ok: true, config: cfg });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+function onSaveWorkerConfig(req, res) {
+    try {
+        const incoming = req.body && req.body.config;
+        if (!incoming || typeof incoming !== 'object') {
+            return bad(res, 400, 'config must be an object');
+        }
+        const target = global.paths.WORKER_CONFIG_PATH;
+        const current = _readJsonFile(target, {});
+        const updated = Object.assign({}, current, incoming);
+        // cp2k is a section: merge it too, so a form that sends one field
+        // does not drop the rest of the section.
+        updated.cp2k = Object.assign({}, current.cp2k || {}, incoming.cp2k || {});
+        let owner = null;
+        try { owner = fs.statSync(target); } catch (e) { owner = null; }
+        const tmp = target + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+        if (owner) {
+            try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
+        }
+        fs.renameSync(tmp, target);
         res.json({ ok: true, config: updated });
     } catch (e) {
         bad(res, 500, String(e));

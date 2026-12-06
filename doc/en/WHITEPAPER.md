@@ -197,12 +197,11 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ### 5.4 Header format
 
-22 fields with fixed types; an extra or missing field makes the block invalid.
+21 fields with fixed types; an extra or missing field makes the block invalid.
 
 | Field | Purpose |
 |---|---|
 | `version`, `seq`, `system`, `composition`, `dim`, `n_atoms`, `atom_diameter` | block and generation parameters |
-| `chain_id` | identity of the chain: the `block_id` of block 1, repeated by every later block; it is in every `txid`, so two chains of one element are different chains |
 | `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain |
 | `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting |
 | `prev_id`, `block_id` | link and identity |
@@ -336,14 +335,13 @@ to Ed25519 and ML-DSA-65). A transaction signature is computed over `txid`,
 which does not include signatures, so substituting an output after signing is
 impossible.
 
-The transaction body carries the **chain identity** (`chain_id`): the `block_id` of
-block 1, repeated by every header, so it is part of every `txid` and of the
-signature. A node has one wallet and one address for all systems, so without this field a
-transfer signed on one chain was valid on any other chain with the same UTXO. An
-element name is not an identity: every chain of Cu has it, so two independent Cu chains
-accepted each other's signatures. The identity is derived from the data (block 1 carries
-zeros, its hash is the id), nothing is configured, and an element name in `chain_id` is
-refused.
+The transaction body carries the **chain identity** as `forkid`: the `block_id` of
+block 1, so it is part of every `txid` and of the signature. A node has one wallet and
+one address for all systems, so without this field a transfer signed on one chain was
+valid on any other chain with the same UTXO. An element name is not an identity: every
+chain of Cu has it, so two independent Cu chains accepted each other's signatures. The
+identity is derived from the data (the hash of block 1), nothing is configured - there
+is no `chain_id` key in `config.json` - and an element name in `forkid` is refused.
 
 ### 9.1 Policy outputs
 
@@ -366,7 +364,7 @@ shared vesting account): the single `branch` index belongs to that `or`. A secon
 is refused: one index cannot address two `or`s.
 
 An input carries `witness` - a list of `{key, signature}`; the Ed25519 signature hangs
-on `txid`, which covers the whole body (all inputs and outputs) and `chain_id`. Signatures
+on `txid`, which covers the whole body (all inputs and outputs) and `forkid`. Signatures
 and keys do **not** enter `txid` (otherwise a signature would depend on itself).
 
 This is not a stack interpreter: every type has exactly one verification rule, no loops,
@@ -457,7 +455,8 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 26 |
+| `BLOCK_VERSION` | 27 |
+| `TX_VERSION` | 8 |
 | `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |

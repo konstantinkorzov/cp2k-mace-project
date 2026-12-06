@@ -35,7 +35,7 @@ def check(name, ok, extra=""):
 
 def _tx(**kw):
     tx = {"version": consensus.TX_VERSION, "type": "transfer",
-          "chain_id": "11" * 32, "inputs": [], "outputs": []}
+          "forkid": "11" * 32, "inputs": [], "outputs": []}
     tx.update(kw)
     return tx
 
@@ -89,10 +89,10 @@ def header():
             "state_sha256": "a" * 64, "state_path": "blobs/" + "a" * 64 + ".wfn",
             "cp2k_version": "x", "cp2k_build": "b", "cp2k_params": {},
             "tx_root": "c" * 64, "nonce": 1, "dft_sha256": "", "geom_version": 3,
-            "chain_id": "ab" * 32, "block_id": "d" * 64}
-    probs = chain.validate_header(dict(good, chain_id="Cu"))
-    check("BLOCK_CHAIN_ID: an element name instead of an id",
-          rc.has_code(probs, rc.BLOCK_CHAIN_ID), rc.codes_of(probs))
+            "block_id": "d" * 64}
+    probs = chain.validate_header(dict(good, chain_id="ab" * 32))
+    check("BLOCK_HEADER_FIELDS: a legacy chain_id in the header",
+          rc.has_code(probs, rc.BLOCK_HEADER_FIELDS), rc.codes_of(probs))
     probs = chain.validate_header(dict(good, atom_diameter=2.56))
     check("BLOCK_DIAMETER: a diameter as a JSON number",
           rc.has_code(probs, rc.BLOCK_DIAMETER), rc.codes_of(probs))
@@ -117,7 +117,7 @@ def transactions(tmp):
 
     def build(**kw):
         tx = {"version": consensus.TX_VERSION, "type": "transfer",
-              "chain_id": "cd" * 32,
+              "forkid": "cd" * 32,
               "inputs": [{"txid": tid, "vout": 0}],
               "outputs": [{"value": 40_000_000, "policy": pol}]}
         tx.update(kw)
@@ -125,7 +125,7 @@ def transactions(tmp):
         return tx
 
     ok, probs = chain.validate_tx(build(), tmp, height=3, confirmations=0,
-                                  utxo=dict(utxo), chain_id="cd" * 32)
+                                  utxo=dict(utxo), forkid="cd" * 32)
     check("TX_SIGNATURE: an input without a witness",
           (not ok) and rc.has_code(probs, rc.TX_NO_WITNESS), rc.codes_of(probs))
 
@@ -133,7 +133,7 @@ def transactions(tmp):
     bad["inputs"][0]["witness"] = [{"key": "11" * 32, "signature": "22" * 64}]
     bad["txid"] = chain.txid_of(bad)
     ok, probs = chain.validate_tx(bad, tmp, height=3, confirmations=0,
-                                  utxo=dict(utxo), chain_id="cd" * 32)
+                                  utxo=dict(utxo), forkid="cd" * 32)
     # A v2 address commits to both keys: a foreign Ed25519 key without the
     # matching PQ part is refused before the address comparison (TX_PQ_MISSING);
     # with the PQ part present it is TX_KEY_MISMATCH. Both are "this key cannot
@@ -145,18 +145,18 @@ def transactions(tmp):
           rc.codes_of(probs))
 
     ok, probs = chain.validate_tx(build(), tmp, height=3, confirmations=0,
-                                  utxo=dict(utxo), chain_id="ee" * 32)
-    check("TX_CHAIN: a transaction of another chain",
-          (not ok) and rc.has_code(probs, rc.TX_CHAIN), rc.codes_of(probs))
+                                  utxo=dict(utxo), forkid="ee" * 32)
+    check("TX_FORKID: a transaction of another chain",
+          (not ok) and rc.has_code(probs, rc.TX_FORKID), rc.codes_of(probs))
 
     ok, probs = chain.validate_tx(build(), tmp, height=3, confirmations=0,
-                                  utxo={}, chain_id="cd" * 32)
+                                  utxo={}, forkid="cd" * 32)
     check("TX_UNKNOWN_INPUT: a spent or unknown output",
           (not ok) and rc.has_code(probs, rc.TX_UNKNOWN_INPUT), rc.codes_of(probs))
 
     big = build(outputs=[{"value": 60_000_000, "policy": pol}])
     ok, probs = chain.validate_tx(big, tmp, height=3, confirmations=0,
-                                  utxo=dict(utxo), chain_id="cd" * 32)
+                                  utxo=dict(utxo), forkid="cd" * 32)
     check("TX_SUM: outputs above the inputs",
           (not ok) and rc.has_code(probs, rc.TX_SUM), rc.codes_of(probs))
 

@@ -424,7 +424,7 @@ def audit_20261203():
                                               [dict(own), dict(own)]}}))
 
     bad = {"version": consensus.TX_VERSION, "type": "transfer",
-           "chain_id": "11" * 32, "inputs": 5, "outputs": []}
+           "forkid": "11" * 32, "inputs": 5, "outputs": []}
     reason = ""
     try:
         reason = "; ".join(chain.tx_shape_problems(bad))
@@ -435,7 +435,7 @@ def audit_20261203():
     check("A-02: a non-list output is caught the same way",
           rc.has_code(chain.tx_shape_problems(
               {"version": consensus.TX_VERSION, "type": "transfer",
-               "chain_id": "11" * 32, "inputs": [], "outputs": 7}), rc.TX_SHAPE))
+               "forkid": "11" * 32, "inputs": [], "outputs": 7}), rc.TX_SHAPE))
 
     root = tempfile.mkdtemp(prefix="upload_")
     try:
@@ -633,7 +633,7 @@ def audit_20261205():
     F-01: pass 1 of a reorg downloaded (and wrote) a branch block's state blob
     before checking the block's own hashes - a peer could make the node write up
     to max_state_bytes(n) per structurally broken block.
-    F-02: a branch above a shared ancestor was prechecked with chain_id=None, so
+    F-02: a branch above a shared ancestor was prechecked with forkid=None, so
     a transaction carrying another chain's forkid passed the cheap pass and the
     whole branch was downloaded before the deep pass refused it.
     F-03: `requeue_orphan` re-admitted transactions without applying their
@@ -681,12 +681,12 @@ def audit_20261205():
             def schedule_delete(self, rel):
                 pass
 
-        def precheck(directory, branch, chain_id, fetch_blob):
+        def precheck(directory, branch, forkid, fetch_blob):
             cfg = {"output_dir": directory, "element": "Cu",
                    "formula_size": 1}
             reorg.precheck_branch(cfg, chain, "http://peer", 1, [(2, branch)],
                                   fetch_blob=fetch_blob, blobs=_Blobs(),
-                                  chain_id=chain_id)
+                                  forkid=forkid)
 
         # ---- F-01: no state download before the block's own hashes ----
         d1 = os.path.join(tmp, "f01", "Cu")
@@ -746,7 +746,7 @@ def audit_20261205():
             data = {n: z.read(n) for n in names}
         header = json.loads(data["header.json"])
         txs = [json.loads(data[n]) for n in names if n.startswith("tx-")]
-        txs[1]["chain_id"] = "ab" * 32
+        txs[1]["forkid"] = "ab" * 32
         txs[1]["txid"] = chain.txid_of(txs[1])
         chain.sign_transaction(txs[1], w,
                                chain.utxo_set(b2b, before_seq=2), height=2)
@@ -766,7 +766,7 @@ def audit_20261205():
                            json.dumps(item, separators=(",", ":")))
         os.replace(row["path"] + ".n", row["path"])
         branch2 = open(row["path"], "rb").read()
-        own_id = chain.chain_id(b2b)
+        own_id = chain.forkid(b2b)
         check("F-02: the identity of a fork above 0 is OUR chain's",
               sync.branch_identity(chain, b2b, [(2, branch2)], 1) == own_id,
               f"{str(sync.branch_identity(chain, b2b, [(2, branch2)], 1))[:16]}")
@@ -785,7 +785,7 @@ def audit_20261205():
         put(d3, 1, [{"value": chain.COINBASE_VALUE, "policy": own}])
         cb3 = chain.txid_of(chain.read_block_txs(
             chain.list_blocks(d3)[0]["path"])[0])
-        cid3 = chain.chain_id(d3)
+        cid3 = chain.forkid(d3)
         utxo3 = chain.utxo_set(d3)
         parent = chain.make_transfer([{"txid": cb3, "vout": 0}],
                                      [{"value": 20_000_000, "policy": own}],
@@ -888,7 +888,7 @@ def audit_20261206():
             return [{"seq": i, "block_id": f"{i:064x}"}
                     for i in range(1, 101)]
 
-        def chain_id(self, _d):
+        def forkid(self, _d):
             return "a" * 64
 
     res = forks.observe_peer_tip(

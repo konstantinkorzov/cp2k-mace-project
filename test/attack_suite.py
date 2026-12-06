@@ -132,7 +132,7 @@ def transfer(element_dir, inputs, outputs):
             dict(o) if "policy" in o else
             {"value": o["value"], "address": o["address"]}))
     return {"version": chain.consensus.TX_VERSION, "type": "transfer",
-            "chain_id": chain.chain_id(element_dir),
+            "forkid": chain.forkid(element_dir),
             "inputs": [{"txid": t, "vout": v} for t, v in inputs],
             "outputs": outs}
 

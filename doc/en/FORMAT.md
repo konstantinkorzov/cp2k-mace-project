@@ -65,20 +65,19 @@ dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 ```
 
-The transaction body carries `version` and `chain_id` (the
-forkid: the `block_id` of block 1, 64 hex), and a coinbase also carries
-`height`. Both `version` and `chain_id` are part of `txid` and of the signature.
-The genesis coinbase carries no `chain_id` (block 1 cannot know its own hash).
+The transaction body carries `version` and `forkid` (the
+`block_id` of block 1, 64 hex), and a coinbase also carries `height`. Both
+`version` and `forkid` are part of `txid` and of the signature. The genesis
+coinbase carries no `forkid` (block 1 cannot know its own hash).
 
 An element name is not an identity: every chain of Cu has it, so a transfer
 signed on one Cu chain would be valid on another one (same body, same `txid`,
-same signature, same UTXO). The `chain_id` value is the hash of the block that
-defines the chain: block 1 carries zeros in its header, its own `block_id` is
-the identity, every later header repeats it and every body carries it (the
-forkid, EIP-155-style). A signature therefore belongs to exactly one chain,
-and two independently started chains differ because their block 1 differs
-(nonce, time) - nothing is configured. An element name in `chain_id` is
-refused, and so is a transaction whose `version` is not the current one.
+same signature, same UTXO). The `forkid` value is the hash of the block that
+defines the chain - the `block_id` of block 1 (EIP-155-style binding). A
+signature therefore belongs to exactly one chain, and two independently started
+chains differ because their block 1 differs (nonce, time) - nothing is
+configured. An element name in `forkid` is refused, and so is a transaction
+whose `version` is not the current one.
 
 Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
 `m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
@@ -175,7 +174,7 @@ tx-*.json.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 26, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 27, `TX_VERSION` = 8, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
@@ -188,7 +187,7 @@ another version do not validate. The history of the changes is in
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,
   `dftd3_type: "DFTD3(BJ)"`, `dftd3_reference: "PBE"` and
   `dftd3_r_cutoff: 15.0`. The `dftd3.dat` parameter file must be in
-  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v26.
+  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v27.
 - A new JSON field automatically enters the hash: `Wire` walks the whole
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
@@ -264,36 +263,31 @@ A chain of Cu and another chain of Cu are two different chains. The element name
 is not an identity: two independent chains of one element would produce the same
 `txid` for their genesis coinbases and accept each other's signed transfers.
 
-### 1. `chain_id` in the header
+### 1. The identity of a chain
 
-The header carries `chain_id`: 64 hex characters. In block 1 the value is
-zeros - the block cannot know its own hash - and that hash (its `block_id`) is
-the identity of the chain. Every later block repeats the identity; a block with
-another one is refused by the single-block gate and by `verify_chain`, even
-when its `prev_id` matches: a chain cannot be rebranded mid-way.
+The identity is the `block_id` of block 1 - the hash of the very block that
+defines the chain (diameter, chemistry, nonce, time). A header does NOT repeat
+it: blocks are already linked by `prev_id`, so the field was pure duplication.
+Two independently started chains differ whenever their block 1 differs (a fresh
+`nonce` and `created_at` make that the normal case), and a chain whose block 1
+is byte-identical IS the same chain. Nothing is configured: there is no
+`chain_id` key in `config.json` and no pin; a node follows the chain with the
+most work, and a chain with another genesis is just another branch from height 0.
 
-Where the value comes from is not consensus and not a setting: it is the hash
-of block 1, so two independently started chains differ whenever their block 1
-differs (a fresh `nonce` and `created_at` make that the normal case), and a
-chain whose block 1 is byte-identical IS the same chain. `chain_id` in
-`config.json` is an optional pin (an expected identity) for a private network;
-without it a node follows the most work, and a chain with another genesis is
-just another branch from height 0 (the most-work selection).
+### 2. `forkid` in the transaction
 
-### 2. `chain_id` in the transaction
-
-The body carries the same value, so it is part of `txid` and
-of the signature. Every transaction of a block must carry that block's id; a
-missing or foreign id makes the block invalid. The genesis coinbase is the one
-exception: it cannot know the hash, so it carries none; every other coinbase
-is unsigned and `write_block` fills its id in.
+Every body carries the identity as `forkid` (64 hex), so it is part of `txid`
+and of the signature. Every transaction of a block must carry that block's id;
+a missing or foreign id makes the block invalid. The genesis coinbase is the
+one exception: it cannot know the hash, so it carries none; every other
+coinbase is unsigned and `write_block` fills its id in.
 
 ### 3. Domains
 
 The `block_id` and `txid` domains are `cp2k-block-v3\0` and `cp2k-tx-v1\0`;
-`chain_id` is hashed because `Wire` walks the whole object.
+`forkid` is hashed because `Wire` walks the whole object.
 
-The route `/chain/height` reports `chain_id` besides `element`, so a wallet
+The route `/chain/height` reports `forkid` besides `element`, so a wallet
 merges only the mempools of its own chain.
 
 ## Policy paths

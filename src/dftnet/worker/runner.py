@@ -63,25 +63,46 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = project_root(_HERE)
 
 
-def _config_defaults() -> dict:
-    """Values from config.json (format {"value": ..., "help": ...}).
-
-    Two places are searched: `<project>/src/config.json` (normal layout) and
-    `config.json` next to the module - so the worker runs both from the test
-    sandbox and from a directory where only src/*.py was copied.
-    """
+def worker_config_path(explicit: str | None = None) -> str | None:
+    """Path of worker.json: --config, then <project>/src/, <project>/, here."""
+    if explicit:
+        return os.path.abspath(str(explicit))
     here = os.path.dirname(os.path.abspath(__file__))
-    for path in (os.path.join(PROJECT_ROOT, "src", "config.json"),
-                 os.path.join(PROJECT_ROOT, "config.json"),
-                 os.path.join(here, "config.json")):
-        try:
-            with open(path, encoding="utf-8") as f:
-                raw = json.load(f)
-        except Exception:  # noqa: BLE001
-            continue
-        return {k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
-                for k, v in raw.items()}
-    return {}
+    for path in (os.path.join(PROJECT_ROOT, "src", WORKER_CONFIG_NAME),
+                 os.path.join(PROJECT_ROOT, WORKER_CONFIG_NAME),
+                 os.path.join(here, WORKER_CONFIG_NAME)):
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def load_worker_config(explicit: str | None = None) -> dict:
+    """Worker-local settings from worker.json (never the master's config.json).
+
+    The worker owns its CP2K binary, threads, SCF limit and timeout; the master
+    owns the chain, the wallet and the node policy. A shared file let the two
+    roles overwrite each other's settings, so they are separate files.
+
+    Both a plain value and {"value": ..., "help": ...} are accepted, so the
+    panel can keep help texts next to the values like it does in config.json.
+    A missing file is not an error: the defaults below apply.
+    """
+    path = worker_config_path(explicit)
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        logging.getLogger("worker").warning(
+            "%s is not readable (%s) - using defaults", path, e)
+        return {}
+    if not isinstance(raw, dict):
+        logging.getLogger("worker").warning(
+            "%s is not an object - using defaults", path)
+        return {}
+    return {k: (v.get("value") if isinstance(v, dict) and "value" in v else v)
+            for k, v in raw.items()}
 
 
 def setup_logger(worker_id: str, log_dir: str):
@@ -109,16 +130,20 @@ def setup_logger(worker_id: str, log_dir: str):
 # What the master must NOT be able to set for the worker: the executable,
 # timeouts and directories. Otherwise the master (or a spoofed master address)
 # sends cp2k_cmd = "sh -c id" and gets command execution on the worker machine.
-LOCAL_CP2K_CMD = os.environ.get("CP2K_CMD") or "cp2k"
-# Defaults; the operator may raise them per worker (config.json ->
-# cluster.execution, env wins) for a slowly converging system (TODO §8).
+# Worker-local settings live in src/worker.json - a file of its own, not the
+# master's config.json: the two roles are configured on their own machines and
+# must not overwrite each other. Env still wins over the file.
+WORKER_CONFIG_NAME = "worker.json"
+# Defaults; the operator may raise them per worker (worker.json, env wins) for
+# a slowly converging system (TODO §8).
 LOCAL_CP2K_TIMEOUT = 86400
 MAX_LOCAL_SCF = 10_000
 _SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 
 def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
-               verbose: bool | None = None) -> dict:
+               verbose: bool | None = None,
+               worker_cfg: dict | None = None) -> dict:
     """
     CP2K task config: physics from the master, execution local.
 
@@ -165,15 +190,15 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
 
     # local execution: command, timeout, directories are ours
     out_dir = os.path.join(results_root, element)
-    cfg["cp2k_cmd"] = LOCAL_CP2K_CMD
+    local = worker_cfg if worker_cfg is not None else load_worker_config()
+    cp2k = local.get("cp2k") if isinstance(local.get("cp2k"), dict) else {}
+    cfg["cp2k_cmd"] = os.environ.get("CP2K_CMD") or str(
+        cp2k.get("command") or "cp2k")
 
     # Execution, not physics: mpi_ranks/omp_threads/print_level define how to
     # compute on THIS node. They are not part of consensus (protocol v8), so they
-    # come from the worker owner's config.json -> cluster -> execution even if the
-    # master sent a profile: env beats the file.
-    local = _config_defaults()
-    cluster = local.get("cluster") if isinstance(local.get("cluster"), dict) else {}
-    execution = cluster.get("execution") if isinstance(cluster.get("execution"), dict) else {}
+    # come from the worker's own worker.json even if the master sent a profile:
+    # env beats the file.
     for key, env_name in (("mpi_ranks", "WORKER_MPI_RANKS"),
                           ("omp_threads", "WORKER_OMP_THREADS"),
                           ("print_level", "WORKER_PRINT_LEVEL"),
@@ -181,7 +206,7 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                           ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
                           ("max_scf", "WORKER_MAX_SCF")):
         raw = os.environ.get(env_name)
-        value = raw if raw not in (None, "") else execution.get(key)
+        value = raw if raw not in (None, "") else cp2k.get(key)
         if value is None:
             continue
         try:
@@ -193,9 +218,9 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                     raise ValueError(value)
                 cfg[key] = number
         except (TypeError, ValueError):
-            print(f"[Worker] ! cluster.execution.{key}={value!r} - skipping")
+            print(f"[Worker] ! worker.json -> cp2k.{key}={value!r} - skipping")
     # Limits of a slow run (TODO §8): a stopping rule, not physics. Env wins,
-    # then config.json -> cluster.execution, then the default; max_scf falls
+    # then worker.json -> cp2k, then the default; max_scf falls
     # back to the master's profile value carried by the task. The block keeps
     # the profile and the master re-runs the state with RESTART_VERIFY_SCF = 3,
     # so a bigger local limit changes neither the block nor the acceptance - it
@@ -207,6 +232,8 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     cfg["failed_ids_file"] = os.path.join(out_dir, f"{element}_failed_ids.txt")
     if verbose is not None:
         cfg["verbose_cp2k"] = bool(verbose)
+    else:
+        cfg.setdefault("verbose_cp2k", bool(local.get("verbose_cp2k", True)))
     return cfg
 
 
@@ -434,8 +461,6 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
 
 def main():
     cli.refuse_password_flag("WORKER_PASSWORD")
-    # Read environment variables passed through Docker (or fall back to defaults)
-    cfg_defaults = _config_defaults()
     default_server = os.environ.get("MASTER_HOST", "host.docker.internal")
     # The worker is a client and does not listen on a port; this is the default
     # MASTER port. For a CLI without --master: MASTER_PORT or 8000. In the panel
@@ -448,6 +473,9 @@ def main():
     parser.add_argument("--retry-delay", type=int, default=RETRY_DELAY, help="pause between connection attempts (s)")
     parser.add_argument("--name", type=str, default=None,
                         help="process label for logs and the panel")
+    parser.add_argument("--config", type=str, default=None,
+                        help="worker settings file (default: src/worker.json); "
+                             "the master's config.json is never read")
     parser.add_argument("--wallet", type=str, default=None,
                         help="wallet name (otherwise WORKER_WALLET); wallets are created "
                              "explicitly: wallet.py create --name NAME")
@@ -459,13 +487,20 @@ def main():
                         help="do not print SCF steps")
     args = parser.parse_args()
 
+    # Worker-local settings: its own file, never the master's config.json.
+    worker_cfg = load_worker_config(args.config)
+    cp2k_cfg = worker_cfg.get("cp2k") if isinstance(worker_cfg.get("cp2k"), dict) else {}
+    if cp2k_cfg.get("data_dir"):
+        os.environ.setdefault("CP2K_DATA_DIR", str(cp2k_cfg["data_dir"]))
+    cp2k_cmd = os.environ.get("CP2K_CMD") or str(cp2k_cfg.get("command") or "cp2k")
+
     # CP2K build fingerprint: computing with a foreign build is pointless - the
     # master will drop the state anyway (different arithmetic/format) while the
     # hours are already spent. The worker only prepares the initial state: the
     # master runs the SCF from the submitted .wfn itself and takes E/forces ONLY
     # from its own run. So a foreign build at the worker is a warning, not a
     # refusal to start: otherwise a cluster worker would never join the network.
-    build = cp2k_runner.cp2k_build(cfg_defaults)
+    build = cp2k_runner.cp2k_build({"cp2k_cmd": cp2k_cmd})
     if cp2k_runner.cp2k_build_allowed(build):
         print(f"CP2K build: {build}")
     elif cp2k_runner.cp2k_build_identified(build):
@@ -483,7 +518,8 @@ def main():
     # the worker into src/worker/ a local dirname(dirname(__file__)) pointed at
     # src, and the worker would look for the wallet in src/results (caught in review).
     project_root = PROJECT_ROOT
-    results_root = os.path.join(project_root, "results")
+    results_root = os.path.join(project_root,
+                                str(worker_cfg.get("results_dir") or "results"))
     log_dir = os.path.join(results_root, "worker_logs")
 
     # A wallet is a self-contained entity: it is not "the worker's" and is not
@@ -577,7 +613,7 @@ def main():
                 # Physics from the task, execution local (see _local_cfg):
                 # the master must not choose the binary and directories of the worker.
                 cfg = _local_cfg(task["cfg"], project_root, results_root,
-                                 verbose=args.verbose)
+                                 verbose=args.verbose, worker_cfg=worker_cfg)
                 os.makedirs(cfg["output_dir"], exist_ok=True)
 
                 logger.info(f"Got task {struct_id} from {url}: element "

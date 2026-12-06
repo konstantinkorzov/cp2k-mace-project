@@ -4,6 +4,12 @@ Entry point: `python3 src/worker/worker.py --name worker1 --wallet worker1
 --master http://HOST:8000` (several `--master` allowed). The wallet password
 comes from `WORKER_PASSWORD` or a prompt; `--password` is not accepted.
 
+Worker-local settings live in `src/worker.json` (`--config` for another file):
+CP2K command, MPI/OMP, print level, SCF limit, timeouts, data directory and
+the results directory. The worker NEVER reads the master's `config.json`, and
+the master never reads `worker.json`; env (`CP2K_CMD`, `WORKER_*`) wins over
+the file.
+
 - `worker.py` - polls masters in a circle, computes the issued geometry, submits
   the state and the result. It is the only side that distrusts the master: the
   numbers are recomputed by the master anyway.

@@ -58,12 +58,17 @@ import re
 # hash); every later block repeats the identity, every transaction body carries
 # it (the forkid). Nothing is generated or configured: two independently
 # started chains differ because their block 1 differs (nonce, time).
+# v27 (2026-12-06): `chain_id` is gone from the protocol. The header no
+# longer repeats the identity of block 1 (a chain is already identified by
+# the `block_id` of its first block, and every transaction carries it as the
+# `forkid`); config.json has no pin either. The field set changed, so the
+# version did too.
 # v26 (2026-12-06): the network profile is PBE-D3(BJ), not plain PBE.
 # Grimme D3 with Becke-Johnson damping is part of the consensus, so it is in
 # cp2k_params and block_id: a node that forgot dftd3.dat or used D3(zero) must
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
-BLOCK_VERSION = 26
+BLOCK_VERSION = 27
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -111,7 +116,7 @@ MAX_OUTPUT_VALUE = 10 ** 15
 # the chain's data, so no operator sets it; a transfer is valid only on the
 # chain whose block 1 hashes to it (EIP-155-style). The genesis coinbase has no
 # `chain_id`: block 1 cannot know its own hash.
-TX_VERSION = 7
+TX_VERSION = 8
 # m_of_n: maximum number of keys and maximum nesting depth for timelock.
 POLICY_MAX_KEYS = 15
 POLICY_MAX_DEPTH = 4
