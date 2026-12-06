@@ -320,7 +320,7 @@ Profile values are not pasted into the `.inp` as text: numbers are parsed and pr
 again, keywords are checked against `[A-Za-z0-9_]`. A line like `400\n&END MGRID ...`
 sent by a master becomes a task error, not an extra CP2K section. Atom species are
 checked against the potential catalogue, and a mismatch with `n_atoms` is a task error
-(it used to silently compute "one element for all", i.e. another system).
+(otherwise a different system would be computed: one element for all atoms).
 
 **The worker uses ANY master from the list.** `--master` (repeated) or
 `WORKER_MASTERS` is not "primary + fallback" but a pool: the worker takes a task from
@@ -333,8 +333,8 @@ master it has a session with.
 
 **Heartbeat and task return.** The worker sends `GET /heartbeat` every 30 s, including
 while CP2K runs. The master considers the worker lost after
-`WORKER_LEASE_SEC = 180` s of silence and immediately returns its task to the queue
-(it used to hang until `task_timeout_sec`, i.e. a day). After 30 minutes of silence the
+`WORKER_LEASE_SEC = 180` s of silence and immediately returns its task to the queue;
+`task_timeout_sec` is a hard safeguard. After 30 minutes of silence the
 worker record is removed entirely. If the master is restarted, the worker gets `400`
 from `/get-task` and registers again automatically.
 
@@ -359,10 +359,10 @@ register the worker. Delivering a ready result to another master starts with a s
 registration there.
 
 **Tasks and seed.** `struct_id` contains the master run tag (`n2_t00000_<tag>`), so a
-restart never produces two blocks with the same task id. The geometry seed is no longer
-"start time" but `H(prev_id || nonce)`: it is defined by the chain head and goes into
-the block (`nonce`, `prev_id`), so the frame is reproducible and a head change
-invalidates earlier tasks (the master answers `stale head` and returns the task).
+restart never produces two blocks with the same task id. The geometry seed is
+`H(prev_id || nonce)`: it is defined by the chain head and goes into the block
+(`nonce`, `prev_id`), so the frame is reproducible and a head change
+invalidates tasks issued before it (the master answers `stale head` and returns the task).
 The queue is rebuilt with a surplus: extra tasks are a buffer against worker loss and
 are dropped when the size changes.
 
@@ -402,7 +402,7 @@ contains all 35 elements of the `GTH_PBE` table (H...Au), and every element is a
 separate chain; composite systems (Al2O3, NaCl) are set in `src/config.json` by hand
 via `composition`.
 
-**Chemistry is in the header (v9).** `chemistry` = `{element: {basis, potential,
+**Chemistry is in the header.** `chemistry` = `{element: {basis, potential,
 valence}}` is part of `block_id`, and `verify_chain` requires one set for the whole
 chain. The same element with another basis or potential is another chain, not "the
 same block". At startup the master checks names against the CP2K data files
@@ -492,8 +492,8 @@ a failing one stays in `results/peers_candidates.json` and is not polled. Privat
 ranges (LAN/docker) are allowed - that is the deployment environment.
 
 **Chain index (SQLite, `results/<system>/index.db`).** Blocks and UTXO are stored in
-the index: `chain.list_blocks()` is a `SELECT`, not reading every zip and hashing it
-(once O(chain size x block) per request). Block files remain the source of truth: the
+the index: `chain.list_blocks()` is a `SELECT`, not reading every zip and hashing it.
+Block files remain the source of truth: the
 index is deleted and rebuilt
 (`python3 -c "import sys; sys.path.insert(0,'src'); import chain_index;
 chain_index.rebuild('results/Cu')"`), and with a broken `index.db` the block list is
@@ -569,8 +569,8 @@ API: the same fields `policy`, `preimage`, `spend` (`["TXID:VOUT", ...]`).
 **Block rules are one function.** `_check_txs` is used both on acceptance (mempool,
 `verify_block`) and on history verification (`verify_chain`): outputs are added along
 the way, so a block whose transaction spends an output of an earlier transaction of the
-same block is valid in both paths. `verify_chain` used to have its own loop - they
-diverged and the node would not start after such a block (AUDIT section 16).
+same block is valid in both paths: acceptance and history verification run through
+one function.
 
 **CP2K build in the block.** `cp2k_build` is a printable string up to 200 characters
 ("build not specified" - running outside the image). It is a reproducibility label, not
@@ -597,27 +597,27 @@ the coin **DFT**: `1 DFT = 1 000 000 base units`. A block subsidy of 50 000 000 
   trailing zeros removed (`25`, `0.1`, `0.000001`).
 - Input is in DFT too: `--amount 12.5`, the "Amount (DFT)" field. Parsing is strictly
   string-based, no float: `1.2345678` is an error, not a rounding.
-- Consensus and the API (`/tx/submit`, `dft.json`, blocks) still use **integer base
-  units** - only display and input change.
+- Consensus and the API (`/tx/submit`, `dft.json`, blocks) use **integer base
+  units**; DFT is only display and input.
 
-**Emission is fixed per block (since v8).** `COINBASE_VALUE = 50 000 000` per block,
+**Emission is fixed per block.** `COINBASE_VALUE = 50 000 000` per block,
 like the Bitcoin subsidy: 25 000 000 to the worker that computed, 25 000 000 to the
 master that verified and assembled the block. It is split right in the coinbase, so the
-reward no longer depends on the master's balance (it used to be a separate transfer,
-and a block on a large cluster could be unpayable). The cluster size does not affect
+reward does not depend on the master's balance: both shares arrive right in the
+coinbase. The cluster size does not affect
 emission: "pay per atom" would be inflation growing with the schedule; the rarity of
 large blocks is regulated by fees. Transfers are whole amounts only; `0` and negative
 values are rejected and amounts are checked as `int` in the mempool, in the block and
-in full chain verification. Changing the units means a new genesis (old blocks with
-float amounts are incompatible).
+in full chain verification. Changing the units means a new genesis: blocks with
+float amounts are incompatible.
 
-**Hashes follow the strict binary canon (v13).** `block_id`, `txid` and `dft_sha256`
+**Hashes follow the strict binary canon.** `block_id`, `txid` and `dft_sha256`
 are computed from a typed encoding (`src/dftnet/protocol/wire.py`, see [doc/en/FORMAT.md](doc/en/FORMAT.md)),
 not from JSON text: map keys are sorted, floats go to nano-units by truncation, `-0.0`
 equals `0.0`, NaN/Inf have separate tags. Whitespace, key order and the sign of zero do
 not change the hash; `400` and `400.0` remain different values of different types.
 
-**The block header is a strict schema (v13).** `header.json` contains exactly 22 fields
+**The block header is a strict schema.** `header.json` contains exactly 22 fields
 (`version, seq, system, composition, chemistry, charge, multiplicity, n_atoms, dim,
 atom_diameter, prev_id, created_at, state_sha256, state_path, cp2k_version, cp2k_build,
 cp2k_params, tx_root, nonce, dft_sha256, geom_version, block_id`) with fixed types; an
@@ -638,27 +638,26 @@ computes one thing, a peer another" is impossible by construction.
 
 | Rule | Value |
 |---|---|
-| Cluster size | set by height: `n = start + (s-1)*unit`, `blocks(s) = 10*s^1.5`, cap `max_atoms = 2000` |
-| `dim` | set by height: 3D, 2D, 3D... (`DIM_CYCLE[(seq-1) % 2]`) |
-| `n_atoms` | `1..10 000` (parser limit) and **exactly by schedule** for its height |
+| Cluster size | bootstrap staircase `n = start + (s-1)*unit` (`blocks(s) = 10*s^1.5`), then adaptation per 10-block epoch: +- one formula step (1 atom for Cu), targeting 600 s per block; floor 2, cap 2000 |
+| `dim` | set by height: 3D, 2D, 3D...; a flat cluster that does not fit the cell is computed in 3D |
+| `n_atoms` | `1..10 000` (parser limit); chain verification accepts the schedule for the height up to one atom more (a "harder block") |
 | Geometry | exactly `Generate(seed(prev_id, nonce))`, tolerance 1e-6 A |
-| CP2K profile | the block `cp2k_params` must match the network profile **exactly** (an extra key means not our block): grid (`cutoff`, `rel_cutoff`), tolerances (`eps_scf`, `eps_default`), cell (`min/max_cell_size`, `box_padding`), solver. **`mpi_ranks`, `omp_threads` and `print_level` are node execution** (v8): not written to the block and not checked by consensus, so one chain can be computed on 1 rank or on 32 |
+| CP2K profile | the block `cp2k_params` must match the network profile **exactly** (an extra key means not our block): grid (`cutoff`, `rel_cutoff`), tolerances (`eps_scf`, `eps_default`), cell (`min/max_cell_size`, `box_padding`), solver. **`mpi_ranks`, `omp_threads` and `print_level` are node execution**: not written to the block and not checked by consensus, so one chain can be computed on 1 rank or on 32 |
 | Money | `int`, coinbase <= 50 000 000 + fees; 25 000 000 to the worker is **master policy** (consensus checks the cap only), <= 2000 transfers, coinbase maturity 1 |
 | Block | <= 2003 entries (2000 transfers + coinbase + header + dft), <= 128 MB unpacked; the entry limit derives from `MAX_TXS_PER_BLOCK`, so a block is always readable by its own guard |
 | Peer block numbers | DFT recomputation: E `max(0.02, 0.1 meV*n)` eV, forces +-0.02 eV/A per atom, gap +-0.01, mag +-0.05 |
 
-The schedule used to be checked by the master only, while `chain.py` accepted any
-`n_atoms` up to 10 000 - "strict schedule" was a promise, not a rule. Now
-`validate_header` requires `n_atoms == stage_for_height(seq-1)` and `dim in DIM_CYCLE`;
-old blocks (n=2 at heights 1-2) remain valid.
+`validate_header` checks `n_atoms` against the schedule for the height (one atom more
+is allowed - a "harder block") and `dim` against `dim_for_height` - both on block
+acceptance and on history verification.
 
-**Work is bound to the chain (v8).** The geometry of block N is computed from
+**Work is bound to the chain.** The geometry of block N is computed from
 `seed = H(prev_id(N-1) || nonce)`, and `block_id` includes `tx_root` (the Merkle root
 of transactions), `state_sha256` (wfn) and `dft_sha256`. Therefore:
 
 - editing any transaction or number in block N changes `block_id(N)`;
 - block N+1 gets another `prev_id` -> the protocol requires another geometry -> the old
-  `-RESTART.wfn` no longer matches it -> a new DFT run is needed;
+  `-RESTART.wfn` does not match it -> a new DFT run is needed;
 - rewriting K blocks = **K DFT runs**, exactly like mining them again. A master
   signature does not change that - it is only attribution.
 
@@ -666,7 +665,7 @@ This is the Bitcoin model "rewrite K blocks = K works of work", but the work is 
 (dataset frames), not hashes. The newest block is not protected by a descendant's work
 (0 confirmations), as in Bitcoin; protection grows with every height.
 
-**Transport is encrypted without HTTPS (v7+).** There are no certificates or CAs: the
+**Transport is encrypted without HTTPS.** There are no certificates or CAs: the
 master and the worker agree on a key themselves. Each node's X25519 key is derived from
 its wallet seed, the shared key is `X25519(own, peer key)` -> HKDF-SHA256, the cipher is
 AES-256-GCM with a per-message nonce. The method, path, query and body of every request
@@ -692,8 +691,8 @@ replay does not pass.
 - The `cryptography` package is required (present in the image). **Fail-closed:** if the
   module is missing or the middleware did not install, and the master listens not on
   loopback (`MASTER_BIND`, default `0.0.0.0`), it **does not start** and asks either to
-  install `cryptography` or to run with `MASTER_BIND=127.0.0.1`. It can no longer
-  silently run in clear text.
+  install `cryptography` or to run with `MASTER_BIND=127.0.0.1`. There is no
+  silent clear-text mode.
 
 **The state (wfn) does not travel through memory.** `-RESTART.wfn` is a density matrix
 in the AO basis: its size grows as `n^2` (9.5 KB at n=2, ~7 MB at 55, ~0.6 GB at 500).
@@ -747,7 +746,7 @@ is full the cheapest tx is evicted; a new one is accepted only if its fee is abo
 minimum in the mempool. A conflict (the same input) is replaced only by a transaction
 with a higher fee than the conflicting ones. Up to `MAX_TXS_PER_BLOCK = 2000` transfers
 enter a block **in descending fee order**, the rest wait for the next block. Disk writes
-are debounced by 2 s (the file used to be rewritten on every submit - O(n^2) on disk).
+are debounced by 2 s: the file is not rewritten on every submit.
 
 **Request body limit.** JSON requests - 8 MB, `/submit-result` - 12 MB (base64 of a
 small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
@@ -1065,7 +1064,7 @@ not needed). `mace_pipeline/config.json` points to this file and `"E0s": "averag
 - Your own model can be passed in the panel "Ready model" field - then training is
   skipped and BFGS runs on it.
 
-If the model is missing in the image (an old build), download it once:
+If the model is missing in the image, download it once:
 
 ```bash
 docker run --rm -v "$PWD":/workspace <image> bash -lc \
