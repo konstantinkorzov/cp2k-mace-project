@@ -2,15 +2,32 @@
 
 [Russian version](README_RU.md)
 
-Molecules and clusters of arbitrary composition (Cu, Al2O3, NaCl, ...) are computed
-with CP2K across a network of machines: a **master** hands out tasks, **workers**
-compute, the master **independently verifies** every result, accepted data goes
-into a blockchain with a UTXO economy, and a MACE model is trained from it.
-
 Docs: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
 **[Whitepaper - chain and verification](doc/en/WHITEPAPER.md)** ·
 [Measurements and performance](doc/en/MEASUREMENTS.md) ·
 [Publishing (Docker, GitHub)](doc/en/PUBLISHING.md)
+
+## What this is
+
+Molecules and clusters of arbitrary composition (Cu, Al2O3, NaCl, ...) are computed
+with CP2K across a network of machines: a **master** hands out jobs, **workers**
+compute, the master **independently verifies** every result. Accepted calculations
+go into a blockchain with a UTXO economy, and a **MACE** model is trained from the
+accumulated data. A web panel in the browser drives all of it.
+
+**Words you will meet:**
+
+- **Master** - the node that keeps the chain, hands out jobs, verifies results,
+  pays for them in coins and feeds the panel. It is the only one with a port.
+- **Worker** - a computing machine: takes a job from the master, runs CP2K and
+  returns the result; the reward goes to the worker wallet. It has no port of its
+  own.
+- **Wallet** - a file with keys (Ed25519 + ML-DSA-65) and an address for coins;
+  created by hand, encrypted with a password that cannot be recovered.
+- **CP2K** - the quantum-chemistry (DFT) program that computes the energy and
+  forces of a cluster. This is what a worker runs.
+- **MACE** - a machine-learned interatomic potential (MLIP): trained on accepted
+  calculations, it predicts the same quantities much faster than DFT.
 
 ---
 
