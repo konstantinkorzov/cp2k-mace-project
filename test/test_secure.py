@@ -71,6 +71,18 @@ def main():
     check("H4: the nonce cache is bounded by count", len(g2._seen) <= 100,
           len(g2._seen))
 
+    # A binary body (block+state zip on /chain/push) must survive the envelope:
+    # bytes outside UTF-8 used to fail with "surrogates not allowed".
+    binary = bytes(range(256)) * 3 + b"\x00\xffpush"
+    env_bin = secure.seal_request(a, pub_b, "POST", "/chain/push",
+                                  query={"seq": 2}, body=binary)
+    _, m_bin, p_bin, q_bin, body_bin = secure.open_request(
+        priv_b, pub_b, env_bin, "/chain/push")
+    check("a binary body survives the envelope",
+          (m_bin, p_bin, q_bin.get("seq"), body_bin) ==
+          ("POST", "/chain/push", "2", binary),
+          f"{len(body_bin)} bytes")
+
     # a foreign key cannot decrypt
     env2 = secure.seal_request(a, pub_b, "POST", "/submit-result", body=b'{"x":1}')
     try:

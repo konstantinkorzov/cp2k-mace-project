@@ -157,8 +157,13 @@ def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
     key = derive_key(_priv, peer_pub, own_pub, peer_pub)
     meta = {"m": method.upper(), "p": path,
             "q": {str(k): str(v) for k, v in (query or {}).items()},
+            # The body is arbitrary bytes (a block+state zip on /chain/push).
+            # surrogateescape makes non-UTF-8 bytes into lone surrogates; they
+            # survive JSON only with ensure_ascii=True (\udcXX escapes). With
+            # ensure_ascii=False the .encode("utf-8") below failed with
+            # "surrogates not allowed", so push never sent a zip.
             "b": (body or b"").decode("utf-8", "surrogateescape")}
-    sealed = seal(key, json.dumps(meta, ensure_ascii=False).encode("utf-8"),
+    sealed = seal(key, json.dumps(meta, ensure_ascii=True).encode("utf-8"),
                   aad_bytes(own_pub.hex(), peer_pub.hex(), "POST", path, ts))
     return {"v": SECURE_VERSION, "from": own_pub.hex(), "ts": ts, **sealed}
 
