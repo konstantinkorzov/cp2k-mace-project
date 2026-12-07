@@ -51,6 +51,17 @@ Russian version: [ru/PROTOCOL_CHANGELOG.md](../ru/PROTOCOL_CHANGELOG.md).
 | 26 | The consensus CP2K profile is PBE-D3(BJ): Grimme D3 with Becke-Johnson damping (`dftd3.dat`, `R_CUTOFF 15.0`); the four `dftd3*` keys are in `cp2k_params` and `block_id`. | Every hash; a v25 chain cannot be continued. A node without `dftd3.dat`, or with D3(zero) instead of D3(BJ), computes different numbers and is rejected. |
 | 27 | **Current.** `chain_id` is gone: the header no longer carries the identity of block 1 (it is still the `block_id` of block 1, and blocks are linked by `prev_id`), and `config.json` has no pin. Transactions carry the binding as `forkid` (see `TX_VERSION` 8). | Every `block_id` (the field set and the version are in the hash); a v26 chain cannot be continued. Nothing is configured any more: a chain with another genesis is just another branch from height 0. |
 
+**Genesis (2026-12-07, no block-version change).** Block 1 is a special block
+every node builds by one rule (`protocol/genesis.py`): fixed
+`GENESIS_NONCE`/`GENESIS_TIME`, no DFT, no state and no coinbase; composition and
+chemistry come from config. Cu and Al2O3 therefore get different `block_id`s
+under the same rule and protocol version - this is not "a new consensus per
+element". An empty chain writes the genesis at startup, a chain with another
+block 1 is refused, and a peer with another genesis cannot replace the chain
+even with more work. The header format is unchanged (one special acceptance
+case), so `BLOCK_VERSION` stays 27; this is a soft fork: a node without the new
+rule still accepts a foreign genesis and must be upgraded.
+
 Not described anywhere in the code: versions 2-5, 7, 10 and 13-15. They were
 superseded before the chain carried value; the header check rejects them, and
 nothing on disk was produced with them. The coordinate rule is versioned

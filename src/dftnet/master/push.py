@@ -35,7 +35,6 @@ from . import peers as peer_liveness
 
 BLOCK_ENTRY = "block.zip"
 STATE_ENTRY = "state.wfn"
-LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
 
 
 def build_bundle(block_bytes: bytes, state_bytes: bytes) -> bytes:
@@ -70,23 +69,12 @@ def unpack_bundle(data: bytes, *, max_block: int | None = None,
 def sender_allowed(client_ip: str, *, peers, local_height: int) -> bool:
     """May this address push to us?
 
-    An empty chain has no identity: its block 1 defines it, so only a
-    configured peer may start one (otherwise any address could choose our
-    genesis). A non-empty chain only accepts a block that extends the head and
-    passes full verification, so any sender is allowed there; the recompute
-    budgets bound the cost.
+    Any address may: the genesis is a consensus rule applied at startup, so a
+    sender cannot choose it, and every next block is fully verified (structure,
+    transactions, CP2K) before it is applied. The recompute budgets bound the
+    cost; the address list is not a trust anchor any more.
     """
-    if str(client_ip) in LOOPBACK:
-        return True
-    if int(local_height) > 0:
-        return True
-    for peer in peers or []:
-        try:
-            if urlparse(str(peer)).hostname == str(client_ip):
-                return True
-        except Exception:  # noqa: BLE001
-            continue
-    return False
+    return True
 
 
 def push_blocks(peer: str, *, element: str, local_height: int,
@@ -192,6 +180,13 @@ class PushSync:
             return {"ok": False, "height": local, "reason": "bad block header"}
         if block_seq != seq:
             return {"ok": False, "height": local, "reason": "sequence mismatch"}
+        if seq == 1:
+            # Defence in depth: startup writes the genesis, so an empty chain
+            # should not exist; if it does, a sender still cannot pick block 1.
+            want = self.cfg.get("genesis_id")
+            if want and str(header.get("block_id") or "") != want:
+                return {"ok": False, "height": local,
+                        "reason": "block 1 is not the consensus genesis"}
         if str(header.get("prev_id") or "") != str(head):
             return {"ok": False, "height": local,
                     "reason": "block does not extend our head"}

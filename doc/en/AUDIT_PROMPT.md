@@ -307,10 +307,13 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   still binds it).
 - The identity of the chain is the `block_id` of block 1; block 1 itself has no
   identity field (`prev_id` is zero) and every later transaction repeats that
-  id as `forkid`. A chain with another genesis is another chain - the node
-  follows the most work (check that a switch rolls back the whole chain and
-  re-verifies it, and that a pin in `config.json` is the only thing that keeps
-  one identity).
+  id as `forkid`. Block 1 is a special block built by one rule
+  (`protocol/genesis.py`): fixed `GENESIS_NONCE`/`GENESIS_TIME`, no DFT, no
+  state and no coinbase; composition/chemistry come from config. An empty chain
+  writes it at startup, and a chain with another block 1 does not start. A peer
+  with another genesis is another network; the node ignores it instead of
+  following work. Check that a peer address cannot impose the genesis and that
+  `peers` is only routing.
 - A `p2pkh` output pays only to a hybrid address; an `m_of_n` policy may
   carry `pq_sha256`. Check that the block gate
   applies the same `pq` rules as

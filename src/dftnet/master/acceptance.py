@@ -22,19 +22,16 @@ PREV_ID_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def effective_multiplicity(n_atoms: int, cfg: dict) -> int:
-    """Multiplicity that actually went to CP2K.
+    """Multiplicity that actually went to CP2K (one pure rule, see consensus).
 
-    If the config has 0, CP2K picks it from electron parity (1 or 2).
-    The actual value is written to the block so the dataset shows which
-    spin state was computed: for one element it depends on n.
+    If the config has 0, CP2K picks it from electron parity (1 or 2). The same
+    function builds the genesis, so the special block cannot disagree with the
+    computed ones.
     """
-    mult = int(cfg.get("multiplicity") or 0)
-    if mult > 0:
-        return mult
-    unit = max(1, int(cfg.get("formula_size") or 1))
-    electrons = (int(cfg.get("n_valence") or 0) * int(n_atoms) // unit
-                 - int(cfg.get("charge") or 0))
-    return 1 if electrons % 2 == 0 else 2
+    return consensus.multiplicity_for(
+        n_atoms, n_valence=cfg.get("n_valence"),
+        formula_size=cfg.get("formula_size"), charge=cfg.get("charge"),
+        multiplicity=cfg.get("multiplicity"))
 
 
 def ready_key(prev_id: str, nonce: int) -> str:
@@ -341,10 +338,11 @@ def check_isolated_atoms(cfg: dict, claimed, *, tol: float):
 
 
 def e_iso_from_chain(chain_mod, cfg: dict) -> float | None:
-    """Mean per-atom E_iso from block 1 of the chain; local cache as fallback.
+    """Mean per-atom E_iso from the first computed block; local cache fallback.
 
-    After block 1 exists, the network's E_binding comes from the chain, not
-    from each node's own start-up run: two masters must build equal blocks.
+    The genesis has no dft, so the map lives in block 2 of the new chain (and
+    in block 1 of a legacy v27 chain). After that block exists, E_binding comes
+    from the chain, not from each node's own start-up run.
     """
     try:
         blocks = chain_mod.list_blocks(cfg["output_dir"])
@@ -352,16 +350,17 @@ def e_iso_from_chain(chain_mod, cfg: dict) -> float | None:
         log.event(f"[Master] ! cannot read the chain for E_iso: {e}",
                   event="iso.chain_read_failed", level="warn")
         blocks = []
-    if blocks:
+    for block in blocks[:2]:
         try:
-            _h, dft, _t, _n = chain_mod.read_block(blocks[0]["path"])
+            _h, dft, _t, _n = chain_mod.read_block(block["path"])
             mapping = dft.get("e_isolated_atom")
             comp = cfg.get("composition") or {}
             if isinstance(mapping, dict) and comp and set(mapping) == set(comp):
                 return mean_iso(mapping, comp)
         except Exception as e:  # noqa: BLE001
-            log.event(f"[Master] ! block 1 dft is unreadable for E_iso: {e}",
-                      event="iso.block1_unreadable", level="warn")
+            log.event(f"[Master] ! block {block.get('seq')} dft is unreadable "
+                      f"for E_iso: {e}",
+                      event="iso.block_unreadable", level="warn")
     return cfg.get("e_isolated_atom")
 
 

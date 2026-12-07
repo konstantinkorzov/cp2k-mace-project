@@ -7265,8 +7265,11 @@ def e_iso_block1_tests():
     probs = chain._dft_problems(header, dft, deep=False)
     check("E_iso: a consistent block-1 dft passes", not probs, probs[:2])
     probs = chain._dft_problems(dict(header, seq=2), dft, deep=False)
-    check("E_iso: the map outside block 1 is refused",
-          any("block 1 only" in p for p in probs), probs[:2])
+    check("E_iso: the map in the first computed block (seq 2) passes",
+          not probs, probs[:2])
+    probs = chain._dft_problems(dict(header, seq=3), dft, deep=False)
+    check("E_iso: the map outside the first computed block is refused",
+          any("first computed block" in p for p in probs), probs[:2])
     wrong = dict(dft, e_isolated_atom={"Al": -1.0})
     probs = chain._dft_problems(
         dict(header, dft_sha256=chain.dft_sha256(wrong)), wrong, deep=False)
@@ -7547,6 +7550,7 @@ def forks_tests():
             def json(self):
                 return {"element": "Cu", "height": 5,
                         "head_sha256": "z" * 64,
+                        # same network: it is a fork, not a foreign genesis
                         "forkid": "c" * 64}
 
         old_get = sync_mod.peer_http.get
@@ -7559,7 +7563,8 @@ def forks_tests():
                         "local_work": 20, "ancestor": 2}
 
             res = sync_mod.sync_from_peer(
-                "http://p", cfg={"element": "Cu", "output_dir": tmp},
+                "http://p", cfg={"element": "Cu", "output_dir": tmp,
+                                 "genesis_id": "c" * 64},
                 client=lambda: None, fetch_block=lambda *a, **k: None,
                 accept_block=lambda *a, **k: (False, ["unused"]),
                 verify_budget_error=RuntimeError,
@@ -7577,7 +7582,8 @@ def forks_tests():
                         "local_work": 20, "ancestor": 2}
 
             res = sync_mod.sync_from_peer(
-                "http://p", cfg={"element": "Cu", "output_dir": tmp},
+                "http://p", cfg={"element": "Cu", "output_dir": tmp,
+                                 "genesis_id": "c" * 64},
                 client=lambda: None, fetch_block=lambda *a, **k: None,
                 accept_block=lambda *a, **k: (False, ["unused"]),
                 verify_budget_error=RuntimeError,
@@ -7804,38 +7810,40 @@ def join_tests():
             empty_dir = os.path.join(tmp, "empty")
             os.makedirs(empty_dir, exist_ok=True)
 
-            fresh = {"element": "Cu", "output_dir": empty_dir}
+            fresh = {"element": "Cu", "output_dir": empty_dir,
+                     "genesis_id": "f" * 64}
             res = run(fresh)
-            check("join: an empty chain has no id to compare, the sync runs",
-                  not res.get("ignored"), res.get("errors"))
+            check("join: an empty chain accepts only the consensus genesis",
+                  bool(res.get("ignored")) and "reorg" not in calls,
+                  res.get("errors"))
 
             family = {"element": "Cu", "output_dir": real_dir}
-            # Another chain, lighter: kept ours, the peer is not quarantined.
+            # Another genesis, lighter: ignored, the peer is not quarantined.
             res = run(family, local=(1, identity),
                       observe={"ok": True, "better": False, "ancestor": 0,
                                "work": 1, "local_work": 2})
-            check("join: a lighter foreign chain is kept out",
+            check("join: a foreign genesis is kept out",
                   bool(res.get("ignored")) and "reorg" not in calls,
                   res.get("errors"))
-            check("join: the peer's own identity is what was compared",
-                  calls.get("observe") == "a" * 64, calls.get("observe"))
+            check("join: a foreign genesis is not even ranked by work",
+                  calls.get("observe") is None, calls.get("observe"))
 
-            # Another chain, heavier: the node follows the most work, from the
-            # genesis (ancestor 0), exactly like Bitcoin.
+            # Another genesis, heavier: still ignored - the genesis is
+            # consensus, so there is no "most work" contest from height 0.
             res = run(family, local=(1, identity),
                       observe={"ok": True, "better": True, "ancestor": 0,
                                "work": 7, "local_work": 2})
-            check("join: a heavier foreign chain switches the node",
-                  not res.get("ignored") and calls.get("reorg") == (0, 3),
+            check("join: a heavier foreign genesis is still ignored",
+                  bool(res.get("ignored")) and "reorg" not in calls,
                   (res.get("accepted"), calls.get("reorg")))
 
-            # No pin exists any more: the config cannot keep the node on a
-            # chain, only the most-work rule decides.
-            res = run({"element": "Cu", "output_dir": empty_dir},
+            # No pin and no foreign-genesis adoption: the consensus anchor wins.
+            res = run({"element": "Cu", "output_dir": empty_dir,
+                       "genesis_id": "f" * 64},
                       observe={"ok": True, "better": True, "ancestor": 0,
                                "work": 9, "local_work": 1})
             check("join: a config cannot pin the chain any more",
-                  not res.get("ignored"), res.get("errors"))
+                  bool(res.get("ignored")), res.get("errors"))
         finally:
             peer_http.get = old_get
     finally:

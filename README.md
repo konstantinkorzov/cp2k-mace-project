@@ -562,8 +562,8 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 s), `MASTER_PEER_ALIVE_SEC` (180),
 `MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
 `WORKER_MIN_ALIVE_MASTERS` (3), `WORKER_MASTER_ALIVE_SEC` (180).
 
-New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (60) and `MASTER_PEER_VERIFY_PER_PEER`
-(6) - peer block recomputation; `MASTER_REORG_DEADLINE_SEC` (900) - reorg ceiling;
+New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (6000) and `MASTER_PEER_VERIFY_PER_PEER`
+(600) - peer block recomputation; `MASTER_REORG_DEADLINE_SEC` (900) - reorg ceiling;
 `MASTER_VERIFY_FULL=1` - force a full chain check at startup.
 
 ### Multisig recipient and timelock
@@ -610,12 +610,18 @@ sender never writes on the peer.
   receiver may be unable to download the state from the sender - that is the
   point of push. One envelope is capped at 8 MB, so a large state needs pull or a
   chain copy.
-- An **empty** chain accepts block 1 only from an address listed in `peers`
-  (otherwise any sender could choose the genesis). A non-empty chain accepts a
-  verified next block from any address; the recompute budgets bound the cost.
-- A catch-up is bounded by `MASTER_PEER_VERIFY_PER_PEER` (6 blocks/hour by
-  default) and `MASTER_PEER_VERIFY_PER_HOUR` (60). Raise the per-peer limit for a
-  one-time sync of a longer chain, or copy the chain.
+- The genesis is shared by everyone: block 1 is built by one rule
+  (`src/dftnet/protocol/genesis.py`) with hard-coded `GENESIS_NONCE` and
+  `GENESIS_TIME`, no DFT, no state and no coinbase; composition/chemistry come
+  from config. Cu and Al2O3 therefore get different `block_id`s under the same
+  rule and protocol version - not a new consensus per element. An empty chain
+  writes it at startup; a chain with another block 1 is refused. The sender's
+  address gives no rights over the genesis, and `peers` is routing only. A
+  non-empty chain accepts a verified next block from any address; the recompute
+  budgets bound the cost.
+- A catch-up is bounded by `MASTER_PEER_VERIFY_PER_PEER` (600 blocks/hour by
+  default) and `MASTER_PEER_VERIFY_PER_HOUR` (6000). Raise the per-peer limit for
+  a one-time sync of a longer chain, or copy the chain.
 
 Across NAT: add the public address of the behind-NAT master to the public
 peer's `peers` list (the peer cannot connect back, but the push comes from that

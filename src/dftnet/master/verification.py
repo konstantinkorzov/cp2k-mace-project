@@ -31,6 +31,7 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 from .. import chain as chain_mod
+from ..chain import genesis as genesis_mod
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
@@ -230,12 +231,12 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         if n_atoms:
             NAO_TOTAL[(cfg["element"], n_atoms)] = head["nao"]
 
-        # v17: block 1 is the composite task - the worker's per-element
-        # E_iso map is checked against the master's own runs and written
-        # into the block. Later blocks take E_iso from block 1.
+        # The first COMPUTED block (legacy seq 1, or seq 2 after the special
+        # genesis) is the composite task: the worker's per-element E_iso map is
+        # checked against the master's own runs and written into the block.
         iso_map: dict | None = None
         e_iso: float | None = None
-        if chain_mod.next_seq(cfg["output_dir"]) == 1:
+        if genesis_mod.first_computed(cfg):
             iso_map, iso_why = acceptance.check_isolated_atoms(
                 cfg, payload.get("e_isolated_atom"), tol=ctx.tol_energy_ev)
             if iso_why:

@@ -731,8 +731,8 @@ QUOTA_MAX_KEYS = 4096
 # Peer block recomputation budget: per node and per peer. Configurable because
 # 10/hour per node both protects and blocks catch-up: a new master with such a
 # quota would never join the network (audit 19, H-06).
-PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or max(60, REORG_MAX_BLOCKS))
-PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 6)
+PEER_VERIFY_PER_HOUR = int(os.environ.get("MASTER_PEER_VERIFY_PER_HOUR") or max(6000, REORG_MAX_BLOCKS))
+PEER_VERIFY_PER_PEER = int(os.environ.get("MASTER_PEER_VERIFY_PER_PEER") or 600)
 PEER_VERIFY_TIMEOUT = 600          # seconds per one peer block recomputation
 # The reorg deep pass runs unlocked, so it has its own clock and a cap.
 REORG_DEEP_DEADLINE_SEC = int(os.environ.get("MASTER_REORG_DEEP_DEADLINE_SEC")

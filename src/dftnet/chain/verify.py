@@ -13,6 +13,7 @@ import numpy as np
 
 from ..core import reasons as rc
 from ..protocol import consensus
+from ..protocol import genesis as genesis_rule
 from ..protocol.block import (
     STATE_PATH_RE,
     parse_block_time,
@@ -333,9 +334,13 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     comp = header.get("composition")
     iso = dft.get("e_isolated_atom")
     if iso is not None:
-        if header.get("seq") != 1:
-            problems.append(rc.problem(rc.DFT_SPECIES,
-                                       "dft.json: e_isolated_atom belongs to block 1 only"))
+        # Legacy blocks carried the map in block 1; after the genesis anchor it
+        # belongs to the first COMPUTED block (seq 2). Both are accepted here:
+        # a v27 chain and the new one must be verifiable by the same tool.
+        if header.get("seq") not in (1, 2):
+            problems.append(rc.problem(
+                rc.DFT_SPECIES,
+                "dft.json: e_isolated_atom belongs to the first computed block only"))
         if isinstance(iso, dict) and isinstance(comp, dict) and set(iso) != set(comp):
             problems.append(rc.problem(
                 rc.DFT_SPECIES,
@@ -473,7 +478,8 @@ def verify_block(element_dir: str, block_path: str,
                  time_window: list[int] | None = None,
                  now_sec: int | None = None,
                  forkid: str | None = None,
-                 require_state: bool = True) -> dict:
+                 require_state: bool = True,
+                 genesis_id: str | None = None) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
@@ -493,7 +499,8 @@ def verify_block(element_dir: str, block_path: str,
                              parsed=parsed, expected_n_atoms=expected_n_atoms,
                              prev_time=prev_time, time_window=time_window,
                              now_sec=now_sec, forkid=forkid,
-                             require_state=require_state)
+                             require_state=require_state,
+                             genesis_id=genesis_id)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -510,7 +517,8 @@ def _verify_block(element_dir: str, block_path: str,
                   time_window: list[int] | None = None,
                   now_sec: int | None = None,
                   forkid: str | None = None,
-                  require_state: bool = True) -> dict:
+                  require_state: bool = True,
+                  genesis_id: str | None = None) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -563,6 +571,20 @@ def _verify_block(element_dir: str, block_path: str,
         problems.append(rc.problem(rc.BLOCK_ID,
                                    "prev_id does not match the local chain head"))
     seq = header.get("seq") if type(header.get("seq")) is int else -1
+
+    # Block 1 is the special genesis: no DFT, no state, no transactions. It is
+    # recognized by its shape, so a tool can verify a chain without config; the
+    # master also passes `genesis_id` and refuses another network's genesis.
+    if seq == 1 and genesis_rule.is_genesis(header, dft, txs):
+        problems.extend(genesis_rule.problems(header, dft, txs))
+        if genesis_id is not None and header.get("block_id") != genesis_id:
+            problems.append(rc.problem(
+                rc.BLOCK_ID, "block 1 is not this network's genesis"))
+        return {"ok": not problems, "problems": problems,
+                "header": header, "dft": dft, "txs": txs}
+    if seq == 1 and genesis_id is not None:
+        problems.append(rc.problem(
+            rc.BLOCK_ID, "block 1 is not the special genesis"))
 
     n_atoms = int(header.get("n_atoms", -1))
     # The state file is the only expensive part of this check (a hash of up to
@@ -668,7 +690,8 @@ def _write_marker(element_dir: str, blocks: list[dict], system) -> None:
 
 
 def verify_chain(element_dir: str, system: str | None = None,
-                 multiplicity_check=None, deep: bool = True) -> dict:
+                 multiplicity_check=None, deep: bool = True,
+                 genesis_id: str | None = None) -> dict:
     """
     Full chain verification v2:
         schema/block_id, prev_id, tx_root, dft_sha256, geometry reproducibility,
@@ -796,6 +819,27 @@ def verify_chain(element_dir: str, system: str | None = None,
                 problems.append(rc.problem(
                     rc.BLOCK_TX_ROOT,
                     f"{b['name']}: tx_root does not match the transactions"))
+
+            # The special genesis: no dft, no state, no transactions. Record
+            # its time/size for the schedule and move on.
+            if b["seq"] == 1 and genesis_rule.is_genesis(header, dft, txs):
+                problems.extend(_labelled(
+                    b["name"], genesis_rule.problems(header, dft, txs)))
+                if genesis_id is not None and header.get("block_id") != genesis_id:
+                    problems.append(rc.problem(
+                        rc.BLOCK_ID,
+                        f"{b['name']}: block 1 is not this network's genesis"))
+                gen_created = (parse_block_time(header.get("created_at"))
+                               or consensus.GENESIS_TIME)
+                times.append(gen_created)
+                sched.record(gen_created, int(header.get("n_atoms") or 0))
+                expected_prev = header.get("block_id") or ""
+                expected_seq += 1
+                continue
+            if b["seq"] == 1 and genesis_id is not None:
+                problems.append(rc.problem(
+                    rc.BLOCK_ID,
+                    f"{b['name']}: block 1 is not the special genesis"))
 
             if not dft:
                 problems.append(rc.problem(

@@ -37,13 +37,13 @@ def main():
     check("bundle keeps the block and the state", block == b"BLOCK" and state == b"STATE")
     check("a malformed bundle is refused", push.unpack_bundle(b"not a zip") == (None, None))
 
-    # empty chain: only a configured peer may push block 1
+    # the genesis is consensus: the sender's address is not a trust anchor
     peers = ["http://10.0.0.5:8000"]
     check("loopback may push an empty chain", push.sender_allowed("127.0.0.1", peers=peers, local_height=0) is True)
     check("a configured peer may push an empty chain",
           push.sender_allowed("10.0.0.5", peers=peers, local_height=0) is True)
-    check("an unknown address may not push an empty chain",
-          push.sender_allowed("10.0.0.9", peers=peers, local_height=0) is False)
+    check("an unknown address may push an empty chain too",
+          push.sender_allowed("10.0.0.9", peers=peers, local_height=0) is True)
     check("a non-empty chain accepts a verified next block from any address",
           push.sender_allowed("10.0.0.9", peers=[], local_height=3) is True)
 

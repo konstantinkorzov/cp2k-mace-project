@@ -423,7 +423,7 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
     return chain_mod.verify_chain(
         cfg["output_dir"], cfg["element"],
         multiplicity_check=lambda n: acceptance.effective_multiplicity(n, cfg),
-        deep=deep)
+        deep=deep, genesis_id=cfg.get("genesis_id"))
 
 
 def isolated_atom_energy(cfg: dict) -> float | None:

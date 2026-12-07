@@ -74,10 +74,15 @@ An element name is not an identity: every chain of Cu has it, so a transfer
 signed on one Cu chain would be valid on another one (same body, same `txid`,
 same signature, same UTXO). The `forkid` value is the hash of the block that
 defines the chain - the `block_id` of block 1 (EIP-155-style binding). A
-signature therefore belongs to exactly one chain, and two independently started
-chains differ because their block 1 differs (nonce, time) - nothing is
-configured. An element name in `forkid` is refused, and so is a transaction
-whose `version` is not the current one.
+signature therefore belongs to exactly one chain. Block 1 is built by one rule
+(`src/dftnet/protocol/genesis.py`): fixed `GENESIS_NONCE`/`GENESIS_TIME`, no
+DFT, no state file and no coinbase; `state_sha256` is the sha256 of the fixed
+sentence "What gives eggshells their remarkable biomechanical properties?";
+composition/chemistry come from config. The
+genesis is therefore not chosen by a peer and does not depend on a startup
+nonce/time, while Cu and Al2O3 get different `block_id`s under the same rule.
+An element name in `forkid` is refused, and so is a transaction whose `version`
+is not the current one.
 
 Transaction outputs are `{value, policy}` (policy model, no VM): `p2pkh`,
 `m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4). Any extra field makes
@@ -268,14 +273,17 @@ is not an identity: two independent chains of one element would produce the same
 
 ### 1. The identity of a chain
 
-The identity is the `block_id` of block 1 - the hash of the very block that
-defines the chain (diameter, chemistry, nonce, time). A header does NOT repeat
-it: blocks are already linked by `prev_id`, so the field was pure duplication.
-Two independently started chains differ whenever their block 1 differs (a fresh
-`nonce` and `created_at` make that the normal case), and a chain whose block 1
-is byte-identical IS the same chain. Nothing is configured: there is no
-`chain_id` key in `config.json` and no pin; a node follows the chain with the
-most work, and a chain with another genesis is just another branch from height 0.
+The identity is the `block_id` of block 1 - the hash of the block that defines
+the chain (diameter, chemistry, composition). A header does NOT repeat it:
+blocks are already linked by `prev_id`, so the field was pure duplication. Block
+1 is a special block built by one rule (`protocol/genesis.py`) with fixed
+`GENESIS_NONCE`/`GENESIS_TIME` and no DFT/state file/coinbase; `state_sha256` is
+the sha256 of the fixed sentence, and there is no state file. Composition and
+chemistry come from config, so Cu and Al2O3 get different `block_id`s under the
+same rule; a chain with another block 1 is refused at startup: two different
+starting points cannot be one network.
+There is no `chain_id` key in `config.json` and no pin; a node follows the chain
+with the most work.
 
 ### 2. `forkid` in the transaction
 

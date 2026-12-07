@@ -69,6 +69,42 @@ import re
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
 BLOCK_VERSION = 27
+# ---------- genesis ----------
+# Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
+# node computes and not an artifact per element. A CP2K run is not
+# bit-reproducible across builds/threads, and a random nonce/time/coinbase makes
+# every master's block 1 different; a chain whose identity is "whatever block 1
+# I happen to have" cannot be joined without trusting a peer.
+#
+# The rule below is the SAME for every system. The genesis has no DFT, no state
+# and no coinbase (it violates the normal block rules, so acceptance has one
+# special case). Its `nonce` and `created_at` are hard-coded constants; the
+# system/composition/chemistry come from config, so Cu and Al2O3 get different
+# block_ids under the same rule and the same protocol version. A different
+# genesis (any of these fields changed) is another network.
+GENESIS_NONCE = 2083236893       # fixed forever; the value is the anchor, not a search result
+GENESIS_TIME = 1796256000        # 2026-12-03T00:00:00Z, fixed for every system
+GENESIS_CP2K_VERSION = "genesis"  # the block was not produced by a local CP2K
+# The genesis is dated in the past, and a fresh network may build its first
+# real block much later. The usual "+1 day after the previous block" bound
+# therefore does not apply to the step from genesis to block 2.
+
+
+def multiplicity_for(n_atoms: int, *, n_valence, formula_size,
+                     charge, multiplicity) -> int:
+    """Multiplicity written into a block when config says 0 (parity rule).
+
+    Pure and shared by acceptance and the genesis: one function, so a node
+    cannot build a genesis with another spin state than it computes with.
+    """
+    mult = int(multiplicity or 0)
+    if mult > 0:
+        return mult
+    unit = max(1, int(formula_size or 1))
+    electrons = int(n_valence or 0) * int(n_atoms) // unit - int(charge or 0)
+    return 1 if electrons % 2 == 0 else 2
+
+
 # v4: clusters are grown (covalent-radii bonds, species-aware hosts), not
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
@@ -424,7 +460,9 @@ def block_time_problem(created_at_sec: int, *, prev_sec: int | None,
     if prev_sec is not None:
         if t < int(prev_sec) - V17_DAY_SEC:
             return "more than a day before the previous block"
-        if t > int(prev_sec) + V17_DAY_SEC:
+        # Genesis is a fixed past timestamp: the first real block may come
+        # much later. Every later step keeps the usual one-day bound.
+        if int(prev_sec) != GENESIS_TIME and t > int(prev_sec) + V17_DAY_SEC:
             return "more than a day after the previous block"
     mtp = median_time(window or [])
     if mtp is not None and t <= mtp:

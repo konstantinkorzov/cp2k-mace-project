@@ -59,3 +59,4 @@ resultsH/
 resultsPQ/
 # локальный бэкап перед очисткой данных
 .reset-backup-*.tar.gz
+

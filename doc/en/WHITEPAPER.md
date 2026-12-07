@@ -342,6 +342,10 @@ valid on any other chain with the same UTXO. An element name is not an identity:
 chain of Cu has it, so two independent Cu chains accepted each other's signatures. The
 identity is derived from the data (the hash of block 1), nothing is configured - there
 is no `chain_id` key in `config.json` - and an element name in `forkid` is refused.
+Block 1 is a special block built by one rule (`protocol/genesis.py`) with fixed
+`GENESIS_NONCE`/`GENESIS_TIME`, no DFT, no state and no coinbase; the genesis is
+therefore not chosen by a sender and is the same across a network with one
+composition.
 
 ### 9.1 Policy outputs
 

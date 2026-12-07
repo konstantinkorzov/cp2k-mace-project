@@ -250,38 +250,19 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     peer_head = str(info.get("head_sha256") or "")
     local_id = chain_handle.forkid(cfg["output_dir"])
     peer_id = str(info.get("forkid") or "")
-    # v24: the identity is the block_id of block 1, so an EMPTY chain has no id
-    # to compare: whatever the peer's block 1 is, it defines the chain. A
-    # non-empty chain follows the chain with the MOST WORK, like Bitcoin - a
-    # chain with another genesis is simply another branch from height 0. There
-    # is no pin any more: nothing in config.json overrides that choice.
-    expected = local_id or ""
+    # The genesis is consensus, not a choice: block 1 is built from the one
+    # rule and this node's id is in `cfg["genesis_id"]`. A peer advertising
+    # another id is
+    # another network - ignore it, however heavy it claims to be. Never adopt a
+    # foreign genesis, not even on an (impossible after startup seeding) empty
+    # chain: that is exactly the trust anchor this rule removes.
+    expected = local_id or str(cfg.get("genesis_id") or "")
     if peer_id and expected and peer_id != expected:
-        observed = None
-        if observe_fork is not None:
-            observed = observe_fork(peer, remote, peer_head,
-                                    expected_forkid=peer_id)
-        if observed is not None and observed.get("ok") \
-                and observed.get("better"):
-            log.event(f"[Sync] {peer}: another chain ({peer_id[:16]}...) is "
-                      f"heavier ({observed.get('work')} > "
-                      f"{observed.get('local_work')}) - switching, like the "
-                      f"most-work chain it is",
-                      event="sync.chain_heavier", level="info", peer=peer,
-                      work=observed.get("work"),
-                      local_work=observed.get("local_work"))
-            res = reorg_from_peer(peer, 0, remote)
-            return {"ok": not res.get("errors"),
-                    "accepted": res.get("accepted", 0),
-                    "errors": res.get("errors", []),
-                    "stale": bool(res.get("stale")),
-                    "budget_exceeded": bool(res.get("budget_exceeded"))}
-        log.event(f"[Sync] {peer}: another chain identity "
-                  f"({peer_id[:16]}...) - "
-                  f"not heavier than ours ({observed})",
-                  event="sync.foreign_chain", level="info", peer=peer)
+        log.event(f"[Sync] {peer}: another genesis ({peer_id[:16]}...) - "
+                  f"ignored; this node is {expected[:16]}...",
+                  event="sync.foreign_genesis", level="info", peer=peer)
         return {"ok": True, "accepted": 0, "ignored": True,
-                "errors": [f"{peer}: another chain identity - ignored"]}
+                "errors": [f"{peer}: another genesis - ignored"]}
     # Equal height with another head is a fork too. Headers are cheap: rank the
     # branch and touch it only if it is HEAVIER than our segment (n^3 * time),
     # not merely longer. A tie keeps the incumbent (first-seen).

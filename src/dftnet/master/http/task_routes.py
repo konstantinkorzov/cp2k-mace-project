@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from dftnet import chain as chain_mod
+from dftnet.chain import genesis as genesis_mod
 from dftnet.core import log
 from dftnet.core.elements import get_potential
 from dftnet.master import geometry as master_geometry
@@ -128,10 +129,10 @@ def get_task(worker_id: str, session: str | None = None):
             "species": issued["species"],
             "cfg": taskqueue.task_cfg_payload(_CTX.cfg),
         }
-        # v17: block 1 is composite - the worker also computes one isolated
-        # atom per element of the composition; the master compares the
-        # values with its own runs before the block is written.
-        if chain_mod.next_seq(_CTX.cfg["output_dir"]) == 1:
+        # The first COMPUTED block (legacy seq 1, or seq 2 after the special
+        # genesis) is composite: the worker also computes one isolated atom per
+        # element; the master compares the values with its own runs.
+        if genesis_mod.first_computed(_CTX.cfg):
             chem = _CTX.cfg.get("chemistry") or {}
             task_payload["isolated_atoms"] = [
                 {"element": sym,

@@ -151,7 +151,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                                            expected_seq=seq, expected_prev=head,
                                            parsed=(header, dft, _txs, _names),
                                            forkid=expected_id,
-                                           require_state=False)
+                                           require_state=False,
+                                           genesis_id=cfg.get("genesis_id"))
                 if not v["ok"]:
                     return False, v["problems"][:4]
 

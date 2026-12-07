@@ -19,6 +19,7 @@ from typing import Any, Callable
 import uvicorn
 
 from dftnet import chain as chain_mod
+from dftnet.chain import genesis as genesis_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
 from dftnet.wallet import settings as wallet_settings
@@ -203,6 +204,15 @@ def open_wallet(ctx: StartupContext) -> None:
 
 def check_chain_at_startup(ctx: StartupContext) -> None:
     """We work only with an intact chain; a diverged UTXO index is rebuilt."""
+    # Block 1 is the consensus genesis, not a task: write it before the
+    # integrity check, so this node can never adopt a foreign genesis.
+    try:
+        seeded = genesis_mod.ensure(ctx.cfg["output_dir"], ctx.cfg)
+    except genesis_mod.GenesisError as e:
+        print(f"[Master] FAIL genesis: {e}")
+        sys.exit(4)
+    if seeded.get("seeded"):
+        print(f"[Master] Genesis: seeded block 1 {seeded['block_id'][:16]}...")
     chk = block_assembly.check_chain_integrity(ctx.cfg, chain_mod, tr=tr)
     if not chk["ok"]:
         print("[Master] FAIL chain is damaged:")
