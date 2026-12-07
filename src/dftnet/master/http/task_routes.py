@@ -27,11 +27,13 @@ class TaskContext:
     """What the task routes need; wired once at start-up."""
 
     def __init__(self, *, cfg, state, lock, busy, auth_worker, expire_tasks,
-                 task_timeout, queue, rate_limit, tr, trf) -> None:
+                 task_timeout, queue, rate_limit, tr, trf,
+                 syncing=None) -> None:
         self.cfg = cfg
         self.state = state
         self.lock = lock
         self.busy = busy
+        self.syncing = syncing
         self.auth_worker = auth_worker
         self.expire_tasks = expire_tasks
         self.task_timeout = task_timeout
@@ -62,6 +64,10 @@ def get_task(worker_id: str, session: str | None = None):
         if _CTX.busy.is_set():
             return {"status": "busy", "retry_after_sec": 5,
                     "message": _CTX.tr("master is assembling the chain - no tasks "
+                                  "are issued")}
+        if _CTX.syncing is not None and _CTX.syncing():
+            return {"status": "busy", "retry_after_sec": 5,
+                    "message": _CTX.tr("master is syncing with peers - no tasks "
                                   "are issued")}
 
         # Stuck-task check (Watchdog): lost workers and the hard timeout

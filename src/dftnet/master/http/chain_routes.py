@@ -216,7 +216,8 @@ def chain_blob(sha: str, request: Request = None):  # type: ignore[assignment]
 
 
 @app.post("/chain/push")
-async def chain_push(seq: int = 0, request: Request = None):  # type: ignore[assignment]
+async def chain_push(seq: int = 0, height: int = 0,
+                     request: Request = None):  # type: ignore[assignment]
     """A peer pushes one block together with its state (see master.push).
 
     The receiver's answer is the sender's map: {"ok": true, "height": N} moves it
@@ -249,7 +250,7 @@ async def chain_push(seq: int = 0, request: Request = None):  # type: ignore[ass
     if _CTX.push_block is None:
         raise HTTPException(status_code=503, detail="push is not configured")
     from starlette.concurrency import run_in_threadpool
-    return await run_in_threadpool(_CTX.push_block, seq, body, client)
+    return await run_in_threadpool(_CTX.push_block, seq, body, client, height)
 
 
 @app.post("/chain/announce")

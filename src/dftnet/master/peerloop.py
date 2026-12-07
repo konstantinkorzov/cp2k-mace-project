@@ -74,6 +74,10 @@ class PeerLoop:
         # liveness-only test can build the loop without a chain.
         self.local_height = local_height
         self.wake_push = wake_push
+        # Last heights seen by ping_peers: get-task uses them to avoid handing
+        # out work for a head that is about to be replaced by a sync block.
+        self._peer_heights: dict[str, int | None] = {}
+        self._last_local_height: int | None = None
         self._gossip_lock = threading.Lock()
         self._worker_gossip_hits: list[float] = []
         self._announce_lock = threading.Lock()
@@ -129,6 +133,14 @@ class PeerLoop:
         except Exception:  # noqa: BLE001
             return None
 
+    def is_behind(self) -> bool:
+        """Does the last ping show a peer with more blocks than we have?"""
+        local = self._local_height()
+        if local is None:
+            return False
+        return any(h is not None and int(h) > local
+                   for h in self._peer_heights.values())
+
     def ping_peers(self) -> dict:
         """Pings known masters in parallel, reorders them and compares heights.
 
@@ -162,11 +174,13 @@ class PeerLoop:
             return peer, False, None
 
         ok = ahead = behind = 0
+        heights: dict[str, int | None] = {}
         with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
             for peer, alive, height in ex.map(_one, peers):
                 if alive:
                     self.mark_ok(peer)
                     ok += 1
+                    heights[peer_liveness.normalize(peer)] = height
                     if local is not None and height is not None:
                         if height > local:
                             ahead += 1
@@ -174,6 +188,8 @@ class PeerLoop:
                             behind += 1
                 else:
                     self.mark_fail(peer)
+        self._peer_heights = heights
+        self._last_local_height = local
         self.order_peers()
         if ahead:
             # A peer is ahead: the existing single-flight catch-up pulls it.
@@ -191,7 +207,6 @@ class PeerLoop:
     def ping_loop(self, interval: int = PEER_PING_INTERVAL) -> None:
         """Background: ping the peers and keep the liveness history fresh."""
         while True:
-            time.sleep(interval)
             try:
                 res = self.ping_peers()
                 h = res.get("local_height")
@@ -203,6 +218,9 @@ class PeerLoop:
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Peer] ping error: {e}", event="peer.ping_error",
                           level="warn")
+            # First ping immediately (a master that starts behind must know it
+            # before handing out a long task), then once per interval.
+            time.sleep(interval)
 
     # ---------------- gossip ----------------
     def absorb_worker_masters(self, urls, worker_id: str) -> None:

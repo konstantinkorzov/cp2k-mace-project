@@ -25,6 +25,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import zipfile
 from urllib.parse import urlparse
 
@@ -159,6 +160,10 @@ class PushSync:
         self._wake = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
+        # While a sender pushes a sequence (height > seq), the chain head will
+        # move again after this block. get-task pauses so a long CP2K run is not
+        # made stale by the next pushed block.
+        self._syncing_until = 0.0
 
     # ------------------------------------------------------------- receiver
     def allowed(self, client_ip: str, local_height: int) -> bool:
@@ -166,8 +171,19 @@ class PushSync:
         return sender_allowed(client_ip, peers=self.cfg.get("peers") or [],
                               local_height=local_height)
 
-    def push_block(self, seq: int, body: bytes, client_ip: str) -> dict:
-        """One pushed block: the same verification as a pulled one, plus state."""
+    def is_syncing(self) -> bool:
+        """A multi-block push is in flight: do not hand out a long task."""
+        return time.time() < float(self._syncing_until or 0.0)
+
+    def push_block(self, seq: int, body: bytes, client_ip: str,
+                   height: int = 0) -> dict:
+        """One pushed block: the same verification as a pulled one, plus state.
+
+        `height` is the sender's tip. While seq < height, more blocks are
+        coming; the flag pauses task issuing until the sequence ends.
+        """
+        if height and int(height) >= int(seq):
+            self._syncing_until = time.time() + 300.0
         local, head = self.local_head()
         if seq != local + 1:
             return {"ok": False, "height": local, "reason": "not the next block"}
@@ -240,6 +256,8 @@ class PushSync:
             return {"ok": False, "height": local, "reason": "; ".join(problems)}
         log.event(f"[Push] {peer}: block {seq} verified and written",
                   event="push.applied", peer=peer, seq=seq)
+        if height and int(seq) >= int(height):
+            self._syncing_until = 0.0
         self.prune_mempool("block from a push")
         self.sync_stage("block from a push")
         return {"ok": True, "height": seq}
@@ -284,7 +302,8 @@ class PushSync:
                     peer, element=self.cfg["element"], local_height=local,
                     get_height=lambda p: self._height(p, client),
                     bundle=lambda s: self._bundle(blocks.get(s)),
-                    post_bundle=lambda p, s, d: self._post(p, s, d, client))
+                    post_bundle=lambda p, s, d: self._post(p, s, d, client,
+                                                           height=local))
             except Exception as e:  # noqa: BLE001
                 res = {"ok": False, "pushed": 0, "reason": str(e)}
             if res.get("pushed"):
@@ -301,9 +320,12 @@ class PushSync:
         r.raise_for_status()
         return r.json() or {}
 
-    def _post(self, peer: str, seq: int, data: bytes, client) -> dict:
-        r = client.post(f"{peer}/chain/push?seq={int(seq)}", data=data,
-                        timeout=self.timeout)
+    def _post(self, peer: str, seq: int, data: bytes, client,
+              height: int = 0) -> dict:
+        url = f"{peer}/chain/push?seq={int(seq)}"
+        if height:
+            url += f"&height={int(height)}"
+        r = client.post(url, data=data, timeout=self.timeout)
         if r.status_code != 200:
             return {"ok": False, "reason": f"HTTP {r.status_code}: {r.text[:120]}"}
         try:

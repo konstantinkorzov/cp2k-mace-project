@@ -1025,7 +1025,7 @@ task_routes.use(task_routes.TaskContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
     auth_worker=_auth_worker, expire_tasks=EXPIRE,
     task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
-    tr=tr, trf=trf))
+    syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(), tr=tr, trf=trf))
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.

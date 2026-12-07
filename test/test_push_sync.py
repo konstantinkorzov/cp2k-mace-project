@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,6 +67,23 @@ def main():
         block, state = push.unpack_bundle(sync._bundle(block_path))
         check("a gzip blob is pushed uncompressed", state == raw_state)
         check("the block part is unchanged", block == open(block_path, "rb").read())
+
+        class _PostClient:
+            def __init__(self):
+                self.url = ""
+
+            def post(self, url, **kw):
+                self.url = url
+                return type("R", (), {"status_code": 200,
+                                      "content": b'{"ok":true}'})()
+
+        post = _PostClient()
+        sync._post("http://p:8000", 2, b"x", post, height=5)
+        check("push carries the sender height", "height=5" in post.url, post.url)
+        sync._syncing_until = time.time() + 10
+        check("a multi-block push pauses task issuing", sync.is_syncing() is True)
+        sync._syncing_until = 0
+        check("the pause ends after the sequence", sync.is_syncing() is False)
 
     # the genesis is consensus: the sender's address is not a trust anchor
     peers = ["http://10.0.0.5:8000"]
