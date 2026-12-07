@@ -60,7 +60,7 @@ def _convert_bytes_ok(client: str, size: int) -> bool:
 
 SECURE_REQUIRED_PREFIXES = (
     "/register-challenge", "/register-worker", "/get-task", "/heartbeat",
-    "/submit-result", "/state-ticket", "/work/height",
+    "/submit-result", "/state-ticket", "/work/height", "/chain/push",
 )
 # Routes where a one-time ticket works instead of an envelope (see above).
 # Kept here so the decision is visible in one place, not only in the code.

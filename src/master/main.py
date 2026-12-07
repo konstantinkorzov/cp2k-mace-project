@@ -79,6 +79,7 @@ from dftnet.master import (
     peer_budget,
     peer_http,
     peerloop,
+    push as push_mod,
     quotas,
     rate,
     state,
@@ -493,11 +494,14 @@ def _after_block_write() -> None:
         try:
             seq = chain_mod.next_seq(CONFIG["output_dir"]) - 1
             PEER_LOOP.announce_to_peers(seq)
+            PUSH.wake()
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master] ! block announce: {e}",
                       event="sync.announce_error", level="warn")
 
     threading.Thread(target=run, daemon=True, name="post-block").start()
+
+
 # The master is building/catching up the chain: no new work is accepted
 BUSY = busy.app_busy()
 
@@ -951,6 +955,14 @@ PEER_LOOP = peerloop.app_loop(
     bad_peer=_bad_peer, persist_peers=_persist_peers)
 
 
+# Push sync: send our blocks to peers that are behind (see dftnet.master.push).
+PUSH = push_mod.PushSync(
+    cfg=CONFIG, client=_peer_client, local_head=LOCAL_HEAD,
+    peer_wiring=_peer_wiring, busy=BUSY, verify_busy=verification.Busy,
+    budget_error=_PeerVerifyBudget, prune_mempool=_prune_mempool,
+    sync_stage=_sync_stage, block_max_bytes=_block_max_bytes)
+
+
 
 
 # =====================================================================
@@ -1061,7 +1073,9 @@ chain_routes.use(chain_routes.ChainContext(
     mempool_max_tx=lambda: MEMPOOL_MAX_TX,
     mempool_max_bytes=lambda: MEMPOOL_MAX_BYTES,
     peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=PEER_LOOP.is_alive,
-    last_ok=PEER_LOOP.liveness.last_ok, forks=forks.app_forks()))
+    last_ok=PEER_LOOP.liveness.last_ok, forks=forks.app_forks(),
+    push_allowed=PUSH.allowed, push_block=PUSH.push_block,
+    block_max_bytes=_block_max_bytes))
 
 
 # The /admin/* routes live in admin_routes.py; they work on these very objects.
@@ -1209,16 +1223,13 @@ def _start_background_threads() -> None:
     for target in (_watchdog_loop, _mempool_flush_loop, PEER_LOOP.gossip_loop,
                    PEER_LOOP.ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
+    if CONFIG["peers"]:
+        PUSH.wake()
     try:
         frames.export_from_chain(CONFIG, chain_mod)
     except Exception as e:  # noqa: BLE001
         log.event(f"[Master] ! frame export from the chain: {e}",
                   event="frames.export_failed", level="warn")
-
-
-def _compute_e_isolated_atom() -> None:
-    """Isolated atom energy - once, for the binding energy in frames."""
-    CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
 
 
 def _main_impl():
@@ -1242,7 +1253,7 @@ def _main_impl():
     startup.check_chain_at_startup(ctx)
     startup.check_runtime(ctx)
     # v17: E_iso before peers are polled - block 1 carries the map (two-node run).
-    _compute_e_isolated_atom()
+    CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
     _start_background_threads()
     startup.prepare_tasks(ctx)
 

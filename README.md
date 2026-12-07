@@ -598,6 +598,29 @@ The panel and the API accept any policy: `POST /api/wallet/send` with a `policy`
    not query foreign addresses on every submission (the SSRF probe is deferred to the
    gossip cycle).
 
+### Push sync (a master behind NAT)
+
+A master that has blocks also **pushes** them to every peer that reports a lower
+height (`POST /chain/push`, inside the same encrypted envelope). The receiver
+verifies the block exactly like a pulled one (schema, `tx_root`, `dft_sha256`,
+geometry, CP2K recomputation) and applies it only if it extends its head; the
+sender never writes on the peer.
+
+- The block travels with its state (`block.zip` + `state.wfn` in one zip): the
+  receiver may be unable to download the state from the sender - that is the
+  point of push. One envelope is capped at 8 MB, so a large state needs pull or a
+  chain copy.
+- An **empty** chain accepts block 1 only from an address listed in `peers`
+  (otherwise any sender could choose the genesis). A non-empty chain accepts a
+  verified next block from any address; the recompute budgets bound the cost.
+- A catch-up is bounded by `MASTER_PEER_VERIFY_PER_PEER` (6 blocks/hour by
+  default) and `MASTER_PEER_VERIFY_PER_HOUR` (60). Raise the per-peer limit for a
+  one-time sync of a longer chain, or copy the chain.
+
+Across NAT: add the public address of the behind-NAT master to the public
+peer's `peers` list (the peer cannot connect back, but the push comes from that
+address); the behind-NAT master lists the public peer as usual and pushes.
+
 ### HTLC (atomic swap)
 
 ```bash
@@ -1006,6 +1029,7 @@ python3 src/wallet/wallet.py --wallet master --change-password
 | `GET /tx/mempool` | `{count, txids}` (bodies only with `full=1` from loopback) |
 | `GET /chain/height`, `GET /chain/block/{seq}`, `GET /chain/blob/{sha}` | chain synchronisation |
 | `POST /chain/announce` | "I have a new block" from a peer |
+| `POST /chain/push` | a peer pushes one block together with its state (encrypted) |
 | `GET/POST/DELETE /admin/peers` | peer list |
 | `GET /admin/status`, `GET/POST /admin/config` | state and settings |
 | `GET /register-challenge` | one-time nonce to prove the worker key |

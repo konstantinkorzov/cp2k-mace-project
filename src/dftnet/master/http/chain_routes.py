@@ -33,7 +33,8 @@ class ChainContext:
                  tx_per_min=0, mempool_max_tx=0, mempool_max_bytes=0,
                  peers_per_min=None, is_peer_alive=None,
                  last_ok=None, sig_rate_ok=None, sig_per_min=None,
-                 forks=None) -> None:
+                 forks=None, push_allowed=None, push_block=None,
+                 block_max_bytes=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -65,6 +66,11 @@ class ChainContext:
         # Competing branches (headers only). Optional so the route module can be
         # exercised without a master store.
         self.forks = forks
+        # Push sync: who may push, the receiver of one block+state, the wire cap
+        # of a block. Optional so the route module runs without a master store.
+        self.push_allowed = push_allowed
+        self.push_block = push_block
+        self.block_max_bytes = block_max_bytes
 
 
 _CTX: Any = None
@@ -207,6 +213,43 @@ def chain_blob(sha: str, request: Request = None):  # type: ignore[assignment]
             raise HTTPException(status_code=429,
                                 detail=_CTX.tr("too many state bytes per minute"))
     return FileResponse(path, media_type="application/octet-stream")
+
+
+@app.post("/chain/push")
+async def chain_push(seq: int = 0, request: Request = None):  # type: ignore[assignment]
+    """A peer pushes one block together with its state (see master.push).
+
+    The receiver's answer is the sender's map: {"ok": true, "height": N} moves it
+    on, a refusal says where the receiver actually is. The expensive part (CP2K
+    recomputation) runs in a thread pool, never on the event loop.
+    """
+    if request is None or seq < 1:
+        raise HTTPException(status_code=400, detail="bad sequence")
+    client = _CTX.client_ip(request)
+    if not _CTX.ip_rate_ok("push", client, _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many pushes: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    local, _head = _CTX.local_head()
+    if _CTX.push_allowed is not None and not _CTX.push_allowed(client, local):
+        raise HTTPException(status_code=403,
+                            detail="a push to an empty chain must come from a "
+                                   "configured peer")
+    if seq <= local:
+        return {"ok": True, "height": local, "duplicate": True}
+    if seq != local + 1:
+        return {"ok": False, "height": local, "reason": "not the next block"}
+    body = await request.body()
+    if not body:
+        raise HTTPException(status_code=400, detail="empty push")
+    cap = int(_CTX.block_max_bytes() if _CTX.block_max_bytes
+              else 8 * 1024 * 1024)
+    if len(body) > cap:
+        raise HTTPException(status_code=413, detail="push body too large")
+    if _CTX.push_block is None:
+        raise HTTPException(status_code=503, detail="push is not configured")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_CTX.push_block, seq, body, client)
 
 
 @app.post("/chain/announce")
