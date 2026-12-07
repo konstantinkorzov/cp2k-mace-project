@@ -73,7 +73,7 @@ BLOCK_VERSION = 27
 # scattered uniformly: random placement of different atoms gave unphysical
 # structures (~28 Ha above a sensible Al2O3 cluster) and arbitrary
 # coordination. Canonicalisation to 1e-3 A is unchanged from v3.
-GEOM_VERSION = 4
+GEOM_VERSION = 5
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.

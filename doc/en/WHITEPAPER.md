@@ -457,7 +457,7 @@ masters produce blocks of different sizes at one height.
 |---|---|
 | `BLOCK_VERSION` | 27 |
 | `TX_VERSION` | 8 |
-| `GEOM_VERSION` | 4 (coordinates canonicalised to 1e-3 A) |
+| `GEOM_VERSION` | 5 (canonicalised to 1e-3 A; bond lengths jittered from the seed) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (wallet policy, not consensus) | 100 000 |
 | `COINBASE_MATURITY` | 1 block |

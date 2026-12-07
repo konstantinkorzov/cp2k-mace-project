@@ -47,6 +47,23 @@ MAX_DIST_FACTOR = 2.0
 CLASH_FACTOR = 0.7
 GROW_ATTEMPTS = 2000
 
+# Bond-length jitter (GEOM_VERSION 5), HOMONUCLEAR clusters only. With exact
+# covalent lengths a homonuclear trimer is a perfect equilateral triangle:
+# maximum symmetry, a doubly degenerate open-shell level, and OT crawls (live
+# Cu3: 33 electrons, alpha gap -0.034 eV, 100-200 SCF steps, one run in six
+# never converged). Two rules break it:
+#   * the FIRST bond of a new atom is jittered by +-BOND_LENGTH_JITTER;
+#   * when an atom is placed on two bonded hosts, the two new bonds are
+#     stretched/compressed by BOND_SPLIT_MIN..MAX relative to the host-host
+#     distance, so a trimer is always scalene (>= 3 % between every two sides).
+# Compounds keep the exact covalent network of version 4: their bonds are
+# already heteroatomic, and a split there only spoiled the coordination.
+# Both factors come from the same seeded rng as the growth, so the geometry is
+# still a pure function of the seed and every peer reproduces it.
+BOND_LENGTH_JITTER = 0.03
+BOND_SPLIT_MIN = 0.03
+BOND_SPLIT_MAX = 0.07
+
 
 def atom_diameter(cfg: dict) -> float:
     """Diameter from cfg. Canonicalized exactly as in the block header
@@ -369,6 +386,22 @@ def _vdw_radius(symbol: str, cfg: dict) -> float:
     return float(value) if value is not None else atom_diameter(cfg)
 
 
+def _jitter(rng) -> float:
+    """Bond-length factor in 1 +- BOND_LENGTH_JITTER, drawn from the seed."""
+    return 1.0 + BOND_LENGTH_JITTER * (2.0 * rng.random() - 1.0)
+
+
+def _split(rng) -> float:
+    """Bond factor 1 +- [BOND_SPLIT_MIN, BOND_SPLIT_MAX], random sign.
+
+    Used for the two bonds an atom makes to two hosts: the sign is random, so
+    the two lengths always differ from each other and from the host-host
+    distance by at least BOND_SPLIT_MIN (a scalene triangle for a trimer).
+    """
+    magnitude = BOND_SPLIT_MIN + (BOND_SPLIT_MAX - BOND_SPLIT_MIN) * rng.random()
+    return 1.0 + (magnitude if rng.random() < 0.5 else -magnitude)
+
+
 def _unit_vector(dim: int, rng) -> np.ndarray:
     if dim == 1:
         return np.array([1.0 if rng.random() < 0.5 else -1.0, 0.0, 0.0])
@@ -452,10 +485,22 @@ def _grow_points(n_atoms: int, dim: int, cfg: dict, species: list[str], rng):
                 i = rng.choice(low[:half])
                 rest = [x for x in low if x != i]
                 j = rng.choice(rest[:max(1, len(rest) // 2)])
-                r_i = max(_bond_radius(symbol, cfg) + _bond_radius(species[i], cfg),
-                          min_sep)
-                r_j = max(_bond_radius(symbol, cfg) + _bond_radius(species[j], cfg),
-                          min_sep)
+                base_i = max(_bond_radius(symbol, cfg)
+                             + _bond_radius(species[i], cfg), min_sep)
+                base_j = max(_bond_radius(symbol, cfg)
+                             + _bond_radius(species[j], cfg), min_sep)
+                if not multi:
+                    # Homonuclear: split the two new bonds around the real
+                    # host-host distance, so a trimer cannot be equilateral.
+                    d_ij = float(np.linalg.norm(points[j] - points[i]))
+                    if abs(d_ij - max(base_i, base_j)) <= 0.1 * max(base_i, base_j):
+                        r_i = d_ij * _split(rng)
+                        r_j = d_ij * _split(rng)
+                    else:
+                        r_i = base_i * _split(rng)
+                        r_j = base_j * _split(rng)
+                else:
+                    r_i, r_j = base_i, base_j      # compounds: v4 network
                 best, best_bonds = None, -1
                 for candidate in _two_host_positions(points[i], points[j],
                                                      r_i, r_j, dim):
@@ -496,6 +541,8 @@ def _grow_points(n_atoms: int, dim: int, cfg: dict, species: list[str], rng):
                 host = rng.choice(low[:max(1, len(low) // 2)])
                 length = max(_bond_radius(symbol, cfg)
                              + _bond_radius(species[host], cfg), min_sep)
+                if not multi:
+                    length *= _jitter(rng)
                 if multi and not hetero:
                     length = max(length,
                                  CLASH_FACTOR * (_vdw_radius(symbol, cfg)
@@ -536,7 +583,9 @@ def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarra
     and the system parameters: no templates and no external structures.
 
     Since GEOM_VERSION 4 the cluster is grown with covalent radii and
-    species-aware hosts (see `_grow_points`), not scattered uniformly.
+    species-aware hosts (see `_grow_points`), not scattered uniformly; since
+    GEOM_VERSION 5 every bond length is jittered by a few percent from the
+    seed, so a homonuclear trimer is not a symmetric, degenerate triangle.
     """
     seed = int(seed)
     species = assign_species(n_atoms, cfg, seed=seed)

@@ -174,14 +174,17 @@ tx-*.json.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 27, `TX_VERSION` = 8, `GEOM_VERSION` = 4. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 27, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
-- `GEOM_VERSION = 4`: a cluster is grown from the seed with covalent radii and
-  species-aware hosts (in a compound the bond is heteroatomic; a same-species
-  atom with no partner yet is placed at a van der Waals distance). Coordinates
-  are canonicalised to 10⁻³ Å by truncation.
+- `GEOM_VERSION = 5`: as 4 (a cluster is grown from the seed with covalent radii
+  and species-aware hosts; a same-species atom with no partner yet is placed at
+  a van der Waals distance), plus jittered bond lengths for homonuclear clusters - the first bond by
+  ±3 %, the two bonds to two bonded hosts by 3-7 % relative to the host-host
+  distance. A homonuclear trimer is therefore always scalene: the exact
+  equilateral Cu3 was Jahn-Teller degenerate (alpha gap -0.034 eV) and took
+  100-200 OT steps. Coordinates are canonicalised to 10⁻³ Å by truncation.
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,

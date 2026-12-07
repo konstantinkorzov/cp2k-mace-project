@@ -79,7 +79,8 @@ produce one `txid`.
 | 1 | Coordinates as computed; `geom_sha256` depended on intermediate arithmetic. |
 | 2 | Truncation to 10⁻³ Å, but it collided on 2D geometries. |
 | 3 | The canonicalisation of FORMAT.md, where a 2D cluster is not confused with its distorting 3D neighbour. |
-| 4 | Current: clusters are grown from the seed with covalent radii and species-aware hosts, not scattered uniformly. Every geometry for a given seed changes, so a block with `geom_version` 3 is rejected; the scattered rule ignored chemistry (an Al-Al contact of 2.09 A in a random oxide cluster; live Al2O3 probe). |
+| 4 | Clusters are grown from the seed with covalent radii and species-aware hosts, not scattered uniformly. Every geometry for a given seed changes, so a block with `geom_version` 3 is rejected; the scattered rule ignored chemistry (an Al-Al contact of 2.09 A in a random oxide cluster; live Al2O3 probe). |
+| 5 | Current: bond lengths of homonuclear clusters are jittered from the seed (the first bond ±3 %, the two bonds to two bonded hosts 3-7 % apart). A homonuclear trimer is no longer an equilateral triangle: the exact D3h Cu3 was Jahn-Teller degenerate (alpha gap -0.034 eV, 100-200 OT steps, one run in six never converged). Blocks with `geom_version` 4 are rejected. |
 
 ## Compatibility practice
 

@@ -44,7 +44,7 @@ ATOM_GROUND_MULTIPLICITY = {
 # Single-bond covalent radii (A, Cordero et al.): the bond length of a new
 # atom in a generated cluster is the sum for the pair. Van der Waals radii
 # (Bondi/Alvarez) define non-bonded clashes. Both are protocol data: the
-# geometry must be identical on every node (GEOM_VERSION 4).
+# geometry must be identical on every node (GEOM_VERSION 5).
 COVALENT_RADIUS = {
     "H": 0.31, "He": 0.28, "Li": 1.28, "Be": 0.96, "B": 0.84, "C": 0.76,
     "N": 0.71, "O": 0.66, "F": 0.57, "Ne": 0.58, "Na": 1.66, "Mg": 1.41,

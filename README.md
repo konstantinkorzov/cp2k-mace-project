@@ -448,7 +448,7 @@ geometry (the master, the worker and block verification use the same code), but 
 float arithmetic (`sqrt`, `pow`, sums) may differ in the last bits across
 architectures. `dft_sha256` includes `geometry`, so a ULP difference would give a
 different `block_id` for "the same" geometry. This is handled like `atom_diameter`:
-every coordinate is truncated to 3 decimals (no rounding), `GEOM_VERSION = 3`.
+every coordinate is truncated to 3 decimals (no rounding), `GEOM_VERSION = 5`.
 Trailing zeros are not needed for numbers - `2.5` and `2.500` are one `double` and one
 canonical JSON entry.
 

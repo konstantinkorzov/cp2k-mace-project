@@ -4822,11 +4822,11 @@ def audit8_tests():
         check("L3: diameter \"0.000\" is not replaced by 2.0", raised)
 
         # ---------- I1: geometry golden vector ----------
-        # GEOM_VERSION 4: the cluster is grown with covalent radii and
-        # species-aware hosts, so the vectors differ from the scattered v3.
+        # GEOM_VERSION 5: grown clusters with jittered bond lengths, so the
+        # vectors differ from both the scattered v3 and the symmetric v4.
         golden = {
-            42: "946d0c47c2bdad15e006681c5797d223906423f4b3a99fa571f763f27b6f37b2",
-            123456789: "8ed0fc184a68499133547f971915c775c33eb11a2a9c27d84283679ec39b3947",
+            42: "b8ce81edd66284643e447af0fc69e947bac903c1b8d702909f2df9386179e061",
+            123456789: "12c98173d574c2f9a18f971079fe5478dcdcecec42c2b6eba7947b99b948a771",
         }
         for seed_val, expect in golden.items():
             coords = structure_generator.generate_for_seed(
@@ -4836,6 +4836,25 @@ def audit8_tests():
                 np.asarray(coords, dtype=np.float64).tobytes()).hexdigest()
             check(f"I1: golden geometry seed={seed_val} unchanged",
                   got == expect, got)
+
+        # ---------- I4: a homonuclear trimer is scalene (GEOM_VERSION 5) ----------
+        # Exact covalent lengths made every Cu3 a perfect equilateral triangle:
+        # maximum symmetry, a degenerate open-shell level, a -0.034 eV alpha gap
+        # and 100-200 OT steps. The generator splits the two bonds to the third
+        # atom by >= 3 %, so the degeneracy is lifted and the SCF converges.
+        cu_cfg = {"atom_diameter": 2.56, "composition": {"Cu": 1}}
+        ratios, bonds = [], []
+        for s in range(1, 11):
+            pts = structure_generator.generate_for_seed(s, 3, 3, cu_cfg)
+            ds = sorted(float(np.linalg.norm(pts[i] - pts[j]))
+                        for i in range(3) for j in range(i + 1, 3))
+            ratios.append(ds[2] / ds[0])
+            bonds.extend(ds)
+        check("I4: every Cu3 triangle is scalene (symmetry broken)",
+              min(ratios) >= 1.02, [round(r, 3) for r in ratios])
+        check("I4: the split stays inside a physical Cu-Cu bond range",
+              2.3 < min(bonds) and max(bonds) < 3.0,
+              (round(min(bonds), 3), round(max(bonds), 3)))
 
         # ---------- I2: coordinates are canonicalised to 1e-3 (truncation) ----------
         c5 = structure_generator.generate_for_seed(
@@ -4854,7 +4873,7 @@ def audit8_tests():
               and structure_generator.canonical_coordinate(2.5) == 2.5,
               (structure_generator.canonical_coordinate(2.5689),
                structure_generator.canonical_coordinate(-2.5689)))
-        # ---------- I3: growth is the protocol rule (GEOM_VERSION 4) ----------
+        # ---------- I3: growth is the protocol rule (GEOM_VERSION 5) ----------
         from dftnet.protocol.geometry import expected_geometry
         al_cfg = {"atom_diameter": 1.8, "composition": {"Al": 2, "O": 3}}
         for n_at in (5, 10):
