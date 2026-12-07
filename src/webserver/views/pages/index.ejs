@@ -625,6 +625,18 @@ function fillDirSelects(dirs) {
 
 function renderMasters(all, alive, external) {
   const box = $('#master-list');
+  // The overview refreshes on a timer and this function rebuilds the cards.
+  // Keep a peer draft and the caret: otherwise the input was recreated empty
+  // while the operator was typing an address.
+  const drafts = {};
+  let focused = null;
+  $$('[data-peer-input]', box).forEach((inp) => {
+    drafts[inp.dataset.peerInput] = inp.value;
+    if (document.activeElement === inp) {
+      focused = { port: inp.dataset.peerInput,
+                  start: inp.selectionStart, end: inp.selectionEnd };
+    }
+  });
   if (!all.length && !(external && external.length)) {
     box.innerHTML = '<span class="muted">' + t('no masters') + '</span>';
     return;
@@ -707,6 +719,14 @@ function renderMasters(all, alive, external) {
     if (!r.ok) alert(r.error);
     refreshOverview();
   }));
+  $$('[data-peer-input]', box).forEach((inp) => {
+    const port = inp.dataset.peerInput;
+    if (drafts[port]) inp.value = drafts[port];
+    if (focused && focused.port === port) {
+      inp.focus();
+      try { inp.setSelectionRange(focused.start, focused.end); } catch (e) { /* not fatal */ }
+    }
+  });
 }
 
 function renderWorkers(all) {

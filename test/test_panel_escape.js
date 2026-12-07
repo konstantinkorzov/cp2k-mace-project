@@ -55,5 +55,15 @@ for (const [label, needle] of forbidden) {
     check('no ' + label, !src.includes(needle), needle);
 }
 
+// The overview timer rebuilds the master cards; a peer draft and the caret
+// must survive that rebuild or the operator cannot type an address.
+check('peer input draft is captured before the rebuild',
+      src.includes("drafts[inp.dataset.peerInput] = inp.value"));
+check('peer input draft is restored after the rebuild',
+      src.includes("if (drafts[port]) inp.value = drafts[port]"));
+check('peer input focus and caret are restored',
+      src.includes("focused = { port: inp.dataset.peerInput") &&
+      src.includes("inp.setSelectionRange(focused.start, focused.end)"));
+
 console.log(failed ? 'FAILED (' + failed + ')' : 'OK');
 process.exit(failed ? 1 : 0);
