@@ -272,12 +272,6 @@
     <div>
       <div class="card">
         <h2><%= T("Start the worker") %></h2>
-        <div class="row">
-          <div>
-            <label><%= T("Process name") %></label>
-            <input type="text" id="w-name" placeholder="<%= T("auto: worker1, worker2...") %>" />
-          </div>
-        </div>
         <p class="muted" style="margin:2px 0 0">
           <%= T("At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.") %>
         </p>
@@ -1075,7 +1069,6 @@ $('#btn-worker-start').addEventListener('click', async () => {
     t('The wallet is not created here: enter the name of an existing wallet and its password.'),
     async (cred) => {
       const r = await api('/api/worker/start', {
-        name: $('#w-name').value.trim() || null,
         wallet: cred.name,
         password: cred.password,
         masters,

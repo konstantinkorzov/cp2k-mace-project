@@ -70,6 +70,8 @@ check('the worker start sends every known master',
       src.includes("const masters = network.map((n) => n.url)"));
 check('the known-master list has no selection checkboxes',
       !src.includes('<input type="checkbox" value="${esc(n.url)}"'));
+check('the worker tab has no process-name field',
+      !src.includes('id="w-name"'));
 
 console.log(failed ? 'FAILED (' + failed + ')' : 'OK');
 process.exit(failed ? 1 : 0);

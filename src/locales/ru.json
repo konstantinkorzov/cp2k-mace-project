@@ -186,8 +186,6 @@
   "Master log": "Лог мастера",
   "Refresh": "Обновить",
   "Start the worker": "Запустить воркера",
-  "Process name": "Имя процесса",
-  "auto: worker1, worker2...": "авто: worker1, worker2…",
   "Master addresses on the network": "Адреса мастеров в сети",
   "The list is built from the masters of this panel and the addresses a master reports (its peers). All known addresses are passed to the worker; it pings them and keeps the live ones according to its settings.": "Список строится из мастеров этой панели и адресов, которые мастер сообщает (его пиры). Все известные адреса уходят воркеру; он пингует их и держит живые по своим настройкам.",
   "Add an address manually": "Добавить адрес вручную",
