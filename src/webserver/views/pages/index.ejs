@@ -1623,8 +1623,9 @@ const CONFIG_META = {
   },
   peers: {
     label: 'Peers (JSON list)',
-    help: 'URLs of other masters for chain sync, for example ' +
-      '["http://127.0.0.1:8001"]. Also --peer and MASTER_PEERS.',
+    help: 'Addresses of other masters for chain sync: host:port, for example ' +
+      '["192.168.1.10:8000"] (http:// is added automatically; a full URL is ' +
+      'accepted too). Also --peer and MASTER_PEERS.',
   },
   verbose_cp2k: {
     label: 'Verbose CP2K log',

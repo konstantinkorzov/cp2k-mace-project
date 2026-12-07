@@ -826,7 +826,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `system` | what we compute: `{"name": "Cu", "composition": {"Cu": 1}, "atom_diameter": 2.0}` - system name (directory `results/<name>`, header field), formula unit and atom diameter (`min_dist = diameter`, `max_dist = 2*diameter`) |
 | `charge` / `multiplicity` | system charge and multiplicity (`multiplicity: 0` - by electron parity, i.e. 1 or 2); the actual value is written to the block `dft.json` - for one element it depends on `n` |
 | `port` | master port when `--port` is not passed (the panel uses it for "auto") |
-| `peers` | list of URLs of other masters |
+| `peers` | addresses of other masters: `host:port` (`http://` is added) or a full URL |
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |

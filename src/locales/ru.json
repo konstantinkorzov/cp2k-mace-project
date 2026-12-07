@@ -411,7 +411,7 @@
   "Total charge of the system (0 = neutral). It is part of the block header.": "Полный заряд системы (0 — нейтральная). Входит в заголовок блока.",
   "Spin multiplicity 2S+1. 0 = let CP2K choose from the electron parity.": "Мультиплетность 2S+1. 0 — CP2K выберет по чётности электронов.",
   "Default master HTTP port when --port is not given; the panel uses it for auto-start.": "Порт HTTP мастера по умолчанию, если --port не задан; панель использует его для автостарта.",
-  "URLs of other masters for chain sync, for example [\"http://127.0.0.1:8001\"]. Also --peer and MASTER_PEERS.": "URL других мастеров для синхронизации цепи, например [\"http://127.0.0.1:8001\"]. Также --peer и MASTER_PEERS.",
+  "Addresses of other masters for chain sync: host:port, for example [\"192.168.1.10:8000\"] (http:// is added automatically; a full URL is accepted too). Also --peer and MASTER_PEERS.": "Адреса других мастеров для синхронизации цепи: host:port, например [\"192.168.1.10:8000\"] (http:// добавляется автоматически, полный URL тоже принимается). Также --peer и MASTER_PEERS.",
   "Print key CP2K output lines in real time.": "Печатать ключевые строки вывода CP2K в реальном времени.",
   "Timeout of one master verification run, seconds. Not a consensus parameter.": "Таймаут одной проверки мастером, секунды. Не консенсусный параметр.",
   "Hard limit on holding a task by a worker, seconds. Must exceed the CP2K timeout.": "Жёсткий лимит удержания задачи воркером, секунды. Должен быть больше таймаута CP2K.",
