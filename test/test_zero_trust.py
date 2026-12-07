@@ -636,7 +636,7 @@ def restart_tests():
               bad.get("status") == "rejected"
               and bad.get("code") == reasons.GEOMETRY_MISMATCH, str(bad))
 
-        # the task returned to the queue - issue it again (new seed -> new geometry)
+        # the task returned to the queue - issue it again (new nonce -> new geometry)
         got = task_routes.get_task(wid, session=sess)
         issued = got["task"]
         good = {"geometry": issued["geometry"],

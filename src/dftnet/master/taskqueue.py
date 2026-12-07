@@ -64,11 +64,14 @@ def stage_at_height(height: int, cfg) -> dict:
 
 
 def task_seed(task_index: int) -> int:
-    """Reference number of the structure generator: start time + task number.
+    """Reference number for the DATASET split - it does not build the geometry.
 
-    Not a constant: structures of one size must not repeat between master runs.
-    The value goes to the worker in the task and is written into the block, so the
-    frame is reproducible: the same seed gives the same geometry.
+    The MACE pipeline groups frames by this value (written to dft.json as
+    `geometry_seed`) so that near-duplicates of one minimum cannot leak into the
+    validation set. The structure is built at issue time from the chain head and
+    a fresh nonce: seed = H(prev_id || nonce), see master/geometry.py. A task
+    that comes back gets another nonce and another structure, while this number
+    stays with the task record. Its old docstring claimed the opposite.
     """
     return int((time.time_ns() ^ (task_index * 0x9E3779B1)) % (2 ** 31))
 
@@ -89,7 +92,9 @@ def tasks_for_stage(stage: dict, run_tag: str, start_index: int = 0,
         "task_index": start_index + i,
         "n_atoms": n_atoms,
         "dim": int(DIM_CYCLE[(start_index + i) % len(DIM_CYCLE)]),
-        # generation seed: the master builds the task geometry from it
+        # dataset split seed (dft.json: geometry_seed) - NOT the geometry:
+        # issue_geometry() builds the structure from H(prev_id, nonce) with a
+        # fresh 64-bit nonce on every issue
         "seed": seed_fn(start_index + i),
         "attempts": 0,
     } for i in range(count)]

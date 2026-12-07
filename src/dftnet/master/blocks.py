@@ -143,8 +143,10 @@ def dft_payload(verdict: dict, payload: dict, cfg: dict,
         # whether the geometry was checked against the master issue (template mode only)
         "geometry_verified": bool(verdict.get("geometry_verified")),
         "geometry_policy": verdict.get("geometry_policy"),
-        # The master's seed, not the worker's payload: the seed decides the
-        # MACE train/valid split, so a worker must not choose it (A-06).
+        # The master's seed, not the worker's payload: it decides the MACE
+        # train/valid split, so a worker must not choose it (A-06). The name is
+        # historical - the GEOMETRY seed is H(prev_id, nonce) in the block
+        # header, not this value.
         "geometry_seed": seed,
         # generation parameter (not consensus): needed to reproduce the sample
         "atom_diameter": cfg.get("atom_diameter"),
