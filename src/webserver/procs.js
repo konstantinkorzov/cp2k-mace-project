@@ -23,6 +23,7 @@ const path = require('path');
 const net = require('net');
 const http = require('http');
 const { spawn } = require('child_process');
+const pidstate = require('./pidstate');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOG_DIR = path.join(ROOT, 'logs', 'processes');
@@ -34,13 +35,9 @@ const processes = new Map(); // id -> record
 let counter = 0;
 
 function isAlive(pid) {
-    if (!pid || !Number.isInteger(pid)) return false;
-    try {
-        process.kill(pid, 0);
-        return true;
-    } catch (e) {
-        return false;
-    }
+    // Zombies count as dead (see pidstate.js): kill(pid, 0) says "alive",
+    // but a zombie cannot be stopped - only its parent can reap it.
+    return pidstate.alive(pid);
 }
 
 function portFree(port) {
@@ -480,7 +477,13 @@ function find(id) {
 function stop(id, signal = 'SIGTERM') {
     const rec = find(id);
     if (!rec) throw new Error('process not found');
-    if (!isAlive(rec.pid)) throw new Error('process has already exited');
+    if (!isAlive(rec.pid)) {
+        // Already dead (often a zombie left by PID 1): there is nothing to
+        // signal, so forget the record and let the panel drop the row.
+        processes.delete(rec.id);
+        saveRegistry();
+        return Object.assign(publicRecord(rec), { alive: false });
+    }
     try { process.kill(rec.pid, signal); } catch (e) { /* already gone */ }
     setTimeout(() => {
         if (isAlive(rec.pid)) {

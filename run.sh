@@ -280,7 +280,12 @@ if [[ "$ROLE" == "worker" ]]; then
     fi
 fi
 
-docker run $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
+# --init: PID 1 must reap orphans. Without it PID 1 is `sleep infinity`,
+# which never calls wait(), so every process orphaned by a panel restart
+# stays a zombie for ever - `ps` fills with defunct node/git/python3/cp2k,
+# and the panel shows a killed worker as running (a zombie cannot be
+# stopped, only reaped). Takes effect when the container is recreated.
+docker run --init $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     --add-host=host.docker.internal:host-gateway \
     -e MASTER_HOST="$MASTER_HOST" \
     -e WEBUI_TLS_SAN="${WEBUI_TLS_SAN:-}" \

@@ -278,6 +278,22 @@ def step_offline_tests():
         step(name, "PASS" if rc == 0 else "FAIL",
              f"code {rc}, {time.time() - t0:.1f} s")
 
+    # A zombie must not look alive to the panel (its Stop button cannot kill
+    # one). Node test: process.kill(pid, 0) is true for zombies too.
+    node_test = os.path.join(TEST, "test_pidstate.js")
+    if not os.path.exists(node_test):
+        step("test_pidstate.js", "SKIP", "file not found")
+    elif not shutil.which("node"):
+        step("test_pidstate.js", "SKIP", "node not found")
+    else:
+        t0 = time.time()
+        rc, out = run_cmd(["node", node_test], timeout=60, cwd=ROOT)
+        tail = [ln for ln in out.splitlines() if ln.strip()][-6:]
+        for ln in tail:
+            print(f"  | {ln}")
+        step("test_pidstate.js", "PASS" if rc == 0 else "FAIL",
+             f"code {rc}, {time.time() - t0:.1f} s")
+
 
 def step_props_parsers():
     """
