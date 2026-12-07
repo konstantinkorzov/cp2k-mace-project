@@ -522,6 +522,13 @@ async function api(url, body) {
   try {
     const r = await fetch(url, opts);
     const data = await r.json();
+    if (r.status === 401) {
+      // The panel's sessions live in its memory: after a panel restart (or a
+      // session that simply expired) the open tab keeps drawing the last known
+      // state and every button silently does nothing - the operator pressed
+      // Stop and nothing happened. Go back to the login form instead.
+      location.href = '/login';
+    }
     return data;
   } catch (e) {
     return { ok: false, error: String(e) };
