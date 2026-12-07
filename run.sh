@@ -2,27 +2,27 @@
 set -euo pipefail
 
 # ==========================================
-# Параметры по умолчанию
+# Defaults
 # ==========================================
 MODE="cpu"               # cpu | gpu
-RUN_MODE="interactive" # interactive | detached
-ROLE="shell"           # shell | worker
-PULL_IMAGE="true"      # true | false
-PRUNE_OLD="false"      # true | false
+RUN_MODE="interactive"   # interactive | detached
+ROLE="shell"             # shell | worker
+PULL_IMAGE="true"        # true | false
+PRUNE_OLD="false"        # true | false
 
 IMAGE_CPU="ghcr.io/konstantinkorzov/cp2k-mace:latest-cpu"
 IMAGE_GPU="ghcr.io/konstantinkorzov/cp2k-mace:latest-gpu"
 
-# Порты хоста по умолчанию
+# Host ports
 HOST_PORT_8443="8443"
 HOST_PORT_8000="8000"
 MASTER_HOST="host.docker.internal"
 
-# Суффикс / Имя контейнера по умолчанию
+# Optional suffix or full name for the container
 CUSTOM_NAME=""
 
 # ==========================================
-# Разбор аргументов командной строки
+# Command line
 # ==========================================
 usage() {
     echo "Usage: $0 [--cpu|--gpu] [--detach|-d] [--worker|-w] [--name|-n NAME] [--port PORT1] [--port2 PORT2] [--master-host HOST] [--no-pull] [--prune]"
@@ -89,18 +89,21 @@ while [[ $# -gt 0 ]]; do
 done
 
 # ==========================================
-# Директория проекта
+# Project directory
 # ==========================================
 # A worker node never starts a master, even if the host env has the password.
 if [[ "$ROLE" == "worker" ]]; then
     MASTER_PASSWORD=""
+    if [[ -z "${WORKER_MASTERS:-}" ]]; then
+        WORKER_MASTERS="http://$MASTER_HOST:$HOST_PORT_8000"
+    fi
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 # ==========================================
-# 1. Проверка и установка Docker
+# 1. Docker check and install
 # ==========================================
 install_docker() {
     echo ">>> Docker not found. Installing manually for Ubuntu..."
@@ -154,7 +157,7 @@ if ! docker_accessible; then
 fi
 
 # ==========================================
-# 2. Настройка NVIDIA Toolkit (только для GPU)
+# 2. NVIDIA toolkit (GPU only)
 # ==========================================
 install_nvidia_toolkit() {
     echo ">>> Installing NVIDIA Container Toolkit..."
@@ -203,7 +206,7 @@ if [[ "$MODE" == "gpu" ]]; then
 fi
 
 # ==========================================
-# 3. Определение имени контейнера и образа
+# 3. Container and image name
 # ==========================================
 if [[ -n "$CUSTOM_NAME" ]]; then
     CONTAINER_NAME="cp2k-mace-${MODE}-${CUSTOM_NAME}"
@@ -217,7 +220,7 @@ if [[ "$MODE" == "gpu" ]]; then
 fi
 
 # ==========================================
-# 4. Обновление образа из реестра
+# 4. Pull the image
 # ==========================================
 if [[ "$PULL_IMAGE" == "true" ]]; then
     echo ">>> Pulling latest image '$IMAGE_TO_RUN'..."
@@ -227,12 +230,12 @@ else
 fi
 
 # ==========================================
-# 5. Запуск контейнера
+# 5. Start the container
 # ==========================================
 echo ">>> Starting container '$CONTAINER_NAME' in $MODE mode ($RUN_MODE)..."
 echo ">>> Ports: ${PANEL_BIND:-0.0.0.0}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
-echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} — доступна по сети (PANEL_BIND=127.0.0.1 оставит только локально)."
-echo ">>> Admin password: results/webui_admin_password.txt (0600), в лог не пишется."
+echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} - reachable on the network (PANEL_BIND=127.0.0.1 keeps it local only)."
+echo ">>> Admin password: results/webui_admin_password.txt (0600), not written to the log."
 if [[ -n "${MASTER_PASSWORD:-}" ]]; then
     echo ">>> Master: wallet ${MASTER_WALLET:-master} on host port $HOST_PORT_8000 (created if missing)."
 fi
@@ -261,7 +264,7 @@ else
     CONTAINER_CMD="bash"
 fi
 
-# Удаляем старый контейнер с таким же именем, если он был
+# Remove an old container with the same name.
 if docker ps -a --format '{{.Names}}' | grep -q "^${CONTAINER_NAME}$"; then
     echo ">>> Removing existing container $CONTAINER_NAME..."
     docker rm -f "$CONTAINER_NAME" >/dev/null
@@ -276,13 +279,6 @@ fi
 # password into the host `ps`. The file is read when the container is created
 # and removed right after. docker inspect still shows the container env - the
 # same as for any env-file; do not share the daemon with untrusted users.
-if [[ "$ROLE" == "worker" ]]; then
-    # a worker node does not start a master, even if the host env has one
-    MASTER_PASSWORD=""
-    if [[ -z "${WORKER_MASTERS:-}" ]]; then
-        WORKER_MASTERS="http://$MASTER_HOST:$HOST_PORT_8000"
-    fi
-fi
 NODE_ENV_FILE=""
 ENV_FILE_FLAG=""
 for var in MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
