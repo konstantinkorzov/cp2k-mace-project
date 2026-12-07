@@ -58,7 +58,9 @@ def parse_wfn_header(path: str) -> dict:
     Syntactic parse of the submitted -RESTART.wfn WITHOUT running CP2K.
 
     Gives: nspin, nao (number of AO functions) and the matrix column count
-    (= nspin * n_occ). Changing element, basis, potential with another q or the
+    (= the sum of the per-spin occupied orbitals: 22 for Cu2, 33 for the
+    33-electron Cu3, where nspin * n_occ would say 34). Changing element,
+    basis, potential with another q or the
     atom count changes nao, hence the file size and structure.
 
     nao comes from the record header (checked against nao from the master CP2K log),

@@ -9,7 +9,8 @@ The master does NOT trust worker numbers:
     3. one CP2K run FROM this state in the MASTER task: element, pseudopotential,
        basis, cell, functional and geometry from the master config;
     4. cross-check: restart was read (no incompatibility warnings), file nao ==
-       master system nao, columns == nspin x n_occ, the state converges in
+       master system nao, columns == the sum of the per-spin occupied orbitals
+       (33 for Cu3: 17 + 16, not nspin x n_occ), the state converges in
        RESTART_VERIFY_SCF steps;
     5. E, forces, gap, mag - from the master run (worker numbers are telemetry).
 

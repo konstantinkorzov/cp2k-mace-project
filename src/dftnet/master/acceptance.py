@@ -219,9 +219,19 @@ def restart_consistency(head: dict, info: dict, nspin: int,
         return trf("file nao ({file}) != master system nao ({system})",
                    file=head["nao"], system=info["nao"])
     n_occ = info.get("n_occ")
-    if n_occ and head["columns"] not in (n_occ, n_occ * nspin):
-        return trf("columns {columns}, expected {occ} or {occ_spin}",
-                   columns=head["columns"], occ=n_occ, occ_spin=n_occ * nspin)
+    if n_occ:
+        expected = {n_occ}
+        if info.get("n_occ_sum"):
+            # UKS: one wfn column per spin orbital. 33 electrons -> 17 + 16 =
+            # 33 columns; nspin * n_occ (= 34) is right only for an even count
+            # and rejected every Cu3 state.
+            expected.add(int(info["n_occ_sum"]))
+        elif nspin:
+            expected.add(n_occ * nspin)
+        if head["columns"] not in expected:
+            want = " or ".join(str(v) for v in sorted(expected))
+            return trf("columns {columns}, expected {expected}",
+                       columns=head["columns"], expected=want)
     return None
 
 

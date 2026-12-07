@@ -16,6 +16,33 @@ import time
 from .cp2k_input import _num
 
 
+# Divergence detector. The residual must have GROWN and STAYED GROWN for
+# SCF_CONFIRM_STEPS consecutive steps. A lone spike after a flat plateau is OT
+# switching its step while the energy keeps improving, not divergence: killing
+# there threw away ten minutes of a Cu3 run (t00010, 2026-12-07, residual
+# 8.41e-06 -> 1.24e-04 in one step, E still going down).
+SCF_STALL_WINDOW = 10
+SCF_GROWTH_FACTOR = 2.0
+SCF_CONFIRM_STEPS = 3
+
+
+def scf_diverged(history) -> bool:
+    """Residual moved away from its level instead of oscillating around it.
+
+    base is the residual SCF_STALL_WINDOW steps back; divergence means the last
+    SCF_CONFIRM_STEPS values are all above base * SCF_GROWTH_FACTOR. A single
+    spike (or a spike followed by a return) does not count, a flat tail does
+    not count either - max_scf/timeout bound those runs.
+    """
+    if len(history) <= SCF_STALL_WINDOW:
+        return False
+    base = history[-SCF_STALL_WINDOW - 1]
+    if base <= 0:
+        return False
+    tail = history[-SCF_CONFIRM_STEPS:]
+    return all(v > base * SCF_GROWTH_FACTOR for v in tail)
+
+
 def _cpu_count() -> int:
     try:
         return len(os.sched_getaffinity(0))
@@ -211,7 +238,6 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
         scf_header_shown = False
 
         scf_convergence_history = []
-        MAX_STALLED_STEPS = 10
         last_lines = []
 
         try:
@@ -248,20 +274,22 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                                    f"{change:+10.2e} {time_s:6.1f}")
                         last_print = time.time()
 
-                    if len(scf_convergence_history) > MAX_STALLED_STEPS:
-                        base = scf_convergence_history[-MAX_STALLED_STEPS - 1]
-                        recent = scf_convergence_history[-MAX_STALLED_STEPS:]
-                        # A flat tail (OT/DIIS oscillating around the target) is
-                        # NOT divergence: the energy is stable and max_scf/timeout
-                        # must stop it. Kill only when the residual has grown.
-                        if base > 0 and min(recent) >= base and max(recent) > base * 2.0:
-                            _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step} "
-                                       f"(residual grew from {base:.2e} to "
-                                       f"{max(recent):.2e}). Killing CP2K.")
-                            if kill_info is not None:
-                                kill_info["diverged"] = True
-                            _kill_and_reap(proc)
-                            return (True, -1)
+                    # A flat tail (OT/DIIS oscillating around the target) is
+                    # NOT divergence: the energy is stable and max_scf/timeout
+                    # must stop it. Kill only when the residual grew and stayed
+                    # grown - see scf_diverged().
+                    if scf_diverged(scf_convergence_history):
+                        base = scf_convergence_history[-SCF_STALL_WINDOW - 1]
+                        recent = scf_convergence_history[-SCF_STALL_WINDOW:]
+                        _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step} "
+                                   f"(residual stayed above "
+                                   f"{SCF_GROWTH_FACTOR:g}x for {SCF_CONFIRM_STEPS} "
+                                   f"steps: {base:.2e} -> {max(recent):.2e}). "
+                                   f"Killing CP2K.")
+                        if kill_info is not None:
+                            kill_info["diverged"] = True
+                        _kill_and_reap(proc)
+                        return (True, -1)
 
                 if time.time() - last_print > 60:
                     elapsed = int(time.time() - start_time)

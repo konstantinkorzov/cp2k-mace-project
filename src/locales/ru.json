@@ -77,7 +77,7 @@
   "nao={nao} does not match {element}x{n} (expected {expected})": "nao={nao} не соответствует {element}×{n} (ожидалось {expected})",
   "state not accepted": "состояние не принято",
   "file nao ({file}) != master system nao ({system})": "nao файла ({file}) != nao системы мастера ({system})",
-  "columns {columns}, expected {occ} or {occ_spin}": "столбцов {columns}, ожидалось {occ} или {occ_spin}",
+  "columns {columns}, expected {expected}": "столбцов {columns}, ожидалось {expected}",
   "could not catch up with the chain": "не удалось догнать цепочку",
   "no verified state file": "нет проверенного файла состояния",
   "the block state does not match the verified one": "состояние блока не совпадает с проверенным",

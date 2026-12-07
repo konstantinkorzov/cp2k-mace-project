@@ -199,7 +199,16 @@ def parse_magnetic_moment(outfile: str):
 
 
 def parse_cp2k_system_info(log_path: str) -> dict:
-    """Authoritative expectations from the CP2K log: nao, nMO, occupied orbitals, electrons."""
+    """Authoritative expectations from the CP2K log: nao, nMO, occupied orbitals, electrons.
+
+    With UKS the log prints one block per spin ("Spin 1", "Spin 2") and for an
+    odd electron count the blocks differ: 33 electrons -> 17 + 16 occupied
+    orbitals. The wavefunction stores one column per spin orbital, so the column
+    count is their SUM, not nspin * n_occ (that product is right only for an
+    even count and rejected every Cu3 state). The per-spin values are returned
+    as n_occ_all, their sum as n_occ_sum; the first values keep the old names
+    for the callers that need a single number.
+    """
     pats = {
         "nao": r"Number of orbital functions\s*:?\s*(\d+)",
         "nmo": r"Number of molecular orbitals\s*:?\s*(\d+)",
@@ -208,16 +217,37 @@ def parse_cp2k_system_info(log_path: str) -> dict:
         "nspin": r"Number of spin channels\s*:?\s*(\d+)",
     }
     info = {}
+    per_spin: dict[int, dict] = {}
+    spin = None
     if not os.path.exists(log_path):
         return info
+    spin_re = re.compile(r"^\s*Spin\s+(\d+)\s*$")
     with open(log_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
+            m = spin_re.match(line)
+            if m:
+                spin = int(m.group(1))
+                per_spin.setdefault(spin, {})
+                continue
             for key, pat in pats.items():
-                if key in info:
-                    continue
                 m = re.search(pat, line, re.IGNORECASE)
-                if m:
-                    info[key] = int(m.group(1))
+                if not m:
+                    continue
+                value = int(m.group(1))
+                if key not in info:
+                    info[key] = value
+                if key in ("n_occ", "nelec") and spin is not None:
+                    # first value per spin wins: a repeated SCF header must
+                    # not inflate the sum
+                    per_spin[spin].setdefault(key, value)
+    occ = [per_spin[s]["n_occ"] for s in sorted(per_spin) if "n_occ" in per_spin[s]]
+    if len(occ) > 1:
+        info["n_occ_all"] = occ
+        info["n_occ_sum"] = sum(occ)
+    elec = [per_spin[s]["nelec"] for s in sorted(per_spin) if "nelec" in per_spin[s]]
+    if len(elec) > 1:
+        info["nelec_all"] = elec
+        info["nelec_sum"] = sum(elec)
     return info
 
 

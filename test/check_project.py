@@ -263,6 +263,8 @@ def step_offline_tests():
                           ("test_audit_fixes.py", 120),
                           ("test_audit_repro.py", 120),
                           ("test_reasons.py", 120),
+                          ("test_state_columns.py", 60),
+                          ("test_scf_divergence.py", 60),
                           ("test_chain_cli.py", 120),
                           ("test_password_flag.py", 60),
                           ("test_locks.py", 60)):
