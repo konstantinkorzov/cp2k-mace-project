@@ -1,0 +1,59 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * The panel draws numbers, names and URLs that come from other nodes
+ * (heights, peers, fork tips). Every one of them must go through esc() before
+ * it lands in HTML: a hostile master can choose its own name, peer list or
+ * branch metadata. This test pins the escaped forms, so a later UI edit that
+ * drops esc() fails here instead of in a browser (audit 2026-12-07, top-5 #5).
+ *
+ *   node test/test_panel_escape.js
+ */
+
+const fs = require('fs');
+
+const FILE = '/workspace/src/webserver/views/pages/index.ejs';
+const src = fs.readFileSync(FILE, 'utf8');
+
+let failed = 0;
+
+function check(name, cond, detail) {
+    if (cond) {
+        console.log('  PASS ' + name);
+    } else {
+        failed += 1;
+        console.log('  FAIL ' + name + (detail ? ' - ' + detail : ''));
+    }
+}
+
+// The escaping helper must exist and be the single HTML escaper.
+check('esc() is defined', /function esc\(/.test(src));
+
+const required = [
+    ['worker master list shows an escaped address', '${esc(shortUrl(n.url))}'],
+    ['process name is escaped', '${esc(p.name)}'],
+    ['external master address is escaped', '${esc(shortUrl(e.url))}'],
+    ['master peer chip is escaped', '${esc(shortUrl(u))}'],
+    ['fork peer is escaped', "${esc(b.peer || '')}"],
+    ['network source is escaped', '${esc(n.source'],
+];
+for (const [label, needle] of required) {
+    check(label, src.includes(needle), needle);
+}
+
+// Raw interpolations of foreign values in HTML context are the bug this test
+// exists for.
+const forbidden = [
+    ['a raw network url', '${n.url}'],
+    ['a raw process name', '${p.name}'],
+    ['a raw external url', '${e.url}'],
+    ['a raw fork peer', '${b.peer}'],
+    ['a raw peer chip', '<span class="chip">${u}</span>'],
+];
+for (const [label, needle] of forbidden) {
+    check('no ' + label, !src.includes(needle), needle);
+}
+
+console.log(failed ? 'FAILED (' + failed + ')' : 'OK');
+process.exit(failed ? 1 : 0);
