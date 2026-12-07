@@ -6559,7 +6559,7 @@ def gossip_tests():
 
             @staticmethod
             def json():
-                return {"element": "Cu"}
+                return {"element": "Cu", "height": 1}
 
         old_get = peer_http.get
         old_bad = dict(bad_peers)
@@ -6567,16 +6567,25 @@ def gossip_tests():
         app_cfg["peers"] = ["http://a:8000", "http://b:8000"]
         peers.app_peers().clear()
         bad_peers.clear()
+        old_local = peer_loop.local_height
+        old_wake = peer_loop.wake_push
+        woken = []
+        peer_loop.local_height = lambda: 5
+        peer_loop.wake_push = lambda: woken.append(True)
         try:
             res = peer_loop.ping_peers()
         finally:
             peer_http.get = old_get
             bad_peers.update(old_bad)
+            peer_loop.local_height = old_local
+            peer_loop.wake_push = old_wake
         check("gossip: the ping marks live peers",
               res["alive"] == 2
               and set(peer_loop.alive_peers()) == {"http://a:8000",
                                                "http://b:8000"},
               (res, peer_loop.alive_peers()))
+        check("gossip: a behind peer wakes push",
+              res.get("behind") == 2 and bool(woken), res)
 
         # worker: ping + get_masters
         class _Resp:

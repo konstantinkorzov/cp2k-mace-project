@@ -58,7 +58,9 @@ class PeerLoop:
                  secure: Any, sync_one: Callable[[str], dict],
                  bad_peer: Callable[[str, str], None],
                  persist_peers: Callable[[list[str]], None],
-                 liveness: Any = None, bad_peers: Any = None) -> None:
+                 liveness: Any = None, bad_peers: Any = None,
+                 local_height: Callable[[], int] | None = None,
+                 wake_push: Callable[[], None] | None = None) -> None:
         self.cfg = cfg
         self.client = client
         self.secure = secure
@@ -67,6 +69,11 @@ class PeerLoop:
         self.persist_peers = persist_peers
         self.liveness = liveness if liveness is not None else peer_liveness.app_peers()
         self.bad_peers = bad_peers if bad_peers is not None else app_bad_peers()
+        # The ping is also a height probe: local_height() tells whether a peer
+        # is behind (push) or ahead (pull). Both callbacks are optional so a
+        # liveness-only test can build the loop without a chain.
+        self.local_height = local_height
+        self.wake_push = wake_push
         self._gossip_lock = threading.Lock()
         self._worker_gossip_hits: list[float] = []
         self._announce_lock = threading.Lock()
@@ -114,35 +121,72 @@ class PeerLoop:
             except Exception:  # noqa: BLE001
                 pass
 
+    def _local_height(self) -> int | None:
+        if self.local_height is None:
+            return None
+        try:
+            return int(self.local_height())
+        except Exception:  # noqa: BLE001
+            return None
+
     def ping_peers(self) -> dict:
-        """Pings known masters in parallel and reorders the list."""
+        """Pings known masters in parallel, reorders them and compares heights.
+
+        The ping response IS the peer's chain height. A peer behind is woken for
+        push; a peer ahead starts the regular pull catch-up. This is what makes
+        a newly found block reach a server without waiting for another wake.
+        """
         now = time.time()
         peers = [p for p in (self.cfg.get("peers") or [])
                  if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
         if not peers:
-            return {"alive": 0, "total": 0}
+            return {"alive": 0, "total": 0, "local_height": self._local_height()}
+        local = self._local_height()
 
         def _one(peer):
             try:
+                # Send our height too: it costs nothing and the other side can
+                # use it just as we use the height in the response.
+                params = {"height": local} if local is not None else None
                 r = peer_http.get(f"{peer}/chain/height", timeout=5,
-                                  client=self.client())
-                if r.status_code == 200 and \
-                        (r.json() or {}).get("element") == self.cfg["element"]:
-                    return peer, True
+                                  params=params, client=self.client())
+                if r.status_code == 200:
+                    info = r.json() or {}
+                    if info.get("element") == self.cfg["element"]:
+                        try:
+                            return peer, True, int(info.get("height", 0))
+                        except (TypeError, ValueError):
+                            return peer, True, None
             except Exception:  # noqa: BLE001
                 pass
-            return peer, False
+            return peer, False, None
 
-        ok = 0
+        ok = ahead = behind = 0
         with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
-            for peer, alive in ex.map(_one, peers):
+            for peer, alive, height in ex.map(_one, peers):
                 if alive:
                     self.mark_ok(peer)
                     ok += 1
+                    if local is not None and height is not None:
+                        if height > local:
+                            ahead += 1
+                        elif height < local:
+                            behind += 1
                 else:
                     self.mark_fail(peer)
         self.order_peers()
-        return {"alive": ok, "total": len(peers)}
+        if ahead:
+            # A peer is ahead: the existing single-flight catch-up pulls it.
+            self.start_sync("peer-height")
+        if behind and self.wake_push is not None:
+            # We are ahead: push the missing blocks now, not on the next block.
+            try:
+                self.wake_push()
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Peer] push wake: {e}", event="peer.push_wake",
+                          level="warn")
+        return {"alive": ok, "total": len(peers), "local_height": local,
+                "ahead": ahead, "behind": behind}
 
     def ping_loop(self, interval: int = PEER_PING_INTERVAL) -> None:
         """Background: ping the peers and keep the liveness history fresh."""
@@ -150,8 +194,12 @@ class PeerLoop:
             time.sleep(interval)
             try:
                 res = self.ping_peers()
-                log.event(f"[Peer] ping: alive {res['alive']}/{res['total']}",
-                          event="peer.ping", level="info")
+                h = res.get("local_height")
+                log.event(
+                    f"[Peer] ping: alive {res['alive']}/{res['total']}, "
+                    f"height {h if h is not None else '-'}, "
+                    f"ahead {res.get('ahead', 0)}, behind {res.get('behind', 0)}",
+                    event="peer.ping", level="info")
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Peer] ping error: {e}", event="peer.ping_error",
                           level="warn")

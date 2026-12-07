@@ -110,6 +110,8 @@ def push_blocks(peer: str, *, element: str, local_height: int,
         if not data:
             return {"ok": False, "pushed": pushed,
                     "reason": f"block {seq} is not readable"}
+        log.event(f"[Push] {peer}: sending block {seq}...",
+                  event="push.sending", peer=peer, seq=seq)
         try:
             res = post_bundle(peer, seq, data)
         except Exception as e:  # noqa: BLE001

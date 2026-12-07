@@ -952,7 +952,8 @@ def sync_from_peer(peer: str) -> dict:
 # who to quarantine.
 PEER_LOOP = peerloop.app_loop(
     cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
-    bad_peer=_bad_peer, persist_peers=_persist_peers)
+    bad_peer=_bad_peer, persist_peers=_persist_peers,
+    local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake())
 
 
 # Push sync: send our blocks to peers that are behind (see dftnet.master.push).
