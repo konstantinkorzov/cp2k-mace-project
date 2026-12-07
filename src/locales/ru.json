@@ -489,5 +489,6 @@
   "Master is running - settings are locked; stop it to change them.": "Мастер запущен — настройки заблокированы; остановите его, чтобы изменить.",
   "locked while the master runs": "недоступно, пока мастер запущен",
   "Worker is running - settings are locked; stop it to change them.": "Воркер запущен — настройки заблокированы; остановите его, чтобы изменить.",
-  "locked while the worker runs": "недоступно, пока воркер запущен"
+  "locked while the worker runs": "недоступно, пока воркер запущен",
+  "restored - can be stopped here": "восстановлен — можно остановить здесь"
 }

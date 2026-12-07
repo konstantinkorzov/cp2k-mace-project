@@ -26,7 +26,9 @@ const { spawn } = require('child_process');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOG_DIR = path.join(ROOT, 'logs', 'processes');
+const REGISTRY = path.join(ROOT, 'results', 'panel_processes.json');
 fs.mkdirSync(LOG_DIR, { recursive: true });
+fs.mkdirSync(path.dirname(REGISTRY), { recursive: true });
 
 const processes = new Map(); // id -> record
 let counter = 0;
@@ -134,13 +136,16 @@ function start(rec, cmd, args, extraEnv) {
         rec.exitCode = code;
         rec.signal = signal;
         rec.endedAt = Date.now();
+        saveRegistry();
     });
     child.on('error', (err) => {
         rec.error = String(err);
         rec.endedAt = Date.now();
+        saveRegistry();
     });
 
     processes.set(rec.id, rec);
+    saveRegistry();
     return rec;
 }
 
@@ -188,6 +193,172 @@ function addRecord(kind, name) {
         kind,
         name,
     };
+}
+
+// ---------- persistence: the panel survives its own restart ----------
+
+function procCmdline(pid) {
+    // The command line of a live process (argv), or null when /proc is absent.
+    try {
+        return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean);
+    } catch (e) {
+        return null;
+    }
+}
+
+function argValue(argv, flag) {
+    const i = argv.indexOf(flag);
+    return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+}
+
+function argList(argv, flag) {
+    const out = [];
+    for (let i = 0; i < argv.length - 1; i += 1) {
+        if (argv[i] === flag) out.push(argv[i + 1]);
+    }
+    return out;
+}
+
+function matchesProcess(pid, kind, rec) {
+    const argv = procCmdline(pid);
+    if (!argv) return true;   // no /proc: PID liveness is all we have
+    const script = {
+        master: 'src/master/main.py',
+        worker: 'src/worker/worker.py',
+        mace: 'mace_pipeline/run_mace.py',
+    }[kind];
+    if (!script || !argv.join(' ').includes(script)) return false;
+    if (kind === 'master' && rec.port) {
+        return argValue(argv, '--port') === String(rec.port);
+    }
+    if (kind === 'worker' && rec.name) {
+        return argValue(argv, '--name') === String(rec.name);
+    }
+    return true;
+}
+
+function bumpCounter(id) {
+    const m = /-(\d+)$/.exec(String(id));
+    if (m) counter = Math.max(counter, parseInt(m[1], 10));
+}
+
+/** The panel log of a process, recognised by what its start line contains. */
+function guessLog(needles) {
+    const parts = (needles || []).filter(Boolean);
+    if (!parts.length) return null;
+    let best = null;
+    try {
+        for (const name of fs.readdirSync(LOG_DIR)) {
+            if (!name.endsWith('.log')) continue;
+            const file = path.join(LOG_DIR, name);
+            let text = '';
+            try {
+                const fd = fs.openSync(file, 'r');
+                const buf = Buffer.alloc(4096);
+                const n = fs.readSync(fd, buf, 0, buf.length, 0);
+                fs.closeSync(fd);
+                text = buf.slice(0, n).toString('utf8');
+            } catch (e) { continue; }
+            if (!parts.every((p) => text.includes(p))) continue;
+            const st = fs.statSync(file);
+            if (!best || st.mtimeMs > best.mtime) {
+                best = { file, mtime: st.mtimeMs, name };
+            }
+        }
+    } catch (e) { /* no log directory */ }
+    return best;
+}
+
+/** Processes of this project that /proc shows but the registry does not. */
+function scanKnownProcesses() {
+    const out = [];
+    let names = [];
+    try { names = fs.readdirSync('/proc'); } catch (e) { return out; }
+    for (const name of names) {
+        if (!/^\d+$/.test(name)) continue;
+        const pid = Number(name);
+        if (pid === process.pid) continue;
+        const argv = procCmdline(pid);
+        if (!argv || !argv.length) continue;
+        const line = argv.join(' ');
+        let kind = null;
+        if (line.includes('src/master/main.py')) kind = 'master';
+        else if (line.includes('src/worker/worker.py')) kind = 'worker';
+        else if (line.includes('mace_pipeline/run_mace.py')) kind = 'mace';
+        if (!kind) continue;
+        const rec = {
+            kind, pid, adopted: true, wallet: argValue(argv, '--wallet'),
+            masters: [], peers: [], startedAt: Date.now(),
+        };
+        if (kind === 'master') {
+            const port = parseInt(argValue(argv, '--port'), 10);
+            rec.port = Number.isInteger(port) ? port : null;
+            rec.dir = argValue(argv, '--results-dir');
+            rec.name = `master${rec.port ? ' :' + rec.port : ''}`;
+            rec.peers = argList(argv, '--peer');
+        } else if (kind === 'worker') {
+            rec.name = argValue(argv, '--name') || `worker ${pid}`;
+            rec.masters = argList(argv, '--master');
+        } else {
+            rec.name = 'MACE ' + (argValue(argv, '--element') || '');
+            rec.args = argv.slice(argv.indexOf('mace_pipeline/run_mace.py') + 1);
+        }
+        const log = guessLog(kind === 'master'
+            ? ['src/master/main.py', rec.port ? `--port ${rec.port}` : '']
+            : kind === 'worker'
+                ? ['src/worker/worker.py', `--name ${rec.name}`]
+                : ['mace_pipeline/run_mace.py']);
+        rec.id = log ? path.basename(log.name, '.log') : `${kind}-r${pid}`;
+        rec.logFile = log ? log.file : path.join(LOG_DIR, rec.id + '.log');
+        out.push(rec);
+    }
+    return out;
+}
+
+function saveRegistry() {
+    const data = [];
+    for (const rec of processes.values()) {
+        if (!rec.pid || !isAlive(rec.pid)) continue;
+        data.push({
+            id: rec.id, kind: rec.kind, name: rec.name, pid: rec.pid,
+            port: rec.port || null, dir: rec.dir || null,
+            masters: rec.masters || [], peers: rec.peers || [],
+            wallet: rec.wallet || null, verbose: rec.verbose,
+            args: rec.args || null, startedAt: rec.startedAt || null,
+            logFile: rec.logFile || null,
+        });
+    }
+    try {
+        const tmp = REGISTRY + '.tmp';
+        fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+        fs.renameSync(tmp, REGISTRY);
+    } catch (e) { /* the panel must run even if the registry cannot be written */ }
+}
+
+function restoreProcesses() {
+    let saved = [];
+    try {
+        saved = JSON.parse(fs.readFileSync(REGISTRY, 'utf8'));
+    } catch (e) {
+        saved = [];
+    }
+    if (!Array.isArray(saved)) saved = [];
+    for (const rec of saved) {
+        if (!rec || !rec.kind || !rec.id || !isAlive(rec.pid)) continue;
+        if (!matchesProcess(rec.pid, rec.kind, rec)) continue;
+        rec.adopted = true;
+        if (!rec.logFile) rec.logFile = path.join(LOG_DIR, rec.id + '.log');
+        processes.set(rec.id, rec);
+        bumpCounter(rec.id);
+    }
+    // A process started before this registry existed (or after results/ was
+    // wiped) is still ours: adopt whatever /proc shows, so it can be stopped.
+    for (const rec of scanKnownProcesses()) {
+        if ([...processes.values()].some((r) => r.pid === rec.pid)) continue;
+        processes.set(rec.id, rec);
+        bumpCounter(rec.id);
+    }
+    saveRegistry();
 }
 
 async function startMaster(opts = {}) {
@@ -316,6 +487,7 @@ function stop(id, signal = 'SIGTERM') {
             try { process.kill(rec.pid, 'SIGKILL'); } catch (e) { /* already gone */ }
         }
     }, 5000).unref();
+    saveRegistry();
     return publicRecord(rec);
 }
 
@@ -331,6 +503,7 @@ function publicRecord(rec) {
         peers: rec.peers || [],
         args: rec.args || null,
         alive: isAlive(rec.pid),
+        adopted: Boolean(rec.adopted),
         startedAt: rec.startedAt || null,
         endedAt: rec.endedAt || null,
         exitCode: rec.exitCode,
@@ -349,7 +522,7 @@ function list() {
 function readLog(id, offset) {
     const rec = find(id);
     if (!rec) throw new Error('process not found');
-    const file = path.join(LOG_DIR, id + '.log');
+    const file = rec.logFile || path.join(LOG_DIR, id + '.log');
     let stat;
     try {
         stat = fs.statSync(file);
@@ -478,6 +651,8 @@ function latestCp2kLog(dir, tailBytes = 64 * 1024) {
         })),
     };
 }
+
+restoreProcesses();
 
 module.exports = {
     ROOT,

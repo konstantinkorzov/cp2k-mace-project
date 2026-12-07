@@ -629,6 +629,7 @@ function renderMasters(all, alive, external) {
       <div class="proc">
         <div class="head">
           <b>${esc(p.name)}</b> ${status}
+          ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
           <span class="mono muted">pid ${p.pid || '-'}</span>
         </div>
         <div class="kv">
@@ -685,6 +686,7 @@ function renderWorkers(all) {
       <div class="head">
         <b>${esc(p.name)}</b>
         ${p.alive ? '<span class="pill ok">' + t('running') + '</span>' : '<span class="pill off">' + t('stopped') + '</span>'}
+        ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
         <span class="mono muted">pid ${p.pid || '-'}</span>
       </div>
       <div class="kv"><span>${t('masters: ')}<code>${esc((p.masters || []).join(', ') || '-')}</code></span></div>

@@ -198,6 +198,8 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
+Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while they run.
+
 The panel listens on **HTTPS :8443** and **HTTP :8080** (`WEBUI_PORT`; HTTP only on
 `127.0.0.1`, `WEBUI_HTTP_BIND` changes that deliberately); the certificate is created
 on the first start. The language is English by default; **EN | RU** in the header
