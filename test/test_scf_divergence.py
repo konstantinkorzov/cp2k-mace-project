@@ -69,6 +69,27 @@ def main():
     check("the factor is the documented one",
           SCF_GROWTH_FACTOR == 2.0 and SCF_STALL_WINDOW == 10 and SCF_CONFIRM_STEPS == 3)
 
+    # Energy confirmation: growth with a falling energy is OT taking a step.
+    grown = plateau + [3.0e-05, 4.0e-05, 5.0e-05]
+    e_falling = [-144.0 - 1.0e-05 * i for i in range(len(grown))]
+    e_worse = list(e_falling)
+    e_worse[-1] = min(e_falling) + 1.0e-04
+    check("growth with a falling energy is not divergence",
+          scf_diverged(grown, e_falling) is False)
+    check("growth with a worse energy is divergence",
+          scf_diverged(grown, e_worse) is True)
+
+    # A creep that doubles over 40 steps: the short window cannot see it, the
+    # energy decides whether it is a runaway or a slow OT tail.
+    creep = [1.0e-04] * 5 + [1.0e-04 + i * 3.0e-06 for i in range(41)]
+    e_creep_better = [-144.0 - 1.0e-06 * i for i in range(len(creep))]
+    e_creep_worse = list(e_creep_better)
+    e_creep_worse[-1] = min(e_creep_better[-40:]) + 1.0e-04
+    check("a creep with a falling energy is not divergence",
+          scf_diverged(creep, e_creep_better) is False)
+    check("a creep with a worse energy is divergence",
+          scf_diverged(creep, e_creep_worse) is True)
+
     print()
     print(f"TOTAL: {TOTAL - FAILED}/{TOTAL} checks passed")
     return 1 if FAILED else 0

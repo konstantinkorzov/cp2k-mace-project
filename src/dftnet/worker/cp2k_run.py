@@ -24,15 +24,36 @@ from .cp2k_input import _num
 SCF_STALL_WINDOW = 10
 SCF_GROWTH_FACTOR = 2.0
 SCF_CONFIRM_STEPS = 3
+# A creep that doubles over 40 steps never doubles in 10, so the short window
+# misses a slow runaway. It is still divergence when the energy gets worse.
+SCF_LONG_WINDOW = 40
+# The energy of a healthy OT tail keeps going down; "worse" must be visible
+# above the numerical noise (~1e-6 Ha per step).
+SCF_ENERGY_RISE_TOL = 1.0e-5
 
 
-def scf_diverged(history) -> bool:
+def _energy_worse(energies, window) -> bool:
+    """The current energy is above the best of the last `window` entries."""
+    if not energies or len(energies) < window:
+        return False
+    best = min(energies[-window:])
+    return energies[-1] > best + SCF_ENERGY_RISE_TOL
+
+
+def scf_diverged(history, energies=None) -> bool:
     """Residual moved away from its level instead of oscillating around it.
 
-    base is the residual SCF_STALL_WINDOW steps back; divergence means the last
-    SCF_CONFIRM_STEPS values are all above base * SCF_GROWTH_FACTOR. A single
-    spike (or a spike followed by a return) does not count, a flat tail does
-    not count either - max_scf/timeout bound those runs.
+    base is the residual SCF_STALL_WINDOW steps back; the short rule fires when
+    the last SCF_CONFIRM_STEPS values are all above base * SCF_GROWTH_FACTOR.
+    A single spike (or a spike followed by a return) does not count, and a flat
+    tail with a falling energy does not count either - max_scf/timeout bound
+    those runs.
+
+    With `energies` (the driver always passes them) the growth must be confirmed
+    by a worse energy: a residual spike while the energy still improves is OT
+    taking a step, not divergence. The long rule catches a residual that doubles
+    over SCF_LONG_WINDOW steps with the energy degrading - a slow runaway the
+    short window cannot see.
     """
     if len(history) <= SCF_STALL_WINDOW:
         return False
@@ -40,7 +61,17 @@ def scf_diverged(history) -> bool:
     if base <= 0:
         return False
     tail = history[-SCF_CONFIRM_STEPS:]
-    return all(v > base * SCF_GROWTH_FACTOR for v in tail)
+    if all(v > base * SCF_GROWTH_FACTOR for v in tail):
+        if energies is None or _energy_worse(energies, SCF_STALL_WINDOW):
+            return True
+    if len(history) > SCF_LONG_WINDOW:
+        base_long = history[-SCF_LONG_WINDOW - 1]
+        if (base_long > 0
+                and history[-1] > base_long * SCF_GROWTH_FACTOR
+                and min(history[-SCF_CONFIRM_STEPS:]) > base_long):
+            if energies is None or _energy_worse(energies, SCF_LONG_WINDOW):
+                return True
+    return False
 
 
 def _cpu_count() -> int:
@@ -238,6 +269,7 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
         scf_header_shown = False
 
         scf_convergence_history = []
+        scf_energy_history: list[float] = []
         last_lines = []
 
         try:
@@ -263,6 +295,7 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     energy = float(m_scf.group(6))
                     change = float(m_scf.group(7))
                     scf_convergence_history.append(conv)
+                    scf_energy_history.append(energy)
                     if cfg.get("verbose_cp2k"):
                         if not scf_header_shown:
                             _emit(cfg, "    | SCF (OT): step / convergence / energy")
@@ -278,14 +311,16 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     # NOT divergence: the energy is stable and max_scf/timeout
                     # must stop it. Kill only when the residual grew and stayed
                     # grown - see scf_diverged().
-                    if scf_diverged(scf_convergence_history):
+                    if scf_diverged(scf_convergence_history, scf_energy_history):
                         base = scf_convergence_history[-SCF_STALL_WINDOW - 1]
                         recent = scf_convergence_history[-SCF_STALL_WINDOW:]
+                        window_e = scf_energy_history[-SCF_LONG_WINDOW:]
+                        rise = scf_energy_history[-1] - min(window_e)
                         _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step} "
                                    f"(residual stayed above "
                                    f"{SCF_GROWTH_FACTOR:g}x for {SCF_CONFIRM_STEPS} "
-                                   f"steps: {base:.2e} -> {max(recent):.2e}). "
-                                   f"Killing CP2K.")
+                                   f"steps: {base:.2e} -> {max(recent):.2e}; energy "
+                                   f"+{rise:.2e} Ha above its best). Killing CP2K.")
                         if kill_info is not None:
                             kill_info["diverged"] = True
                         _kill_and_reap(proc)
