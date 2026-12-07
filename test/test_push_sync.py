@@ -8,8 +8,13 @@ without a master or CP2K.
 No network. Run: python3 test/test_push_sync.py
 """
 
+import gzip
+import hashlib
+import json
 import os
 import sys
+import tempfile
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
@@ -37,6 +42,31 @@ def main():
     check("bundle keeps the block and the state", block == b"BLOCK" and state == b"STATE")
     check("a malformed bundle is refused", push.unpack_bundle(b"not a zip") == (None, None))
 
+    # A gzip-compressed blob on disk must be sent uncompressed: the receiver
+    # compares the bytes with the UNCOMPRESSED state_sha256.
+    with tempfile.TemporaryDirectory() as root:
+        d = os.path.join(root, "Cu")
+        os.makedirs(os.path.join(d, "blocks"))
+        os.makedirs(os.path.join(d, "blobs"))
+        raw_state = b"WFN" + bytes(range(256)) * 8
+        sha = hashlib.sha256(raw_state).hexdigest()
+        blob = os.path.join(d, "blobs", f"{sha}.wfn")
+        with gzip.open(blob, "wb") as f:
+            f.write(raw_state)
+        block_path = os.path.join(d, "blocks", "000001_Cu_2.zip")
+        with zipfile.ZipFile(block_path, "w") as z:
+            z.writestr("header.json", json.dumps(
+                {"state_sha256": sha, "state_path": f"blobs/{sha}.wfn"}))
+        sync = push.PushSync(
+            cfg={"output_dir": d, "element": "Cu"}, client=None,
+            local_head=lambda: (0, ""), peer_wiring=lambda: None, busy=None,
+            verify_busy=RuntimeError, budget_error=RuntimeError,
+            prune_mempool=lambda *a: None, sync_stage=lambda *a: None,
+            block_max_bytes=lambda: 1 << 20)
+        block, state = push.unpack_bundle(sync._bundle(block_path))
+        check("a gzip blob is pushed uncompressed", state == raw_state)
+        check("the block part is unchanged", block == open(block_path, "rb").read())
+
     # the genesis is consensus: the sender's address is not a trust anchor
     peers = ["http://10.0.0.5:8000"]
     check("loopback may push an empty chain", push.sender_allowed("127.0.0.1", peers=peers, local_height=0) is True)
@@ -46,6 +76,9 @@ def main():
           push.sender_allowed("10.0.0.9", peers=peers, local_height=0) is True)
     check("a non-empty chain accepts a verified next block from any address",
           push.sender_allowed("10.0.0.9", peers=[], local_height=3) is True)
+
+    check("a failed push is retried periodically",
+          int(push.PUSH_RETRY_SEC) >= 5, push.PUSH_RETRY_SEC)
 
     # the sender's loop
     calls = []

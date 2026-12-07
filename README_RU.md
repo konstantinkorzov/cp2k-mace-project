@@ -557,6 +557,7 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
 Новые лимиты узла: `MASTER_PEER_VERIFY_PER_HOUR` (6000) и
 `MASTER_PEER_VERIFY_PER_PEER` (600) — пересчёт блока пира;
 `MASTER_REORG_DEADLINE_SEC` (900) — потолок реорга;
+`MASTER_PUSH_RETRY_SEC` (30) — как часто повторять неудачный push-раунд;
 `MASTER_VERIFY_FULL=1` — форсировать полную проверку цепочки при старте.
 
 ### Получатель-мультисиг и таймлок

@@ -1223,8 +1223,7 @@ def _start_background_threads() -> None:
     for target in (_watchdog_loop, _mempool_flush_loop, PEER_LOOP.gossip_loop,
                    PEER_LOOP.ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
-    if CONFIG["peers"]:
-        PUSH.wake()
+    PUSH.wake()
     try:
         frames.export_from_chain(CONFIG, chain_mod)
     except Exception as e:  # noqa: BLE001

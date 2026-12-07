@@ -23,6 +23,7 @@ import hashlib
 import io
 import json
 import os
+import tempfile
 import threading
 import zipfile
 from urllib.parse import urlparse
@@ -35,6 +36,10 @@ from . import peers as peer_liveness
 
 BLOCK_ENTRY = "block.zip"
 STATE_ENTRY = "state.wfn"
+# A failed round (peer down/restarting) must not wait for the next block: retry
+# the same heights periodically. The receiver answers with its height, so a
+# retry starts exactly where it stopped.
+PUSH_RETRY_SEC = max(5, int(os.environ.get("MASTER_PUSH_RETRY_SEC") or 30))
 
 
 def build_bundle(block_bytes: bytes, state_bytes: bytes) -> bytes:
@@ -249,7 +254,10 @@ class PushSync:
 
     def _worker(self) -> None:
         while True:
-            self._wake.wait()
+            # Wake on a new block (or an explicit wake), but also every
+            # PUSH_RETRY_SEC: a peer that was down at the previous round is
+            # picked up without waiting for new work on this node.
+            self._wake.wait(timeout=PUSH_RETRY_SEC)
             self._wake.clear()
             try:
                 self._round()
@@ -318,8 +326,17 @@ class PushSync:
                           f"this peer needs pull or a chain copy",
                           event="push.state_too_large", level="warn", path=rel)
                 return None
-            with open(state_path, "rb") as f:
-                state_bytes = f.read()
+            # Blobs on disk may be gzip-compressed (store_blob). The receiver
+            # hashes the bytes it gets against the UNCOMPRESSED state_sha256,
+            # so materialize the blob before packing it.
+            with tempfile.TemporaryDirectory(prefix="push_state_") as td:
+                plain = chain_mod.materialize_blob(
+                    self.cfg["output_dir"], rel,
+                    os.path.join(td, "state.wfn"), max_bytes=self.max_state)
+                with open(plain, "rb") as f:
+                    state_bytes = f.read()
+            if len(state_bytes) > self.max_state:
+                return None
             return build_bundle(block_bytes, state_bytes)
         except Exception as e:  # noqa: BLE001
             log.event(f"[Push] ! cannot build a bundle for {path}: {e}",

@@ -564,6 +564,7 @@ Gossip: `MASTER_PEER_PING_INTERVAL` (60 s), `MASTER_PEER_ALIVE_SEC` (180),
 
 New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (6000) and `MASTER_PEER_VERIFY_PER_PEER`
 (600) - peer block recomputation; `MASTER_REORG_DEADLINE_SEC` (900) - reorg ceiling;
+`MASTER_PUSH_RETRY_SEC` (30) - how often a failed push round is retried;
 `MASTER_VERIFY_FULL=1` - force a full chain check at startup.
 
 ### Multisig recipient and timelock
