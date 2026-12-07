@@ -558,9 +558,10 @@ async function refreshOverview() {
   if (!data.ok) return;
   overview = data;
 
-  const masters = data.processes.filter((p) => p.kind === 'master');
-  const workers = data.processes.filter((p) => p.kind === 'worker');
-  const mace = data.processes.filter((p) => p.kind === 'mace');
+  // A dead record must not be drawn as a second card next to the live one
+  const masters = data.processes.filter((p) => p.kind === 'master' && p.alive);
+  const workers = data.processes.filter((p) => p.kind === 'worker' && p.alive);
+  const mace = data.processes.filter((p) => p.kind === 'mace' && p.alive);
 
   const aliveMasters = data.masters.length + (data.external || []).length;
   const aliveWorkers = workers.filter((p) => p.alive).length;

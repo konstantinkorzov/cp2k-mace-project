@@ -515,8 +515,15 @@ function publicRecord(rec) {
 }
 
 function list() {
+    // Only live processes: a record whose pid is gone (a restart of the panel
+    // adopted it, then the master it described exited) used to stay in the
+    // list for ever as a second card "master :8000 - stopped" next to the
+    // running one. One process, one card.
     const out = [];
-    for (const rec of processes.values()) out.push(publicRecord(rec));
+    for (const rec of processes.values()) {
+        if (!isAlive(rec.pid)) continue;
+        out.push(publicRecord(rec));
+    }
     out.sort((a, b) => (a.startedAt || 0) - (b.startedAt || 0));
     return out;
 }
