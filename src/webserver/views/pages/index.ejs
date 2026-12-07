@@ -290,7 +290,7 @@
         <div style="margin-top:8px">
           <label><%= T("Add an address manually") %></label>
           <div class="row">
-            <div><input type="text" id="w-manual" placeholder="http://192.168.1.10:8000" /></div>
+            <div><input type="text" id="w-manual" placeholder="192.168.1.10:8000" /></div>
             <div style="flex:0 0 auto"><button class="btn secondary" id="w-add-manual"><%= T("Add") %></button></div>
           </div>
         </div>
@@ -551,6 +551,13 @@ function normalizePeerUrl(value) {
   return scheme + '://' + rest;
 }
 
+// What the operator reads: the address as written on paper, without the
+// scheme ("127.0.0.1:8000"). The full URL stays in input values and data-*
+// attributes - every API call still gets it.
+function shortUrl(u) {
+  return String(u || '').replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').replace(/\/+$/, '');
+}
+
 let overview = { processes: [], masters: [], dirs: [] };
 let network = [];
 let activeTab = 'master';
@@ -626,7 +633,7 @@ function renderMasters(all, alive, external) {
     <div class="proc">
       <div class="head">
         <b>${t('master:')}${e.port}</b> <span class="pill warn">${t('started outside the panel')}</span>
-        <span class="mono muted">${esc(e.url)}</span>
+        <span class="mono muted">${esc(shortUrl(e.url))}</span>
       </div>
       <div class="kv">
         <span>${t('element')} <code>${esc(e.element)}</code></span>
@@ -635,7 +642,7 @@ function renderMasters(all, alive, external) {
         <span>${t('active')} <code>${numText(e.active)}</code></span>
       </div>
       ${(e.peers || []).length ? `<div class="chips" style="margin-top:6px">
-        ${e.peers.map((u) => `<span class="chip">${esc(u)}</span>`).join('')}</div>` : ''}
+        ${e.peers.map((u) => `<span class="chip">${esc(shortUrl(u))}</span>`).join('')}</div>` : ''}
       <div class="actions">
         <span class="muted">${t('can be stopped only from the terminal')}</span>
       </div>
@@ -647,7 +654,7 @@ function renderMasters(all, alive, external) {
       ? (info && info.reachable ? '<span class="pill ok">' + t('running') + '</span>' : '<span class="pill warn">' + t('starting...') + '</span>')
       : '<span class="pill off">' + t('stopped') + '</span>';
     const peers = (info && info.peers) || p.peers || [];
-    const peerChips = peers.map((u) => `<span class="chip">${esc(u)}<button data-peer-del="${esc(u)}" data-port="${p.port}" title="${t('remove peer')}">x</button></span>`).join('')
+    const peerChips = peers.map((u) => `<span class="chip">${esc(shortUrl(u))}<button data-peer-del="${esc(u)}" data-port="${p.port}" title="${t('remove peer')}">x</button></span>`).join('')
       || '<span class="muted">' + t('no peers') + '</span>';
     return `
       <div class="proc">
@@ -713,7 +720,7 @@ function renderWorkers(all) {
         ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
         <span class="mono muted">pid ${p.pid || '-'}</span>
       </div>
-      <div class="kv"><span>${t('masters: ')}<code>${esc((p.masters || []).join(', ') || '-')}</code></span></div>
+      <div class="kv"><span>${t('masters: ')}<code>${esc((p.masters || []).map(shortUrl).join(', ') || '-')}</code></span></div>
       <div class="actions">
         <button class="btn secondary" data-show-log="${p.id}" data-kind="worker">${t('Log')}</button>
         <button class="btn secondary" data-cp2k="1">${t('CP2K log')}</button>
@@ -929,7 +936,11 @@ $('#btn-master-start').addEventListener('click', async () => {
 async function refreshNetwork() {
   const data = await api('/api/network');
   if (!data.ok) return;
-  network = data.nodes || [];
+  // Manually added addresses live only in the page: keep them across the
+  // refresh, or the row an operator just added disappears a few seconds later.
+  const manual = network.filter((n) => n.manual);
+  const known = new Set((data.nodes || []).map((n) => n.url));
+  network = (data.nodes || []).concat(manual.filter((n) => !known.has(n.url)));
   renderNetwork();
 }
 
@@ -944,7 +955,7 @@ function renderNetwork() {
     <div class="check-row">
       <label>
         <input type="checkbox" value="${esc(n.url)}" ${chosen.has(n.url) ? 'checked' : ''} />
-        <span class="mono">${esc(n.url)}</span>
+        <span class="mono">${esc(shortUrl(n.url))}</span>
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
         <span class="muted">${esc(n.source || '')}</span>
       </label>
@@ -959,9 +970,9 @@ function renderNetwork() {
   }));
   $$('[data-edit]', box).forEach((b) => b.addEventListener('click', (ev) => {
     ev.preventDefault();
-    const next = prompt(t('New master address'), b.dataset.edit);
+    const next = prompt(t('New master address'), shortUrl(b.dataset.edit));
     if (!next) return;
-    const url = next.trim();
+    const url = normalizePeerUrl(next);
     if (!url) return;
     const node = network.find((n) => n.url === b.dataset.edit);
     if (node) { node.url = url; node.ok = true; node.height = null; }
@@ -1010,7 +1021,7 @@ $('#btn-forks').addEventListener('click', async () => {
 });
 
 $('#w-add-manual').addEventListener('click', () => {
-  const url = ($('#w-manual').value || '').trim();
+  const url = normalizePeerUrl($('#w-manual').value);
   if (!url) return;
   if (!network.some((n) => n.url === url)) {
     network.push({ url, ok: true, height: null, source: t('manual'), manual: true });
@@ -1576,7 +1587,7 @@ function fillWalletMasters() {
   if (box) {
     const urls = walletMasters();
     box.innerHTML = urls.length
-      ? urls.map((u) => `<span class="chip">${esc(u)}</span>`).join('')
+      ? urls.map((u) => `<span class="chip">${esc(shortUrl(u))}</span>`).join('')
       : '<span class="muted">' + t('no masters found - start one on the Master tab') + '</span>';
   }
 }
