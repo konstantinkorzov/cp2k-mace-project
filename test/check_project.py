@@ -265,6 +265,7 @@ def step_offline_tests():
                           ("test_reasons.py", 120),
                           ("test_state_columns.py", 60),
                           ("test_peer_url.py", 60),
+                          ("test_tee.py", 60),
                           ("test_scf_divergence.py", 60),
                           ("test_chain_cli.py", 120),
                           ("test_password_flag.py", 60),

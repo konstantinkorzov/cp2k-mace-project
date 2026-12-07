@@ -24,6 +24,12 @@ class Tee:
 
     def write(self, data):
         self.stream.write(data)
+        # Flush the console as well. It is block-buffered when stdout is a
+        # pipe/file, and the panel reads that file by offset: without this the
+        # "Master log" stayed frozen at the startup output (~8 KiB) while the
+        # master issued tasks and accepted blocks - the lines only reached
+        # logs/master.log.
+        self.stream.flush()
         self.file.write(data)
         self.file.flush()
 

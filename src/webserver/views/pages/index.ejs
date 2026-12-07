@@ -1006,19 +1006,33 @@ function renderForks(data) {
     </div>`).join('');
 }
 
-$('#btn-forks').addEventListener('click', async () => {
+async function refreshForks(quiet) {
   const box = $('#forks-box');
   const msg = $('#forks-msg');
-  box.hidden = false;
-  msg.textContent = t('loading...');
+  if (!quiet) {
+    box.hidden = false;
+    msg.textContent = t('loading...');
+  }
   const data = await api('/api/forks?port=' + masterForForks());
-  msg.textContent = '';
+  if (!quiet) msg.textContent = '';
   if (!data || data.ok === false) {
-    box.innerHTML = `<span class="err">${esc((data && data.error) || t('master did not answer'))}</span>`;
+    // A quiet tick must not replace the table with an error: the master may be
+    // busy verifying a state, and the next tick will try again.
+    if (!quiet) {
+      box.innerHTML = `<span class="err">${esc((data && data.error) || t('master did not answer'))}</span>`;
+    }
     return;
   }
   renderForks(data);
-});
+}
+
+$('#btn-forks').addEventListener('click', () => refreshForks(false));
+
+// Keep the tip/work numbers live while the table is open: the head moves when
+// a block is accepted and a competing branch can appear at any moment.
+setInterval(() => {
+  if (activeTab === 'master' && !$('#forks-box').hidden) refreshForks(true);
+}, 5000);
 
 $('#w-add-manual').addEventListener('click', () => {
   const url = normalizePeerUrl($('#w-manual').value);
