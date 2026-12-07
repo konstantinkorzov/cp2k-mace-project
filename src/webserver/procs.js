@@ -417,7 +417,7 @@ async function startWorker(opts = {}) {
     }
 
     const masters = (opts.masters || []).map((m) => String(m).trim()).filter(Boolean);
-    if (!masters.length) throw new Error('no master address selected');
+    if (!masters.length) throw new Error('no master addresses known');
 
     const wallet = String(opts.wallet || '').trim();
     if (!wallet) {

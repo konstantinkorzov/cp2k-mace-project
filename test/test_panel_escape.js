@@ -65,5 +65,11 @@ check('peer input focus and caret are restored',
       src.includes("focused = { port: inp.dataset.peerInput") &&
       src.includes("inp.setSelectionRange(focused.start, focused.end)"));
 
+// The worker gets every known master; the list has no per-run checkboxes.
+check('the worker start sends every known master',
+      src.includes("const masters = network.map((n) => n.url)"));
+check('the known-master list has no selection checkboxes',
+      !src.includes('<input type="checkbox" value="${esc(n.url)}"'));
+
 console.log(failed ? 'FAILED (' + failed + ')' : 'OK');
 process.exit(failed ? 1 : 0);

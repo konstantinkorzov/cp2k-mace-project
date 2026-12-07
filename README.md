@@ -146,7 +146,7 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
    your own. The worker's rewards go to this wallet; when the worker starts, the
    panel asks for its name and password.
 
-6. **Worker** tab -> tick the master -> "Start the worker". If the master is
+6. **Worker** tab -> "Start the worker": the panel passes every known master address and the worker pings them itself. If the master is
    still synchronising, the worker loses nothing: it retries and gets "busy",
    but tasks start only on a ready master - wait for yours or point the worker
    at an already synced one.

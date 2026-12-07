@@ -199,7 +199,7 @@ way as for the master in step 4.
 
 ## 7. The worker
 
-**Worker** tab -> tick the master -> "Start the worker" -> in the dialog enter
+**Worker** tab -> "Start the worker" (the panel passes every known address; the worker pings them) -> in the dialog enter
 `worker` and its password (step 6): the panel passes them to the worker
 (`--wallet` + `WORKER_PASSWORD`).
 

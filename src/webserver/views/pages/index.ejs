@@ -284,7 +284,7 @@
 
         <h3><%= T("Master addresses on the network") %></h3>
         <p class="muted" style="margin:2px 0 6px">
-          <%= T("The list is built from the masters of this panel and the addresses a master reports to the worker (its peers). Tick the ones you need - they go to the worker.") %>
+          <%= T("The list is built from the masters of this panel and the addresses a master reports (its peers). All known addresses are passed to the worker; it pings them and keeps the live ones according to its settings.") %>
         </p>
         <div class="checks" id="w-master-checks"></div>
         <div style="margin-top:8px">
@@ -970,15 +970,13 @@ function renderNetwork() {
     box.innerHTML = '<span class="muted">' + t('no masters yet - start one on the Master tab') + '</span>';
     return;
   }
-  const chosen = new Set(Array.from(box.querySelectorAll('input:checked')).map((i) => i.value));
   box.innerHTML = network.map((n) => `
     <div class="check-row">
-      <label>
-        <input type="checkbox" value="${esc(n.url)}" ${chosen.has(n.url) ? 'checked' : ''} />
+      <span style="flex:1 1 auto; min-width:0">
         <span class="mono">${esc(shortUrl(n.url))}</span>
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
         <span class="muted">${esc(n.source || '')}</span>
-      </label>
+      </span>
       ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>
       <button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
     </div>`).join('');
@@ -1065,9 +1063,11 @@ $('#w-add-manual').addEventListener('click', () => {
 });
 
 $('#btn-worker-start').addEventListener('click', async () => {
-  const masters = Array.from($('#w-master-checks').querySelectorAll('input:checked')).map((i) => i.value);
+  // All known addresses go to the worker; it pings them and applies its own
+  // liveness/limit rules. There is no per-run selection in the panel.
+  const masters = network.map((n) => n.url);
   if (!masters.length) {
-    $('#w-msg').innerHTML = '<span class="err">' + t('tick at least one master') + '</span>';
+    $('#w-msg').innerHTML = '<span class="err">' + t('no master addresses - start a master or add one') + '</span>';
     return;
   }
   $('#w-msg').textContent = '';
