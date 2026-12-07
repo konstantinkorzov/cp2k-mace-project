@@ -43,6 +43,7 @@ usage() {
     echo "  WORKER_WALLET, WORKER_PASSWORD   start a worker (wallet created if missing)"
     echo "  WORKER_MASTERS                   comma-separated masters (default: the master above)"
     echo "  WORKER_NAME, WORKER_RESULTS_DIR, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
+    echo "  WEBUI_ADMIN_PASSWORD            admin password when the panel database is created"
     echo ""
     echo "Without credentials the container starts the panel only: create the wallets"
     echo "there (Wallet tab), then start the master and the worker."
@@ -286,7 +287,7 @@ NODE_ENV_FILE=""
 ENV_FILE_FLAG=""
 for var in MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
            WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \
-           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF; do
+           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF WEBUI_ADMIN_PASSWORD; do
     if [[ -n "${!var:-}" ]]; then
         if [[ -z "$NODE_ENV_FILE" ]]; then
             NODE_ENV_FILE="$(mktemp)"

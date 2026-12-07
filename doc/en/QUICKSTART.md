@@ -25,7 +25,8 @@ of it.
   returns the result; the reward goes to the worker wallet. It has no port of its
   own.
 - **Wallet** - a file with keys (Ed25519 + ML-DSA-65) and an address for coins;
-  created by hand, encrypted with a password that cannot be recovered.
+  created in the panel, or automatically by run.sh when its password is given;
+  encrypted with a password that cannot be recovered.
 - **CP2K** - the quantum-chemistry (DFT) program that computes the energy and
   forces of a cluster. This is what a worker runs.
 - **MACE** - a machine-learned interatomic potential (MLIP): trained on accepted
@@ -74,7 +75,7 @@ recovered.
 
 ## 2. What you need
 
-Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk (~13 GB CPU / ~21 GB GPU
+Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk (~15 GB CPU / ~24 GB GPU
 image plus calculation data).
 
 - Windows: WSL2 - <https://learn.microsoft.com/windows/wsl/install>,
@@ -105,8 +106,8 @@ Proceed". Signing in is mandatory: on its **first** run the panel generates the
 administrator password and writes it to `results/webui_admin_password.txt` (mode
 600; it is deliberately **not** printed to the log).
 
-You may set your own password in advance by passing it as an environment variable to
-the **first** panel start:
+With `run.sh` the panel starts by itself: pass `WEBUI_ADMIN_PASSWORD=...` on its
+first run. To set it on a panel started by hand:
 
 ```bash
 docker exec -d cp2k-mace-cpu bash -c \
@@ -157,11 +158,13 @@ names: the name only tells wallets apart. In this guide the master wallet is cal
   password from the documentation: it cannot be recovered, and a short one is
   refused.
 
-The wallet is created only here, with the Create button. **When you press
+The panel creates a wallet only here, with the Create button (run.sh creates the
+missing ones when `MASTER_PASSWORD`/`WORKER_PASSWORD` are given). **When you press
 "Start the master", the panel opens a dialog for the wallet name (`master`) and
 its password** and passes the pair to the master (`--wallet` +
 `MASTER_PASSWORD`); it never creates a wallet itself. The wallet does not have to
-be open on the Wallet tab to start.
+be open on the Wallet tab to start. If you started run.sh with the passwords, both
+wallets already exist - skip Create, the Start dialogs still ask for the pair.
 
 ## 5. The master: first start and sync
 

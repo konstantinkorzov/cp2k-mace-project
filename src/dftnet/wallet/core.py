@@ -275,7 +275,7 @@ def main():
     ap.add_argument("--address", metavar="ADDR", default=None,
                     help="address information (or the address to sign with)")
     ap.add_argument("--backup", metavar="PATH", default=None,
-                    help="copy of the wallet database (no password needed)")
+                    help="copy of the wallet store (no password needed)")
     ap.add_argument("--sign-message", metavar="TEXT", default=None,
                     help="sign text with the key of the address (--address or the latest)")
     ap.add_argument("--verify-message", metavar="TEXT", default=None,

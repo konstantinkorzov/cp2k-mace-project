@@ -23,7 +23,8 @@ accumulated data. A web panel in the browser drives all of it.
   returns the result; the reward goes to the worker wallet. It has no port of its
   own.
 - **Wallet** - a file with keys (Ed25519 + ML-DSA-65) and an address for coins;
-  created by hand, encrypted with a password that cannot be recovered.
+  created in the panel, or automatically by run.sh when its password is given;
+  encrypted with a password that cannot be recovered.
 - **CP2K** - the quantum-chemistry (DFT) program that computes the energy and
   forces of a cluster. This is what a worker runs.
 - **MACE** - a machine-learned interatomic potential (MLIP): trained on accepted
@@ -57,7 +58,7 @@ accumulated data. A web panel in the browser drives all of it.
 > **[doc/en/QUICKSTART.md](doc/en/QUICKSTART.md)**. Below is the condensed version.
 
 **Requirements:** Linux or Windows + WSL2, Docker, `git`, ~40 GB of disk
-(~13 GB CPU / ~21 GB GPU image plus calculation data).
+(~15 GB CPU / ~24 GB GPU image plus calculation data).
 
 - Windows: WSL2 - <https://learn.microsoft.com/windows/wsl/install>,
   Docker Desktop - <https://docs.docker.com/desktop/setup/install/windows-install/>
@@ -197,7 +198,7 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for the wallet name and password on start** and passes them to the master (`--wallet` + `MASTER_PASSWORD`); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
 | **Worker** | Start/stop; the name is a process label; **asks for the wallet name and password on start** and passes them to the worker (`--wallet` + `WORKER_PASSWORD`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
-| **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **Nothing is created automatically:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
+| **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password); run.sh creates the master/worker wallets when their passwords are passed. The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while they run.
 
@@ -207,15 +208,17 @@ on the first start. The language is English by default; **EN | RU** in the heade
 switches it and stores the choice in the `lang` cookie.
 
 There are no wallets initially: create one on the Wallet tab
-(or `python3 src/wallet/wallet.py --create NAME`); the panel asks for its name
-and password when the master/worker starts.
-Without that pair the master and the worker do not start.
+(or `python3 src/wallet/wallet.py --create NAME`), or let run.sh create the
+master/worker ones when their passwords are passed. The panel asks for the name
+and password when a role starts; without that pair the master and the worker do
+not start.
 
 **Signing in is mandatory.** The administrator password is stored as a scrypt hash in
 `results/webui.db` (never in clear text). On the first start it is generated and
 written to `results/webui_admin_password.txt` (mode 600) - deliberately not to the
 panel log, which only says where the file is; you can set your own with
-`WEBUI_ADMIN_PASSWORD` before the first start. Change it on
+`WEBUI_ADMIN_PASSWORD` before the first start (pass it to `run.sh`, which
+forwards it). Change it on
 `/password` (link in the header); after a change all sessions are invalidated.
 The session is an HttpOnly + SameSite=Strict cookie for 12 hours; brute force is
 limited to 5 attempts per minute per IP. Without a sign-in the API answers `401` and
@@ -291,7 +294,7 @@ MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet 
 | Flag / env | Default | Meaning |
 |---|---|---|
 | `--port` | `port` from `config.json`, else 8000 | HTTP API port |
-| `--wallet` / `MASTER_WALLET` | - | master wallet name (required; created explicitly) |
+| `--wallet` / `MASTER_WALLET` | - | master wallet name (required; it must already exist - run.sh or the panel creates it) |
 | `MASTER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
 | `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
@@ -832,7 +835,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 
 | Key | Meaning |
 |---|---|
-| `system` | what we compute: `{"name": "Cu", "composition": {"Cu": 1}, "atom_diameter": 2.0}` - system name (directory `results/<name>`, header field), formula unit and atom diameter (`min_dist = diameter`, `max_dist = 2*diameter`) |
+| `system` | what we compute: `{"name": "Cu", "composition": {"Cu": 1}, "atom_diameter": 2.0}` - system name (directory `results/<name>`, header field), formula unit and atom diameter (the box size and a fallback for elements without tabulated radii; bond lengths come from covalent radii, `GEOM_VERSION = 5`) |
 | `charge` / `multiplicity` | system charge and multiplicity (`multiplicity: 0` - by electron parity, i.e. 1 or 2); the actual value is written to the block `dft.json` - for one element it depends on `n` |
 | `port` | master port when `--port` is not passed (the panel uses it for "auto") |
 | `peers` | addresses of other masters: `host:port` (`http://` is added) or a full URL |
@@ -859,7 +862,7 @@ The worker's file: the master never reads it, and the worker never reads
 | `cp2k.cp2k_timeout_sec`, `cp2k.max_scf` | timeout and SCF step limit of a production run |
 | `cp2k.data_dir` | CP2K data directory with BASIS_MOLOPT/GTH_POTENTIALS/dftd3.dat (empty = auto) |
 | `verbose_cp2k` | print SCF steps by default (the Start checkbox overrides it) |
-| `results_dir` | worker results directory (default `results`) |
+| `results_dir` | worker results directory (default `results`); `WORKER_RESULTS_DIR` overrides it (the container entry uses this) |
 
 `WORKER_*` and `CP2K_CMD` win over the file. The panel edits it on the Worker tab
 → Settings; this is the only place where worker settings are changed (the shared
@@ -877,7 +880,9 @@ or `{"value": ..., "help": ...}`).
 | `confirmations` | blocks a received transfer waits before the wallet spends it (5 by default); a coinbase reward matures in 1 block by consensus |
 | `masters` | default master URLs when none are passed on the command line (`--master`) |
 
-`--results-root`, `--element`, `--confirmations` and `--master` override the file.
+`webwallet.py --results-root` (the panel adapter) and the
+`--element`/`--confirmations`/`--master` flags override the file; `wallet.py` takes
+the store path with `--db <results>/keys.db` (the `wallets/` directory is next to it).
 The panel reads it for every wallet operation and edits `confirmations` on the
 Wallet tab; everything else can be typed by hand.
 
@@ -886,8 +891,11 @@ Wallet tab; everything else can be typed by hand.
 | Variable | Where | Meaning |
 |---|---|---|
 | `MASTER_PASSWORD` | master, panel | master wallet password |
+| `MASTER_WALLET` | master, run.sh | master wallet name (default `master`) |
 | `WORKER_PASSWORD` | worker | worker wallet password |
-| `WORKER_WALLET` | worker | wallet name (same as `--wallet`); the worker never creates a wallet |
+| `WORKER_WALLET` | worker, run.sh | wallet name (same as `--wallet`); the worker never creates one, run.sh can |
+| `WORKER_NAME` | worker, run.sh | process label (default `worker1`) |
+| `WORKER_RESULTS_DIR` | worker | results root override (its wallet store), default `results_dir` |
 | `WORKER_MASTERS` | worker | comma-separated master list |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF` | worker | stopping limits of a production run (seconds, SCF steps); not consensus |
 | `MASTER_PEERS` | master | comma-separated peers |
@@ -897,7 +905,7 @@ Wallet tab; everything else can be typed by hand.
 | `MASTER_ADMIN_TOKEN` | master, master-cli | token for the remote admin API |
 | `WEBUI_PORT`, `WEBUI_SSL_PORT` | panel | HTTP port (8080) and HTTPS port (8443) |
 | `WEBUI_HTTP_BIND` | panel | HTTP bind address (default `127.0.0.1`) |
-| `WEBUI_ADMIN_PASSWORD` | panel | admin password on the FIRST panel database creation |
+| `WEBUI_ADMIN_PASSWORD` | panel, run.sh | admin password when the panel database is created (first start) |
 | `CP2K_LANG` | master, worker, panel | message language: `en` (default) or `ru` |
 
 ### master-cli.py
@@ -948,8 +956,8 @@ WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --u
 WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --tx <txid>     # transaction details
 WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --address <address>
 
-# database copy (no password needed) and wallet rename
-python3 src/wallet/wallet.py --backup ~/keys-backup.db
+# wallet store backup (no password needed) and rename
+python3 src/wallet/wallet.py --backup ~/wallets-backup
 WALLET_PASSWORD='your-password' python3 src/wallet/wallet.py --wallet master --rename main
 
 # sign and verify text with the wallet key (--address selects the address, last by default)
@@ -1182,8 +1190,8 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 1040/1040, `attack_suite.py` - 21/21,
-`test_secure.py` - 15/15, `check_project.py` - `PASS=27 WARN=0 FAIL=0`.
+Expected: `test_zero_trust.py` - 1049/1049, `attack_suite.py` - 21/21,
+`test_secure.py` - 15/15, `check_project.py` - `PASS=35 WARN=0 FAIL=0`.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `logs/master.log`:
