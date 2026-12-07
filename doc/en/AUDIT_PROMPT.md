@@ -21,10 +21,11 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 25`, `TX_VERSION = 7`,
-`GEOM_VERSION = 4` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
-addresses, the chain identity is the `block_id` of block 1 (forkid in every
-transaction, no setting), and competing chains are ranked by work (§5.4). If the
+At the time of writing: `BLOCK_VERSION = 27`, `TX_VERSION = 8`,
+`GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
+addresses, the chain identity is the `block_id` of block 1 (there is no
+`chain_id` field anywhere; every transaction except the genesis coinbase
+carries `forkid`), and competing chains are ranked by work (§5.4). If the
 numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
@@ -95,7 +96,7 @@ complete.
   Entry points are thin: `src/master/main.py` (FastAPI app + CLI),
   `src/master/master-cli.py`, `src/worker/{worker,worker_stub}.py`,
   `src/wallet/{wallet,webwallet}.py`. `src/` root keeps only real modules:
-  `i18n.py`, `config_loader.py`, `archive_maker.py`, `webadmin.py`; the panel is
+  `i18n.py`, `config_loader.py`, `webadmin.py`; the panel is
   `src/webserver/`. There is NO compatibility shim layer - `dftnet...` is the
   only import path, so a stale `import chain` is a finding. Tests `test/`,
   docs `doc/` (bilingual); `docs/` is pointers only. Off-chain parts live in
@@ -123,6 +124,11 @@ complete.
   - `python3 test/test_chain_cli.py`, `test/test_locks.py`,
     `test/test_password_flag.py` (chain CLI, dependency locks, the refused
     `--password`)
+  - `python3 test/test_wallet_mempool.py` (typed UTXO index, a pending tx),
+    `test/test_peer_url.py` (a peer typed as host:port), `test/test_pidstate.js`
+    (a zombie is not a live process), `test/test_tee.py` (the master's stdout
+    reaches the panel), `test/test_state_columns.py` (an odd electron count),
+    `test/test_scf_divergence.py` (one residual spike is not divergence)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -148,7 +154,7 @@ Adversaries:
   signature on another address, drop the `pq` entry, or use the 8-entry list
   as free space, a CPU burn or a way around the transaction size limit;
 - **peer master with branches**: offer equal-height or shorter-but-heavier
-  branches, forged headers (`/chain/header`), a foreign `chain_id` or stale
+  branches, forged headers (`/chain/header`), a foreign `forkid` or stale
   candidates, to force a rollback or a long CP2K verification;
 - **worker as an SSRF channel**: a worker is a client without a port; it sends
   the master a list of "live masters" together with a submission. The master
@@ -206,9 +212,10 @@ does not depend on it.
    are rejected before sending.
 8. **Transaction body.** `version` is mandatory and part of `txid`; changing
    the format without changing the version is a network divergence. The body
-   carries `chain_id`; a body of another version (including the old `chain`
-   element name) is refused as `TX_SHAPE` (2003): the check is exact equality
-   with `TX_VERSION`, not "older or newer".
+   carries `forkid` (the `block_id` of block 1; the genesis coinbase has none);
+   a body of another version (including the old `chain`/`chain_id` names) is
+   refused as `TX_SHAPE` (2003): the check is exact equality with `TX_VERSION`,
+   not "older or newer".
 9. **Hybrid signatures.** Spending a `p2pkh` output needs BOTH signatures: Ed25519 in
    the witness and one ML-DSA-65 entry in `pq` whose key reproduces that
    address. `pq` is witness data (not in `txid`): a missing entry, a foreign
@@ -219,7 +226,7 @@ does not depend on it.
    32-byte key hash is not a payable address: only hybrid addresses are accepted.
 10. **Branch choice.** A candidate branch is headers only and never chain data;
    it has to earn a reorg by work, ties keep the first seen, and a foreign
-   `chain_id` is not a branch. Node policy, not a block-validity rule.
+   `forkid` is not a branch. Node policy, not a block-validity rule.
 
 ### 4.1. Deliberate decisions (not findings, but check the docs do not promise more)
 
@@ -290,18 +297,20 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   valence; wrong elements; q != valence); `charge`/`multiplicity` (type, range,
   pinning to the chain); `cp2k_build`; `cp2k_params` (an extra key, `400.0`
   instead of `400`); `geom_version`.
-- Transaction body: `version`, `chain_id` (the forkid: the `block_id` of block
-  1), `outputs[{value, policy}]`, `inputs[... witness/branch/preimage]`,
-  `pq[{key, signature}]`; `txid` excludes `txid`, `pq`, witness/branch/preimage
-  but includes the body and `chain_id`; the genesis coinbase carries no
-  `chain_id`; changing any hashed field without recomputing makes the tx
-  invalid, while adding or replacing `pq` legitimately keeps the same `txid`
-  (witness data - check that the address still binds it).
-- The identity of the chain is the `block_id` of block 1; block 1
-  carries zero `chain_id`, every later header and every transaction repeats it.
-  A chain with another genesis is another chain - the node follows the most
-  work (check that a switch rolls back the whole chain and re-verifies it, and
-  that a pin in `config.json` is the only thing that keeps one identity).
+- Transaction body: `version`, `forkid` (the `block_id` of block 1; the header
+  has no separate chain-identity field), `outputs[{value, policy}]`,
+  `inputs[... witness/branch/preimage]`, `pq[{key, signature}]`; `txid`
+  excludes `txid`, `pq`, witness/branch/preimage but includes the body and
+  `forkid`; the genesis coinbase carries no `forkid`; changing any hashed field
+  without recomputing makes the tx invalid, while adding or replacing `pq`
+  legitimately keeps the same `txid` (witness data - check that the address
+  still binds it).
+- The identity of the chain is the `block_id` of block 1; block 1 itself has no
+  identity field (`prev_id` is zero) and every later transaction repeats that
+  id as `forkid`. A chain with another genesis is another chain - the node
+  follows the most work (check that a switch rolls back the whole chain and
+  re-verifies it, and that a pin in `config.json` is the only thing that keeps
+  one identity).
 - A `p2pkh` output pays only to a hybrid address; an `m_of_n` policy may
   carry `pq_sha256`. Check that the block gate
   applies the same `pq` rules as
@@ -311,6 +320,14 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   `cell_padding_frac`/`cell_max_factor` instead of `max_cell_size`; check that
   the size is computed from the geometry, is not clipped by a static ceiling and
   does not turn a large cluster into OOM.
+- Geometry is `expected_geometry(header)` = `generate_for_seed(seed, n_atoms,
+  dim, cfg)` with `seed = sha256("cp2k-geom-v1" || prev_id || nonce)`. Since
+  `GEOM_VERSION = 5`, a homonuclear cluster jitters every bond length from the
+  same seeded rng (the first bond ±3 %, the two bonds to two bonded hosts 3-7 %
+  apart), so a Cu3 is never the equilateral triangle that is Jahn-Teller
+  degenerate and slow to converge; compounds keep the v4 network. A block with
+  another `geom_version` is refused; two implementations must reproduce the
+  same coordinates bit for bit (canonicalised to 1e-3 A).
 - The canonical binary format (see `doc/en/FORMAT.md`): key order, whitespace,
   `-0.0` vs `0.0`, `400` vs `400.0`, NaN/Inf, huge ints, nested maps/lists. The
   same object = one hash in all implementations; different types = different
@@ -326,9 +343,19 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 - A foreign `.wfn`: incompatible (nao/columns) - rejected; "similar" geometry -
   the SCF must not converge within 3 steps; a broken/truncated file - no
   exceptions.
+- Open-shell electron counts: `columns` must equal the SUM of the per-spin
+  occupied orbitals (Cu3, 33 electrons: 17 + 16 = 33, not `nspin * n_occ` =
+  34). A check that refuses such a state rejects every odd-electron frame; look
+  at `parse_cp2k_system_info` and `restart_consistency`.
 - Two sources of state: `wfn_b64` vs `state_sha256` - the block must write
   exactly the state that was verified (the sha matches).
 - `_VerifyBusy`, timeouts, re-verification of the same frame (idempotency).
+- Work is the pair `(prev_id, nonce)`: the nonce is 64 random bits and the
+  geometry is `H(prev_id || nonce)`. A refused or expired task returns with a
+  NEW nonce (a new structure - the failed geometry is never reissued);
+  `attempts` counts real refusals (5, then the task id is banned), machine
+  failures go to `soft_failures` (20). Check that an old nonce is refused as
+  stale and that a retry cannot recompute a failed geometry.
 - A large `.wfn` (>64 MiB): parsing by markers, `columns` over the whole file,
   the `WFN_MAX_RECORDS` cap; forging/truncating markers must not make "columns
   match".
@@ -349,7 +376,9 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   method/path/ts), replay of nonce/ts, ciphertext substitution, key change.
 - Peers: gossip (address and candidate limits, SSRF via `netpolicy`), signed
   `/secure/hello`, `/admin/peers` (URL filter), reorg (height/work, budget,
-  blob before rollback, log/restore).
+  blob before rollback, log/restore). A peer is typed as `host:port`; the
+  master normalises it to `http://host:port` and serves plain HTTP itself
+  (`https://` is kept and only works behind a TLS proxy).
 - Admin API: loopback vs token, proxy (`request.client.host`), `?token=`.
 - Registration: proof-of-key (`GET /register-challenge` -> sign
   `"cp2k-mace-register:"+nonce` -> POST), one-time nonce with a TTL, per-IP
@@ -362,7 +391,7 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
   `n_atoms^3` (the difficulty of a block; how long it took buys nothing),
   ties keep
-  first-seen, a foreign `chain_id` is not a branch; limits 8 branches /
+  first-seen, a foreign `forkid` is not a branch; limits 8 branches /
   64 headers / 24 h / 1 MiB. Check: a lighter equal-height branch changes
   nothing and does not quarantine the peer; a heavier one goes through the
   ordinary three-pass reorg (precheck without CP2K, deep pass with a
@@ -439,7 +468,7 @@ supports this market and creates no holes in it:
   normal work into a refusal.
 - **Atomic swap (HTLC)**: is it possible with policy (hashlock+or+timelock); is
   the preimage revealed only in the claim; refund only after the timelock; the
-  claim/refund race; replay of a claim on another chain (`chain_id` in
+  claim/refund race; replay of a claim on another chain (`forkid` in
   `txid`);
   which boundaries (confirmations, height margin) remain off-chain.
 - **Address checksum**: an off-chain deal must not break on a typo; the wallet/
@@ -461,11 +490,11 @@ Two things live outside the network and must stay that way:
   `block_id`, `dft_sha256`, `tx_root` and geometry/species from
   `seed(prev_id, nonce)`, and at the hash level marks frames
   `physics_verified=false`.
-- `--verify-sample` compares energy, forces and observables against a local
-  CP2K recompute with the master's tolerances. Check that a mismatch can never
-  set `physics_verified=true`, and that a sample failure does not silently
-  discard the block from the chain view (it must stay `status: "ok"` with a
-  `physics_problems` note).
+- `--verify-sample` is a PLANNED mode (the light client README says "will"):
+  if the brief or the docs present it as existing, that is a documentation
+  finding. When it lands, a mismatch must never set `physics_verified=true`,
+  and a sample failure must not silently discard the block from the chain view
+  (it stays `status: "ok"` with a `physics_problems` note).
 - Dataset filters in `run_mace.py`: one multiplicity per run, E_form from the
   peer-verified `e_binding_per_atom_ev`, split grouped by seed. A filter that
   silently mixes spin states, splits near-duplicates, or falls back to absolute
@@ -644,7 +673,7 @@ are Russian text. English is allowed only inside code/log quotes.
 - replay/signature: nonce, ts, AAD, TOFU;
 - limits: body, block, mempool, quotas, threads, dictionaries, reorg;
 - fork/reorg handling: branch check before rollback, recovery, atomicity;
-  branch choice by work, first-seen on ties, a foreign `chain_id` is not a
+  branch choice by work, first-seen on ties, a foreign `forkid` is not a
   branch;
 - economics: emission, fees, rewards, no "free" resources;
 - spending conditions: p2pkh/m_of_n/timelock/hashlock/or, witness and `txid`;
