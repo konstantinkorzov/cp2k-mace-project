@@ -69,5 +69,20 @@ def app_peers() -> PeerLiveness:
 
 
 def normalize(url: object) -> str:
-    """One form of a peer address: no spaces, no trailing slash."""
-    return str(url).strip().rstrip("/")
+    """One form of a peer address: scheme, no spaces, no trailing slash.
+
+    The operator types the address the way it is written on paper - host:port
+    ("192.168.1.10:8000") - not a full URL: http:// is added when the scheme is
+    missing. An explicit scheme is kept (https peers stay https), only its case
+    is normalised. IPv6 literals keep their brackets ("[::1]:8000"); a bare
+    "::1" gets them.
+    """
+    s = str(url or "").strip()
+    if not s:
+        return ""
+    if "://" not in s:
+        if s.count(":") > 1 and not s.startswith("["):
+            s = "[" + s + "]"
+        s = "http://" + s
+    scheme, sep, rest = s.partition("://")
+    return scheme.lower() + sep + rest.rstrip("/")

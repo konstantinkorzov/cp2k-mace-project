@@ -535,6 +535,22 @@ async function api(url, body) {
   }
 }
 
+// A peer is typed as host:port ("192.168.1.10:8000"); the scheme is added
+// here as well as in the master itself (peers.normalize), so the field works
+// with a master started before that change. IPv6 literals get their brackets.
+function normalizePeerUrl(value) {
+  let s = String(value || '').trim();
+  if (!s) return '';
+  if (s.indexOf('://') < 0) {
+    if ((s.match(/:/g) || []).length > 1 && s.charAt(0) !== '[') s = '[' + s + ']';
+    s = 'http://' + s;
+  }
+  const k = s.indexOf('://');
+  const scheme = s.slice(0, k).toLowerCase();
+  const rest = s.slice(k + 3).replace(/\/+$/, '');
+  return scheme + '://' + rest;
+}
+
 let overview = { processes: [], masters: [], dirs: [] };
 let network = [];
 let activeTab = 'master';
@@ -651,7 +667,7 @@ function renderMasters(all, alive, external) {
         <h3>${t('Peers (the worker will see them)')}</h3>
         <div class="chips">${peerChips}</div>
         <div class="row" style="margin-top:8px">
-          <div><input type="text" placeholder="http://192.168.1.10:8000" data-peer-input="${p.port}" /></div>
+          <div><input type="text" placeholder="192.168.1.10:8000" data-peer-input="${p.port}" /></div>
           <div style="flex:0 0 auto"><button class="btn secondary" data-peer-add="${p.port}">${t('Add')}</button></div>
         </div>
         <div class="actions">
@@ -673,7 +689,7 @@ function renderMasters(all, alive, external) {
   $$('[data-peer-add]', box).forEach((b) => b.addEventListener('click', async () => {
     const port = b.dataset.peerAdd;
     const input = $(`[data-peer-input="${port}"]`);
-    const url = (input.value || '').trim();
+    const url = normalizePeerUrl(input.value);
     if (!url) return;
     const r = await api('/api/master/peers', { port, action: 'add', url });
     if (!r.ok) alert(r.error); else input.value = '';
