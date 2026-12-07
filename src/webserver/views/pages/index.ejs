@@ -213,6 +213,7 @@
         <div class="actions">
           <button class="btn" id="btn-master-start"><%= T("Start the master") %></button>
           <span id="m-msg" class="muted"></span>
+          <span id="m-lock" class="muted"></span>
         </div>
       </div>
 
@@ -226,6 +227,7 @@
           <button class="btn" id="cfg-master-save"><%= T("Save") %></button>
           <button class="btn secondary" id="cfg-master-reload"><%= T("Reload") %></button>
           <span class="muted" id="cfg-master-msg"></span>
+          <span class="muted" id="cfg-master-lock"></span>
         </div>
       </details>
 
@@ -304,6 +306,7 @@
         <div class="actions">
           <button class="btn" id="btn-worker-start"><%= T("Start the worker") %></button>
           <span id="w-msg" class="muted"></span>
+          <span id="w-lock" class="muted"></span>
         </div>
       </div>
 
@@ -320,6 +323,7 @@
           <button class="btn" id="cfg-worker-save"><%= T("Save") %></button>
           <button class="btn secondary" id="cfg-worker-reload"><%= T("Reload") %></button>
           <span class="muted" id="cfg-worker-msg"></span>
+          <span class="muted" id="cfg-worker-lock"></span>
         </div>
       </details>
 
@@ -437,6 +441,60 @@ function t(text, vars) {
   return out;
 }
 
+const RUN_LOCKS = { master: false, worker: false };
+
+function lockEl(el, locked) {
+  if (!el) return;
+  el.disabled = Boolean(locked);
+}
+
+function applyRunLocks(state) {
+  if (state) {
+    RUN_LOCKS.master = Boolean(state.master);
+    RUN_LOCKS.worker = Boolean(state.worker);
+  }
+  const master = RUN_LOCKS.master;
+  const worker = RUN_LOCKS.worker;
+
+  // Master: the Settings block (config.json). The launch fields stay usable:
+  // the panel supports a second master on another port.
+  lockEl(document.getElementById('cfg-master-save'), master);
+  const mbox = document.getElementById('cfg-master');
+  if (mbox) {
+    mbox.querySelectorAll('input, select, textarea, button')
+      .forEach((el) => lockEl(el, master));
+  }
+  const mLock = document.getElementById('m-lock');
+  if (mLock) {
+    mLock.textContent = master
+      ? t('Master is running - settings are locked; stop it to change them.')
+      : '';
+  }
+  const mCfgLock = document.getElementById('cfg-master-lock');
+  if (mCfgLock) {
+    mCfgLock.textContent = master ? t('locked while the master runs') : '';
+  }
+
+  // Worker: the Settings block (worker.json). The start form stays usable -
+  // several workers on one machine is a documented scenario.
+  lockEl(document.getElementById('cfg-worker-save'), worker);
+  const wbox = document.getElementById('cfg-worker');
+  if (wbox) {
+    wbox.querySelectorAll('input, select, textarea, button')
+      .forEach((el) => lockEl(el, worker));
+  }
+  const wLock = document.getElementById('w-lock');
+  if (wLock) {
+    wLock.textContent = worker
+      ? t('Worker is running - settings are locked; stop it to change them.')
+      : '';
+  }
+  const wCfgLock = document.getElementById('cfg-worker-lock');
+  if (wCfgLock) {
+    wCfgLock.textContent = worker ? t('locked while the worker runs') : '';
+  }
+}
+
 const $ = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.from((root || document).querySelectorAll(sel));
 
@@ -511,6 +569,10 @@ async function refreshOverview() {
   renderMace(mace);
   fillDirSelects(data.dirs);
   refreshLogSelects(masters, workers, mace);
+  applyRunLocks({
+    master: masters.some((p) => p.alive),
+    worker: workers.some((p) => p.alive),
+  });
 }
 
 function fillDirSelects(dirs) {
@@ -830,7 +892,7 @@ $('#btn-master-start').addEventListener('click', async () => {
       if (!r.ok) return r.error || t('could not start the master');
       msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
         + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
-      refreshOverview();
+      await refreshOverview();
       loadConfigForm('master');
       return null;
     });
@@ -950,7 +1012,7 @@ $('#btn-worker-start').addEventListener('click', async () => {
       });
       if (!r.ok) return r.error || t('could not start the worker');
       $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
-      refreshOverview();
+      await refreshOverview();
       return null;
     });
 });
@@ -1863,6 +1925,7 @@ function renderConfig(box, cfg) {
   }
   box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
   if (cfg.cluster) wirePreset(box, cfg);
+  applyRunLocks();
 }
 
 async function loadConfigForm(which) {
@@ -2057,6 +2120,7 @@ async function loadWorkerForm() {
       + keys.map((k) => workerField(k, cfg[k])).join('') + '</div>';
   }
   box.innerHTML = html || '<span class="muted">' + t('no fields') + '</span>';
+  applyRunLocks();
   if (msg) msg.textContent = '';
 }
 

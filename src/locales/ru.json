@@ -485,5 +485,9 @@
   "The preset fills the limits and CP2K execution with values that fit this node; adjust them below if needed.": "Пресет заполняет лимиты и исполнение CP2K значениями, подходящими этому узлу; при необходимости поправьте их ниже.",
   "Apply preset defaults": "Применить значения пресета",
   "Show all settings": "Показать все настройки",
-  "preset applied - press Save to keep it": "пресет применён — нажмите «Сохранить», чтобы оставить"
+  "preset applied - press Save to keep it": "пресет применён — нажмите «Сохранить», чтобы оставить",
+  "Master is running - settings are locked; stop it to change them.": "Мастер запущен — настройки заблокированы; остановите его, чтобы изменить.",
+  "locked while the master runs": "недоступно, пока мастер запущен",
+  "Worker is running - settings are locked; stop it to change them.": "Воркер запущен — настройки заблокированы; остановите его, чтобы изменить.",
+  "locked while the worker runs": "недоступно, пока воркер запущен"
 }
