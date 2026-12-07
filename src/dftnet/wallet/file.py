@@ -59,6 +59,11 @@ def check_name(name: str) -> str:
     if not NAME_RE.match(name):
         raise WalletError("wallet name: 1-64 characters, letters/digits/dot/"
                           "dash/underscore, no spaces")
+    # "." and ".." match the regex (dots are allowed inside a name) but read as
+    # path components: the store never leaves wallets/, yet the name confuses
+    # listings and backups.
+    if not any(ch.isalnum() for ch in name):
+        raise WalletError("wallet name: at least one letter or digit")
     return name
 
 

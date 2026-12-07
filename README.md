@@ -863,7 +863,7 @@ or `{"value": ..., "help": ...}`).
 
 | Key | Meaning |
 |---|---|
-| `results_dir` | where `keys.db` and the chains live, relative to the project root (default `results`) |
+| `results_dir` | where `wallets/` and the chains live, relative to the project root (default `results`) |
 | `element` | system to open by default (`null` = `system.name` from `config.json`) |
 | `confirmations` | blocks a received transfer waits before the wallet spends it (5 by default); a coinbase reward matures in 1 block by consensus |
 | `masters` | default master URLs when none are passed on the command line (`--master`) |

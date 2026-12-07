@@ -290,12 +290,12 @@ def _generate_structure_sequential(n_atoms: int, dim: int, cfg: dict, rng=random
                 f"BOX_SIZE={box_size:.2f} A, MIN_DIST={d_min:.2f}, MAX_DIST={d_max:.2f}."
             )
 
-    points = np.array(points)
-    points = points - points.mean(axis=0) + box_size / 2.0
+    arr = np.array(points)
+    arr = arr - arr.mean(axis=0) + box_size / 2.0
     # Canonicalization AFTER centering: these are the numbers that go into the
     # task, into .inp and into dft.json -> dft_sha256 -> block_id.
-    points = canonical_points(points)
-    return points, box_size
+    arr = canonical_points(arr)
+    return arr, box_size
 
 
 def _write_xyz(structures_with_id, n_atoms, dim, box_size, element, path):

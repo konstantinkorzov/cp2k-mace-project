@@ -29,7 +29,7 @@ class SecureResponse:
     def __init__(self, status: int, body: bytes):
         self.status_code = status
         self.content = body
-        self.headers = {}
+        self.headers: dict[str, str] = {}
 
     @property
     def text(self) -> str:

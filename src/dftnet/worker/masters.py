@@ -76,7 +76,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     ordered = alive + dead
     if ordered != masters:
         masters[:] = ordered
-    added = []
+    added: list[str] = []
     if len(alive) < MIN_ALIVE_MASTERS:
         sources = alive or list(masters)[:2]
         for src in sources:
@@ -115,7 +115,7 @@ def discover_peers(masters: list[str], logger, http=None) -> list[str]:
     master is busy or unreachable.
     """
     http = requests if http is None else http
-    added = []
+    added: list[str] = []
     for url in list(masters):
         try:
             r = http.get(url.rstrip("/") + "/peers", timeout=5)

@@ -13,12 +13,14 @@ the defaults below.
 import json
 import os
 
+from typing import Any
+
 from ..core.paths import project_root
 
 WALLET_CONFIG_NAME = "wallet.json"
 PROJECT_ROOT = project_root(__file__)
 
-DEFAULTS = {
+DEFAULTS: dict[str, Any] = {
     "results_dir": "results",
     "element": None,
     "confirmations": 5,

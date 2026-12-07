@@ -10,8 +10,8 @@ What it does:
   4. keeps cache/blocks/<seq>.zip and a manifest.json with per-block facts and
      physics_verified=false (hash level does not prove E/F).
 
-The state blob is not downloaded: training needs dft.json only. A later
---verify-sample mode will fetch blobs and recompute E/F locally.
+The state blob is not downloaded: training needs dft.json only. The
+--verify-sample mode fetches blobs and recomputes E/F locally.
 
     python3 mace_pipeline/light/client.py --master http://127.0.0.1:8000 --element Cu
 """

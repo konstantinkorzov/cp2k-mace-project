@@ -5,6 +5,7 @@ recomputation that does not use it.
 """
 
 import os
+from typing import Any
 
 from ..protocol.hashing import txid_of
 from ..protocol.tx import SHA_RE, policy_addresses, primary_address
@@ -66,7 +67,7 @@ def utxo_set_files(element_dir: str, before_seq: int | None = None) -> dict:
     and an error in it must be caught by someone who does not use it. Therefore
     the block list here comes from the directory (blocks_on_disk), not the index.
     """
-    utxo = {}
+    utxo: dict[Any, Any] = {}
     for b in blocks_on_disk(element_dir):
         if before_seq is not None and b["seq"] >= int(before_seq):
             break

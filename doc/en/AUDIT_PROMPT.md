@@ -490,11 +490,11 @@ Two things live outside the network and must stay that way:
   `block_id`, `dft_sha256`, `tx_root` and geometry/species from
   `seed(prev_id, nonce)`, and at the hash level marks frames
   `physics_verified=false`.
-- `--verify-sample` is a PLANNED mode (the light client README says "will"):
-  if the brief or the docs present it as existing, that is a documentation
-  finding. When it lands, a mismatch must never set `physics_verified=true`,
-  and a sample failure must not silently discard the block from the chain view
-  (it stays `status: "ok"` with a `physics_problems` note).
+- `--verify-sample N` (with `--cp2k`/`--cp2k-timeout`) is implemented: it
+  downloads blobs for N frames and recomputes E/F locally. Check that a
+  mismatch never sets `physics_verified=true` and never silently discards the
+  block from the chain view (it stays `status: "ok"` with a `physics_problems`
+  note).
 - Dataset filters in `run_mace.py`: one multiplicity per run, E_form from the
   peer-verified `e_binding_per_atom_ev`, split grouped by seed. A filter that
   silently mixes spin states, splits near-duplicates, or falls back to absolute

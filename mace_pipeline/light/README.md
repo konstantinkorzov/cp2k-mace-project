@@ -27,8 +27,10 @@ What it checks:
 **Trust level: hash.** These checks prove integrity and that the geometry is
 the one the chain dictates. They do **not** prove that E/F came from CP2K: a
 forged block with invented energies passes all of them. Frames are therefore
-stored with `physics_verified: false`. A later `--verify-sample` mode will
-download blobs for a sample and recompute E/F locally.
+stored with `physics_verified: false`. `--verify-sample N` (with `--cp2k` and
+`--cp2k-timeout`) downloads blobs for N frames and recomputes E/F locally; the
+frame becomes `physics_verified: true` only when every number matches, and a
+mismatch is recorded as `physics_problems` while the block stays `status: ok`.
 
 Layout:
 

@@ -9,6 +9,7 @@ post-mortem of any log, and it keeps cp2k.py about execution.
 import glob
 import os
 import re
+from typing import Any
 
 
 # ============================================================
@@ -216,8 +217,8 @@ def parse_cp2k_system_info(log_path: str) -> dict:
         "nelec": r"Number of electrons\s*:?\s*(\d+)",
         "nspin": r"Number of spin channels\s*:?\s*(\d+)",
     }
-    info = {}
-    per_spin: dict[int, dict] = {}
+    info: dict[str, Any] = {}
+    per_spin: dict[int, dict[str, int]] = {}
     spin = None
     if not os.path.exists(log_path):
         return info
@@ -257,7 +258,8 @@ def parse_scf_status(log_path: str) -> dict:
     (as opposed to "*** SCF run NOT converged ***"), plus the last OT residual
     (for diagnostics: if it is slightly above EPS_SCF, the convergence tail is visible).
     """
-    out = {"converged": False, "steps": None, "not_converged": False, "last_conv": None}
+    out: dict[str, Any] = {"converged": False, "steps": None,
+                           "not_converged": False, "last_conv": None}
     if not os.path.exists(log_path):
         return out
     conv_re = re.compile(r"SCF run converged in\s+(\d+)\s+steps", re.IGNORECASE)
@@ -301,8 +303,9 @@ def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     (RESTART_VERIFY_SCF steps), impossible after an ATOMIC guess fallback,
     finally seals the reading.
     """
-    res = {"mentioned": False, "configured": False, "fallback": False,
-           "read_ok": False, "warnings": [], "lines": []}
+    res: dict[str, Any] = {"mentioned": False, "configured": False,
+                           "fallback": False, "read_ok": False,
+                           "warnings": [], "lines": []}
     if not os.path.exists(log_path):
         return res
     # Real CP2K prints "READ RESTART : WARNING : DIFFERENT natom,
@@ -351,7 +354,7 @@ def parse_first_ot_step(log_path: str) -> dict:
     energy of the SUBMITTED state. Used as an informational metric; acceptance
     is decided by parse_scf_status (plus energy/forces of the master run).
     """
-    out = {"grad": None, "energy_hartree": None, "line": None}
+    out: dict[str, Any] = {"grad": None, "energy_hartree": None, "line": None}
     if not os.path.exists(log_path):
         return out
     step_re = re.compile(r"^\s*1\s+OT\s+(?:DIIS|CG|SD|BFGS)\s+(.*)$", re.IGNORECASE)

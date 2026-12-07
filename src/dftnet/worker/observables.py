@@ -7,6 +7,7 @@ decision; test_zero_trust and check_project pin them.
 """
 
 import re
+from typing import Any
 
 import numpy as np
 
@@ -108,7 +109,8 @@ def parse_mulliken(outfile: str) -> dict | None:
     Returns {'charges': [...], 'spins': [...], 'total_charge', 'total_spin'}.
     The last block is taken (final geometry).
     """
-    charges, spins = [], []
+    charges: list[float] = []
+    spins: list[float] = []
     total_charge = total_spin = None
     inside = False
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
@@ -201,7 +203,8 @@ def parse_eigenvalues(outfile: str, hartree_to_ev: float) -> dict | None:
     (comparable with photoelectron spectroscopy) and a compact occupied
     spectrum: 11 numbers per Cu2, ~5*n per cluster.
     """
-    occupied, unoccupied = {}, {}
+    occupied: dict[int, list[float]] = {}
+    unoccupied: dict[int, list[float]] = {}
     fermi = None
     mode = None  # ("occ"|"unocc", spin)
     with open(outfile, "r", encoding="utf-8", errors="replace") as f:
@@ -236,7 +239,7 @@ def parse_eigenvalues(outfile: str, hartree_to_ev: float) -> dict | None:
 
     alpha = occupied.get(1) or []
     beta = occupied.get(2) or alpha
-    res = {"orbital_energies_ev": {
+    res: dict[str, Any] = {"orbital_energies_ev": {
         "alpha": [v * hartree_to_ev for v in alpha],
         "beta": [v * hartree_to_ev for v in beta],
     }}
@@ -277,7 +280,7 @@ def parse_spin_diagnostics(outfile: str) -> dict:
                 ideal = float(m.group(1))
                 s2 = float(m.group(2))
     res = {}
-    if s2 is not None:
+    if s2 is not None and ideal is not None:
         res["s2"] = _clean(s2)
         res["s2_ideal"] = _clean(ideal)
     if abs_spin is not None:
@@ -301,7 +304,7 @@ def collect_physical_props(outfile: str, forces_ev_ang=None,
     uses to certify the density). Keys CP2K did not print are not in the result.
         are not included in the result.
     """
-    props = {}
+    props: dict[str, Any] = {}
     components = parse_energy_decomposition(outfile)
     if components:
         props["energy_components_hartree"] = components

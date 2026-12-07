@@ -27,6 +27,7 @@ import json
 import os
 import re
 import time
+from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -186,7 +187,7 @@ class ReplayGuard:
         self.ttl = ttl
         self.max_entries = max_entries
         self._seen: dict[tuple[str, str], float] = {}
-        self._lock = None  # lazy threading.Lock
+        self._lock: Any = None  # lazy threading.Lock
 
     def check(self, from_hex: str, nonce_b64: str, ts: int) -> str | None:
         import threading
