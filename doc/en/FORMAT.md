@@ -179,7 +179,7 @@ tx-*.json.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 27, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 28, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
@@ -195,7 +195,7 @@ another version do not validate. The history of the changes is in
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,
   `dftd3_type: "DFTD3(BJ)"`, `dftd3_reference: "PBE"` and
   `dftd3_r_cutoff: 15.0`. The `dftd3.dat` parameter file must be in
-  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v27.
+  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v28.
 - A new JSON field automatically enters the hash: `Wire` walks the whole
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.

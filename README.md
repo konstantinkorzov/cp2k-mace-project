@@ -724,7 +724,7 @@ computes one thing, a peer another" is impossible by construction.
 | `n_atoms` | `1..10 000` (parser limit); chain verification accepts the schedule for the height up to one atom more (a "harder block") |
 | Geometry | exactly `Generate(seed(prev_id, nonce))`, tolerance 1e-6 A |
 | CP2K profile | the block `cp2k_params` must match the network profile **exactly** (an extra key means not our block): grid (`cutoff`, `rel_cutoff`), tolerances (`eps_scf`, `eps_default`), cell (`min/max_cell_size`, `box_padding`), solver. **`mpi_ranks`, `omp_threads` and `print_level` are node execution**: not written to the block and not checked by consensus, so one chain can be computed on 1 rank or on 32 |
-| Money | `int`, coinbase <= 50 000 000 + fees; 25 000 000 to the worker is **master policy** (consensus checks the cap only), <= 2000 transfers, coinbase maturity 1 |
+| Money | `int`, coinbase <= 50 000 000 + fees; 25 000 000 to the worker is **master policy** (consensus checks the cap only), <= 2000 transfers, coinbase maturity 30 |
 | Block | <= 2003 entries (2000 transfers + coinbase + header + dft), <= 128 MB unpacked; the entry limit derives from `MAX_TXS_PER_BLOCK`, so a block is always readable by its own guard |
 | Peer block numbers | DFT recomputation: E `max(0.02, 0.1 meV*n)` eV, forces +-0.02 eV/A per atom, gap +-0.01, mag +-0.05 |
 

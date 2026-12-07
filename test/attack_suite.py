@@ -233,9 +233,16 @@ def test_coinbase_maturity_policy():
               (not ok) and rc.has_code(probs, rc.TX_UNCONFIRMED),
               str(probs[:2]), attack=True)
         # maturity is a consensus constant, not a config setting
-        check("coinbase maturity is fixed by the protocol",
-              isinstance(chain.COINBASE_MATURITY, int) and chain.COINBASE_MATURITY >= 1,
+        check("coinbase maturity is 30 blocks",
+              chain.COINBASE_MATURITY == 30,
               f"COINBASE_MATURITY={chain.COINBASE_MATURITY}")
+        ok30, probs30 = chain.validate_tx(tx, d, height=30, confirmations=0)
+        check("a coinbase is still immature at height 30",
+              (not ok30) and rc.has_code(probs30, rc.TX_UNCONFIRMED),
+              str(probs30[:2]), attack=True)
+        ok31, probs31 = chain.validate_tx(tx, d, height=31, confirmations=0)
+        check("a coinbase is spendable at height 31",
+              ok31, str(probs31[:2]), attack=True)
     finally:
         shutil.rmtree(os.path.dirname(d), ignore_errors=True)
 

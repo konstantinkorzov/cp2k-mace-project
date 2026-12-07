@@ -329,7 +329,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     # Lazy view: block assembly does not materialize the whole chain UTXO.
     # The mempool works on ITS OWN change layer - it never touches the index.
     utxo = chain_mod.utxo_view(cfg["output_dir"])
-    # Consensus only: a coinbase output matures by COINBASE_MATURITY (1 block),
+    # Consensus only: a coinbase output matures by COINBASE_MATURITY (30 blocks),
     # ordinary outputs need no extra confirmations. How long a WALLET waits
     # before spending received coins is its own policy (src/wallet.json)
     # and must not block a transaction that is valid for the network.

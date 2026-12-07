@@ -21,7 +21,7 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 27`, `TX_VERSION = 8`,
+At the time of writing: `BLOCK_VERSION = 28`, `TX_VERSION = 8`,
 `GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
 addresses, the chain identity is the `block_id` of block 1 (there is no
 `chain_id` field anywhere; every transaction except the genesis coinbase

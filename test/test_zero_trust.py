@@ -41,6 +41,9 @@ PROJECT_ROOT = os.path.dirname(TEST_DIR)
 SRC = os.path.join(PROJECT_ROOT, "src")
 ENV = os.path.join(TEST_DIR, "_test_env")
 
+sys.path.insert(0, TEST_DIR)
+from _maturity import relax  # noqa: E402
+
 RESULTS = []
 
 # An identity for fixtures that never create a real block 1 (synthetic UTXO
@@ -6974,6 +6977,11 @@ def run(argv: list[str] | None = None) -> int:
         "output_all_xyz_name": "all.xyz",
     })
     try:
+        check("consensus: coinbase maturity is 30 blocks",
+              chain.COINBASE_MATURITY == 30)
+        # Legacy fixtures below use 2-3 block chains; the 30-block rule itself
+        # is covered by attack_suite. Shorten only the imported copies here.
+        relax()
         status = _run_tests(only)
     finally:
         app_cfg.update(saved)

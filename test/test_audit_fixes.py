@@ -16,7 +16,9 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
+
+from _maturity import relax  # noqa: E402
 
 from mace_pipeline.light import client as light  # noqa: E402
 
@@ -255,6 +257,7 @@ def d3():
 
 
 def main():
+    relax()
     c01()
     h01()
     d3()

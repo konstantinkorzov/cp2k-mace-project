@@ -24,7 +24,9 @@ import tempfile
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
+
+from _maturity import relax  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import netpolicy  # noqa: E402
@@ -1003,6 +1005,7 @@ def audit_20261206():
 
 
 def main():
+    relax()
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
         policies(tmp)

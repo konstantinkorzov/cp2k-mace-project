@@ -58,6 +58,8 @@ import re
 # hash); every later block repeats the identity, every transaction body carries
 # it (the forkid). Nothing is generated or configured: two independently
 # started chains differ because their block 1 differs (nonce, time).
+# v28 (2026-12-07): coinbase maturity is 30 blocks, not 1. A block reward is
+# spendable only from height N+30; the numbers change, so the version does too.
 # v27 (2026-12-06): `chain_id` is gone from the protocol. The header no
 # longer repeats the identity of block 1 (a chain is already identified by
 # the `block_id` of its first block, and every transaction carries it as the
@@ -68,7 +70,7 @@ import re
 # cp2k_params and block_id: a node that forgot dftd3.dat or used D3(zero) must
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
-BLOCK_VERSION = 27
+BLOCK_VERSION = 28
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not
@@ -135,8 +137,9 @@ MAX_TXS_PER_BLOCK = 2_000
 # below), and the master's mempool/block building use consensus only.
 DEFAULT_CONFIRMATIONS = 5
 # Coinbase maturity is consensus: an output of block N is spent no earlier
-# than N + 1.
-COINBASE_MATURITY = 1
+# than N + 30. A reorg cannot make a just-paid reward spendable at once, and a
+# reward has a long window to settle before it can move.
+COINBASE_MATURITY = 30
 # Upper bound for a SINGLE output value. Far above any imaginable emission, yet
 # small enough that SQLite (INT64) and arithmetic never overflow: a block with
 # 10^30 is rejected by consensus, not by an index exception (audit 7, I2).

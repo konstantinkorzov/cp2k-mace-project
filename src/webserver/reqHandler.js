@@ -377,7 +377,7 @@ function walletArgs(base, body) {
 
 function onWalletConfirmations(req, res) {
     // Wallet policy, not a master setting: how many blocks must pass before a
-    // coinbase output can be spent. Consensus maturity is COINBASE_MATURITY = 1;
+    // coinbase output can be spent. Consensus maturity is COINBASE_MATURITY = 30;
     // this only decides what the wallet and the master's mempool offer.
     try {
         const body = req.body || {};

@@ -470,12 +470,12 @@ n остаётся 2000, субсидия — те же 50 000 000 за блок
 
 | Константа | Значение |
 |---|---|
-| `BLOCK_VERSION` | 27 |
+| `BLOCK_VERSION` | 28 |
 | `TX_VERSION` | 8 |
 | `GEOM_VERSION` | 5 (координаты канонизируются до 1e-3 Å; длины связей дрожат от seed) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |
 | `DEFAULT_FEE` (политика кошелька, не консенсус) | 100 000 |
-| `COINBASE_MATURITY` | 1 блок |
+| `COINBASE_MATURITY` | 30 блоков |
 | `MAX_TXS_PER_BLOCK` / `MEMPOOL_MAX_TX` | 2 000 / 2 000 |
 | `RESTART_VERIFY_SCF` | 3 шага |
 | Допуск геометрии | 1e-6 Å |

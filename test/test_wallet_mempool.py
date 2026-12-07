@@ -18,7 +18,9 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
+
+from _maturity import relax  # noqa: E402
 
 from dftnet import chain                      # noqa: E402
 from dftnet.protocol import consensus         # noqa: E402
@@ -38,6 +40,7 @@ def check(name, ok, note=""):
 
 
 def main():
+    relax()
     tmp = tempfile.mkdtemp(prefix="wallet_mempool_")
     try:
         root = os.path.join(tmp, "results")
