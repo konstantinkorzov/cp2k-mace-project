@@ -439,10 +439,20 @@ def render_cp2k_input(
     )
 
 
-def write_cp2k_input(inp_path: str, project: str, coords, cfg: dict):
-    """Writes .inp for a worker run (ENERGY_FORCE + forces)."""
+def write_cp2k_input(inp_path: str, project: str, coords, cfg: dict, *,
+                     scf_guess: str = "ATOMIC",
+                     wfn_restart_file: str | None = None,
+                     max_scf: int | None = None):
+    """Writes .inp for a worker run (ENERGY_FORCE + forces).
+
+    scf_guess/wfn_restart_file continue a run from its own state (the tighter
+    eps_scf retry); the defaults are the normal atomic guess.
+    """
+    text = render_cp2k_input(project, coords, cfg, max_scf=max_scf,
+                             scf_guess=scf_guess,
+                             wfn_restart_file=wfn_restart_file)
     with open(inp_path, "w", encoding="utf-8") as f:
-        f.write(render_cp2k_input(project, coords, cfg))
+        f.write(text)
 
 
 def data_dir() -> str:

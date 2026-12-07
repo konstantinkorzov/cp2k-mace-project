@@ -20,3 +20,9 @@ The worker neither creates nor changes the geometry: it comes in the task (the
 `prev_id`/`nonce` pair), and `cp2k_runner` lives in the `src/` root and is
 shared with the master - otherwise the numbers would not reproduce on
 acceptance.
+
+Before uploading, the worker repeats the master's 3-step stationarity check
+locally (`cp2k_verify.verify_state_from_wfn`); on failure it continues the SCF
+from the same state with `eps_scf/10` and `max_scf*2` (one retry), then submits
+only a state that passes. A state that still fails is reported as an SCF
+failure, so the master requeues the task instead of rejecting the upload.

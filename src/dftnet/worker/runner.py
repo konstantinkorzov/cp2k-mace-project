@@ -36,6 +36,7 @@ from ..protocol import consensus
 from ..wallet import store as wallet_store
 from . import client
 from . import cp2k as cp2k_runner
+from . import cp2k_verify
 from .client import (  # noqa: F401 - the entry point re-exports what tests use
     HEARTBEAT_SEC,
     RETRY_DELAY,
@@ -138,6 +139,11 @@ WORKER_CONFIG_NAME = "worker.json"
 # a slowly converging system (TODO §8).
 LOCAL_CP2K_TIMEOUT = 86400
 MAX_LOCAL_SCF = 10_000
+# The master accepts a state only if the SCF from it converges in 3 steps. Do
+# the same check here before uploading; on failure continue the SCF from this
+# state with eps_scf/10 and max_scf*2 (one retry by default).
+SCF_PRECHECK_RETRIES = 1
+SCF_PRECHECK_FACTOR = 0.1
 _SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
 
 
@@ -364,45 +370,79 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
 
     logger.info(f"Computing the structure issued by the master {struct_id}: n={n_atoms}, "
                 f"dim={dim}, seed={used_seed}, element {cfg['element']}")
-    t0 = time.time()
-    try:
-        res = cp2k_runner.run_dft_for_single_structure(
-            coords=coords,
-            n_atoms=n_atoms,
-            dim=dim,
-            struct_id=struct_id,
-            cfg=cfg,
-            save_wfn=True,
-        )
-    except Exception as ex:  # noqa: BLE001
-        logger.exception(f"Error while running {struct_id}")
-        return False, {"error": True, "reason_kind": "system",
-                       "message": f"{type(ex).__name__}: {ex}"}
-    elapsed = time.time() - t0
 
-    if res.get("error"):
-        kind = _failure_kind(res)
-        logger.error(f"Run {struct_id} failed: rc={res.get('rc')}, "
-                     f"reason {kind}")
-        return False, {"error": True, "reason_kind": kind,
-                       "rc": res.get("rc"),
-                       "timeout": bool(res.get("timeout")),
-                       "message": f"CP2K error (rc={res.get('rc')})"}
+    def _run_once(restart_wfn: str | None = None):
+        started = time.time()
+        try:
+            out = cp2k_runner.run_dft_for_single_structure(
+                coords=coords, n_atoms=n_atoms, dim=dim,
+                struct_id=struct_id, cfg=cfg, save_wfn=True,
+                force_recompute=restart_wfn is not None,
+                restart_wfn=restart_wfn)
+        except Exception as ex:  # noqa: BLE001
+            logger.exception(f"Error while running {struct_id}")
+            return None, time.time() - started, {
+                "error": True, "reason_kind": "system",
+                "message": f"{type(ex).__name__}: {ex}"}
+        spent = time.time() - started
+        if out.get("error"):
+            kind = _failure_kind(out)
+            logger.error(f"Run {struct_id} failed: rc={out.get('rc')}, "
+                         f"reason {kind}")
+            return None, spent, {
+                "error": True, "reason_kind": kind, "rc": out.get("rc"),
+                "timeout": bool(out.get("timeout")),
+                "message": f"CP2K error (rc={out.get('rc')})"}
+        if not out.get("scf_converged", False):
+            msg = (f"SCF did not converge ({out.get('scf_steps')} steps)"
+                   if out.get("scf_steps") else "SCF did not converge")
+            logger.warning(f"Run {struct_id}: {msg} - "
+                           f"the master will issue a new geometry")
+            return None, spent, {
+                "error": True, "reason_kind": "scf",
+                "scf_steps": out.get("scf_steps"), "message": msg}
+        path = out.get("wfn_path")
+        if not path or not os.path.exists(path):
+            logger.error("CP2K did not create a state file (-RESTART.wfn)")
+            return None, spent, {
+                "error": True, "reason_kind": "system",
+                "message": "CP2K did not create a state file (-RESTART.wfn)"}
+        return out, spent, None
 
-    if not res.get("scf_converged", False):
-        msg = (f"SCF did not converge ({res.get('scf_steps')} steps)"
-               if res.get("scf_steps") else "SCF did not converge")
-        logger.warning(f"Run {struct_id}: {msg} - the master will issue a new geometry")
-        return False, {"error": True, "reason_kind": "scf",
-                       "scf_steps": res.get("scf_steps"), "message": msg}
-
-    wfn_path = res.get("wfn_path")
-    if not wfn_path or not os.path.exists(wfn_path):
-        logger.error("CP2K did not create a state file (-RESTART.wfn)")
-        # No file is a property of the machine/disk, not proven guilt of the
-        # geometry: count it as a soft refusal with a cap.
-        return False, {"error": True, "reason_kind": "system",
-                       "message": "CP2K did not create a state file (-RESTART.wfn)"}
+    base_eps = float(cfg.get("eps_scf") or 1e-6)
+    base_max_scf = int(cfg.get("max_scf") or 200)
+    res = None
+    wfn_path = None
+    elapsed = 0.0
+    for attempt in range(SCF_PRECHECK_RETRIES + 1):
+        res, spent, problem = _run_once(wfn_path if attempt else None)
+        elapsed += spent
+        if problem:
+            return False, problem
+        wfn_path = res["wfn_path"]
+        try:
+            check = cp2k_verify.verify_state_from_wfn(
+                coords, wfn_path, dict(cfg, eps_scf=base_eps),
+                project=f"precheck_{struct_id}",
+                max_scf=cp2k_verify.RESTART_VERIFY_SCF, verbose=False)
+        except Exception as ex:  # noqa: BLE001
+            logger.exception(f"Local 3-step check failed to run for {struct_id}")
+            return False, {"error": True, "reason_kind": "system",
+                           "message": f"{type(ex).__name__}: {ex}"}
+        if check.get("ok"):
+            logger.info(f"Run {struct_id}: local 3-step check passed")
+            break
+        reason = str(check.get("reason") or "not stationary")
+        if attempt >= SCF_PRECHECK_RETRIES:
+            logger.error(f"Run {struct_id}: local 3-step check failed after "
+                         f"{attempt + 1} run(s): {reason}")
+            return False, {"error": True, "reason_kind": "scf",
+                           "message": f"state is not stationary: {reason}"}
+        cfg["eps_scf"] = base_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
+        cfg["max_scf"] = base_max_scf * (2 ** (attempt + 1))
+        logger.warning(f"Run {struct_id}: local 3-step check failed ({reason}); "
+                       f"continuing from the state with eps_scf="
+                       f"{cfg['eps_scf']:.1e}, max_scf={cfg['max_scf']}")
     # The file is not read into memory: size and hash are streamed, and the
     # worker uploads the file to the master in a separate request (/submit-state).
     wfn_size = os.path.getsize(wfn_path)

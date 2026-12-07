@@ -208,12 +208,15 @@ def _drop_fail_cache(path: str) -> None:
 
 
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
-                                 force_recompute=False, save_wfn=True):
+                                 force_recompute=False, save_wfn=True,
+                                 restart_wfn: str | None = None):
     """
     Computes DFT for one structure with caching.
 
     save_wfn=True - the result carries the path to <project>-RESTART.wfn, which
     CP2K writes itself; the worker sends it to the master.
+    restart_wfn - continue THIS geometry from its own state (SCF_GUESS RESTART)
+    with a tighter eps_scf; the caches are bypassed.
 
     Returns a dict
         {energy_ev, energy_hartree, forces_ev_ang, gap, mag, cached, elapsed, hash,
@@ -230,7 +233,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     fail_json = os.path.join(cfg["output_dir"], f"{project}.failed.json")
 
     # --- 1) cache check ---
-    if not force_recompute and os.path.exists(result_json):
+    if not force_recompute and not restart_wfn and os.path.exists(result_json):
         try:
             with open(result_json, "r", encoding="utf-8") as f:
                 cached = json.load(f)
@@ -249,7 +252,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     # If this very geometry already killed CP2K (divergence/internal error),
     # a rerun on this machine would spend the same minutes and give the same
     # result. Timeout and OOM are not here: they depend on the machine.
-    if not force_recompute:
+    if not force_recompute and not restart_wfn:
         fail = _fail_cache_read(fail_json)
         if fail is not None:
             print(f"  WARN {struct_id}: this geometry already failed "
@@ -258,7 +261,12 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                     "cached": True, "elapsed": 0.0}
 
     # --- 2) CP2K launch ---
-    write_cp2k_input(inp_path, project, coords, cfg)
+    write_cp2k_input(
+        inp_path, project, coords, cfg,
+        scf_guess="RESTART" if restart_wfn else "ATOMIC",
+        wfn_restart_file=(os.path.basename(restart_wfn) if restart_wfn else None),
+        max_scf=(int(cfg.get("max_scf") or 0) or None),
+    )
     t0 = time.time()
     kill: dict = {}
     is_cp2k_error, rc = run_cp2k_with_live_log(

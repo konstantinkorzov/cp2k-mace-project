@@ -241,6 +241,10 @@ but sends a density file (`-RESTART.wfn`) instead of numbers. The master first
 **cheaply compares the geometry with the issued one** (no DFT), then runs its own CP2K
 from that density and requires the SCF to converge within 3 steps - only then the state
 is stationary, and E/forces/gap/dipole are taken from the master's run.
+Before uploading, the worker repeats that 3-step check locally: if the state is
+not stationary, it continues the SCF **from the same state** with `eps_scf/10`
+and `max_scf` doubled (one retry), and only then submits. A state that still
+fails is reported as an SCF failure instead of being rejected after the upload.
 Details: [whitepaper](doc/en/WHITEPAPER.md).
 
 ---

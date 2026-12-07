@@ -299,10 +299,12 @@ def worker_tests():
     logger = logging.getLogger("test_worker")
     logger.addHandler(logging.NullHandler())
 
+    from dftnet.worker import cp2k_verify as cp2k_verify_mod
     original_runner = cp2k_runner.run_dft_for_single_structure
+    original_precheck = cp2k_verify_mod.verify_state_from_wfn
 
     def fake_runner(coords, n_atoms, dim, struct_id, cfg, force_recompute=False,
-                    save_wfn=True):
+                    save_wfn=True, restart_wfn=None):
         res = {
             "energy_ev": -42.0, "energy_hartree": -1.5,
             "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
@@ -316,6 +318,9 @@ def worker_tests():
         return res
 
     cp2k_runner.run_dft_for_single_structure = fake_runner
+    # The worker now repeats the master's 3-step check locally; the synthetic
+    # wfn here is not a real CP2K state, so the check is stubbed.
+    cp2k_verify_mod.verify_state_from_wfn = lambda *a, **k: {"ok": True}
     app_cfg["e_isolated_atom"] = -1000.0  # as if the master computed it
     try:
         cfg = taskqueue.task_cfg_payload(app_cfg)
@@ -359,6 +364,33 @@ def worker_tests():
                   os.path.join(cfg["output_dir"], "fake-RESTART.wfn"))["ok"]
               and len(state_bytes) == data["wfn_size"])
 
+        # --- a non-stationary state: continue with eps_scf/10, max_scf*2 ---
+        calls = {"n": 0, "runs": []}
+
+        def retry_runner(coords, n_atoms, dim, struct_id, cfg,
+                         force_recompute=False, save_wfn=True, restart_wfn=None):
+            calls["runs"].append((cfg.get("eps_scf"), cfg.get("max_scf"),
+                                  bool(restart_wfn)))
+            return fake_runner(coords, n_atoms, dim, struct_id, cfg,
+                               force_recompute=force_recompute,
+                               save_wfn=save_wfn, restart_wfn=restart_wfn)
+
+        def fail_then_ok(*a, **k):
+            calls["n"] += 1
+            return {"ok": calls["n"] > 1, "reason": "last residual 2e-06"}
+
+        cp2k_runner.run_dft_for_single_structure = retry_runner
+        cp2k_verify_mod.verify_state_from_wfn = fail_then_ok
+        ok5, data5 = worker.run_task(task, cfg, logger)
+        check("a non-stationary state is continued with a tighter eps",
+              ok5 and len(calls["runs"]) == 2
+              and calls["runs"][1][0] < calls["runs"][0][0]
+              and calls["runs"][1][1] > calls["runs"][0][1]
+              and calls["runs"][1][2] is True,
+              calls)
+        cp2k_runner.run_dft_for_single_structure = fake_runner
+        cp2k_verify_mod.verify_state_from_wfn = lambda *a, **k: {"ok": True}
+
         # --- non-converged calculation: the worker must take a new structure ---
         bad = dict(
             energy_ev=-42.0, energy_hartree=-1.5, forces_ev_ang=[[0.0, 0.0, 0.0]] * 2,
@@ -376,6 +408,7 @@ def worker_tests():
         check("a CP2K failure is reported to the master as a failure", (not ok4) and "message" in data4)
     finally:
         cp2k_runner.run_dft_for_single_structure = original_runner
+        cp2k_verify_mod.verify_state_from_wfn = original_precheck
         app_cfg.pop("e_isolated_atom", None)
         shutil.rmtree(cfg["output_dir"], ignore_errors=True)
 
