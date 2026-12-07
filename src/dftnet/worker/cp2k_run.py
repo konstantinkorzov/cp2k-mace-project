@@ -159,6 +159,18 @@ def _emit(cfg: dict, text: str):
         print(text, flush=True)
 
 
+def _kill_and_reap(proc) -> None:
+    """Kill the CP2K child and wait for it: an unwaited child stays a zombie."""
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+    try:
+        proc.wait(timeout=30)
+    except Exception:  # noqa: BLE001 - the init process will reap it
+        pass
+
+
 def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                    kill_info: dict | None = None):
     """
@@ -242,7 +254,7 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                             _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step}. Killing CP2K.")
                             if kill_info is not None:
                                 kill_info["diverged"] = True
-                            proc.kill()
+                            _kill_and_reap(proc)
                             return (True, -1)
 
                 if time.time() - last_print > 60:
@@ -254,14 +266,14 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     _emit(cfg, f"    ! TIMEOUT ({timeout} s) - killing CP2K")
                     if kill_info is not None:
                         kill_info["timeout"] = True
-                    proc.kill()
+                    _kill_and_reap(proc)
                     return (True, -1)
 
             proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
             if kill_info is not None:
                 kill_info["timeout"] = True
-            proc.kill()
+            _kill_and_reap(proc)
             return (True, -1)
 
         rc = proc.returncode

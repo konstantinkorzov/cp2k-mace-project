@@ -685,6 +685,13 @@ def main():
 
                 if accepted:
                     continue
+                status_text = str(status or "")
+                if status_text in client.FINAL_STATUSES:
+                    logger.warning(
+                        f"Master {url} rejected the result "
+                        f"({sub_data.get('reason') or status_text}); the task is back "
+                        f"in the queue - not retrying")
+                    continue
                 if not success:
                     logger.warning("The calculation failed - sending the result to nobody")
                     continue

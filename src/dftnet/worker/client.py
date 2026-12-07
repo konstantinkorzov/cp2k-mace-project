@@ -34,6 +34,11 @@ def _http():
 
 HEARTBEAT_SEC = 30       # how often to tell the master "I am alive" (also during a run)
 
+# A master answer that will never change by retrying the same result: the state
+# was verified and rejected, or the task head moved on. Only busy/unreachable
+# answers are worth another attempt.
+FINAL_STATUSES = frozenset({"rejected", "stale"})
+
 
 def _upload_state(base_url: str, session: str, worker_id: str,
                   struct_id: str, path: str | None, logger,
@@ -259,7 +264,8 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                     logger.warning(f"{url}: HTTP {sub.status_code}")
                     continue
                 res = sub.json()
-                if res.get("status") == "accepted":
+                status = str(res.get("status") or "")
+                if status == "accepted":
                     got = _check_reward_in_chain(url, res.get("height"),
                                                  pubkey_hash, logger)
                     if got is not None and got <= 0:
@@ -273,7 +279,12 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                             f"confirmation (reward_paid={res.get('reward_paid')}, "
                             f"block {res.get('height')}).")
                     return url, res
-                logger.warning(f"{url}: {res.get('status')} {res.get('reason', '')}")
+                if status in FINAL_STATUSES:
+                    logger.warning(
+                        f"{url}: {status} {res.get('reason', '')} - the result is "
+                        f"final, not retrying")
+                    return None, res
+                logger.warning(f"{url}: {status} {res.get('reason', '')}")
             except Exception as e:  # noqa: BLE001
                 logger.warning(f"{url}: {e}")
         if want_head and up and moved == up:
