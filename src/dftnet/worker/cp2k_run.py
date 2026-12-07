@@ -11,10 +11,10 @@ converged numbers do not depend on it.
 import os
 import re
 import subprocess
+import threading
 import time
 
 from .cp2k_input import _num
-
 
 # Divergence detector. The residual must have GROWN and STAYED GROWN for
 # SCF_CONFIRM_STEPS consecutive steps. A lone spike after a flat plateau is OT
@@ -230,7 +230,8 @@ def _kill_and_reap(proc) -> None:
 
 
 def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
-                   kill_info: dict | None = None):
+                   kill_info: dict | None = None,
+                   cancel: threading.Event | None = None):
     """
     Returns (is_cp2k_error, returncode).
     - returncode > 0: CP2K internal error (mark the structure as failed).
@@ -263,6 +264,20 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
         except FileNotFoundError:
             _emit(cfg, f"    ! ERROR: command '{cfg['cp2k_cmd']}' not found in PATH.")
             return (False, -2)
+
+        # A long CP2K run is bound to the head of the chain. The worker sets
+        # `cancel` when the master's head moves; kill the child instead of
+        # burning minutes on a state the master will reject as stale.
+        if cancel is not None:
+            def _watch_cancel():
+                while proc.poll() is None:
+                    if cancel.wait(1.0):
+                        if kill_info is not None:
+                            kill_info["cancelled"] = True
+                        _kill_and_reap(proc)
+                        return
+            threading.Thread(target=_watch_cancel, daemon=True,
+                             name="cp2k-cancel").start()
 
         start_time = time.time()
         last_print = start_time
@@ -400,19 +415,23 @@ def _with_diag_library(inp_file: str, library: str) -> str | None:
 
 
 def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
-                           kill_info: dict | None = None):
+                           kill_info: dict | None = None,
+                           cancel: threading.Event | None = None):
     """One CP2K run, with a SCALAPACK retry when this build's ELPA crashes.
 
     The library is an execution setting: it changes the path, not the
     converged numbers. A build whose ELPA kernel fails on some matrix sizes
     (both shipped images do) must not turn that into a task failure.
     """
-    is_error, rc = _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg, kill_info)
+    cancel_kw = {"cancel": cancel} if cancel is not None else {}
+    is_error, rc = _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg,
+                                  kill_info, **cancel_kw)
     if rc != 0 and _elpa_failed(out_file):
         alt = _with_diag_library(inp_file, "SCALAPACK")
         if alt:
             _emit(cfg, "    ! ELPA failed in this build; retrying with SCALAPACK")
-            return _run_cp2k_once(alt, out_file, timeout, workdir, cfg, kill_info)
+            return _run_cp2k_once(alt, out_file, timeout, workdir, cfg,
+                                  kill_info, **cancel_kw)
     return is_error, rc
 
 

@@ -209,7 +209,8 @@ def _drop_fail_cache(path: str) -> None:
 
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                                  force_recompute=False, save_wfn=True,
-                                 restart_wfn: str | None = None):
+                                 restart_wfn: str | None = None,
+                                 cancel=None):
     """
     Computes DFT for one structure with caching.
 
@@ -271,7 +272,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
     kill: dict = {}
     is_cp2k_error, rc = run_cp2k_with_live_log(
         inp_path, out_path, int(cfg.get("cp2k_timeout_sec") or CP2K_TIMEOUT),
-        cfg["output_dir"], cfg, kill_info=kill
+        cfg["output_dir"], cfg, kill_info=kill, cancel=cancel
     )
     elapsed = time.time() - t0
 
@@ -288,6 +289,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             "rc": rc,
             "is_cp2k_error": is_cp2k_error,
             "timeout": timed_out,
+            "cancelled": bool(kill.get("cancelled")),
             "diverged": bool(kill.get("diverged")),
             "elapsed": elapsed,
         }

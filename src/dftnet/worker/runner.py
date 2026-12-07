@@ -34,9 +34,8 @@ from ..core import cli, identity
 from ..core.paths import project_root
 from ..protocol import consensus
 from ..wallet import store as wallet_store
-from . import client
+from . import client, cp2k_verify
 from . import cp2k as cp2k_runner
-from . import cp2k_verify
 from .client import (  # noqa: F401 - the entry point re-exports what tests use
     HEARTBEAT_SEC,
     RETRY_DELAY,
@@ -315,7 +314,38 @@ def compute_isolated_atoms(spec: list | None, cfg: dict, logger
     return out, None
 
 
-def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
+TASK_HEAD_CHECK_SEC = 20   # how often a running task checks the master's head
+
+
+def _watch_task_head(url: str, task: dict, cancel: threading.Event,
+                     stop: threading.Event, logger) -> None:
+    """Stop CP2K when the master's head moves past the task's prev_id.
+
+    The heartbeat only proves the worker is alive; it does not notice that the
+    block being computed can no longer extend the chain. A short poll of
+    /chain/height is enough: if head_sha256 != task.prev_id, the result would be
+    rejected as stale anyway, so kill the run and ask for a new task.
+    """
+    want = str(task.get("prev_id") or "")
+    if not want:
+        return
+    while not stop.wait(TASK_HEAD_CHECK_SEC):
+        try:
+            r = client._http().get(url + "/chain/height", timeout=5)
+            if r.status_code != 200:
+                continue
+            head = str((r.json() or {}).get("head_sha256") or "")
+        except Exception:  # noqa: BLE001
+            continue
+        if head and head != want:
+            logger.info(f"Task {task.get('struct_id')}: master head moved "
+                        f"{want[:12]}... -> {head[:12]}... - cancelling CP2K")
+            cancel.set()
+            return
+
+
+def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
+             cancel: threading.Event | None = None):
     """
     Computes the geometry ISSUED by the master and assembles the payload.
 
@@ -374,11 +404,12 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
     def _run_once(restart_wfn: str | None = None):
         started = time.time()
         try:
+            cancel_kw = {"cancel": cancel} if cancel is not None else {}
             out = cp2k_runner.run_dft_for_single_structure(
                 coords=coords, n_atoms=n_atoms, dim=dim,
                 struct_id=struct_id, cfg=cfg, save_wfn=True,
                 force_recompute=restart_wfn is not None,
-                restart_wfn=restart_wfn)
+                restart_wfn=restart_wfn, **cancel_kw)
         except Exception as ex:  # noqa: BLE001
             logger.exception(f"Error while running {struct_id}")
             return None, time.time() - started, {
@@ -393,6 +424,10 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
                 "error": True, "reason_kind": kind, "rc": out.get("rc"),
                 "timeout": bool(out.get("timeout")),
                 "message": f"CP2K error (rc={out.get('rc')})"}
+        if out.get("cancelled"):
+            return out, spent, {
+                "error": True, "cancelled": True, "reason_kind": "system",
+                "message": "cancelled: the master head moved"}
         if not out.get("scf_converged", False):
             msg = (f"SCF did not converge ({out.get('scf_steps')} steps)"
                    if out.get("scf_steps") else "SCF did not converge")
@@ -675,9 +710,25 @@ def main():
                 logger.info(f"Got task {struct_id} from {url}: element "
                             f"{cfg['element']} ({cfg['potential']}), n={n_atoms}, dim={dim}")
 
-                success, data = run_task(task, cfg, logger, verbose=args.verbose)
+                cancel = threading.Event()
+                stop = threading.Event()
+                watcher = threading.Thread(
+                    target=_watch_task_head,
+                    args=(url, task, cancel, stop, logger),
+                    daemon=True, name=f"head:{struct_id}")
+                watcher.start()
+                try:
+                    success, data = run_task(task, cfg, logger,
+                                             verbose=args.verbose,
+                                             cancel=cancel)
+                finally:
+                    stop.set()
 
-                if success:
+                if data.get("cancelled"):
+                    success = False
+                    logger.info(f"Task {struct_id} cancelled: the master moved "
+                                f"to a new head; asking for new work")
+                elif success:
                     logger.info(f"Result {struct_id} ready: sending "
                                 f"-RESTART.wfn and geometry to {url}")
                 else:
