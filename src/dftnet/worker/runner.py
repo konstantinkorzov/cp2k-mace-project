@@ -396,10 +396,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
         if not out.get("scf_converged", False):
             msg = (f"SCF did not converge ({out.get('scf_steps')} steps)"
                    if out.get("scf_steps") else "SCF did not converge")
-            logger.warning(f"Run {struct_id}: {msg} - "
-                           f"the master will issue a new geometry")
-            return None, spent, {
-                "error": True, "reason_kind": "scf",
+            logger.warning(f"Run {struct_id}: {msg}")
+            return out, spent, {
+                "error": True, "reason_kind": "scf", "nonconverged": True,
                 "scf_steps": out.get("scf_steps"), "message": msg}
         path = out.get("wfn_path")
         if not path or not os.path.exists(path):
@@ -418,6 +417,19 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None):
         res, spent, problem = _run_once(wfn_path if attempt else None)
         elapsed += spent
         if problem:
+            # A run that used up max_scf may still be continued from its state:
+            # more steps often finish the OT tail. Divergence/timeout are final.
+            if (problem.get("nonconverged") and res is not None
+                    and attempt < SCF_PRECHECK_RETRIES):
+                candidate = res.get("wfn_path")
+                if candidate and os.path.exists(candidate):
+                    wfn_path = candidate
+                    cfg["max_scf"] = base_max_scf * (2 ** (attempt + 1))
+                    logger.warning(
+                        f"Run {struct_id}: SCF did not converge in "
+                        f"{res.get('scf_steps')} steps; continuing from the state "
+                        f"with max_scf={cfg['max_scf']}")
+                    continue
             return False, problem
         wfn_path = res["wfn_path"]
         try:

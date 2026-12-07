@@ -249,9 +249,15 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                         last_print = time.time()
 
                     if len(scf_convergence_history) > MAX_STALLED_STEPS:
+                        base = scf_convergence_history[-MAX_STALLED_STEPS - 1]
                         recent = scf_convergence_history[-MAX_STALLED_STEPS:]
-                        if min(recent) >= scf_convergence_history[-MAX_STALLED_STEPS - 1]:
-                            _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step}. Killing CP2K.")
+                        # A flat tail (OT/DIIS oscillating around the target) is
+                        # NOT divergence: the energy is stable and max_scf/timeout
+                        # must stop it. Kill only when the residual has grown.
+                        if base > 0 and min(recent) >= base and max(recent) > base * 2.0:
+                            _emit(cfg, f"    ! SCF DIVERGENCE DETECTED at step {step} "
+                                       f"(residual grew from {base:.2e} to "
+                                       f"{max(recent):.2e}). Killing CP2K.")
                             if kill_info is not None:
                                 kill_info["diverged"] = True
                             _kill_and_reap(proc)
