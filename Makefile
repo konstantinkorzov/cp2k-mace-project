@@ -102,6 +102,9 @@ test-list:           ## какие группы тестов есть (для --
 test-only:           ## одна группа: make test-only ONLY=peer,reorg
 	$(RUN) 'cd /workspace && python3 test/test_zero_trust.py --only $(ONLY)'
 
+run:                 ## запустить run.sh: make run ARGS="--cpu -d"
+	./run.sh $(ARGS)
+
 audit:               ## состязательный набор (SSRF, реорг, квоты, лимиты)
 	$(RUN) 'cd /workspace && python3 test/attack_suite.py'
 

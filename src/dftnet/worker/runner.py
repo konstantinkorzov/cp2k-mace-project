@@ -570,8 +570,11 @@ def main():
     # the worker into src/worker/ a local dirname(dirname(__file__)) pointed at
     # src, and the worker would look for the wallet in src/results (caught in review).
     project_root = PROJECT_ROOT
-    results_root = os.path.join(project_root,
-                                str(worker_cfg.get("results_dir") or "results"))
+    # WORKER_RESULTS_DIR overrides worker.json for container runs: the panel and
+    # run.sh pass one results root, and an absolute path is used as is.
+    worker_results = (os.environ.get("WORKER_RESULTS_DIR")
+                      or worker_cfg.get("results_dir") or "results")
+    results_root = os.path.join(project_root, str(worker_results))
     # Logs are central (outside the chain results): logs/workers/<id>.log.
     log_dir = os.path.join(PROJECT_ROOT, "logs", "workers")
 

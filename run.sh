@@ -31,16 +31,21 @@ usage() {
     echo "  --cpu               Run CPU image (default)"
     echo "  --gpu               Run GPU image (requires NVIDIA driver + nvidia-container-toolkit)"
     echo "  --detach, -d        Run container in background (detached mode)"
-    echo "  --worker, -w        Automatically run worker script on start"
+    echo "  --worker, -w        Worker node: needs WORKER_PASSWORD (and WORKER_WALLET)"
     echo "  --name, -n NAME     Custom suffix or full name for the container (allows running multiple instances)"
     echo "  --port PORT1        Host port mapped to container port 8443 (default: 8443)"
     echo "  --port2 PORT2       Host port mapped to container port 8000 (default: 8000)"
     echo "  --master-host HOST  Master hostname/IP for worker to connect to (default: host.docker.internal)"
     echo "  --no-pull           Skip 'docker pull' before starting container"
     echo ""
-    echo "Env for --worker (read from the host env and passed to the container):"
-    echo "  WORKER_WALLET, WORKER_PASSWORD   required: the worker opens an EXISTING wallet"
-    echo "  WORKER_MASTERS, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
+    echo "Node credentials (host env -> container, via a 0600 env file):"
+    echo "  MASTER_WALLET, MASTER_PASSWORD   start the master (wallet created if missing)"
+    echo "  WORKER_WALLET, WORKER_PASSWORD   start a worker (wallet created if missing)"
+    echo "  WORKER_MASTERS                   comma-separated masters (default: the master above)"
+    echo "  WORKER_NAME, WORKER_RESULTS_DIR, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
+    echo ""
+    echo "Without credentials the container starts the panel only: create the wallets"
+    echo "there (Wallet tab), then start the master and the worker."
     echo ""
     echo "Bind (env):"
     echo "  PANEL_BIND          host interface for the HTTPS panel (default: 0.0.0.0)"
@@ -52,10 +57,12 @@ usage() {
     echo "  -h, --help          Show this help"
     echo ""
     echo "Examples:"
-    echo "  CPU interactive:  $0 --cpu"
-    echo "  GPU detached:     $0 --gpu -d --prune"
-    echo "  Master & Worker:  $0 --cpu -d --name inst1 --port 8443 --port2 8000"
-    echo "                    $0 --gpu -d --name inst2 --port 8444 --port2 8001 --worker"
+    echo "  One command (node = master + local worker):"
+    echo "    MASTER_PASSWORD=... WORKER_PASSWORD=... $0 --cpu -d"
+    echo "  Panel only (create wallets in the browser): $0 --cpu -d"
+    echo "  Worker on another server:"
+    echo "    WORKER_PASSWORD=... MASTER_HOST=10.0.0.5 $0 --gpu -d --worker"
+    echo "  Interactive shell: $0 --cpu"
     exit 1
 }
 
@@ -83,6 +90,11 @@ done
 # ==========================================
 # Директория проекта
 # ==========================================
+# A worker node never starts a master, even if the host env has the password.
+if [[ "$ROLE" == "worker" ]]; then
+    MASTER_PASSWORD=""
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
@@ -220,6 +232,16 @@ echo ">>> Starting container '$CONTAINER_NAME' in $MODE mode ($RUN_MODE)..."
 echo ">>> Ports: ${PANEL_BIND:-0.0.0.0}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
 echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} — доступна по сети (PANEL_BIND=127.0.0.1 оставит только локально)."
 echo ">>> Admin password: results/webui_admin_password.txt (0600), в лог не пишется."
+if [[ -n "${MASTER_PASSWORD:-}" ]]; then
+    echo ">>> Master: wallet ${MASTER_WALLET:-master} on host port $HOST_PORT_8000 (created if missing)."
+fi
+if [[ -n "${WORKER_PASSWORD:-}" ]]; then
+    echo ">>> Worker: wallet ${WORKER_WALLET:-worker} -> ${WORKER_MASTERS:-http://127.0.0.1:8000} (created if missing)."
+fi
+if [[ -z "${MASTER_PASSWORD:-}" && -z "${WORKER_PASSWORD:-}" ]]; then
+    echo ">>> No MASTER_PASSWORD/WORKER_PASSWORD: the panel starts, the calculation is"
+    echo "    started from the browser (Wallet -> create, Master/Worker -> start)."
+fi
 
 DOCKER_FLAGS="-i"
 if [[ "$RUN_MODE" == "interactive" ]]; then
@@ -228,24 +250,14 @@ else
     DOCKER_FLAGS="-d"
 fi
 
-# Editable install of the layered dftnet package. The image has no copy of the
-# code (/workspace is mounted), so this runs on the first start of a container.
-# PYTHONPATH=/workspace/src in the image is the offline fallback.
-PKG_INSTALL="pip3 install -e /workspace --no-deps -q >/dev/null 2>&1 || true; "
-
-# Формируем команду старта внутри контейнера
+# The container entry (scripts/container_start.sh) starts the panel and whatever
+# roles have credentials. Panel dependencies are baked into the image
+# (/opt/panel + NODE_PATH), so there is no npm install and no network at start;
+# wallets are created when their name is missing.
 if [[ "$RUN_MODE" == "detached" ]]; then
-    if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="${PKG_INSTALL}npm install && exec python3 ./src/worker/worker.py"
-    else
-        CONTAINER_CMD="${PKG_INSTALL}npm install && exec sleep infinity"
-    fi
+    CONTAINER_CMD="bash scripts/container_start.sh"
 else
-    if [[ "$ROLE" == "worker" ]]; then
-        CONTAINER_CMD="${PKG_INSTALL}npm install && python3 ./src/worker/worker.py"
-    else
-        CONTAINER_CMD="${PKG_INSTALL}npm install && bash"
-    fi
+    CONTAINER_CMD="bash"
 fi
 
 # Удаляем старый контейнер с таким же именем, если он был
@@ -259,25 +271,32 @@ if [[ "$MODE" == "gpu" ]]; then
     EXTRA_FLAGS="--gpus all"
 fi
 
-# Worker credentials go through an env FILE (0600), not `-e`: `-e` would put the
-# password into the host `ps` and `docker inspect`. The file is read when the
-# container is created and removed right after.
-WORKER_ENV_FILE=""
-ENV_FILE_FLAG=""
+# Credentials go through an env FILE (0600), not `-e`: `-e` would put the
+# password into the host `ps`. The file is read when the container is created
+# and removed right after. docker inspect still shows the container env - the
+# same as for any env-file; do not share the daemon with untrusted users.
 if [[ "$ROLE" == "worker" ]]; then
-    for var in WORKER_WALLET WORKER_PASSWORD WORKER_MASTERS \
-               WORKER_CP2K_TIMEOUT WORKER_MAX_SCF; do
-        if [[ -n "${!var:-}" ]]; then
-            if [[ -z "$WORKER_ENV_FILE" ]]; then
-                WORKER_ENV_FILE="$(mktemp)"
-                chmod 600 "$WORKER_ENV_FILE"
-            fi
-            printf '%s=%s\n' "$var" "${!var}" >> "$WORKER_ENV_FILE"
-        fi
-    done
-    if [[ -n "$WORKER_ENV_FILE" ]]; then
-        ENV_FILE_FLAG="--env-file $WORKER_ENV_FILE"
+    # a worker node does not start a master, even if the host env has one
+    MASTER_PASSWORD=""
+    if [[ -z "${WORKER_MASTERS:-}" ]]; then
+        WORKER_MASTERS="http://$MASTER_HOST:$HOST_PORT_8000"
     fi
+fi
+NODE_ENV_FILE=""
+ENV_FILE_FLAG=""
+for var in MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
+           WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \
+           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF; do
+    if [[ -n "${!var:-}" ]]; then
+        if [[ -z "$NODE_ENV_FILE" ]]; then
+            NODE_ENV_FILE="$(mktemp)"
+            chmod 600 "$NODE_ENV_FILE"
+        fi
+        printf '%s=%s\n' "$var" "${!var}" >> "$NODE_ENV_FILE"
+    fi
+done
+if [[ -n "$NODE_ENV_FILE" ]]; then
+    ENV_FILE_FLAG="--env-file $NODE_ENV_FILE"
 fi
 
 # --init: PID 1 must reap orphans. Without it PID 1 is `sleep infinity`,
@@ -299,8 +318,8 @@ docker run --init $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     "$IMAGE_TO_RUN" \
     bash -c "$CONTAINER_CMD"
 
-if [[ -n "$WORKER_ENV_FILE" ]]; then
-    rm -f "$WORKER_ENV_FILE"
+if [[ -n "$NODE_ENV_FILE" ]]; then
+    rm -f "$NODE_ENV_FILE"
 fi
 
 if [[ "$PRUNE_OLD" == "true" ]]; then

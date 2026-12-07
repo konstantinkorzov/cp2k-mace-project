@@ -67,9 +67,10 @@ previous one and carries the verified result, so history cannot be silently
 replaced. The same chain holds the coins (they pay for calculations) and the MACE
 dataset. You do not need to know this to start.
 
-**Nothing is created automatically.** A wallet is created by hand, and the master
-does not start without one. A wallet password is at least 12 characters and cannot
-be recovered.
+**Wallets.** `run.sh` creates a missing wallet when `MASTER_PASSWORD` /
+`WORKER_PASSWORD` are in the environment (the password is at least 12 characters).
+Without them, create the wallet by hand in the panel; a password cannot be
+recovered.
 
 ## 2. What you need
 
@@ -88,12 +89,16 @@ image plus calculation data).
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
-./run.sh --cpu -d      # pulls the image, starts the container in the background
+# one command: panel + master + a local worker; wallets are created if missing
+MASTER_PASSWORD='your-password' WORKER_PASSWORD='your-password' ./run.sh --cpu -d
 
-# web panel inside the container
-# (if node_modules is missing - the container started without internet - prepend `npm install &&`)
-docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
+# or the panel only: create the wallets in the browser, then start the roles there
+./run.sh --cpu -d
 ```
+
+The image already contains CP2K, the Python runtime and the panel's Node
+dependencies: no `npm install` and no network access are needed at start. The
+panel is started by the container itself; logs are in `logs/`.
 
 Open <https://127.0.0.1:8443> - the certificate is self-signed, "Advanced ->
 Proceed". Signing in is mandatory: on its **first** run the panel generates the

@@ -104,11 +104,12 @@ start.
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
-./run.sh --cpu -d      # pulls the image, starts the master container in the background
 
-# web panel inside the container
-# (if node_modules is missing - the container started without internet - prepend `npm install &&`)
-docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
+# one command: panel + master + a local worker; wallets are created if missing
+MASTER_PASSWORD='your-password' WORKER_PASSWORD='your-password' ./run.sh --cpu -d
+
+# or the panel only: create the wallets in the browser, then start the roles there
+./run.sh --cpu -d
 ```
 
 Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
@@ -264,13 +265,21 @@ variables, CLI and API. If you only change the element and the number of tasks,
 |---|---|
 | `--cpu` / `--gpu` | which image to run (CPU by default) |
 | `-d`, `--detach` | in the background (otherwise an interactive shell) |
-| `-w`, `--worker` | immediately run `src/worker/worker.py` inside the container; needs `WORKER_WALLET` and `WORKER_PASSWORD` (see below) |
+| `-w`, `--worker` | worker node: `WORKER_PASSWORD` (and `WORKER_WALLET`) starts the worker; the panel also starts |
 | `-n`, `--name NAME` | container name: `cp2k-mace-<cpu\|gpu>-NAME` (default `cp2k-mace-cpu`) |
 | `--port 8443` | host port for the web panel |
 | `--port2 8000` | host port for the master API |
 | `--master-host HOST` | master address for the worker (default `host.docker.internal`) |
 | `--no-pull` | do not pull the image before starting |
 | `--prune` | remove dangling images after start |
+
+With `-d` the container starts the panel and every role that has credentials:
+`MASTER_WALLET`/`MASTER_PASSWORD` (default name `master`) and
+`WORKER_WALLET`/`WORKER_PASSWORD` (default `worker`). A missing wallet is created
+(password at least 12 characters); the panel's Node dependencies are baked into the
+image, so no `npm install` or network is needed at start. `WORKER_MASTERS` defaults
+to `http://127.0.0.1:8000` inside the container; on a separate worker server use
+`--master-host HOST`.
 
 ### Master: main.py
 
@@ -1013,6 +1022,7 @@ cp2k-mace-project/
 ├── Dockerfile                 # CP2K 2026.2 + Python + Node + MACE
 ├── Makefile                   # build/publish images to GHCR
 ├── run.sh                     # container launcher (Docker)
+├── scripts/container_start.sh # container entry: panel, master, worker
 ├── README.md                  # this file (English)
 ├── README_RU.md               # Russian version
 ├── pyproject.toml             # package metadata (pip install -e .)

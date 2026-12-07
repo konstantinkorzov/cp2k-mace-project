@@ -80,6 +80,16 @@ RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
     && curl -fsSL https://deb.nodesource.com/setup_20.x | bash - \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
+
+# Panel runtime (express, ejs). The repository is a bind mount, so node_modules
+# cannot live in /workspace: bake the production deps next to the image and let
+# require() find them through NODE_PATH. The panel then starts offline - no
+# npm install at container start, no network on the server.
+COPY package.json package-lock.json /opt/panel/
+RUN cd /opt/panel \
+    && npm ci --omit=dev --no-audit --no-fund \
+    && node -e "require.resolve('express'); require.resolve('ejs')"
+ENV NODE_PATH=/opt/panel/node_modules
 	
 # Устанавливаем Midnight Commander (и другие утилиты) в самом конце
 RUN apt-get update && apt-get install -y mc git ca-certificates curl \

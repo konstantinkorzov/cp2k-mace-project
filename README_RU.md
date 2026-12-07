@@ -103,11 +103,12 @@
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
-./run.sh --cpu -d      # скачает образ, поднимет мастер-контейнер в фоне
 
-# веб-панель внутри контейнера
-# (если node_modules ещё нет — контейнер стартовал без интернета — добавьте `npm install &&`)
-docker exec -d cp2k-mace-cpu bash -c "cd /workspace && node src/webserver/index.js"
+# одна команда: панель + мастер + локальный воркер; кошельки создаются сами
+MASTER_PASSWORD='ваш-пароль' WORKER_PASSWORD='ваш-пароль' ./run.sh --cpu -d
+
+# или только панель: кошельки создаются в браузере, роли запускаются там же
+./run.sh --cpu -d
 ```
 
 Остановить/перезапустить только панель: `./panel.sh stop`, `./panel.sh start`,
@@ -261,13 +262,19 @@ flowchart LR
 |---|---|
 | `--cpu` / `--gpu` | какой образ запускать (по умолчанию CPU) |
 | `-d`, `--detach` | в фоне (иначе интерактивная оболочка) |
-| `-w`, `--worker` | сразу запустить `src/worker/worker.py` внутри контейнера; нужны `WORKER_WALLET` и `WORKER_PASSWORD` (см. ниже) |
+| `-w`, `--worker` | воркер-узел: по `WORKER_PASSWORD` (и `WORKER_WALLET`) стартует воркер; панель тоже поднимается |
 | `-n`, `--name NAME` | имя контейнера: `cp2k-mace-<cpu\|gpu>-NAME` (по умолчанию `cp2k-mace-cpu`) |
 | `--port 8443` | порт хоста для веб-панели |
 | `--port2 8000` | порт хоста для API мастера |
 | `--master-host HOST` | адрес мастера для воркера (по умолчанию `host.docker.internal`) |
 | `--no-pull` | не тянуть образ перед запуском |
 | `--prune` | удалить «висячие» образы после старта |
+
+С `-d` контейнер поднимает панель и все роли, для которых есть пароль:
+`MASTER_WALLET`/`MASTER_PASSWORD` (имя по умолчанию `master`) и `WORKER_WALLET`/`WORKER_PASSWORD` (по умолчанию `worker`). Отсутствующий кошелёк создаётся (пароль от 12 символов); Node-зависимости панели уже в образе, поэтому
+`npm install` и сеть при старте не нужны. `WORKER_MASTERS` по умолчанию
+`http://127.0.0.1:8000` внутри контейнера; на отдельном воркер-сервере —
+`--master-host HOST`.
 
 ### Мастер: main.py
 
