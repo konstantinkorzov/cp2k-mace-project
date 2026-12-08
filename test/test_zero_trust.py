@@ -5386,6 +5386,8 @@ def peer_tests():
     saved = {k: app_cfg.get(k) for k in ("output_dir", "peers", "element")}
     old_sync, old_get = sync.sync_from_peer, blobs.requests.get
     old_bad = dict(bad_peers)
+    old_client = peer_loop.client
+    peer_loop.client = lambda: None      # plain HTTP: the peers here are fakes
     bad_peers.clear()
     try:
         app_cfg.update({"output_dir": tmp, "peers": ["http://127.0.0.1:8000"], "element": "Cu"})
@@ -5432,6 +5434,7 @@ def peer_tests():
                   max_rounds=0)["ok"] is False)
     finally:
         sync.sync_from_peer, blobs.requests.get = old_sync, old_get
+        peer_loop.client = old_client
         bad_peers.clear()
         bad_peers.update(old_bad)
         app_cfg.update(saved)
@@ -8269,6 +8272,86 @@ def join_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def node_identity_tests():
+    print("\n--- 68. Node identity: the network key does not follow a wallet ---")
+    from dftnet.transport import identity as node_identity
+    from dftnet.transport import secure
+
+    tmp = tempfile.mkdtemp(prefix="nodeid_")
+    try:
+        mpath = node_identity.path_for(tmp, "master")
+        seed = node_identity.load_or_create(mpath)
+        mode = stat.S_IMODE(os.stat(mpath).st_mode)
+        check("node identity: a 32-byte node key is created once",
+              len(seed) == 32 and node_identity.load_or_create(mpath) == seed)
+        check("node identity: the file is private (0600)", mode & 0o077 == 0, oct(mode))
+        w1 = node_identity.path_for(tmp, "worker", "worker 1")
+        w2 = node_identity.path_for(tmp, "worker", "worker_1")
+        check("node identity: a path per role and name",
+              w1 != w2 and w1 == node_identity.path_for(tmp, "worker", "worker 1"))
+
+        pub = secure.transport_public(seed)
+        hello = secure.hello_payload(seed)
+        wallet_seed = os.urandom(32)
+        check("node identity: hello is self-signed by the node key",
+              secure.verify_hello(hello) is None)
+        check("node identity: hello publishes no wallet key",
+              hello["ed"] != crypto.public_key_from_seed(wallet_seed).hex())
+
+        # The point of the split: any wallet may be assigned to any role, and
+        # restarting the master with another wallet keeps its network identity.
+        saved_wallet = main.CONFIG.get("wallet")
+        saved_root = main.CONFIG.get("results_root")
+        try:
+            main.CONFIG["results_root"] = tmp
+            main.CONFIG["wallet"] = None
+            k_no_wallet = main._transport_seed()
+            main.CONFIG["wallet"] = types.SimpleNamespace(latest_key=lambda: None)
+            k_empty_wallet = main._transport_seed()
+            main.CONFIG["wallet"] = types.SimpleNamespace(
+                latest_key=lambda: {"address": "x"},
+                private_seed=lambda addr: os.urandom(32))
+            k_other_wallet = main._transport_seed()
+        finally:
+            main.CONFIG["wallet"] = saved_wallet
+            main.CONFIG["results_root"] = saved_root
+        check("node identity: the master key is available without a wallet",
+              len(k_no_wallet) == 32, len(k_no_wallet))
+        check("node identity: the master key ignores the wallet",
+              k_empty_wallet == k_no_wallet == k_other_wallet)
+        check("node identity: the master key is the one on disk",
+              k_no_wallet == node_identity.load(node_identity.path_for(tmp, "master")))
+        check("node identity: a wallet change does not move the TOFU pin",
+              secure.transport_public(k_other_wallet) == pub)
+        trust = os.path.join(tmp, "worker_trust.json")
+        secure.TrustStore(trust).pin("http://127.0.0.1:8000", pub.hex())
+        check("node identity: what workers pin is the node key",
+              secure.TrustStore(trust).get("http://127.0.0.1:8000") == pub.hex())
+
+        # One wallet may drive both ends (a master and a worker on one wallet):
+        # the envelope must still open when both sides use the same node key.
+        priv, own = secure.transport_keypair(seed)
+        env = secure.seal_request(seed, own, "POST", "/register-worker",
+                                  body=b'{"name": "w"}')
+        opened = secure.open_request(priv, own, env, "/register-worker",
+                                     secure.ReplayGuard())
+        check("node identity: one wallet can drive both ends of an envelope",
+              opened[1] == "POST" and opened[4] == b'{"name": "w"}', opened[4])
+
+        bad = os.path.join(tmp, "node", "broken.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write('{"v": 99, "seed": "' + "00" * 32 + '"}')
+        try:
+            node_identity.load_or_create(bad)
+            refused = False
+        except node_identity.IdentityError:
+            refused = True
+        check("node identity: a bad file is refused, not silently regenerated",
+              refused)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 TEST_GROUPS = (
     pq_tests,
     worker_tests,
@@ -8341,6 +8424,7 @@ TEST_GROUPS = (
     forks_tests,
     utxo_commit_tests,
     join_tests,
+    node_identity_tests,
 )
 
 

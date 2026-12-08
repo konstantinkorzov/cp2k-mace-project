@@ -113,7 +113,7 @@ Each invariant has an owner module and a check; a violation is a finding.
 | gossip / `/admin/peers` | SSRF to metadata or localhost, admin path | `netpolicy.url_allowed`, signed `/secure/hello` | `audit10 M6`, `audit15`, T-17 |
 | `/register-*` | free worker_ids, Sybil keys, registration flood | nonce signature, per-IP window, new-key quotas | `registration_guard`, T-18 |
 | `/admin/*` | remote config change, pause, key exfiltration | loopback or `X-Admin-Token`, header only | `guards`, `test_zero_trust` (F9), T-19 |
-| transport | plaintext on 0.0.0.0, replay across chains | refusal to start without encryption, AAD binds method/path/from/to/ts, `forkid` in txid/signature | `test_secure`, T-20 |
+| transport | plaintext on 0.0.0.0, replay across chains, a wallet change posing as node substitution | refusal to start without encryption, AAD binds method/path/from/to/ts, `forkid` in txid/signature; the node key is separate from wallets, so TOFU pins the node, not a wallet | `test_secure`, `node_identity`, T-20 |
 | dependencies, image build | hijacked or unpinned package, silent rebuild, CVE in a transitive dep | exact pins, digest-pinned base image, `pip-audit` gate | `make audit-deps`, CI `Dependency audit` |
 
 ## Working rules

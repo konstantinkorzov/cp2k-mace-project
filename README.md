@@ -775,8 +775,9 @@ This is the Bitcoin model "rewrite K blocks = K works of work", but the work is 
 (0 confirmations), as in Bitcoin; protection grows with every height.
 
 **Transport is encrypted without HTTPS.** There are no certificates or CAs: the
-master and the worker agree on a key themselves. Each node's X25519 key is derived from
-its wallet seed, the shared key is `X25519(own, peer key)` -> HKDF-SHA256, the cipher is
+master and the worker agree on a key themselves. Each node has an X25519 key of its
+own: generated once on first start and kept in `<results>/node/` (0600). It is **not**
+derived from a wallet. The shared key is `X25519(own, peer key)` -> HKDF-SHA256, the cipher is
 AES-256-GCM with a per-message nonce. The method, path, query and body of every request
 travel **inside** the envelope (`POST /get-task` with `X-Secure: 1`), and so does the
 answer. AAD binds "from, to, path, time", the time window is +-120 s, and a nonce
@@ -784,6 +785,12 @@ replay does not pass.
 
 - The master key is pinned on first contact (TOFU, like `known_hosts`); on a change it
   is refused until the entry in `results/*_trust.json` is removed.
+- A wallet is a separate entity: it is assigned to a role freely. The master may be
+  restarted with another wallet, and a master and a worker may run on one wallet - the
+  node key, and therefore the pin, does not move. `/secure/hello` publishes the node key,
+  never a wallet key.
+- Upgrading from a build that derived the transport key from the wallet seed: the node
+  key changes once, so remove the stale `results/*_trust.json` records once.
 - Unencrypted requests to the worker API **not from loopback** get `426`. The panel and
   the wallet on the same machine work unchanged (they are not on the network).
 - Master<->master: heights, announcements and the peer list use the same envelope

@@ -630,12 +630,16 @@ def main():
     pubkey_hash = key["address"]
     public_key = key["public_key"]
 
-    # Transport encryption: the X25519 key is derived from the wallet seed.
+    # Transport encryption: the node key is the worker's own (transport.identity),
+    # not a wallet key - so the wallet can be changed without breaking trust.
     # The master key is remembered on first contact (results/worker_trust.json).
     try:
+        from ..transport import identity as node_identity
         from ..transport.client import SecureClient
         trust_path = os.path.join(results_root, "worker_trust.json")
-        client.CLIENT = SecureClient(wallet.private_seed(key["address"]), trust_path)
+        node_seed = node_identity.load_or_create(
+            node_identity.path_for(results_root, "worker", worker_name))
+        client.CLIENT = SecureClient(node_seed, trust_path)
     except Exception as e:  # noqa: BLE001
         print(f"WARN transport encryption unavailable ({e}); a master will answer 426 over the network")
         client.CLIENT = None

@@ -5,7 +5,8 @@ Transport encryption between nodes: master <-> worker, master <-> master.
 We do not use HTTPS (certificates, CAs, renewal - extra hassle), and we do not
 write our own TLS. Instead there is an application layer on top of plain HTTP:
 
-  keys         X25519 (static exchange), derived from the wallet seed;
+  keys         X25519 (static exchange), from the node identity seed
+               (transport/identity.py) - never from a wallet;
   agreement    X25519(own private, peer key) -> HKDF-SHA256 -> session key;
   cipher       AES-256-GCM (authenticated encryption, nonce per message);
   binding      AAD = version | from | to | method | path | time;
@@ -47,7 +48,7 @@ PUB_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # --------------------------------------------------------------- keys
 def transport_keypair(seed: bytes) -> tuple[bytes, bytes]:
-    """(private, public) X25519 from the wallet seed (32 bytes)."""
+    """(private, public) X25519 from the node identity seed (32 bytes)."""
     if len(seed) != 32:
         raise ValueError("seed must be 32 bytes")
     raw = HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
@@ -61,6 +62,14 @@ def transport_keypair(seed: bytes) -> tuple[bytes, bytes]:
 
 def transport_public(seed: bytes) -> bytes:
     return transport_keypair(seed)[1]
+
+
+def node_ed_seed(seed: bytes) -> bytes:
+    """Ed25519 seed of the node: domain-separated from its X25519 key."""
+    if len(seed) != 32:
+        raise ValueError("seed must be 32 bytes")
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None,
+                info=b"cp2k-node-ed25519-v1").derive(seed)
 
 
 def _priv_obj(raw: bytes) -> X25519PrivateKey:
@@ -85,10 +94,15 @@ def hello_message(pub: bytes) -> bytes:
 
 
 def hello_payload(seed: bytes) -> dict:
-    """Public node package: X25519 key plus an Ed25519 signature over it."""
+    """Public node package: X25519 key plus an Ed25519 signature over it.
+
+    Both keys come from the node identity seed, not from a wallet: /secure/hello
+    says nothing about which wallet the node runs with.
+    """
     _priv, pub = transport_keypair(seed)
-    ed_pub = crypto.public_key_from_seed(seed)
-    sig = crypto.sign(seed, hello_message(pub))
+    ed_seed = node_ed_seed(seed)
+    ed_pub = crypto.public_key_from_seed(ed_seed)
+    sig = crypto.sign(ed_seed, hello_message(pub))
     return {"v": SECURE_VERSION, "x": pub.hex(),
             "ed": ed_pub.hex(), "sig": sig.hex()}
 

@@ -397,6 +397,10 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 
 - TOFU of keys, `hello` (signature, substitution), the envelope (AAD: from/to/
   method/path/ts), replay of nonce/ts, ciphertext substitution, key change.
+- Node identity is not a wallet: the X25519 key and the `hello` Ed25519 key
+  come from `<results>/node/*.json` (created once, 0600). Check that no path
+  (master, worker, peer client, `/secure/hello`) takes a wallet seed for the
+  transport, and that one wallet may serve any role without moving the key.
 - Peers: gossip (address and candidate limits, SSRF via `netpolicy`), signed
   `/secure/hello`, `/admin/peers` (URL filter), reorg (height/work, budget,
   blob before rollback, log/restore). A peer is typed as `host:port`; the

@@ -101,7 +101,7 @@
 | gossip / `/admin/peers` | SSRF на metadata/localhost, admin-путь | `netpolicy.url_allowed`, подписанный `/secure/hello` | `audit10 M6`, `audit15` |
 | `/register-*` | бесплатные worker_id, Sybil, флуд регистраций | подпись nonce, окно на IP, квоты новых ключей | `registration_guard` |
 | `/admin/*` | удалённая смена конфига, пауза, выгрузка ключей | loopback либо `X-Admin-Token`, только заголовок | `guards`, тест F9 |
-| транспорт | открытый текст на 0.0.0.0, кросс-чейн реплей | отказ стартовать без шифрования, AAD связывает method/path/from/to/ts, `forkid` в txid/подписи | `test_secure` |
+| транспорт | открытый текст на 0.0.0.0, кросс-чейн реплей, смена кошелька выглядит как подмена узла | отказ стартовать без шифрования, AAD связывает method/path/from/to/ts, `forkid` в txid/подписи; ключ узла отделён от кошельков, TOFU пинит узел, а не кошелёк | `test_secure`, `node_identity` |
 | зависимости, сборка образа | подменённый или непинованный пакет, тихая пересборка, CVE в транзитиве | точные пины, digest базового образа, гейт `pip-audit` | `make audit-deps`, шаг CI `Dependency audit` |
 
 ## Правила работы

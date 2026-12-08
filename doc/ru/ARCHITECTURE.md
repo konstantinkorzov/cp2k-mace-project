@@ -36,7 +36,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Узлы trie, ключи, инкрементальные обновления, пути доказательств | `dftnet/chain/utxo_trie.py` |
 | Сборка и подпись транзакций | `dftnet/chain/txbuild.py` |
 | Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
-| Защищённый конверт, HTTP-клиент | `dftnet/transport/` |
+| Защищённый конверт, HTTP-клиент, ключ идентичности узла | `dftnet/transport/` |
 | Ключи, операции кошелька, адаптер панели | `dftnet/wallet/` |
 | Шаблон входа CP2K, ячейка и &KIND | `dftnet/worker/cp2k_input.py` |
 | Запуск CP2K: argv/env, отпечаток сборки, цикл прогона | `dftnet/worker/cp2k_run.py` |

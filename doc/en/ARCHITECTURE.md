@@ -36,7 +36,7 @@ only place importing `fastapi`.
 | Trie nodes, keys, incremental updates, path proofs | `dftnet/chain/utxo_trie.py` |
 | Tx builders and signing | `dftnet/chain/txbuild.py` |
 | Public chain API | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
-| Secure envelope, HTTP client | `dftnet/transport/` |
+| Secure envelope, HTTP client, node identity key | `dftnet/transport/` |
 | Keys, wallet operations, panel adapter | `dftnet/wallet/` |
 | CP2K input template, cell and kinds rendering | `dftnet/worker/cp2k_input.py` |
 | Starting CP2K: argv/env, build fingerprint, run loop | `dftnet/worker/cp2k_run.py` |

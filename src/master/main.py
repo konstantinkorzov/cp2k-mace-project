@@ -382,14 +382,14 @@ DRAIN_MEMPOOL = mempool.for_block(_MEMPOOL, CONFIG)
 
 # ---------- encrypted transport master<->worker/master ----------
 def _transport_seed() -> bytes:
-    """Node encryption key - from the wallet seed (X25519 is derived from it)."""
-    wallet = CONFIG.get("wallet")
-    if wallet is None:
-        raise RuntimeError(tr("master wallet is not unlocked: encryption unavailable"))
-    latest = wallet.latest_key()
-    if latest is None:
-        raise RuntimeError(tr("the master has no keys"))
-    return wallet.private_seed(latest["address"])
+    """Node network key: the master's own, never a wallet (transport/identity).
+
+    A wallet is a separate entity: it can be changed, or shared with a worker,
+    without moving this key - so the TOFU records of peers stay valid.
+    """
+    from dftnet.transport import identity as node_identity
+    return node_identity.load_or_create(
+        node_identity.path_for(CONFIG["results_root"], "master"))
 
 
 # Transport counts as connected only if cryptography exists AND the
@@ -824,19 +824,14 @@ _PEER_CLIENT_LOCK = threading.Lock()
 
 
 def _peer_client():
-    """Client for peers (X25519 from the master wallet seed). None - no wallet."""
+    """Client for peers (the master's node key, not a wallet)."""
     global _PEER_CLIENT
     with _PEER_CLIENT_LOCK:
         if _PEER_CLIENT is None:
             try:
                 from dftnet.transport.client import SecureClient
-                wallet = CONFIG.get("wallet")
-                latest = wallet.latest_key() if wallet is not None else None
-                if latest is None:
-                    return None
                 trust = os.path.join(CONFIG["results_root"], "master_trust.json")
-                _PEER_CLIENT = SecureClient(
-                    wallet.private_seed(latest["address"]), trust)
+                _PEER_CLIENT = SecureClient(_transport_seed(), trust)
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Master] ! encrypted peer client unavailable: {e}",
                           event="peer.client_unavailable", level="warn")
