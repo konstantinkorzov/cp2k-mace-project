@@ -21,12 +21,13 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 29`, `TX_VERSION = 8`,
+At the time of writing: `BLOCK_VERSION = 30`, `TX_VERSION = 8`,
 `GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
 addresses, the chain identity is the `block_id` of block 1 (there is no
 `chain_id` field anywhere; every transaction except the genesis coinbase
-carries `forkid`), the header carries `utxo_root` - a Merkle commitment to the
-unspent set AFTER the block (snapshots and proofs, §5.9) - and competing chains
+carries `forkid`), the header carries `utxo_root` - a Patricia-trie commitment to the
+unspent set AFTER the block (incremental, snapshots and path proofs, §5.9) -
+and competing chains
 are ranked by **CP2K-verified** work, not by a claimed `n³` (§5.4). If the
 numbers differ, believe the code and say so.
 
@@ -192,9 +193,9 @@ does not depend on it.
    geometry is derived from `seed(prev_id, nonce)`; `dft_sha256`, `tx_root` and
    `utxo_root` are mandatory; rewriting a block = recomputing DFT. The header is
    a strict schema (exactly 23 fields; extra/missing means not our block).
-   `utxo_root` must equal the Merkle root of the unspent set after the block
-   (leaves `cp2k-utxo-v1` + `Wire(key, value, address, owners, policy, height,
-   coinbase)`, order `(txid, vout)`); the genesis commits to the empty-set
+   `utxo_root` must equal the root of the Patricia trie over the unspent set
+   after the block (key `sha256("cp2k-utxo-key-v2"+txid:vout)`, value hash of
+   the record, path-compressed nodes); the genesis commits to the empty-trie
    root. A snapshot is only useful if it rebuilds to the header root (§5.9).
 3. **Calculation acceptance.** Numbers (E/forces/gap/magnetic moment/dipole) come
    only from the master's run on the submitted `.wfn`; the SCF must converge
@@ -350,13 +351,13 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 - Recomputing `block_id` in place: substituting any field without recomputation
   means not our block; substituting with recomputation is caught by geometry/
   schedule/signatures.
-- `utxo_root` (v29): 64 hex, the Merkle root of the unspent set AFTER the
-  block, the genesis empty root; recomputing `block_id` after a change does not
-  save a forged root, the append gate compares it with the locally replayed
-  set. Check a block whose root is another block's set, a root of an empty
-  set, a root from the pre-state (forgetting the block's own outputs), and a
-  root that commits to a spent output. Also check the closed field set: a v28
-  header (no `utxo_root`) and an extra field are both refused.
+- `utxo_root` (v30): 64 hex, the root of a path-compressed Patricia trie over
+  the unspent set AFTER the block, the genesis empty-trie root; recomputing
+  `block_id` after a change does not save a forged root, the append gate
+  compares it with the locally advanced trie. Check a block whose root is
+  another block's set, an empty-set root, a pre-state root (forgetting the
+  block's own outputs), a root including a spent output, and a v29 header (the
+  old sorted-Merkle root) or an extra field - both are refused.
 
 ### 5.3 DFT acceptance (the core of trust)
 
@@ -554,43 +555,50 @@ wallet, no database (`keys.db` and its migration are gone). Check:
   or an absolute path must not escape `wallets/`, and `--list` works without
   a password (names only).
 
-### 5.9 UTXO commitment and snapshots (v29)
+### 5.9 UTXO commitment and snapshots (v30)
 
 The header commits to the unspent set after the block (`utxo_root`); a node can
 serve that set with inclusion proofs, and a receiver checks it without
 replaying the history.
 
-- Leaf: `cp2k-utxo-v1\0 || Wire({key, value, address, addresses, policy,
-  height, coinbase})`, `key = txid:vout`; leaves are sorted by `(txid, vout)`.
-  The tree is the `tx_root` tree: leaf `H(0x00||leaf)`, node `H(0x01||L||R)`,
-  an odd level duplicates its last node; a proof is the sibling path plus the
-  leaf index. Immature coinbase outputs are IN the set (maturity is checked
-  from `height`/`coinbase`), and the policy is committed in full, so a snapshot
-  can rebuild balances, owners and spend conditions.
+- Key and value: `key = sha256("cp2k-utxo-key-v2\0" + "txid:vout")`,
+  `value = sha256("cp2k-utxo-value-v2\0" + Wire({value, address, owners,
+  policy, height, coinbase}))`; owners are sorted. The tree is a canonical
+  binary Patricia trie: leaf `H(0x00||nbits||bits||value)`, extension
+  `H(0x01||nbits||bits||child)`, branch `H(0x02||left||right)`, empty
+  `sha256("cp2k-trie-empty-v1")`. Paths are compressed, so one update copies
+  O(log N) nodes; a full rebuild is ~2N hashes. Immature coinbase outputs are
+  IN the set (maturity uses `height`/`coinbase`), and the policy is committed
+  in full.
+- A proof is the list of steps from the root: extension bits, branch siblings
+  and the leaf suffix; the verifier replays the key bits, rebuilds the hashes
+  bottom-up and compares the root. Inclusion and non-inclusion are both
+  decidable; a wrong bit, sibling or suffix must fail.
 - `GET /utxo/snapshot?seq=N` -> `{seq, block_id, utxo_root, count, entries[]}`;
-  `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, index, count, path[]}`.
+  `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, count, path[]}`.
   Both are public (rate-limited); any master may serve them.
 - The receiver takes `utxo_root` from the header of block N
   (`GET /chain/header/N` or a block it verified), rebuilds the root from the
-  entries (or verifies one leaf with its positional path) and compares. A
-  server whose local set does not match its own header must refuse (409), not
-  serve a wrong snapshot.
+  entries (or verifies one leaf with its path) and compares. A server whose
+  local set does not match its own header must refuse (409), not serve a wrong
+  snapshot.
 - Attack the boundary: a changed leaf value/height/coinbase/policy, a removed
-  leaf, a duplicated key, a reordered list with a recomputed root (the root
-  must then differ from the header), a foreign expected root, `seq` above the
-  head, a block without `utxo_root` (v28), a proof with a wrong index/path, a
-  proof for a spent output, a huge snapshot as an amplification (response size,
-  rate limits), and a block whose `utxo_root` is validly hashed but wrong for
-  its own transactions.
+  leaf, a duplicated key, a non-canonical address/owners, a foreign expected
+  root, `seq` above the head, a v29 block or proof (wrong root/proof format), a
+  proof with a wrong bit/sibling/suffix or for a spent output, a huge snapshot
+  as an amplification, and a block whose `utxo_root` is validly hashed but
+  wrong for its own transactions.
+- Incrementality: the root after an insert/delete must equal a fresh rebuild;
+  a stale cached root after a reorg is a finding. The full chain check advances
+  the trie block by block - it must not rebuild it per block.
+- Installing a snapshot (`-m dftnet.chain <dir> --install-snapshot FILE`) is a
+  deliberate action: it must verify the set against the header and, without
+  `--trust`, require the block to be DFT-verified here. Automatic adoption is
+  intentionally absent: a snapshot proves the set matches a header, not that
+  the history is real. Treat any automatic trust of a peer snapshot as High.
 - Where the commitment is checked: when a block is written, on the append path
-  of a foreign block (pre-state plus its transactions), and in a FULL chain
-  check (every block). The marker-based startup check verifies the head only -
-  that is deliberate (the history was checked on acceptance), not a gap; say so
-  if you think it is.
-- Cost: the root is rebuilt from the whole set (O(N log N)); an incremental trie
-  is a planned optimisation. A node must never accept a foreign snapshot by
-  trusting it; replay from transactions stays the fallback when the root does
-  not match.
+  of a foreign block, and in a FULL chain check. The marker-based startup check
+  verifies the head only - deliberate (history was checked on acceptance).
 
 ## 6. Repro requirements
 
@@ -754,9 +762,10 @@ are Russian text. English is allowed only inside code/log quotes.
   branch choice by **verified** work (a claim buys only a deep check), first-seen
   on ties, a foreign genesis is not a branch; a provisional fast-sync tail is
   neither protection nor a right to reorg;
-- UTXO commitment: `utxo_root` equals the set after the block, a snapshot
-  rebuilds to it, a tampered leaf/root/index is refused, replay stays the
-  fallback;
+- UTXO commitment: `utxo_root` equals the incremental trie over the set after
+  the block, a snapshot rebuilds to it, a tampered leaf/root/path is refused,
+  a snapshot install is gated by a verified head or an explicit trust flag, and
+  replay stays the fallback;
 - economics: emission, fees, rewards, no "free" resources;
 - spending conditions: p2pkh/m_of_n/timelock/hashlock/or, witness and `txid`;
 - hybrid signatures: Ed25519 + ML-DSA-65, `pq` as witness data, the m-of-n
@@ -781,8 +790,10 @@ Do not require PoW, privacy or instant finality - they are out of scope.
   with a broken ML-DSA-65 signature is refused, and the block gate applies the same
   rules as the mempool;
 - the UTXO commitment is checked independently: a block with a wrong
-  `utxo_root` is refused, a snapshot/proof verifies against the header root, and
-  a tampered leaf, root or index does not;
+  `utxo_root` is refused, a snapshot/proof verifies against the header root, a
+  tampered leaf, root or path does not, the incremental root equals a rebuild,
+  and an unverified head cannot be replaced by a snapshot without the explicit
+  trust flag;
 - all High findings reproduced by scripts;
 - a report in the §7 form, written in Russian;
 - a separate "compliance with the main goal" section: what is implemented, what

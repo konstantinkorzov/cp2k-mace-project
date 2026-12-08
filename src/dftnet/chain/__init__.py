@@ -9,6 +9,7 @@ stay independent; the star imports keep the surface stable while internals move.
 # Modules that callers reach as attributes (chain.consensus, chain.crypto, ...).
 from ..protocol import consensus, crypto, wire  # noqa: F401
 from . import index  # noqa: F401
+from . import utxo_trie  # noqa: F401
 
 from .paths import *          # noqa: F401,F403
 from .blobs import *          # noqa: F401,F403
@@ -47,7 +48,7 @@ from ..protocol.tx import (  # noqa: F401
     _witness_entries, policy_label, policy_problems, tx_fee_safe,
 )
 from ..protocol.hashing import (  # noqa: F401
-    EMPTY_MERKLE_ROOT, merkle_path, merkle_root, merkle_root_from_path,
+    EMPTY_MERKLE_ROOT, EMPTY_UTXO_ROOT, merkle_root,
 )
 from .verify import (  # noqa: F401
     _VERIFIED_SCHEMA, _chain_digest, _utxo_apply, _verify_block, _write_marker,

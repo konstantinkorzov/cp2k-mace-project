@@ -128,7 +128,7 @@ txid       = sha256("cp2k-tx-v1\0"    || Wire(tx without txid, pq, witness, bran
                                               preimage, signatures and keys))
 dft_sha256 = sha256("cp2k-dft-v2\0"   || Wire(dft.json))
 tx_root    = Merkle(txid)               # leaves H(0x00||txid), nodes H(0x01||L||R)
-utxo_root  = Merkle(UTXO leaf)          # the same tree over the unspent set
+utxo_root  = Trie(UTXO key/value)      # Patricia trie over the unspent set
 prev_id    = block_id of the previous block
 ```
 
@@ -442,9 +442,11 @@ quality and volume, not with hash rate.
   signatures, UTXO) and keeps a local `dft_status`: the head is verified before
   any task is issued, the rest is upgraded lazily (head -> recent 30 -> random
   heights), and fork choice counts only verified work. Budgets bound the cost.
-  Still open: an incremental UTXO trie (today the commitment is rebuilt from the
-  whole set) and automatic snapshot adoption; an independent checkpoint quorum
-  is not implemented.
+  The commitment itself is incremental (a Patricia trie), and a verified
+  snapshot can be installed into the index by an explicit operator command
+  (`-m dftnet.chain --install-snapshot`, with a verified head or the `--trust`
+  anchor); automatic adoption is not implemented, because a snapshot proves
+  the set matches a header, not that the history is real.
 - **Finality.** Probabilistic (confirmation depth); a checkpoint quorum is not
   implemented.
 - **Privacy** of transactions and structures is not provided.
@@ -475,7 +477,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 29 |
+| `BLOCK_VERSION` | 30 |
 | `TX_VERSION` | 8 |
 | `GEOM_VERSION` | 5 (canonicalised to 1e-3 A; bond lengths jittered from the seed) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |

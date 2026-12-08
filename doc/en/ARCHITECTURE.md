@@ -32,7 +32,8 @@ only place importing `fastapi`.
 | SQLite index: public API and block cache | `dftnet/chain/index.py` |
 | Index connection, schema, meta counters | `dftnet/chain/index_db.py` |
 | Applying transactions to UTXO, rebuilds | `dftnet/chain/index_utxo.py` |
-| UTXO commitment: sorted Merkle root, snapshot and proofs | `dftnet/chain/utxo_commit.py` |
+| UTXO commitment: Patricia trie, snapshot and proofs | `dftnet/chain/utxo_commit.py` |
+| Trie nodes, keys, incremental updates, path proofs | `dftnet/chain/utxo_trie.py` |
 | Tx builders and signing | `dftnet/chain/txbuild.py` |
 | Public chain API | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
 | Secure envelope, HTTP client | `dftnet/transport/` |

@@ -104,6 +104,21 @@ def _set_applied(conn, seq: int, block_id: str) -> None:
                      (key, value))
 
 
+def _set_applied_digest(conn, seq: int, block_id: str, digest: str) -> None:
+    """Set the applied height together with a digest computed elsewhere.
+
+    Used when the UTXO table is installed from a snapshot: the digest must be
+    the same chain `_set_applied` would build from blocks 1..seq, otherwise
+    `_verify_applied_digest` decides the table is stale and rebuilds it.
+    """
+    for key, value in (("applied_seq", str(int(seq))),
+                       ("applied_id", str(block_id)),
+                       ("applied_digest", str(digest))):
+        conn.execute("INSERT INTO meta(key, value) VALUES(?, ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (key, value))
+
+
 def _set_totals(conn, count: int, total: int) -> None:
     for key, value in (("utxo_count", str(int(count))),
                        ("utxo_sum", str(int(total)))):

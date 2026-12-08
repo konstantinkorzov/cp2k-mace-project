@@ -63,7 +63,7 @@ txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, pq, witness,
                                                keys) )
 dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
-utxo_root  = Merkle(UTXO leaf)          # same tree over the unspent set
+utxo_root  = Trie(UTXO key/value)    # Patricia trie over the unspent set
 ```
 
 The transaction body carries `version` and `forkid` (the
@@ -178,29 +178,44 @@ Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
 carry at most 8 such addresses, which stays inside the 512 KiB limit of one
 tx-*.json.
 
-## UTXO commitment and snapshots (v29)
+## UTXO commitment and snapshots (v30)
 
-The header carries `utxo_root`: the Merkle root of the unspent-output set AFTER
-the block. One leaf is
+The header carries `utxo_root`: the root of a binary Patricia trie over the
+unspent set AFTER the block. A key and a value are
 
 ```
-cp2k-utxo-v1\0 ‖ Wire({key, value, address, addresses, policy, height, coinbase})
+key    = sha256("cp2k-utxo-key-v2\0" + "txid:vout")
+value  = sha256("cp2k-utxo-value-v2\0" +
+                Wire({value, address, addresses, policy, height, coinbase}))
 ```
 
-where `key` is `txid:vout`, `addresses` (the owners) are sorted, `height` is the
-block that created the output and `coinbase` marks an emission (maturity uses
-it). Leaves are ordered by `(txid, vout)`; the tree is the `tx_root` tree:
-leaf `H(0x00‖leaf)`, node `H(0x01‖L‖R)`, an odd level padded by duplicating
-its last node. A proof is the sibling path plus the leaf index.
+where `addresses` (the owners) are sorted, `height` is the block that created
+the output and `coinbase` marks an emission (maturity uses it). The trie is
+canonical and path-compressed:
+
+```
+leaf    H(0x00 ‖ varint(nbits) ‖ packed(bits) ‖ value)
+ext     H(0x01 ‖ varint(nbits) ‖ packed(bits) ‖ child)
+branch  H(0x02 ‖ left ‖ right)
+empty   sha256("cp2k-trie-empty-v1")
+```
+
+An extension holds the bits every key under it shares; a leaf holds the rest of
+its own key. No leaf order is needed: an update copies one root-to-leaf path
+(O(log N) hashes) and shares the rest, so the commitment is incremental. A
+proof is the list of steps from the root - extension bits, branch siblings and
+the leaf suffix; the verifier replays the key bits, rebuilds the hashes
+bottom-up and compares the root. Inclusion and non-inclusion are both
+decidable.
 
 `block_id` covers the field, so a peer cannot change the committed set behind a
-block. The genesis has no transactions, so it carries the empty-set root
-`sha256("cp2k-merkle-empty")`.
+block. The genesis has no transactions, so it carries the empty-trie root
+`sha256("cp2k-trie-empty-v1")`.
 
 A node serves the whole set of one height:
 
 - `GET /utxo/snapshot?seq=N` -> `{seq, block_id, utxo_root, count, entries[]}`
-- `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, index, count, path[]}`
+- `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, count, path[]}`
 
 The receiver rebuilds the root from the entries (or from one leaf and its path)
 and compares it with `utxo_root` of block N, which it takes from
@@ -208,16 +223,26 @@ and compares it with `utxo_root` of block N, which it takes from
 untrusted master is therefore either provably right or refused; replay from
 transactions stays the fallback.
 
-The commitment is checked where the set is already materialized: a block is
-committed when it is written, a foreign block on the append path (pre-state
-plus its transactions), and a FULL chain check verifies every block. The
+The commitment is checked when a block is written, on the append path of a
+foreign block (pre-state plus its transactions) and in a FULL chain check,
+where the trie is advanced block by block (O(n log N), not O(n * N)). The
 marker-based startup check verifies the head only - the history was checked
-when it entered. Rebuilding the root from the whole set is O(N log N); an
-incremental trie is a planned optimisation, not a format change.
+when it entered.
+
+Installing a snapshot into the index is a deliberate operator action:
+
+```
+python3 -m dftnet.chain results/Cu --install-snapshot utxo-002500.json [--trust]
+```
+
+Without `--trust` the block must already be DFT-verified on this node. A
+snapshot proves the SET matches the header, not that the history is real;
+trusting a foreign history needs an anchor, and `--trust` states it explicitly.
+Automatic adoption is deliberately not implemented.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 29, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 30, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 

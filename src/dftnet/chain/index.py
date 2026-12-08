@@ -26,6 +26,7 @@ from ..protocol.block import SYSTEM_RE
 from .files_views import utxo_set_files
 from .index_db import _connect, _meta, db_path
 from .index_utxo import _ensure_synced, _rebuild_to, _verify_applied_digest
+from .index_utxo import install_snapshot as _install_snapshot
 from .paths import blocks_dir, sha256_file
 from .store import BLOCK_NAME_RE, _block_id_of_file
 from .utxo import UtxoView
@@ -274,6 +275,29 @@ def rebuild_utxo(element_dir: str) -> int:
         finally:
             conn.close()
     return len(blocks)
+
+
+def install_utxo_snapshot(element_dir: str, seq: int, block_id: str,
+                          entries) -> int:
+    """Install a verified snapshot of height `seq` into the index.
+
+    The block must be on disk and be the one the snapshot names; entries are
+    assumed to be checked against its `utxo_root` by the caller
+    (`chain.utxo_commit.apply_snapshot`). After this call the index is synced
+    up to `seq`; the next view replays only the tail.
+    """
+    blocks = list_blocks(element_dir)
+    seq = int(seq)
+    if seq < 1 or seq > len(blocks):
+        raise ValueError(f"no block {seq} on disk")
+    if str(blocks[seq - 1]["block_id"]) != str(block_id):
+        raise ValueError(f"block {seq} is not the snapshot block")
+    with _LOCK:
+        conn = _connect(element_dir)
+        try:
+            return _install_snapshot(conn, entries, seq, str(block_id))
+        finally:
+            conn.close()
 
 
 def assert_parity(element_dir: str, repair: bool = True) -> dict:

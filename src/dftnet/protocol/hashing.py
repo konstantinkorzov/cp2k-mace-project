@@ -13,6 +13,9 @@ ZERO_HASH = "0" * 64
 # The root of an empty tree. It is a named constant because the genesis block
 # commits to it (no transactions, no unspent outputs).
 EMPTY_MERKLE_ROOT = hashlib.sha256(b"cp2k-merkle-empty").hexdigest()
+# The UTXO commitment is a Patricia trie (chain/utxo_trie.py); its empty root
+# lives in the protocol so the genesis rule does not import the chain layer.
+EMPTY_UTXO_ROOT = hashlib.sha256(b"cp2k-trie-empty-v1").hexdigest()
 
 
 def txid_of(tx: dict) -> str:
@@ -49,51 +52,6 @@ def merkle_root(leaves: list[bytes]) -> str:
         level = [hashlib.sha256(b"\x01" + level[i] + level[i + 1]).digest()
                  for i in range(0, len(level), 2)]
     return level[0].hex()
-
-
-def merkle_path(leaves: list[bytes], index: int) -> list[str]:
-    """Sibling hashes from one leaf to the root (same tree as merkle_root).
-
-    The proof is positional: the verifier needs `index` as well. An odd level
-    is padded by duplicating its last node, so the sibling of that node is
-    itself - the verifier reproduces this without extra data.
-    """
-    if not leaves:
-        raise ValueError("merkle_path: an empty tree has no leaves")
-    if not 0 <= int(index) < len(leaves):
-        raise IndexError("merkle_path: the index is outside the tree")
-    level = [hashlib.sha256(b"\x00" + leaf).digest() for leaf in leaves]
-    path: list[str] = []
-    i = int(index)
-    while len(level) > 1:
-        if len(level) % 2:
-            level = level + [level[-1]]
-        path.append(level[i ^ 1].hex())
-        level = [hashlib.sha256(b"\x01" + level[j] + level[j + 1]).digest()
-                 for j in range(0, len(level), 2)]
-        i //= 2
-    return path
-
-
-def merkle_root_from_path(leaf: bytes, index: int, path: list[str]) -> str:
-    """Root implied by one leaf, its position and the sibling path."""
-    if int(index) < 0:
-        raise ValueError("merkle path: a negative index")
-    node = hashlib.sha256(b"\x00" + leaf).digest()
-    i = int(index)
-    for sibling in path:
-        try:
-            other = bytes.fromhex(str(sibling))
-        except (TypeError, ValueError):
-            raise ValueError(f"merkle path: {sibling!r} is not hex") from None
-        if len(other) != 32:
-            raise ValueError("merkle path: a sibling is not 32 bytes")
-        if i % 2:
-            node = hashlib.sha256(b"\x01" + other + node).digest()
-        else:
-            node = hashlib.sha256(b"\x01" + node + other).digest()
-        i //= 2
-    return node.hex()
 
 
 def tx_root_of(txs: list[dict]) -> str:

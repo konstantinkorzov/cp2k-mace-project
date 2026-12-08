@@ -647,7 +647,9 @@ Every header also commits to the unspent set after the block (`utxo_root`):
 `GET /utxo/snapshot?seq=N` and `GET /utxo/proof?seq=N&key=txid:vout` serve the
 set and inclusion proofs, and a receiver rebuilds the root against the header
 before using it. Replay from transactions stays the fallback (a snapshot is not
-adopted automatically yet).
+adopted automatically yet). A verified snapshot can be installed into the index
+deliberately: `python3 -m dftnet.chain results/Cu --install-snapshot FILE`
+(without `--trust-snapshot` the block must already be DFT-verified here).
 
 Fork choice uses only **CP2K-verified** work: a structural tail is provisional,
 it neither defends the chain nor earns a reorg, and a peer's claimed `n³` only
@@ -1247,7 +1249,7 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 1079/1079, `attack_suite.py` - 23/23,
+Expected: `test_zero_trust.py` - 1085/1085, `attack_suite.py` - 23/23,
 `test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

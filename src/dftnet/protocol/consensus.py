@@ -58,6 +58,10 @@ import re
 # hash); every later block repeats the identity, every transaction body carries
 # it (the forkid). Nothing is generated or configured: two independently
 # started chains differ because their block 1 differs (nonce, time).
+# v30 (2026-12-08): `utxo_root` is the root of a Patricia trie over the
+# unspent set (an incremental commitment), not of a sorted-list Merkle tree.
+# The value and the proof format change together, so the header and every
+# block_id change again.
 # v29 (2026-12-08): the header carries `utxo_root`, the Merkle root of the
 # unspent-output set AFTER the block. It is a commitment, not a new block type:
 # a snapshot can be checked against it, and a full check catches a wrong view.
@@ -74,7 +78,7 @@ import re
 # cp2k_params and block_id: a node that forgot dftd3.dat or used D3(zero) must
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
-BLOCK_VERSION = 29
+BLOCK_VERSION = 30
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not

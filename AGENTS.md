@@ -66,7 +66,7 @@ against it, so do not assume the host interpreter is the same.
 |---|---|
 | Binary format, hashing, ids, transactions, block header | `dftnet/protocol/*` |
 | Chain files, verification, index, UTXO | `dftnet/chain/*` |
-| UTXO commitment (`utxo_root`), snapshots, inclusion proofs | `dftnet/chain/utxo_commit.py` |
+| UTXO commitment (`utxo_root`), trie, snapshots, proofs | `dftnet/chain/{utxo_trie,utxo_commit}.py` |
 | Master state, mempool, blobs, tasks, acceptance | `dftnet/master/*` |
 | State-file verification (master rerun, verdict) | `dftnet/master/verification.py` (`VerificationContext`) |
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |

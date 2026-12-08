@@ -51,7 +51,7 @@ from ..protocol.tx import (
 )
 from . import index as chain_index
 from . import schedule as chain_schedule
-from . import utxo_commit
+from . import utxo_commit, utxo_trie
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
@@ -738,6 +738,7 @@ def verify_chain(element_dir: str, system: str | None = None,
     blocks = blocks_on_disk(element_dir)
     problems = []
     utxo: dict = {}
+    trie_state: utxo_trie.Trie | None = utxo_trie.Trie()
     expected_prev = ZERO_HASH
     expected_seq = 1
     chain_composition = None
@@ -931,12 +932,22 @@ def verify_chain(element_dir: str, system: str | None = None,
                                         height=b["seq"], n_atoms=b["n_atoms"],
                                         forkid=chain_forkid)
             problems.extend(tx_problems)
-            # The commitment is checked where the set is already materialized.
+            # The commitment is maintained INCREMENTALLY: one block touches a
+            # few leaves, so a deep check stays O(n log N), not O(n * N).
+            if trie_state is not None:
+                try:
+                    trie_state = trie_state.apply_txs(txs, b["seq"])
+                except Exception as e:  # noqa: BLE001 - a verdict, not a crash
+                    trie_state = None
+                    problems.append(rc.problem(
+                        rc.BLOCK_UTXO_ROOT,
+                        f"{b['name']}: the UTXO trie cannot be built "
+                        f"({type(e).__name__}: {e})"))
             # Every block on a full check; on the marker-based startup check only
-            # the head - the history was checked when it was accepted, and an
-            # O(N) root per block would turn startup back into hours.
-            if not tx_problems and (deep or b["seq"] == len(blocks)):
-                after = utxo_commit.root_of(utxo)
+            # the head - the history was checked when it was accepted.
+            if (trie_state is not None and not tx_problems
+                    and (deep or b["seq"] == len(blocks))):
+                after = trie_state.root_hash()
                 if after != header.get("utxo_root"):
                     problems.append(rc.problem(
                         rc.BLOCK_UTXO_ROOT,

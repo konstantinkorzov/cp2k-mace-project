@@ -19,6 +19,7 @@ from .index_db import (
     _meta,
     _reset_utxo,
     _set_applied,
+    _set_applied_digest,
     _set_totals,
     _totals_add,
     _totals_bad,
@@ -114,6 +115,50 @@ def _apply_tx(conn, tx: dict, height: int) -> tuple[int, int]:
                      (tid, vout, value, addr, policy_json, owners_json,
                       int(height), is_cb))
     return dn, ds
+
+
+def install_snapshot(conn, entries, seq: int, block_id: str) -> int:
+    """Replace the UTXO table with a verified snapshot (one transaction).
+
+    `entries` are ((txid, vout), record) pairs already checked against the
+    header root. The applied digest is recomputed from the blocks table, so the
+    index accepts the installed set as "synced up to seq" and only replays the
+    tail. Returns the number of rows written.
+    """
+    seq = int(seq)
+    digest = ZERO_HASH
+    rows = conn.execute("SELECT block_id FROM blocks WHERE seq <= ? ORDER BY seq",
+                        (seq,)).fetchall()
+    if len(rows) != seq:
+        raise ValueError(f"snapshot height {seq} but {len(rows)} blocks on disk")
+    for row in rows:
+        digest = hashlib.sha256(bytes.fromhex(digest)
+                                + bytes.fromhex(str(row["block_id"]))).hexdigest()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM utxo")
+        count = total = 0
+        for (txid, vout), item in entries:
+            row = _row_of(item if isinstance(item, dict) else {})
+            if row is None:
+                continue
+            value, addr, policy_json, owners_json = row
+            conn.execute(
+                "INSERT OR REPLACE INTO utxo"
+                "(txid, vout, value, address, policy, owners, height, coinbase) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (str(txid), int(vout), value, addr, policy_json, owners_json,
+                 int(item.get("height") or 0),
+                 1 if item.get("coinbase") else 0))
+            count += 1
+            total += value
+        _set_totals(conn, count, total)
+        _set_applied_digest(conn, seq, block_id, digest)
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return count
 
 
 def _apply_block(conn, path: str, seq: int, block_id: str) -> None:

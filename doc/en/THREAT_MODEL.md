@@ -92,9 +92,11 @@ Each invariant has an owner module and a check; a violation is a finding.
     or earns a reorg; a structural fast-sync tail is provisional, and a claimed
     `n³` pays for the deep check, nothing else. Owner: `master.forks`,
     `master.dft_status`, `master.sync`.
-11. **The header commits to the UTXO set.** `utxo_root` must equal the Merkle
-    root of the unspent set after the block; a snapshot or proof is used only
-    if it rebuilds to that root. Owner: `chain.utxo_commit`, `chain.verify`.
+11. **The header commits to the UTXO trie.** `utxo_root` must equal the root of
+    the path-compressed Patricia trie over the unspent set after the block; a
+    snapshot or proof is used only if it rebuilds to that root, and installing
+    one is gated by a verified head or an explicit trust flag. Owner:
+    `chain.utxo_trie`, `chain.utxo_commit`, `chain.verify`.
 
 ## Attack surfaces -> tests
 
@@ -105,7 +107,7 @@ Each invariant has an owner module and a check; a violation is a finding.
 | `/tx/submit`, mempool | free fees, mempool flooding, replacement below fee | shape check, UTXO view, replacement/eviction rules | `mempool_policy` group, T-10 |
 | peer block | broken zip, zip bomb, foreign chemistry, tinted dft.json | guards before blob/DFT, recompute, all observables compared | `audit17/19`, `peer_budget`, T-11..T-14 |
 | branch claims (`/chain/header`, announce) | fake heavy branch with a claimed `n³`, equal-height churn | ranking by verified work only, deep pass before apply, ties first-seen | `forks` group (9.1), T-15 |
-| `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/index, response amplification | root rebuilt against the header, server self-check, rate limit | `utxo_commit` group |
+| `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/path, response amplification, installing an unverified snapshot | root rebuilt against the header, server self-check, rate limit, install only with a verified head or `--trust` | `utxo_commit` group |
 | `/chain/announce`, reorg | reorg spam, endless fork search, rollback without data | single-flight sync, bounded search, precheck before rollback | `reorg`, `sync`, T-15, T-16 |
 | gossip / `/admin/peers` | SSRF to metadata or localhost, admin path | `netpolicy.url_allowed`, signed `/secure/hello` | `audit10 M6`, `audit15`, T-17 |
 | `/register-*` | free worker_ids, Sybil keys, registration flood | nonce signature, per-IP window, new-key quotas | `registration_guard`, T-18 |

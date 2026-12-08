@@ -14,7 +14,7 @@ import hashlib
 from ..core import reasons as rc
 from . import consensus
 from .block import format_block_time
-from .hashing import EMPTY_MERKLE_ROOT, ZERO_HASH, block_id_of, dft_sha256, tx_root_of
+from .hashing import EMPTY_UTXO_ROOT, ZERO_HASH, block_id_of, dft_sha256, tx_root_of
 
 # No state file exists. The field commits to a fixed sentence (as Bitcoin's
 # genesis coinbase carries a message), so the block is still a valid header and
@@ -26,9 +26,9 @@ GENESIS_STATE_SHA256 = hashlib.sha256(
 GENESIS_STATE_PATH = f"blobs/{GENESIS_STATE_SHA256}.wfn"
 EMPTY_DFT_SHA256 = dft_sha256({})
 EMPTY_TX_ROOT = tx_root_of([])
-# Block 1 has no transactions and therefore no unspent outputs: it commits to
-# the root of the empty UTXO tree.
-EMPTY_UTXO_ROOT = EMPTY_MERKLE_ROOT
+# `EMPTY_UTXO_ROOT` (block 1 has no transactions, hence no unspent outputs) is
+# imported from hashing: the trie root constant is protocol-level, so this rule
+# does not import the chain layer.
 
 
 def header_for_cfg(cfg: dict) -> dict:

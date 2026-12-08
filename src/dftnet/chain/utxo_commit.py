@@ -1,45 +1,30 @@
-"""UTXO commitment: one sorted Merkle root and positional inclusion proofs.
+"""UTXO commitment: a Patricia-trie root, snapshots and inclusion proofs.
 
-Every block header carries `utxo_root` - the root of the unspent-output set
-AFTER that block. A leaf is the canonical Wire encoding of one output:
+Every header carries `utxo_root`, the root of the unspent-output trie AFTER the
+block. The trie itself is `chain/utxo_trie.py`:
 
-    key `txid:vout`, value, address, owners, policy, creating height, coinbase
+    key   = sha256("cp2k-utxo-key-v2\\0" + "txid:vout")
+    value = sha256("cp2k-utxo-value-v2\\0" + Wire({value, address, owners,
+                                                   policy, height, coinbase}))
 
-Leaves are sorted by (txid, vout) and the tree is the one
-`protocol.hashing.merkle_root` builds: leaf `H(0x00 || leaf)`, node
-`H(0x01 || L || R)`, an odd level padded by duplicating its last node. A proof
-is therefore the positional sibling path plus the leaf index.
+Leaves are sorted by key bits only inside a rebuild; an update copies one
+root-to-leaf path and shares the rest (the structure is persistent), so the
+root of the next block costs O(log N) hashes instead of a full rebuild.
 
-The root is a commitment, not a second consensus layer: `block_id` covers it,
-so a peer cannot silently change the set behind a block. A snapshot of one
-height is served with all leaves; the receiver rebuilds the root and compares
-it with the header of that block - a snapshot from an untrusted master is
-either provably right or refused. Replay from transactions stays the fallback.
-
-Cost: the root is computed from the whole set (O(N log N)). The incremental
-index (a trie kept next to the SQLite table) is a follow-up; until then a block
-is committed once when it is written and checked where the set is already
-materialized (append/snapshot/full chain check).
+A snapshot is the whole set of one height (`GET /utxo/snapshot?seq=N`); a proof
+is the list of steps from the root to one leaf (`/utxo/proof?seq=N&key=`). A
+receiver rebuilds the root against the block header, so a snapshot from an
+untrusted master is either provably right or refused. Replay from transactions
+stays the fallback; installing a snapshot is a deliberate operator action
+(`apply_snapshot`), never automatic.
 """
 
-from ..protocol import wire
-from ..protocol.hashing import (
-    EMPTY_MERKLE_ROOT,
-    merkle_path,
-    merkle_root,
-    merkle_root_from_path,
-    txid_of,
-)
+from ..protocol.hashing import EMPTY_UTXO_ROOT, txid_of
 from ..protocol.tx import SHA_RE, policy_addresses, primary_address
-from . import files_views
+from . import files_views, utxo_trie
 from .store import read_header
-from .utxo import UtxoView
 
-# The leaf is domain-separated from txids: a UTXO leaf must never hash like a
-# transaction id, even when both end up in a Merkle tree.
-UTXO_DOMAIN = b"cp2k-utxo-v1\x00"
-
-EMPTY_ROOT = EMPTY_MERKLE_ROOT
+EMPTY_ROOT = EMPTY_UTXO_ROOT
 UTXO_KEY_RE = SHA_RE
 
 
@@ -69,23 +54,8 @@ def _int(value) -> int:
     return int(value) if type(value) is int else 0
 
 
-def leaf_of(key, entry: dict) -> bytes:
-    """Canonical bytes of one UTXO leaf (domain included)."""
-    policy = entry.get("policy")
-    payload = {
-        "key": key_text(key),
-        "value": _int(entry.get("value")),
-        "address": str(entry.get("address") or ""),
-        "addresses": sorted(str(a) for a in (entry.get("addresses") or [])),
-        "policy": policy if isinstance(policy, dict) else {},
-        "height": _int(entry.get("height")),
-        "coinbase": bool(entry.get("coinbase")),
-    }
-    return UTXO_DOMAIN + wire.encode(payload)
-
-
 def _sorted_items(utxo) -> list[tuple[tuple[str, int], dict]]:
-    """The set as a list ordered by (txid, vout) - the canonical leaf order."""
+    """The set as a list ordered by (txid, vout) - stable snapshot order."""
     items = utxo.items() if hasattr(utxo, "items") else utxo
     pairs = []
     for key, entry in items:
@@ -98,20 +68,15 @@ def _sorted_items(utxo) -> list[tuple[tuple[str, int], dict]]:
 
 
 def root_of(utxo) -> str:
-    """Merkle root of the whole set; the empty set has the fixed empty root."""
-    pairs = _sorted_items(utxo)
-    if not pairs:
-        return EMPTY_ROOT
-    return merkle_root([leaf_of(key, entry) for key, entry in pairs])
+    """Trie root of the whole set; the empty set has the fixed empty root."""
+    return utxo_trie.Trie.from_items(utxo).root_hash()
 
 
 def apply_txs(utxo, txs: list[dict], height: int) -> None:
-    """Spend inputs and add outputs of one block to a MUTABLE set.
+    """Spend inputs and add outputs of one block to a MUTABLE dict.
 
-    The same rules as the consensus check: a garbage value counts as zero, a
-    policy keeps its owners, `height` is the block that created the output and
-    `coinbase` marks an emission. A malformed transaction is skipped rather
-    than raising: the caller verifies shape separately.
+    Kept for tools and tests that work with a plain dict; the commitment itself
+    is updated through `utxo_trie.Trie.apply_txs`, which follows the same rules.
     """
     for tx in txs:
         if not isinstance(tx, dict):
@@ -144,11 +109,15 @@ def apply_txs(utxo, txs: list[dict], height: int) -> None:
             }
 
 
+def trie_after(utxo, txs: list[dict], height: int) -> utxo_trie.Trie:
+    """A new trie with one block applied; the caller's set is untouched."""
+    source = utxo if isinstance(utxo, dict) else utxo.items()
+    return utxo_trie.Trie.from_items(source).apply_txs(txs, int(height))
+
+
 def root_after(utxo, txs: list[dict], height: int) -> str:
-    """Root of the set after a block, without touching the caller's set."""
-    work = utxo.child() if isinstance(utxo, UtxoView) else dict(utxo)
-    apply_txs(work, txs, height)
-    return root_of(work)
+    """Root of the trie after a block, without touching the caller's set."""
+    return trie_after(utxo, txs, height).root_hash()
 
 
 def entry_doc(key, entry: dict) -> dict:
@@ -214,8 +183,8 @@ def snapshot(element_dir: str, seq: int | None = None) -> dict:
 def proof(element_dir: str, seq: int | None, key_text_value: str) -> dict:
     """Inclusion proof of one unspent output at one height.
 
-    The answer carries the leaf, its position and the sibling path; the receiver
-    verifies it against the `utxo_root` of the block header (see `verify_proof`).
+    The answer is the leaf plus the steps from the root; the receiver verifies
+    it against the `utxo_root` of the block header (see `verify_proof`).
     """
     parsed = parse_key(key_text_value)
     if parsed is None:
@@ -224,33 +193,29 @@ def proof(element_dir: str, seq: int | None, key_text_value: str) -> dict:
     if error:
         return {"ok": False, "reason": error}
     claimed = str(header.get("utxo_root") or "")
-    if root_of(utxo) != claimed:
+    trie = utxo_trie.Trie.from_items(utxo)
+    if trie.root_hash() != claimed:
         return {"ok": False, "reason": "the UTXO set does not match the block "
                                        "commitment"}
-    pairs = _sorted_items(utxo)
-    keys = [pair[0] for pair in pairs]
-    try:
-        index = keys.index(parsed)
-    except ValueError:
+    found = trie.proof(key_text(parsed))
+    if found is None:
         return {"ok": False, "seq": int(header.get("seq") or 0),
                 "reason": "no such unspent output at this height"}
-    path = merkle_path([leaf_of(k, e) for k, e in pairs], index)
+    entry = utxo.get(parsed, {})
     return {"ok": True, "seq": int(header.get("seq") or 0),
             "block_id": str(header.get("block_id") or ""),
-            "utxo_root": claimed, "key": key_text(parsed),
-            "entry": entry_doc(parsed, pairs[index][1]),
-            "index": index, "count": len(pairs), "path": path}
+            "utxo_root": claimed, "key": found["key"],
+            "entry": entry_doc(parsed, entry), "count": trie.count,
+            "path": found["path"]}
 
 
-def verify_proof(key_text_value: str, entry: dict, index: int,
-                 path: list, root: str) -> bool:
-    """Does one leaf belong to a tree with this root at this position?"""
+def verify_proof(key_text_value: str, entry: dict, path: list, root: str) -> bool:
+    """Does one leaf belong to a trie with this root?"""
     parsed = parse_key(key_text_value)
     if parsed is None or not UTXO_KEY_RE.match(str(root or "")):
         return False
     try:
-        leaf = leaf_of(parsed, entry if isinstance(entry, dict) else {})
-        return merkle_root_from_path(leaf, int(index), path) == str(root)
+        return utxo_trie.verify_path(key_text(parsed), entry, path, root)
     except (TypeError, ValueError, IndexError):
         return False
 
@@ -281,6 +246,18 @@ def verify_snapshot(doc: dict, expect_root: str | None = None) -> dict:
             continue
         if key in utxo:
             problems.append(f"the key {key_text(key)} repeats")
+        policy = item.get("policy") if isinstance(item.get("policy"), dict) else {}
+        try:
+            address = primary_address(policy)
+            owners = sorted(policy_addresses(policy))
+        except Exception:  # noqa: BLE001 - a broken policy is a problem below
+            address, owners = "", []
+        if str(item.get("address") or "") != address:
+            problems.append(f"the entry {key_text(key)} has a non-canonical "
+                            f"address")
+        if sorted(str(a) for a in (item.get("addresses") or [])) != owners:
+            problems.append(f"the entry {key_text(key)} has non-canonical "
+                            f"owners")
         utxo[key] = {k: item.get(k) for k in
                      ("value", "address", "addresses", "policy", "height",
                       "coinbase")}
@@ -295,3 +272,62 @@ def verify_snapshot(doc: dict, expect_root: str | None = None) -> dict:
         problems.append(f"count {count} != {len(entries)} entries")
     return {"ok": not problems, "root": root, "count": len(entries),
             "problems": problems[:8]}
+
+
+def apply_snapshot(element_dir: str, doc: dict, *,
+                   expect_root: str | None = None, status=None,
+                   allow_unverified: bool = False) -> dict:
+    """Install a verified snapshot into the index (a deliberate action).
+
+    The snapshot is checked leaf by leaf and against the header of block `seq`
+    that must already exist on disk. Unless `allow_unverified` is set (the
+    operator's explicit anchor), the block must also be DFT-verified on this
+    node (`status.is_verified`). Nothing is written on a mismatch.
+
+    This is NOT automatic sync: a snapshot proves the set matches the header,
+    not that the history is real; trusting a peer's history needs an anchor.
+    """
+    verdict = verify_snapshot(doc, expect_root=expect_root)
+    if not verdict.get("ok"):
+        return {"ok": False, "installed": 0,
+                "problems": verdict.get("problems") or []}
+    try:
+        seq = int(doc.get("seq") or 0)
+    except (TypeError, ValueError):
+        seq = 0
+    block_id = str(doc.get("block_id") or "")
+    if seq < 1 or not UTXO_KEY_RE.match(block_id):
+        return {"ok": False, "installed": 0,
+                "problems": ["the snapshot has no seq/block_id"]}
+    from . import index as chain_index
+    found = chain_index.block_by_seq(element_dir, seq)
+    if found is None:
+        return {"ok": False, "installed": 0,
+                "problems": [f"block {seq} is not on disk"]}
+    try:
+        header = read_header(found["path"])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "installed": 0,
+                "problems": [f"block {seq} is unreadable: {e}"]}
+    if str(header.get("block_id") or "") != block_id:
+        return {"ok": False, "installed": 0,
+                "problems": ["the snapshot block_id is not the block on disk"]}
+    if str(header.get("utxo_root") or "") != str(doc.get("utxo_root") or ""):
+        return {"ok": False, "installed": 0,
+                "problems": ["the snapshot root is not the header root"]}
+    if status is not None and not allow_unverified:
+        if not status.is_verified(seq, block_id):
+            return {"ok": False, "installed": 0,
+                    "problems": [f"block {seq} is not DFT-verified on this "
+                                 f"node (use the explicit trust flag)"]}
+    entries = []
+    for item in doc.get("entries") or []:
+        key = parse_key(item.get("key"))
+        if key is None:
+            return {"ok": False, "installed": 0,
+                    "problems": [f"a malformed key: {item.get('key')!r}"]}
+        entries.append((key, item))
+    chain_index.install_utxo_snapshot(element_dir, seq, block_id, entries)
+    return {"ok": True, "installed": len(entries), "seq": seq,
+            "block_id": block_id, "root": verdict.get("root"),
+            "problems": []}

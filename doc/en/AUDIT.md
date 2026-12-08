@@ -38,30 +38,31 @@ required before running the network with real value (see `doc/en/AUDIT_PROMPT.md
 | 38 | Policy in the UTXO snapshot, quotas from state size | reorg precheck keeps `policy`; quotas derived from `max_state_bytes(n)` |
 | 39 | Sybil budget, restart proof, honest money tests | key history and new-key pools; `read_ok` semantics; attack suite sets `chain` |
 
-## Current state (v29 / tx v8 / geom 5)
+## Current state (v30 / tx v8 / geom 5)
 
-Rounds v25-v29 (2026-12-06..08) were internal, not an independent audit:
+Rounds v25-v30 (2026-12-06..08) were internal, not an independent audit:
 hybrid-only payouts (v25), PBE-D3(BJ) (v26), identity derived from block 1 and
-no `chain_id` (v27), coinbase maturity 30 (v28), and the UTXO commitment
-`utxo_root` with snapshot/proof endpoints (v29). The same period added the
+no `chain_id` (v27), coinbase maturity 30 (v28), the UTXO commitment
+`utxo_root` with snapshot/proof endpoints (v29), and the incremental Patricia
+trie with a verified snapshot installer (v30). The same period added the
 structural fast sync (`dft_status`, head gate, lazy verifier), push sync for
 masters behind NAT, and fork choice by CP2K-verified work instead of a claimed
 `n³`. Details and the open items: [../ru/AUDIT.md](../ru/AUDIT.md).
 
 | Item | Value |
 |---|---|
-| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 29 / 8 / 5 |
-| `test_zero_trust.py` | 1079/1079 |
+| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 30 / 8 / 5 |
+| `test_zero_trust.py` | 1085/1085 |
 | `attack_suite.py` | 23/23 |
 | `test_secure.py` | 16/16 |
 | `test_audit_fixes.py` / `test_audit_repro.py` | 15/15, 62/62 |
 | `test_push_sync.py` / `test_dft_status.py` | 20/20, 6/6 |
 | `check_project.py --no-cp2k` | PASS=36 WARN=0 FAIL=0 |
 
-Known open (not findings of an external audit): an incremental UTXO trie
-(the root is rebuilt from the whole set today), automatic snapshot adoption in
-sync, optimistic/TrueBit challenges (`TODO.md` §9.3), and two mypy errors above
-the old baseline. No external audit of v29 has been performed yet.
+Known open (not findings of an external audit): automatic snapshot adoption
+(needs a trust anchor; installing one is an explicit operator command), and
+optimistic/TrueBit challenges (`TODO.md` §9.3). Two mypy errors are still above
+the old baseline. No external audit of v30 has been performed yet.
 
 ## Latest independent audit (2026-12-05, HEAD `06e4217`)
 

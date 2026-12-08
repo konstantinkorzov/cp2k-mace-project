@@ -7799,24 +7799,51 @@ def forks_tests():
 
 
 def utxo_commit_tests():
-    print("\n--- 62. UTXO commitment: root in the header, snapshots, proofs (v29) ---")
+    print("\n--- 62. UTXO commitment: trie root, snapshots, proofs (v30) ---")
     import copy
     import hashlib
     import zipfile
 
     from dftnet.core import reasons as rc9
 
-    # A positional Merkle proof must verify for EVERY leaf, including the
-    # duplicated last node of an odd level, and fail for another leaf.
-    leaves = [hashlib.sha256(bytes([i])).digest() for i in range(7)]
-    root = chain.merkle_root(leaves)
-    ok_paths = all(
-        chain.merkle_root_from_path(leaf, i, chain.merkle_path(leaves, i))
-        == root for i, leaf in enumerate(leaves))
-    check("utxo: a path verifies for every leaf of an odd tree", ok_paths)
-    other = chain.merkle_root_from_path(b"not-a-leaf", 0,
-                                        chain.merkle_path(leaves, 0))
-    check("utxo: another leaf does not verify", other != root, other[:16])
+    # The commitment is a Patricia trie: an update copies one path and must
+    # give the same root as a fresh rebuild; a proof rebuilds the root too.
+    def _entry(i, value):
+        return {"value": value, "address": "d" * 10,
+                "addresses": ["d" * 10],
+                "policy": {"type": "p2pkh", "address": "d" * 10},
+                "height": i, "coinbase": True}
+
+    def _ref(items):
+        out = {}
+        for text, entry in items.items():
+            tid, vout = text.rsplit(":", 1)
+            out[(tid, int(vout))] = entry
+        return out
+
+    trie = chain.utxo_trie.Trie.from_items({})
+    current = {}
+    for i in range(24):
+        key = f"{i:064x}:0"
+        current[key] = _entry(i, 10 + i)
+        trie = trie.set_entry(key, current[key])
+    check("utxo: an incremental root equals a fresh rebuild",
+          trie.root_hash() == chain.utxo_trie.Trie.from_items(
+              _ref(current)).root_hash())
+    for i in range(0, 24, 3):
+        trie = trie.remove_key(f"{i:064x}:0")
+        current.pop(f"{i:064x}:0")
+    check("utxo: a deletion keeps the incremental root canonical",
+          trie.root_hash() == chain.utxo_trie.Trie.from_items(
+              _ref(current)).root_hash())
+    ok_paths = True
+    for key, entry in current.items():
+        prf = trie.proof(key)
+        if not prf or not chain.utxo_trie.verify_path(
+                key, entry, prf["path"], trie.root_hash()):
+            ok_paths = False
+            break
+    check("utxo: every trie proof rebuilds the root", ok_paths)
 
     tmp = tempfile.mkdtemp(prefix="utxo_commit_")
     try:
@@ -7873,12 +7900,12 @@ def utxo_commit_tests():
         check("utxo: an inclusion proof is served",
               prf.get("ok") and prf.get("key") == key, prf.get("reason"))
         check("utxo: the proof verifies against the root",
-              chain.verify_proof(prf["key"], prf["entry"], prf["index"],
+              chain.verify_proof(prf["key"], prf["entry"],
                                  prf["path"], prf["utxo_root"]))
         check("utxo: the proof does not verify for another leaf",
               not chain.verify_proof(prf["key"],
                                      dict(prf["entry"], value=1),
-                                     prf["index"], prf["path"],
+                                     prf["path"],
                                      prf["utxo_root"]))
 
         # The shape of the field is part of the schema, and the block gate
@@ -7907,6 +7934,31 @@ def utxo_commit_tests():
               not v["ok"] and rc9.has_code(v["problems"],
                                            rc9.BLOCK_UTXO_ROOT),
               v["problems"][:2])
+
+        # A verified snapshot can be installed into the index (an explicit
+        # operator action); a forged one is refused before anything is written.
+        fresh = chain.snapshot(tmp, 2)
+        installed = chain.apply_snapshot(tmp, fresh, allow_unverified=True)
+        check("utxo: a verified snapshot is installed",
+              installed.get("ok")
+              and installed.get("installed") == len(after), installed)
+        check("utxo: the installed set is the chain's own set",
+              chain.utxo_set(tmp, before_seq=3) == after)
+        forged_doc = copy.deepcopy(fresh)
+        forged_doc["entries"][0]["value"] += 1
+        check("utxo: a forged snapshot is not installed",
+              not chain.apply_snapshot(tmp, forged_doc,
+                                       allow_unverified=True)["ok"])
+
+        class _Unverified:
+            def is_verified(self, seq, block_id):
+                return False
+
+        check("utxo: an unverified head needs the trust flag",
+              not chain.apply_snapshot(tmp, fresh, status=_Unverified())["ok"])
+        check("utxo: the trust flag overrides the gate",
+              chain.apply_snapshot(tmp, fresh, status=_Unverified(),
+                                   allow_unverified=True)["ok"])
 
         # Spending removes the leaf; the branch applies to a copy, never to the
         # caller's set.
