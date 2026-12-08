@@ -151,14 +151,6 @@
   .modal .box h3 { margin: 0 0 6px; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); }
   .modal .box label { margin-top: 8px; }
   .modal .box [hidden] { display: none !important; }
-  /* Existing wallet names in the start dialog: one click fills the field. */
-  .name-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
-  .name-list[hidden] { display: none; }
-  .name-chip {
-    border: 1px solid var(--line); background: #f7fafc; color: var(--ink);
-    border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
-  }
-  .name-chip:hover { border-color: var(--accent); color: var(--accent); }
 </style>
 </head>
 <body>
@@ -419,10 +411,9 @@
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="wm-title">
     <h3 id="wm-title"></h3>
     <p class="muted" id="wm-hint" style="margin:0 0 4px"></p>
-    <label for="wm-name" id="wm-name-label"><%= T("Wallet") %></label>
-    <input id="wm-name" type="text" list="wm-names" autocomplete="off" spellcheck="false" />
-    <datalist id="wm-names"></datalist>
-    <div class="name-list" id="wm-name-list" hidden></div>
+    <label for="wm-name-select" id="wm-name-label"><%= T("Wallet") %></label>
+    <select id="wm-name-select" hidden></select>
+    <input id="wm-name" type="text" autocomplete="off" spellcheck="false" hidden />
     <div class="muted" id="wm-name-empty" hidden></div>
     <label for="wm-password" id="wm-pass-label"><%= T("Password") %></label>
     <input id="wm-password" type="password" autocomplete="current-password" />
@@ -856,13 +847,14 @@ function walletPrompt(title, hint, submit) {
   $('#wm-hint').textContent = hint;
   $('#wm-msg').textContent = '';
   $('#wm-password').value = '';
-  if (!$('#wm-name').value) {
-    $('#wm-name').value = openedWallet ? openedWallet.name : '';
-  }
-  // No wallet in the directory means starting is impossible: the dialog hides
-  // the name/password fields and the Start button, and says where it looked.
-  const fieldIds = ['wm-name-label', 'wm-name', 'wm-names', 'wm-pass-label',
-                    'wm-password', 'wm-ok'];
+  // A dropdown of the wallets that exist; the free-text input is shown only
+  // when the list itself cannot be read (an imported wallet, a network error).
+  const nameLabel = $('#wm-name-label');
+  const nameSelect = $('#wm-name-select');
+  const nameInput = $('#wm-name');
+  const nameEmpty = $('#wm-name-empty');
+  const fieldIds = ['wm-name-label', 'wm-name-select', 'wm-name',
+                    'wm-pass-label', 'wm-password', 'wm-ok'];
   const showFields = (visible) => {
     fieldIds.forEach((id) => {
       const el = document.getElementById(id);
@@ -870,27 +862,16 @@ function walletPrompt(title, hint, submit) {
     });
     $('#wm-hint').hidden = !visible;
   };
+  // No wallet in the directory means starting is impossible: the dialog hides
+  // the fields and Start, and says where it looked.
   showFields(false);
-  // Existing wallets are shown as clickable chips and as a datalist hint; the
-  // field stays free text (an imported wallet, a name from another directory).
-  // The dialog preselects the open wallet or the first one, so Start is one
-  // click away instead of requiring a typed name.
-  const nameList = $('#wm-name-list');
-  const nameEmpty = $('#wm-name-empty');
-  nameList.innerHTML = '';
-  nameList.hidden = true;
+  nameSelect.innerHTML = '';
+  nameInput.value = '';
   nameEmpty.textContent = t('reading...');
   nameEmpty.hidden = false;
   api('/api/wallet/list', {})
     .then((data) => {
       const wallets = (data && data.ok && data.wallets) || [];
-      const dl = $('#wm-names');
-      dl.innerHTML = '';
-      wallets.forEach((w) => {
-        const opt = document.createElement('option');
-        opt.value = w.name;
-        dl.appendChild(opt);
-      });
       if (!wallets.length) {
         nameEmpty.textContent = t('no wallets found in the directory {dir}',
           { dir: (data && data.dir) || 'results/wallets' });
@@ -899,34 +880,28 @@ function walletPrompt(title, hint, submit) {
         return;
       }
       nameEmpty.hidden = true;
+      nameSelect.innerHTML = wallets.map((w) =>
+        `<option value="${esc(w.name)}">${esc(w.name)}</option>`).join('');
+      const preferred = (openedWallet
+        && wallets.some((w) => w.name === openedWallet.name))
+        ? openedWallet.name : wallets[0].name;
+      nameSelect.value = preferred;
       showFields(true);
-      wallets.forEach((w) => {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'name-chip';
-        chip.textContent = w.name;
-        chip.addEventListener('click', () => {
-          $('#wm-name').value = w.name;
-          $('#wm-password').focus();
-        });
-        nameList.appendChild(chip);
-      });
-      nameList.hidden = false;
-      const current = $('#wm-name').value.trim();
-      if (!wallets.some((w) => w.name === current)) {
-        const preferred = (openedWallet
-          && wallets.some((w) => w.name === openedWallet.name))
-          ? openedWallet.name : wallets[0].name;
-        $('#wm-name').value = preferred;
-      }
-      $('#wm-name').focus();
+      nameSelect.hidden = false;
+      nameInput.hidden = true;
+      nameLabel.htmlFor = 'wm-name-select';
+      nameSelect.focus();
     })
     .catch(() => {
-      // The list is unavailable: keep the fields (the operator may still know a
-      // name) instead of hiding the only way to start.
+      // The list is unavailable: keep a free-text field (the operator may still
+      // know a name) instead of hiding the only way to start.
       nameEmpty.hidden = true;
       showFields(true);
-      $('#wm-name').focus();
+      nameSelect.hidden = true;
+      nameInput.hidden = false;
+      nameLabel.htmlFor = 'wm-name';
+      nameInput.value = openedWallet ? openedWallet.name : '';
+      nameInput.focus();
     });
   walletPromptSubmit = submit || null;
   $('#wallet-modal').hidden = false;
@@ -942,7 +917,8 @@ function closeWalletPrompt(result) {
 }
 
 async function submitWalletPrompt() {
-  const name = $('#wm-name').value.trim();
+  const name = ($('#wm-name-select').hidden
+    ? $('#wm-name').value : $('#wm-name-select').value).trim();
   const password = $('#wm-password').value;
   const msg = $('#wm-msg');
   if (!name || !password) {
@@ -977,6 +953,9 @@ $('#wm-password').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') $('#wm-ok').click();
 });
 $('#wm-name').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') $('#wm-password').focus();
+});
+$('#wm-name-select').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') $('#wm-password').focus();
 });
 document.addEventListener('keydown', (ev) => {
