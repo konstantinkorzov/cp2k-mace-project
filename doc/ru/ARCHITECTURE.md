@@ -32,6 +32,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | SQLite-индекс: публичный API и кэш блоков | `dftnet/chain/index.py` |
 | Соединение, схема, meta-счётчики | `dftnet/chain/index_db.py` |
 | Применение транзакций к UTXO, пересборка | `dftnet/chain/index_utxo.py` |
+| Обязательство UTXO: сортированный Merkle-корень, снапшот и доказательства | `dftnet/chain/utxo_commit.py` |
 | Сборка и подпись транзакций | `dftnet/chain/txbuild.py` |
 | Публичный API цепочки | `dftnet/chain/__init__.py` (`python3 -m dftnet.chain <dir>`) |
 | Защищённый конверт, HTTP-клиент | `dftnet/transport/` |

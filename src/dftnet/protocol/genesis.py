@@ -14,7 +14,7 @@ import hashlib
 from ..core import reasons as rc
 from . import consensus
 from .block import format_block_time
-from .hashing import ZERO_HASH, block_id_of, dft_sha256, tx_root_of
+from .hashing import EMPTY_MERKLE_ROOT, ZERO_HASH, block_id_of, dft_sha256, tx_root_of
 
 # No state file exists. The field commits to a fixed sentence (as Bitcoin's
 # genesis coinbase carries a message), so the block is still a valid header and
@@ -26,6 +26,9 @@ GENESIS_STATE_SHA256 = hashlib.sha256(
 GENESIS_STATE_PATH = f"blobs/{GENESIS_STATE_SHA256}.wfn"
 EMPTY_DFT_SHA256 = dft_sha256({})
 EMPTY_TX_ROOT = tx_root_of([])
+# Block 1 has no transactions and therefore no unspent outputs: it commits to
+# the root of the empty UTXO tree.
+EMPTY_UTXO_ROOT = EMPTY_MERKLE_ROOT
 
 
 def header_for_cfg(cfg: dict) -> dict:
@@ -71,6 +74,7 @@ def header_for(*, system: str, composition: dict, chemistry: dict | None,
         "cp2k_build": "",
         "cp2k_params": cp2k_params,
         "tx_root": EMPTY_TX_ROOT,
+        "utxo_root": EMPTY_UTXO_ROOT,
         "nonce": consensus.GENESIS_NONCE,
         "dft_sha256": EMPTY_DFT_SHA256,
         "geom_version": consensus.GEOM_VERSION,
@@ -121,6 +125,9 @@ def problems(header: dict, dft: dict | None = None,
     if header.get("tx_root") != EMPTY_TX_ROOT:
         out.append(rc.problem(rc.BLOCK_TX_ROOT,
                               "genesis: tx_root is not the empty root"))
+    if header.get("utxo_root") != EMPTY_UTXO_ROOT:
+        out.append(rc.problem(rc.BLOCK_UTXO_ROOT,
+                              "genesis: utxo_root is not the empty-set root"))
     if header.get("cp2k_version") != consensus.GENESIS_CP2K_VERSION:
         out.append(rc.problem(rc.BLOCK_PROFILE,
                               "genesis: cp2k_version is not GENESIS_CP2K_VERSION"))

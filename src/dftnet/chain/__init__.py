@@ -18,6 +18,7 @@ from .files_views import *    # noqa: F401,F403
 from .identity import *       # noqa: F401,F403
 from .txbuild import *        # noqa: F401,F403
 from .queries import *        # noqa: F401,F403
+from .utxo_commit import *    # noqa: F401,F403
 from .verify import *         # noqa: F401,F403
 from .blocks import *         # noqa: F401,F403
 
@@ -45,7 +46,9 @@ from ..protocol.tx import (  # noqa: F401
     ADDRESS_RE, HTLC_DOMAIN, KEY_RE, _policy_or_legacy, _policy_uses_hashlock,
     _witness_entries, policy_label, policy_problems, tx_fee_safe,
 )
-from ..protocol.hashing import merkle_root  # noqa: F401
+from ..protocol.hashing import (  # noqa: F401
+    EMPTY_MERKLE_ROOT, merkle_path, merkle_root, merkle_root_from_path,
+)
 from .verify import (  # noqa: F401
     _VERIFIED_SCHEMA, _chain_digest, _utxo_apply, _verify_block, _write_marker,
 )

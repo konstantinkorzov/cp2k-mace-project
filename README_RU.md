@@ -1054,6 +1054,7 @@ python3 src/wallet/wallet.py --wallet master --change-password
 | `POST /tx/submit` | приём подписанной транзакции в мемпул |
 | `GET /tx/mempool` | `{count, txids, txs}` — мемпул целиком |
 | `GET /chain/height`, `GET /chain/block/{seq}`, `GET /chain/blob/{sha}` | синхронизация цепочки |
+| `GET /utxo/snapshot`, `GET /utxo/proof` | множество UTXO высоты и доказательства включения (сверяются с `utxo_root`) |
 | `POST /chain/announce` | «у меня новый блок» от пира |
 | `POST /chain/push` | пир присылает блок вместе с состоянием (шифрованный) |
 | `GET/POST/DELETE /admin/peers` | список пиров |

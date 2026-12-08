@@ -128,6 +128,7 @@ txid       = sha256("cp2k-tx-v1\0"    || Wire(tx without txid, pq, witness, bran
                                               preimage, signatures and keys))
 dft_sha256 = sha256("cp2k-dft-v2\0"   || Wire(dft.json))
 tx_root    = Merkle(txid)               # leaves H(0x00||txid), nodes H(0x01||L||R)
+utxo_root  = Merkle(UTXO leaf)          # the same tree over the unspent set
 prev_id    = block_id of the previous block
 ```
 
@@ -141,6 +142,11 @@ the same `block_id` in any implementation and on any architecture.
 fingerprint and the method parameters. The density file is not put into the block: it is
 stored once in `blobs/<sha256>.wfn` (content-addressed storage), the header keeps only a
 reference and the hash.
+
+The header also commits to the unspent-output set after the block
+(`utxo_root`): a node serves a snapshot of a height with inclusion proofs, and
+a receiver checks it against that root instead of replaying the history (see
+FORMAT, "UTXO commitment and snapshots").
 
 ### 5.1.1 Hybrid signatures: the hybrid address and the `pq` field
 
@@ -197,7 +203,7 @@ standard confirmation model; the rewrite cost grows with depth.
 
 ### 5.4 Header format
 
-21 fields with fixed types; an extra or missing field makes the block invalid.
+23 fields with fixed types; an extra or missing field makes the block invalid.
 
 | Field | Purpose |
 |---|---|
@@ -205,7 +211,7 @@ standard confirmation model; the rewrite cost grows with depth.
 | `chemistry` | `{element: {basis, potential, valence}}` - the system chemistry; another basis/potential means another chain |
 | `charge`, `multiplicity` | system charge (a chain property) and the block spin state (depends on n) - calculation input, not a node setting |
 | `prev_id`, `block_id` | link and identity |
-| `tx_root`, `dft_sha256`, `state_sha256` | commitments to transactions, results, density |
+| `tx_root`, `utxo_root`, `dft_sha256`, `state_sha256` | commitments to transactions, the unspent set, results, density |
 | `nonce`, `geom_version` | geometry reproducibility |
 | `cp2k_version`, `cp2k_build`, `cp2k_params` | method and build |
 | `created_at`, `state_path` | time and blob reference |

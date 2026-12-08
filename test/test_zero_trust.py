@@ -875,8 +875,8 @@ def chain_tests():
                     "charge", "multiplicity", "n_atoms", "dim", "chemistry",
                     "atom_diameter", "prev_id", "created_at", "state_sha256",
                     "state_path", "cp2k_version", "cp2k_build", "cp2k_params",
-                    "tx_root", "nonce", "dft_sha256", "geom_version",
-                    "block_id"}
+                    "tx_root", "utxo_root", "nonce", "dft_sha256",
+                    "geom_version", "block_id"}
         check("the header has only the required fields", set(h1) == expected, sorted(h1))
         check("the CP2K build fingerprint is in the header",
               h1.get("cp2k_build") == cp2k_runner.CP2K_BUILD_CPU, h1.get("cp2k_build"))
@@ -7798,6 +7798,137 @@ def forks_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def utxo_commit_tests():
+    print("\n--- 62. UTXO commitment: root in the header, snapshots, proofs (v29) ---")
+    import copy
+    import hashlib
+    import zipfile
+
+    from dftnet.core import reasons as rc9
+
+    # A positional Merkle proof must verify for EVERY leaf, including the
+    # duplicated last node of an odd level, and fail for another leaf.
+    leaves = [hashlib.sha256(bytes([i])).digest() for i in range(7)]
+    root = chain.merkle_root(leaves)
+    ok_paths = all(
+        chain.merkle_root_from_path(leaf, i, chain.merkle_path(leaves, i))
+        == root for i, leaf in enumerate(leaves))
+    check("utxo: a path verifies for every leaf of an odd tree", ok_paths)
+    other = chain.merkle_root_from_path(b"not-a-leaf", 0,
+                                        chain.merkle_path(leaves, 0))
+    check("utxo: another leaf does not verify", other != root, other[:16])
+
+    tmp = tempfile.mkdtemp(prefix="utxo_commit_")
+    try:
+        from dftnet.protocol import crypto
+        from dftnet.protocol import pq as pq_sig
+
+        seed = bytes(range(32))
+        pub = crypto.public_key_from_seed(seed)
+        pq_pub = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
+        addr = crypto.address_v2_from_keys(pub, pq_pub)
+
+        def add_block(seq: int, value: int = 100) -> str:
+            sha = hashlib.sha256(f"state-{seq}".encode()).hexdigest()
+            cb = chain.make_coinbase(seq, addr, value)
+            return chain.write_block(tmp, "Cu", 2, sha, f"blobs/{sha}.wfn",
+                                     [cb])
+
+        p1 = add_block(1)
+        add_block(2)
+        # The header commits to the set AFTER the block, and the same set built
+        # independently from the files gives the same root.
+        h2 = chain.read_header(chain.list_blocks(tmp)[-1]["path"])
+        after = chain.utxo_set(tmp, before_seq=3)
+        check("utxo: the header carries a 64-hex root",
+              isinstance(h2.get("utxo_root"), str)
+              and len(h2["utxo_root"]) == 64, h2.get("utxo_root"))
+        check("utxo: the root is the set after the block",
+              chain.root_of(after) == h2["utxo_root"],
+              (chain.root_of(after), h2["utxo_root"]))
+        check("utxo: the root is computed in the canonical (txid, vout) order",
+              chain.root_of(dict(reversed(list(after.items()))))
+              == h2["utxo_root"])
+        check("utxo: block 1 has no unspent outputs of its predecessor",
+              chain.read_header(p1).get("utxo_root") is not None)
+
+        # A snapshot is provable against the header root; a changed leaf, a
+        # changed claimed root and a foreign expected root are all refused.
+        snap = chain.snapshot(tmp, 2)
+        check("utxo: a snapshot of a height is served",
+              snap.get("ok") and snap.get("count") == len(after), snap)
+        verdict = chain.verify_snapshot(snap, expect_root=h2["utxo_root"])
+        check("utxo: a snapshot verifies against the header root",
+              verdict.get("ok"), verdict)
+        forged = copy.deepcopy(snap)
+        forged["entries"][0]["value"] += 1
+        check("utxo: a changed leaf breaks the snapshot",
+              not chain.verify_snapshot(forged,
+                                        expect_root=h2["utxo_root"])["ok"])
+        check("utxo: a foreign expected root is refused",
+              not chain.verify_snapshot(snap, expect_root="0" * 64)["ok"])
+
+        key = snap["entries"][0]["key"]
+        prf = chain.proof(tmp, 2, key)
+        check("utxo: an inclusion proof is served",
+              prf.get("ok") and prf.get("key") == key, prf.get("reason"))
+        check("utxo: the proof verifies against the root",
+              chain.verify_proof(prf["key"], prf["entry"], prf["index"],
+                                 prf["path"], prf["utxo_root"]))
+        check("utxo: the proof does not verify for another leaf",
+              not chain.verify_proof(prf["key"],
+                                     dict(prf["entry"], value=1),
+                                     prf["index"], prf["path"],
+                                     prf["utxo_root"]))
+
+        # The shape of the field is part of the schema, and the block gate
+        # rejects a header whose root is not the set it carries.
+        probs = chain.validate_header({"version": chain.BLOCK_VERSION,
+                                       "seq": 1, "utxo_root": "zz"})
+        check("utxo: a non-hex root is a schema problem",
+              rc9.has_code(probs, rc9.BLOCK_UTXO_ROOT), probs[:2])
+
+        src = chain.list_blocks(tmp)[-1]["path"]
+        bad = os.path.join(tmp, "tampered.zip")
+        with zipfile.ZipFile(src) as zin, \
+                zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as zout:
+            for name in zin.namelist():
+                data = zin.read(name)
+                if name == "header.json":
+                    header = json.loads(data)
+                    header["utxo_root"] = "0" * 64
+                    # Recompute block_id, so the ONLY reason to refuse is the
+                    # commitment itself, not "block_id does not match".
+                    header["block_id"] = chain.block_id_of(header)
+                    data = json.dumps(header).encode("utf-8")
+                zout.writestr(name, data)
+        v = chain.verify_block(tmp, bad, expected_seq=2, require_state=False)
+        check("utxo: a block whose root is not its set is rejected",
+              not v["ok"] and rc9.has_code(v["problems"],
+                                           rc9.BLOCK_UTXO_ROOT),
+              v["problems"][:2])
+
+        # Spending removes the leaf; the branch applies to a copy, never to the
+        # caller's set.
+        source = {("a" * 64, 0): {
+            "value": 10, "address": addr, "addresses": [addr],
+            "policy": {"type": "p2pkh", "address": addr},
+            "height": 1, "coinbase": True}}
+        spent = {("a" * 64, 0): dict(source[("a" * 64, 0)])}
+        chain.apply_txs(spent, [{
+            "type": "transfer", "txid": "b" * 64,
+            "inputs": [{"txid": "a" * 64, "vout": 0}],
+            "outputs": [{"value": 4,
+                         "policy": {"type": "p2pkh", "address": addr}}]}], 2)
+        check("utxo: a spent output leaves the set, the change stays",
+              ("a" * 64, 0) not in spent and len(spent) == 1, spent)
+        check("utxo: root_after does not touch the caller's set",
+              len(source) == 1
+              and chain.root_after(source, [], 9) == chain.root_of(source))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def pq_tests():
     print("\n--- 60. Hybrid signatures: Ed25519 + ML-DSA-65 ---")
     from dftnet.protocol import pq as pq_sig
@@ -8116,6 +8247,7 @@ TEST_GROUPS = (
     cp2k_parsers_tests,
     schedule_v17_tests,
     forks_tests,
+    utxo_commit_tests,
     join_tests,
 )
 

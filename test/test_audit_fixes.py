@@ -112,7 +112,8 @@ def h01():
         "created_at": format_block_time(t), "state_sha256": "cd" * 32,
         "state_path": "blobs/" + "cd" * 32 + ".wfn", "cp2k_version": "2026.2",
         "cp2k_build": "", "cp2k_params": dict(consensus.CP2K_PROFILE),
-        "tx_root": tx_root_of([]), "nonce": 7, "dft_sha256": "",
+        "tx_root": tx_root_of([]), "utxo_root": chain.EMPTY_ROOT,
+        "nonce": 7, "dft_sha256": "",
         "geom_version": consensus.GEOM_VERSION,
     }
     dft = {"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * n17,

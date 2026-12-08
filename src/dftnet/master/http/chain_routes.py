@@ -145,6 +145,50 @@ def chain_header(seq: int, request: Request = None):  # type: ignore[assignment]
     return {"header": header, "block_id": str(header.get("block_id") or "")}
 
 
+@app.get("/utxo/snapshot")
+def utxo_snapshot(seq: int = 0, request: Request = None):  # type: ignore[assignment]
+    """The whole unspent set of one height, with its commitment.
+
+    Any master may serve it: the answer carries `utxo_root` and every leaf, so
+    the receiver rebuilds the root and compares it with the header of block
+    `seq` (GET /chain/header/<seq>). A wrong set is refused, not trusted.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "utxo", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                            "per minute", n=_CTX.read_per_min()))
+    if seq < 0:
+        raise HTTPException(status_code=400, detail="bad height")
+    out = _CTX.chain.snapshot(_CTX.cfg["output_dir"], seq or None)
+    if not out.get("ok"):
+        reason = str(out.get("reason") or "cannot serve the snapshot")
+        raise HTTPException(status_code=404 if "no block" in reason
+                            or "empty" in reason else 409, detail=reason)
+    return out
+
+
+@app.get("/utxo/proof")
+def utxo_proof(key: str, seq: int = 0, request: Request = None):  # type: ignore[assignment]
+    """Inclusion proof of one unspent output (`key=txid:vout`).
+
+    The answer is the leaf, its position and the sibling path; the receiver
+    checks it against `utxo_root` from the header of the same height.
+    """
+    if request is not None and not _CTX.ip_rate_ok(
+            "utxo", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                            "per minute", n=_CTX.read_per_min()))
+    if seq < 0:
+        raise HTTPException(status_code=400, detail="bad height")
+    out = _CTX.chain.proof(_CTX.cfg["output_dir"], seq or None, key)
+    if not out.get("ok"):
+        raise HTTPException(status_code=404, detail=str(out.get("reason")
+                                                        or "no proof"))
+    return out
+
+
 @app.get("/chain/forks")
 def chain_forks(request: Request = None):  # type: ignore[assignment]
     """Diagnostics: competing branches (headers only), heaviest first.

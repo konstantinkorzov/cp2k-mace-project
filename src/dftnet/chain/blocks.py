@@ -19,7 +19,7 @@ from ..protocol.consensus import (
 from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
-from . import identity
+from . import identity, utxo_commit
 from . import index as chain_index
 from . import schedule as chain_schedule
 from .paths import blocks_dir
@@ -194,11 +194,18 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 chemistry: dict | None = None,
                 charge: int = 0,
                 multiplicity: int = 1,
-                forkid: str | None = None) -> str:
+                forkid: str | None = None,
+                utxo_before=None) -> str:
     """Creates the next block of the element chain.
 
-    block_id is the canonical header hash (including tx_root, wfn_sha, dft_sha,
-    prev_id). Block geometry must be a function of (prev_id, nonce).
+    block_id is the canonical header hash (including tx_root, utxo_root,
+    wfn_sha, dft_sha, prev_id). Block geometry must be a function of
+    (prev_id, nonce).
+
+    utxo_before - the unspent set BEFORE this block (a dict or a lazy view).
+    It is used only to commit to the set after the block; when omitted, the
+    set is rebuilt from the chain files. The caller may pass its own view to
+    avoid a second replay.
 
     forkid - the identity of the chain: the block_id of block 1. A block does
     not store it in its header: a chain is already linked by prev_id, and the
@@ -289,6 +296,12 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     prev_id = previous_hash(element_dir, seq)
     path = os.path.join(d, block_name(seq, system, n_atoms))
 
+    # Commitment to the unspent set AFTER this block. The pre-state comes from
+    # the caller's view when given, else from the chain files.
+    pre_utxo = (utxo_before if utxo_before is not None
+                else utxo_set(element_dir, before_seq=seq))
+    utxo_root = utxo_commit.root_after(pre_utxo, transactions, seq)
+
     header = {
         "version": BLOCK_VERSION,
         "seq": seq,
@@ -308,6 +321,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "cp2k_build": cp2k_build,
         "cp2k_params": cp2k_params or {},
         "tx_root": tx_root_of(transactions),
+        "utxo_root": utxo_root,
         "nonce": int(nonce),
         "dft_sha256": dft_sha256(dft or {}),
         "geom_version": int(geom_version),

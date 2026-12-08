@@ -51,6 +51,7 @@ from ..protocol.tx import (
 )
 from . import index as chain_index
 from . import schedule as chain_schedule
+from . import utxo_commit
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
@@ -468,6 +469,24 @@ def state_problems(element_dir: str, header: dict) -> list[str]:
     return []
 
 
+def _utxo_root_problems(header: dict, txs: list[dict], utxo,
+                        seq: int) -> list[str]:
+    """`utxo_root` vs the set after this block, when the pre-state is known."""
+    if type(seq) is not int or seq < 1:
+        return []
+    try:
+        after = utxo_commit.root_after(utxo, txs, seq)
+    except Exception as e:  # noqa: BLE001 - a verdict, not a crash
+        return [rc.problem(rc.BLOCK_UTXO_ROOT,
+                           f"utxo_root cannot be checked: "
+                           f"{type(e).__name__}: {e}")]
+    if after != header.get("utxo_root"):
+        return [rc.problem(
+            rc.BLOCK_UTXO_ROOT,
+            "utxo_root does not match the UTXO set after the block")]
+    return []
+
+
 def verify_block(element_dir: str, block_path: str,
                  expected_seq: int | None = None,
                  expected_prev: str | None = None,
@@ -479,7 +498,8 @@ def verify_block(element_dir: str, block_path: str,
                  now_sec: int | None = None,
                  forkid: str | None = None,
                  require_state: bool = True,
-                 genesis_id: str | None = None) -> dict:
+                 genesis_id: str | None = None,
+                 check_utxo_root: bool = True) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
@@ -492,6 +512,11 @@ def verify_block(element_dir: str, block_path: str,
     require_state=False skips the state file (presence, size, sha256): a peer's
     block is checked first, its blob is downloaded only after that
     (audit 2026-12-05, F-01). `state_problems` checks the file separately.
+
+    check_utxo_root checks the header's commitment against the set after the
+    block. It needs the pre-state (the `utxo` argument or the local view) and
+    is therefore O(N) in the set: the append path pays it once per block, the
+    branch deep pass already checked it in `precheck_branch`.
     """
     try:
         return _verify_block(element_dir, block_path, expected_seq=expected_seq,
@@ -500,7 +525,8 @@ def verify_block(element_dir: str, block_path: str,
                              prev_time=prev_time, time_window=time_window,
                              now_sec=now_sec, forkid=forkid,
                              require_state=require_state,
-                             genesis_id=genesis_id)
+                             genesis_id=genesis_id,
+                             check_utxo_root=check_utxo_root)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -518,7 +544,8 @@ def _verify_block(element_dir: str, block_path: str,
                   now_sec: int | None = None,
                   forkid: str | None = None,
                   require_state: bool = True,
-                  genesis_id: str | None = None) -> dict:
+                  genesis_id: str | None = None,
+                  check_utxo_root: bool = True) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -624,6 +651,8 @@ def _verify_block(element_dir: str, block_path: str,
                                     height=seq, n_atoms=n_atoms,
                                     forkid=forkid)
         problems.extend(tx_problems)
+        if check_utxo_root and not tx_problems:
+            problems.extend(_utxo_root_problems(header, txs, utxo, seq))
     finally:
         if owns_utxo:
             utxo.close()
@@ -902,6 +931,17 @@ def verify_chain(element_dir: str, system: str | None = None,
                                         height=b["seq"], n_atoms=b["n_atoms"],
                                         forkid=chain_forkid)
             problems.extend(tx_problems)
+            # The commitment is checked where the set is already materialized.
+            # Every block on a full check; on the marker-based startup check only
+            # the head - the history was checked when it was accepted, and an
+            # O(N) root per block would turn startup back into hours.
+            if not tx_problems and (deep or b["seq"] == len(blocks)):
+                after = utxo_commit.root_of(utxo)
+                if after != header.get("utxo_root"):
+                    problems.append(rc.problem(
+                        rc.BLOCK_UTXO_ROOT,
+                        f"{b['name']}: utxo_root does not match the UTXO "
+                        f"set after the block"))
 
         except Exception as e:  # noqa: BLE001
             problems.append(rc.problem(

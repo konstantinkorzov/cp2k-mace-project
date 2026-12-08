@@ -1049,6 +1049,7 @@ python3 src/wallet/wallet.py --wallet master --change-password
 | `POST /tx/submit` | accept a signed transaction into the mempool |
 | `GET /tx/mempool` | `{count, txids}` (bodies only with `full=1` from loopback) |
 | `GET /chain/height`, `GET /chain/block/{seq}`, `GET /chain/blob/{sha}` | chain synchronisation |
+| `GET /utxo/snapshot`, `GET /utxo/proof` | the unspent set of a height and inclusion proofs (checked against `utxo_root`) |
 | `POST /chain/announce` | "I have a new block" from a peer |
 | `POST /chain/push` | a peer pushes one block together with its state (encrypted) |
 | `GET/POST/DELETE /admin/peers` | peer list |

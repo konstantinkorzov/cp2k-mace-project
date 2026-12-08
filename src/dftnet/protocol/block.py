@@ -23,8 +23,8 @@ HEADER_FIELDS = frozenset({
     "version", "seq", "system", "composition", "chemistry", "charge",
     "multiplicity", "n_atoms", "dim", "atom_diameter",
     "prev_id", "created_at", "state_sha256", "state_path", "cp2k_version",
-    "cp2k_build", "cp2k_params", "tx_root", "nonce", "dft_sha256", "geom_version",
-    "block_id",
+    "cp2k_build", "cp2k_params", "tx_root", "utxo_root", "nonce",
+    "dft_sha256", "geom_version", "block_id",
 })
 
 REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
@@ -488,6 +488,11 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     tx_root = header.get("tx_root")
     if not isinstance(tx_root, str) or not SHA_RE.match(tx_root):
         problems.append(rc.problem(rc.BLOCK_TX_ROOT, "tx_root is not 64 hex"))
+
+    utxo_root = header.get("utxo_root")
+    if not isinstance(utxo_root, str) or not SHA_RE.match(utxo_root):
+        problems.append(rc.problem(rc.BLOCK_UTXO_ROOT,
+                                   "utxo_root is not 64 hex"))
 
     nonce = header.get("nonce")
     if type(nonce) is not int or not 0 <= nonce <= MAX_NONCE:

@@ -364,6 +364,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         charge=int(cfg.get("charge") or 0),
         multiplicity=int(multiplicity),
         forkid=forkid_now if seq > 1 else None,
+        utxo_before=utxo_before,
     )
 
     v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,

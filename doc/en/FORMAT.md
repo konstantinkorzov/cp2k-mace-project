@@ -63,6 +63,7 @@ txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, pq, witness,
                                                keys) )
 dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
+utxo_root  = Merkle(UTXO leaf)          # same tree over the unspent set
 ```
 
 The transaction body carries `version` and `forkid` (the
@@ -177,9 +178,46 @@ Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
 carry at most 8 such addresses, which stays inside the 512 KiB limit of one
 tx-*.json.
 
+## UTXO commitment and snapshots (v29)
+
+The header carries `utxo_root`: the Merkle root of the unspent-output set AFTER
+the block. One leaf is
+
+```
+cp2k-utxo-v1\0 ‖ Wire({key, value, address, addresses, policy, height, coinbase})
+```
+
+where `key` is `txid:vout`, `addresses` (the owners) are sorted, `height` is the
+block that created the output and `coinbase` marks an emission (maturity uses
+it). Leaves are ordered by `(txid, vout)`; the tree is the `tx_root` tree:
+leaf `H(0x00‖leaf)`, node `H(0x01‖L‖R)`, an odd level padded by duplicating
+its last node. A proof is the sibling path plus the leaf index.
+
+`block_id` covers the field, so a peer cannot change the committed set behind a
+block. The genesis has no transactions, so it carries the empty-set root
+`sha256("cp2k-merkle-empty")`.
+
+A node serves the whole set of one height:
+
+- `GET /utxo/snapshot?seq=N` -> `{seq, block_id, utxo_root, count, entries[]}`
+- `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, index, count, path[]}`
+
+The receiver rebuilds the root from the entries (or from one leaf and its path)
+and compares it with `utxo_root` of block N, which it takes from
+`GET /chain/header/N` or from a block it verified itself. A snapshot from an
+untrusted master is therefore either provably right or refused; replay from
+transactions stays the fallback.
+
+The commitment is checked where the set is already materialized: a block is
+committed when it is written, a foreign block on the append path (pre-state
+plus its transactions), and a FULL chain check verifies every block. The
+marker-based startup check verifies the head only - the history was checked
+when it entered. Rebuilding the root from the whole set is O(N log N); an
+incremental trie is a planned optimisation, not a format change.
+
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 28, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
+Current wire constants: `BLOCK_VERSION` = 29, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
 another version do not validate. The history of the changes is in
 [PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
 
