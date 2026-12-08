@@ -395,6 +395,11 @@ class PeerLoop:
                 continue
             if res.get("ignored") or res.get("not_heavier") or res.get("stale"):
                 continue
+            if res.get("blob_missing"):
+                log.event(f"[Peer] {peer}: state blob not served - "
+                          f"not quarantined, retry later",
+                          event="sync.blob_missing", level="warn", peer=peer)
+                continue
             # Failure - quarantine, so as not to hammer the address every cycle
             # and not to flood the log.
             self.bad_peer(peer, f"sync: {(res.get('errors') or ['no blocks'])[0]}")

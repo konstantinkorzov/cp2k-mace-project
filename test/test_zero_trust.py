@@ -7042,6 +7042,22 @@ def sync_smoke_tests():
         check("sync_from_peer accepts the blocks the peer offers",
               res["ok"] and res["accepted"] == 2 and accepted == [1, 2], res)
         check("sync_from_peer reports no errors", res["errors"] == [], res)
+
+        head["seq"] = 0
+        def blob_accept(peer, seq, head_id, data):
+            return False, [f"peer did not give blob {seq:012d}..."]
+        res = sync_mod.sync_from_peer(
+            "http://peer:8000", cfg=app_cfg, client=lambda: None,
+            fetch_block=lambda p, s: peer_http.fetch_block(p, s),
+            accept_block=blob_accept, verify_budget_error=RuntimeError,
+            local_head=lambda: (head["seq"], chain.ZERO_HASH),
+            bad_peer=lambda p, why: None,
+            prune_mempool=lambda reason: None,
+            sync_stage=lambda reason: None,
+            reorg_from_peer=lambda *a, **k: {"accepted": 0, "errors": []},
+            fork_limits=(3, 1024, 1.0), tr=tr, bad_cooldown=300)
+        check("a missing blob is a soft error",
+              res.get("blob_missing") is True and not res["ok"], res)
     finally:
         peer_http.get, peer_http.fetch_block = saved_get, saved_fetch
 

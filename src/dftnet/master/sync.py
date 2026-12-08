@@ -205,6 +205,13 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
                       f"catch-up postponed, peer not quarantined",
                       event="sync.budget_exhausted", level="warn", peer=peer)
             break
+        if res.get("blob_missing"):
+            # The peer has the block but did not serve its state (temporary 404,
+            # GC or quota). Not a faulty peer: retry later; push may deliver it.
+            log.event(f"[CatchUp] {peer}: state blob not served - "
+                      f"peer not quarantined, retry later",
+                      event="sync.blob_missing", level="warn", peer=peer)
+            break
         if not res.get("ok") or (res.get("accepted", 0) == 0
                                   and not res.get("stale")):
             if res.get("ignored") or res.get("not_heavier"):
@@ -285,6 +292,7 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     accepted, errors = 0, []
     budget_exceeded = False
     stale = False
+    blob_missing = False
     while True:
         local, head = local_head()
         if local >= remote:
@@ -308,6 +316,13 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             break
         if not ok:
             text = "; ".join(why)
+            # A state blob that the peer does not serve is not a lie: the block
+            # may be fine and a push may still bring it. Retry later instead of
+            # excluding the peer for minutes.
+            if any(str(w).startswith("peer did not give blob") for w in why):
+                blob_missing = True
+                errors.append(f"block {seq}: {text}")
+                break
             if is_fork_conflict(text) and remote > local:
                 ancestor = None
                 observed = (observe_fork(peer, remote, peer_head)
@@ -361,7 +376,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
         prune_mempool("block from the network")
         sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
-            "budget_exceeded": budget_exceeded, "stale": stale}
+            "budget_exceeded": budget_exceeded, "stale": stale,
+            "blob_missing": blob_missing}
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
