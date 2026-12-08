@@ -14,6 +14,11 @@ ranking unforgeable (a peer used to inflate a branch by spacing fake blocks up
 to the interval cap). A tie (equal work) keeps the incumbent: first-seen wins,
 as in Bitcoin.
 
+Only work that was verified with CP2K on this node is allowed to defend a chain
+or to justify a switch: a structural fast-sync tail is provisional, and the
+branch's own claim becomes verified only after the reorg deep pass. `n^3` from
+a header is therefore never the final word - see `branch_is_better`.
+
 The store is bounded: 8 branches, 64 headers each, 24 h TTL, 1 MiB file. It is
 runtime data under results/<element>/ and never part of the chain API.
 """
@@ -24,6 +29,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from ..core import log
 from ..protocol import consensus
 from ..protocol.block import parse_block_time, validate_header
 from ..protocol.hashing import ZERO_HASH, block_id_of
@@ -99,22 +105,63 @@ def _header_time(chain: Any, element_dir: str, seq: int) -> int | None:
         return None
 
 
-def local_segment_work(chain: Any, element_dir: str, ancestor: int) -> int:
-    """Work of OUR blocks above the ancestor, same metric as a branch."""
+def segment_work(chain: Any, element_dir: str, ancestor: int,
+                 dft_status: Any = None) -> tuple[int, int]:
+    """(verified, provisional) work of OUR blocks above the ancestor.
+
+    `verified` counts only blocks whose exact `block_id` at that height passed
+    CP2K on this node (`dft_status.is_verified`); `provisional` is the rest - a
+    structurally accepted block whose dft.json is still a claim. The metric is
+    `n^3` per block, the same as a branch.
+
+    No status object (tests, CLI tools, old chains) means the pre-fast-sync
+    rule: every local block was recomputed when it entered the chain, so all of
+    it counts as verified.
+    """
     prev = _header_time(chain, element_dir, int(ancestor))
-    total = 0
+    verified = provisional = 0
     for block in chain.list_blocks(element_dir):
-        if int(block["seq"]) <= int(ancestor):
+        seq = int(block["seq"])
+        if seq <= int(ancestor):
             continue
         try:
             header = chain.read_header(block["path"])
         except Exception:  # noqa: BLE001
             continue
-        total += block_work(header, prev)
+        work = block_work(header, prev)
+        if dft_status is None or dft_status.is_verified(
+                seq, header.get("block_id")):
+            verified += work
+        else:
+            provisional += work
         created = parse_block_time(header.get("created_at"))
         if created is not None:
             prev = created
-    return total
+    return verified, provisional
+
+
+def local_segment_work(chain: Any, element_dir: str, ancestor: int) -> int:
+    """All claimed work of OUR blocks above the ancestor (verified + claimed)."""
+    verified, provisional = segment_work(chain, element_dir, ancestor)
+    return verified + provisional
+
+
+def local_verified_work(chain: Any, element_dir: str, ancestor: int,
+                        dft_status: Any = None) -> int:
+    """Work of OUR blocks that passed CP2K here - the only work that defends."""
+    return segment_work(chain, element_dir, ancestor, dft_status)[0]
+
+
+def branch_is_better(branch_work: int, local_verified: int) -> bool:
+    """Does a branch carry strictly more VERIFIED work than our chain?
+
+    A provisional local tail never protects the incumbent and never gives the
+    branch a right to reorg: only work that was actually recomputed counts. A
+    branch's own work becomes verified in the reorg deep pass, so the same rule
+    is used for the cheap pre-filter and for the final gate under the lock.
+    A tie keeps the incumbent (first-seen), as in Bitcoin.
+    """
+    return int(branch_work) > int(local_verified)
 
 
 def branch_work_from_blocks(chain: Any, element_dir: str, branch: list,
@@ -204,6 +251,9 @@ class ForkStore:
                 old["work"] = max(int(old.get("work") or 0),
                                   int(candidate.get("work") or 0))
                 old["local_work"] = int(candidate.get("local_work") or 0)
+                old["local_verified"] = int(candidate.get("local_verified") or 0)
+                old["provisional_work"] = int(
+                    candidate.get("provisional_work") or 0)
                 old["headers"] = (candidate.get("headers")
                                   or old.get("headers") or [])
                 if candidate.get("status") in ("prechecked", "verified",
@@ -263,10 +313,13 @@ class ForkStore:
         for branch in self.list(element_dir):
             item = {key: branch.get(key) for key in
                     ("tip_seq", "tip_block_id", "ancestor", "peer", "work",
-                     "local_work", "first_seen", "last_seen", "status")}
+                     "local_work", "local_verified", "provisional_work",
+                     "first_seen", "last_seen", "status")}
             item["headers"] = len(branch.get("headers") or [])
-            item["heavier"] = int(branch.get("work") or 0) > int(
-                branch.get("local_work") or 0)
+            floor = branch.get("local_verified")
+            if floor is None:
+                floor = branch.get("local_work")
+            item["heavier"] = int(branch.get("work") or 0) > int(floor or 0)
             branches.append(item)
         return {"ok": True, "height": int(local_height), "head": local_head,
                 "branches": branches, "limits": {
@@ -297,12 +350,19 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
                      ancestor: int | None = None,
                      expected_forkid: str | None = None,
                      now: float | None = None,
+                     dft_status: Any = None,
                      deadline_sec: float | None = FORK_OBSERVE_MAX_SEC) -> dict:
     """Cheap look at a peer tip: headers only, no blocks and no CP2K.
 
-    Returns ok/same/better/ancestor/work/local_work/reason.
-    `unsupported` means the peer did not serve /chain/header - the caller falls
-    back to the old block-based ancestor search.
+    Returns ok/same/better/ancestor/work/local_work/local_verified/
+    provisional_work/reason. `unsupported` means the peer did not serve
+    /chain/header - the caller falls back to the old block-based ancestor
+    search.
+
+    `better` is "worth a deep check": the branch's CLAIMED work beats the work
+    THIS node verified with CP2K (a provisional fast-sync tail buys nothing).
+    The branch's own numbers become evidence only after the deep pass, so the
+    same rule is applied again under the lock - a claim never switches a chain.
 
     `expected_forkid` is the identity the peer advertises. When it differs
     from ours this is ANOTHER chain: the common ancestor is 0, its block 1 is
@@ -400,13 +460,25 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
                 "reason": "peer tip header does not match the announced head"}
 
     work = headers_work(headers, ancestor_time)
-    local_work = local_segment_work(chain, element_dir, int(ancestor))
+    status = dft_status if dft_status is not None else cfg.get("dft_status")
+    local_verified, provisional = segment_work(
+        chain, element_dir, int(ancestor), status)
+    local_work = local_verified + provisional
+    better = branch_is_better(work, local_verified)
+    log.event(f"[Fork] {peer}: claimed {work}, our verified {local_verified} "
+              f"(+{provisional} provisional) - "
+              f"{'worth a deep check' if better else 'kept ours'}",
+              event="sync.fork_ranked", peer=peer, work=work,
+              local_verified=local_verified, provisional=provisional,
+              better=better)
     candidate = app_forks().record(element_dir, str(forkid), {
         "peer": peer, "ancestor": int(ancestor), "tip_seq": int(remote),
         "tip_block_id": str(peer_head or headers[-1]["block_id"]),
-        "work": work, "local_work": local_work, "headers": headers,
-        "status": "seen",
+        "work": work, "local_work": local_work,
+        "local_verified": local_verified, "provisional_work": provisional,
+        "headers": headers, "status": "seen",
     }, now=now)
     return {"ok": True, "ancestor": int(ancestor), "work": work,
-            "local_work": local_work, "better": work > local_work,
+            "local_work": local_work, "local_verified": local_verified,
+            "provisional_work": provisional, "better": better,
             "candidate": candidate}

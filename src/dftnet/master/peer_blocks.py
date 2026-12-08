@@ -64,7 +64,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                       write: bool = True,
                       forkid: str | None = None,
                       structure_checked: bool = False,
-                      verify_dft: bool = True) -> tuple[bool, list[str]]:
+                      verify_dft: bool = True,
+                      mark_status: bool = True) -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
@@ -75,6 +76,11 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
     the branch - so the lock is held for file moves, not for hours of CP2K. The
     blob of a verified-but-not-yet-written block is kept: applying the branch
     marks it used, abandoning the branch schedules it for deletion.
+
+    mark_status=False keeps the local verification map out of it: a branch block
+    that is not canonical yet must not claim its height, otherwise a failed or
+    abandoned reorg leaves our own verified blocks looking unverified. The apply
+    step marks them once they are really in the chain.
     """
     cfg = ctx.cfg
     element_dir = cfg["output_dir"]
@@ -150,7 +156,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
             if problems:
                 return False, problems
-            if ctx.dft_status is not None:
+            if ctx.dft_status is not None and mark_status:
                 # The genesis has no DFT result: it is verified by construction.
                 ctx.dft_status.mark(seq, header.get("block_id"),
                                     int(seq) == 1, source=peer)
@@ -231,7 +237,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 # Verified, not written: the caller owns the bytes and the blob.
                 accepted = True
                 ctx.blobs.mark_used(header.get("state_path"))
-                if ctx.dft_status is not None:
+                if ctx.dft_status is not None and mark_status:
                     ctx.dft_status.mark(seq, header.get("block_id"), True,
                                         source=peer)
                 return True, []
@@ -299,6 +305,10 @@ def store_peer_block(peer: str, seq: int, block_bytes: bytes, *,
         if problems:
             return problems
     ctx.blobs.mark_used(header.get("state_path"))
+    if ctx.dft_status is not None:
+        # The block is in the chain now: this exact block_id was recomputed by
+        # the deep pass, so the height counts as verified from here on.
+        ctx.dft_status.mark(int(seq), header.get("block_id"), True, source=peer)
     try:
         frames.export_from_chain(cfg, chain_mod, [seq])
     except Exception as e:  # noqa: BLE001
@@ -372,11 +382,18 @@ class PeerBlockWiring:
 
     def accept(self, peer: str, seq: int, head: str,
                block_bytes: bytes, *, verify_dft: bool = True,
-               charge: bool = True) -> tuple[bool, list[str]]:
-        """The single-block path: verify, then write."""
+               charge: bool = True, write: bool = True,
+               mark_status: bool = True) -> tuple[bool, list[str]]:
+        """The single-block path: verify, then write.
+
+        `write=False` verifies a block that is ALREADY on disk (the lazy
+        verifier) without moving anything: the old `write` refusal never applied
+        to it, and marking the status is exactly the point of that check.
+        """
         return accept_peer_block(
             peer, seq, head, block_bytes,
-            ctx=self.ctx(charge=charge), verify_dft=verify_dft)
+            ctx=self.ctx(charge=charge), verify_dft=verify_dft,
+            write=write, mark_status=mark_status)
 
     def check_branch_block(self, peer: str, seq: int, head: str,
                            block_bytes: bytes,
@@ -385,7 +402,8 @@ class PeerBlockWiring:
         return accept_peer_block(peer, seq, head, block_bytes,
                                  ctx=self.ctx(charge=False), write=False,
                                  forkid=forkid,
-                                 structure_checked=True)
+                                 structure_checked=True,
+                                 mark_status=False)
 
     def store_branch_block(self, peer: str, seq: int,
                            block_bytes: bytes) -> list[str]:

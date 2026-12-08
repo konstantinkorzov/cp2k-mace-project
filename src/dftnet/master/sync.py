@@ -55,13 +55,19 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  branch: list | None, *, cfg: dict, chain, blobs,
                  store_block, local_head, requeue_orphan_txs,
                  deadline_sec: float, trf, branch_work: int | None = None,
-                 ancestor_block_id: str | None = None) -> dict:
+                 ancestor_block_id: str | None = None,
+                 branch_verified: bool = True) -> dict:
     """Apply an already verified branch under the chain lock (caller holds it).
 
     Pass 3 of the reorg: the hashes were checked by `reorg.precheck_branch` and
     the physics by the deep pass (CP2K, outside the lock), so here the blocks are
     only moved in. The lock is held for file moves, not for hours of DFT - the
     window in which our chain is inconsistent stays as short as the branch.
+
+    Work is compared verified against verified: `branch_verified` is True when
+    pass 2 recomputed every block of the branch, so its `n^3` is evidence now.
+    Our side counts only blocks whose exact `block_id` passed CP2K here; a
+    structural tail we never checked cannot defend the chain.
 
     A failure restores the previous branch from orphan and marks the blobs of the
     discarded blocks unused, otherwise the GC never frees them (audit 17, M-3).
@@ -86,10 +92,17 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 log.event(f"[Reorg] {peer}: ancestor {ancestor} is not ours any more",
                           event="reorg.stale", peer=peer, ancestor=ancestor)
                 return {"accepted": 0, "errors": [], "stale": True}
-        if int(branch_work) <= forks.local_segment_work(chain, element_dir,
-                                                         int(ancestor)):
-            log.event(f"[Reorg] {peer}: branch is not heavier any more",
-                      event="reorg.stale", peer=peer, height=remote, local=local)
+        if branch_verified:
+            floor = forks.local_verified_work(chain, element_dir,
+                                              int(ancestor),
+                                              cfg.get("dft_status"))
+        else:
+            floor = forks.local_segment_work(chain, element_dir, int(ancestor))
+        if int(branch_work) <= int(floor):
+            log.event(f"[Reorg] {peer}: branch is not better any more "
+                      f"({branch_work} <= {floor} verified work)",
+                      event="reorg.stale", peer=peer, height=remote, local=local,
+                      branch_work=branch_work, local_verified=floor)
             return {"accepted": 0, "errors": [], "stale": True}
 
     removed, txs = chain.truncate_chain(element_dir, ancestor)
@@ -450,20 +463,30 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # the branch grows from a shared ancestor); see `branch_identity`.
     branch_id = branch_identity(chain_handle, element_dir, branch, int(ancestor))
 
-    # Work gate: a branch that is longer but lighter is not worth a single CP2K
-    # run. The metric is the same n^3 * time as the candidate store's.
+    # Work gate: only VERIFIED work may defend our chain. A structural tail we
+    # never recomputed is provisional - it cannot keep us on a chain we cannot
+    # vouch for. The branch's own n^3 becomes evidence in pass 2, so the final
+    # gate under the lock applies the same rule with verified numbers.
     ancestor_block_id = chain_handle.previous_hash(element_dir, int(ancestor) + 1)
     branch_work = forks.branch_work_from_blocks(
         chain_handle, element_dir, branch, int(ancestor))
-    local_work = forks.local_segment_work(chain_handle, element_dir, int(ancestor))
-    if int(branch_work) > 0 and int(branch_work) <= int(local_work):
-        log.event(f"[Reorg] {peer}: branch work {branch_work} <= local "
-                  f"{local_work} - kept our chain",
-                  event="sync.branch_lighter", peer=peer)
+    local_verified, provisional = forks.segment_work(
+        chain_handle, element_dir, int(ancestor), cfg.get("dft_status"))
+    if int(branch_work) > 0 and not forks.branch_is_better(branch_work,
+                                                           local_verified):
+        log.event(f"[Reorg] {peer}: branch work {branch_work} <= our verified "
+                  f"{local_verified} (+{provisional} provisional) - kept our "
+                  f"chain",
+                  event="sync.branch_lighter", peer=peer,
+                  branch_work=branch_work, local_verified=local_verified,
+                  provisional=provisional)
         return {"accepted": 0, "errors": [], "not_heavier": True}
     # A branch whose headers cannot be read has no work value (0): keep the old
-    # height rule in reorg_locked instead of rejecting it here.
+    # height rule in reorg_locked instead of rejecting it here. `branch_verified`
+    # says whether pass 2 will recompute every block (it only counts as evidence
+    # when it did).
     applied_work = int(branch_work) if int(branch_work) > 0 else None
+    branch_verified = applied_work is not None and branch_check is not None
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
     # The attempt itself is charged first (peer unit, no node units yet): the
@@ -549,7 +572,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 requeue_orphan_txs=requeue_orphan_txs,
                 deadline_sec=deadline_sec, trf=trf,
                 branch_work=applied_work,
-                ancestor_block_id=ancestor_block_id)
+                ancestor_block_id=ancestor_block_id,
+                branch_verified=branch_verified)
     finally:
         busy.clear()
         # The mempool came back with the branch - clean already included tx, even

@@ -85,9 +85,13 @@ only place importing `fastapi`.
   `policy.NodeLimits` object (`policy.app_limits()`), which the admin API updates
   in place - a test or an operator cannot patch a name that the code no longer
   reads.
-- Fork choice is node policy, not consensus: the heavier branch wins, where work
-  is `sum(n_atoms^3)` above the common
-  ancestor. Equal work keeps the first-seen tip. A chain with another genesis
+- Fork choice is node policy, not consensus: the branch with more VERIFIED work
+  wins, where work is `sum(n_atoms^3)` above the common ancestor. Work counts
+  only when CP2K recomputed that exact block on this node: a structurally
+  fast-synced tail is provisional, so it can neither defend our chain nor give a
+  branch the right to a reorg. A branch's claimed work buys it a deep check, not
+  a switch - the same rule runs again under the lock after pass 2. Equal work
+  keeps the first-seen tip. A chain with another genesis
   (another `forkid`) is another branch from height 0: it is ranked the same way
   and may replace the whole chain when it is heavier. A competing branch is kept as headers (bounded:
   8 branches, 64 headers, 24 h) and is never written or served as chain data

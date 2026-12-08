@@ -125,7 +125,7 @@ class LazyVerifier:
                 try:
                     ok, why = wiring.accept(
                         peer, seq, prev, data,
-                        verify_dft=True, charge=False)
+                        verify_dft=True, charge=False, write=False)
                 except Exception as e:  # noqa: BLE001
                     ok, why = False, [f"{type(e).__name__}: {e}"]
                 if ok:

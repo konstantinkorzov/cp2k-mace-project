@@ -7576,6 +7576,165 @@ def forks_tests():
               not store.list(tmp), len(store.list(tmp)))
         store.reset()
 
+        # 9.1: only work that passed CP2K here can defend a chain or justify a
+        # switch; a structural fast-sync tail is provisional (a claim).
+        from dftnet.master.dft_status import DftStatus
+
+        class _LocalChain:
+            def __init__(self, headers):
+                self.headers = headers
+
+            def list_blocks(self, _d):
+                return [{"seq": s, "path": f"b{s}",
+                         "block_id": h["block_id"]}
+                        for s, h in sorted(self.headers.items())]
+
+            def read_header(self, path):
+                return self.headers[int(str(path)[1:])]
+
+        heads = {1: {"block_id": "1" * 64, "n_atoms": 2},
+                 2: {"block_id": "2" * 64, "n_atoms": 3},
+                 3: {"block_id": "3" * 64, "n_atoms": 4}}
+        chain9 = _LocalChain(heads)
+        status9 = DftStatus(tmp)
+        status9.mark(1, "1" * 64, True)
+        status9.mark(2, "f" * 64, True)   # SOME block verified at this height
+        status9.mark(3, "3" * 64, True)
+        split = forks.segment_work(chain9, tmp, 0, status9)
+        check("9.1: verified work counts only the exact block_id (8 + 64)",
+              split == (72, 27), split)
+        check("9.1: without a status map all local work counts as verified",
+              forks.segment_work(chain9, tmp, 0) == (99, 0),
+              forks.segment_work(chain9, tmp, 0))
+        check("9.1: the ancestor itself is outside the segment",
+              forks.segment_work(chain9, tmp, 1, status9) == (64, 27),
+              forks.segment_work(chain9, tmp, 1, status9))
+        check("9.1: a verified branch must beat verified work, ties keep ours",
+              forks.branch_is_better(73, 72)
+              and not forks.branch_is_better(72, 72)
+              and not forks.branch_is_better(71, 72))
+
+        store2 = forks.ForkStore()
+        store2.record(tmp, "c" * 64,
+                      {"tip_block_id": "t" * 64, "tip_seq": 3, "work": 80,
+                       "local_work": 99, "local_verified": 72,
+                       "provisional_work": 27, "headers": [h2]}, now=10)
+        store2.record(tmp, "c" * 64,
+                      {"tip_block_id": "u" * 64, "tip_seq": 3, "work": 72,
+                       "local_work": 99, "local_verified": 72,
+                       "headers": [h2]}, now=11)
+        view2 = {b["tip_block_id"]: b
+                 for b in store2.summary(tmp, 3, "h" * 64)["branches"]}
+        check("9.1: the panel ranks a branch against verified work only",
+              view2["t" * 64]["heavier"] is True
+              and view2["u" * 64]["heavier"] is False,
+              view2)
+        check("9.1: the panel reports the provisional part separately",
+              view2["t" * 64]["local_verified"] == 72
+              and view2["t" * 64]["provisional_work"] == 27,
+              view2["t" * 64])
+        store2.reset()
+
+        # The final gate under the lock: a branch that does not beat our
+        # VERIFIED work is stale, and the chain is never touched.
+        from dftnet.master import sync as sync9
+
+        touched = []
+
+        class _LockChain(_LocalChain):
+            def truncate_chain(self, *_a):
+                touched.append("truncate")
+                return [], []
+
+        res9 = sync9.reorg_locked(
+            "http://p", 0, 3, tmp, [],
+            cfg={"output_dir": tmp, "dft_status": status9},
+            chain=_LockChain(heads), blobs=None,
+            store_block=lambda *a: [], local_head=lambda: (3, "3" * 64),
+            requeue_orphan_txs=lambda *a: None, deadline_sec=5, trf=str,
+            branch_work=72)
+        check("9.1: equal verified work does not even roll the chain back",
+              res9.get("stale") is True and not touched, (res9, touched))
+
+        # The attack: a fake branch claims far more n^3 than our verified work.
+        # It passes the cheap rank by claim, but the deep pass refuses it, so the
+        # verified chain is never replaced by unverified blocks.
+        import threading as _th
+
+        from dftnet.master import peer_http as peer_http9
+
+        applied = []
+
+        class _BranchChain(_LocalChain):
+            def previous_hash(self, _d, _s):
+                return "a" * 64
+
+            def read_block_bytes(self, data):
+                return ({"block_id": "id" + data.decode(), "n_atoms": 10},
+                        {}, [], [])
+
+            def truncate_chain(self, *_a):
+                applied.append("truncate")
+                return [], []
+
+            def restore_blocks(self, _removed):
+                pass
+
+        branch9 = [(2, b"fake2"), (3, b"fake3")]
+        saved_pre = sync9.reorg.precheck_branch
+        saved_fetch = peer_http9.fetch_block
+        saved_chain = sync9.chain_handle
+        sync9.reorg.precheck_branch = lambda *a, **k: None
+        peer_http9.fetch_block = lambda p, s, limit_bytes=None: dict(branch9)[s]
+        sync9.chain_handle = _BranchChain(heads)
+        try:
+            res10 = sync9.reorg_from_peer(
+                "http://p", 1, 3,
+                cfg={"output_dir": tmp, "element": "Cu",
+                     "dft_status": status9},
+                busy=_th.Event(), chain_lock=_th.RLock(),
+                bad_peer=lambda *a: None, local_head=lambda: (3, "3" * 64),
+                requeue_orphan_txs=lambda *a: None,
+                prune_mempool=lambda *a: None, sync_stage=lambda *a: None,
+                block_max_bytes=1 << 20, max_blocks=64, max_bytes=1 << 24,
+                deadline_sec=5, tr=str, trf=lambda s, **k: s,
+                fetch_blob=lambda *a, **k: None,
+                branch_check=lambda *a, **k: (False, ["E differs"]),
+                store_block=lambda *a: applied.append("store") or [],
+                charge_branch=lambda *a, **k: True, deep_deadline_sec=60)
+        finally:
+            sync9.reorg.precheck_branch = saved_pre
+            peer_http9.fetch_block = saved_fetch
+            sync9.chain_handle = saved_chain
+        check("9.1: a fake heavier branch is stopped by the deep check",
+              res10.get("accepted") == 0 and not applied, (res10, applied))
+
+        # Lazy verification re-checks a block that is ALREADY on disk: it must
+        # use write=False, otherwise accept_peer_block refuses it with "a block
+        # with seq N already exists" and nothing is ever verified.
+        from dftnet.master.lazy_verify import LazyVerifier
+
+        seen_kw = {}
+
+        class _Wiring:
+            def accept(self, peer, seq, head, data, **kw):
+                seen_kw.update(kw)
+                return False, ["stub"]
+
+        existing = os.path.join(tmp, "existing.zip")
+        with open(existing, "wb") as f:
+            f.write(b"x")
+        status10 = DftStatus(tmp)
+        verifier = LazyVerifier(
+            {"output_dir": tmp, "dft_status": status10},
+            None, wiring=lambda: _Wiring(), peers=lambda: ["http://p"])
+        verifier._verify(2, [
+            {"seq": 1, "block_id": "1" * 64, "path": existing},
+            {"seq": 2, "block_id": "2" * 64, "path": existing}])
+        check("9.1: lazy verification of an existing block is not the write path",
+              seen_kw.get("write") is False
+              and seen_kw.get("charge") is False, seen_kw)
+
         # Equal height is a fork too: a lighter branch must not trigger a reorg.
         from dftnet.master import sync as sync_mod
 
