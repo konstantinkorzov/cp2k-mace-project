@@ -20,6 +20,8 @@ from ..core import log
 
 
 class LazyVerifier:
+    RECENT_WINDOW = 30
+
     def __init__(self, cfg: dict, chain, wiring, *, peers=None,
                  interval: int = 10, backoff_sec: int = 300) -> None:
         self.cfg = cfg
@@ -33,6 +35,7 @@ class LazyVerifier:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._next_try: dict[int, float] = {}
+        self._random_tried: set[int] = set()
 
     def wake(self) -> None:
         """Start the verifier thread (or wake it) without blocking the caller."""
@@ -73,16 +76,28 @@ class LazyVerifier:
         if not pending:
             return
         head = blocks[-1]
-        if not status.is_verified(int(head["seq"]), head.get("block_id")):
-            seq = int(head["seq"])
+        head_seq = int(head["seq"])
+        if (not status.is_verified(head_seq, head.get("block_id"))
+                and self._next_try.get(head_seq, 0) <= now):
+            seq = head_seq
         else:
-            ready = [int(b["seq"]) for b in pending
-                     if self._next_try.get(int(b["seq"]), 0) <= now]
-            if not ready:
-                return
-            seq = random.SystemRandom().choice(ready)
-        if self._next_try.get(seq, 0) > now:
-            return
+            # The last RECENT_WINDOW blocks first, newest first: this is the
+            # part a worker/transaction client is most likely to touch.
+            floor = max(1, head_seq - self.RECENT_WINDOW + 1)
+            recent = [int(b["seq"]) for b in pending
+                      if floor <= int(b["seq"]) < head_seq
+                      and self._next_try.get(int(b["seq"]), 0) <= now]
+            if recent:
+                seq = max(recent)
+            else:
+                older = [int(b["seq"]) for b in pending
+                         if int(b["seq"]) < floor
+                         and int(b["seq"]) not in self._random_tried
+                         and self._next_try.get(int(b["seq"]), 0) <= now]
+                if not older:
+                    return
+                seq = random.SystemRandom().choice(older)
+                self._random_tried.add(seq)
         self._verify(seq, blocks)
 
     def _verify(self, seq: int, blocks: list[dict]) -> None:
@@ -92,10 +107,9 @@ class LazyVerifier:
         status = self.status
         if status is None:
             return
-        source = status.source(seq)
-        if not source:
-            peers = list(self.peers() or [])
-            source = peers[0] if peers else None
+        peers = list(self.peers() or [])
+        random.SystemRandom().shuffle(peers)
+        candidates = peers or ["local"]
         try:
             with open(block["path"], "rb") as f:
                 data = f.read()
@@ -103,11 +117,23 @@ class LazyVerifier:
                     next(str(b.get("block_id")) for b in blocks
                          if int(b["seq"]) == seq - 1))
             wiring = self.wiring()
-            ok, why = wiring.accept(
-                source or "local", seq, prev, data,
-                verify_dft=True, charge=False)
         except Exception as e:  # noqa: BLE001
-            ok, why = False, [f"{type(e).__name__}: {e}"]
+            ok, why, source = False, [f"{type(e).__name__}: {e}"], None
+        else:
+            ok, why, source = False, ["no peer"], None
+            for peer in candidates:
+                try:
+                    ok, why = wiring.accept(
+                        peer, seq, prev, data,
+                        verify_dft=True, charge=False)
+                except Exception as e:  # noqa: BLE001
+                    ok, why = False, [f"{type(e).__name__}: {e}"]
+                if ok:
+                    source = peer
+                    break
+                if not any(w.startswith("peer did not give blob")
+                           for w in why):
+                    break
         if ok:
             status.mark(seq, block.get("block_id"), True, source=source)
             log.event(f"[Verify] block {seq}: DFT verified",
