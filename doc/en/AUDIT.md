@@ -3,7 +3,7 @@
 Full Russian history with per-round details: [../ru/AUDIT.md](../ru/AUDIT.md).
 This file is a summary by round; it is not a substitute for the code.
 
-The log covers audit rounds from 2026-11-26 to 2026-11-30. Each round has a
+The log covers audit rounds from 2026-11-26 to 2026-12-08. Each round has a
 revision, the findings and what was changed. Internal rounds were partly written
 by the same agent as the code, so they are not independent; an external audit is
 required before running the network with real value (see `doc/en/AUDIT_PROMPT.md`).
@@ -38,19 +38,30 @@ required before running the network with real value (see `doc/en/AUDIT_PROMPT.md
 | 38 | Policy in the UTXO snapshot, quotas from state size | reorg precheck keeps `policy`; quotas derived from `max_state_bytes(n)` |
 | 39 | Sybil budget, restart proof, honest money tests | key history and new-key pools; `read_ok` semantics; attack suite sets `chain` |
 
-## Current state (v24 / tx v6)
+## Current state (v29 / tx v8 / geom 5)
 
-Later rounds (v21-v24, the hybrid signatures, the 2026-12-04 audit and the
-data-derived identity) are in the full history: [../ru/AUDIT.md](../ru/AUDIT.md).
+Rounds v25-v29 (2026-12-06..08) were internal, not an independent audit:
+hybrid-only payouts (v25), PBE-D3(BJ) (v26), identity derived from block 1 and
+no `chain_id` (v27), coinbase maturity 30 (v28), and the UTXO commitment
+`utxo_root` with snapshot/proof endpoints (v29). The same period added the
+structural fast sync (`dft_status`, head gate, lazy verifier), push sync for
+masters behind NAT, and fork choice by CP2K-verified work instead of a claimed
+`n³`. Details and the open items: [../ru/AUDIT.md](../ru/AUDIT.md).
 
 | Item | Value |
 |---|---|
-| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 24 / 6 / 4 |
-| `test_zero_trust.py` | 1035/1035 |
-| `attack_suite.py` | 21/21 |
-| `test_secure.py` | 15/15 |
-| `test_audit_fixes.py` / `test_audit_repro.py` | 13/13, 50/50 |
-| `check_project.py --no-cp2k` | PASS=27 WARN=0 FAIL=0 |
+| `BLOCK_VERSION` / `TX_VERSION` / `GEOM_VERSION` | 29 / 8 / 5 |
+| `test_zero_trust.py` | 1079/1079 |
+| `attack_suite.py` | 23/23 |
+| `test_secure.py` | 16/16 |
+| `test_audit_fixes.py` / `test_audit_repro.py` | 15/15, 62/62 |
+| `test_push_sync.py` / `test_dft_status.py` | 20/20, 6/6 |
+| `check_project.py --no-cp2k` | PASS=36 WARN=0 FAIL=0 |
+
+Known open (not findings of an external audit): an incremental UTXO trie
+(the root is rebuilt from the whole set today), automatic snapshot adoption in
+sync, optimistic/TrueBit challenges (`TODO.md` §9.3), and two mypy errors above
+the old baseline. No external audit of v29 has been performed yet.
 
 ## Latest independent audit (2026-12-05, HEAD `06e4217`)
 

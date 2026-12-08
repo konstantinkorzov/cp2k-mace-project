@@ -233,7 +233,7 @@ another version do not validate. The history of the changes is in
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,
   `dftd3_type: "DFTD3(BJ)"`, `dftd3_reference: "PBE"` and
   `dftd3_r_cutoff: 15.0`. The `dftd3.dat` parameter file must be in
-  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v28.
+  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v29.
 - A new JSON field automatically enters the hash: `Wire` walks the whole
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
@@ -321,7 +321,8 @@ chemistry come from config, so Cu and Al2O3 get different `block_id`s under the
 same rule; a chain with another block 1 is refused at startup: two different
 starting points cannot be one network.
 There is no `chain_id` key in `config.json` and no pin; a node follows the chain
-with the most work.
+with the most VERIFIED work (a structural fast-sync tail is provisional: it
+neither defends the chain nor earns a reorg), see ARCHITECTURE.md (fork choice).
 
 ### 2. `forkid` in the transaction
 

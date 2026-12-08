@@ -300,10 +300,14 @@ Comparison tolerances: energy 0.02 eV, gap 0.01 eV, magnetic moment 0.05 uB, dip
   worker is a client without a port, it passes the live masters it knows together with
   a result submission. Worker registration is confirmed by a one-time nonce signature -
   otherwise a foreign address could be "occupied" and tasks withdrawn.
-- **Catch-up and reorg.** The heavier valid branch is chosen; when switching,
-  transactions of the discarded branch return to the mempool. Every block of the branch
-  passes a full check. The comparison window is 64 blocks: a deeper branch is not
-  accepted by one reorg, so "the most work" is guaranteed within that window.
+- **Catch-up and reorg.** The branch with more CP2K-VERIFIED work is chosen: a
+  structural fast-sync tail is provisional and neither defends our chain nor
+  earns a reorg, and a branch's claimed `n³` only buys the deep check. Every
+  block of the branch passes a full check (hashes, then CP2K, then the apply
+  under the chain lock); a tie keeps the first-seen branch. When switching,
+  transactions of the discarded branch return to the mempool. The comparison
+  window is 64 blocks: a deeper branch is not accepted by one reorg, so "the
+  most verified work" is guaranteed within that window.
 - **Blobs.** Densities live in a local content-addressed store and are downloaded from
   peers by hash; garbage from unaccepted blocks is removed.
 - **CP2K build.** The build fingerprint is written into the header and is part of
@@ -433,10 +437,16 @@ quality and volume, not with hash rate.
 
 ## 11. Limitations and development
 
-- **Syncing a long chain.** Full verification requires DFT for every block. The solution
-  is checkpoints and a trusted snapshot with a signature quorum.
-- **Finality.** Currently probabilistic (confirmation depth). Quorum checkpoints will
-  make it deterministic.
+- **Syncing a long chain.** A full DFT check of every block is the trust rule, so
+  the node first accepts a structurally valid chain (headers, hashes, geometry,
+  signatures, UTXO) and keeps a local `dft_status`: the head is verified before
+  any task is issued, the rest is upgraded lazily (head -> recent 30 -> random
+  heights), and fork choice counts only verified work. Budgets bound the cost.
+  Still open: an incremental UTXO trie (today the commitment is rebuilt from the
+  whole set) and automatic snapshot adoption; an independent checkpoint quorum
+  is not implemented.
+- **Finality.** Probabilistic (confirmation depth); a checkpoint quorum is not
+  implemented.
 - **Privacy** of transactions and structures is not provided.
 - **Scale.** One calculation per block; growing N increases the block cost
   superlinearly.
@@ -465,7 +475,7 @@ masters produce blocks of different sizes at one height.
 
 | Constant | Value |
 |---|---|
-| `BLOCK_VERSION` | 28 |
+| `BLOCK_VERSION` | 29 |
 | `TX_VERSION` | 8 |
 | `GEOM_VERSION` | 5 (canonicalised to 1e-3 A; bond lengths jittered from the seed) |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 |

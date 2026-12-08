@@ -64,7 +64,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Догон, форки и три прохода реорга | `dftnet/master/sync.py` |
 | Gossip: адреса-кандидаты и их лимиты | `dftnet/master/gossip.py` |
 | HTTP к пирам и проверка подписи hello | `dftnet/master/peer_http.py` |
-| Публичные роуты цепи (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
+| Публичные роуты цепи (/chain/*, /utxo/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
 | Admin API (/admin/*) | `dftnet/master/http/admin_routes.py` (`AdminContext`) |
 | Объект FastAPI, тела запросов | `dftnet/master/http/app.py` |
 | Панель | `src/webserver/` |

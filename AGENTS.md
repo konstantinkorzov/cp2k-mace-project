@@ -14,8 +14,8 @@ from the submitted state and only then writes files and pays.
    names in tests (`main.X`) are a legacy surface that is shrinking; add new
    tests against `dftnet.*` or the route module directly.
 3. **Reason codes, not text.** Refusals carry `code` from `dftnet/core/reasons.py`
-   (1xxx acceptance, 2xxx mempool, 3xxx network). Tests assert the code; the
-   message is translated and may change.
+   (1xxx acceptance, 2xxx mempool, 3xxx network/reorg, 4xxx block/history).
+   Tests assert the code; the message is translated and may change.
 4. **Modules never read CONFIG or environment.** Limits, paths and callbacks are
    passed on every call (see `master/policy.py`, `MasterContext`, `SyncContext`).
    Entry modules may read config; `dftnet/*` may not.
@@ -66,6 +66,7 @@ against it, so do not assume the host interpreter is the same.
 |---|---|
 | Binary format, hashing, ids, transactions, block header | `dftnet/protocol/*` |
 | Chain files, verification, index, UTXO | `dftnet/chain/*` |
+| UTXO commitment (`utxo_root`), snapshots, inclusion proofs | `dftnet/chain/utxo_commit.py` |
 | Master state, mempool, blobs, tasks, acceptance | `dftnet/master/*` |
 | State-file verification (master rerun, verdict) | `dftnet/master/verification.py` (`VerificationContext`) |
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |

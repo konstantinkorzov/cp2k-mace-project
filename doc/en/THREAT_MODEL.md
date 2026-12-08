@@ -87,6 +87,14 @@ Each invariant has an owner module and a check; a violation is a finding.
    reorg depth/bytes/time, per-hour peer recompute budget. Owner:
    `master.http.guards`,
    `master.reorg`, `master.sync`, `master.peer_budget`.
+10. **A branch switch is justified only by verified work.** Only work this node
+    recomputed (keyed by the exact `block_id` in `dft_status`) defends the chain
+    or earns a reorg; a structural fast-sync tail is provisional, and a claimed
+    `n³` pays for the deep check, nothing else. Owner: `master.forks`,
+    `master.dft_status`, `master.sync`.
+11. **The header commits to the UTXO set.** `utxo_root` must equal the Merkle
+    root of the unspent set after the block; a snapshot or proof is used only
+    if it rebuilds to that root. Owner: `chain.utxo_commit`, `chain.verify`.
 
 ## Attack surfaces -> tests
 
@@ -96,11 +104,13 @@ Each invariant has an owner module and a check; a violation is a finding.
 | `/submit-state` | chunked body without length, oversized state, quota burn | quota charged before first byte, `.part` + sha rename | `attack_suite` (quota, size), T-9 |
 | `/tx/submit`, mempool | free fees, mempool flooding, replacement below fee | shape check, UTXO view, replacement/eviction rules | `mempool_policy` group, T-10 |
 | peer block | broken zip, zip bomb, foreign chemistry, tinted dft.json | guards before blob/DFT, recompute, all observables compared | `audit17/19`, `peer_budget`, T-11..T-14 |
+| branch claims (`/chain/header`, announce) | fake heavy branch with a claimed `n³`, equal-height churn | ranking by verified work only, deep pass before apply, ties first-seen | `forks` group (9.1), T-15 |
+| `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/index, response amplification | root rebuilt against the header, server self-check, rate limit | `utxo_commit` group |
 | `/chain/announce`, reorg | reorg spam, endless fork search, rollback without data | single-flight sync, bounded search, precheck before rollback | `reorg`, `sync`, T-15, T-16 |
 | gossip / `/admin/peers` | SSRF to metadata or localhost, admin path | `netpolicy.url_allowed`, signed `/secure/hello` | `audit10 M6`, `audit15`, T-17 |
 | `/register-*` | free worker_ids, Sybil keys, registration flood | nonce signature, per-IP window, new-key quotas | `registration_guard`, T-18 |
 | `/admin/*` | remote config change, pause, key exfiltration | loopback or `X-Admin-Token`, header only | `guards`, `test_zero_trust` (F9), T-19 |
-| transport | plaintext on 0.0.0.0, replay across chains | refusal to start without encryption, chain-id in signed payloads | `test_secure`, T-20 |
+| transport | plaintext on 0.0.0.0, replay across chains | refusal to start without encryption, AAD binds method/path/from/to/ts, `forkid` in txid/signature | `test_secure`, T-20 |
 | dependencies, image build | hijacked or unpinned package, silent rebuild, CVE in a transitive dep | exact pins, digest-pinned base image, `pip-audit` gate | `make audit-deps`, CI `Dependency audit` |
 
 ## Working rules

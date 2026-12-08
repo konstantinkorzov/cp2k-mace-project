@@ -21,11 +21,13 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 28`, `TX_VERSION = 8`,
+At the time of writing: `BLOCK_VERSION = 29`, `TX_VERSION = 8`,
 `GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
 addresses, the chain identity is the `block_id` of block 1 (there is no
 `chain_id` field anywhere; every transaction except the genesis coinbase
-carries `forkid`), and competing chains are ranked by work (§5.4). If the
+carries `forkid`), the header carries `utxo_root` - a Merkle commitment to the
+unspent set AFTER the block (snapshots and proofs, §5.9) - and competing chains
+are ranked by **CP2K-verified** work, not by a claimed `n³` (§5.4). If the
 numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
@@ -121,6 +123,8 @@ complete.
   - `python3 test/test_types.py` (mypy ratchet), `test/test_docs.py`,
     `test/test_logs.py`
   - `python3 test/test_light_client.py` (off-chain client, 5.7)
+  - `python3 test/test_dft_status.py` (which block this node actually verified)
+  - `python3 test/test_push_sync.py` (push of block+state to a master behind NAT)
   - `python3 test/test_chain_cli.py`, `test/test_locks.py`,
     `test/test_password_flag.py` (chain CLI, dependency locks, the refused
     `--password`)
@@ -172,7 +176,7 @@ zero-trust: we do not trust peer numbers, we verify a block by recomputation.
 
 **Outside the threat model** (not findings, but note if the docs promise
 otherwise): local writes to `results/` (`wallets/*.wallet.json`,
-`index.db`); no PoW (branch choice by work is node policy, not a validity
+`index.db`); no PoW (branch choice by VERIFIED work is node policy, not a validity
 rule); open blocks and `.wfn`; no transaction privacy; no instant finality;
 the operator of one's own node; OS/container compromise; local substitution of
 `.verified.json` (the chain verification marker) - a local vector, consensus
@@ -185,9 +189,13 @@ does not depend on it.
    integers only; emission is fixed; a fee does not raise the coinbase cap;
    coinbase matures by `COINBASE_MATURITY`; `coinbase.height == seq`.
 2. **History.** `block_id` is the canonical header hash; `prev_id` is linked;
-   geometry is derived from `seed(prev_id, nonce)`; `dft_sha256` and `tx_root`
-   are mandatory; rewriting a block = recomputing DFT. The header is a strict
-   schema (exactly N fields; extra/missing means not our block).
+   geometry is derived from `seed(prev_id, nonce)`; `dft_sha256`, `tx_root` and
+   `utxo_root` are mandatory; rewriting a block = recomputing DFT. The header is
+   a strict schema (exactly 23 fields; extra/missing means not our block).
+   `utxo_root` must equal the Merkle root of the unspent set after the block
+   (leaves `cp2k-utxo-v1` + `Wire(key, value, address, owners, policy, height,
+   coinbase)`, order `(txid, vout)`); the genesis commits to the empty-set
+   root. A snapshot is only useful if it rebuilds to the header root (§5.9).
 3. **Calculation acceptance.** Numbers (E/forces/gap/magnetic moment/dipole) come
    only from the master's run on the submitted `.wfn`; the SCF must converge
    within `RESTART_VERIFY_SCF` steps; geometry and atom species are compared
@@ -225,8 +233,12 @@ does not depend on it.
    the m Ed25519 signatures and one entry that hashes to `pq_sha256`. A
    32-byte key hash is not a payable address: only hybrid addresses are accepted.
 10. **Branch choice.** A candidate branch is headers only and never chain data;
-   it has to earn a reorg by work, ties keep the first seen, and a foreign
-   `forkid` is not a branch. Node policy, not a block-validity rule.
+   it has to earn a reorg with **verified** work: only work this node recomputed
+   with CP2K counts (`dft_status` keys the record by the exact `block_id`), a
+   structural (fast-sync) tail is provisional and buys neither protection nor a
+   switch, and a claimed `n³` only pays for the deep check. Ties keep the first
+   seen; a foreign genesis is not a branch. Node policy, not a block-validity
+   rule.
 
 ### 4.1. Deliberate decisions (not findings, but check the docs do not promise more)
 
@@ -338,6 +350,13 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 - Recomputing `block_id` in place: substituting any field without recomputation
   means not our block; substituting with recomputation is caught by geometry/
   schedule/signatures.
+- `utxo_root` (v29): 64 hex, the Merkle root of the unspent set AFTER the
+  block, the genesis empty root; recomputing `block_id` after a change does not
+  save a forged root, the append gate compares it with the locally replayed
+  set. Check a block whose root is another block's set, a root of an empty
+  set, a root from the pre-state (forgetting the block's own outputs), and a
+  root that commits to a spent output. Also check the closed field set: a v28
+  header (no `utxo_root`) and an extra field are both refused.
 
 ### 5.3 DFT acceptance (the core of trust)
 
@@ -390,17 +409,23 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   register somebody else's payout address, that a plain 32-byte address is
   refused, that a replayed nonce is refused and that a registration body cannot choose
   a reward address it does not own.
-- Branch choice by work (`dftnet/master/forks.py`): candidates are headers
-  only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
+- Branch choice by **verified** work (`dftnet/master/forks.py`): candidates are
+  headers only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
   `n_atoms^3` (the difficulty of a block; how long it took buys nothing),
-  ties keep
-  first-seen, a foreign `forkid` is not a branch; limits 8 branches /
-  64 headers / 24 h / 1 MiB. Check: a lighter equal-height branch changes
-  nothing and does not quarantine the peer; a heavier one goes through the
-  ordinary three-pass reorg (precheck without CP2K, deep pass with a
-  deadline, rollback under the chain lock); a SHORTER but heavier branch is
-  accepted; a candidate is never served as chain data; re-announcing the same
-  branch cannot spend the per-peer budget twice; fork depth stays <= 64.
+  ties keep first-seen, a foreign genesis/forkid is not a branch; limits
+  8 branches / 64 headers / 24 h / 1 MiB. Work is split by `segment_work()` into
+  `verified` (the exact `block_id` passed CP2K here, `dft_status`) and
+  `provisional` (a structural tail); `branch_is_better()` requires strictly
+  more verified work, and the same rule runs again under the chain lock after
+  the deep pass. Check: a lighter equal-height branch changes nothing and does
+  not quarantine the peer; a heavier one goes through the ordinary three-pass
+  reorg (precheck without CP2K, deep pass with a deadline, rollback under the
+  chain lock); a SHORTER but heavier branch is accepted; a branch with a huge
+  claimed `n³` but no CP2K never replaces a verified chain; equal verified work
+  does not roll back; a provisional local tail neither blocks a genuinely
+  heavier verified branch nor earns a reorg by itself; a candidate is never
+  served as chain data; re-announcing the same branch cannot spend the per-peer
+  budget twice; fork depth stays <= 64.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
   after authentication, the password in argv/logs/files (see 5.8).
 - Gossip layer: liveness ping `/chain/height`, "live first" ordering and
@@ -529,6 +554,44 @@ wallet, no database (`keys.db` and its migration are gone). Check:
   or an absolute path must not escape `wallets/`, and `--list` works without
   a password (names only).
 
+### 5.9 UTXO commitment and snapshots (v29)
+
+The header commits to the unspent set after the block (`utxo_root`); a node can
+serve that set with inclusion proofs, and a receiver checks it without
+replaying the history.
+
+- Leaf: `cp2k-utxo-v1\0 || Wire({key, value, address, addresses, policy,
+  height, coinbase})`, `key = txid:vout`; leaves are sorted by `(txid, vout)`.
+  The tree is the `tx_root` tree: leaf `H(0x00||leaf)`, node `H(0x01||L||R)`,
+  an odd level duplicates its last node; a proof is the sibling path plus the
+  leaf index. Immature coinbase outputs are IN the set (maturity is checked
+  from `height`/`coinbase`), and the policy is committed in full, so a snapshot
+  can rebuild balances, owners and spend conditions.
+- `GET /utxo/snapshot?seq=N` -> `{seq, block_id, utxo_root, count, entries[]}`;
+  `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, index, count, path[]}`.
+  Both are public (rate-limited); any master may serve them.
+- The receiver takes `utxo_root` from the header of block N
+  (`GET /chain/header/N` or a block it verified), rebuilds the root from the
+  entries (or verifies one leaf with its positional path) and compares. A
+  server whose local set does not match its own header must refuse (409), not
+  serve a wrong snapshot.
+- Attack the boundary: a changed leaf value/height/coinbase/policy, a removed
+  leaf, a duplicated key, a reordered list with a recomputed root (the root
+  must then differ from the header), a foreign expected root, `seq` above the
+  head, a block without `utxo_root` (v28), a proof with a wrong index/path, a
+  proof for a spent output, a huge snapshot as an amplification (response size,
+  rate limits), and a block whose `utxo_root` is validly hashed but wrong for
+  its own transactions.
+- Where the commitment is checked: when a block is written, on the append path
+  of a foreign block (pre-state plus its transactions), and in a FULL chain
+  check (every block). The marker-based startup check verifies the head only -
+  that is deliberate (the history was checked on acceptance), not a gap; say so
+  if you think it is.
+- Cost: the root is rebuilt from the whole set (O(N log N)); an incremental trie
+  is a planned optimisation. A node must never accept a foreign snapshot by
+  trusting it; replay from transactions stays the fallback when the root does
+  not match.
+
 ## 6. Repro requirements
 
 1. Every High/Critical finding is an **executable** script that reproduces the
@@ -544,9 +607,12 @@ wallet, no database (`keys.db` and its migration are gone). Check:
 
 The stand below is verified on the current HEAD: it creates a temporary chain,
 puts an HTLC output (`or(hashlock, timelock)`) into the coinbase and performs a
-claim by secret and a refund by height. The wallet is hybrid, so the claim
-carries a `pq` entry; the last line removes it and shows the refusal.
-Change policy/witness/height/amounts and see what is rejected.
+claim by secret and a refund by height at `COINBASE_MATURITY + 1` (the coinbase
+of block 1 must be mature; maturity 30 is consensus since v28). The wallet is
+hybrid, so the claim carries a `pq` entry; the last line removes it and shows
+the refusal. It also prints the UTXO snapshot of the height and verifies it
+against the header root (v29). Change policy/witness/height/amounts and see what
+is rejected.
 
 Run it **in the container** (copy the file there first):
 
@@ -605,24 +671,33 @@ chain.write_block(
 
 cb = chain.read_block_txs(chain.list_blocks(d)[0]["path"])[0]
 key = (chain.txid_of(cb), 0)          # that HTLC output
+h = chain.COINBASE_MATURITY + 1       # block 1's coinbase is mature here
 
 claim = chain.build_wallet_transfer(
-    w, d, "", 1000, height=5, confirmations=0,
+    w, d, "", 1000, height=h, confirmations=0,
     to_policy={"type": "p2pkh", "address": addr},
     secrets={digest: pre}, include=[key])
-print("claim:", chain.validate_tx(claim, d, height=5, confirmations=0))
+print("claim:", chain.validate_tx(claim, d, height=h, confirmations=0))
 
 refund = chain.build_wallet_transfer(
-    w, d, "", 1000, height=10, confirmations=0,
+    w, d, "", 1000, height=h, confirmations=0,
     to_policy={"type": "p2pkh", "address": addr}, include=[key])
-print("refund:", chain.validate_tx(refund, d, height=10, confirmations=0))
+print("refund:", chain.validate_tx(refund, d, height=h, confirmations=0))
 
 # the claim pays to a hybrid address, so it carries one `pq` entry; without it the
 # same transaction is refused (TX_PQ_MISSING = 2026)
 no_pq = copy.deepcopy(claim)
 no_pq["pq"] = []
 print("claim without pq:",
-      chain.validate_tx(no_pq, d, height=5, confirmations=0))
+      chain.validate_tx(no_pq, d, height=h, confirmations=0))
+
+# v29: the header commits to the unspent set after the block; a snapshot must
+# rebuild to that root (the server refuses its own wrong set)
+head = chain.list_blocks(d)[-1]
+snap = chain.snapshot(d, head["seq"])
+print("snapshot:", snap.get("ok"), snap.get("count"),
+      chain.verify_snapshot(snap,
+                             expect_root=snap.get("utxo_root"))["ok"])
 ```
 
 What is convenient to break next: `policy` (schema, branches, depth),
@@ -676,8 +751,12 @@ are Russian text. English is allowed only inside code/log quotes.
 - replay/signature: nonce, ts, AAD, TOFU;
 - limits: body, block, mempool, quotas, threads, dictionaries, reorg;
 - fork/reorg handling: branch check before rollback, recovery, atomicity;
-  branch choice by work, first-seen on ties, a foreign `forkid` is not a
-  branch;
+  branch choice by **verified** work (a claim buys only a deep check), first-seen
+  on ties, a foreign genesis is not a branch; a provisional fast-sync tail is
+  neither protection nor a right to reorg;
+- UTXO commitment: `utxo_root` equals the set after the block, a snapshot
+  rebuilds to it, a tampered leaf/root/index is refused, replay stays the
+  fallback;
 - economics: emission, fees, rewards, no "free" resources;
 - spending conditions: p2pkh/m_of_n/timelock/hashlock/or, witness and `txid`;
 - hybrid signatures: Ed25519 + ML-DSA-65, `pq` as witness data, the m-of-n
@@ -701,6 +780,9 @@ Do not require PoW, privacy or instant finality - they are out of scope.
 - both halves of a hybrid spend are checked: a payout spend without `pq` and
   with a broken ML-DSA-65 signature is refused, and the block gate applies the same
   rules as the mempool;
+- the UTXO commitment is checked independently: a block with a wrong
+  `utxo_root` is refused, a snapshot/proof verifies against the header root, and
+  a tampered leaf, root or index does not;
 - all High findings reproduced by scripts;
 - a report in the §7 form, written in Russian;
 - a separate "compliance with the main goal" section: what is implemented, what

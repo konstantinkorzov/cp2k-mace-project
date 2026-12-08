@@ -64,7 +64,7 @@ only place importing `fastapi`.
 | Catch-up, fork handling, the three reorg passes | `dftnet/master/sync.py` |
 | Gossip: candidate addresses and their caps | `dftnet/master/gossip.py` |
 | Peer HTTP and the signed hello check | `dftnet/master/peer_http.py` |
-| Public chain routes (/chain/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
+| Public chain routes (/chain/*, /utxo/*, /tx/mempool) | `dftnet/master/http/chain_routes.py` (`ChainContext`) |
 | Admin API (/admin/*) | `dftnet/master/http/admin_routes.py` (`AdminContext`) |
 | FastAPI app object, request bodies | `dftnet/master/http/app.py` |
 | Panel | `src/webserver/` |

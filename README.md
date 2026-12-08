@@ -603,9 +603,10 @@ The panel and the API accept any policy: `POST /api/wallet/send` with a `policy`
 
 A master that has blocks also **pushes** them to every peer that reports a lower
 height (`POST /chain/push`, inside the same encrypted envelope). The receiver
-verifies the block exactly like a pulled one (schema, `tx_root`, `dft_sha256`,
-geometry, CP2K recomputation) and applies it only if it extends its head; the
-sender never writes on the peer.
+checks the block like a pulled one (schema, `tx_root`, `utxo_root`, `dft_sha256`,
+geometry, transactions and UTXO) and applies it only if it extends its head; the
+CP2K result is checked by the lazy verifier, and the head gate holds tasks until
+then. The sender never writes on the peer.
 
 - The block travels with its state (`block.zip` + `state.wfn` in one zip): the
   receiver may be unable to download the state from the sender - that is the
@@ -641,6 +642,16 @@ verifier fetches the head `.wfn`, runs the normal CP2K acceptance, then verifies
 history (recent blocks and random heights) with retry/rollback. A block without
 `.wfn` is structurally accepted but not DFT-verified; its coinbase must not be
 spent before verification (maturity 30 gives the window).
+
+Every header also commits to the unspent set after the block (`utxo_root`):
+`GET /utxo/snapshot?seq=N` and `GET /utxo/proof?seq=N&key=txid:vout` serve the
+set and inclusion proofs, and a receiver rebuilds the root against the header
+before using it. Replay from transactions stays the fallback (a snapshot is not
+adopted automatically yet).
+
+Fork choice uses only **CP2K-verified** work: a structural tail is provisional,
+it neither defends the chain nor earns a reorg, and a peer's claimed `n³` only
+buys the deep check. Ties keep the first-seen branch.
 
 ### HTLC (atomic swap)
 
@@ -1236,8 +1247,8 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 1049/1049, `attack_suite.py` - 21/21,
-`test_secure.py` - 15/15, `check_project.py` - `PASS=35 WARN=0 FAIL=0`.
+Expected: `test_zero_trust.py` - 1079/1079, `attack_suite.py` - 23/23,
+`test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `logs/master.log`:
