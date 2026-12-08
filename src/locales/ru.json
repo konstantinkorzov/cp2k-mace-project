@@ -485,9 +485,9 @@
   "Apply preset defaults": "Применить значения пресета",
   "Show all settings": "Показать все настройки",
   "preset applied - press Save to keep it": "пресет применён — нажмите «Сохранить», чтобы оставить",
-  "Master is running - settings are locked; stop it to change them.": "Мастер запущен — настройки заблокированы; остановите его, чтобы изменить.",
-  "locked while the master runs": "недоступно, пока мастер запущен",
-  "Worker is running - settings are locked; stop it to change them.": "Воркер запущен — настройки заблокированы; остановите его, чтобы изменить.",
-  "locked while the worker runs": "недоступно, пока воркер запущен",
+  "Master is running - config.json is shared by all masters; stop every master to change it.": "Мастер запущен — config.json общий для всех мастеров; остановите всех мастеров, чтобы изменить настройки.",
+  "locked while any master runs": "недоступно, пока запущен любой мастер",
+  "Worker is running - worker.json is shared by all workers; stop every worker to change it.": "Воркер запущен — worker.json общий для всех воркеров; остановите всех воркеров, чтобы изменить настройки.",
+  "locked while any worker runs": "недоступно, пока запущен любой воркер",
   "restored - can be stopped here": "восстановлен — можно остановить здесь"
 }

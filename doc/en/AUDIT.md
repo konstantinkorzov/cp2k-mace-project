@@ -58,7 +58,7 @@ masters behind NAT, and fork choice by CP2K-verified work instead of a claimed
 | `test_audit_fixes.py` / `test_audit_repro.py` | 15/15, 69/69 |
 | `test_push_sync.py` / `test_dft_status.py` | 20/20, 6/6 |
 | `test_types.py` (mypy) | PASS (55 <= 55) |
-| `check_project.py --no-cp2k` | PASS=36 (35 on a clean results/, 2 SKIP) |
+| `check_project.py --no-cp2k` | PASS=36 (clean results/; CP2K/`.out` steps SKIP) |
 
 Known open: automatic snapshot adoption (needs a trust anchor; installing one
 is an explicit operator command), and optimistic/TrueBit challenges
@@ -80,7 +80,7 @@ The first independent audit of v30: report `AUDIT_REPORT_2026-12-08.md`, repro
 | L-1 | Low | mypy ratchet red: 57 > baseline 55 | **fixed**: two type errors removed, `test_types` PASS at 55/55 |
 | L-2 | Low | `apply_snapshot(status=None)` skipped the "verified here" gate | **fixed**: fail-closed without a status or the explicit trust flag |
 | I-1 | Info | README/docstrings promised a full structural check on push/pull that the code did not perform | **fixed** by C-1; the push docstring now states structure+UTXO now, CP2K by the lazy verifier |
-| I-2 | Info | `doc/ru/AUDIT.md` said `check_project PASS=36` while the audit container showed 34/1/2 (the mypy failure) | **fixed** by L-1; with a clean `results/` the count is 35 (one parser step is SKIPped without `.out`), with a chain present 36 |
+| I-2 | Info | `doc/ru/AUDIT.md` said `check_project PASS=36` while the audit container showed 34/1/2 (the mypy failure) | **fixed** by L-1; on a clean `results/` the count is 36 (CP2K/`.out` steps are SKIPped) |
 
 ## Latest independent audit (2026-12-05, HEAD `06e4217`)
 

@@ -200,7 +200,7 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password); run.sh creates the master/worker wallets when their passwords are passed. The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
-Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while they run.
+Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
 The panel listens on **HTTPS :8443** and **HTTP :8080** (`WEBUI_PORT`; HTTP only on
 `127.0.0.1`, `WEBUI_HTTP_BIND` changes that deliberately); the certificate is created
@@ -1251,7 +1251,7 @@ python3 test/check_project.py --no-cp2k
 
 Expected: `test_zero_trust.py` - 1085/1085, `attack_suite.py` - 23/23,
 `test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`
-(35 on a clean `results/`: one parser step is skipped without `.out`).
+(on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `logs/master.log`:

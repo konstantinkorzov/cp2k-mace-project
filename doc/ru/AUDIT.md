@@ -1384,7 +1384,7 @@ F-04…F-07 — Info. Регрессия — `test/test_audit_repro.py::audit_20
 1085/1085, `test_audit_repro` 69/69, `test_audit_fixes` 15/15, `test_push_sync`
 20/20, `test_secure` 16/16, `attack_suite` 23/23, `test_light_client` 25/25,
 `test_dft_status` 6/6, `test_types` PASS (55/55), `check_project --no-cp2k`
-PASS=36 (на чистом `results/` — 35, один шаг SKIP без `.out`).
+PASS=36 (на чистом `results/`; шаги CP2K/`.out` — SKIP).
 
 **Открыто:** автоматическое применение снапшота при sync (нужен якорь
 доверия — проверенная голова или §9.3; сейчас только явная команда),
@@ -1407,5 +1407,5 @@ optimistic/TrueBit (§9.3), живая сеть v30 (нужен новый ге�
 | L-1 | Low | mypy 57 > базы 55 | **исправлено**: две ошибки типов убраны, `test_types` PASS 55/55 |
 | L-2 | Low | `apply_snapshot(status=None)` пропускал гейт «блок проверен здесь» | **исправлено**: fail-closed без статуса или явного `--trust` |
 | I-1 | Info | README/docstring обещали полную структурную проверку push/pull, которой не было | **исправлено** вместе с C-1; docstring push описывает фактическое поведение (структура+UTXO сейчас, CP2K — lazy verifier) |
-| I-2 | Info | В этом разделе стояло `PASS=36`, а аудитор увидел 34/1/2 из-за mypy | **исправлено** через L-1; на чистом `results/` — 35 (шаг парсеров SKIP без `.out`), с цепью — 36 |
+| I-2 | Info | В этом разделе стояло `PASS=36`, а аудитор увидел 34/1/2 из-за mypy | **исправлено** через L-1; на чистом `results/` — 36 (шаги CP2K/`.out` пропускаются) |
 

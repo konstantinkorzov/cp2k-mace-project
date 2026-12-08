@@ -463,12 +463,12 @@ function applyRunLocks(state) {
   const mLock = document.getElementById('m-lock');
   if (mLock) {
     mLock.textContent = master
-      ? t('Master is running - settings are locked; stop it to change them.')
+      ? t('Master is running - config.json is shared by all masters; stop every master to change it.')
       : '';
   }
   const mCfgLock = document.getElementById('cfg-master-lock');
   if (mCfgLock) {
-    mCfgLock.textContent = master ? t('locked while the master runs') : '';
+    mCfgLock.textContent = master ? t('locked while any master runs') : '';
   }
 
   // Worker: the Settings block (worker.json). The start form stays usable -
@@ -482,12 +482,12 @@ function applyRunLocks(state) {
   const wLock = document.getElementById('w-lock');
   if (wLock) {
     wLock.textContent = worker
-      ? t('Worker is running - settings are locked; stop it to change them.')
+      ? t('Worker is running - worker.json is shared by all workers; stop every worker to change it.')
       : '';
   }
   const wCfgLock = document.getElementById('cfg-worker-lock');
   if (wCfgLock) {
-    wCfgLock.textContent = worker ? t('locked while the worker runs') : '';
+    wCfgLock.textContent = worker ? t('locked while any worker runs') : '';
   }
 }
 
