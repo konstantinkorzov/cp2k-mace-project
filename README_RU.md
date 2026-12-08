@@ -1252,7 +1252,8 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Ожидаемое: `test_zero_trust.py` — 1085/1085, `attack_suite.py` — 23/23,
-`test_secure.py` — 16/16, `check_project.py` — `PASS=36 WARN=0 FAIL=0`.
+`test_secure.py` — 16/16, `check_project.py` — `PASS=36 WARN=0 FAIL=0`
+(35 на чистом `results/`: шаг парсеров пропускается без `.out`).
 Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
 
 Признаки нормальной работы в `logs/master.log`:

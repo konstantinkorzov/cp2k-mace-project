@@ -133,6 +133,8 @@ def _sync(conn: sqlite3.Connection, element_dir: str,
                 continue
             system, n_atoms, block_id, sha = sig
             m = BLOCK_NAME_RE.match(name)
+            if m is None:
+                continue
             conn.execute(
                 "INSERT OR REPLACE INTO blocks"
                 "(name, seq, system, n_atoms, block_id, sha256, size, mtime_ns)"

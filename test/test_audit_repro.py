@@ -1004,6 +1004,154 @@ def audit_20261206():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit_20261208():
+    """Regressions for the external audit of 2026-12-08 (HEAD b691640)."""
+    print("\n--- audit 2026-12-08: structural gate on sync/push, push pause, "
+          "snapshot cache, install gate ---")
+    import hashlib
+    import io
+    import json
+    import threading
+    import zipfile
+
+    from dftnet.chain import utxo_commit
+    from dftnet.master import peer_blocks as pb
+    from dftnet.master import push as push_mod
+    from dftnet.protocol import crypto
+    from dftnet.protocol import pq as pq_sig
+
+    tmp = tempfile.mkdtemp(prefix="audit_1208_")
+    try:
+        element = "Cu"
+        d = os.path.join(tmp, element)
+        os.makedirs(d)
+        seed = bytes(range(32))
+        pub = crypto.public_key_from_seed(seed)
+        pq_pub = pq_sig.public_from_seed(pq_sig.seed_from_ed25519(seed))
+        addr = crypto.address_v2_from_keys(pub, pq_pub)
+
+        def add_block(directory, seq, value=chain.COINBASE_VALUE):
+            state = f"state-{seq}".encode()
+            sha = hashlib.sha256(state).hexdigest()
+            prev = (chain.ZERO_HASH if seq == 1 else
+                    chain.list_blocks(directory)[-1]["block_id"])
+            hdr = {"prev_id": prev, "nonce": seq, "n_atoms": 2,
+                   "dim": consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": element,
+                   "composition": {element: 1}}
+            dft = {"energy_ev": -1.0,
+                   "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                   "geometry": chain.expected_geometry(hdr).tolist(),
+                   "species": [element, element]}
+            path = chain.write_block(
+                directory, element, 2, sha, f"blobs/{sha}.wfn",
+                [chain.make_coinbase(seq, addr, value)],
+                cp2k_version="audit", cp2k_build="",
+                cp2k_params=dict(consensus.CP2K_PROFILE), dft=dft,
+                nonce=seq, atom_diameter=2.56, composition={element: 1})
+            return path, sha, state
+
+        add_block(d, 1)
+        head = chain.list_blocks(d)[-1]["block_id"]
+        block1 = chain.read_header(chain.list_blocks(d)[-1]["path"])
+
+        # The forged block lives in a COPY of the chain: write_block itself does
+        # not enforce the coinbase cap, so the block is structurally valid.
+        scratch = os.path.join(tmp, "scratch", element)
+        shutil.copytree(d, scratch)
+        path2, sha2, state2 = add_block(scratch, 2, value=10 ** 9)
+        with open(path2, "rb") as f:
+            forged = f.read()
+
+        class _Blobs:
+            def mark_used(self, rel):
+                pass
+
+            def schedule_delete(self, rel):
+                pass
+
+        bad_peers = []
+        cfg = {"output_dir": d, "element": element,
+               "composition": {element: 1}, "formula_size": 1,
+               "charge": int(block1.get("charge") or 0),
+               "atom_diameter": 2.56, "chemistry": block1.get("chemistry"),
+               "genesis_id": head}
+        ctx = pb.PeerBlockContext(
+            cfg=cfg, chain_lock=threading.RLock(),
+            bad_peer=lambda p, w: bad_peers.append(w),
+            fetch_blob=lambda *a, **k: None,
+            peer_run=lambda *a, **k: {}, blobs=_Blobs(),
+            verify_busy=RuntimeError, tol_prop={}, tol_force_ev_ang=0.1,
+            dft_status=None)
+
+        # C-1: both pull catch-up and push go through this function with
+        # verify_dft=False; the early return used to write the block unchecked.
+        ok, why = pb.accept_peer_block("http://peer:1", 2, head, forged,
+                                       ctx=ctx, verify_dft=False)
+        check("C-1: the structural path refuses a forged coinbase",
+              not ok and any("coinbase" in str(w).lower() for w in why), why[:2])
+        check("C-1: the forged block did not extend the chain",
+              len(chain.list_blocks(d)) == 1, len(chain.list_blocks(d)))
+
+        def _patch_header(data: bytes) -> bytes:
+            src = zipfile.ZipFile(io.BytesIO(data))
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as z:
+                for name in src.namelist():
+                    member = src.read(name)
+                    if name == "header.json":
+                        hdr = json.loads(member)
+                        hdr["block_id"] = "0" * 64
+                        member = json.dumps(hdr).encode()
+                    z.writestr(name, member)
+            return out.getvalue()
+
+        ok, why = pb.accept_peer_block("http://peer:1", 2, head,
+                                       _patch_header(forged), ctx=ctx,
+                                       verify_dft=False)
+        check("C-1: a zero block_id is refused on the structural path",
+              not ok and any("block_id" in str(w) for w in why), why[:2])
+
+        # H-1: the pause flag is set only after an ACCEPTED block.
+        ps = push_mod.PushSync(
+            cfg={"output_dir": d, "element": element, "peers": []},
+            client=lambda: None,
+            local_head=lambda: (1, head),
+            peer_wiring=lambda: ctx, busy=threading.Event(),
+            verify_busy=RuntimeError, budget_error=RuntimeError,
+            prune_mempool=lambda *a: None, sync_stage=lambda *a: None,
+            block_max_bytes=lambda: 1 << 20)
+        res = ps.push_block(2, b"x", "203.0.113.9", height=10 ** 9)
+        check("H-1: one bad POST does not pause task issuing",
+              not res.get("ok") and not ps.is_syncing(), res)
+
+        # H-2: a repeated snapshot/proof is served from the cache, not by
+        # rebuilding the set (the fallback must not run again).
+        snap1 = chain.snapshot(d, 1)
+        key = snap1["entries"][0]["key"]
+        prf1 = chain.proof(d, 1, key)
+        real_state = utxo_commit._utxo_at
+        utxo_commit._utxo_at = lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("the set was rebuilt again"))
+        try:
+            snap2 = chain.snapshot(d, 1)
+            prf2 = chain.proof(d, 1, key)
+        finally:
+            utxo_commit._utxo_at = real_state
+        check("H-2: a repeated snapshot is served from the cache",
+              snap2 == snap1 and snap1.get("ok"), snap2.get("reason"))
+        check("H-2: a repeated proof reuses the cached trie",
+              prf1.get("ok") and prf2.get("ok")
+              and prf1["path"] == prf2["path"], prf2.get("reason"))
+
+        # L-2: a library install without a status must fail closed.
+        res = chain.apply_snapshot(d, snap1)
+        check("L-2: install without a verification status is refused",
+              not res.get("ok"), res)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     relax()
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
@@ -1018,6 +1166,7 @@ def main():
     audit_20261204()
     audit_20261205()
     audit_20261206()
+    audit_20261208()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

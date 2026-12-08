@@ -106,8 +106,9 @@ Each invariant has an owner module and a check; a violation is a finding.
 | `/submit-state` | chunked body without length, oversized state, quota burn | quota charged before first byte, `.part` + sha rename | `attack_suite` (quota, size), T-9 |
 | `/tx/submit`, mempool | free fees, mempool flooding, replacement below fee | shape check, UTXO view, replacement/eviction rules | `mempool_policy` group, T-10 |
 | peer block | broken zip, zip bomb, foreign chemistry, tinted dft.json | guards before blob/DFT, recompute, all observables compared | `audit17/19`, `peer_budget`, T-11..T-14 |
+| catch-up / `/chain/push` | forged block written without hashes/transactions, a 1-byte POST pausing tasks | `verify_block` on the structural path, CP2K deferred only; pause set after acceptance, bounded | `audit_20261208` (C-1, H-1) |
 | branch claims (`/chain/header`, announce) | fake heavy branch with a claimed `n³`, equal-height churn | ranking by verified work only, deep pass before apply, ties first-seen | `forks` group (9.1), T-15 |
-| `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/path, response amplification, installing an unverified snapshot | root rebuilt against the header, server self-check, rate limit, install only with a verified head or `--trust` | `utxo_commit` group |
+| `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/path, response amplification, installing an unverified snapshot | root rebuilt against the header, server self-check, index used only after it matches, 60 s cache + byte budget, install only with a verified head or `--trust` | `utxo_commit` group, `audit_20261208` (H-2) |
 | `/chain/announce`, reorg | reorg spam, endless fork search, rollback without data | single-flight sync, bounded search, precheck before rollback | `reorg`, `sync`, T-15, T-16 |
 | gossip / `/admin/peers` | SSRF to metadata or localhost, admin path | `netpolicy.url_allowed`, signed `/secure/hello` | `audit10 M6`, `audit15`, T-17 |
 | `/register-*` | free worker_ids, Sybil keys, registration flood | nonce signature, per-IP window, new-key quotas | `registration_guard`, T-18 |

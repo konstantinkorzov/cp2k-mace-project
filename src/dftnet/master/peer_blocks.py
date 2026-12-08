@@ -146,10 +146,23 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             return False, [f"a block with seq {seq} already exists"]
 
         if not verify_dft:
-            # Structural sync: every cheap rule (block_id, prev_id, tx_root,
-            # dft_sha256, geometry from the seed, transactions and UTXO) was
-            # checked above. The CP2K result is NOT checked yet: mark the block
-            # unverified and let the lazy verifier fetch the wfn and recompute.
+            # Structural sync: every cheap rule must still be checked here.
+            # The comment above used to claim they were; they were not - this
+            # early return wrote a block after `peer_header_problems` only, so
+            # `block_id`, `tx_root`, `utxo_root`, `dft_sha256`, geometry and the
+            # transactions were arbitrary (audit 2026-12-08, C-1: a forged
+            # coinbase of 10^9 became the head). The one rule function is
+            # `verify_block`; CP2K is what `verify_dft=False` defers.
+            if not structure_checked:
+                v = chain_mod.verify_block(
+                    element_dir, path, expected_seq=seq, expected_prev=head,
+                    parsed=(header, dft, _txs, _names),
+                    expected_n_atoms=expected_n,
+                    forkid=expected_id if seq > 1 else None,
+                    require_state=False,
+                    genesis_id=cfg.get("genesis_id"))
+                if not v["ok"]:
+                    return False, v["problems"][:4]
             if not write:
                 return True, []
             problems = block_assembly.write_peer_block(

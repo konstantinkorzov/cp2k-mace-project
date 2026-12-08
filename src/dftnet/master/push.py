@@ -3,9 +3,12 @@
 Pull cannot help a master behind NAT: the peer it wants to sync from cannot
 open a connection back. So a master that has a block also *pushes* it to every
 peer that reports a lower height. The receiver does not trust the sender: the
-block goes through the same path as a pulled one (schema, tx_root, dft_sha256,
-geometry, CP2K recomputation) and is applied only if it extends the receiver's
-head. Nothing is written on the receiver before its numbers are checked.
+block goes through the same path as a pulled one - `verify_block` checks the
+header, `block_id`/`prev_id`, `tx_root`, `utxo_root`, `dft_sha256`, geometry,
+transactions and UTXO - and is applied only if it extends the receiver's head.
+The CP2K result is what fast sync defers: the lazy verifier recomputes it and
+the verified-head gate holds task issuing until then. Nothing is written on the
+receiver before its structure and transactions are checked.
 
 A pushed block cannot be verified without its state file, and the receiver may
 be unable to download it from the sender (that is the whole point of push), so
@@ -76,9 +79,10 @@ def sender_allowed(client_ip: str, *, peers, local_height: int) -> bool:
     """May this address push to us?
 
     Any address may: the genesis is a consensus rule applied at startup, so a
-    sender cannot choose it, and every next block is fully verified (structure,
-    transactions, CP2K) before it is applied. The recompute budgets bound the
-    cost; the address list is not a trust anchor any more.
+    sender cannot choose it, and every next block is structurally verified
+    (`block_id`, `tx_root`, `utxo_root`, geometry, transactions, UTXO) before it
+    is applied; CP2K is deferred to the lazy verifier. The recompute budgets
+    bound the cost; the address list is not a trust anchor any more.
     """
     return True
 
@@ -180,10 +184,12 @@ class PushSync:
         """One pushed block: the same verification as a pulled one, plus state.
 
         `height` is the sender's tip. While seq < height, more blocks are
-        coming; the flag pauses task issuing until the sequence ends.
+        coming; after a block is ACCEPTED the flag pauses task issuing until the
+        sequence ends. The declared height is not trusted before the bundle is
+        parsed: a one-byte POST used to pause tasks for 300 s (audit 2026-12-08,
+        H-1), so the flag is set only on success and only for a plausible
+        remaining sequence (<= 64 blocks, 120 s).
         """
-        if height and int(height) >= int(seq):
-            self._syncing_until = time.time() + 300.0
         local, head = self.local_head()
         if seq != local + 1:
             return {"ok": False, "height": local, "reason": "not the next block"}
@@ -257,8 +263,12 @@ class PushSync:
             return {"ok": False, "height": local, "reason": "; ".join(problems)}
         log.event(f"[Push] {peer}: block {seq} verified and written",
                   event="push.applied", peer=peer, seq=seq)
-        if height and int(seq) >= int(height):
-            self._syncing_until = 0.0
+        if height:
+            tip = int(height)
+            if int(seq) < tip <= int(seq) + 64:
+                self._syncing_until = time.time() + 120.0
+            elif tip <= int(seq):
+                self._syncing_until = 0.0
         self.prune_mempool("block from a push")
         self.sync_stage("block from a push")
         return {"ok": True, "height": seq}

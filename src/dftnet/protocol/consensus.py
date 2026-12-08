@@ -575,8 +575,8 @@ def dim2_fits_cell(n_atoms: int, atom_diameter: float | None) -> bool:
         return False
     side = dim2_box_side(n_atoms, atom_diameter)
     diameter = math.sqrt(2.0) * side
-    pad = max(float(CP2K_PROFILE["box_padding"]),
-              float(CP2K_PROFILE["cell_padding_frac"]) * diameter)
+    pad = max(float(str(CP2K_PROFILE["box_padding"])),
+              float(str(CP2K_PROFILE["cell_padding_frac"])) * diameter)
     return diameter + 2.0 * pad <= DIM2_MAX_CELL_ANG
 
 

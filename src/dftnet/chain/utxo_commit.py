@@ -19,13 +19,50 @@ stays the fallback; installing a snapshot is a deliberate operator action
 (`apply_snapshot`), never automatic.
 """
 
+import os
+import time
+
 from ..protocol.hashing import EMPTY_UTXO_ROOT, txid_of
 from ..protocol.tx import SHA_RE, policy_addresses, primary_address
 from . import files_views, utxo_trie
+from . import index as chain_index
 from .store import read_header
 
 EMPTY_ROOT = EMPTY_UTXO_ROOT
 UTXO_KEY_RE = SHA_RE
+
+# Serving /utxo/* used to replay every zip and rebuild the trie on EVERY public
+# request (audit 2026-12-08, H-2: 11-14 s of CPU/IO per request at 100k blocks,
+# enough to saturate the thread pool). The set now comes from the index (used
+# only when its root matches the header, otherwise from the files), and the
+# assembled answer plus the trie are cached per (dir, seq, block_id): one build
+# per block, then O(1) for a snapshot and O(log N) for a proof.
+CACHE_TTL_SEC = 60.0
+CACHE_MAX = 4
+_SNAPSHOTS: dict[tuple, tuple[float, dict]] = {}
+_TRIES: dict[tuple, tuple[float, utxo_trie.Trie]] = {}
+
+
+def _cache_key(element_dir: str, header: dict) -> tuple:
+    return (os.path.abspath(str(element_dir)), int(header.get("seq") or 0),
+            str(header.get("block_id") or ""))
+
+
+def _cache_get(store: dict, key: tuple):
+    hit = store.get(key)
+    if hit is None:
+        return None
+    if hit[0] <= time.time():
+        store.pop(key, None)
+        return None
+    return hit[1]
+
+
+def _cache_put(store: dict, key: tuple, value) -> None:
+    store[key] = (time.time() + CACHE_TTL_SEC, value)
+    if len(store) > CACHE_MAX:
+        oldest = min(store, key=lambda k: store[k][0])
+        store.pop(oldest, None)
 
 
 def key_text(key) -> str:
@@ -134,25 +171,50 @@ def entry_doc(key, entry: dict) -> dict:
     }
 
 
-def _state_at(element_dir: str, seq: int) -> tuple[dict, dict, str | None]:
-    """(header, UTXO set, error) of one height, from block FILES only.
-
-    Files, not the SQLite view: a snapshot must be checkable by a node that
-    distrusts its own derived index.
-    """
-    blocks = files_views.blocks_on_disk(element_dir)
+def _block_at(element_dir: str, seq: int) -> tuple[dict, str | None]:
+    """The header of one height, through the index (cheap; it only lists files)."""
+    blocks = chain_index.list_blocks(element_dir)
     if not blocks:
-        return {}, {}, "the chain is empty"
+        return {}, "the chain is empty"
     wanted = int(seq) if seq else int(blocks[-1]["seq"])
     found = next((b for b in blocks if int(b["seq"]) == wanted), None)
     if found is None:
-        return {}, {}, f"no block {wanted}"
+        return {}, f"no block {wanted}"
     try:
-        header = read_header(found["path"])
+        return read_header(found["path"]), None
     except Exception as e:  # noqa: BLE001 - a broken zip is a verdict, not a crash
-        return {}, {}, f"block {wanted} is unreadable: {e}"
-    utxo = files_views.utxo_set_files(element_dir, before_seq=wanted + 1)
-    return header, utxo, None
+        return {}, f"block {wanted} is unreadable: {e}"
+
+
+def _utxo_at(element_dir: str, header: dict) -> dict:
+    """The set after this header's block, trusted only when the root matches.
+
+    The index is the fast path; a mismatch (or a broken index) falls back to a
+    recomputation from the block FILES, which is the independent path that must
+    catch a corrupt derived table.
+    """
+    wanted = int(header.get("seq") or 0)
+    claimed = str(header.get("utxo_root") or "")
+    try:
+        utxo = chain_index.utxo_set(element_dir, before_seq=wanted + 1)
+    except Exception:  # noqa: BLE001 - a broken index falls back to the files
+        utxo = {}
+    if root_of(utxo) != claimed:
+        utxo = files_views.utxo_set_files(element_dir, before_seq=wanted + 1)
+    return utxo
+
+
+def _entry_for(element_dir: str, header: dict, key: tuple[str, int]) -> dict:
+    """One entry of the set at this header's height (index lookup)."""
+    seq = int(header.get("seq") or 0)
+    try:
+        view = chain_index.utxo_view(element_dir, before_seq=seq + 1)
+    except Exception:  # noqa: BLE001 - the proof itself still verifies
+        return {}
+    try:
+        return view.get(key, {}) or {}
+    finally:
+        view.close()
 
 
 def snapshot(element_dir: str, seq: int | None = None) -> dict:
@@ -161,11 +223,17 @@ def snapshot(element_dir: str, seq: int | None = None) -> dict:
     Returns {"ok": True, seq, block_id, utxo_root, count, entries} or
     {"ok": False, reason, ...}. The local set is checked against the header
     BEFORE serving: a node must not hand out a set its own block does not
-    commit to. `seq` defaults to the head.
+    commit to. `seq` defaults to the head; the answer is cached for a minute
+    per (dir, seq, block_id).
     """
-    header, utxo, error = _state_at(element_dir, int(seq or 0))
+    header, error = _block_at(element_dir, int(seq or 0))
     if error:
         return {"ok": False, "reason": error}
+    key = _cache_key(element_dir, header)
+    cached = _cache_get(_SNAPSHOTS, key)
+    if cached is not None:
+        return cached
+    utxo = _utxo_at(element_dir, header)
     claimed = str(header.get("utxo_root") or "")
     computed = root_of(utxo)
     if computed != claimed:
@@ -174,34 +242,42 @@ def snapshot(element_dir: str, seq: int | None = None) -> dict:
                 "utxo_root": claimed, "computed": computed,
                 "reason": "the UTXO set does not match the block commitment"}
     pairs = _sorted_items(utxo)
-    return {"ok": True, "seq": int(header.get("seq") or 0),
-            "block_id": str(header.get("block_id") or ""),
-            "utxo_root": computed, "count": len(pairs),
-            "entries": [entry_doc(key, entry) for key, entry in pairs]}
+    doc = {"ok": True, "seq": int(header.get("seq") or 0),
+           "block_id": str(header.get("block_id") or ""),
+           "utxo_root": computed, "count": len(pairs),
+           "entries": [entry_doc(key, entry) for key, entry in pairs]}
+    _cache_put(_SNAPSHOTS, key, doc)
+    return doc
 
 
 def proof(element_dir: str, seq: int | None, key_text_value: str) -> dict:
     """Inclusion proof of one unspent output at one height.
 
     The answer is the leaf plus the steps from the root; the receiver verifies
-    it against the `utxo_root` of the block header (see `verify_proof`).
+    it against the `utxo_root` of the block header (see `verify_proof`). The
+    trie is cached per (dir, seq, block_id), so a proof is O(log N) after the
+    first one for that block.
     """
     parsed = parse_key(key_text_value)
     if parsed is None:
         return {"ok": False, "reason": "key must be txid:vout"}
-    header, utxo, error = _state_at(element_dir, int(seq or 0))
+    header, error = _block_at(element_dir, int(seq or 0))
     if error:
         return {"ok": False, "reason": error}
+    key = _cache_key(element_dir, header)
     claimed = str(header.get("utxo_root") or "")
-    trie = utxo_trie.Trie.from_items(utxo)
-    if trie.root_hash() != claimed:
-        return {"ok": False, "reason": "the UTXO set does not match the block "
-                                       "commitment"}
+    trie = _cache_get(_TRIES, key)
+    if trie is None:
+        trie = utxo_trie.Trie.from_items(_utxo_at(element_dir, header))
+        if trie.root_hash() != claimed:
+            return {"ok": False, "reason": "the UTXO set does not match the "
+                                           "block commitment"}
+        _cache_put(_TRIES, key, trie)
     found = trie.proof(key_text(parsed))
     if found is None:
         return {"ok": False, "seq": int(header.get("seq") or 0),
                 "reason": "no such unspent output at this height"}
-    entry = utxo.get(parsed, {})
+    entry = _entry_for(element_dir, header, parsed)
     return {"ok": True, "seq": int(header.get("seq") or 0),
             "block_id": str(header.get("block_id") or ""),
             "utxo_root": claimed, "key": found["key"],
@@ -320,6 +396,12 @@ def apply_snapshot(element_dir: str, doc: dict, *,
             return {"ok": False, "installed": 0,
                     "problems": [f"block {seq} is not DFT-verified on this "
                                  f"node (use the explicit trust flag)"]}
+    elif status is None and not allow_unverified:
+        # Fail closed: a library call without a status must not silently skip
+        # the anchor check (audit 2026-12-08, L-2).
+        return {"ok": False, "installed": 0,
+                "problems": ["no verification status: pass the local status "
+                             "or the explicit trust flag"]}
     entries = []
     for item in doc.get("entries") or []:
         key = parse_key(item.get("key"))

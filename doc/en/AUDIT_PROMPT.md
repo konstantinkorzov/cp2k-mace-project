@@ -410,6 +410,17 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   register somebody else's payout address, that a plain 32-byte address is
   refused, that a replayed nonce is refused and that a registration body cannot choose
   a reward address it does not own.
+- Catch-up and push gate (`sync_from_peer`, `PushSync.push_block`):
+  `verify_dft=False` may skip CP2K ONLY - `verify_block(...,
+  require_state=False, check_utxo_root=True)` must still run before the write:
+  `block_id`, `prev_id`, `tx_root`, `utxo_root`, `dft_sha256`, geometry and all
+  transactions/UTXO. Check: a forged coinbase (10^9) and a zero `block_id`
+  served by pull or push are refused and the head does not move (audit
+  2026-12-08, C-1).
+- Push pause: `/chain/push` must not set the "syncing" flag before the bundle
+  is parsed and must not trust `height`; a one-byte POST with `height=10^9`
+  must not pause `/get-task` (H-1). The flag is set only after an accepted
+  block, capped and only for a plausible remaining sequence.
 - Branch choice by **verified** work (`dftnet/master/forks.py`): candidates are
   headers only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
   `n_atoms^3` (the difficulty of a block; how long it took buys nothing),
@@ -581,7 +592,10 @@ replaying the history.
   (`GET /chain/header/N` or a block it verified), rebuilds the root from the
   entries (or verifies one leaf with its path) and compares. A server whose
   local set does not match its own header must refuse (409), not serve a wrong
-  snapshot.
+  snapshot. The server may use its index only after the rebuilt root matches
+  the header (files are the fallback); a repeated request must be served from
+  the cache, not by replaying the chain (H-2), and the response carries a byte
+  budget.
 - Attack the boundary: a changed leaf value/height/coinbase/policy, a removed
   leaf, a duplicated key, a non-canonical address/owners, a foreign expected
   root, `seq` above the head, a v29 block or proof (wrong root/proof format), a

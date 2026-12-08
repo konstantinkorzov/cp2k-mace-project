@@ -1250,7 +1250,8 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1085/1085, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`.
+`test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`
+(35 on a clean `results/`: one parser step is skipped without `.out`).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `logs/master.log`:

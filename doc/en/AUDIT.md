@@ -55,14 +55,32 @@ masters behind NAT, and fork choice by CP2K-verified work instead of a claimed
 | `test_zero_trust.py` | 1085/1085 |
 | `attack_suite.py` | 23/23 |
 | `test_secure.py` | 16/16 |
-| `test_audit_fixes.py` / `test_audit_repro.py` | 15/15, 62/62 |
+| `test_audit_fixes.py` / `test_audit_repro.py` | 15/15, 69/69 |
 | `test_push_sync.py` / `test_dft_status.py` | 20/20, 6/6 |
-| `check_project.py --no-cp2k` | PASS=36 WARN=0 FAIL=0 |
+| `test_types.py` (mypy) | PASS (55 <= 55) |
+| `check_project.py --no-cp2k` | PASS=36 (35 on a clean results/, 2 SKIP) |
 
-Known open (not findings of an external audit): automatic snapshot adoption
-(needs a trust anchor; installing one is an explicit operator command), and
-optimistic/TrueBit challenges (`TODO.md` §9.3). Two mypy errors are still above
-the old baseline. No external audit of v30 has been performed yet.
+Known open: automatic snapshot adoption (needs a trust anchor; installing one
+is an explicit operator command), and optimistic/TrueBit challenges
+(`TODO.md` §9.3). The first external audit of v30 was performed on 2026-12-08
+(below); all its findings are fixed.
+
+## External audit 2026-12-08 (HEAD `b691640`)
+
+The first independent audit of v30: report `AUDIT_REPORT_2026-12-08.md`, repro
+`audit-repro-cp2k-2026-12-08.zip` (7 scripts), regressions
+`test/test_audit_repro.py::audit_20261208` (7 checks). Found 1 Critical, 2 High,
+1 Low ratchet issue and 2 Info; all fixed in the same HEAD.
+
+| ID | Sev | Issue | State |
+|---|---|---|---|
+| C-1 | Critical | The catch-up and push paths wrote a peer block after `peer_header_problems` only: `block_id`, `tx_root`, `utxo_root`, `dft_sha256`, geometry and all transactions were unchecked, so a forged coinbase of 10^9 became the head and the node stopped issuing tasks | **fixed**: the structural path (`verify_dft=False`) now runs `verify_block(..., require_state=False)` before writing; regressions: forged coinbase and zero `block_id` refused on the sync/push path |
+| H-1 | High | `/chain/push` set the 300 s "syncing" pause BEFORE parsing the body, from an unauthenticated `height`; a 1-byte POST stopped task issuing indefinitely | **fixed**: the flag is set only after an accepted block, capped at 120 s and only for `height <= seq + 64` |
+| H-2 | High | `/utxo/snapshot|proof` replayed every zip and rebuilt the trie on every public request (11-14 s CPU at 100k blocks) | **fixed**: the set comes from the index (used only when its root matches the header, files as fallback), the snapshot and trie are cached per `(dir, seq, block_id)` for 60 s, and the routes charge a byte budget |
+| L-1 | Low | mypy ratchet red: 57 > baseline 55 | **fixed**: two type errors removed, `test_types` PASS at 55/55 |
+| L-2 | Low | `apply_snapshot(status=None)` skipped the "verified here" gate | **fixed**: fail-closed without a status or the explicit trust flag |
+| I-1 | Info | README/docstrings promised a full structural check on push/pull that the code did not perform | **fixed** by C-1; the push docstring now states structure+UTXO now, CP2K by the lazy verifier |
+| I-2 | Info | `doc/ru/AUDIT.md` said `check_project PASS=36` while the audit container showed 34/1/2 (the mypy failure) | **fixed** by L-1; with a clean `results/` the count is 35 (one parser step is SKIPped without `.out`), with a chain present 36 |
 
 ## Latest independent audit (2026-12-05, HEAD `06e4217`)
 

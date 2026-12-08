@@ -165,6 +165,13 @@ def utxo_snapshot(seq: int = 0, request: Request = None):  # type: ignore[assign
         reason = str(out.get("reason") or "cannot serve the snapshot")
         raise HTTPException(status_code=404 if "no block" in reason
                             or "empty" in reason else 409, detail=reason)
+    if request is not None:
+        # The answer is also capped in BYTES, not only in requests per minute:
+        # a 100k-entry set is tens of MB (audit 2026-12-08, H-2).
+        size = int(out.get("count") or 0) * 400
+        if not _CTX.bytes_rate_ok("utxo", _CTX.client_ip(request), size):
+            raise HTTPException(status_code=429,
+                                detail=_CTX.tr("too many UTXO bytes per minute"))
     return out
 
 
@@ -186,6 +193,10 @@ def utxo_proof(key: str, seq: int = 0, request: Request = None):  # type: ignore
     if not out.get("ok"):
         raise HTTPException(status_code=404, detail=str(out.get("reason")
                                                         or "no proof"))
+    if request is not None and not _CTX.bytes_rate_ok(
+            "utxo", _CTX.client_ip(request), 8192):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.tr("too many UTXO bytes per minute"))
     return out
 
 
