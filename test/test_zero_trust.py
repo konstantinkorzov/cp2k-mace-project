@@ -146,6 +146,7 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
         ctx=workers.RegistrationContext(
             lock=main._STATE.task_queue_lock,
             max_workers=limits.max_registered_workers,
+            max_per_address=limits.max_workers_per_address,
             session_max=main.WORKER_SESSION_MAX,
             forget_sec=main.WORKER_FORGET_SEC,
             requeue=tasks.app_policy().requeue_worker,
@@ -1611,7 +1612,7 @@ def lease_tests():
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         reg_l = register_worker("lease_t", "hash_lease", None, verified=True)
         wid, sess = reg_l["worker_id"], reg_l["session"]
 
@@ -1661,7 +1662,7 @@ def lease_tests():
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1677,7 +1678,7 @@ def master_geometry_tests():
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         reg_g = register_worker("geom_t", "hash_geom", None)
         wid, sess = reg_g["worker_id"], reg_g["session"]
 
@@ -1747,7 +1748,7 @@ def master_geometry_tests():
         master_state.pending_tasks.clear()
         master_state.active_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -1765,7 +1766,7 @@ def ready_binding_tests():
                             "frames_dir": os.path.join(tmp, "frames"),
                             "verified_ids_file": os.path.join(tmp, "verified.txt")})
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         master_state.completed_tasks.clear()
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
@@ -1860,7 +1861,7 @@ def ready_binding_tests():
         master_state.active_tasks.clear()
         master_state.pending_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         app_cfg.update(saved)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -5444,7 +5445,7 @@ def peer_tests():
 def worker_registry_tests():
     print("\n--- 21. Key registration and one task per worker ---")
     master_state.registered_workers.clear()
-    master_state.worker_by_pubkey.clear()
+    master_state.worker_by_identity.clear()
     master_state.active_tasks.clear()
     master_state.pending_tasks.clear()
     master_state.paused = False
@@ -5506,7 +5507,7 @@ def worker_registry_tests():
     master_state.pending_tasks.clear()
     master_state.active_tasks.clear()
     master_state.registered_workers.clear()
-    master_state.worker_by_pubkey.clear()
+    master_state.worker_by_identity.clear()
 
     # --- registration in the HTTP layer requires a key signature ---
     try:
@@ -5564,10 +5565,67 @@ def worker_registry_tests():
     check("a hybrid address with both keys registers",
           hybrid.get("status") == "ok" and bool(hybrid.get("session")), str(hybrid))
 
+    # --- one wallet, several workers: the node key tells them apart ---
+    saved_per_addr = limits.max_workers_per_address
+    master_state.registered_workers.clear()
+    master_state.worker_by_identity.clear()
+    master_state.active_tasks.clear()
+    try:
+        a = register_worker("same-1", "hash_same", "pub_same", verified=True,
+                            node_id="a" * 64)
+        b = register_worker("same-2", "hash_same", "pub_same", verified=True,
+                            node_id="b" * 64)
+        check("one wallet runs two workers when the node keys differ",
+              a["worker_id"] != b["worker_id"] and not b["known"], (a, b))
+        again = register_worker("same-1", "hash_same", "pub_same", verified=True,
+                                node_id="a" * 64)
+        check("a restart of one of them reconnects to its own record",
+              again["worker_id"] == a["worker_id"] and again["known"], again)
+        check("without a node key the old rule holds (one worker per wallet)",
+              register_worker("plain-1", "hash_plain", "pub_plain",
+                              verified=True)["worker_id"]
+              == register_worker("plain-2", "hash_plain", "pub_plain",
+                                 verified=True)["worker_id"])
+        limits.max_workers_per_address = 2
+        try:
+            register_worker("same-3", "hash_same", "pub_same", verified=True,
+                            node_id="c" * 64)
+            check("the per-wallet worker cap is enforced", False)
+        except workers.AddressLimit:
+            check("the per-wallet worker cap is enforced", True)
+        try:
+            main._register_worker("same-3", "hash_same", "pub_same", verified=True,
+                                  node_id="c" * 64)
+            check("the entry point maps the cap to 429", False)
+        except Exception as e:  # noqa: BLE001
+            check("the entry point maps the cap to 429",
+                  getattr(e, "status_code", None) == 429, str(e))
+        limits.max_workers_per_address = 0
+        c = register_worker("same-3", "hash_same", "pub_same", verified=True,
+                            node_id="c" * 64)
+        check("0 disables the per-wallet cap", c["status"] == "ok", c)
+        master_state.pending_tasks.append({"struct_id": "same_1", "task_index": 0,
+                                          "n_atoms": 2, "dim": 3, "attempts": 0})
+        master_state.pending_tasks.append({"struct_id": "same_2", "task_index": 1,
+                                          "n_atoms": 2, "dim": 3, "attempts": 0})
+        g1 = task_routes.get_task(a["worker_id"], session=a["session"])
+        g2 = task_routes.get_task(b["worker_id"], session=b["session"])
+        s1 = (g1.get("task") or {}).get("struct_id")
+        s2 = (g2.get("task") or {}).get("struct_id")
+        check("both workers of one wallet get their own task",
+              g1.get("status") == "ok" and g2.get("status") == "ok"
+              and s1 and s2 and s1 != s2, (s1, s2))
+    finally:
+        limits.max_workers_per_address = saved_per_addr
+        master_state.registered_workers.clear()
+        master_state.worker_by_identity.clear()
+        master_state.active_tasks.clear()
+        master_state.pending_tasks.clear()
+
     # --- the worker count cap ---
     saved_cap = limits.max_registered_workers
     master_state.registered_workers.clear()
-    master_state.worker_by_pubkey.clear()
+    master_state.worker_by_identity.clear()
     try:
         limits.max_registered_workers = 2
         r1 = register_worker("c1", "cap_a", "p1", verified=True)
@@ -5601,7 +5659,7 @@ def worker_registry_tests():
     finally:
         limits.max_registered_workers = saved_cap
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
 
     # --- the per-IP registration limit ---
     workers.app_workers(master_state).reset_reg_rate()
@@ -5626,7 +5684,7 @@ def audit18_tests():
         master_state.active_tasks.clear()
         master_state.failed_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
 
         # 1) A soft refusal (OOM/SIGKILL) does not burn the task attempt budget
         t = {"struct_id": "S1", "task_index": 0, "n_atoms": 2, "dim": 3,
@@ -5727,7 +5785,7 @@ def audit18_tests():
         master_state.active_tasks.clear()
         master_state.failed_tasks.clear()
         master_state.registered_workers.clear()
-        master_state.worker_by_pubkey.clear()
+        master_state.worker_by_identity.clear()
         app_cfg.update(saved)
 
 
@@ -8274,6 +8332,9 @@ def join_tests():
 
 def node_identity_tests():
     print("\n--- 68. Node identity: the network key does not follow a wallet ---")
+    import asyncio
+
+    from dftnet.transport import http as secure_http
     from dftnet.transport import identity as node_identity
     from dftnet.transport import secure
 
@@ -8348,6 +8409,37 @@ def node_identity_tests():
             refused = True
         check("node identity: a bad file is refused, not silently regenerated",
               refused)
+
+        # the route learns the node key from the envelope, not from the body
+        node_seed = os.urandom(32)
+        seen = {}
+
+        async def app_capture(scope, receive, send):
+            seen.update(scope)
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": []})
+            await send({"type": "http.response.body", "body": b"{}"})
+
+        mid = secure_http.SecureASGIMiddleware(
+            app_capture, seed_provider=lambda: node_seed)
+        x_pub = secure.transport_public(node_seed)
+        env = secure.seal_request(node_seed, x_pub, "POST", "/register-worker",
+                                  body=b"{}")
+        raw = json.dumps(env).encode()
+
+        async def receive():
+            return {"type": "http.request", "body": raw, "more_body": False}
+
+        async def send(_msg):
+            return None
+
+        scope = {"type": "http", "method": "POST", "path": "/register-worker",
+                 "query_string": b"", "client": ("127.0.0.1", 1234),
+                 "headers": [(b"x-secure", b"1"),
+                             (b"content-length", str(len(raw)).encode())]}
+        asyncio.run(mid(scope, receive, send))
+        check("node identity: the route sees the key the envelope proved",
+              seen.get("secure_from") == x_pub.hex(), seen.get("secure_from"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

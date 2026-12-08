@@ -19,8 +19,11 @@ NEW_KEY_VERIFY_PER_HOUR = 2        # new key: own tasks
 NEW_KEY_TOTAL_PER_HOUR = 15        # all new keys together (~25% of the node budget)
 NEW_KEY_IP_PER_HOUR = 4            # new keys from one IP
 
+MAX_WORKERS_PER_ADDRESS = 8     # one wallet may run this many workers here; 0 - no cap
+
 CLUSTER_LIMIT_DEFAULTS = {
     "max_registered_workers": 200,
+    "max_workers_per_address": MAX_WORKERS_PER_ADDRESS,
     "reg_limit_per_ip": 60,
     "verify_max_concurrent": 0,       # 0 - auto by CPU/RAM
     "verify_quota_per_hour": 40,
@@ -44,6 +47,7 @@ CLUSTER_LIMIT_DEFAULTS = {
 
 CLUSTER_ENV = {
     "max_registered_workers": "MASTER_MAX_WORKERS",
+    "max_workers_per_address": "MASTER_MAX_WORKERS_PER_ADDRESS",
     "reg_limit_per_ip": "MASTER_REG_LIMIT_PER_IP",
     "verify_max_concurrent": "MASTER_VERIFY_CONCURRENCY",
     "verify_quota_per_hour": "MASTER_VERIFY_QUOTA_PER_HOUR",
@@ -176,6 +180,7 @@ class NodeLimits:
     """
 
     max_registered_workers: int
+    max_workers_per_address: int
     reg_limit_per_ip: int
     verify_max_concurrent: int
     verify_quota_per_hour: int

@@ -40,8 +40,9 @@ class AppState:
         # ---- worker registries ----
         # worker_id -> {name, pubkey_hash, public_key, registered_at, last_seen}
         self.registered_workers: dict = {}
-        # pubkey_hash -> worker_id (a worker is unique by public key hash)
-        self.worker_by_pubkey: dict = {}
+        # (pubkey_hash|node_id) -> worker_id: one wallet may run several workers,
+        # each process is told apart by its node key (see workers.identity_of).
+        self.worker_by_identity: dict = {}
 
         # ---- locks ----
         # RLock: a block is written under it and _sync_stage() runs inside.

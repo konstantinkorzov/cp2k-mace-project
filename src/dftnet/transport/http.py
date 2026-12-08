@@ -150,6 +150,9 @@ class SecureASGIMiddleware:
 
         # ---- sub-request to the real application
         inner = dict(scope)
+        # The peer key that the envelope proved: a route may identify a worker
+        # by its node, not only by its wallet address (one wallet - many workers).
+        inner["secure_from"] = from_hex
         inner["method"] = method.upper()
         inner["query_string"] = "&".join(
             f"{_q(k)}={_q(v)}" for k, v in query.items()).encode("ascii")

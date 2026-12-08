@@ -30,6 +30,29 @@ from ..protocol import pq as pq_sig
 REG_WINDOW_SEC = 60.0          # window of the per-IP registration limit
 
 
+class AddressLimit(Exception):
+    """A wallet already runs as many workers here as the policy allows."""
+
+    def __init__(self, count: int, limit: int) -> None:
+        super().__init__(f"wallet already runs {count} workers (limit {limit})")
+        self.count = count
+        self.limit = limit
+
+
+def identity_of(pubkey_hash, node_id) -> str:
+    """Which live worker a registration belongs to.
+
+    The wallet address alone is no longer an identity: one wallet may run several
+    workers. The node key comes from the authenticated envelope (`secure_from`),
+    so two processes with different node keys are two workers, while a restart
+    of one of them keeps its key and reconnects to its own record.
+    """
+    pubkey = str(pubkey_hash or "")
+    if not pubkey:
+        return ""
+    return f"{pubkey}|{node_id or ''}"
+
+
 class Overloaded(Exception):
     """No room for a new worker even after eviction."""
 
@@ -161,9 +184,9 @@ class Workers:
         rec = state.registered_workers.pop(worker_id, None)
         if not rec:
             return None
-        pk = rec.get("pubkey_hash")
-        if pk and state.worker_by_pubkey.get(pk) == worker_id:
-            state.worker_by_pubkey.pop(pk, None)
+        key = identity_of(rec.get("pubkey_hash"), rec.get("node_id"))
+        if key and state.worker_by_identity.get(key) == worker_id:
+            state.worker_by_identity.pop(key, None)
         return rec
 
     def forget_dead(self, now: float, forget_sec: float) -> list:
@@ -182,7 +205,8 @@ class Workers:
 
     def register(self, name, pubkey_hash, public_key, *, verified: bool,
                  ip, now: float, max_workers: int, session_max: int,
-                 forget_sec: float, requeue, drop, reasons):
+                 forget_sec: float, requeue, drop, reasons, node_id=None,
+                 max_per_address: int = 0):
         """
         Register or reconnect a worker; returns the response body.
 
@@ -191,8 +215,9 @@ class Workers:
         and with it - the right to DFT runs paid by the master.
         """
         reg = self.state.registered_workers
-        if verified and pubkey_hash and pubkey_hash in self.state.worker_by_pubkey:
-            worker_id = self.state.worker_by_pubkey[pubkey_hash]
+        identity = identity_of(pubkey_hash, node_id)
+        if verified and identity and identity in self.state.worker_by_identity:
+            worker_id = self.state.worker_by_identity[identity]
             rec = reg[worker_id]
             rec.update({"last_seen": now,
                         "name": name or rec.get("name"),
@@ -209,6 +234,15 @@ class Workers:
             return {"status": "ok", "worker_id": worker_id, "known": True,
                     "requeued": moved, "session": session}
 
+        # One wallet may run several workers, but not an unlimited number: the
+        # registry has a fixed size, and without this a single wallet could take
+        # every slot (the Sybil guard used to be the address itself).
+        if pubkey_hash and max_per_address > 0:
+            same = sum(1 for rec in reg.values()
+                       if rec.get("pubkey_hash") == pubkey_hash)
+            if same >= max_per_address:
+                raise AddressLimit(same, max_per_address)
+
         if len(reg) >= max_workers:
             busy = {info.get("worker_id") for info in self.state.active_tasks.values()}
             self.evict(now, max_workers, forget_sec, busy, drop,
@@ -221,6 +255,7 @@ class Workers:
         reg[worker_id] = {
             "name": name,
             "pubkey_hash": pubkey_hash,
+            "node_id": node_id,
             "public_key": public_key,
             "registered_at": now,
             "last_seen": now,
@@ -229,8 +264,8 @@ class Workers:
             # worker_id) must not bypass the limit from one machine.
             "ip": str(ip or ""),
         }
-        if verified and pubkey_hash:
-            self.state.worker_by_pubkey[pubkey_hash] = worker_id
+        if verified and identity:
+            self.state.worker_by_identity[identity] = worker_id
         session = self.session(worker_id, session_max)
         log.event(f"[Master] Worker {worker_id} registered"
                   + (f" (name={name}, pubkey={pubkey_hash[:12]}...)"
@@ -262,6 +297,7 @@ class RegistrationContext:
     Attributes:
         lock: the master's queue lock; registration mutates the registry.
         max_workers: live cap (`NodeLimits.max_registered_workers`).
+        max_per_address: how many workers one wallet may run here (0 - no cap).
         session_max: how many live sessions a worker keeps.
         forget_sec: silence after which a worker is forgotten.
         requeue: `(worker_id, reason)` - return its tasks to the queue.
@@ -271,6 +307,7 @@ class RegistrationContext:
 
     lock: Any
     max_workers: int
+    max_per_address: int
     session_max: int
     forget_sec: float
     requeue: Any
@@ -280,6 +317,7 @@ class RegistrationContext:
 
 def register(registry: "Workers", name, pubkey_hash, public_key, *,
              verified: bool = False, ip: str | None = None,
+             node_id: str | None = None,
              ctx: RegistrationContext, now: float | None = None) -> dict:
     """Register or reconnect a worker under the master's queue lock.
 
@@ -290,12 +328,15 @@ def register(registry: "Workers", name, pubkey_hash, public_key, *,
         public_key: the key itself, when the worker sent it.
         verified: the worker signed a one-time nonce (the HTTP path requires it).
         ip: client address, stored for the acceptance quota.
+        node_id: the node key the envelope proved; two workers of one wallet
+            differ by it, a restart keeps it and reconnects.
         ctx: lock, live limits, requeue/drop callbacks and translated reasons.
         now: clock override for tests.
     """
     with ctx.lock:
         return registry.register(
             name, pubkey_hash, public_key, verified=verified, ip=ip,
+            node_id=node_id, max_per_address=ctx.max_per_address,
             now=time.time() if now is None else now,
             max_workers=ctx.max_workers, session_max=ctx.session_max,
             forget_sec=ctx.forget_sec, requeue=ctx.requeue, drop=ctx.drop,

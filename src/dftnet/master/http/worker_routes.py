@@ -75,8 +75,12 @@ def register_worker(reg: WorkerRegistration, request: Request = None):  # type: 
         raise HTTPException(status_code=403,
                             detail=_CTX.trf("registration not confirmed: {reason}",
                                        reason=reason))
+    # The node key comes from the authenticated envelope, not from the body: a
+    # second worker on the same wallet gets its own slot, a restart reconnects.
+    scope = getattr(request, "scope", None) or {}
+    node_id = str(scope.get("secure_from") or "").strip().lower() or None
     return _CTX.register_worker(reg.name, reg.pubkey_hash, reg.public_key,
-                            verified=True,
+                            verified=True, node_id=node_id,
                             ip=_CTX.client_ip(request) if request is not None else None)
 
 

@@ -414,6 +414,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   register somebody else's payout address, that a plain 32-byte address is
   refused, that a replayed nonce is refused and that a registration body cannot choose
   a reward address it does not own.
+- One wallet, several workers: a live worker is (payout address, node key), and the
+  node key is taken from the authenticated envelope (`secure_from`), not from the body.
+  Check that two node keys of one wallet get two records and two tasks, that a restart
+  with the same node key reconnects and requeues its dead task, and that one wallet
+  cannot exceed `max_workers_per_address`.
 - Catch-up and push gate (`sync_from_peer`, `PushSync.push_block`):
   `verify_dft=False` may skip CP2K ONLY - `verify_block(...,
   require_state=False, check_utxo_root=True)` must still run before the write:

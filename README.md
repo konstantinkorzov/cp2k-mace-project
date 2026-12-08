@@ -395,6 +395,15 @@ are evicted first, then the oldest keyless ones; their tasks return to the queue
 `REG_LIMIT_PER_IP = 60` registration requests per minute per IP. Registration is the
 right to DFT runs paid by the master, so it cannot be filled for free.
 
+**Several workers on one wallet.** A live worker is identified by the payout address
+*and* the node key its encrypted envelope proves, so one wallet may run several workers
+(a many-core machine, a small cluster): each gets its own `worker_id`, session and task,
+while every reward still goes to that one address. A restart of one worker keeps its node
+key and reconnects to its own record (its dead task returns to the queue) instead of
+taking a second slot. The number of workers per wallet is capped by
+`max_workers_per_address = 8` (`0` - no cap); `max_registered_workers` still bounds the
+whole node.
+
 **`GET /work/height`** - a public status (element and chain height); it does not
 register the worker. Delivering a ready result to another master starts with a signed
 registration there.
@@ -491,7 +500,8 @@ node offers to the network is policy, not consensus, so it lives in one place:
 ```json
 "cluster": {
   "limits": {
-    "max_registered_workers": 200,      "reg_limit_per_ip": 60,
+    "max_registered_workers": 200,      "max_workers_per_address": 8,
+    "reg_limit_per_ip": 60,
     "verify_max_concurrent": 0,          // 0 - auto by CPU/RAM
     "verify_quota_per_hour": 40,         "ready_quota_per_hour": 12,
     "ready_quota_total_per_hour": 60,    "ready_quota_per_ip_per_hour": 24,
@@ -523,7 +533,8 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
   config_loader.Config.load('src/config.json').print_help()"
 ```
 
-env wins over the file: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
+env wins over the file: `MASTER_MAX_WORKERS`, `MASTER_MAX_WORKERS_PER_ADDRESS`,
+`MASTER_REG_LIMIT_PER_IP`,
 `MASTER_VERIFY_CONCURRENCY`, `MASTER_VERIFY_QUOTA_PER_HOUR`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
 `MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,

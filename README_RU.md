@@ -391,6 +391,16 @@ nonce (`GET /register-challenge`), воркер подписывает `cp2k-mac
 с одного IP. Регистрация — это право на DFT-прогоны за счёт мастера, поэтому
 набивать её бесплатно нельзя.
 
+**Несколько воркеров на одном кошельке.** Живой воркер определяется адресом
+выплаты *и* ключом узла, который доказывает его шифрованный конверт, поэтому
+один кошелёк может вести несколько воркеров (многоядерная машина, небольшой
+кластер): у каждого свой `worker_id`, сессия и задание, а награды по-прежнему
+идут на один адрес. Перезапуск одного воркера сохраняет его ключ узла и
+возвращает его в свою же запись (мёртвая задача уходит в очередь), а не
+занимает второй слот. Число воркеров на кошелёк ограничено
+`max_workers_per_address = 8` (`0` — без предела); `max_registered_workers`
+по-прежнему ограничивает весь узел.
+
 **`GET /work/height`** — публичная справка (элемент и высота цепочки); воркера
 она не регистрирует. Доставка готового результата другому мастеру начинается
 с подписанной регистрации у него же.
@@ -486,7 +496,8 @@ float-арифметика (`sqrt`, `pow`, суммы) на разных арх�
 ```json
 "cluster": {
   "limits": {
-    "max_registered_workers": 200,      "reg_limit_per_ip": 60,
+    "max_registered_workers": 200,      "max_workers_per_address": 8,
+    "reg_limit_per_ip": 60,
     "verify_max_concurrent": 0,          // 0 — авто по CPU/RAM
     "verify_quota_per_hour": 40,         "ready_quota_per_hour": 12,
     "ready_quota_total_per_hour": 60,    "ready_quota_per_ip_per_hour": 24,
@@ -518,7 +529,8 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
   config_loader.Config.load('src/config.json').print_help()"
 ```
 
-env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_REG_LIMIT_PER_IP`,
+env важнее файла: `MASTER_MAX_WORKERS`, `MASTER_MAX_WORKERS_PER_ADDRESS`,
+`MASTER_REG_LIMIT_PER_IP`,
 `MASTER_VERIFY_CONCURRENCY`, `MASTER_VERIFY_QUOTA_PER_HOUR`,
 `MASTER_READY_QUOTA_TOTAL_PER_HOUR`, `MASTER_READY_QUOTA_PER_IP`,
 `MASTER_TX_PER_MIN`, `MASTER_CHAIN_PER_MIN`, `MASTER_PEERS_PER_MIN`,

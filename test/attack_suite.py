@@ -408,7 +408,7 @@ def test_worker_registration_nonce():
         return
 
     master_state.registered_workers.clear()
-    master_state.worker_by_pubkey.clear()
+    master_state.worker_by_identity.clear()
     victim = keypair()
     victim_id = main._register_worker("victim", victim[2], victim[1].hex(),
                                       verified=True)["worker_id"]
@@ -437,7 +437,7 @@ def test_worker_registration_nonce():
                                      victim_pq.hex()) is not None)
 
     master_state.registered_workers.clear()
-    master_state.worker_by_pubkey.clear()
+    master_state.worker_by_identity.clear()
 
 
 def test_admin_api_without_token():

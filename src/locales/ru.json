@@ -104,6 +104,7 @@
   "idle, master overloaded": "простаивает, мастер перегружен",
   "worker restarted": "воркер перезапустился",
   "master is overloaded with workers: retry later": "мастер перегружен воркерами: повторите позже",
+  "this wallet already runs {n} workers here (limit {limit}): raise cluster.limits.max_workers_per_address or stop one": "на этом кошельке здесь уже работает воркеров: {n} (предел {limit}); увеличьте cluster.limits.max_workers_per_address или остановите одного",
   "registration requires a nonce signature: GET /register-challenge -> sign 'cp2k-mace-register:'+nonce -> POST here": "регистрация требует подписи nonce: GET /register-challenge → подписать «cp2k-mace-register:»+nonce → POST сюда",
   "registration not confirmed: {reason}": "регистрация не подтверждена: {reason}",
   "GET /register-worker no longer issues a worker_id: use POST with a nonce signature (GET /register-challenge)": "GET /register-worker больше не выдаёт worker_id: используйте POST с подписью nonce (GET /register-challenge)",

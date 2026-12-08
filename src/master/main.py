@@ -617,28 +617,33 @@ def _evict_workers_locked(now: float) -> int:
 
 def _register_worker(name: str | None, pubkey_hash: str | None,
                      public_key: str | None, verified: bool = False,
-                     requeue: bool = True, ip: str | None = None) -> dict:
-    """
-    Worker registration. Returns worker_id and session.
+                     requeue: bool = True, ip: str | None = None,
+                     node_id: str | None = None) -> dict:
+    """Worker registration under the queue lock (dftnet.master.workers).
 
-    verified=True - the worker signed a one-time nonce. The HTTP layer accepts
-    only such registrations: without a signature worker_id would be free,
-    and with it - the right to DFT runs paid by the master. The procedure lives
-    in dftnet.master.workers.register; the context is built per call so a test
-    that replaces a callback affects the next registration.
+    verified=True - the worker signed a one-time nonce: without it worker_id
+    would be free, and with it - the right to DFT runs paid by the master.
     """
     try:
         return workers.register(
             _WORKERS, name, pubkey_hash, public_key, verified=verified, ip=ip,
+            node_id=node_id,
             ctx=workers.RegistrationContext(
                 lock=_STATE.task_queue_lock,
                 max_workers=LIMITS.max_registered_workers,
+                max_per_address=LIMITS.max_workers_per_address,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
                 requeue=_TASKS.requeue_worker, drop=_drop_worker_locked,
                 reasons={"restarted": tr("worker restarted"),
                          "silent": tr("no connection"),
                          "keyless": tr("no key, master overloaded"),
                          "idle": tr("idle, master overloaded")}))
+    except workers.AddressLimit as e:
+        raise HTTPException(
+            status_code=429,
+            detail=trf("this wallet already runs {n} workers here (limit {limit}): "
+                       "raise cluster.limits.max_workers_per_address or stop one",
+                       n=e.count, limit=e.limit)) from None
     except workers.Overloaded as e:
         log.event(f"[Master] FAIL registration refused: {e.count} workers, "
                   f"limit {e.limit}",
