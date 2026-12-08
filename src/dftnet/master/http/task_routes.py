@@ -7,6 +7,7 @@ to the queue first. Policy (lease, timeouts, rate, stage schedule) stays in main
 and arrives through TaskContext.
 """
 
+import hashlib
 import time
 from typing import Any
 
@@ -28,7 +29,7 @@ class TaskContext:
 
     def __init__(self, *, cfg, state, lock, busy, auth_worker, expire_tasks,
                  task_timeout, queue, rate_limit, tr, trf,
-                 syncing=None, head_verified=None) -> None:
+                 syncing=None, head_verified=None, reclaim=None) -> None:
         self.cfg = cfg
         self.state = state
         self.lock = lock
@@ -37,6 +38,7 @@ class TaskContext:
         self.head_verified = head_verified
         self.auth_worker = auth_worker
         self.expire_tasks = expire_tasks
+        self.reclaim = reclaim
         self.task_timeout = task_timeout
         self.queue = queue
         self.rate_limit = rate_limit
@@ -81,15 +83,33 @@ def get_task(worker_id: str, session: str | None = None):
         limit = _CTX.task_timeout()
 
         # One task per worker: until it is submitted or times out, no new one
-        for sid, info in _CTX.state.active_tasks.items():
-            if info["worker_id"] == worker_id:
-                age = round(time.time() - info["time_sent"], 1)
-                return {
-                    "status": "busy",
-                    "struct_id": sid,
-                    "age_sec": age,
-                    "retry_after_sec": max(0, int(limit - age)),
-                }
+        for sid, info in list(_CTX.state.active_tasks.items()):
+            if info["worker_id"] != worker_id:
+                continue
+            digest = (hashlib.sha256(session.encode()).hexdigest()
+                      if session else None)
+            if (digest and info.get("session_digest")
+                    and info["session_digest"] != digest
+                    and _CTX.reclaim is not None):
+                # Another PROCESS with the same worker id (a restart that did not
+                # reconnect, or two copies of one wallet): the task belongs to a
+                # session that cannot answer it, while this process keeps the
+                # worker heartbeat alive - so the lease never expires and the
+                # task would block issuing for task_timeout_sec (2 h). Take it
+                # back and issue fresh work to the caller.
+                log.event(f"[Master] <- {sid} taken from {worker_id}: another "
+                          f"session holds it (worker restarted)",
+                          event="task.reclaimed_session", task=sid,
+                          worker=worker_id)
+                _CTX.reclaim(worker_id, _CTX.tr("worker restarted"))
+                continue
+            age = round(time.time() - info["time_sent"], 1)
+            return {
+                "status": "busy",
+                "struct_id": sid,
+                "age_sec": age,
+                "retry_after_sec": max(0, int(limit - age)),
+            }
 
         if not _CTX.state.pending_tasks and taskqueue.schedule_enabled(_CTX.cfg):
             # The stage is not finished yet (refusals/timeouts) - top up tasks of the same size
@@ -155,6 +175,10 @@ def get_task(worker_id: str, session: str | None = None):
             "task": task,
             "time_sent": now,
             "worker_id": worker_id,
+            # Only the session that received the task may keep it: a different
+            # session of the same worker id means the process was replaced.
+            "session_digest": (hashlib.sha256(session.encode()).hexdigest()
+                               if session else None),
             # reference for comparison: a different return means it is not our task
             "geometry": issued["coords"],
             "species": issued["species"],

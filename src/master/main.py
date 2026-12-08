@@ -1017,7 +1017,7 @@ submit_routes.use(submit_routes.SubmitContext(
 # Task issuing (/get-task) lives in task_routes.py.
 task_routes.use(task_routes.TaskContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
-    auth_worker=_auth_worker, expire_tasks=EXPIRE,
+    auth_worker=_auth_worker, expire_tasks=EXPIRE, reclaim=_TASKS.requeue_worker,
     task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
     syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(),
     head_verified=lambda: (CONFIG.get("dft_status") is None or

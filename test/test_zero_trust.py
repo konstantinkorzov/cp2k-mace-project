@@ -1561,6 +1561,45 @@ def busy_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def session_takeover_tests():
+    print("\n--- 24b. A replaced worker with a new session takes its task back ---")
+    tmp = tempfile.mkdtemp(prefix="sess_")
+    saved = {k: app_cfg.get(k) for k in ("output_dir", "element")}
+    try:
+        app_cfg.update({"output_dir": tmp, "element": "Cu"})
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        r = register_worker("sess_t", "hash_sess", None)
+        wid, sess1 = r["worker_id"], r["session"]
+        master_state.pending_tasks.append({"struct_id": "s1", "task_index": 0,
+                                           "n_atoms": 2, "dim": 3,
+                                           "attempts": 0})
+        first = task_routes.get_task(wid, session=sess1)
+        sid = first["task"]["struct_id"]
+        check("the first session holds a task", sid in master_state.active_tasks)
+        # A restarted worker gets a NEW session but may poll before re-registering
+        # (or two copies of one wallet share the worker id): the old task belongs
+        # to a process that cannot answer, while the heartbeat keeps the id alive.
+        real_auth = task_routes._CTX.auth_worker
+        task_routes._CTX.auth_worker = lambda *a, **k: None
+        try:
+            second = task_routes.get_task(wid, session="session-of-a-new-process")
+        finally:
+            task_routes._CTX.auth_worker = real_auth
+        check("a different session takes the task back and gets work",
+              second.get("status") == "ok", second)
+        fresh = master_state.active_tasks.get(sid) or {}
+        check("the task was taken back and issued afresh (attempt 1, new session)",
+              int(second["task"]["attempts"]) == 1
+              and fresh.get("session_digest")
+              == hashlib.sha256(b"session-of-a-new-process").hexdigest(), fresh)
+    finally:
+        master_state.pending_tasks.clear()
+        master_state.active_tasks.clear()
+        app_cfg.update(saved)
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def lease_tests():
     print("\n--- 26. Lease: a lost worker does not hold the task ---")
     tmp = tempfile.mkdtemp(prefix="lease_")
@@ -8250,6 +8289,7 @@ TEST_GROUPS = (
     worker_registry_tests,
     peer_tests,
     busy_tests,
+    session_takeover_tests,
     lease_tests,
     master_geometry_tests,
     ready_binding_tests,
