@@ -13,7 +13,7 @@ import json
 import threading
 import time
 
-from . import secure
+from . import secure, seen
 
 # Cap on the application response inside an envelope: a block of up to 32 MB
 # fits, "gigabytes from a peer" do not (audit 11, F-05).
@@ -105,6 +105,13 @@ class SecureASGIMiddleware:
         path = scope.get("path") or "/"
         client = (scope.get("client") or ("", 0))[0]
         encrypted = headers.get("x-secure") == "1"
+        # A master that calls us advertises the port it listens on: the TCP
+        # source port is ephemeral, so this is the only way back. It is a HINT:
+        # nothing is dialled here (a request must not become an SSRF probe); the
+        # gossip cycle pings the address and checks a signed /secure/hello.
+        advertised = headers.get("x-master-port")
+        if advertised:
+            seen.note(client, advertised)
 
         if not encrypted:
             if self.require and client not in LOOPBACK and \

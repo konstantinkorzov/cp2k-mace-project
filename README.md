@@ -625,6 +625,15 @@ The panel and the API accept any policy: `POST /api/wallet/send` with a `policy`
    masters it knows (field `masters`). The master keeps them as candidates - it does
    not query foreign addresses on every submission (the SSRF probe is deferred to the
    gossip cycle).
+5. **Mutual discovery.** Every outgoing master request carries `X-Master-Port`, the
+   port it serves on (the TCP source port is ephemeral and cannot be dialled back).
+   The receiver remembers the caller's address and port as a candidate and dials
+   nothing in the request handler. In the gossip cycle the candidate passes
+   `netpolicy`, a `GET /chain/height` ping and a signed `/secure/hello`; if it is a
+   master of the same element, it is added to `peers` and `peers.json` and appears in
+   the panel. A node that was only polled learns the caller without manual setup. A
+   new contact wakes gossip early (at most once per 10 s); the candidate book is
+   bounded (64 entries, 3 tries, 6 h TTL).
 
 ### Push sync (a master behind NAT)
 

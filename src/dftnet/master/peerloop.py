@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 from ..core import log, netpolicy
+from ..transport import seen, selfinfo
 from . import gossip, peer_http
 from . import peers as peer_liveness
 from .peer_budget import app_bad_peers
@@ -27,6 +28,12 @@ MAX_GOSSIP_ADD = 8             # how many new ones are accepted per gossip cycle
 # Candidates are limited too: otherwise a peer hands out 1000 URLs and each
 # gets an outgoing HTTP check (blind SSRF + minutes of busy) - audit 12, M-03.
 MAX_GOSSIP_CANDIDATES = 8
+# How many addresses that CONTACTED us are checked per gossip cycle. The rest
+# wait: a stranger must not turn one cycle into a port scan.
+MAX_SEEN_PROBES = 3
+# A wake-up from a new contact runs gossip earlier, but not more often than
+# this: otherwise a request flood turns into a probe flood.
+GOSSIP_MIN_INTERVAL = 10.0
 PEER_GOSSIP_INTERVAL = 120     # how often to exchange addresses with peers
 # Peer liveness: ping once a minute; alive if it answered in the last 3 minutes.
 # Dead ones sink down the list, recent responders rise.
@@ -256,6 +263,63 @@ class PeerLoop:
         log.event(f"[Peer] worker {worker_id}: master candidates {', '.join(add)}",
                   event="worker.candidates", level="info")
 
+    def learn_seen(self, limit: int = MAX_SEEN_PROBES) -> list[str]:
+        """Ping the masters that contacted us and add the live ones.
+
+        A caller's TCP address is real, but its source port is ephemeral: the
+        listening port comes in `X-Master-Port` and is only a hint. Nothing is
+        dialled when the request arrives - this runs in the gossip cycle, after
+        `netpolicy` and a signed `/secure/hello`, the same gate a worker-provided
+        candidate passes. A stranger can only offer its own address.
+        """
+        if self.secure is None:
+            return []                  # cannot verify a signed hello without it
+        mine = selfinfo.port()
+        known = {peer_liveness.normalize(p)
+                 for p in (self.cfg.get("peers") or [])}
+        added: list[str] = []
+        for host, port in seen.drain(limit):
+            if (mine is not None and int(port) == mine
+                    and host in ("127.0.0.1", "::1", "localhost")):
+                continue               # our own loopback address
+            url = seen.url_of(host, port)
+            if url in known or not netpolicy.url_allowed(url):
+                continue
+            if self.bad_peers.bad(peer_liveness.normalize(url)):
+                continue
+            if len(known) + len(added) >= MAX_PEERS:
+                break
+            if not peer_http.is_master(url, client=self.client(),
+                                       secure=self.secure):
+                continue
+            # It is a master with a valid node signature; the element decides
+            # whether it is our network (another element is a good master, just
+            # not our chain).
+            try:
+                r = peer_http.get(f"{url}/chain/height", timeout=3,
+                                  client=self.client())
+                info = (r.json() or {}) if r.status_code == 200 else {}
+            except Exception as e:  # noqa: BLE001 - a probe, not a verdict
+                # A candidate that answered the signed hello but not the height
+                # is not added (and is retried at most MAX_TRIES times).
+                log.event(f"[Peer] {url}: height probe failed: {e}",
+                          event="peer.learned_probe_failed", level="info")
+                continue
+            if str(info.get("element") or "") != str(self.cfg.get("element")):
+                continue
+            added.append(url)
+            known.add(url)
+            self.mark_ok(url)
+        if added:
+            peers = list(self.cfg.get("peers") or [])
+            peers.extend(u for u in added if u not in peers)
+            self.cfg["peers"] = peers[:MAX_PEERS]
+            self.persist_peers(self.cfg["peers"])
+            log.event(f"[Peer] learned masters that contacted us: "
+                      f"{', '.join(added)}",
+                      event="peer.learned_contact", level="info")
+        return added
+
     def promote_candidates(self, limit: int = MAX_GOSSIP_CANDIDATES) -> list[str]:
         """Checks candidates (from workers/previous gossip) and adds the live ones."""
         urls = gossip.load(self.cfg["results_root"])
@@ -327,9 +391,16 @@ class PeerLoop:
         arbitrary internal service). Unconfirmed ones are discarded.
         """
         now = time.time()
+        # First the masters that contacted US (their address is real, the port
+        # is their hint); they are verified exactly like a candidate below.
+        added = self.learn_seen()
         known = [p.rstrip("/") for p in (self.cfg.get("peers") or [])
                  if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
-        added = self.promote_candidates()
+        if len(added) < MAX_GOSSIP_ADD:
+            for url in self.promote_candidates(
+                    limit=MAX_GOSSIP_ADD - len(added)):
+                if url not in added:
+                    added.append(url)
         candidates: list[str] = []
         alive = [p for p in known if self.is_alive(p, now)]
         if len(alive) < PEER_MIN_ALIVE:
@@ -349,10 +420,11 @@ class PeerLoop:
                     # Not confirmed by signature - keep as a candidate, not
                     # active: it may be a master that is currently unreachable.
                     candidates.append(url)
-        if added:
-            self.cfg["peers"] = list(self.cfg.get("peers") or []) + added
+        fresh = [u for u in added if u not in (self.cfg.get("peers") or [])]
+        if fresh:
+            self.cfg["peers"] = list(self.cfg.get("peers") or []) + fresh
             self.persist_peers(self.cfg["peers"])
-            log.event(f"[Peer] learned new master addresses: {', '.join(added)}",
+            log.event(f"[Peer] learned new master addresses: {', '.join(fresh)}",
                       event="peer.learned", level="info")
         if candidates:
             self.persist_candidates(candidates)
@@ -360,9 +432,21 @@ class PeerLoop:
         return added
 
     def gossip_loop(self, interval: int = PEER_GOSSIP_INTERVAL) -> None:
-        """Background: address exchange + catch-up, even if an announce was lost."""
+        """Background: address exchange + catch-up, even if an announce was lost.
+
+        A new contact wakes the loop early (a master that just reached us should
+        appear in the panel and the peer list without waiting two minutes), but
+        no more often than GOSSIP_MIN_INTERVAL: a request flood must not become
+        a probe flood.
+        """
+        last = 0.0
         while True:
-            time.sleep(interval)
+            seen.wake().wait(interval)
+            seen.take_wake()
+            now = time.time()
+            if now - last < GOSSIP_MIN_INTERVAL:
+                time.sleep(GOSSIP_MIN_INTERVAL - (now - last))
+            last = time.time()
             try:
                 self.gossip_peers()
                 if self.cfg.get("peers"):

@@ -97,6 +97,7 @@ from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
 from dftnet.master import tasks as task_policy
 from dftnet.master.context import MasterContext
+from dftnet.transport import selfinfo
 from dftnet.worker import cp2k as cp2k_runner
 
 try:                     # transport encryption requires cryptography
@@ -1180,9 +1181,8 @@ def _bootstrap_config(args) -> int:
               f"per node {cluster_info['ready_quota_total_per_hour']}",
               event="master.banner", level="info")
 
-    port = args.port
-    if port is None:
-        port = int(CONFIG.get("port") or 8000)
+    port = args.port if args.port is not None else int(CONFIG.get("port") or 8000)
+    selfinfo.set_port(port)
 
     log.event("=" * 60,
               event="master.banner", level="info")

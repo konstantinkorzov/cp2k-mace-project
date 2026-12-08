@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from . import secure
+from . import secure, selfinfo
 
 
 class SecureError(RuntimeError):
@@ -62,6 +62,7 @@ class SecureClient:
         # unreachable peer stretches catch-up/announce (audit 11, F-05).
         r = self._http.get(base + "/secure/hello",
                            timeout=timeout or getattr(self, "timeout", 10),
+                           headers=selfinfo.port_headers() or None,
                            allow_redirects=False)
         r.raise_for_status()
         payload = r.json()
@@ -95,7 +96,7 @@ class SecureClient:
         env = secure.seal_request(self.seed, self.peer_key(base, timeout),
                                   method, path, query=query, body=body)
         r = self._http.post(base + path, json=env, timeout=timeout or self.timeout,
-                            headers={"X-Secure": "1"},
+                            headers={"X-Secure": "1", **selfinfo.port_headers()},
                             allow_redirects=False)
         if r.status_code != 200:
             # A 426/403 from the master is not an envelope but an error text

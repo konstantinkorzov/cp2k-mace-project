@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from ..core import netpolicy
+from ..transport import selfinfo
 
 
 def get(url: str, params: dict | None = None, timeout: float = 10,
@@ -22,6 +23,7 @@ def get(url: str, params: dict | None = None, timeout: float = 10,
                          "(link-local/metadata or unresolvable)")
     if client is None:
         return requests.get(url, params=params, timeout=timeout,
+                            headers=selfinfo.port_headers() or None,
                             allow_redirects=False)
     return client.get(url, params=params, timeout=timeout)
 
@@ -36,6 +38,7 @@ def post(url: str, json_body: dict | None = None, timeout: float = 10,
                          "(link-local/metadata or unresolvable)")
     if client is None:
         return requests.post(url, json=json_body, timeout=timeout,
+                             headers=selfinfo.port_headers() or None,
                              allow_redirects=False)
     return client.post(url, json=json_body, timeout=timeout)
 
@@ -72,7 +75,9 @@ def fetch_header(peer: str, seq: int, *, timeout: float = 10,
         return None
     try:
         if client is None:
-            r = requests.get(url, timeout=timeout, allow_redirects=False)
+            r = requests.get(url, timeout=timeout,
+                             headers=selfinfo.port_headers() or None,
+                             allow_redirects=False)
         else:
             r = client.get(url, timeout=timeout)
         if r.status_code != 200:
@@ -98,6 +103,7 @@ def fetch_block(peer: str, seq: int, *, limit_bytes: int,
         if not netpolicy.fetch_allowed(peer):
             return None
         with requests.get(f"{peer}/chain/block/{seq}", timeout=timeout,
+                          headers=selfinfo.port_headers() or None,
                           stream=True, allow_redirects=False) as r:
             if r.status_code != 200:
                 return None
