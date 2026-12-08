@@ -72,14 +72,59 @@ function signalTree(pid, signal) {
             if (e && e.code !== 'ESRCH') throw e;
         }
     }
-    try {
-        process.kill(pid, signal);
-        return true;
-    } catch (e) {
-        if (e && e.code === 'EPERM') return false;
-        if (e && e.code !== 'ESRCH') throw e;
+    // Not a group leader (a role started by run.sh/container_start.sh, not by
+    // the panel): kill the pid and every process below it - the CP2K a worker
+    // runs is its child, and leaving it behind burned CPU for hours.
+    const tree = subtree(pid);
+    if (!tree.length) {
+        try {
+            process.kill(pid, signal);
+            return true;
+        } catch (e) {
+            return false;
+        }
     }
-    return false;
+    for (const child of tree.reverse()) {
+        try {
+            process.kill(child, signal);
+        } catch (e) {
+            // ESRCH: already gone; anything else must not break the Stop
+        }
+    }
+    return true;
 }
 
-module.exports = { processState, alive, signalTree, DEAD_STATES };
+/** The pid and all its descendants, from /proc/<pid>/stat (ppid). */
+function subtree(pid) {
+    if (!fs.existsSync('/proc/' + pid)) return [];   // gone (or no /proc at all)
+    const children = new Map();
+    let names = [];
+    try {
+        names = fs.readdirSync('/proc');
+    } catch (e) {
+        return [];
+    }
+    for (const name of names) {
+        if (!/^\d+$/.test(name)) continue;
+        const kid = Number(name);
+        let stat;
+        try {
+            stat = fs.readFileSync('/proc/' + kid + '/stat', 'utf8');
+        } catch (e) {
+            continue;
+        }
+        const rp = stat.lastIndexOf(')');
+        if (rp < 0) continue;
+        const parent = parseInt(stat.slice(rp + 2).split(' ')[1], 10);
+        if (!Number.isInteger(parent)) continue;
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(kid);
+    }
+    const out = [pid];
+    for (let i = 0; i < out.length; i += 1) {
+        for (const kid of children.get(out[i]) || []) out.push(kid);
+    }
+    return out;
+}
+
+module.exports = { processState, alive, signalTree, subtree, DEAD_STATES };

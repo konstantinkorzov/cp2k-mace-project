@@ -291,7 +291,8 @@ function scanKnownProcesses() {
         else if (line.includes('mace_pipeline/run_mace.py')) kind = 'mace';
         if (!kind) continue;
         const rec = {
-            kind, pid, adopted: true, wallet: argValue(argv, '--wallet'),
+            kind, pid, adopted: true, external: true,
+            wallet: argValue(argv, '--wallet'),
             masters: [], peers: [], startedAt: Date.now(),
         };
         if (kind === 'master') {
@@ -314,6 +315,13 @@ function scanKnownProcesses() {
                 : ['mace_pipeline/run_mace.py']);
         rec.id = log ? path.basename(log.name, '.log') : `${kind}-r${pid}`;
         rec.logFile = log ? log.file : path.join(LOG_DIR, rec.id + '.log');
+        if (!log) {
+            // Roles started by run.sh/container_start.sh write to the shared
+            // logs/master.log and logs/worker.log, not to logs/processes/.
+            const shared = kind === 'master' ? path.join(ROOT, 'logs', 'master.log')
+                : kind === 'worker' ? path.join(ROOT, 'logs', 'worker.log') : null;
+            if (shared && fs.existsSync(shared)) rec.logFile = shared;
+        }
         out.push(rec);
     }
     return out;
@@ -538,6 +546,7 @@ function publicRecord(rec) {
         args: rec.args || null,
         alive: isAlive(rec.pid),
         adopted: Boolean(rec.adopted),
+        external: Boolean(rec.external),
         startedAt: rec.startedAt || null,
         endedAt: rec.endedAt || null,
         exitCode: rec.exitCode,
@@ -545,7 +554,33 @@ function publicRecord(rec) {
     };
 }
 
+let lastAdoptScan = 0;
+const ADOPT_SCAN_MS = 5000;
+
+/** Adopt roles that appeared after the panel started.
+ *
+ * `run.sh -d` starts the panel first and the roles right after it: at the
+ * panel's own startup there is nothing to find in /proc yet, so the whole
+ * `MASTER_PASSWORD=... run.sh` path used to be invisible and unstoppable from
+ * the browser. The scan is cheap and rate-limited; it runs on every refresh of
+ * the process list.
+ */
+function adoptNewProcesses(now = Date.now()) {
+    if (now - lastAdoptScan < ADOPT_SCAN_MS) return 0;
+    lastAdoptScan = now;
+    let added = 0;
+    for (const rec of scanKnownProcesses()) {
+        if ([...processes.values()].some((r) => r.pid === rec.pid)) continue;
+        processes.set(rec.id, rec);
+        bumpCounter(rec.id);
+        added += 1;
+    }
+    if (added) saveRegistry();
+    return added;
+}
+
 function list() {
+    adoptNewProcesses();
     // Only live processes: a record whose pid is gone (a restart of the panel
     // adopted it, then the master it described exited) used to stay in the
     // list for ever as a second card "master :8000 - stopped" next to the
@@ -698,6 +733,7 @@ restoreProcesses();
 module.exports = {
     ROOT,
     list,
+    adoptNewProcesses,
     find,
     stop,
     startMaster,

@@ -291,6 +291,12 @@ image, so no `npm install` or network is needed at start. `WORKER_MASTERS` defau
 to `http://127.0.0.1:8000` inside the container; on a separate worker server use
 `--master-host HOST`.
 
+Roles started this way are adopted by the panel: they appear in its process list
+with the "started outside the panel" badge and can be stopped there (Stop signals
+the role and its CP2K). Their passwords, however, stay in the container's
+environment (`docker inspect` shows them) - starting the roles in the browser
+keeps the password only in the process memory.
+
 ### Master: main.py
 
 ```bash

@@ -68,10 +68,9 @@ previous one and carries the verified result, so history cannot be silently
 replaced. The same chain holds the coins (they pay for calculations) and the MACE
 dataset. You do not need to know this to start.
 
-**Wallets.** `run.sh` creates a missing wallet when `MASTER_PASSWORD` /
-`WORKER_PASSWORD` are in the environment (the password is at least 12 characters).
-Without them, create the wallet by hand in the panel; a password cannot be
-recovered.
+**Wallets.** A wallet is created in the panel, with a password of your own (at
+least 12 characters); a password cannot be recovered. One wallet may run a
+master, a worker, or several workers - the role does not own the wallet.
 
 ## 2. What you need
 
@@ -90,32 +89,81 @@ image plus calculation data).
 git clone https://github.com/konstantinkorzov/cp2k-mace-project.git
 cd cp2k-mace-project
 chmod +x run.sh
-# one command: panel + master + a local worker; wallets are created if missing
-MASTER_PASSWORD='your-password' WORKER_PASSWORD='your-password' ./run.sh --cpu -d
-
-# or the panel only: create the wallets in the browser, then start the roles there
 ./run.sh --cpu -d
 ```
 
 The image already contains CP2K, the Python runtime and the panel's Node
 dependencies: no `npm install` and no network access are needed at start. The
-panel is started by the container itself; logs are in `logs/`.
+container starts the **panel**; the master and the workers are started in the
+browser. No password has to be put on the command line.
 
-Open <https://127.0.0.1:8443> - the certificate is self-signed, "Advanced ->
-Proceed". Signing in is mandatory: on its **first** run the panel generates the
-administrator password and writes it to `results/webui_admin_password.txt` (mode
-600; it is deliberately **not** printed to the log).
+Logs: `logs/` inside the container (`./panel.sh logs`, `docker exec ... tail -f
+logs/master.log`).
 
-With `run.sh` the panel starts by itself: pass `WEBUI_ADMIN_PASSWORD=...` on its
-first run. To set it on a panel started by hand:
+### 3.1. The administrator password
+
+Signing in is mandatory. On its **first** start the panel creates the
+administrator `admin` and writes the generated password to
+`results/webui_admin_password.txt` (mode 600; it is deliberately **not** printed
+to the log):
 
 ```bash
-docker exec -d cp2k-mace-cpu bash -c \
-  "WEBUI_ADMIN_PASSWORD='your-password' node src/webserver/index.js"
+cat results/webui_admin_password.txt
+# the same file, read from inside the container:
+docker exec cp2k-mace-cpu cat /workspace/results/webui_admin_password.txt
 ```
 
-The variable is used only when the administrator is created: if `results/webui.db`
-already exists, change the password on the `/password` page.
+Want a password of your own from the very beginning? Set it on the **first**
+run and the file is not created:
+
+```bash
+WEBUI_ADMIN_PASSWORD='your-password' ./run.sh --cpu -d
+```
+
+The variable is used only while the administrator is being created. If
+`results/webui.db` already exists, the password is not regenerated: change it on
+the `/password` page after signing in.
+
+### 3.2. Sign in
+
+Open <https://127.0.0.1:8443>. The certificate is self-signed: "Advanced ->
+Proceed". User `admin`, password from 3.1.
+
+### 3.3. First run in the panel, step by step
+
+1. **Wallet** tab -> name `master`, a password of your own (at least 12
+   characters) -> "Create". This wallet receives the master's half of every
+   block reward.
+2. **Master** tab -> element `Cu` (default) -> leave the port empty ("auto") ->
+   "Start the master". The dialog asks for the wallet: pick `master` and type its
+   password. The first start takes **a few minutes** (isolated-atom energy and a
+   dry CP2K run); wait for `The server is ready to accept registrations` in the
+   card's log. The card then shows the height and the queue.
+3. **Wallet** tab -> name `worker`, a password of your own -> "Create". The
+   worker's rewards go to this wallet.
+4. **Workers** tab -> "Start the worker" -> in the dialog pick `worker` and type
+   its password. A second worker can be started the same way - even on the same
+   wallet: each one gets its own slot and task, and both are paid to that address.
+5. Watch the work: the master card (height, queue, active), the Workers tab, and
+   the **Log** button on any card. An accepted result grows the height; the coins
+   become available on the Wallet tab after `confirmations` blocks (`src/wallet.json`,
+   5 by default).
+6. Stop: the **Stop** button on a card stops that role **and the CP2K it runs**.
+   Starting it again asks for the wallet name and password again - they are never
+   stored on disk.
+
+The wallet does not have to be open on the Wallet tab to start a role: the start
+dialog lists the existing names and preselects one. A role started outside the
+panel (for example by the container itself, see below) appears in the same list
+with the "started outside the panel" badge and can be stopped there.
+
+**Advanced.** The container can also start the roles by itself: with
+`MASTER_PASSWORD`/`WORKER_PASSWORD` in its environment (see the README, section
+"run.sh") the master and one worker start immediately, and missing wallets are
+created. The panel adopts them - they appear in the process list with the
+"started outside the panel" badge and can be stopped there - but the passwords
+then stay in the container's environment (`docker inspect` shows them), so the
+browser path above is the recommended one.
 
 ### Stop and restart the panel
 
@@ -158,23 +206,21 @@ names: the name only tells wallets apart. In this guide the master wallet is cal
   password from the documentation: it cannot be recovered, and a short one is
   refused.
 
-The panel creates a wallet only here, with the Create button (run.sh creates the
-missing ones when `MASTER_PASSWORD`/`WORKER_PASSWORD` are given). **When you press
-"Start the master", the panel opens a dialog for the wallet name (`master`) and
-its password** and passes the pair to the master (`--wallet` +
-`MASTER_PASSWORD`); it never creates a wallet itself. The wallet does not have to
-be open on the Wallet tab to start. If you started run.sh with the passwords, both
-wallets already exist - skip Create, the Start dialogs still ask for the pair.
-The dialog shows the existing wallet names in a dropdown and preselects one
-(the wallet open on the Wallet tab, otherwise the first). With no wallets it
-hides the name/password fields and says which directory it searched, so there is
-nothing to start until a wallet is created.
+The panel creates a wallet only here, with the "Create" button - starting a role
+never creates one. **When you press "Start the master", the dialog asks for the
+wallet name and its password** and passes the pair to the master (`--wallet` +
+`MASTER_PASSWORD`). The dialog lists the existing names, preselects one (the
+wallet open on the Wallet tab, otherwise the first) and hides the fields with a
+note about the directory it searched when there are no wallets at all.
+
+Wallets are per results directory (`results/wallets/`): a second master started
+on another port gets its own `results-<port>` directory and shares the wallets of
+the first one.
 
 ## 5. The master: first start and sync
 
-**Master** tab -> `Element` (copper - Cu - by default) -> "Start the master"
-(port and directory are auto) -> in the dialog enter `master` and the password
-from step 4.
+Start it as in **step 2** above (element, port "auto", wallet `master` and its
+password).
 
 The first start takes **a few minutes**; the master, in order:
 
@@ -196,16 +242,14 @@ Where to look: the master card (height, queue), its log, or from a console -
 
 ## 6. The worker wallet
 
-**Wallet** tab -> "Create": name `worker` (in this guide; technically any), a
+Create it in **step 3** above: name `worker` (in this guide; technically any), a
 password of **your own**, at least 12 characters. The worker's rewards go to this
-wallet. When the worker starts, the panel asks for its name and password the same
-way as for the master in step 4.
+wallet; the start dialog asks for the same pair.
 
 ## 7. The worker
 
-**Worker** tab -> "Start the worker" (the panel passes every known address; the worker pings them) -> in the dialog enter
-`worker` and its password (step 6): the panel passes them to the worker
-(`--wallet` + `WORKER_PASSWORD`).
+**Workers** tab -> "Start the worker" (the panel passes every known address; the
+worker pings them) -> pick `worker` and type its password, as in **step 4** above.
 
 A worker is a client with no port of its own: it registers with the master and
 asks for work every 3 seconds. If the master is still syncing, the worker gets

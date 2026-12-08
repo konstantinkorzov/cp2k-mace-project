@@ -60,7 +60,7 @@ function finish() {
     if (done) return;
     done = true;
     try { fs.unlinkSync(script); } catch (e) { /* already gone */ }
-    groupKillTest().then(() => {
+    groupKillTest().then(subtreeTest).then(() => {
         process.exitCode = failures ? 1 : 0;
         console.log(failures ? `FAILED (${failures})` : 'OK');
     });
@@ -185,3 +185,60 @@ function groupKillTest() {
 
 check('signalTree on a missing pid delivers nothing',
       pidstate.signalTree(999999, 'SIGTERM') === false);
+
+/*
+ * A role started outside the panel (run.sh) is not a process-group leader, so
+ * -pid gives ESRCH. signalTree must still take its children down: a worker's
+ * CP2K is its child, and an orphaned CP2K burns a core for hours. The leader
+ * here forks a child and both must die from one SIGTERM.
+ */
+const PY_TREE = String.raw`
+import os, sys, time
+child = os.fork()
+if child == 0:
+    time.sleep(300)
+    os._exit(0)
+print(os.getpid(), child, flush=True)
+time.sleep(300)
+`;
+
+function subtreeTest() {
+    return new Promise((resolve) => {
+        const file = path.join(os.tmpdir(), 'pidstate_tree_' + process.pid + '.py');
+        fs.writeFileSync(file, PY_TREE);
+        const tree = spawn('python3', [file], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '';
+        let sent = false;
+        let pids = null;
+        const done = (why) => {
+            clearTimeout(timer);
+            try { fs.unlinkSync(file); } catch (e) { /* already gone */ }
+            if (why) check('subtree: a role started outside the panel is stoppable', false, why);
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            try { process.kill(tree.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+            done('timed out: ' + out.trim());
+        }, 8000);
+        tree.on('error', () => { console.log('  SKIP no python3 for the subtree test'); done(); });
+        tree.stdout.on('data', (chunk) => {
+            out += String(chunk);
+            if (sent) return;
+            const m = out.match(/(\d+)\s+(\d+)/);
+            if (!m) return;
+            sent = true;
+            pids = { parent: Number(m[1]), child: Number(m[2]) };
+            check('subtree: signalTree without a group reports delivery',
+                  pidstate.signalTree(pids.parent, 'SIGTERM') === true);
+            setTimeout(() => {
+                check('subtree: the child of a stopped role is dead',
+                      pidstate.alive(pids.child) === false,
+                      'child pid ' + pids.child);
+                check('subtree: the role itself is dead',
+                      pidstate.alive(pids.parent) === false);
+                done();
+            }, 1200);
+        });
+        tree.on('exit', () => { if (!sent) done('the leader exited without pids'); });
+    });
+}

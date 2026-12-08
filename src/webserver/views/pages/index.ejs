@@ -668,7 +668,9 @@ function renderMasters(all, alive, external) {
       <div class="proc">
         <div class="head">
           <b>${esc(p.name)}</b> ${status}
-          ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
+          ${p.adopted ? '<span class="pill warn">' + (p.external
+            ? t('started outside the panel - can be stopped here')
+            : t('restored - can be stopped here')) + '</span>' : ''}
           <span class="mono muted">pid ${p.pid || '-'}</span>
         </div>
         <div class="kv">
