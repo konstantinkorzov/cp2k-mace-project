@@ -40,6 +40,8 @@ const required = [
     ['start dialog lists existing wallets', 'id="wm-name-list"'],
     ['a wallet chip fills the name field', "chip.className = 'name-chip'"],
     ['the dialog preselects a wallet', 'wallets[0].name'],
+    ['the dialog hides the fields when no wallet exists', 'showFields(false)'],
+    ['the empty dialog names the directory', 'no wallets found in the directory {dir}'],
 ];
 for (const [label, needle] of required) {
     check(label, src.includes(needle), needle);

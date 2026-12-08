@@ -166,8 +166,9 @@ its password** and passes the pair to the master (`--wallet` +
 be open on the Wallet tab to start. If you started run.sh with the passwords, both
 wallets already exist - skip Create, the Start dialogs still ask for the pair.
 The dialog lists the existing wallet names as clickable buttons and preselects
-one (the wallet open on the Wallet tab, otherwise the first); with no wallets it
-says to create one first.
+one (the wallet open on the Wallet tab, otherwise the first). With no wallets it
+hides the name/password fields and says which directory it searched, so there is
+nothing to start until a wallet is created.
 
 ## 5. The master: first start and sync
 

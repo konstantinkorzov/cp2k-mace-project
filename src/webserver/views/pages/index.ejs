@@ -150,6 +150,7 @@
   }
   .modal .box h3 { margin: 0 0 6px; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); }
   .modal .box label { margin-top: 8px; }
+  .modal .box [hidden] { display: none !important; }
   /* Existing wallet names in the start dialog: one click fills the field. */
   .name-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
   .name-list[hidden] { display: none; }
@@ -418,12 +419,12 @@
   <div class="box" role="dialog" aria-modal="true" aria-labelledby="wm-title">
     <h3 id="wm-title"></h3>
     <p class="muted" id="wm-hint" style="margin:0 0 4px"></p>
-    <label for="wm-name"><%= T("Wallet") %></label>
+    <label for="wm-name" id="wm-name-label"><%= T("Wallet") %></label>
     <input id="wm-name" type="text" list="wm-names" autocomplete="off" spellcheck="false" />
     <datalist id="wm-names"></datalist>
     <div class="name-list" id="wm-name-list" hidden></div>
     <div class="muted" id="wm-name-empty" hidden></div>
-    <label for="wm-password"><%= T("Password") %></label>
+    <label for="wm-password" id="wm-pass-label"><%= T("Password") %></label>
     <input id="wm-password" type="password" autocomplete="current-password" />
     <div class="actions">
       <button class="btn" id="wm-ok"><%= T("Start") %></button>
@@ -858,6 +859,18 @@ function walletPrompt(title, hint, submit) {
   if (!$('#wm-name').value) {
     $('#wm-name').value = openedWallet ? openedWallet.name : '';
   }
+  // No wallet in the directory means starting is impossible: the dialog hides
+  // the name/password fields and the Start button, and says where it looked.
+  const fieldIds = ['wm-name-label', 'wm-name', 'wm-names', 'wm-pass-label',
+                    'wm-password', 'wm-ok'];
+  const showFields = (visible) => {
+    fieldIds.forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.hidden = !visible;
+    });
+    $('#wm-hint').hidden = !visible;
+  };
+  showFields(false);
   // Existing wallets are shown as clickable chips and as a datalist hint; the
   // field stays free text (an imported wallet, a name from another directory).
   // The dialog preselects the open wallet or the first one, so Start is one
@@ -866,7 +879,8 @@ function walletPrompt(title, hint, submit) {
   const nameEmpty = $('#wm-name-empty');
   nameList.innerHTML = '';
   nameList.hidden = true;
-  nameEmpty.hidden = true;
+  nameEmpty.textContent = t('reading...');
+  nameEmpty.hidden = false;
   api('/api/wallet/list', {})
     .then((data) => {
       const wallets = (data && data.ok && data.wallets) || [];
@@ -878,10 +892,14 @@ function walletPrompt(title, hint, submit) {
         dl.appendChild(opt);
       });
       if (!wallets.length) {
-        nameEmpty.textContent = t('no wallets yet - create the first one in the Create a wallet block');
+        nameEmpty.textContent = t('no wallets found in the directory {dir}',
+          { dir: (data && data.dir) || 'results/wallets' });
         nameEmpty.hidden = false;
+        $('#wm-cancel').focus();
         return;
       }
+      nameEmpty.hidden = true;
+      showFields(true);
       wallets.forEach((w) => {
         const chip = document.createElement('button');
         chip.type = 'button';
@@ -901,11 +919,17 @@ function walletPrompt(title, hint, submit) {
           ? openedWallet.name : wallets[0].name;
         $('#wm-name').value = preferred;
       }
+      $('#wm-name').focus();
     })
-    .catch(() => {});
+    .catch(() => {
+      // The list is unavailable: keep the fields (the operator may still know a
+      // name) instead of hiding the only way to start.
+      nameEmpty.hidden = true;
+      showFields(true);
+      $('#wm-name').focus();
+    });
   walletPromptSubmit = submit || null;
   $('#wallet-modal').hidden = false;
-  $('#wm-name').focus();
   return new Promise((resolve) => { walletPromptResolve = resolve; });
 }
 

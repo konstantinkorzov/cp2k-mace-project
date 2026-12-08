@@ -106,12 +106,18 @@ def _has_wallets(root: str) -> bool:
 
 
 def list_wallets(root: str) -> dict:
-    """Wallet names for the panel (no secrets: a name is not a secret)."""
+    """Wallet names for the panel (no secrets: a name is not a secret).
+
+    `dir` is the directory actually scanned, so the start dialog can say where
+    it looked when there is nothing to choose.
+    """
     root = _root(root)
+    where = wallet_file.wallets_dir(root)
     if not _has_wallets(root):
-        return {"ok": True, "root": root, "wallets": []}
+        return {"ok": True, "root": root, "dir": where, "wallets": []}
     conn = wallet_store.open_db(os.path.join(root, "keys.db"))
-    return {"ok": True, "root": root, "wallets": wallet_store.list_wallets(conn)}
+    return {"ok": True, "root": root, "dir": where,
+            "wallets": wallet_store.list_wallets(conn)}
 
 
 def create_wallet(root: str, name: str, password: str) -> dict:
