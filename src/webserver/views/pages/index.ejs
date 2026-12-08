@@ -842,7 +842,7 @@ $('#mace-log-refresh').addEventListener('click', () => pollLog('mace'));
 let walletPromptResolve = null;
 let walletPromptSubmit = null;
 
-function walletPrompt(title, hint, submit) {
+function walletPrompt(title, hint, submit, roleName) {
   $('#wm-title').textContent = title;
   $('#wm-hint').textContent = hint;
   $('#wm-msg').textContent = '';
@@ -882,9 +882,10 @@ function walletPrompt(title, hint, submit) {
       nameEmpty.hidden = true;
       nameSelect.innerHTML = wallets.map((w) =>
         `<option value="${esc(w.name)}">${esc(w.name)}</option>`).join('');
-      const preferred = (openedWallet
-        && wallets.some((w) => w.name === openedWallet.name))
-        ? openedWallet.name : wallets[0].name;
+      const preferred = (roleName && wallets.some((w) => w.name === roleName))
+        ? roleName
+        : (openedWallet && wallets.some((w) => w.name === openedWallet.name))
+          ? openedWallet.name : wallets[0].name;
       nameSelect.value = preferred;
       showFields(true);
       nameSelect.hidden = false;
@@ -987,7 +988,7 @@ $('#btn-master-start').addEventListener('click', async () => {
       await refreshOverview();
       loadConfigForm('master');
       return null;
-    });
+    }, 'master');
 });
 
 /* ==================== network and workers ==================== */
@@ -1123,7 +1124,7 @@ $('#btn-worker-start').addEventListener('click', async () => {
       $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
       await refreshOverview();
       return null;
-    });
+    }, 'worker');
 });
 
 /* ==================== CP2K log ==================== */
