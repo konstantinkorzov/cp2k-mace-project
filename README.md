@@ -400,7 +400,9 @@ right to DFT runs paid by the master, so it cannot be filled for free.
 (a many-core machine, a small cluster): each gets its own `worker_id`, session and task,
 while every reward still goes to that one address. A restart of one worker keeps its node
 key and reconnects to its own record (its dead task returns to the queue) instead of
-taking a second slot. The number of workers per wallet is capped by
+taking a second slot. The worker name *is* the node identity (`node/worker-<name>.json`);
+the panel assigns and reuses a stable name, and a CLI run wants an explicit `--name` -
+with a random name every start is a new worker. The number of workers per wallet is capped by
 `max_workers_per_address = 8` (`0` - no cap); `max_registered_workers` still bounds the
 whole node.
 

@@ -616,7 +616,15 @@ def main():
     # A wallet is a self-contained entity: it is not "the worker's" and is not
     # created on the fly. The worker opens a wallet by name and password (the same
     # results/keys.db). The process name below is only a label for logs and the panel.
+    # The name is the node's identity: the node key lives in
+    # results/node/worker-<name>.json, so a restart under the same name keeps it
+    # (and reconnects to its own worker_id), while two names are two workers even
+    # on one wallet. The panel always passes a name; a CLI run without --name gets
+    # a random one and therefore a new identity on every start.
     worker_name = args.name or identity.new_worker_name()
+    if args.name is None:
+        print(f"worker name {worker_name} is random: pass --name to keep this "
+              f"worker's identity across restarts")
     conn = wallet_store.open_db(os.path.join(results_root, "keys.db"))
     try:
         wallet = wallet_store.open_wallet(
