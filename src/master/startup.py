@@ -213,6 +213,9 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
         sys.exit(4)
     if seeded.get("seeded"):
         print(f"[Master] Genesis: seeded block 1 {seeded['block_id'][:16]}...")
+    status = ctx.cfg.get("dft_status")
+    if status is not None:
+        status.migrate(chain_mod.list_blocks(ctx.cfg["output_dir"]))
     chk = block_assembly.check_chain_integrity(ctx.cfg, chain_mod, tr=tr)
     if not chk["ok"]:
         print("[Master] FAIL chain is damaged:")

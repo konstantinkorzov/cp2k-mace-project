@@ -691,7 +691,8 @@ def _write_marker(element_dir: str, blocks: list[dict], system) -> None:
 
 def verify_chain(element_dir: str, system: str | None = None,
                  multiplicity_check=None, deep: bool = True,
-                 genesis_id: str | None = None) -> dict:
+                 genesis_id: str | None = None,
+                 state_missing_ok=None) -> dict:
     """
     Full chain verification v2:
         schema/block_id, prev_id, tx_root, dft_sha256, geometry reproducibility,
@@ -866,8 +867,14 @@ def verify_chain(element_dir: str, system: str | None = None,
             else:
                 blob = blob_path(element_dir, str(rel))
                 if not os.path.exists(blob):
-                    problems.append(rc.problem(
-                        rc.BLOCK_STATE, f"{b['name']}: no state file {rel}"))
+                    # A structurally synced block may not have its .wfn yet:
+                    # the lazy verifier will fetch it. A DFT-verified block
+                    # must have one.
+                    if state_missing_ok is None or not state_missing_ok(
+                            b["seq"], header):
+                        problems.append(rc.problem(
+                            rc.BLOCK_STATE,
+                            f"{b['name']}: no state file {rel}"))
                 else:
                     limit = consensus.max_state_bytes(b["n_atoms"]) if b["n_atoms"] > 0 else None
                     try:

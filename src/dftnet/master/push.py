@@ -239,7 +239,8 @@ class PushSync:
         wiring = dataclasses.replace(self.peer_wiring(), fetch_blob=_local_blob)
         self.busy.set()
         try:
-            ok, problems = wiring.accept(peer, seq, head, block_bytes)
+            ok, problems = wiring.accept(peer, seq, head, block_bytes,
+                                         verify_dft=False)
         except self.verify_busy:
             return {"ok": False, "height": local,
                     "reason": "busy verifying another block"}

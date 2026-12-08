@@ -6922,6 +6922,11 @@ def run(argv: list[str] | None = None) -> int:
     from dftnet.worker import runner as worker
     from i18n import tr, trf
     app_cfg = config_load.app_config()
+    # This is the production config object; its dft_status belongs to the live
+    # results/ chain, not to the temporary fixtures below. The fast-sync gate is
+    # tested separately.
+    app_cfg["dft_status"] = None
+    app_cfg["peers"] = []
     # The live loop object of the entry point: same config dict, same liveness
     # and bad-peer books; the tests patch its callbacks, not `main`.
     peer_loop = peerloop.app_loop()

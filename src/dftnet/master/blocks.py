@@ -420,10 +420,16 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
         "1", "true", "yes", "on")
     deep = force_full or not chain_mod.marker_matches(cfg["output_dir"],
                                                       cfg["element"])
+    status = cfg.get("dft_status")
+    missing_ok = None
+    if status is not None:
+        missing_ok = (lambda seq, header:
+                      not status.is_verified(seq, header.get("block_id")))
     return chain_mod.verify_chain(
         cfg["output_dir"], cfg["element"],
         multiplicity_check=lambda n: acceptance.effective_multiplicity(n, cfg),
-        deep=deep, genesis_id=cfg.get("genesis_id"))
+        deep=deep, genesis_id=cfg.get("genesis_id"),
+        state_missing_ok=missing_ok)
 
 
 def isolated_atom_energy(cfg: dict) -> float | None:
@@ -609,7 +615,7 @@ class BlockWriter:
     def _assemble(self, task_data: dict, payload: dict, verdict: dict, *,
                   info: dict | None = None) -> str | None:
         n_atoms = int(task_data["n_atoms"])
-        return write_verified_block(
+        path = write_verified_block(
             cfg=self.cfg, chain_mod=self.chain_mod, wallet=self.cfg.get("wallet"),
             task_data=task_data, payload=payload, verdict=verdict,
             registered_workers=self.state.registered_workers, info=info,
@@ -618,6 +624,12 @@ class BlockWriter:
             drain_mempool=self.drain_mempool,
             blob_mark_used=self.blobs.mark_used,
             mempool_commit=self.mempool_commit)
+        status = self.cfg.get("dft_status")
+        if path and status is not None:
+            head = self.chain_mod.list_blocks(self.cfg["output_dir"])[-1]
+            status.mark(head["seq"], head.get("block_id"), True,
+                        source="local")
+        return path
 
 
 _APP_WRITER: "BlockWriter | None" = None

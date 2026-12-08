@@ -74,6 +74,7 @@ from dftnet.master import (
     config_load,
     forks,
     frames,
+    lazy_verify,
     mempool,
     peer_blocks,
     peer_budget,
@@ -136,7 +137,6 @@ _BLOBS = blobs.app_blobs()
 # Worker registry: sessions, capacity, forgetting (works on the state containers).
 _WORKERS = workers.app_workers(_STATE)
 
-
 # ---------- CONSTANTS ----------
 TASK_TIMEOUT = 3600        # fallback cap on holding a task, seconds
 
@@ -175,10 +175,8 @@ VERIFY_MAX_CONCURRENT = max(1, int(os.environ.get("MASTER_VERIFY_CONCURRENCY") o
 # is one CP2K run, and the admin API resizes it.
 VERIFY_SLOTS = verification.app_slots(VERIFY_MAX_CONCURRENT)
 
-
 class _PeerVerifyBudget(RuntimeError):
     """Node-wide peer verification budget exhausted - the peer is not at fault."""
-
 
 def _task_timeout() -> int:
     """Hard cap on holding a task: config.json -> task_timeout_sec.
@@ -226,8 +224,6 @@ FORK_SEARCH_MAX_SEC = 120.0
 # larger is rejected BEFORE numpy allocations and the CP2K run. The value
 # lives in consensus.py together with the schedule cap.
 
-
-
 # ---------- Paths ----------
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # The file may live in src/master/ (normal run) or flat in the test sandbox -
@@ -242,15 +238,11 @@ LOG_FILE = os.path.join(PROJECT_ROOT, "logs", "master.log")
 PID_FILE = os.path.join(RESULTS_ROOT, "main.pid")
 STATUS_FILE = os.path.join(RESULTS_ROOT, "main.status.json")
 
-
-
 # ---------- Tee logger ----------
 import runtime
 
-
 def install_tee_logger():
     runtime.install_tee(LOG_FILE, RESULTS_ROOT)
-
 
 def restore_std_logger():
     runtime.restore_std()
@@ -886,7 +878,8 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
         slot=VERIFY_SLOTS.take, cp2k_run=cp2k_runner.verify_state_from_wfn,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
-        budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT)
+        budget_error=_peer_budget_error, timeout_sec=PEER_VERIFY_TIMEOUT,
+        dft_status=CONFIG.get("dft_status"))
     return wiring
 
 
@@ -931,7 +924,8 @@ def sync_from_peer(peer: str) -> dict:
         peer, cfg=CONFIG, client=_peer_client,
         fetch_block=lambda p, s: peer_http.fetch_block(
             p, s, limit_bytes=_block_max_bytes()),
-        accept_block=lambda p, s, h, b: _peer_wiring().accept(p, s, h, b),
+        accept_block=lambda p, s, h, b: _peer_wiring().accept(
+            p, s, h, b, verify_dft=False),
         verify_budget_error=_PeerVerifyBudget,
         local_head=LOCAL_HEAD, bad_peer=_bad_peer,
         prune_mempool=_prune_mempool, sync_stage=_sync_stage,
@@ -1025,7 +1019,11 @@ task_routes.use(task_routes.TaskContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
     auth_worker=_auth_worker, expire_tasks=EXPIRE,
     task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
-    syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(), tr=tr, trf=trf))
+    syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(),
+    head_verified=lambda: (CONFIG.get("dft_status") is None or
+                           CONFIG["dft_status"].head_verified(
+                               chain_mod.list_blocks(CONFIG["output_dir"]))),
+    tr=tr, trf=trf))
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.
@@ -1225,6 +1223,8 @@ def _start_background_threads() -> None:
                    PEER_LOOP.ping_loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
     PUSH.wake()
+    lazy_verify.app_verifier(
+        CONFIG, chain_mod, lambda: _peer_wiring(charge=False)).wake()
     try:
         frames.export_from_chain(CONFIG, chain_mod)
     except Exception as e:  # noqa: BLE001

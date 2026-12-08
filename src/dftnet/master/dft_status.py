@@ -1,0 +1,130 @@
+"""Which block has had its CP2K result verified on THIS node.
+
+The chain can be synced structurally (headers, hash links, transactions, UTXO,
+geometry from the seed) without downloading every .wfn and without running
+CP2K per block. That makes a new master usable in minutes, but a structurally
+valid block is not yet a DFT-verified block: its dft.json may be invented.
+
+This file is local policy, not consensus: a status never enters a block or a
+hash. The master uses it to gate task issuing (do not hand out work for an
+unverified head) and a background verifier upgrades blocks lazily.
+"""
+
+import json
+import os
+import threading
+import time
+
+STATUS_NAME = "dft_status.json"
+
+
+def status_path(element_dir: str) -> str:
+    """Where the local verification status of this chain lives."""
+    return os.path.join(str(element_dir), STATUS_NAME)
+
+
+class DftStatus:
+    """Atomic, thread-safe map seq -> {block_id, verified, source, ...}."""
+
+    def __init__(self, element_dir: str) -> None:
+        self.path = status_path(element_dir)
+        self.lock = threading.Lock()
+        self.blocks: dict[str, dict] = {}
+        self.exists = os.path.exists(self.path)
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                raw = json.load(f)
+            blocks = raw.get("blocks") if isinstance(raw, dict) else None
+            if isinstance(blocks, dict):
+                self.blocks = {str(k): dict(v) for k, v in blocks.items()
+                               if isinstance(v, dict)}
+        except (OSError, ValueError):
+            self.blocks = {}
+
+    def _save(self) -> None:
+        parent = os.path.dirname(self.path) or "."
+        os.makedirs(parent, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "blocks": self.blocks}, f,
+                      ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, self.path)
+        self.exists = True
+
+    def mark(self, seq: int, block_id: str, verified: bool, *,
+             source: str | None = None, reason: str | None = None) -> None:
+        """Record one block; a block_id change starts a fresh record."""
+        with self.lock:
+            key = str(int(seq))
+            old = self.blocks.get(key, {})
+            rec = {
+                "block_id": str(block_id),
+                "verified": bool(verified),
+                "source": source or old.get("source"),
+                "checked_at": time.time(),
+            }
+            if reason:
+                rec["reason"] = str(reason)
+            self.blocks[key] = rec
+            self._save()
+
+    def get(self, seq: int) -> dict | None:
+        """The record for one height (a copy; None when unknown)."""
+        with self.lock:
+            return dict(self.blocks.get(str(int(seq))) or {})
+
+    def is_verified(self, seq: int, block_id: str | None = None) -> bool:
+        """Was this exact block's CP2K result verified on this node?"""
+        # No status file: an old chain, accepted by code that ran CP2K on every
+        # block. Do not block task issuing on migration day.
+        if not self.exists:
+            return True
+        rec = self.get(seq)
+        if not rec or not rec.get("verified"):
+            return False
+        return block_id is None or str(rec.get("block_id")) == str(block_id)
+
+    def source(self, seq: int) -> str | None:
+        """The peer that supplied this block, for the lazy state download."""
+        rec = self.get(seq) or {}
+        return str(rec.get("source") or "") or None
+
+    def unverified(self, blocks: list[dict]) -> list[int]:
+        """Seqs whose current block_id is not verified (ascending)."""
+        out = []
+        for b in blocks:
+            seq = int(b["seq"])
+            if not self.is_verified(seq, b.get("block_id")):
+                out.append(seq)
+        return out
+
+    def head_verified(self, blocks: list[dict]) -> bool:
+        """The tip is the only block whose DFT result must be trusted now."""
+        if not blocks:
+            return True
+        b = blocks[-1]
+        return self.is_verified(int(b["seq"]), b.get("block_id"))
+
+    def migrate(self, blocks: list[dict]) -> None:
+        """First start on an old chain: it was accepted by the old code.
+
+        Before this feature every accepted block had passed CP2K on its master.
+        Without a status file we cannot re-check that cheaply, so mark the
+        existing prefix verified; blocks accepted from now on get a status.
+        """
+        if os.path.exists(self.path):
+            return
+        with self.lock:
+            for b in blocks:
+                seq = str(int(b["seq"]))
+                self.blocks[seq] = {
+                    "block_id": str(b.get("block_id") or ""),
+                    "verified": True,
+                    "source": None,
+                    "checked_at": time.time(),
+                    "migrated": True,
+                }
+            self._save()

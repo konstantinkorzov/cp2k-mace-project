@@ -56,13 +56,15 @@ class PeerBlockContext:
     verify_busy: type[BaseException]
     tol_prop: dict
     tol_force_ev_ang: float
+    dft_status: Any = None
 
 
 def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                       ctx: PeerBlockContext,
                       write: bool = True,
                       forkid: str | None = None,
-                      structure_checked: bool = False) -> tuple[bool, list[str]]:
+                      structure_checked: bool = False,
+                      verify_dft: bool = True) -> tuple[bool, list[str]]:
     """Check a foreign block locally: structure and signatures, then DFT.
 
     Returns (accepted, problems). Nothing is written on refusal.
@@ -137,6 +139,34 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         if write and any(b["seq"] == seq for b in chain_mod.list_blocks(element_dir)):
             return False, [f"a block with seq {seq} already exists"]
 
+        if not verify_dft:
+            # Structural sync: every cheap rule (block_id, prev_id, tx_root,
+            # dft_sha256, geometry from the seed, transactions and UTXO) was
+            # checked above. The CP2K result is NOT checked yet: mark the block
+            # unverified and let the lazy verifier fetch the wfn and recompute.
+            if not write:
+                return True, []
+            problems = block_assembly.write_peer_block(
+                cfg, chain_mod, path, blocks_dir, seq, n_atoms, ctx.chain_lock)
+            if problems:
+                return False, problems
+            if ctx.dft_status is not None:
+                # The genesis has no DFT result: it is verified by construction.
+                ctx.dft_status.mark(seq, header.get("block_id"),
+                                    int(seq) == 1, source=peer)
+            if os.path.exists(os.path.join(
+                    chain_mod.blobs_dir(element_dir), f"{sha}.wfn")):
+                ctx.blobs.mark_used(header.get("state_path"))
+            try:
+                frames.export_from_chain(cfg, chain_mod, [seq])
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Master] ! frame export of block {seq}: {e}",
+                          event="frames.export_failed", level="warn", seq=seq)
+            log.event(f"[Peer] block {seq} from {peer}: structural only, "
+                      f"DFT pending", event="peer.block_structural", peer=peer,
+                      seq=seq)
+            return True, []
+
         blob_path = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
         created_blob = False
         accepted = False
@@ -200,6 +230,10 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             if not write:
                 # Verified, not written: the caller owns the bytes and the blob.
                 accepted = True
+                ctx.blobs.mark_used(header.get("state_path"))
+                if ctx.dft_status is not None:
+                    ctx.dft_status.mark(seq, header.get("block_id"), True,
+                                        source=peer)
                 return True, []
 
             problems = block_assembly.write_peer_block(
@@ -208,6 +242,9 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, problems
             accepted = True
             ctx.blobs.mark_used(header.get("state_path"))
+            if ctx.dft_status is not None:
+                ctx.dft_status.mark(seq, header.get("block_id"), True,
+                                    source=peer)
             try:
                 frames.export_from_chain(cfg, chain_mod, [seq])
             except Exception as e:  # noqa: BLE001
@@ -304,6 +341,7 @@ class PeerBlockWiring:
     budget_ok: Callable[[str], bool] | None
     budget_error: Callable[..., BaseException]
     timeout_sec: float
+    dft_status: Any = None
 
     def peer_run(self, peer: str, seq: int, coords, raw_wfn: str,
                  run_cfg: dict, *, charge: bool = True) -> dict:
@@ -329,12 +367,16 @@ class PeerBlockWiring:
             fetch_blob=self.fetch_blob,
             peer_run=functools.partial(self.peer_run, charge=charge),
             blobs=self.blobs, verify_busy=self.verify_busy,
-            tol_prop=self.tol_prop, tol_force_ev_ang=self.tol_force_ev_ang)
+            tol_prop=self.tol_prop, tol_force_ev_ang=self.tol_force_ev_ang,
+            dft_status=self.dft_status)
 
     def accept(self, peer: str, seq: int, head: str,
-               block_bytes: bytes) -> tuple[bool, list[str]]:
+               block_bytes: bytes, *, verify_dft: bool = True,
+               charge: bool = True) -> tuple[bool, list[str]]:
         """The single-block path: verify, then write."""
-        return accept_peer_block(peer, seq, head, block_bytes, ctx=self.ctx())
+        return accept_peer_block(
+            peer, seq, head, block_bytes,
+            ctx=self.ctx(charge=charge), verify_dft=verify_dft)
 
     def check_branch_block(self, peer: str, seq: int, head: str,
                            block_bytes: bytes,

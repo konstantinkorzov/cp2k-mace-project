@@ -18,6 +18,7 @@ from ..core import log
 from ..core.paths import project_root
 from ..protocol import consensus
 from ..worker import cp2k as cp2k_runner
+from . import dft_status as dft_status_mod
 
 
 def _require(cfg, keys):
@@ -111,6 +112,7 @@ def load(cfg, results_root: str, *, tr):
 
     element_dir = os.path.join(root, cfg["element"])
     cfg["output_dir"] = element_dir
+    cfg["dft_status"] = dft_status_mod.DftStatus(element_dir)
     cfg["output_xyz"] = os.path.join(
         element_dir, f"{cfg['element']}_generated_structures.xyz")
     cfg["output_all_xyz_name"] = f"{cfg['element']}_all_data.xyz"

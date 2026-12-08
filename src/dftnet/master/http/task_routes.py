@@ -28,12 +28,13 @@ class TaskContext:
 
     def __init__(self, *, cfg, state, lock, busy, auth_worker, expire_tasks,
                  task_timeout, queue, rate_limit, tr, trf,
-                 syncing=None) -> None:
+                 syncing=None, head_verified=None) -> None:
         self.cfg = cfg
         self.state = state
         self.lock = lock
         self.busy = busy
         self.syncing = syncing
+        self.head_verified = head_verified
         self.auth_worker = auth_worker
         self.expire_tasks = expire_tasks
         self.task_timeout = task_timeout
@@ -69,6 +70,10 @@ def get_task(worker_id: str, session: str | None = None):
             return {"status": "busy", "retry_after_sec": 5,
                     "message": _CTX.tr("master is syncing with peers - no tasks "
                                   "are issued")}
+        if _CTX.head_verified is not None and not _CTX.head_verified():
+            return {"status": "busy", "retry_after_sec": 5,
+                    "message": _CTX.tr("master is verifying the chain head - no "
+                                  "tasks are issued")}
 
         # Stuck-task check (Watchdog): lost workers and the hard timeout
         now = time.time()

@@ -628,6 +628,20 @@ Across NAT: add the public address of the behind-NAT master to the public
 peer's `peers` list (the peer cannot connect back, but the push comes from that
 address); the behind-NAT master lists the public peer as usual and pushes.
 
+### Fast sync
+
+Catch-up has two levels. **Structural sync** downloads blocks without `.wfn` and
+checks everything cheap: header, `block_id`/`prev_id`, `tx_root`, `dft_sha256`,
+geometry from the seed, transactions, signatures and UTXO. No CP2K per block;
+the status lives in `results/<system>/dft_status.json` and is local policy, not
+consensus. UTXO is replayed from transactions, not taken from a random master.
+
+Before issuing tasks the master requires a **verified head**: a background lazy
+verifier fetches the head `.wfn`, runs the normal CP2K acceptance, then verifies
+history (recent blocks and random heights) with retry/rollback. A block without
+`.wfn` is structurally accepted but not DFT-verified; its coinbase must not be
+spent before verification (maturity 30 gives the window).
+
 ### HTLC (atomic swap)
 
 ```bash
