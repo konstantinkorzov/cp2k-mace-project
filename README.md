@@ -305,6 +305,7 @@ MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet 
 | `MASTER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
 | `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
+| `--wallet-dir` | `<results>/wallets` | wallet files; a second master (`results-<port>`) points it at the first one's store, so both use the same wallets |
 | `MASTER_ADMIN_TOKEN` | empty | token for the **remote** admin API; empty - localhost only |
 
 ### Remote master control

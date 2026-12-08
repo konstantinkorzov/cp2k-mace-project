@@ -186,7 +186,9 @@ def open_wallet(ctx: StartupContext) -> None:
     (wallet.py create / the "Create" button in the panel). A typo in the name must
     not silently create an empty wallet and divert the emission there.
     """
-    conn = wallet_store.open_wallets(ctx.cfg["wallet_dir"])
+    # A second master (results-<port>) may share one wallet store: --wallet-dir.
+    wallet_dir = getattr(ctx.args, "wallet_dir", None) or ctx.cfg["wallet_dir"]
+    conn = wallet_store.open_wallets(wallet_dir)
     ctx.cfg["wallet_conn"] = conn
     wallet_name = ctx.args.wallet or os.environ.get("MASTER_WALLET")
     try:
@@ -292,6 +294,9 @@ def get_args():
                         help="URL of another master for sync (several allowed)")
     parser.add_argument("--results-dir", default=None,
                         help="results directory (for a second master on the same machine)")
+    parser.add_argument("--wallet-dir", default=None,
+                        help="wallet files directory (default <results>/wallets); a "
+                             "second master may share the wallets of the first one")
     args, _ = parser.parse_known_args()
     return args
 

@@ -189,7 +189,7 @@
       <div class="card">
         <h2><%= T("Start the master") %></h2>
         <p class="muted" style="margin-top:-4px">
-          <%= T("Empty port means auto: the panel finds a free one (from 8000) and a separate results directory (results, then results-<port>). Peers and other parameters are in Settings below (src/config.json).") %>
+          <%= T("Empty port means auto: the panel uses results/ if it is free. A second master needs an explicit port - it gets its own results-<port> directory and shares the wallets from results/wallets. Peers and other parameters are in Settings below (src/config.json).") %>
         </p>
         <div class="row">
           <div>

@@ -8444,6 +8444,61 @@ def node_identity_tests():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def wallet_dir_tests():
+    print("\n--- 69. Master CLI: --wallet-dir for a second master ---")
+    saved_argv = list(sys.argv)
+    try:
+        sys.argv = ["main.py", "--wallet", "master", "--results-dir", "results2"]
+        plain = startup.get_args()
+        sys.argv = ["main.py", "--wallet", "master", "--wallet-dir", "/tmp/shared"]
+        args = startup.get_args()
+    finally:
+        sys.argv = saved_argv
+    check("--wallet-dir is parsed", args.wallet_dir == "/tmp/shared", args.wallet_dir)
+    check("--results-dir is still parsed", str(plain.results_dir) == "results2")
+    check("the wallet dir is optional", plain.wallet_dir is None, plain.wallet_dir)
+
+    class FakeWallet:
+        name = "master"
+
+        def keys(self):
+            return [{"id": 1}]
+
+        def latest_key(self):
+            return {"id": 1, "address": "dft1qexample"}
+
+    seen = {}
+    real_open, real_wallet = wallet_store.open_wallets, wallet_store.open_wallet
+
+    def fake_open(dirpath):
+        seen["dir"] = dirpath
+        return object()
+
+    def fake_wallet(conn, name, password):
+        seen["name"], seen["password"] = name, password
+        return FakeWallet()
+
+    wallet_store.open_wallets, wallet_store.open_wallet = fake_open, fake_wallet
+    try:
+        ctx = types.SimpleNamespace(
+            cfg={"wallet_dir": "/results/wallets"},
+            args=types.SimpleNamespace(wallet="master", wallet_dir="/shared/wallets"),
+            password=lambda: "secret")
+        startup.open_wallet(ctx)
+        check("open_wallet uses --wallet-dir", seen.get("dir") == "/shared/wallets", seen)
+        check("the wallet name and password are unchanged",
+              seen.get("name") == "master" and seen.get("password") == "secret")
+        ctx2 = types.SimpleNamespace(
+            cfg={"wallet_dir": "/results/wallets"},
+            args=types.SimpleNamespace(wallet="master", wallet_dir=None),
+            password=lambda: "secret")
+        startup.open_wallet(ctx2)
+        check("without the flag the results wallet store is used",
+              seen.get("dir") == "/results/wallets", seen)
+    finally:
+        wallet_store.open_wallets, wallet_store.open_wallet = real_open, real_wallet
+
+
 TEST_GROUPS = (
     pq_tests,
     worker_tests,
@@ -8517,6 +8572,7 @@ TEST_GROUPS = (
     utxo_commit_tests,
     join_tests,
     node_identity_tests,
+    wallet_dir_tests,
 )
 
 

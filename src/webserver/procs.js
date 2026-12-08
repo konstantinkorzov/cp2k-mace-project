@@ -28,6 +28,9 @@ const pidstate = require('./pidstate');
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOG_DIR = path.join(ROOT, 'logs', 'processes');
 const REGISTRY = path.join(ROOT, 'results', 'panel_processes.json');
+// The store the start dialog lists wallets from; a master in results-<port>
+// shares it with --wallet-dir instead of starting with no wallets at all.
+const WALLET_DIR = path.join(ROOT, 'results', 'wallets');
 fs.mkdirSync(LOG_DIR, { recursive: true });
 fs.mkdirSync(path.dirname(REGISTRY), { recursive: true });
 
@@ -371,7 +374,8 @@ async function startMaster(opts = {}) {
     const password = String(opts.password || '');
     if (!password) throw new Error('wallet password required');
     let port = parseInt(opts.port, 10);
-    if (!Number.isInteger(port) || port <= 0) {
+    const autoPort = !Number.isInteger(port) || port <= 0;
+    if (autoPort) {
         port = await pickPort(configuredMasterPort());
     } else if (!(await portFree(port))) {
         throw new Error(`port ${port} is busy - choose another one or leave "auto"`);
@@ -380,8 +384,30 @@ async function startMaster(opts = {}) {
     let dir = resolveDir(opts.dir);
     if (dir) {
         if (dirBusy(dir)) throw new Error(`a master is already running in ${dir}`);
+    } else if (autoPort) {
+        // "Auto" means this master in results/, not a silent second chain: a
+        // second master needs its own results-<port> directory and its own
+        // explicit port, otherwise the operator gets a wallet error from a
+        // directory that was created behind his back.
+        const running = [...processes.values()].find(
+            (r) => r.kind === 'master' && isAlive(r.pid));
+        if (running || dirBusy(path.join(ROOT, 'results'))) {
+            throw new Error('a master is already running'
+                + (running && running.port ? ` on port ${running.port}` : '')
+                + ': stop it first, or set an explicit port to start a second '
+                + 'master (it gets results-<port> and shares results/wallets)');
+        }
     } else {
         dir = pickDir(port);
+    }
+    if (!dir) dir = pickDir(port);
+
+    const walletFile = `${wallet}.wallet.json`;
+    const ownStore = fs.existsSync(path.join(dir, 'wallets', walletFile));
+    const panelStore = fs.existsSync(path.join(WALLET_DIR, walletFile));
+    if (!ownStore && !panelStore) {
+        throw new Error(`no wallet '${wallet}' in ${path.relative(ROOT, WALLET_DIR)}: `
+            + 'create it on the "Wallet" tab first');
     }
 
     const rec = addRecord('master', opts.name || `master :${port}`);
@@ -391,6 +417,7 @@ async function startMaster(opts = {}) {
 
     const args = ['src/master/main.py', '--port', String(port), '--results-dir', dir,
         '--wallet', wallet];
+    if (!ownStore) args.push('--wallet-dir', WALLET_DIR);
     const peers = (opts.peers || []).map((p) => String(p).trim()).filter(Boolean);
     for (const peer of peers) args.push('--peer', peer);
     rec.peers = peers;

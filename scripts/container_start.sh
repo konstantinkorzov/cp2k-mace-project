@@ -120,9 +120,12 @@ start_worker
 if [ -z "$PANEL_PID$MASTER_PID$WORKER_PID" ]; then
     log "nothing to start: set MASTER_PASSWORD and/or WORKER_PASSWORD"
     log "the container stays alive: docker exec -it <name> bash"
-    exec sleep infinity
 fi
 
-# Keep the container alive. With --init (tini) as PID 1, a stop reaches this
-# trap, which stops the children first instead of leaving them to be killed.
-wait
+# Keep the container alive regardless of any single child: `panel.sh stop` and
+# `panel.sh restart` stop or restart the panel only. They must not take the
+# container down - a master started from the panel has to survive a panel
+# restart (with `wait` above, the panel was the only child, so its exit ended
+# the container and killed the master). sleep(5) bounds the delay before the
+# TERM trap runs, well inside docker's 10 s stop timeout.
+while true; do sleep 5; done
