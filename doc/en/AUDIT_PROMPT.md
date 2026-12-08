@@ -21,15 +21,17 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 `git rev-parse HEAD` and the test counts. Documentation in the repository may lag
 behind the code - that is also a finding (Info), but not an excuse.
 
-At the time of writing: `BLOCK_VERSION = 30`, `TX_VERSION = 8`,
+At the time of writing (2026-12-09): `BLOCK_VERSION = 30`, `TX_VERSION = 8`,
 `GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
 addresses, the chain identity is the `block_id` of block 1 (there is no
 `chain_id` field anywhere; every transaction except the genesis coinbase
 carries `forkid`), the header carries `utxo_root` - a Patricia-trie commitment to the
 unspent set AFTER the block (incremental, snapshots and path proofs, §5.9) -
 and competing chains
-are ranked by **CP2K-verified** work, not by a claimed `n³` (§5.4). If the
-numbers differ, believe the code and say so.
+are ranked by **CP2K-verified** work, not by a claimed `n³` (§5.4). A node's
+transport key is its own (`<results>/node/*.json`), not a wallet key, and one
+wallet may run several workers (§5.4). If the numbers differ, believe the code
+and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
 
@@ -130,10 +132,16 @@ complete.
     `test/test_password_flag.py` (chain CLI, dependency locks, the refused
     `--password`)
   - `python3 test/test_wallet_mempool.py` (typed UTXO index, a pending tx),
-    `test/test_peer_url.py` (a peer typed as host:port), `test/test_pidstate.js`
-    (a zombie is not a live process), `test/test_tee.py` (the master's stdout
-    reaches the panel), `test/test_state_columns.py` (an odd electron count),
-    `test/test_scf_divergence.py` (one residual spike is not divergence)
+    `test/test_peer_url.py` (a peer typed as host:port), `test/test_tee.py`
+    (the master's stdout reaches the panel), `test/test_state_columns.py`
+    (an odd electron count), `test/test_scf_divergence.py` (one residual spike
+    is not divergence), `test/test_genesis.py` (block 1 is a rule, not an
+    artifact: the system fields change its `block_id`), `test/test_wallet_name.py`
+    (a wallet name cannot escape the store)
+  - `node test/test_pidstate.js` (a zombie is not alive; Stop signals a process
+    group or a subtree), `node test/test_panel_escape.js` (the panel's inline JS
+    parses, foreign strings are escaped), `node test/test_adopt.js` (a role
+    started outside the panel is adopted and can be stopped)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -256,7 +264,14 @@ does not depend on it.
   addresses; m-of-n participant keys are key ids (`dftk...`), not payouts;
 - PQ transport is deliberately not implemented: authenticity of a transaction
   is the address commitment, not channel encryption;
-- the panel on `0.0.0.0:8443` with a password is the owner's decision.
+- the panel on `0.0.0.0:8443` with a password is the owner's decision;
+- a wallet is a separate entity: any role may use any wallet, a master and a
+  worker may share one, and one wallet may run several workers (bounded by
+  `max_workers_per_address`, node policy);
+- the panel is an operator tool, not consensus: it starts and stops processes in
+  the same container, adopts roles it did not start and stops them with their
+  CP2K subtree; `panel_processes.json` and the admin password file are local
+  state, not chain data.
 
 If a document promises more (escrow, a guaranteed worker payout, a cross-chain
 transfer) - that is a finding, not an "accepted risk".
@@ -416,9 +431,12 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   a reward address it does not own.
 - One wallet, several workers: a live worker is (payout address, node key), and the
   node key is taken from the authenticated envelope (`secure_from`), not from the body.
-  Check that two node keys of one wallet get two records and two tasks, that a restart
-  with the same node key reconnects and requeues its dead task, and that one wallet
-  cannot exceed `max_workers_per_address`.
+  The worker name *is* the node identity (`<results>/node/worker-<name>.json`): the
+  same name reconnects and requeues its dead task, a random name is a new worker.
+  Check that two node keys of one wallet get two records and two tasks, and that one
+  wallet cannot exceed `max_workers_per_address` (node policy, 0 - no cap). A second
+  master on another port may share the wallet store (`--wallet-dir`): it must read
+  wallets and never create or rewrite them.
 - Catch-up and push gate (`sync_from_peer`, `PushSync.push_block`):
   `verify_dft=False` may skip CP2K ONLY - `verify_block(...,
   require_state=False, check_utxo_root=True)` must still run before the write:
@@ -448,7 +466,10 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   served as chain data; re-announcing the same branch cannot spend the per-peer
   budget twice; fork depth stays <= 64.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
-  after authentication, the password in argv/logs/files (see 5.8).
+  after authentication, the password in argv/logs/files (see 5.8). Process control:
+  Stop signals the role and its whole subtree (a worker's CP2K goes with it), an
+  adopted role (started outside the panel) is stopped the same way, and Start always
+  needs the wallet name and password - they are not stored.
 - Gossip layer: liveness ping `/chain/height`, "live first" ordering and
   `peers.json`; `/get_masters` (element/limit, rate limit, live only); when too
   few are alive - a broadcast request; candidates from `peers_candidates.json`
@@ -512,7 +533,10 @@ supports this market and creates no holes in it:
 - **Reorg**: what happens to transfers/rewards of a discarded branch; dataset
   frames must not contain work nobody paid for.
 - **Economic resilience**: Sybil workers (free keys) must not burn the node
-  budget with refusals; quotas are node policy, not consensus.
+  budget with refusals; quotas are node policy, not consensus. One wallet may now
+  run several workers, so the old "one address = one worker" bound is gone: the
+  budget must still hold per worker, per IP and per node, and
+  `max_workers_per_address` must bound the slots one wallet can take.
 - **Scale**: n=2...2000 atoms, 10^5 blocks, many masters; limits must not turn
   normal work into a refusal.
 - **Atomic swap (HTLC)**: is it possible with policy (hashlock+or+timelock); is
@@ -573,7 +597,16 @@ wallet, no database (`keys.db` and its migration are gone). Check:
   panel, `ps` or the file; `MASTER_PASSWORD`/`WORKER_PASSWORD` is the path;
 - the store root is a directory, not a DB path: a wallet name with `/`, `..`
   or an absolute path must not escape `wallets/`, and `--list` works without
-  a password (names only).
+  a password (names only);
+- the transport node key (`<results>/node/master.json`,
+  `node/worker-<name>.json`) is the node's secret (0600, created once, atomically):
+  with it one can impersonate the node in the transport. A corrupted file must be
+  a refusal, not a silent regeneration (that would drop every TOFU record); it is
+  not derived from a wallet and needs no wallet password;
+- the panel administrator's password is the one deliberate file: on the first
+  start it is generated and written to `results/webui_admin_password.txt` (0600)
+  so the operator can sign in. It is not a wallet password, opens no coins and is
+  removed when the password is changed; wallet passwords are never stored.
 
 ### 5.9 UTXO commitment and snapshots (v30)
 
@@ -633,6 +666,8 @@ replaying the history.
 5. Attach the scripts as an archive and the launch commands (in the container).
 6. If something was not checked - say so directly, do not present code reading
    as an experiment.
+7. `node` (v22+) runs the panel tests inside the container; there is no `docker`
+   inside the container, so start it from the host.
 
 ### 6.1. Minimal repro stand for policy (audit)
 
@@ -642,7 +677,7 @@ claim by secret and a refund by height at `COINBASE_MATURITY + 1` (the coinbase
 of block 1 must be mature; maturity 30 is consensus since v28). The wallet is
 hybrid, so the claim carries a `pq` entry; the last line removes it and shows
 the refusal. It also prints the UTXO snapshot of the height and verifies it
-against the header root (v29). Change policy/witness/height/amounts and see what
+against the header root (v30). Change policy/witness/height/amounts and see what
 is rejected.
 
 Run it **in the container** (copy the file there first):
@@ -722,8 +757,9 @@ no_pq["pq"] = []
 print("claim without pq:",
       chain.validate_tx(no_pq, d, height=h, confirmations=0))
 
-# v29: the header commits to the unspent set after the block; a snapshot must
-# rebuild to that root (the server refuses its own wrong set)
+# v29/v30: the header commits to the unspent set after the block (v30: the
+# Patricia-trie root); a snapshot must rebuild to that root (the server refuses
+# its own wrong set).
 head = chain.list_blocks(d)[-1]
 snap = chain.snapshot(d, head["seq"])
 print("snapshot:", snap.get("ok"), snap.get("count"),
@@ -817,6 +853,9 @@ Do not require PoW, privacy or instant finality - they are out of scope.
   tampered leaf, root or path does not, the incremental root equals a rebuild,
   and an unverified head cannot be replaced by a snapshot without the explicit
   trust flag;
+- node identity is checked: `/secure/hello` carries no wallet key, a wallet
+  change does not move the node key, and two node keys of one wallet are two
+  workers with two tasks under `max_workers_per_address`;
 - all High findings reproduced by scripts;
 - a report in the §7 form, written in Russian;
 - a separate "compliance with the main goal" section: what is implemented, what
