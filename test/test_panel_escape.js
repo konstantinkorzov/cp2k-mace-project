@@ -37,10 +37,29 @@ const required = [
     ['master peer chip is escaped', '${esc(shortUrl(u))}'],
     ['fork peer is escaped', "${esc(b.peer || '')}"],
     ['network source is escaped', '${esc(n.source'],
+    ['start dialog lists existing wallets', 'id="wm-name-list"'],
+    ['a wallet chip fills the name field', "chip.className = 'name-chip'"],
+    ['the dialog preselects a wallet', 'wallets[0].name'],
 ];
 for (const [label, needle] of required) {
     check(label, src.includes(needle), needle);
 }
+
+// Inline scripts must stay syntactically valid after EJS substitution: a
+// broken quote in a dialog edit would otherwise surface only in a browser.
+const scripts = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map((m) => m[1]);
+check('the page has inline scripts', scripts.length > 0);
+scripts.forEach((body, i) => {
+    const js = body.replace(/<%[-=][\s\S]*?%>/g, 'null');
+    let err = null;
+    try {
+        new Function(js); // compile only, never run
+    } catch (e) {
+        err = String(e);
+    }
+    check('inline script ' + i + ' compiles', !err, err || '');
+});
 
 // Raw interpolations of foreign values in HTML context are the bug this test
 // exists for.

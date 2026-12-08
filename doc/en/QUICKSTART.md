@@ -165,6 +165,9 @@ its password** and passes the pair to the master (`--wallet` +
 `MASTER_PASSWORD`); it never creates a wallet itself. The wallet does not have to
 be open on the Wallet tab to start. If you started run.sh with the passwords, both
 wallets already exist - skip Create, the Start dialogs still ask for the pair.
+The dialog lists the existing wallet names as clickable buttons and preselects
+one (the wallet open on the Wallet tab, otherwise the first); with no wallets it
+says to create one first.
 
 ## 5. The master: first start and sync
 

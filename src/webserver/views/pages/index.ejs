@@ -150,6 +150,14 @@
   }
   .modal .box h3 { margin: 0 0 6px; font-size: 15px; text-transform: none; letter-spacing: 0; color: var(--ink); }
   .modal .box label { margin-top: 8px; }
+  /* Existing wallet names in the start dialog: one click fills the field. */
+  .name-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 2px; }
+  .name-list[hidden] { display: none; }
+  .name-chip {
+    border: 1px solid var(--line); background: #f7fafc; color: var(--ink);
+    border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+  }
+  .name-chip:hover { border-color: var(--accent); color: var(--accent); }
 </style>
 </head>
 <body>
@@ -413,6 +421,8 @@
     <label for="wm-name"><%= T("Wallet") %></label>
     <input id="wm-name" type="text" list="wm-names" autocomplete="off" spellcheck="false" />
     <datalist id="wm-names"></datalist>
+    <div class="name-list" id="wm-name-list" hidden></div>
+    <div class="muted" id="wm-name-empty" hidden></div>
     <label for="wm-password"><%= T("Password") %></label>
     <input id="wm-password" type="password" autocomplete="current-password" />
     <div class="actions">
@@ -848,17 +858,49 @@ function walletPrompt(title, hint, submit) {
   if (!$('#wm-name').value) {
     $('#wm-name').value = openedWallet ? openedWallet.name : '';
   }
-  // Names of existing wallets as a hint; the field stays free text (another
-  // results directory, an imported wallet).
+  // Existing wallets are shown as clickable chips and as a datalist hint; the
+  // field stays free text (an imported wallet, a name from another directory).
+  // The dialog preselects the open wallet or the first one, so Start is one
+  // click away instead of requiring a typed name.
+  const nameList = $('#wm-name-list');
+  const nameEmpty = $('#wm-name-empty');
+  nameList.innerHTML = '';
+  nameList.hidden = true;
+  nameEmpty.hidden = true;
   api('/api/wallet/list', {})
     .then((data) => {
+      const wallets = (data && data.ok && data.wallets) || [];
       const dl = $('#wm-names');
       dl.innerHTML = '';
-      ((data && data.ok && data.wallets) || []).forEach((w) => {
+      wallets.forEach((w) => {
         const opt = document.createElement('option');
         opt.value = w.name;
         dl.appendChild(opt);
       });
+      if (!wallets.length) {
+        nameEmpty.textContent = t('no wallets yet - create the first one in the Create a wallet block');
+        nameEmpty.hidden = false;
+        return;
+      }
+      wallets.forEach((w) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'name-chip';
+        chip.textContent = w.name;
+        chip.addEventListener('click', () => {
+          $('#wm-name').value = w.name;
+          $('#wm-password').focus();
+        });
+        nameList.appendChild(chip);
+      });
+      nameList.hidden = false;
+      const current = $('#wm-name').value.trim();
+      if (!wallets.some((w) => w.name === current)) {
+        const preferred = (openedWallet
+          && wallets.some((w) => w.name === openedWallet.name))
+          ? openedWallet.name : wallets[0].name;
+        $('#wm-name').value = preferred;
+      }
     })
     .catch(() => {});
   walletPromptSubmit = submit || null;
