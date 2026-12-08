@@ -79,6 +79,18 @@ case "${1:-}" in
         else
             echo "panel is not running in $CONTAINER"
         fi
+        # Only a process's parent can reap it. With PID 1 = `sleep infinity`
+        # (the container was created without --init) every orphan left by a
+        # hard kill or a panel restart stays as [name] <defunct> for ever.
+        docker exec "$CONTAINER" sh -c '
+            z=$(ps -eo stat= | grep -c "^Z")
+            init=$(cat /proc/1/comm 2>/dev/null || echo "?")
+            if [ "$z" -gt 0 ]; then
+                printf "zombies: %s (PID 1 is %s%s)\n" "$z" "$init" \
+                    "$([ "$init" = tini ] && echo "" || echo "; the container was created without --init, see run.sh")"
+            else
+                echo "zombies: 0"
+            fi' 2>/dev/null || true
         ;;
     logs)
         docker exec "$CONTAINER" tail -n "${2:-80}" "$LOG" || true
