@@ -202,6 +202,13 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
+**Stop takes the whole process tree.** A master/worker started by the panel is a
+process-group leader, and Stop signals the group: the CP2K it runs, including the
+master's verification run, dies with it. Without that, CP2K kept burning CPU as an
+orphan nobody tracked. The container itself must be created with `--init` (as
+`run.sh` does): PID 1 then reaps orphans, so no `[cp2k] <defunct>` piles up in `ps`
+after a hard kill or a panel restart.
+
 The panel listens on **HTTPS :8443** and **HTTP :8080** (`WEBUI_PORT`; HTTP only on
 `127.0.0.1`, `WEBUI_HTTP_BIND` changes that deliberately); the certificate is created
 on the first start. The language is English by default; **EN | RU** in the header

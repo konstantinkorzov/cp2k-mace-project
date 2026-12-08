@@ -60,8 +60,10 @@ function finish() {
     if (done) return;
     done = true;
     try { fs.unlinkSync(script); } catch (e) { /* already gone */ }
-    process.exitCode = failures ? 1 : 0;
-    console.log(failures ? `FAILED (${failures})` : 'OK');
+    groupKillTest().then(() => {
+        process.exitCode = failures ? 1 : 0;
+        console.log(failures ? `FAILED (${failures})` : 'OK');
+    });
 }
 
 py.on('error', () => {
@@ -106,3 +108,80 @@ py.on('exit', () => {
         finish();
     }
 });
+
+/*
+ * Bug (2026-12-08): the panel's Stop killed only the worker/master, so a CP2K
+ * it had started kept running untracked. With PID 1 = `sleep infinity` that
+ * orphan became a zombie for ever (`--init` is the other half of the fix).
+ * A master/worker is now a process-group leader (`detached: true`) and
+ * pidstate.signalTree signals the group. The leader below forks a child and
+ * reports REAPED only when that child got the same signal and was reaped by
+ * its own parent - so this check leaves no zombie behind even when it fails.
+ */
+const PY_GROUP = String.raw`
+import os, signal, sys, time
+child = os.fork()
+if child == 0:                     # default SIGTERM: dies with the group
+    time.sleep(300)
+    os._exit(0)
+def stop(*_):
+    time.sleep(0.3)                # the child received the same signal
+    pid, _st = os.waitpid(child, os.WNOHANG)
+    if pid == child:
+        print("REAPED", flush=True)
+        sys.exit(0)
+    print("ALIVE", flush=True)     # only the parent was signalled
+    os.kill(child, signal.SIGKILL)
+    os.waitpid(child, 0)
+    sys.exit(1)
+signal.signal(signal.SIGTERM, stop)
+print("READY", flush=True)
+time.sleep(300)
+`;
+
+function groupKillTest() {
+    return new Promise((resolve) => {
+        const file = path.join(os.tmpdir(), 'pidstate_group_' + process.pid + '.py');
+        fs.writeFileSync(file, PY_GROUP);
+        const group = spawn('python3', [file], {
+            detached: true, stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let text = '';
+        let sent = false;
+        let verdict = false;
+        const done = (why) => {
+            clearTimeout(timer);
+            try { fs.unlinkSync(file); } catch (e) { /* already gone */ }
+            if (why) check('a stopped worker takes its CP2K with it', false, why);
+            resolve();
+        };
+        const timer = setTimeout(() => {
+            try { pidstate.signalTree(group.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+            done('timed out');
+        }, 8000);
+        group.on('error', () => {
+            console.log('  SKIP no python3 for the group test');
+            done();
+        });
+        group.stdout.on('data', (chunk) => {
+            text += String(chunk);
+            if (!sent && text.includes('READY')) {
+                sent = true;
+                check('signalTree reaches the whole process group',
+                      pidstate.signalTree(group.pid, 'SIGTERM') === true);
+            }
+            if (!verdict && (text.includes('REAPED') || text.includes('ALIVE'))) {
+                verdict = true;
+                check('a stopped worker takes its CP2K with it',
+                      text.includes('REAPED'), text.trim());
+            }
+        });
+        group.on('exit', () => {
+            if (!verdict) done('the leader exited without a verdict: ' + text.trim());
+            else done();
+        });
+    });
+}
+
+check('signalTree on a missing pid delivers nothing',
+      pidstate.signalTree(999999, 'SIGTERM') === false);

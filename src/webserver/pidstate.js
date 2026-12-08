@@ -50,4 +50,36 @@ function alive(pid) {
     return !DEAD_STATES.has(state);
 }
 
-module.exports = { processState, alive, DEAD_STATES };
+/**
+  * Signal the process group of a child started with `detached: true`.
+  *
+  * A master/worker is a session leader, so the CP2K it starts is in the same
+  * group. Signalling only the parent left CP2K orphaned: it kept burning CPU
+  * with nobody tracking it and, when the container's PID 1 is `sleep infinity`
+  * (no wait()), it stayed a zombie for ever. Records written by an older panel
+  * are not group leaders: -pid gives ESRCH and the pid itself is signalled.
+  *
+  * Returns true when the signal was delivered to something.
+  */
+function signalTree(pid, signal) {
+    if (!pid || !Number.isInteger(pid)) return false;
+    if (process.platform !== 'win32') {
+        try {
+            process.kill(-pid, signal);
+            return true;
+        } catch (e) {
+            if (e && e.code === 'EPERM') return false;
+            if (e && e.code !== 'ESRCH') throw e;
+        }
+    }
+    try {
+        process.kill(pid, signal);
+        return true;
+    } catch (e) {
+        if (e && e.code === 'EPERM') return false;
+        if (e && e.code !== 'ESRCH') throw e;
+    }
+    return false;
+}
+
+module.exports = { processState, alive, signalTree, DEAD_STATES };

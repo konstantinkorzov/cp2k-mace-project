@@ -119,7 +119,11 @@ function start(rec, cmd, args, extraEnv) {
         cwd: ROOT,
         env: Object.assign({}, process.env, extraEnv || {}),
         stdio: ['ignore', fd, fd],
-        detached: false,
+        // Its own process group: Stop must take away the CP2K that the worker
+        // (or the master's verification) started. Killing only the parent left
+        // CP2K orphaned - running, untracked, and a zombie for ever when PID 1
+        // is `sleep infinity` (pidstate.signalTree sends to the whole group).
+        detached: true,
     });
     try { fs.closeSync(fd); } catch (e) { /* already closed */ }
 
@@ -484,10 +488,10 @@ function stop(id, signal = 'SIGTERM') {
         saveRegistry();
         return Object.assign(publicRecord(rec), { alive: false });
     }
-    try { process.kill(rec.pid, signal); } catch (e) { /* already gone */ }
+    pidstate.signalTree(rec.pid, signal);
     setTimeout(() => {
         if (isAlive(rec.pid)) {
-            try { process.kill(rec.pid, 'SIGKILL'); } catch (e) { /* already gone */ }
+            pidstate.signalTree(rec.pid, 'SIGKILL');
         }
     }, 5000).unref();
     saveRegistry();
