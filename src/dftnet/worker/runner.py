@@ -36,6 +36,7 @@ from ..protocol import consensus, crypto
 from ..wallet import store as wallet_store
 from . import client, cp2k_verify
 from . import cp2k as cp2k_runner
+from . import status as worker_status
 from .client import (  # noqa: F401 - the entry point re-exports what tests use
     HEARTBEAT_SEC,
     RETRY_DELAY,
@@ -704,6 +705,11 @@ def main():
     logger = setup_logger(worker_id, log_dir)
     logger.info(f"Worker {worker_id} registered (name={worker_name}, "
                 f"address={pubkey_hash[:16]}...). Logs: {log_dir}/{worker_id}.log")
+    # The panel shows which system this process computes NOW: a worker has no
+    # port to ask, and the master that issued the task may be out of its reach.
+    status = worker_status.WorkerStatus(project_root, worker_name)
+    status.update(worker_id=worker_id)
+    status.idle()
     if wallet is not None:
         logger.info(f"Wallet '{wallet.name}': {len(wallet.keys())} address(es), "
                     f"rewards go to {key['address'][:16]}...")
@@ -725,6 +731,9 @@ def main():
 
     try:
         while True:
+            # No task in hand between iterations; a long run_task stays inside
+            # one iteration, so "working" is not cleared by this call.
+            status.idle()
             try:
                 if time.time() - last_peer_refresh > PEER_REFRESH_SEC:
                     last_peer_refresh = time.time()
@@ -762,6 +771,11 @@ def main():
 
                 logger.info(f"Got task {struct_id} from {url}: element "
                             f"{cfg['element']} ({cfg['potential']}), n={n_atoms}, dim={dim}")
+                status.working(element=cfg["element"],
+                               potential=cfg.get("potential"),
+                               n_atoms=n_atoms, dim=dim,
+                               struct_id=str(struct_id), master=url,
+                               started_at=time.time())
 
                 cancel = threading.Event()
                 stop = threading.Event()
@@ -886,6 +900,7 @@ def main():
 
     except KeyboardInterrupt:
         logger.info("Worker stopped by the user.")
+        status.clear()
 
 
 if __name__ == "__main__":

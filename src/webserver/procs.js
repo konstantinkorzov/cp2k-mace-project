@@ -27,6 +27,9 @@ const pidstate = require('./pidstate');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const LOG_DIR = path.join(ROOT, 'logs', 'processes');
+// The worker writes its own status here (see src/dftnet/worker/status.py):
+// a worker has no port, so the panel reads the file by the pid it shows.
+const WORKER_STATUS_DIR = path.join(ROOT, 'logs', 'workers', 'status');
 const REGISTRY = path.join(ROOT, 'results', 'panel_processes.json');
 // The store the start dialog lists wallets from; a master in results-<port>
 // shares it with --wallet-dir instead of starting with no wallets at all.
@@ -552,6 +555,39 @@ function stop(id, signal = 'SIGTERM') {
     return publicRecord(rec);
 }
 
+/** The element a worker computes right now, from its own status file.
+ *
+ * A worker has no port to ask: it writes logs/workers/status/<pid>.json on
+ * every state change, and the panel reads it by the pid it already shows. The
+ * fields are whitelisted and trimmed - the file is local, but it must not
+ * become a way to put arbitrary text on the page.
+ */
+function readWorkerStatus(pid, dir) {
+    if (!pid) return null;
+    try {
+        const st = JSON.parse(fs.readFileSync(
+            path.join(dir || WORKER_STATUS_DIR, `${pid}.json`), 'utf8'));
+        if (!st || Number(st.pid) !== Number(pid)) return null;
+        const text = (v, max) => (typeof v === 'string' ? v.slice(0, max) : null);
+        const num = (v) => (Number.isFinite(v) ? v : null);
+        return {
+            state: st.state === 'working' ? 'working' : 'idle',
+            element: text(st.element, 64),
+            potential: text(st.potential, 64),
+            struct_id: text(st.struct_id, 128),
+            n_atoms: num(st.n_atoms),
+            dim: num(st.dim),
+            last_element: text(st.last_element, 64),
+            last_struct_id: text(st.last_struct_id, 128),
+            master: text(st.master, 256),
+            started_at: num(st.started_at),
+            updated_at: num(st.updated_at),
+        };
+    } catch (e) {
+        return null;   // no file yet, or it is being replaced
+    }
+}
+
 function publicRecord(rec) {
     return {
         id: rec.id,
@@ -566,6 +602,8 @@ function publicRecord(rec) {
         rewardAddress: rec.rewardAddress || null,
         peers: rec.peers || [],
         args: rec.args || null,
+        // Which system a worker computes now (null for masters and MACE).
+        current: rec.kind === 'worker' ? readWorkerStatus(rec.pid) : null,
         alive: isAlive(rec.pid),
         adopted: Boolean(rec.adopted),
         external: Boolean(rec.external),
@@ -761,6 +799,7 @@ module.exports = {
     startMaster,
     masterRunning,
     masterBusyText,
+    readWorkerStatus,
     startWorker,
     startMace,
     readLog,

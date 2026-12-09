@@ -271,6 +271,7 @@ def step_offline_tests():
                           ("test_reward_address.py", 120),
                           ("test_payout_check.py", 60),
                           ("test_worker_priority.py", 60),
+                          ("test_worker_status.py", 60),
                           ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),
@@ -297,7 +298,8 @@ def step_offline_tests():
     # button cannot kill one), and the page must keep escaping names/URLs that
     # come from other nodes.
     node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js",
-                  "test_one_master.js", "test_mace_report.js", "test_verifybar.js",
+                  "test_one_master.js", "test_worker_card.js",
+                  "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_known_masters.js", "test_panel_boot.js")
     if not shutil.which("node"):
         for name in node_tests:

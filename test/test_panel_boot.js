@@ -125,7 +125,8 @@ function boot(html, { config, hardware } = {}) {
     const run = (code) => new Function(
         'document', 'window', 'localStorage', 'fetch', 'setTimeout', 'setInterval',
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
-        code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks };')(
+        code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks,'
+        + ' renderWorkers };')(
         document, window,
         { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
         noop, noop, location, { clipboard: null },
@@ -198,6 +199,24 @@ function main() {
         check('with no master the launch fields are usable again',
             !locked('m-element') && !locked('m-port') && !locked('btn-master-start')
             && !locked('cfg-master-save'));
+
+        // The worker card names the element the worker computes: the panel gets
+        // it from the worker's own status file (readWorkerStatus in procs.js).
+        t.renderWorkers([{ id: 'w1', name: 'worker1', alive: true,
+            current: { state: 'working', element: 'Cu', n_atoms: 5,
+                       struct_id: 't00042' } }]);
+        let whtml = good.document.getElementById('worker-list').innerHTML;
+        check('the worker card names the element it is computing',
+            /Cu/.test(whtml) && /t00042/.test(whtml), whtml.slice(0, 160));
+        t.renderWorkers([{ id: 'w2', name: 'worker2', alive: true,
+            current: { state: 'idle', last_element: 'Au' } }]);
+        whtml = good.document.getElementById('worker-list').innerHTML;
+        check('an idle worker says so and keeps the last element',
+            /Au/.test(whtml), whtml.slice(0, 160));
+        t.renderWorkers([{ id: 'w3', name: 'worker3', alive: true }]);
+        whtml = good.document.getElementById('worker-list').innerHTML;
+        check('a worker without a status file still gets its card',
+            /worker3/.test(whtml), whtml.slice(0, 120));
         const load = (which) => t.loadConfigForm(which).then(() => {
             const box = good.document.getElementById('cfg-' + which);
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];

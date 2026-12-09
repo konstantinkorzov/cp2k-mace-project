@@ -944,15 +944,31 @@ function renderMasters(all, alive, external) {
 function renderWorkers(all) {
   const box = $('#worker-list');
   if (!all.length) { box.innerHTML = '<span class="muted">' + t('no workers') + '</span>'; return; }
-  box.innerHTML = all.map((p) => `
+  box.innerHTML = all.map((p) => {
+    // The element this worker computes RIGHT NOW: its own status file. A
+    // worker takes any system the masters issue, so only the live task says
+    // which one it is on; when it waits for work it says so.
+    const cur = p.current || null;
+    const working = Boolean(cur && cur.state === 'working' && cur.element);
+    const stateLine = working
+      ? `<span>${t('element')} <b class="mono">${esc(cur.element)}</b>`
+        + `${cur.n_atoms != null ? ' · n=' + numText(cur.n_atoms) : ''}</span>`
+        + `<span>${t('task')} <code>${esc(String(cur.struct_id || '').slice(0, 16))}</code></span>`
+      : (cur
+        ? `<span class="muted">${t('idle: no task now')}`
+          + `${cur.last_element ? ' · ' + t('last element') + ' ' + esc(cur.last_element) : ''}</span>`
+        : `<span class="muted">${t('no status yet')}</span>`);
+    return `
     <div class="proc">
       <div class="head">
         <b>${esc(p.name)}</b>
         ${p.alive ? '<span class="pill ok">' + t('running') + '</span>' : '<span class="pill off">' + t('stopped') + '</span>'}
+        ${working ? `<span class="pill">${esc(cur.element)}</span>` : ''}
         ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
         <span class="mono muted">pid ${p.pid || '-'}</span>
       </div>
       <div class="kv">
+        ${stateLine}
         <span>${t('masters: ')}<code>${esc((p.masters || []).map(shortUrl).join(', ') || '-')}</code></span>
         ${p.priority ? `<span>${t('priority: ')}<code>${esc(shortUrl(p.priority))}</code></span>` : ''}
         ${p.rewardAddress ? `<span>${t('reward address')} <code class="mono" style="font-size:11px">${esc(p.rewardAddress)}</code></span>` : ''}
@@ -962,7 +978,8 @@ function renderWorkers(all) {
         <button class="btn secondary" data-cp2k="1">${t('CP2K log')}</button>
         ${p.alive ? `<button class="btn danger" data-stop="${p.id}">${t('Stop')}</button>` : ''}
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
 
   $$('[data-stop]', box).forEach((b) => b.addEventListener('click', async () => {
     if (!confirm(t('Stop the worker?'))) return;

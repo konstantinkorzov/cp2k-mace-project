@@ -195,7 +195,7 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | Tab | What it does |
 |---|---|
 | **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`); **one master at a time** - while it runs, Element, Port and Settings are locked; stop the master to change them; **asks for a reward address (`dft1...`) on start** and passes it to the master (`--reward-address`); no wallet and no password; queue, chain height, peers (add/remove), the **reward address** this master pays itself to, "Settings" (`src/config.json`); **block verification strip** - the share of the chain this node has checked with CP2K, drawn in block order: one cell per slice, so a verified tip fills the last cell and an unchecked stretch stays empty. |
-| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); the master list (panel + peers) with a **paperclip**: the pinned master is asked for work first and the others only when it has no task - by default the pin sits on the master at `127.0.0.1` (the worker usually runs next to it); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. The card shows the worker's reward address. |
+| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); the master list (panel + peers) with a **paperclip**: the pinned master is asked for work first and the others only when it has no task - by default the pin sits on the master at `127.0.0.1` (the worker usually runs next to it); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. The card shows the worker's reward address and **the element (system) it is computing right now** with the task id - the worker writes it in its own status file (`logs/workers/status/<pid>.json`), since a worker has no port to ask; while it waits for work the card says so and keeps the last element. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. An address (or its copy icon) goes to the clipboard with a toast. |
 
@@ -1378,8 +1378,10 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=52 WARN=0 FAIL=0`
-(on a clean `results/`: the CP2K/`.out` steps are skipped).
+`test_secure.py` - 16/16, `check_project.py` - `PASS=54 WARN=0 FAIL=0`
+(on a clean `results/`: the CP2K/`.out` steps are skipped). Run the check with
+the default **Cu** system in `src/config.json`: the offline suite builds Cu
+fixtures, so another element makes `test_zero_trust.py` fail by construction.
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 
 Signs of a healthy run in `logs/master.log`:
