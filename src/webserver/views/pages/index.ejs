@@ -1284,15 +1284,15 @@ function renderNetwork() {
       <span style="flex:1 1 auto; min-width:0">
         <span class="mono">${esc(shortUrl(n.url))}</span>
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
-        <span class="muted">${esc(n.source || '')}</span>
+        <span class="muted">${esc(n.remembered ? t('remembered, not answering now') : (n.source || ''))}</span>
       </span>
       <button class="icon-btn ${prio === n.url ? 'on' : ''}"
               data-pin="${esc(n.url)}"
               title="${esc(t(prio === n.url
                 ? 'priority master - the others are asked only when it has no task'
                 : 'ask this master for work first'))}">${prio === n.url ? '&#128204;' : '&#128206;'}</button>
-      ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>
-      <button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
+      ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>` : ''}
+      ${(n.manual || n.remembered) ? `<button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
     </div>`).join('');
 
   if (prio) {
@@ -1307,10 +1307,15 @@ function renderNetwork() {
     workerPriority = b.dataset.pin;
     renderNetwork();
   }));
-  $$('[data-del]', box).forEach((b) => b.addEventListener('click', (ev) => {
+  $$('[data-del]', box).forEach((b) => b.addEventListener('click', async (ev) => {
     ev.preventDefault();
-    network = network.filter((n) => n.url !== b.dataset.del);
+    const url = b.dataset.del;
+    const entry = network.find((n) => n.url === url) || {};
+    network = network.filter((n) => n.url !== url);
     renderNetwork();
+    // A remembered address lives in the panel's book: forget it there too, or
+    // the next refresh brings the row back.
+    if (entry.remembered) await api('/api/network/forget', { url });
   }));
   $$('[data-edit]', box).forEach((b) => b.addEventListener('click', (ev) => {
     ev.preventDefault();

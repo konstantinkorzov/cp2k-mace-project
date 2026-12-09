@@ -38,7 +38,7 @@ const required = [
     ['external master address is escaped', '${esc(shortUrl(e.url))}'],
     ['master peer chip is escaped', '${esc(shortUrl(u))}'],
     ['fork peer is escaped', "${esc(b.peer || '')}"],
-    ['network source is escaped', '${esc(n.source'],
+    ['network source is escaped', '${esc(n.remembered'],
     ['start dialog lists existing wallets', 'id="wm-name-select"'],
     ['the dialog fills the wallet dropdown', 'nameSelect.innerHTML = wallets.map'],
     ['the dialog preselects a wallet', 'wallets[0].name'],

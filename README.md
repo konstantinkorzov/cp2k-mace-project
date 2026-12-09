@@ -199,6 +199,13 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. An address (or its copy icon) goes to the clipboard with a toast. |
 
+**The panel's address book.** The Worker tab lists every master the worker
+can use, not only the ones that answer this second: an address once seen is kept
+in `results/panel_masters.json` and shown as "remembered, not answering now" (with
+its last height) when it goes quiet. Stopping a master no longer erases the
+foreign addresses it had reported; the cross on such a row forgets it. Bound: 64
+addresses, a month without being seen.
+
 **Updating from the panel.** The panel compares its HEAD with the git remote
 (`git fetch`, cached for 10 minutes) and shows a bright **New version** button in
 the header when the branch is behind. The dialog warns that every master and
@@ -1371,7 +1378,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=49 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=50 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

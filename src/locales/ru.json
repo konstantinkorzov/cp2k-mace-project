@@ -524,5 +524,6 @@
   "Update now": "Обновить",
   "updating...": "обновляем...",
   "the update is running: the page will reload in 15 s": "обновление запущено: страница перезагрузится через 15 с",
-  "could not start the update": "не удалось запустить обновление"
+  "could not start the update": "не удалось запустить обновление",
+  "remembered, not answering now": "адрес запомнен, сейчас не отвечает"
 }

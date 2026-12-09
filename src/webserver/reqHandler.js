@@ -11,6 +11,7 @@ const Money = require('./static_pages/money.js');
 const procs = require('./procs');
 const maceReport = require('./mace_report');
 const update = require('./update');
+const knownMasters = require('./known_masters');
 
 // ==================== helpers ====================
 
@@ -114,6 +115,7 @@ exports.handle = function (app) {
 
     // master network
     app.get('/api/network', onNetwork);
+    app.post('/api/network/forget', onNetworkForget);
     app.get('/api/forks', onForks);
     app.post('/api/master/peers', onMasterPeers);
 
@@ -321,12 +323,31 @@ async function onNetwork(req, res) {
             }
         }
 
+        // The address book: an address once seen stays in the list. Stopping
+        // the only local master used to erase every foreign address the worker
+        // could still use, because the list was rebuilt from live nodes alone.
+        const live = new Set(found.keys());
+        const book = knownMasters.merge(knownMasters.load(),
+                                        Object.fromEntries(found), Date.now());
+        for (const [url, rec] of Object.entries(book)) {
+            if (found.has(url)) continue;
+            found.set(url, {
+                url, source: rec.source || 'remembered', ok: false,
+                height: rec.height, peers: 0, remembered: true,
+            });
+        }
+        try {
+            knownMasters.save(book);
+        } catch (e) {
+            console.log('[network] could not write the address book:', String(e));
+        }
+
         // Address exchange (as in p2p): tell every master about the nodes we know
         // that it does not have. At most once per 30 s, one address at a time.
         const gossip = [];
         if (Date.now() - _lastGossip > 30000) {
             _lastGossip = Date.now();
-            const all = [...found.keys()];
+            const all = [...live];
             for (const [masterUrl, known] of peerLists) {
                 const knownSet = new Set(known);
                 const candidate = all.find((u) => u !== masterUrl && !knownSet.has(u));
@@ -337,6 +358,17 @@ async function onNetwork(req, res) {
         }
 
         res.json({ ok: true, nodes: [...found.values()], gossip });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onNetworkForget(req, res) {
+    try {
+        const url = normaliseUrl((req.body || {}).url);
+        if (!url) return bad(res, 400, 'url required');
+        knownMasters.save(knownMasters.forget(knownMasters.load(), url));
+        res.json({ ok: true });
     } catch (e) {
         bad(res, 500, String(e));
     }
