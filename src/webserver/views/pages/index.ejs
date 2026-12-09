@@ -66,11 +66,12 @@
   .row { display: flex; gap: 10px; flex-wrap: wrap; }
   .row > div { flex: 1 1 140px; }
   .actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  button.btn {
+  button.btn, a.btn {
     padding: 7px 14px; border-radius: 5px; border: 1px solid transparent; cursor: pointer;
     font: inherit; background: var(--accent); color: #fff;
   }
-  button.btn.secondary { background: #edf2f7; color: var(--ink); border-color: var(--line); }
+  a.btn { display: inline-flex; align-items: center; text-decoration: none; }
+  button.btn.secondary, a.btn.secondary { background: #edf2f7; color: var(--ink); border-color: var(--line); }
   button.btn.danger { background: var(--red); }
   button.btn:disabled { opacity: .55; cursor: default; }
   .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
@@ -387,6 +388,11 @@
           <button class="btn" id="btn-mace-start"><%= T("Start MACE") %></button>
           <span id="mace-msg" class="muted"></span>
         </div>
+        <div class="actions" style="margin-top:8px">
+          <a class="btn secondary" id="mace-report-link" href="#" target="_blank"
+             rel="noopener" hidden><%= T("Open structures") %></a>
+          <span class="muted" id="mace-report-note"></span>
+        </div>
       </div>
     </div>
     <div>
@@ -567,6 +573,7 @@ $$('nav.tabs button').forEach((btn) => {
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
+    if (activeTab === 'mace') refreshMaceReport();
   });
 });
 
@@ -765,6 +772,28 @@ function renderMace(all) {
   // the MACE log selector is built in refreshLogSelects
 }
 
+// The report is written by the pipeline into its output directory; the panel
+// only serves it. Ask the server whether the file exists and point the link at
+// it - the tab must not guess a server path.
+async function refreshMaceReport() {
+  const link = $('#mace-report-link');
+  const note = $('#mace-report-note');
+  if (!link || !note) return;
+  const dir = ($('#mace-out') ? $('#mace-out').value : '').trim();
+  const data = await api('/api/mace/report?dir=' + encodeURIComponent(dir));
+  if (data && data.ok && data.exists) {
+    link.href = data.url;
+    link.hidden = false;
+    let when = '';
+    try { when = new Date(data.mtime).toLocaleString(); } catch (e) { when = ''; }
+    note.textContent = when ? t('updated: ') + when : '';
+  } else {
+    link.hidden = true;
+    link.href = '#';
+    note.textContent = t('no report yet');
+  }
+}
+
 /* ==================== logs ==================== */
 
 const logs = {
@@ -827,6 +856,8 @@ setInterval(() => {
   if (activeTab === 'worker') pollLog('worker');
   if (activeTab === 'mace') pollLog('mace');
 }, 1500);
+
+setInterval(() => { if (activeTab === 'mace') refreshMaceReport(); }, 5000);
 
 setInterval(refreshOverview, 4000);
 
@@ -1149,6 +1180,8 @@ setInterval(() => { if (activeTab === 'worker') refreshCp2k(); }, 5000);
 
 /* ==================== MACE ==================== */
 
+if ($('#mace-out')) $('#mace-out').addEventListener('change', refreshMaceReport);
+
 $('#btn-mace-start').addEventListener('click', async () => {
   const btn = $('#btn-mace-start');
   btn.disabled = true;
@@ -1163,6 +1196,7 @@ $('#btn-mace-start').addEventListener('click', async () => {
   if (r.ok) {
     $('#mace-msg').innerHTML = `<span class="ok">${t('started')} (${esc(r.process.id)})</span>`;
     refreshOverview();
+    setTimeout(refreshMaceReport, 1500);
   } else {
     $('#mace-msg').innerHTML = `<span class="err">${esc(r.error)}</span>`;
   }

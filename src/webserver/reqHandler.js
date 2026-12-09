@@ -9,6 +9,7 @@ const { execFile } = require('child_process');
 const presets = require('./presets');
 const Money = require('./static_pages/money.js');
 const procs = require('./procs');
+const maceReport = require('./mace_report');
 
 // ==================== helpers ====================
 
@@ -126,6 +127,8 @@ exports.handle = function (app) {
     // MACE
     app.post('/api/mace/run', onMaceRun);
     app.post('/api/mace/stop', onProcessStop);
+    app.get('/api/mace/report', onMaceReportInfo);
+    app.get('/mace/report', onMaceReportPage);
 };
 
 function onMain(req, res) {
@@ -573,6 +576,53 @@ function onMaceRun(req, res) {
     } catch (e) {
         bad(res, 400, e.message || String(e));
     }
+}
+
+// The report lives in the MACE output directory, not in the panel: the tab
+// asks whether it exists and opens it through the route below. The resolver in
+// mace_report.js keeps the path inside the project and fixes the file name.
+function onMaceReportInfo(req, res) {
+    try {
+        const dir = String((req.query && req.query.dir) || '').trim();
+        const found = maceReport.resolveReport(global.paths.PROJECT_ROOT, dir);
+        if (!found.ok || !found.exists) {
+            return res.json({ ok: true, exists: false, error: found.error || '' });
+        }
+        res.json({
+            ok: true, exists: true, url: maceReport.urlFor(dir),
+            size: found.size, mtime: found.mtime,
+        });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+function onMaceReportPage(req, res) {
+    let found;
+    try {
+        const dir = String((req.query && req.query.dir) || '').trim();
+        found = maceReport.resolveReport(global.paths.PROJECT_ROOT, dir);
+    } catch (e) {
+        return res.status(500).type('html').send(
+            '<!doctype html><meta charset="utf-8"><p>Report error.</p>');
+    }
+    if (!found.ok || !found.exists) {
+        return res.status(404).type('html').send(
+            '<!doctype html><meta charset="utf-8">'
+            + '<p>No structures report yet. Run MACE first; the file appears in '
+            + 'the output directory when the run finishes.</p>');
+    }
+    // The viewer is a standalone page: it loads three.js from unpkg, which the
+    // panel-wide CSP forbids. Allow the CDN for THIS document only (the panel
+    // itself keeps `default-src 'self'`). Everything else is unchanged, and the
+    // page is the operator's own generated report.
+    res.setHeader('Content-Security-Policy',
+        'default-src \'self\'; script-src \'self\' \'unsafe-inline\' '
+        + 'https://unpkg.com; style-src \'self\' \'unsafe-inline\'; '
+        + 'img-src \'self\' data: blob:; connect-src \'self\' '
+        + 'https://unpkg.com; frame-ancestors \'none\'; base-uri \'none\'');
+    res.setHeader('Cache-Control', 'no-store');
+    res.sendFile(found.file);
 }
 
 // ==================== legacy handlers ====================

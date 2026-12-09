@@ -1244,6 +1244,14 @@ python3 mace_pipeline/run_mace.py --skip-train --model path/to.model
 
 Results are in `mace_output/`: `*_train.xyz`, `*_best_n*.xyz`, `structures.html`.
 
+The same report opens from the panel: the **MACE** tab shows an **Open
+structures** link as soon as the file exists (`GET /mace/report?dir=...`, behind
+the panel session, directory taken from the "Output directory" field). The panel
+serves only the `html_name` file from `mace_pipeline/config.json` and only
+inside the project: an arbitrary path from the browser is not read. The viewer
+loads three.js from `unpkg.com`, so the interactive 3D scene needs the internet;
+`mace_output/structures.html` stays on disk as before.
+
 **By default it works without the internet.** The image contains the pretrained
 **MACE-MP-0 (small)** - `/opt/mace-models/mace-mp-0-small.model`, 32.6 MB, a universal
 model for all elements (Materials Project, ~89 elements; a separate "copper" model is

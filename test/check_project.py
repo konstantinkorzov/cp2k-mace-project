@@ -288,7 +288,8 @@ def step_offline_tests():
     # Node-only checks: a zombie must not look alive to the panel (its Stop
     # button cannot kill one), and the page must keep escaping names/URLs that
     # come from other nodes.
-    node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js")
+    node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js",
+                  "test_mace_report.js")
     if not shutil.which("node"):
         for name in node_tests:
             step(name, "SKIP", "node not found")
