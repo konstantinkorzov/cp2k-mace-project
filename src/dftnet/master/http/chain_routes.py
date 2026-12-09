@@ -5,6 +5,7 @@ Read-only except /chain/announce, which only starts the single-flight sync threa
 limits, the announce cooldown - stays in main and arrives through ChainContext.
 """
 
+import json
 import os
 import re
 import time
@@ -166,9 +167,12 @@ def utxo_snapshot(seq: int = 0, request: Request = None):  # type: ignore[assign
         raise HTTPException(status_code=404 if "no block" in reason
                             or "empty" in reason else 409, detail=reason)
     if request is not None:
-        # The answer is also capped in BYTES, not only in requests per minute:
-        # a 100k-entry set is tens of MB (audit 2026-12-08, H-2).
-        size = int(out.get("count") or 0) * 400
+        # The answer is capped in BYTES, not only in requests per minute: a
+        # 100k-entry set is tens of MB (audit 2026-12-08, H-2). The size is the
+        # ACTUAL serialized document, not `count * 400`: a policy may be up to
+        # 4 KiB, so the old estimate undercharged a response up to ~10x (audit
+        # 2026-12-09, L-01).
+        size = len(json.dumps(out, ensure_ascii=False).encode("utf-8"))
         if not _CTX.bytes_rate_ok("utxo", _CTX.client_ip(request), size):
             raise HTTPException(status_code=429,
                                 detail=_CTX.tr("too many UTXO bytes per minute"))

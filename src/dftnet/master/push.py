@@ -229,18 +229,30 @@ class PushSync:
         blobs_dir = chain_mod.blobs_dir(self.cfg["output_dir"])
         os.makedirs(blobs_dir, exist_ok=True)
         path = os.path.join(blobs_dir, f"{sha}.wfn")
-        tmp = path + ".push"
+        # The state is NOT published before the block passes the receiver's
+        # checks: a rejected push used to leave up to 6 MiB in blobs/ until the
+        # 1800 s orphan sweep, which any address could repeat (audit 2026-12-09,
+        # H-02). It lives in a private temp file until acceptance, then becomes
+        # `blobs/<sha>.wfn` atomically; on every refusal it is deleted now.
+        tmp = f"{path}.push-{os.getpid()}"
         try:
             with open(tmp, "wb") as f:
                 f.write(state_bytes)
-            os.replace(tmp, path)
         except OSError as e:
             return {"ok": False, "height": local,
                     "reason": f"cannot store the state: {e}"}
+
+        def _drop_push_state() -> None:
+            try:
+                os.remove(tmp)
+            except OSError as e:
+                log.event(f"[Push] cannot remove the rejected state {tmp}: {e}",
+                          event="push.state_cleanup_failed", level="warn")
+
         peer = self._peer_label(client_ip)
 
         def _local_blob(_peer, want_sha, _n_atoms):
-            return path if str(want_sha) == sha else None
+            return tmp if str(want_sha) == sha else None
 
         wiring = dataclasses.replace(self.peer_wiring(), fetch_blob=_local_blob)
         self.busy.set()
@@ -248,11 +260,14 @@ class PushSync:
             ok, problems = wiring.accept(peer, seq, head, block_bytes,
                                          verify_dft=False)
         except self.verify_busy:
+            _drop_push_state()
             return {"ok": False, "height": local,
                     "reason": "busy verifying another block"}
         except self.budget_error as e:
+            _drop_push_state()
             return {"ok": False, "height": local, "reason": str(e)}
         except Exception as e:  # noqa: BLE001
+            _drop_push_state()
             log.event(f"[Push] ! verification of {seq} from {peer}: {e}",
                       event="push.verify_error", level="warn", peer=peer, seq=seq)
             return {"ok": False, "height": local,
@@ -260,7 +275,18 @@ class PushSync:
         finally:
             self.busy.clear()
         if not ok:
+            _drop_push_state()
             return {"ok": False, "height": local, "reason": "; ".join(problems)}
+        try:
+            os.replace(tmp, path)
+        except OSError as e:
+            _drop_push_state()
+            log.event(f"[Push] {peer}: block {seq} written but the state was not "
+                      f"published: {e}", event="push.state_publish_failed",
+                      level="error", peer=peer, seq=seq)
+            return {"ok": False, "height": local,
+                    "reason": f"cannot publish the state: {e}"}
+        wiring.blobs.mark_used(header.get("state_path"))
         log.event(f"[Push] {peer}: block {seq} verified and written",
                   event="push.applied", peer=peer, seq=seq)
         if height:

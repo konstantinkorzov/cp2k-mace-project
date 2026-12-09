@@ -25,8 +25,10 @@ state stays valid while the next block is applied.
 
 A proof is the list of steps from the root to the leaf (ext bits, branch
 siblings, leaf suffix); the verifier replays the key bits, rebuilds the hashes
-bottom-up and compares the root. Inclusion and non-inclusion are both decidable:
-a missing key ends at an extension/leaf that does not match.
+bottom-up and compares the root. The trie decides both inclusion and
+non-inclusion (a missing key ends at an extension/leaf that does not match);
+the public API (`utxo_commit.proof`) serves INCLUSION only - a missing key is
+answered with 404, there is no non-inclusion proof endpoint.
 """
 
 import hashlib

@@ -144,3 +144,24 @@ python3 test/check_project.py --no-cp2k
 
 The audit assignment, report format and the requirement that the report is
 written in Russian: [AUDIT_PROMPT.md](AUDIT_PROMPT.md).
+
+
+## Audit 2026-12-09 (HEAD `10b59c0`): index in snapshots, push state, structural-lie rollback
+
+Second independent pass. Repros: `audit-repro-2026-12-09.zip`; regression:
+`test/test_audit_repro.py::audit_20261209` (14 checks). Findings: 3 High,
+1 Medium, 1 Low, 3 Info.
+
+| ID | Sev | Finding | State |
+|---|---|---|---|
+| H-01 | High | `_utxo_at` called a non-existent `chain_index.utxo_set`; the `AttributeError` was swallowed, so every `/utxo/snapshot|proof` re-read all block zips (O(chain)) - a regression of H-2 | **fixed**: the index is read through `chain_index.utxo_view(...).items()`, files are the fallback only. Regression: with a populated index and `utxo_set_files` forbidden, snapshot and proof still work |
+| H-02 | High | push wrote the state into `blobs/` BEFORE the block check; on refusal `schedule_delete` was not called - up to 6 MiB per request for 1800 s (~21.6 GiB from one IP) | **fixed**: the state goes to a private temp `.push-<pid>` and is published with `os.replace` only after acceptance; every refusal deletes it at once. Regression: a refused push leaves neither `.wfn` nor temp |
+| H-03 | High | a structurally valid but physically forged block became the head; `head_verified=false`, `/get-task` answered "busy" forever, no automatic rollback | **fixed**: on a PROVEN mismatch (not busy/blob/timeout) the lazy verifier drops the unverified tail back to the last CP2K-verified head (at most once a minute); tasks resume. If the block cannot be tried at all (no peer serves its state), the tail is dropped after 12 attempts (~1 h). Structural acceptance itself stays deliberate: the head may be unverified until the first CP2K run, and tasks pause meanwhile. Regressions: transient reasons are not lies; a mismatch rolls back both via `_verify` and directly; the transient grace |
+| M-01 | Medium | `proof` took the record from the index without checking the root: a corrupted `policy` was returned with `ok:true` and failed `verify_proof` | **fixed**: the record is checked against the path/root; on mismatch it comes from the files, otherwise the answer is refused. Regression: a corrupted index policy never reaches the proof |
+| L-01 | Low | the snapshot byte budget was `count * 400`; responses with large `policy` values were undercharged up to ~10x | **fixed**: the actual `json.dumps(snapshot)` length is charged. Regression compares the charge with the serialized size |
+| I-01 | Info | the trie docstring promised a non-inclusion proof; the API serves inclusion only (404) | **fixed in the docs**: the trie decides absence too, the public API serves inclusion only |
+| I-02 | Info | `AUDIT.md`/THREAT_MODEL called H-2 fixed while the index was unused | **fixed** with H-01; the THREAT_MODEL rows are updated |
+| I-03 | Info | no regression covered `_utxo_at` through the index | H-01/M-01/L-01 checks were added to `test_audit_repro.py` |
+
+Regression: `test_audit_repro.py` 81/81, `test_zero_trust` 1114/1114,
+`check_project --no-cp2k` PASS=40 FAIL=0, mypy 55 <= 55.

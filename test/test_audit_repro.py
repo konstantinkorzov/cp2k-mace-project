@@ -1152,8 +1152,272 @@ def audit_20261208():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def audit_20261209():
+    """Regressions for the external audit of 2026-12-09 (HEAD 10b59c0)."""
+    print("\n--- audit 2026-12-09: index fast path, push state, lazy fallback, "
+          "proof entry, snapshot bytes ---")
+    import hashlib
+    import io
+    import json
+    import threading
+    import zipfile
+
+    from dftnet.chain import files_views, utxo_commit
+    from dftnet.master import lazy_verify, push as push_mod
+
+    tmp = tempfile.mkdtemp(prefix="audit_1209_")
+    element = "Cu"
+
+    def build(directory, count):
+        os.makedirs(directory, exist_ok=True)
+        for seq in range(1, count + 1):
+            state = f"state-{seq}".encode()
+            sha = hashlib.sha256(state).hexdigest()
+            prev = (chain.ZERO_HASH if seq == 1 else
+                    chain.list_blocks(directory)[-1]["block_id"])
+            hdr = {"prev_id": prev, "nonce": seq, "n_atoms": 2,
+                   "dim": consensus.dim_for_height(seq - 1),
+                   "atom_diameter": 2.56, "system": element,
+                   "composition": {element: 1}}
+            dft = {"energy_ev": -1.0,
+                   "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+                   "geometry": chain.expected_geometry(hdr).tolist(),
+                   "species": [element, element]}
+            chain.write_block(
+                directory, element, 2, sha, f"blobs/{sha}.wfn",
+                [chain.make_coinbase_outputs(
+                    seq, [{"value": chain.COINBASE_VALUE,
+                           "policy": {"type": "p2pkh",
+                                      "address": "dft1" + "q" * 59}}])],
+                cp2k_version="audit", cp2k_build="",
+                cp2k_params=dict(consensus.CP2K_PROFILE), dft=dft,
+                nonce=seq, atom_diameter=2.56, composition={element: 1})
+        return directory
+
+    try:
+        # H-01: a populated index is the fast path; a file replay is the
+        # fallback and must not run for a read-only snapshot/proof.
+        d = build(os.path.join(tmp, "h01", element), 3)
+        chain.utxo_set(d)                       # fill/sync the index
+        real_files = files_views.utxo_set_files
+
+        def _no_files(*_a, **_k):
+            raise RuntimeError("files replay must not run")
+
+        files_views.utxo_set_files = _no_files
+        try:
+            snap = chain.snapshot(d, 3)
+            key = snap.get("entries", [{}])[0].get("key", "")
+            prf = chain.proof(d, 3, key) if key else {"ok": False}
+        finally:
+            files_views.utxo_set_files = real_files
+        check("H-01: snapshot uses the index, not a files replay",
+              snap.get("ok") and snap.get("count") == 3, snap.get("reason"))
+        check("H-01: proof uses the index too", prf.get("ok"), prf.get("reason"))
+
+        # M-01: a corrupted policy column (count/sum unchanged) must not be
+        # served as a proof entry; the files are the independent source.
+        d = build(os.path.join(tmp, "m01", element), 2)
+        snap = chain.snapshot(d, 2)
+        key = snap["entries"][0]["key"]
+        con = chain.index._connect(d)
+        try:
+            with con:
+                con.execute("UPDATE utxo SET policy=? WHERE txid=? AND vout=?",
+                            (json.dumps({"type": "p2pkh",
+                                         "address": "dft1" + "p" * 59}),
+                             *key.rsplit(":", 1)[0:1], int(key.rsplit(":", 1)[1])))
+        finally:
+            con.close()
+        prf = chain.proof(d, 2, key)
+        ok_proof = bool(prf.get("ok")) and chain.verify_proof(
+            key, prf.get("entry") or {}, prf.get("path") or [],
+            prf.get("utxo_root") or "")
+        check("M-01: a proof never carries an index record its root rejects",
+              ok_proof, prf.get("reason") or prf.get("entry"))
+
+        # H-02: a rejected push leaves no state blob and no temp file.
+        d = build(os.path.join(tmp, "h02", element), 1)
+        head = chain.list_blocks(d)[-1]["block_id"]
+        state = b"S" * (1024 * 1024)
+        sha = hashlib.sha256(state).hexdigest()
+        hdr = {"version": consensus.BLOCK_VERSION, "seq": 2, "system": element,
+               "prev_id": head, "n_atoms": 2000,  # off the schedule: refused
+               "state_sha256": sha, "state_path": f"blobs/{sha}.wfn",
+               "dft_sha256": "0" * 64, "tx_root": "0" * 64,
+               "utxo_root": "0" * 64, "block_id": "0" * 64,
+               "atom_diameter": "2.560", "composition": {element: 1}}
+        inner = io.BytesIO()
+        with zipfile.ZipFile(inner, "w") as z:
+            z.writestr("header.json", json.dumps(hdr))
+            z.writestr("dft.json", "{}")
+        bundle = push_mod.build_bundle(inner.getvalue(), state)
+
+        class _CtxBlobs:
+            def mark_used(self, rel):
+                pass
+
+            def schedule_delete(self, rel):
+                pass
+
+        from dataclasses import dataclass
+
+        @dataclass
+        class _Wiring:
+            fetch_blob: object
+            blobs: object
+
+            def accept(self, *_a, **_k):
+                return False, ["n_atoms 2000 != schedule 2 (test refusal)"]
+
+        ps = push_mod.PushSync(
+            cfg={"output_dir": d, "element": element, "peers": []},
+            client=lambda: None, local_head=lambda: (1, head),
+            peer_wiring=lambda: _Wiring(None, _CtxBlobs()),
+            busy=threading.Event(),
+            verify_busy=RuntimeError, budget_error=RuntimeError,
+            prune_mempool=lambda *a: None, sync_stage=lambda *a: None,
+            block_max_bytes=lambda: 8 << 20)
+        res = ps.push_block(2, bundle, "203.0.113.7", height=0)
+        blobs_dir = chain.blobs_dir(d)
+        leftovers = [n for n in os.listdir(blobs_dir) if n.endswith(".wfn")
+                     or ".push-" in n] if os.path.isdir(blobs_dir) else []
+        check("H-02: a rejected push is refused",
+              not res.get("ok"), res)
+        check("H-02: a rejected push leaves no state behind",
+              leftovers == [], leftovers)
+
+        # H-03: a proven lie at the head rolls the chain back to the last
+        # verified block, so task issuing resumes.
+        d = build(os.path.join(tmp, "h03", element), 2)
+        blocks = chain.list_blocks(d)
+        verified_id = blocks[0]["block_id"]
+
+        class _Status:
+            def is_verified(self, seq, block_id=None):
+                return int(seq) == 1 and block_id == verified_id
+
+            def mark(self, *a, **k):
+                pass
+
+        cfg = {"output_dir": d, "dft_status": _Status(), "peers": []}
+        verifier = lazy_verify.LazyVerifier(cfg, chain, lambda: None)
+        check("H-03: a transient refusal is not a lie",
+              verifier._proven_lie(["busy: all slots"]) is False
+              and verifier._proven_lie(["peer did not give blob abc"]) is False)
+        check("H-03: a recomputation mismatch is a proven lie",
+              verifier._proven_lie(["energy differs by 1e6 eV"]) is True)
+        recovered = verifier._recover(2, "energy differs")
+        head_after = chain.list_blocks(d)[-1]
+        check("H-03: the unverified tail is dropped",
+              recovered and head_after["seq"] == 1
+              and head_after["block_id"] == verified_id, head_after["seq"])
+        check("H-03: the head is verified again", cfg["dft_status"].is_verified(
+            1, head_after["block_id"]))
+        check("H-03: recovery is rate limited",
+              verifier._recover(2, "again") is False)
+
+        # The hook inside _verify: a failed recomputation at the head triggers
+        # the same rollback without an operator.
+        d = build(os.path.join(tmp, "h03b", element), 2)
+        blocks = chain.list_blocks(d)
+        verified_id = blocks[0]["block_id"]
+
+        class _Status2:
+            def is_verified(self, seq, block_id=None):
+                return int(seq) == 1 and block_id == verified_id
+
+            def mark(self, *a, **k):
+                pass
+
+        class _Wiring2:
+            def accept(self, *_a, **_k):
+                return False, ["energy differs: claimed -123456 eV"]
+
+        verifier2 = lazy_verify.LazyVerifier(
+            {"output_dir": d, "dft_status": _Status2(), "peers": []},
+            chain, lambda: _Wiring2())
+        verifier2._verify(2, blocks)
+        check("H-03: a failed verification triggers the rollback",
+              chain.list_blocks(d)[-1]["seq"] == 1)
+
+        # A head that never gets its blob is not a proven lie, but it must not
+        # pause the node forever either: after MAX_TRANSIENT_TRIES the tail is
+        # dropped as well.
+        d = build(os.path.join(tmp, "h03c", element), 2)
+        blocks = chain.list_blocks(d)
+        verified_id = blocks[0]["block_id"]
+
+        class _Status3:
+            def is_verified(self, seq, block_id=None):
+                return int(seq) == 1 and block_id == verified_id
+
+            def mark(self, *a, **k):
+                pass
+
+        class _Wiring3:
+            def accept(self, *_a, **_k):
+                return False, ["peer did not give blob abc"]
+
+        verifier3 = lazy_verify.LazyVerifier(
+            {"output_dir": d, "dft_status": _Status3(), "peers": []},
+            chain, lambda: _Wiring3())
+        for _ in range(lazy_verify.LazyVerifier.MAX_TRANSIENT_TRIES - 1):
+            verifier3._verify(2, blocks)
+        check("H-03: a missing blob is tolerated for a while",
+              chain.list_blocks(d)[-1]["seq"] == 2)
+        verifier3._verify(2, blocks)
+        check("H-03: after the transient grace the tail is dropped",
+              chain.list_blocks(d)[-1]["seq"] == 1)
+
+        # L-01: the snapshot byte budget is the real serialized size, not
+        # count * 400 (a 4 KiB policy undercharged ~10x).
+        d = build(os.path.join(tmp, "l01", element), 1)
+        from dftnet.master.http import chain_routes
+        charged = []
+
+        class _RouteCtx:
+            cfg = {"output_dir": d}
+
+            class chain:
+                snapshot = staticmethod(chain.snapshot)
+
+            def client_ip(self, request):
+                return "198.51.100.1"
+
+            def read_per_min(self):
+                return 120
+
+            def ip_rate_ok(self, *a):
+                return True
+
+            def bytes_rate_ok(self, kind, ip, size):
+                charged.append(size)
+                return True
+
+            def tr(self, text):
+                return text
+
+            def trf(self, text, **kw):
+                return text.format(**kw)
+
+        old = chain_routes._CTX
+        chain_routes._CTX = _RouteCtx()
+        try:
+            out = chain_routes.utxo_snapshot(seq=1, request=object())
+        finally:
+            chain_routes._CTX = old
+        real = len(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+        check("L-01: the charged snapshot size is the serialized size",
+              charged and charged[0] == real, (charged, real))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     relax()
+    tmp = tempfile.mkdtemp(prefix="audit_repro_")
+
     tmp = tempfile.mkdtemp(prefix="audit_repro_")
     try:
         policies(tmp)
@@ -1167,6 +1431,7 @@ def main():
     audit_20261205()
     audit_20261206()
     audit_20261208()
+    audit_20261209()
     passed = sum(RESULTS)
     print("\n" + "=" * 60)
     print(f"TOTAL: {passed}/{len(RESULTS)} checks passed")

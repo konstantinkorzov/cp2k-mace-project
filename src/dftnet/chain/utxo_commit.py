@@ -196,7 +196,15 @@ def _utxo_at(element_dir: str, header: dict) -> dict:
     wanted = int(header.get("seq") or 0)
     claimed = str(header.get("utxo_root") or "")
     try:
-        utxo = chain_index.utxo_set(element_dir, before_seq=wanted + 1)
+        # The index view, not a files replay: `chain_index` has no `utxo_set`
+        # (that name lives in `chain.queries`). This call used to raise
+        # AttributeError, which was swallowed, so EVERY snapshot/proof fell
+        # back to reading all block zips (audit 2026-12-09, H-01).
+        view = chain_index.utxo_view(element_dir, before_seq=wanted + 1)
+        try:
+            utxo = dict(view.items())
+        finally:
+            view.close()
     except Exception:  # noqa: BLE001 - a broken index falls back to the files
         utxo = {}
     if root_of(utxo) != claimed:
@@ -278,10 +286,27 @@ def proof(element_dir: str, seq: int | None, key_text_value: str) -> dict:
         return {"ok": False, "seq": int(header.get("seq") or 0),
                 "reason": "no such unspent output at this height"}
     entry = _entry_for(element_dir, header, parsed)
+    doc_entry = entry_doc(parsed, entry)
+    if not utxo_trie.verify_path(key_text(parsed), doc_entry,
+                                 found["path"], claimed):
+        # The derived index disagrees with the leaf the commitment commits to
+        # (a corrupted policy/address column does not change count/sum, so the
+        # index is not rebuilt). Take the record from the same independent
+        # FILES the trie fell back to; never serve a record the root rejects
+        # (audit 2026-12-09, M-01).
+        files = files_views.utxo_set_files(
+            element_dir, before_seq=int(header.get("seq") or 0) + 1)
+        entry = files.get(parsed, {})
+        doc_entry = entry_doc(parsed, entry)
+        if not utxo_trie.verify_path(key_text(parsed), doc_entry,
+                                     found["path"], claimed):
+            return {"ok": False, "seq": int(header.get("seq") or 0),
+                    "reason": "the local UTXO index does not match the "
+                              "commitment; rebuild the index"}
     return {"ok": True, "seq": int(header.get("seq") or 0),
             "block_id": str(header.get("block_id") or ""),
             "utxo_root": claimed, "key": found["key"],
-            "entry": entry_doc(parsed, entry), "count": trie.count,
+            "entry": doc_entry, "count": trie.count,
             "path": found["path"]}
 
 

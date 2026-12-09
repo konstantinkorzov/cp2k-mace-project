@@ -21,6 +21,16 @@ from ..core import log
 
 class LazyVerifier:
     RECENT_WINDOW = 30
+    # A proven unverifiable block at/above the first unverified height drops the
+    # whole structural tail back to the last CP2K-verified block. At most once a
+    # minute: a peer that keeps re-pushing the same lie must not turn the node
+    # into a rollback loop.
+    RECOVER_MIN_SEC = 60
+    # A block that cannot even be TRIED (the peer never serves its state, all
+    # attempts busy) is not a proven lie, but it must not pause the node
+    # forever either: after this many attempts (~1 h at the 300 s backoff) the
+    # unverified tail is dropped as well, and a real chain can be fetched.
+    MAX_TRANSIENT_TRIES = 12
 
     def __init__(self, cfg: dict, chain, wiring, *, peers=None,
                  interval: int = 10, backoff_sec: int = 300) -> None:
@@ -36,6 +46,8 @@ class LazyVerifier:
         self._lock = threading.Lock()
         self._next_try: dict[int, float] = {}
         self._random_tried: set[int] = set()
+        self._transient_tries: dict[int, int] = {}
+        self._last_recover = 0.0
 
     def wake(self) -> None:
         """Start the verifier thread (or wake it) without blocking the caller."""
@@ -135,6 +147,7 @@ class LazyVerifier:
                            for w in why):
                     break
         if ok:
+            self._transient_tries.pop(seq, None)
             status.mark(seq, block.get("block_id"), True, source=source)
             log.event(f"[Verify] block {seq}: DFT verified",
                       event="verify.block_ok", seq=seq)
@@ -146,6 +159,74 @@ class LazyVerifier:
         log.event(f"[Verify] block {seq}: not verified ({text})",
                   event="verify.block_failed", level="warn", seq=seq,
                   reason=text)
+        # A PROVEN lie (not a missing blob, busy slot or timeout) must not
+        # freeze the node: the structural block used to stay the canonical head
+        # forever, `head_verified` false, so /get-task answered "busy" until an
+        # operator stepped in (audit 2026-12-09, H-03). Drop the unverified tail
+        # to the last block this node actually recomputed; the sync layer then
+        # fetches a real chain.
+        if self._proven_lie(why):
+            self._recover(seq, text)
+            return
+        tries = self._transient_tries.get(seq, 0) + 1
+        self._transient_tries[seq] = tries
+        if tries >= self.MAX_TRANSIENT_TRIES:
+            self._recover(seq, f"{text} (no verdict after {tries} attempts)")
+
+    @staticmethod
+    def _proven_lie(why) -> bool:
+        """Is the refusal a verdict on the block, not a local/transient miss?"""
+        text = " | ".join(str(w) for w in why or []).lower()
+        transient = ("peer did not give blob", "busy", "budget", "timeout",
+                     "timed out", "no peer")
+        return not any(word in text for word in transient)
+
+    def _recover(self, failed_seq: int, text: str) -> bool:
+        """Roll the chain back to the last CP2K-verified block (bounded).
+
+        Only the UNVERIFIED tail is dropped: a block below the first unverified
+        height that now fails is local corruption of a block this node verified
+        before, and truncating around it would discard good work. The removed
+        blocks go to orphan/ (rebuilding the index is derived), so an honest
+        chain can be re-fetched.
+        """
+        now = time.time()
+        if now - self._last_recover < self.RECOVER_MIN_SEC:
+            return False
+        status = self.status
+        try:
+            blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+        except Exception as e:  # noqa: BLE001 - a verdict, not a crash
+            log.event(f"[Verify] ! recovery: cannot list the chain ({e})",
+                      event="verify.rollback_failed", level="error")
+            return False
+        lowest = None
+        for b in blocks:
+            if not status.is_verified(int(b["seq"]), b.get("block_id")):
+                lowest = int(b["seq"])
+                break
+        if lowest is None or int(failed_seq) < lowest or lowest <= 1:
+            return False
+        keep = lowest - 1
+        try:
+            removed, _txs = chain_mod.truncate_chain(
+                self.cfg["output_dir"], keep)
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Verify] ! rollback to {keep} failed: {e}",
+                      event="verify.rollback_failed", level="error",
+                      kept=keep)
+            return False
+        if not removed:
+            return False
+        self._last_recover = now
+        self._transient_tries.pop(int(failed_seq), None)
+        log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
+                  f"dropped {len(removed)} unverified block(s), head back to "
+                  f"{keep} (last verified); tasks resume",
+                  event="verify.rollback", level="error", seq=failed_seq,
+                  kept=keep, dropped=len(removed))
+        return True
+
 
 
 _APP: "LazyVerifier | None" = None

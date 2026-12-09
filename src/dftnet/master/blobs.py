@@ -6,6 +6,10 @@ deleting, because a parallel sync may be about to reference it. Files nobody
 ever referenced and that are older than orphan_sec are garbage from a rejected
 block - without this sweep one peer burns the disk (audit 15, H-01).
 
+A push keeps its state in a private temp file and publishes it only after the
+block is accepted, so a refused push leaves nothing for this sweep (audit
+2026-12-09, H-02).
+
 The directory and the limits are passed on every call; the object only keeps
 the bookkeeping (the very same set/dict objects are aliased in main.py).
 """
