@@ -32,7 +32,7 @@ import requests
 
 from ..core import cli, identity
 from ..core.paths import project_root
-from ..protocol import consensus
+from ..protocol import consensus, crypto
 from ..wallet import store as wallet_store
 from . import client, cp2k_verify
 from . import cp2k as cp2k_runner
@@ -564,8 +564,12 @@ def main():
                         help="worker settings file (default: src/worker.json); "
                              "the master's config.json is never read")
     parser.add_argument("--wallet", type=str, default=None,
-                        help="wallet name (otherwise WORKER_WALLET); wallets are created "
-                             "explicitly: wallet.py create --name NAME")
+                        help="legacy: wallet name (otherwise WORKER_WALLET); the "
+                             "worker proves it owns the payout address. Prefer "
+                             "--reward-address")
+    parser.add_argument("--reward-address", type=str, default=None,
+                        help="payable dft1... address the block reward goes to "
+                             "(otherwise WORKER_REWARD_ADDRESS); no wallet is used")
     parser.add_argument("--master", action="append", default=None,
                         help="master URL (several allowed); the first one is the main")
     parser.add_argument("--verbose", dest="verbose", action="store_true", default=None,
@@ -613,34 +617,15 @@ def main():
     # Logs are central (outside the chain results): logs/workers/<id>.log.
     log_dir = os.path.join(PROJECT_ROOT, "logs", "workers")
 
-    # A wallet is a self-contained entity: it is not "the worker's" and is not
-    # created on the fly. The worker opens a wallet by name and password (the same
-    # results/keys.db). The process name below is only a label for logs and the panel.
-    # The name is the node's identity: the node key lives in
-    # results/node/worker-<name>.json, so a restart under the same name keeps it
-    # (and reconnects to its own worker_id), while two names are two workers even
-    # on one wallet. The panel always passes a name; a CLI run without --name gets
-    # a random one and therefore a new identity on every start.
     worker_name = args.name or identity.new_worker_name()
     if args.name is None:
         print(f"worker name {worker_name} is random: pass --name to keep this "
               f"worker's identity across restarts")
-    conn = wallet_store.open_db(os.path.join(results_root, "keys.db"))
-    try:
-        wallet = wallet_store.open_wallet(
-            conn, args.wallet or os.environ.get("WORKER_WALLET"),
-            _worker_password())
-    except wallet_store.WalletError as e:
-        print(f"FAIL {e}")
-        sys.exit(2)
-
-    key = wallet.latest_key()
-    pubkey_hash = key["address"]
-    public_key = key["public_key"]
 
     # Transport encryption: the node key is the worker's own (transport.identity),
-    # not a wallet key - so the wallet can be changed without breaking trust.
-    # The master key is remembered on first contact (results/worker_trust.json).
+    # not a wallet key. In the pool mode the same key signs the registration
+    # nonce, so it is loaded before the payout decision.
+    node_seed = None
     try:
         from ..transport import identity as node_identity
         from ..transport.client import SecureClient
@@ -651,6 +636,38 @@ def main():
     except Exception as e:  # noqa: BLE001
         print(f"WARN transport encryption unavailable ({e}); a master will answer 426 over the network")
         client.CLIENT = None
+
+    # Payout: a reward ADDRESS by default (pool style), or the legacy wallet.
+    reward = (args.reward_address or os.environ.get("WORKER_REWARD_ADDRESS")
+              or "").strip()
+    wallet_name = args.wallet or os.environ.get("WORKER_WALLET")
+    wallet = None
+    if reward:
+        if not crypto.address_is_valid(reward):
+            print(f"FAIL reward address {reward!r} is not a payable dft1... address")
+            sys.exit(2)
+        if node_seed is None:
+            print("FAIL the node identity is unavailable - cannot sign the registration")
+            sys.exit(2)
+        from ..transport import secure as transport_secure
+        ed_seed = transport_secure.node_ed_seed(node_seed)
+        pubkey_hash = reward
+        public_key = crypto.public_key_from_seed(ed_seed).hex()
+        client.PAYOUT_SIGNER = lambda msg: crypto.sign(ed_seed, msg)
+    elif wallet_name:
+        conn = wallet_store.open_db(os.path.join(results_root, "keys.db"))
+        try:
+            wallet = wallet_store.open_wallet(conn, wallet_name, _worker_password())
+        except wallet_store.WalletError as e:
+            print(f"FAIL {e}")
+            sys.exit(2)
+        key = wallet.latest_key()
+        pubkey_hash = key["address"]
+        public_key = key["public_key"]
+    else:
+        print("FAIL a worker needs a reward address: --reward-address "
+              "(or WORKER_REWARD_ADDRESS). The legacy --wallet still works.")
+        sys.exit(2)
 
     # Registration is blocking (the worker does not start "into the void"), but
     # is not tied to the first address: a live master is searched in the whole list.
@@ -667,8 +684,12 @@ def main():
     logger = setup_logger(worker_id, log_dir)
     logger.info(f"Worker {worker_id} registered (name={worker_name}, "
                 f"address={pubkey_hash[:16]}...). Logs: {log_dir}/{worker_id}.log")
-    logger.info(f"Wallet '{wallet.name}': {len(wallet.keys())} address(es), "
-                f"rewards go to {key['address'][:16]}...")
+    if wallet is not None:
+        logger.info(f"Wallet '{wallet.name}': {len(wallet.keys())} address(es), "
+                    f"rewards go to {key['address'][:16]}...")
+    else:
+        logger.info(f"Reward address {pubkey_hash}; node key {public_key[:16]}... "
+                    f"(no wallet involved)")
     if len(masters) > 1:
         logger.info(f"Masters in the list: {len(masters)} - taking work from any: "
                     + ", ".join(masters))

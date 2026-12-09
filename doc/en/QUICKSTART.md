@@ -131,39 +131,38 @@ Proceed". User `admin`, password from 3.1.
 
 ### 3.3. First run in the panel, step by step
 
-1. **Wallet** tab -> name `master`, a password of your own (at least 12
-   characters) -> "Create". This wallet receives the master's half of every
-   block reward.
+1. **Reward address** (once): **Wallet** tab -> name `master`, a password of
+   your own (at least 12 characters) -> "Create" -> copy the `dft1...` address.
+   Or use any address you control. The roles never open a wallet: they only need
+   this address. The wallet is for spending the coins later.
 2. **Master** tab -> element `Cu` (default) -> leave the port empty ("auto") ->
-   "Start the master". The dialog asks for the wallet: pick `master` and type its
-   password. The first start takes **a few minutes** (isolated-atom energy and a
-   dry CP2K run); wait for `The server is ready to accept registrations` in the
-   card's log. The card then shows the height and the queue.
-3. **Wallet** tab -> name `worker`, a password of your own -> "Create". The
-   worker's rewards go to this wallet.
-4. **Workers** tab -> "Start the worker" -> in the dialog pick `worker` and type
-   its password. A second worker can be started the same way - even on the same
-   wallet: each one gets its own slot and task, and both are paid to that address.
+   "Start the master". The dialog asks for the **reward address**: paste it. No
+   wallet name and no password are asked. The first start takes **a few
+   minutes** (isolated-atom energy and a dry CP2K run); wait for `The server is
+   ready to accept registrations` in the card's log. The card then shows the
+   height and the queue.
+3. **Workers** tab -> "Start the worker" -> the dialog asks for the worker's
+   reward address (the same one is fine; then all coins go to it). A second
+   worker can be started the same way - even with the same address: each one gets
+   its own slot and task, and both are paid to that address.
 5. Watch the work: the master card (height, queue, active), the Workers tab, and
    the **Log** button on any card. An accepted result grows the height; the coins
    become available on the Wallet tab after `confirmations` blocks (`src/wallet.json`,
    5 by default).
 6. Stop: the **Stop** button on a card stops that role **and the CP2K it runs**.
-   Starting it again asks for the wallet name and password again - they are never
-   stored on disk.
+   Starting it again asks for the reward address again - no password.
 
 The wallet does not have to be open on the Wallet tab to start a role: the start
-dialog lists the existing names and preselects one. A role started outside the
-panel (for example by the container itself, see below) appears in the same list
-with the "started outside the panel" badge and can be stopped there.
+dialog asks only for a `dft1...` address (the last one used is prefilled). A role
+started outside the panel (for example by the container itself, see below)
+appears in the same list with the "started outside the panel" badge and can be
+stopped there.
 
 **Advanced.** The container can also start the roles by itself: with
-`MASTER_PASSWORD`/`WORKER_PASSWORD` in its environment (see the README, section
-"run.sh") the master and one worker start immediately, and missing wallets are
-created. The panel adopts them - they appear in the process list with the
-"started outside the panel" badge and can be stopped there - but the passwords
-then stay in the container's environment (`docker inspect` shows them), so the
-browser path above is the recommended one.
+`MASTER_REWARD_ADDRESS`/`WORKER_REWARD_ADDRESS` in its environment (see the
+README, section "run.sh") the master and one worker start immediately, without
+wallets or passwords. The panel adopts them - they appear in the process list
+with the "started outside the panel" badge and can be stopped there.
 
 ### Stop and restart the panel
 
@@ -195,32 +194,28 @@ process): open <https://127.0.0.1:8443> and sign in again.
 Optional check that the environment is healthy (inside the container):
 `python3 test/check_project.py` -> `FAIL=0`.
 
-## 4. The master wallet
+## 4. The reward address
 
-**Wallet** tab -> "Create". You may create as many wallets as you like, with any
-names: the name only tells wallets apart. In this guide the master wallet is called
-`master` and the worker wallet `worker`, so it is clear whose coins are whose.
+The roles do not use a wallet: the master and the worker need only a **payable
+address** `dft1...` that receives the block reward (like a mining pool). Take it
+from a wallet you created (**Wallet** tab -> "Create" -> copy the address) or
+from any address you control - creating a wallet is not required to start.
 
-- **Name**: `master` (in this guide; technically any).
-- **Password**: **make up your own**, at least 12 characters. Do not reuse a
-  password from the documentation: it cannot be recovered, and a short one is
-  refused.
+- **Address**: 63 characters starting with `dft1`; the panel checks the shape,
+  the master and the worker check the bech32 checksum.
+- **Wallet** is needed separately - to **spend** coins. Its password (at least
+  12 characters) cannot be recovered; a role never asks for it.
 
-The panel creates a wallet only here, with the "Create" button - starting a role
-never creates one. **When you press "Start the master", the dialog asks for the
-wallet name and its password** and passes the pair to the master (`--wallet` +
-`MASTER_PASSWORD`). The dialog lists the existing names, preselects one (the
-wallet open on the Wallet tab, otherwise the first) and hides the fields with a
-note about the directory it searched when there are no wallets at all.
+On start the master and the worker ask only for the address and pass it as
+`--reward-address`; the last used one is prefilled.
 
 Wallets are per results directory (`results/wallets/`): a second master started
-on another port gets its own `results-<port>` directory and shares the wallets of
-the first one.
+on another port gets its own `results-<port>` directory; a shared reward address
+is passed explicitly.
 
 ## 5. The master: first start and sync
 
-Start it as in **step 2** above (element, port "auto", wallet `master` and its
-password).
+Start it as in **step 2** above (element, port "auto", reward address).
 
 The first start takes **a few minutes**; the master, in order:
 
@@ -240,16 +235,16 @@ The first start takes **a few minutes**; the master, in order:
 Where to look: the master card (height, queue), its log, or from a console -
 `python3 src/master/master-cli.py status`.
 
-## 6. The worker wallet
+## 6. The worker address
 
-Create it in **step 3** above: name `worker` (in this guide; technically any), a
-password of **your own**, at least 12 characters. The worker's rewards go to this
-wallet; the start dialog asks for the same pair.
+The worker needs its own reward address (the master's address is fine; then all
+coins arrive there), or a separate one. The start dialog asks for it; no password
+is asked.
 
 ## 7. The worker
 
 **Workers** tab -> "Start the worker" (the panel passes every known address; the
-worker pings them) -> pick `worker` and type its password, as in **step 4** above.
+worker pings them) -> type the reward address.
 
 A worker is a client with no port of its own: it registers with the master and
 asks for work every 3 seconds. If the master is still syncing, the worker gets
@@ -278,21 +273,16 @@ otherwise the task returns to the queue. An accepted result becomes a block.
 ```bash
 docker exec -it cp2k-mace-cpu bash
 
-# wallets (once): any name, a password of your own, at least 12 characters
-WALLET_PASSWORD='your-password-1' python3 src/wallet/wallet.py --create master
-WALLET_PASSWORD='your-password-2' python3 src/wallet/wallet.py --create worker
-
 # master (first terminal): "The server is ready..." - workers can connect
-MASTER_PASSWORD='your-password-1' python3 src/master/main.py --port 8000 --wallet master
+python3 src/master/main.py --port 8000 --reward-address dft1...
 
 # worker (second terminal)
-WORKER_PASSWORD='your-password-2' python3 src/worker/worker.py \
-    --name worker1 --wallet worker --master http://127.0.0.1:8000
+python3 src/worker/worker.py \
+    --name worker1 --reward-address dft1... --master http://127.0.0.1:8000
 ```
 
-`your-password-1` and `your-password-2` are placeholders: replace them with your own
-(at least 12 characters). Do not copy passwords from the documentation - they cannot
-be recovered.
+`dft1...` is your address (63 characters). No wallet is needed to start; the
+legacy `--wallet`/`MASTER_PASSWORD` path still works for an existing setup.
 
 The worker may also be started first: it retries the registration until the
 master is up, and waits with "busy" while the master syncs the chain.
@@ -303,8 +293,8 @@ master is up, and waits with "busy" while the master syncs the chain.
 |---|---|
 | The panel asks for a password and there is no file | `results/webui_admin_password.txt` is written by the panel on its first start; if you set `WEBUI_ADMIN_PASSWORD`, that is the password |
 | "open a wallet on the Wallet tab first" | no longer appears: the start dialog asks for the wallet name and password |
-| In the start dialog: "the master exited right after the start ... FAIL wallet ..." | no wallet with that name, or a wrong password; the dialog stays open - fix the name/password (names are suggested) |
-| "wallet password is shorter than 12 characters" | a new wallet password is at least 12 characters |
+| In the start dialog: "the master exited right after the start ... FAIL reward address ..." | the address failed validation (a typo or the checksum); the dialog stays open - fix the address |
+| "wallet password is shorter than 12 characters" | that is the wallet for spending (Wallet tab), not a role: a new wallet password needs 12+ characters |
 | The master is silent for minutes | that is the first start: `E_iso` + a dry CP2K run; watch the master log |
 | The worker logs `No work: busy` | the master is syncing the chain: wait or point the worker at another (already synced) master |
 | `port is already allocated` | `./run.sh --port2 8002` (API) or `--port 8445` (panel) |

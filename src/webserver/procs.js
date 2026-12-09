@@ -293,6 +293,7 @@ function scanKnownProcesses() {
         const rec = {
             kind, pid, adopted: true, external: true,
             wallet: argValue(argv, '--wallet'),
+            rewardAddress: argValue(argv, '--reward-address'),
             masters: [], peers: [], startedAt: Date.now(),
         };
         if (kind === 'master') {
@@ -335,7 +336,8 @@ function saveRegistry() {
             id: rec.id, kind: rec.kind, name: rec.name, pid: rec.pid,
             port: rec.port || null, dir: rec.dir || null,
             masters: rec.masters || [], peers: rec.peers || [],
-            wallet: rec.wallet || null, verbose: rec.verbose,
+            wallet: rec.wallet || null, reward_address: rec.rewardAddress || null,
+            verbose: rec.verbose,
             args: rec.args || null, startedAt: rec.startedAt || null,
             logFile: rec.logFile || null,
         });
@@ -359,6 +361,7 @@ function restoreProcesses() {
         if (!rec || !rec.kind || !rec.id || !isAlive(rec.pid)) continue;
         if (!matchesProcess(rec.pid, rec.kind, rec)) continue;
         rec.adopted = true;
+        rec.rewardAddress = rec.rewardAddress || rec.reward_address || null;
         if (!rec.logFile) rec.logFile = path.join(LOG_DIR, rec.id + '.log');
         processes.set(rec.id, rec);
         bumpCounter(rec.id);
@@ -374,13 +377,17 @@ function restoreProcesses() {
 }
 
 async function startMaster(opts = {}) {
-    const wallet = String(opts.wallet || '').trim();
-    if (!wallet) {
-        throw new Error('no wallet selected: create one on the "Wallet" tab '
-            + 'and choose it in the "Wallet (name)" field');
+    // Pool style: the role takes a payout address, not a wallet. The address is
+    // checked here for a fast refusal; the master checks the bech32 checksum
+    // itself and exits with its own message.
+    const rewardAddress = String(opts.rewardAddress || '').trim();
+    if (!rewardAddress) {
+        throw new Error('a payable reward address is required (dft1...): '
+            + 'the master pays its block share there and needs no wallet');
     }
-    const password = String(opts.password || '');
-    if (!password) throw new Error('wallet password required');
+    if (!ADDRESS_RE.test(rewardAddress)) {
+        throw new Error('the reward address must be a dft1... address (63 characters)');
+    }
     let port = parseInt(opts.port, 10);
     const autoPort = !Number.isInteger(port) || port <= 0;
     if (autoPort) {
@@ -395,43 +402,33 @@ async function startMaster(opts = {}) {
     } else if (autoPort) {
         // "Auto" means this master in results/, not a silent second chain: a
         // second master needs its own results-<port> directory and its own
-        // explicit port, otherwise the operator gets a wallet error from a
-        // directory that was created behind his back.
+        // explicit port, otherwise the operator gets an error from a directory
+        // that was created behind his back.
         const running = [...processes.values()].find(
             (r) => r.kind === 'master' && isAlive(r.pid));
         if (running || dirBusy(path.join(ROOT, 'results'))) {
             throw new Error('a master is already running'
                 + (running && running.port ? ` on port ${running.port}` : '')
                 + ': stop it first, or set an explicit port to start a second '
-                + 'master (it gets results-<port> and shares results/wallets)');
+                + 'master');
         }
     } else {
         dir = pickDir(port);
     }
     if (!dir) dir = pickDir(port);
 
-    const walletFile = `${wallet}.wallet.json`;
-    const ownStore = fs.existsSync(path.join(dir, 'wallets', walletFile));
-    const panelStore = fs.existsSync(path.join(WALLET_DIR, walletFile));
-    if (!ownStore && !panelStore) {
-        throw new Error(`no wallet '${wallet}' in ${path.relative(ROOT, WALLET_DIR)}: `
-            + 'create it on the "Wallet" tab first');
-    }
-
     const rec = addRecord('master', opts.name || `master :${port}`);
     rec.port = port;
     rec.dir = dir;
-    rec.password = password;
+    rec.rewardAddress = rewardAddress;
 
     const args = ['src/master/main.py', '--port', String(port), '--results-dir', dir,
-        '--wallet', wallet];
-    if (!ownStore) args.push('--wallet-dir', WALLET_DIR);
+        '--reward-address', rewardAddress];
     const peers = (opts.peers || []).map((p) => String(p).trim()).filter(Boolean);
     for (const peer of peers) args.push('--peer', peer);
     rec.peers = peers;
-    rec.wallet = wallet;
 
-    start(rec, 'python3', args, { MASTER_PASSWORD: password });
+    start(rec, 'python3', args, {});
     if (await diedImmediately(rec)) {
         const tail = logTail(rec);
         processes.delete(rec.id);
@@ -458,25 +455,29 @@ async function startWorker(opts = {}) {
     const masters = (opts.masters || []).map((m) => String(m).trim()).filter(Boolean);
     if (!masters.length) throw new Error('no master addresses known');
 
-    const wallet = String(opts.wallet || '').trim();
-    if (!wallet) {
-        throw new Error('no wallet selected: create one on the "Wallet" tab '
-            + 'and choose it in the "Wallet (name)" field');
+    // Pool style: the worker only names the address it wants to be paid to; it
+    // does not open a wallet, and the registration proves its NODE key, not the
+    // address (a pool pays the address it is given).
+    const rewardAddress = String(opts.rewardAddress || '').trim();
+    if (!rewardAddress) {
+        throw new Error('a payable reward address is required (dft1...): '
+            + 'the block reward goes there, no wallet is needed');
     }
-    const password = String(opts.password || '');
-    if (!password) throw new Error('wallet password required');
+    if (!ADDRESS_RE.test(rewardAddress)) {
+        throw new Error('the reward address must be a dft1... address (63 characters)');
+    }
     const rec = addRecord('worker', name);
     rec.masters = masters;
-    rec.password = password;
+    rec.rewardAddress = rewardAddress;
 
-    const args = ['src/worker/worker.py', '--name', name, '--wallet', wallet];
+    const args = ['src/worker/worker.py', '--name', name,
+        '--reward-address', rewardAddress];
     for (const url of masters) args.push('--master', url);
     if (opts.verbose === true) args.push('--verbose');
     else if (opts.verbose === false) args.push('--no-verbose');
     rec.verbose = opts.verbose;
-    rec.wallet = wallet;
 
-    start(rec, 'python3', args, { WORKER_PASSWORD: password, WORKER_MASTERS: masters.join(',') });
+    start(rec, 'python3', args, { WORKER_MASTERS: masters.join(',') });
     if (await diedImmediately(rec)) {
         const tail = logTail(rec);
         processes.delete(rec.id);
@@ -487,6 +488,9 @@ async function startWorker(opts = {}) {
 }
 
 const ELEMENT_RE = /^[A-Za-z][A-Za-z0-9._-]{0,63}$/;
+// A payable hybrid address: bech32 dft1 + 59 data characters. The master and
+// the worker check the checksum themselves; this is only a fast panel check.
+const ADDRESS_RE = /^dft1[0-9ac-hj-np-z]{59}$/;
 
 function startMace(opts = {}) {
     const args = ['mace_pipeline/run_mace.py'];

@@ -1,8 +1,11 @@
 # src/worker - independent worker
 
-Entry point: `python3 src/worker/worker.py --name worker1 --wallet worker1
---master http://HOST:8000` (several `--master` allowed). The wallet password
-comes from `WORKER_PASSWORD` or a prompt; `--password` is not accepted.
+Entry point: `python3 src/worker/worker.py --name worker1 --reward-address dft1...
+--master http://HOST:8000` (several `--master` allowed). The worker needs only a
+payable address: it opens no wallet and asks no password. The registration
+proves its NODE key (the transport identity), not the address key - exactly like
+a mining pool that pays the address it is given. The legacy `--wallet` path
+(with `WORKER_PASSWORD`) still proves ownership of the address.
 
 Worker-local settings live in `src/worker.json` (`--config` for another file):
 CP2K command, MPI/OMP, print level, SCF limit, timeouts, data directory and

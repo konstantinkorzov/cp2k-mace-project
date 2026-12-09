@@ -22,6 +22,7 @@ from dftnet import chain as chain_mod
 from dftnet.chain import genesis as genesis_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
+from dftnet.protocol import crypto
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
 from dftnet.worker import cp2k as cp2k_runner
@@ -179,18 +180,42 @@ def check_secure_transport(ctx: StartupContext) -> None:
           f"{ctx.bind}, network workers cannot connect")
 
 
-def open_wallet(ctx: StartupContext) -> None:
-    """Master wallet: --wallet NAME + MASTER_PASSWORD (or a prompt).
+def _say(text: str) -> None:
+    """One startup line: stdout is teed to the master log by the entry point."""
+    print(text)
 
-    A wallet is a separate entity and is NOT created on the fly: only explicitly
-    (wallet.py create / the "Create" button in the panel). A typo in the name must
-    not silently create an empty wallet and divert the emission there.
+
+def configure_payout(ctx: StartupContext) -> None:
+    """Where the master's coinbase share goes: an address (default) or a wallet.
+
+    Pool style: the master needs only a payable address and does not know any
+    keys. The legacy `--wallet NAME` path still opens a wallet and uses its
+    latest address, but a node started from the panel no longer does that.
+
+    The address is checked before the chain is touched: a typo would destroy the
+    emission, and the node must fail at start, not after hours of work.
     """
+    address = (getattr(ctx.args, "reward_address", None)
+               or os.environ.get("MASTER_REWARD_ADDRESS") or "").strip()
+    wallet_name = getattr(ctx.args, "wallet", None) or os.environ.get("MASTER_WALLET")
+    if address:
+        if not crypto.address_is_valid(address):
+            _say(f"[Master] FAIL reward address {address!r} is not a payable "
+                 f"dft1... address")
+            sys.exit(2)
+        ctx.cfg["reward_address"] = address
+        ctx.cfg["wallet"] = None
+        _say(f"[Master] Reward address: {address} (no wallet is opened)")
+        return
+    if not wallet_name:
+        _say("[Master] FAIL no reward address: pass --reward-address "
+             "(or MASTER_REWARD_ADDRESS). The legacy --wallet NAME + "
+             "MASTER_PASSWORD still works.")
+        sys.exit(2)
     # A second master (results-<port>) may share one wallet store: --wallet-dir.
     wallet_dir = getattr(ctx.args, "wallet_dir", None) or ctx.cfg["wallet_dir"]
     conn = wallet_store.open_wallets(wallet_dir)
     ctx.cfg["wallet_conn"] = conn
-    wallet_name = ctx.args.wallet or os.environ.get("MASTER_WALLET")
     try:
         wallet = wallet_store.open_wallet(conn, wallet_name, ctx.password())
     except wallet_store.WalletError as e:
@@ -198,10 +223,11 @@ def open_wallet(ctx: StartupContext) -> None:
         sys.exit(2)
     ctx.cfg["wallet"] = wallet
     mkey = wallet.latest_key()
-    print(f"[Master] Wallet \"{wallet.name}\": addresses {len(wallet.keys())}, "
-          f"key #{mkey['id']}: {mkey['address']}")
-    print(f"[Master] Confirmations before the balance is available: "
-          f"{wallet_settings.confirmations()} (src/wallet.json)")
+    ctx.cfg["reward_address"] = mkey["address"]
+    _say(f"[Master] Wallet \"{wallet.name}\" (legacy mode): addresses "
+         f"{len(wallet.keys())}, key #{mkey['id']}: {mkey['address']}")
+    _say(f"[Master] Confirmations before the balance is available: "
+         f"{wallet_settings.confirmations()} (src/wallet.json)")
 
 
 def check_chain_at_startup(ctx: StartupContext) -> None:
@@ -288,8 +314,11 @@ def get_args():
     parser.add_argument("--port", type=int, default=None,
                         help="FastAPI server port (otherwise port from config.json or 8000)")
     parser.add_argument("--wallet", type=str, default=None,
-                        help="master wallet name (otherwise MASTER_WALLET); wallets "
-                             "are created explicitly: wallet.py create --name NAME")
+                        help="legacy: master wallet name (otherwise MASTER_WALLET); "
+                             "prefer --reward-address")
+    parser.add_argument("--reward-address", type=str, default=None,
+                        help="payable dft1... address the master's block reward goes "
+                             "to (otherwise MASTER_REWARD_ADDRESS); no wallet is opened")
     parser.add_argument("--peer", action="append", default=None,
                         help="URL of another master for sync (several allowed)")
     parser.add_argument("--results-dir", default=None,

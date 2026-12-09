@@ -3,8 +3,10 @@
 #
 # Everything is driven by the environment, so the same image can be a master
 # node, a worker node or both:
-#   MASTER_WALLET / MASTER_PASSWORD   start the master (wallet created if absent)
-#   WORKER_WALLET / WORKER_PASSWORD   start a worker (wallet created if absent)
+#   MASTER_REWARD_ADDRESS             start the master, paying to this address (no wallet)
+#   WORKER_REWARD_ADDRESS            start a worker, paying to this address (no wallet)
+#   MASTER_WALLET / MASTER_PASSWORD   legacy: start the master with a wallet
+#   WORKER_WALLET / WORKER_PASSWORD   legacy: start a worker with a wallet
 #   WORKER_MASTERS                    comma-separated master URLs
 #   RESULTS_DIR                       results root (default /workspace/results)
 #   MASTER_PORT / MASTER_BIND         master API (default 8000 / 0.0.0.0)
@@ -72,11 +74,20 @@ start_panel() {
 }
 
 start_master() {
+    # Pool style: an address is enough, no wallet and no password.
+    if [ -n "${MASTER_REWARD_ADDRESS:-}" ]; then
+        log "master: reward ${MASTER_REWARD_ADDRESS}, port $MASTER_PORT (log: logs/master.log)"
+        nohup python3 src/master/main.py \
+            --port "$MASTER_PORT" --results-dir "$RESULTS_DIR" \
+            --reward-address "$MASTER_REWARD_ADDRESS" >>logs/master.stdout.log 2>&1 &
+        MASTER_PID=$!
+        return 0
+    fi
     if [ -z "${MASTER_PASSWORD:-}" ]; then
         return 0
     fi
     ensure_wallet "${MASTER_WALLET:-master}" "$MASTER_PASSWORD" || return 0
-    log "master: wallet '${MASTER_WALLET:-master}', port $MASTER_PORT (log: logs/master.log)"
+    log "master: wallet '${MASTER_WALLET:-master}' (legacy), port $MASTER_PORT (log: logs/master.log)"
     # The master tees its own logs/master.log; stdout goes elsewhere so two
     # writers never share one file.
     MASTER_PASSWORD="$MASTER_PASSWORD" nohup python3 src/master/main.py \
@@ -86,10 +97,6 @@ start_master() {
 }
 
 start_worker() {
-    if [ -z "${WORKER_PASSWORD:-}" ]; then
-        return 0
-    fi
-    ensure_wallet "${WORKER_WALLET:-worker}" "$WORKER_PASSWORD" || return 0
     local masters="${WORKER_MASTERS:-http://127.0.0.1:$MASTER_PORT}"
     local args=()
     local IFS=','
@@ -97,7 +104,20 @@ start_worker() {
         [ -n "$url" ] && args+=(--master "$url")
     done
     unset IFS
-    log "worker '$WORKER_NAME': wallet '${WORKER_WALLET:-worker}' -> $masters (log: logs/worker.log)"
+    if [ -n "${WORKER_REWARD_ADDRESS:-}" ]; then
+        log "worker '$WORKER_NAME': reward ${WORKER_REWARD_ADDRESS} -> $masters (log: logs/worker.log)"
+        WORKER_MASTERS="$masters" WORKER_RESULTS_DIR="$RESULTS_DIR" \
+            nohup python3 src/worker/worker.py \
+            --name "$WORKER_NAME" --reward-address "$WORKER_REWARD_ADDRESS" \
+            "${args[@]}" >>logs/worker.log 2>&1 &
+        WORKER_PID=$!
+        return 0
+    fi
+    if [ -z "${WORKER_PASSWORD:-}" ]; then
+        return 0
+    fi
+    ensure_wallet "${WORKER_WALLET:-worker}" "$WORKER_PASSWORD" || return 0
+    log "worker '$WORKER_NAME': wallet '${WORKER_WALLET:-worker}' (legacy) -> $masters (log: logs/worker.log)"
     WORKER_PASSWORD="$WORKER_PASSWORD" WORKER_MASTERS="$masters" \
         WORKER_RESULTS_DIR="$RESULTS_DIR" nohup python3 src/worker/worker.py \
         --name "$WORKER_NAME" --wallet "${WORKER_WALLET:-worker}" \
@@ -118,7 +138,8 @@ start_master
 start_worker
 
 if [ -z "$PANEL_PID$MASTER_PID$WORKER_PID" ]; then
-    log "nothing to start: set MASTER_PASSWORD and/or WORKER_PASSWORD"
+    log "nothing to start: set MASTER_REWARD_ADDRESS and/or WORKER_REWARD_ADDRESS"
+    log "(legacy: MASTER_PASSWORD / WORKER_PASSWORD with a wallet)"
     log "the container stays alive: docker exec -it <name> bash"
 fi
 

@@ -31,10 +31,10 @@ REG_WINDOW_SEC = 60.0          # window of the per-IP registration limit
 
 
 class AddressLimit(Exception):
-    """A wallet already runs as many workers here as the policy allows."""
+    """Too many workers on one payout address."""
 
     def __init__(self, count: int, limit: int) -> None:
-        super().__init__(f"wallet already runs {count} workers (limit {limit})")
+        super().__init__(f"address already runs {count} workers (limit {limit})")
         self.count = count
         self.limit = limit
 
@@ -397,12 +397,19 @@ class RegistrationProof:
         return nonce
 
     def verify(self, nonce, public_key, pubkey_hash, signature,
-               pq_public_key=None) -> str | None:
-        """None when the key is proven; otherwise the refusal reason.
+               pq_public_key=None, proven: bool = True) -> str | None:
+        """None when the registration is proven; otherwise the refusal reason.
 
-        The payout address commits to BOTH keys, so it is proven only with the
-        ML-DSA-65 half as well (`pq_public_key`): the Ed25519 key alone cannot
-        answer it, and a worker must not register somebody else's address.
+        Two modes:
+
+        * `proven=True` (a worker that holds the keys): the payout address is a
+          hybrid address, `public_key` is its Ed25519 half and `pq_public_key`
+          the ML-DSA-65 half; the address must rebuild from both keys.
+        * `proven=False` (a pool-style payout claim): `public_key` is the
+          worker's NODE key, the signature proves possession of it, and the
+          payout address is only checked to be a payable hybrid address. A
+          worker may name any address - the master pays it, so a wrong choice
+          costs the worker, not the master (a pool behaves the same way).
         """
         tr = self.tr
         if not nonce or not public_key or not signature:
@@ -424,14 +431,15 @@ class RegistrationProof:
             return tr("wrong key/signature/nonce length")
         if crypto.address_payload(str(pubkey_hash)) is None:
             return tr("address must be hybrid (33 bytes)")
-        try:
-            pq_pub = bytes.fromhex(str(pq_public_key or ""))
-        except ValueError:
-            return tr("pq key is not hex")
-        if len(pq_pub) != pq_sig.PUBLIC_BYTES:
-            return tr("wrong pq key length")
-        if crypto.address_v2_from_keys(pub, pq_pub) != str(pubkey_hash):
-            return tr("key does not match the address")
+        if proven:
+            try:
+                pq_pub = bytes.fromhex(str(pq_public_key or ""))
+            except ValueError:
+                return tr("pq key is not hex")
+            if len(pq_pub) != pq_sig.PUBLIC_BYTES:
+                return tr("wrong pq key length")
+            if crypto.address_v2_from_keys(pub, pq_pub) != str(pubkey_hash):
+                return tr("key does not match the address")
         if not crypto.verify(pub, self.SIGN_PREFIX + nonce_bytes, sig):
             return tr("invalid nonce signature")
         return None

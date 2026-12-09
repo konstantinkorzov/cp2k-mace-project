@@ -26,6 +26,14 @@ RETRY_DELAY = 5  # seconds between connection attempts to the server
 # Encrypted master client. None - plain requests (offline tests).
 CLIENT = None
 
+# Pool-style payout: the worker starts with a reward ADDRESS and no wallet. The
+# registration nonce is then signed with the worker's own NODE key (the same
+# identity the transport uses), and the address is only a claim: the master pays
+# it, so a wrong address costs the worker, not the master. `None` means the
+# legacy wallet path (proof that the worker holds the address keys).
+PAYOUT_SIGNER = None
+SIGN_PREFIX = b"cp2k-mace-register:"
+
 
 def _http():
     """Client for master requests: encrypted when configured."""
@@ -107,6 +115,19 @@ def _register_once(reg_url: str, name: str, pubkey_hash: str, public_key: str,
         # the payout address commits to both keys: registration proves both halves
         if crypto.address_pq_commitment(pubkey_hash) is not None:
             payload["pq_public_key"] = wallet.pq_public_for(pubkey_hash).hex()
+    elif PAYOUT_SIGNER is not None:
+        # Address-only claim: prove the node key, name the payout address.
+        challenge_url = reg_url.replace("/register-worker", "/register-challenge")
+        ch = http.post(challenge_url, timeout=10) if CLIENT is not None \
+            else http.get(challenge_url, timeout=10)
+        ch.raise_for_status()
+        nonce = str((ch.json() or {}).get("nonce") or "")
+        if not nonce:
+            return None
+        payload["nonce"] = nonce
+        payload["signature"] = bytes(PAYOUT_SIGNER(
+            SIGN_PREFIX + bytes.fromhex(nonce))).hex()
+        payload["payout_proven"] = False
     reg_resp = http.post(reg_url, json=payload, timeout=10)
     reg_resp.raise_for_status()
     reg_data = reg_resp.json() or {}

@@ -198,8 +198,7 @@ async function onMasterStart(req, res) {
         const rec = await procs.startMaster({
             port: body.port,
             dir: body.dir,
-            wallet: body.wallet,
-            password: body.password || '',
+            rewardAddress: body.rewardAddress,
             peers: Array.isArray(body.peers) ? body.peers : [],
             name: body.name,
         });
@@ -214,8 +213,7 @@ async function onWorkerStart(req, res) {
         const body = req.body || {};
         const rec = await procs.startWorker({
             name: body.name,
-            wallet: body.wallet,
-            password: body.password || '',
+            rewardAddress: body.rewardAddress,
             masters: Array.isArray(body.masters) ? body.masters : [],
         });
         res.json({ ok: true, process: rec });

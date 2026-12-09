@@ -257,12 +257,18 @@ def quarantine(chain_dir: str, path: str) -> str | None:
         return None
 
 
-def master_key(wallet, *, tr):
-    """The master's latest key; raises when the wallet is locked or empty."""
+def master_key(wallet, master_reward=None, *, tr):
+    """Where the master's share goes: the configured address, else a wallet key.
+
+    Pool mode: the master knows only an address (no keys, no password). The
+    legacy wallet path is kept for a node started with `--wallet`.
+    """
+    if master_reward:
+        return {"address": str(master_reward)}
     if wallet is None:
-        log.event("[Master] ! master wallet is locked - block not created",
-                  event="block.wallet_locked", level="error")
-        raise BlockBuildError(tr("master wallet is not unlocked"))
+        log.event("[Master] ! no reward address and no wallet - block not created",
+                  event="block.no_reward_address", level="error")
+        raise BlockBuildError(tr("master reward address is not configured"))
     latest = wallet.latest_key()
     if latest is None:
         log.event("[Master] ! the master has no keys - block not created",
@@ -284,7 +290,7 @@ def reward_address(worker_address):
 def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
                          registered_workers, info, tr, inline_max_bytes,
                          multiplicity, drain_mempool, blob_mark_used,
-                         mempool_commit) -> str | None:
+                         mempool_commit, master_reward=None) -> str | None:
     """
     Puts the verified result into a blockchain block: blob + signed UTXO transactions.
 
@@ -309,7 +315,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
     w_id = payload.get("worker_id")
 
     try:
-        latest = master_key(wallet, tr=tr)
+        latest = master_key(wallet, master_reward, tr=tr)
     except BlockBuildError as e:
         fail(e.reason)
         return None
@@ -618,6 +624,7 @@ class BlockWriter:
         n_atoms = int(task_data["n_atoms"])
         path = write_verified_block(
             cfg=self.cfg, chain_mod=self.chain_mod, wallet=self.cfg.get("wallet"),
+            master_reward=self.cfg.get("reward_address"),
             task_data=task_data, payload=payload, verdict=verdict,
             registered_workers=self.state.registered_workers, info=info,
             tr=self.tr, inline_max_bytes=self.inline_max_bytes,

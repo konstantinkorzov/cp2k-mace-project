@@ -107,7 +107,7 @@ cd cp2k-mace-project
 chmod +x run.sh
 
 # one command: panel + master + a local worker; wallets are created if missing
-MASTER_PASSWORD='your-password' WORKER_PASSWORD='your-password' ./run.sh --cpu -d
+MASTER_REWARD_ADDRESS=dft1... WORKER_REWARD_ADDRESS=dft1... ./run.sh --cpu -d
 
 # or the panel only: create the wallets in the browser, then start the roles there
 ./run.sh --cpu -d
@@ -120,12 +120,11 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
    Proceed") and log in. The admin password is generated on the first run into
    `results/webui_admin_password.txt` (mode 0600; it is not printed to the log).
 
-3. **Wallet** tab -> "Create". You may create as many wallets and names as you
-   like; in this guide the master wallet is `master`. **Make up your own
-   password**, at least 12 characters (a shorter one is refused), and write it
-   down - it **cannot be recovered**. When you press "Start the master", the
-   panel asks for this wallet's name and password - it does not have to be opened
-   on the Wallet tab beforehand.
+3. **Reward address** (once): create a wallet on the **Wallet** tab -> "Create" and
+   copy its `dft1...` address, or use any address you control. The roles do not
+   open a wallet: on start the master and the worker ask only for this address.
+   The wallet is for spending coins later - its name and password (at least 12
+   characters) **cannot be recovered**.
 
 4. **Master** tab -> "Element" (copper - Cu - by default) -> "Start the master"
    (port and directory are auto). The element is chosen before the master starts
@@ -195,10 +194,10 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 | Tab | What it does |
 |---|---|
-| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for the wallet name and password on start** and passes them to the master (`--wallet` + `MASTER_PASSWORD`); queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
-| **Worker** | Start/stop; the name is a process label; **asks for the wallet name and password on start** and passes them to the worker (`--wallet` + `WORKER_PASSWORD`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
+| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for a reward address (`dft1...`) on start** and passes it to the master (`--reward-address`); no wallet and no password; queue, chain height, peers (add/remove), "Settings" (`src/config.json`). |
+| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
-| **Wallet** | A wallet is a separate entity with no role of its own (the master and the worker just use it). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password); run.sh creates the master/worker wallets when their passwords are passed. The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
+| **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
 
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
@@ -275,7 +274,7 @@ variables, CLI and API. If you only change the element and the number of tasks,
 |---|---|
 | `--cpu` / `--gpu` | which image to run (CPU by default) |
 | `-d`, `--detach` | in the background (otherwise an interactive shell) |
-| `-w`, `--worker` | worker node: `WORKER_PASSWORD` (and `WORKER_WALLET`) starts the worker; the panel also starts |
+| `-w`, `--worker` | worker node: `WORKER_REWARD_ADDRESS` starts the worker; the panel also starts |
 | `-n`, `--name NAME` | container name: `cp2k-mace-<cpu\|gpu>-NAME` (default `cp2k-mace-cpu`) |
 | `--port 8443` | host port for the web panel |
 | `--port2 8000` | host port for the master API |
@@ -283,12 +282,13 @@ variables, CLI and API. If you only change the element and the number of tasks,
 | `--no-pull` | do not pull the image before starting |
 | `--prune` | remove dangling images after start |
 
-With `-d` the container starts the panel and every role that has credentials:
-`MASTER_WALLET`/`MASTER_PASSWORD` (default name `master`) and
-`WORKER_WALLET`/`WORKER_PASSWORD` (default `worker`). A missing wallet is created
-(password at least 12 characters); the panel's Node dependencies are baked into the
-image, so no `npm install` or network is needed at start. `WORKER_MASTERS` defaults
-to `http://127.0.0.1:8000` inside the container; on a separate worker server use
+With `-d` the container starts the panel and every role that has a **reward
+address**: `MASTER_REWARD_ADDRESS` and `WORKER_REWARD_ADDRESS` (no wallet, no
+password). The old wallet path is kept for compatibility:
+`MASTER_WALLET`/`MASTER_PASSWORD` and `WORKER_WALLET`/`WORKER_PASSWORD`.
+The panel's Node dependencies are baked into the image, so no `npm install` or
+network is needed at start. `WORKER_MASTERS` defaults to
+`http://127.0.0.1:8000` inside the container; on a separate worker server use
 `--master-host HOST`.
 
 Roles started this way are adopted by the panel: they appear in its process list
@@ -300,15 +300,16 @@ keeps the password only in the process memory.
 ### Master: main.py
 
 ```bash
-MASTER_PASSWORD='your-password' python3 src/master/main.py --port 8000 --wallet master \
+python3 src/master/main.py --port 8000 --reward-address dft1... \
     --peer http://127.0.0.1:8001 --results-dir /workspace/results2
 ```
 
 | Flag / env | Default | Meaning |
 |---|---|---|
 | `--port` | `port` from `config.json`, else 8000 | HTTP API port |
-| `--wallet` / `MASTER_WALLET` | - | master wallet name (required; it must already exist - run.sh or the panel creates it) |
-| `MASTER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
+| `--reward-address` / `MASTER_REWARD_ADDRESS` | - | **default mode**: a dft1... address that receives the master's coinbase share; no wallet is opened, no password is asked |
+| `--wallet` / `MASTER_WALLET` (legacy) | - | old way: a wallet name; its latest address becomes the reward address |
+| `MASTER_PASSWORD` | console prompt | wallet password - legacy mode only |
 | `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
 | `--wallet-dir` | `<results>/wallets` | wallet files; a second master (`results-<port>`) points it at the first one's store, so both use the same wallets |
@@ -321,8 +322,8 @@ localhost - enough for the panel and `master-cli` on the same machine. To contro
 master from another machine, set a long random token:
 
 ```bash
-MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" MASTER_PASSWORD='your-password' python3 src/master/main.py \
-    --wallet master
+MASTER_ADMIN_TOKEN="$(openssl rand -hex 32)" python3 src/master/main.py \
+    --reward-address dft1...
 ```
 
 and pass it to the client (header `X-Admin-Token`):
@@ -342,15 +343,16 @@ and there is no secret in it.
 ### Worker: worker.py
 
 ```bash
-WORKER_PASSWORD='your-password' python3 src/worker/worker.py --name worker1 --wallet worker1 \
+python3 src/worker/worker.py --name worker1 --reward-address dft1... \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
 | Flag / env | Default | Meaning |
 |---|---|---|
 | `--name` | generated | process label for logs and the panel |
-| `--wallet` / `WORKER_WALLET` | - | worker wallet name (required) |
-| `WORKER_PASSWORD` | console prompt | password of that wallet (env or prompt only) |
+| `--reward-address` / `WORKER_REWARD_ADDRESS` | - | **default mode**: the dft1... address the block reward goes to; no wallet |
+| `--wallet` / `WORKER_WALLET` (legacy) | - | old way: a wallet with the address keys; registration proved ownership |
+| `WORKER_PASSWORD` | console prompt | wallet password - legacy mode only |
 | `--master URL` (repeatable) / `WORKER_MASTERS` | `http://<server>:<port>` | masters; the first one is primary |
 | `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | primary master address when `--master` is not given |
 | `--verbose` / `--no-verbose` | as passed by the master | print SCF steps for this worker run |
@@ -990,10 +992,12 @@ Wallet tab; everything else can be typed by hand.
 
 | Variable | Where | Meaning |
 |---|---|---|
-| `MASTER_PASSWORD` | master, panel | master wallet password |
-| `MASTER_WALLET` | master, run.sh | master wallet name (default `master`) |
-| `WORKER_PASSWORD` | worker | worker wallet password |
-| `WORKER_WALLET` | worker, run.sh | wallet name (same as `--wallet`); the worker never creates one, run.sh can |
+| `MASTER_REWARD_ADDRESS` | master, run.sh, panel | dft1... address for the master's block share; no wallet |
+| `WORKER_REWARD_ADDRESS` | worker, run.sh, panel | dft1... address for the worker's block reward; no wallet |
+| `MASTER_WALLET` | master (legacy), run.sh | master wallet name (default `master`) |
+| `MASTER_PASSWORD` | master (legacy), panel | master wallet password |
+| `WORKER_WALLET` | worker (legacy), run.sh | wallet name (same as `--wallet`); run.sh can create it |
+| `WORKER_PASSWORD` | worker (legacy) | worker wallet password |
 | `WORKER_NAME` | worker, run.sh | process label (default `worker1`) |
 | `WORKER_RESULTS_DIR` | worker | results root override (its wallet store), default `results_dir` |
 | `WORKER_MASTERS` | worker | comma-separated master list |

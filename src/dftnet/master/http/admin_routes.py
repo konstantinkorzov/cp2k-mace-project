@@ -50,6 +50,22 @@ def use(ctx: AdminContext) -> None:
     _CTX = ctx
 
 
+def _wallet_or_refuse():
+    """The master wallet, or a clear 409 in the pool (address-only) mode.
+
+    A master started with `--reward-address` has no wallet and must not open
+    one: its coinbase share goes to the configured address. Key/password
+    operations belong to the separate wallet entity, not to the role.
+    """
+    wallet = _CTX.cfg.get("wallet")
+    if wallet is None:
+        raise HTTPException(
+            status_code=409,
+            detail=_CTX.tr("this master uses a reward address, not a wallet; "
+                           "manage keys with src/wallet/wallet.py"))
+    return wallet
+
+
 @app.get("/admin/status")
 def admin_status(token: str | None = None):
     _CTX.check_admin(token)
@@ -218,7 +234,7 @@ def admin_sync(token: str | None = None):
 @app.get("/admin/keys")
 def admin_keys(token: str | None = None):
     _CTX.check_admin(token)
-    wallet = _CTX.cfg["wallet"]
+    wallet = _wallet_or_refuse()
     keys = wallet.keys()
     current = wallet.latest_key()
     return {"current": current["id"] if current else None,
@@ -228,7 +244,7 @@ def admin_keys(token: str | None = None):
 @app.post("/admin/keys/new")
 def admin_keys_new(token: str | None = None):
     _CTX.check_admin(token)
-    key = _CTX.cfg["wallet"].add_key()
+    key = _wallet_or_refuse().add_key()
     log.event(f"[Master] new key #{key['id']}: {key['address']}",
               event="admin.key_created", key_id=key["id"])
     return {"status": "ok", "key": key}
@@ -238,7 +254,7 @@ def admin_keys_new(token: str | None = None):
 def admin_passwd(req: PasswordChange, token: str | None = None):
     _CTX.check_admin(token)
     try:
-        _CTX.cfg["wallet"].change_password(req.old, req.new)
+        _wallet_or_refuse().change_password(req.old, req.new)
     except wallet_store.WalletError as e:
         raise HTTPException(status_code=400, detail=_CTX.tr(e))
     log.event("[Master] master password changed", event="admin.password_changed")
@@ -248,7 +264,12 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
 @app.get("/admin/balances")
 def admin_balances(token: str | None = None):
     _CTX.check_admin(token)
-    master_addresses = _CTX.cfg["wallet"].addresses()
+    wallet = _CTX.cfg.get("wallet")
+    if wallet is not None:
+        master_addresses = wallet.addresses()
+    else:
+        # Pool mode: the master's own share goes to the configured address.
+        master_addresses = {str(_CTX.cfg.get("reward_address") or "")} - {""}
     # A display of the master's own wallet, not a mempool rule: available/
     # pending follow the wallet policy (src/wallet.json) like the wallet tab.
     conf = wallet_settings.confirmations()

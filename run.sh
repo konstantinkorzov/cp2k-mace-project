@@ -31,7 +31,7 @@ usage() {
     echo "  --cpu               Run CPU image (default)"
     echo "  --gpu               Run GPU image (requires NVIDIA driver + nvidia-container-toolkit)"
     echo "  --detach, -d        Run container in background (detached mode)"
-    echo "  --worker, -w        Worker node: needs WORKER_PASSWORD (and WORKER_WALLET)"
+    echo "  --worker, -w        Worker node: needs WORKER_REWARD_ADDRESS (a dft1... address)"
     echo "  --name, -n NAME     Custom suffix or full name for the container (allows running multiple instances)"
     echo "  --port PORT1        Host port mapped to container port 8443 (default: 8443)"
     echo "  --port2 PORT2       Host port mapped to container port 8000 (default: 8000)"
@@ -39,8 +39,9 @@ usage() {
     echo "  --no-pull           Skip 'docker pull' before starting container"
     echo ""
     echo "Node credentials (host env -> container, via a 0600 env file):"
-    echo "  MASTER_WALLET, MASTER_PASSWORD   start the master (wallet created if missing)"
-    echo "  WORKER_WALLET, WORKER_PASSWORD   start a worker (wallet created if missing)"
+    echo "  MASTER_REWARD_ADDRESS            start the master, paying its block share here"
+    echo "  WORKER_REWARD_ADDRESS            start a worker, paying its block reward here"
+    echo "  (legacy wallets: MASTER_WALLET/MASTER_PASSWORD, WORKER_WALLET/WORKER_PASSWORD)"
     echo "  WORKER_MASTERS                   comma-separated masters (default: the master above)"
     echo "  WORKER_NAME, WORKER_RESULTS_DIR, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
     echo "  WEBUI_ADMIN_PASSWORD            admin password when the panel database is created"
@@ -59,10 +60,10 @@ usage() {
     echo ""
     echo "Examples:"
     echo "  One command (node = master + local worker):"
-    echo "    MASTER_PASSWORD=... WORKER_PASSWORD=... $0 --cpu -d"
-    echo "  Panel only (create wallets in the browser): $0 --cpu -d"
+    echo "    MASTER_REWARD_ADDRESS=dft1... WORKER_REWARD_ADDRESS=dft1... $0 --cpu -d"
+    echo "  Panel only (start the roles in the browser): $0 --cpu -d"
     echo "  Worker on another server:"
-    echo "    WORKER_PASSWORD=... MASTER_HOST=10.0.0.5 $0 --gpu -d --worker"
+    echo "    WORKER_REWARD_ADDRESS=dft1... MASTER_HOST=10.0.0.5 $0 --gpu -d --worker"
     echo "  Interactive shell: $0 --cpu"
     exit 1
 }
@@ -236,15 +237,18 @@ echo ">>> Starting container '$CONTAINER_NAME' in $MODE mode ($RUN_MODE)..."
 echo ">>> Ports: ${PANEL_BIND:-0.0.0.0}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
 echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} - reachable on the network (PANEL_BIND=127.0.0.1 keeps it local only)."
 echo ">>> Admin password: results/webui_admin_password.txt (0600), not written to the log."
-if [[ -n "${MASTER_PASSWORD:-}" ]]; then
-    echo ">>> Master: wallet ${MASTER_WALLET:-master} on host port $HOST_PORT_8000 (created if missing)."
+if [[ -n "${MASTER_REWARD_ADDRESS:-}" ]]; then
+    echo ">>> Master: reward ${MASTER_REWARD_ADDRESS} on host port $HOST_PORT_8000 (no wallet)."
+elif [[ -n "${MASTER_PASSWORD:-}" ]]; then
+    echo ">>> Master (legacy): wallet ${MASTER_WALLET:-master} on host port $HOST_PORT_8000."
 fi
-if [[ -n "${WORKER_PASSWORD:-}" ]]; then
-    echo ">>> Worker: wallet ${WORKER_WALLET:-worker} -> ${WORKER_MASTERS:-http://127.0.0.1:8000} (created if missing)."
+if [[ -n "${WORKER_REWARD_ADDRESS:-}" ]]; then
+    echo ">>> Worker: reward ${WORKER_REWARD_ADDRESS} -> ${WORKER_MASTERS:-http://127.0.0.1:8000} (no wallet)."
+elif [[ -n "${WORKER_PASSWORD:-}" ]]; then
+    echo ">>> Worker (legacy): wallet ${WORKER_WALLET:-worker} -> ${WORKER_MASTERS:-http://127.0.0.1:8000}."
 fi
-if [[ -z "${MASTER_PASSWORD:-}" && -z "${WORKER_PASSWORD:-}" ]]; then
-    echo ">>> No MASTER_PASSWORD/WORKER_PASSWORD: the panel starts, the calculation is"
-    echo "    started from the browser (Wallet -> create, Master/Worker -> start)."
+if [[ -z "${MASTER_REWARD_ADDRESS:-}${MASTER_PASSWORD:-}${WORKER_REWARD_ADDRESS:-}${WORKER_PASSWORD:-}" ]]; then
+    echo ">>> No reward address: the panel starts, the calculation is started from the browser."
 fi
 
 DOCKER_FLAGS="-i"
@@ -281,7 +285,8 @@ fi
 # same as for any env-file; do not share the daemon with untrusted users.
 NODE_ENV_FILE=""
 ENV_FILE_FLAG=""
-for var in MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
+for var in MASTER_REWARD_ADDRESS WORKER_REWARD_ADDRESS \
+           MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
            WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \
            WORKER_CP2K_TIMEOUT WORKER_MAX_SCF WEBUI_ADMIN_PASSWORD; do
     if [[ -n "${!var:-}" ]]; then

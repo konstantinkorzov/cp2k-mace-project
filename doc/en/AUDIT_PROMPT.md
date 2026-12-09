@@ -424,12 +424,14 @@ finding (audit-20 L-02 was exactly that) - require the code, as
 - Admin API: loopback vs token, proxy (`request.client.host`), `?token=`.
 - Registration: proof-of-key (`GET /register-challenge` -> sign
   `"cp2k-mace-register:"+nonce` -> POST), one-time nonce with a TTL, per-IP
-  window. The payout address is provable only with `pq_public_key`
-  (`address_v2_from_keys(ed, pq) == pubkey_hash`): check that a worker cannot
-  register somebody else's payout address, that a plain 32-byte address is
-  refused, that a replayed nonce is refused and that a registration body cannot choose
-  a reward address it does not own.
-- One wallet, several workers: a live worker is (payout address, node key), and the
+  window. Two payout modes: `payout_proven=true` (legacy wallet) requires the
+  address keys - `address_v2_from_keys(ed, pq) == pubkey_hash`, so a worker
+  cannot register somebody else's payout address; `payout_proven=false` (pool)
+  signs the nonce with the worker's NODE key and names any payable hybrid
+  address (the master pays it; a wrong address costs the worker, not the
+  master). In both modes a plain 32-byte address is refused, a replayed nonce
+  is refused, and a body cannot prove a key it does not have.
+- One address, several workers: a live worker is (payout address, node key), and the
   node key is taken from the authenticated envelope (`secure_from`), not from the body.
   The worker name *is* the node identity (`<results>/node/worker-<name>.json`): the
   same name reconnects and requeues its dead task, a random name is a new worker.

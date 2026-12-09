@@ -8484,15 +8484,15 @@ def wallet_dir_tests():
             cfg={"wallet_dir": "/results/wallets"},
             args=types.SimpleNamespace(wallet="master", wallet_dir="/shared/wallets"),
             password=lambda: "secret")
-        startup.open_wallet(ctx)
-        check("open_wallet uses --wallet-dir", seen.get("dir") == "/shared/wallets", seen)
+        startup.configure_payout(ctx)
+        check("configure_payout uses --wallet-dir", seen.get("dir") == "/shared/wallets", seen)
         check("the wallet name and password are unchanged",
               seen.get("name") == "master" and seen.get("password") == "secret")
         ctx2 = types.SimpleNamespace(
             cfg={"wallet_dir": "/results/wallets"},
             args=types.SimpleNamespace(wallet="master", wallet_dir=None),
             password=lambda: "secret")
-        startup.open_wallet(ctx2)
+        startup.configure_payout(ctx2)
         check("without the flag the results wallet store is used",
               seen.get("dir") == "/results/wallets", seen)
     finally:

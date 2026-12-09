@@ -642,7 +642,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
     except workers.AddressLimit as e:
         raise HTTPException(
             status_code=429,
-            detail=trf("this wallet already runs {n} workers here (limit {limit}): "
+            detail=trf("this address already runs {n} workers here (limit {limit}): "
                        "raise cluster.limits.max_workers_per_address or stop one",
                        n=e.count, limit=e.limit)) from None
     except workers.Overloaded as e:
@@ -1249,7 +1249,7 @@ def _main_impl():
     startup.check_secure_transport(ctx)
 
     port = _bootstrap_config(args)
-    startup.open_wallet(ctx)
+    startup.configure_payout(ctx)
     startup.check_chain_at_startup(ctx)
     startup.check_runtime(ctx)
     # v17: E_iso before peers are polled - block 1 carries the map (two-node run).

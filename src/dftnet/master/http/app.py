@@ -20,6 +20,10 @@ class WorkerRegistration(BaseModel):
     pq_public_key: str | None = None
     nonce: str | None = None
     signature: str | None = None
+    # True: the payout address is rebuilt from public_key+pq_public_key (the
+    # worker holds its keys). False: pool-style claim - public_key is the node
+    # key that signed the nonce, the address is only checked for validity.
+    payout_proven: bool = True
 
 
 class TaskResult(BaseModel):

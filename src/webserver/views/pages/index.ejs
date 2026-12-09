@@ -431,6 +431,21 @@
   </div>
 </div>
 
+<div class="modal" id="addr-modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="am-title">
+    <h3 id="am-title"></h3>
+    <p class="muted" id="am-hint" style="margin:0 0 4px"></p>
+    <label for="am-address"><%= T("Reward address") %></label>
+    <input id="am-address" type="text" autocomplete="off" spellcheck="false"
+           placeholder="dft1..." />
+    <div class="actions">
+      <button class="btn" id="am-ok"><%= T("Start") %></button>
+      <button class="btn secondary" id="am-cancel"><%= T("Cancel") %></button>
+      <span id="am-msg" class="muted"></span>
+    </div>
+  </div>
+</div>
+
 <script src="/money.js"></script>
 <script>
 /* ==================== common ==================== */
@@ -992,8 +1007,53 @@ $('#wm-name').addEventListener('keydown', (ev) => {
 $('#wm-name-select').addEventListener('keydown', (ev) => {
   if (ev.key === 'Enter') $('#wm-password').focus();
 });
+
+/* Reward address: a role (master or worker) is started like a mining pool
+   participant - it names where the block reward goes and never opens a wallet. */
+const ADDRESS_RE = /^dft1[0-9ac-hj-np-z]{59}$/;
+let addrPromptResolve = null;
+
+function addressPrompt(title, hint, initial) {
+  $('#am-title').textContent = title;
+  $('#am-hint').textContent = hint;
+  $('#am-address').value = initial || localStorage.getItem('lastRewardAddress') || '';
+  $('#am-msg').textContent = '';
+  $('#addr-modal').hidden = false;
+  setTimeout(() => { $('#am-address').focus(); $('#am-address').select(); }, 0);
+  return new Promise((resolve) => { addrPromptResolve = resolve; });
+}
+
+function closeAddrPrompt(value) {
+  $('#addr-modal').hidden = true;
+  const resolve = addrPromptResolve;
+  addrPromptResolve = null;
+  if (resolve) resolve(value);
+}
+
+function submitAddrPrompt() {
+  const value = $('#am-address').value.trim();
+  const msg = $('#am-msg');
+  if (!value) {
+    msg.innerHTML = '<span class="err">' + t('a reward address is required') + '</span>';
+    return;
+  }
+  if (!ADDRESS_RE.test(value)) {
+    msg.innerHTML = '<span class="err">'
+      + t('the reward address must be a dft1... address (63 characters)') + '</span>';
+    return;
+  }
+  localStorage.setItem('lastRewardAddress', value);
+  closeAddrPrompt(value);
+}
+
+$('#am-ok').addEventListener('click', submitAddrPrompt);
+$('#am-cancel').addEventListener('click', () => closeAddrPrompt(null));
+$('#am-address').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') submitAddrPrompt();
+});
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && !$('#wallet-modal').hidden) closeWalletPrompt(null);
+  if (ev.key === 'Escape' && !$('#addr-modal').hidden) closeAddrPrompt(null);
 });
 
 /* ==================== starting the master ==================== */
@@ -1006,22 +1066,22 @@ $('#btn-master-start').addEventListener('click', async () => {
     if (!confirm(t('The master will start with the composition from src/config.json. Continue?'))) return;
   }
   msg.textContent = '';
-  await walletPrompt(t('Start the master'),
-    t('The wallet is not created here: enter the name of an existing wallet and its password.'),
-    async (cred) => {
-      const r = await api('/api/master/start', {
-        port: $('#m-port').value || null,
-        element: element === '__config__' ? null : element,
-        wallet: cred.name,
-        password: cred.password,
-      });
-      if (!r.ok) return r.error || t('could not start the master');
-      msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
-        + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
-      await refreshOverview();
-      loadConfigForm('master');
-      return null;
-    }, 'master');
+  const address = await addressPrompt(t('Start the master'),
+    t('Block rewards are paid to this address. The master does not open a wallet and never asks for a password; keep coins in the Wallet tab if you want to spend them.'));
+  if (!address) return;
+  const r = await api('/api/master/start', {
+    port: $('#m-port').value || null,
+    element: element === '__config__' ? null : element,
+    rewardAddress: address,
+  });
+  if (!r.ok) {
+    msg.innerHTML = '<span class="err">' + esc(r.error || t('could not start the master')) + '</span>';
+    return;
+  }
+  msg.innerHTML = `<span class="ok">${esc(r.process.element || '')} - ${t('port')} ${r.process.port}, `
+    + `${t('folder')} ${esc((r.process.dir || '').replace(overview.root + '/', ''))}</span>`;
+  await refreshOverview();
+  loadConfigForm('master');
 });
 
 /* ==================== network and workers ==================== */
@@ -1144,20 +1204,21 @@ $('#btn-worker-start').addEventListener('click', async () => {
     return;
   }
   $('#w-msg').textContent = '';
-  await walletPrompt(t('Start the worker'),
-    t('The wallet is not created here: enter the name of an existing wallet and its password.'),
-    async (cred) => {
-      const r = await api('/api/worker/start', {
-        wallet: cred.name,
-        password: cred.password,
-        masters,
-        verbose: $('#w-verbose').checked,
-      });
-      if (!r.ok) return r.error || t('could not start the worker');
-      $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
-      await refreshOverview();
-      return null;
-    }, 'worker');
+  const address = await addressPrompt(t('Start the worker'),
+    t('The block reward is paid to this address. The worker does not open a wallet; the registration proves its node key, not the address key.'));
+  if (!address) return;
+  const r = await api('/api/worker/start', {
+    rewardAddress: address,
+    masters,
+    verbose: $('#w-verbose').checked,
+  });
+  if (!r.ok) {
+    $('#w-msg').innerHTML = '<span class="err">'
+      + esc(r.error || t('could not start the worker')) + '</span>';
+    return;
+  }
+  $('#w-msg').innerHTML = `<span class="ok">${esc(r.process.name)} ${t('started')}</span>`;
+  await refreshOverview();
 });
 
 /* ==================== CP2K log ==================== */

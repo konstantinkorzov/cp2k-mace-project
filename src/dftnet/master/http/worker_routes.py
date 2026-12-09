@@ -68,9 +68,13 @@ def register_worker(reg: WorkerRegistration, request: Request = None):  # type: 
             detail=_CTX.tr("registration requires a nonce signature: GET "
                       "/register-challenge -> sign 'cp2k-mace-register:'+nonce "
                       "-> POST here"))
+    # Only an explicit False means the pool-style claim (a worker that names
+    # an address without holding its keys). A missing field is the legacy
+    # proven mode: old clients send no such field at all.
+    proven = getattr(reg, "payout_proven", True) is not False
     reason = _CTX.verify_registration(reg.nonce, reg.public_key,
                                   reg.pubkey_hash, reg.signature,
-                                  reg.pq_public_key)
+                                  reg.pq_public_key, proven=proven)
     if reason:
         raise HTTPException(status_code=403,
                             detail=_CTX.trf("registration not confirmed: {reason}",
