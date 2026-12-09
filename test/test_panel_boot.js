@@ -2,19 +2,18 @@
 'use strict';
 
 /**
- * The panel page must BOOT: its inline script has to run to the end with the DOM
- * the template actually renders, including the parts the script builds itself.
+ * The panel page must BOOT, and its main forms must render.
  *
- * Why this test exists: a listener attached to `#wal-content` - an element the
- * wallet tab creates only when it is built - threw at load time and killed every
- * function defined after it, so the Wallet tab came up empty and nothing pointed
- * at the cause. Here the page is rendered for real, the ids of the markup are
- * collected, and the inline script runs against a small DOM stub: an element
- * that is neither in the markup nor assigned through `innerHTML` by the script
- * is `null` (as in a browser), so an unguarded access fails with the function.
+ * Why: a listener attached to `#wal-content` - an element the wallet tab builds
+ * later - threw at load time and killed every function defined after it: the
+ * Wallet tab came up empty, and the Settings blocks (loadConfigForm /
+ * renderConfig) stopped existing, so "open the block to read" never turned into
+ * fields. Nothing pointed at the cause.
  *
- * The last check feeds the test the OLD form of that listener and expects a
- * failure: a test that cannot see the bug it was written for is worthless.
+ * The page is rendered for real, the inline script runs against a small DOM
+ * stub (an element that is neither in the markup nor assigned through
+ * `innerHTML` is null, as in a browser), then the two config forms are loaded
+ * with the payloads the server really returns.
  *
  *   node test/test_panel_boot.js
  */
@@ -42,78 +41,97 @@ function idList(html) {
     return out;
 }
 
-function element(ids) {
-    const node = {
-        addEventListener() {},
-        removeEventListener() {},
-        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-        dataset: {},
-        style: {},
-        value: '',
-        checked: true,
-        hidden: false,
-        disabled: false,
-        textContent: '',
-        querySelector: () => element(ids),
-        querySelectorAll: () => [],
-        focus() {},
-        select() {},
-        setSelectionRange() {},
-        appendChild() {},
-        removeChild() {},
-        remove() {},
-        closest: () => null,
-        scrollIntoView() {},
-        click() {},
-    };
-    let html = '';
-    Object.defineProperty(node, 'innerHTML', {
-        get: () => html,
-        // A built tab registers its own ids, exactly like the browser does.
-        set: (value) => {
-            html = String(value == null ? '' : value);
-            for (const id of idList(html)) ids.add(id);
+// A small DOM: elements are memoized by id, `innerHTML` registers the ids the
+// script puts into the page (that is how the wallet tab and the config form
+// appear at runtime).
+function makeDom(markup) {
+    const known = new Set(idList(markup));
+    const nodes = new Map();
+
+    function element(id) {
+        const key = String(id || '');
+        if (key && nodes.has(key)) return nodes.get(key);
+        const node = {
+            id: key,
+            addEventListener() {},
+            removeEventListener() {},
+            classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+            dataset: {},
+            style: {},
+            value: '',
+            checked: true,
+            hidden: false,
+            disabled: false,
+            textContent: '',
+            querySelector: () => element(''),
+            querySelectorAll: () => [],
+            focus() {},
+            select() {},
+            setSelectionRange() {},
+            appendChild() {},
+            removeChild() {},
+            remove() {},
+            closest: () => null,
+            scrollIntoView() {},
+            click() {},
+        };
+        let inner = '';
+        Object.defineProperty(node, 'innerHTML', {
+            get: () => inner,
+            set: (value) => {
+                inner = String(value == null ? '' : value);
+                for (const found of idList(inner)) known.add(found);
+            },
+        });
+        if (key) nodes.set(key, node);
+        return node;
+    }
+
+    const document = {
+        getElementById: (id) => (known.has(String(id)) ? element(String(id)) : null),
+        querySelector: (sel) => {
+            const s = String(sel || '');
+            if (s.startsWith('#')) return document.getElementById(s.slice(1));
+            return null;
         },
-    });
-    return node;
+        querySelectorAll: () => [],
+        createElement: () => element(''),
+        addEventListener() {},
+        body: element('body'),
+    };
+    return { document, element, known };
 }
 
-function boot(html) {
+function boot(html, { config, hardware } = {}) {
     const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
-    const ids = new Set(idList(markup));
+    const { document } = makeDom(markup);
     const errors = [];
 
     const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
         .map((m) => m[1]);
-    if (!scripts.length) return { ok: false, ids, errors: ['no inline script'] };
+    if (!scripts.length) return { ok: false, document, errors: ['no inline script'] };
 
-    const document = {
-        getElementById: (id) => (ids.has(String(id)) ? element(ids) : null),
-        querySelector: (sel) => {
-            const s = String(sel || '');
-            if (s.startsWith('#')) return document.getElementById(s.slice(1));
-            return null;               // a non-id selector: nothing to bind to
-        },
-        querySelectorAll: () => [],
-        createElement: () => element(ids),
-        addEventListener() {},
-        body: element(ids),
+    const fetchStub = (url) => {
+        const u = String(url);
+        let body = { ok: false };
+        if (u.includes('/api/hardware')) body = hardware || { ok: false };
+        else if (u.includes('/api/config')) body = config || { ok: false };
+        return Promise.resolve({ status: 200, json: async () => body });
     };
     const location = { href: '', reload() {} };
     const window = { isSecureContext: false, location, addEventListener() {} };
-    const localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-    const fetchStub = () => Promise.reject(new Error('offline: the test does not call the API'));
     const noop = () => 0;
 
-    const Money = require(path.join(ROOT, 'src', 'webserver', 'static_pages', 'money.js'));
-    const VerifyBar = require(path.join(ROOT, 'src', 'webserver', 'static_pages',
-        'verifybar.js'));
     const run = (code) => new Function(
         'document', 'window', 'localStorage', 'fetch', 'setTimeout', 'setInterval',
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
-        code)(document, window, localStorage, fetchStub, noop, noop,
-              location, { clipboard: null }, Money, VerifyBar,
-              () => {}, () => false, () => null);
+        code + '\n;window.__boot = { loadConfigForm, renderConfig };')(
+        document, window,
+        { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
+        noop, noop, location, { clipboard: null },
+        require(path.join(ROOT, 'src', 'webserver', 'static_pages', 'money.js')),
+        require(path.join(ROOT, 'src', 'webserver', 'static_pages', 'verifybar.js')),
+        () => {}, () => false, () => null);
 
     scripts.forEach((code) => {
         const js = code.replace(/<%[-=][\s\S]*?%>/g, 'null');
@@ -123,11 +141,19 @@ function boot(html) {
             errors.push(String((e && e.stack) || e).split('\n').slice(0, 4).join(' | '));
         }
     });
-    return { ok: errors.length === 0, ids, errors };
+    return { ok: errors.length === 0, document, window, errors };
 }
 
 function main() {
     const file = path.join(ROOT, 'src', 'webserver', 'views', 'pages', 'index.ejs');
+    // The shape /api/config returns: {ok, config:{key:{value, help}}}.
+    const raw = JSON.parse(fs.readFileSync(
+        path.join(ROOT, 'src', 'config.json'), 'utf8'));
+    const wrapped = {};
+    for (const [key, value] of Object.entries(raw)) {
+        wrapped[key] = { value, help: '' };
+    }
+    const configPayload = { ok: true, config: wrapped };
     console.log('--- the page boots with the DOM the template renders');
     ejs.renderFile(file, { lang: 'en', T: (s) => s, i18n: {} }, {}, (err, html) => {
         if (err) {
@@ -135,33 +161,51 @@ function main() {
             process.exit(1);
         }
         check('the template renders', true);
-        const good = boot(html);
+        const good = boot(html, { config: configPayload, hardware: { ok: true } });
         check('the inline script runs to the end', good.ok, good.errors[0]);
+
         const markup = html.replace(/<script[\s\S]*?<\/script>/g, '');
         const markupIds = new Set(idList(markup));
         for (const id of ['cp2k-refresh', 'btn-forks', 'btn-update', 'update-modal',
-                          'master-list', 'worker-list', 'w-master-checks']) {
+                          'master-list', 'worker-list', 'w-master-checks',
+                          'cfg-master', 'cfg-worker']) {
             check('the markup has #' + id, markupIds.has(id), id);
         }
         check('the wallet tab is not in the markup',
             !markupIds.has('wal-content'), 'wal-content found in the markup');
-        check('the wallet tab was built by the script',
-            good.ids.has('wal-content') && good.ids.has('wal-open')
-            && good.ids.has('wal-send'),
-            [...good.ids].filter((i) => i.startsWith('wal-')).join(','));
 
-        // Sensitivity: the OLD listener form - attached to the built tab at load
-        // time - must be caught, or this test cannot see the bug it exists for.
-        const broken = html.replace(
-            "document.addEventListener('click', async (ev) => {",
-            "$('#wal-content').addEventListener('click', async (ev) => {");
-        check('the replacement really changed the page', broken !== html);
-        const bad = boot(broken);
-        check('the old wallet listener is caught', !bad.ok,
-            'the boot with the old listener reported no error');
+        // The Settings blocks: the form is loaded when the <details> opens; with
+        // the crashed script the function did not exist and the block stayed at
+        // "open the block to read".
+        const t = good.window.__boot;
+        check('loadConfigForm exists after boot', t
+            && typeof t.loadConfigForm === 'function');
+        const load = (which) => t.loadConfigForm(which).then(() => {
+            const box = good.document.getElementById('cfg-' + which);
+            const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];
+            check('the ' + which + ' settings render fields', fields.length > 0,
+                fields.length + ' fields');
+        });
+        Promise.all([load('master'), load('worker')]).then(() => {
+            check('the wallet tab was built by the script',
+                good.document.getElementById('wal-content') !== null
+                && good.document.getElementById('wal-open') !== null);
 
-        console.log(failed ? '\nRESULT: FAIL ' + failed : '\nRESULT: PASS');
-        process.exit(failed ? 1 : 0);
+            // Sensitivity: the OLD listener form must be caught, or this test
+            // cannot see the bug it exists for.
+            const broken = html.replace(
+                "document.addEventListener('click', async (ev) => {",
+                "$('#wal-content').addEventListener('click', async (ev) => {");
+            check('the replacement really changed the page', broken !== html);
+            check('the old wallet listener is caught', !boot(broken).ok,
+                'the boot with the old listener reported no error');
+
+            console.log(failed ? '\nRESULT: FAIL ' + failed : '\nRESULT: PASS');
+            process.exit(failed ? 1 : 0);
+        }).catch((e) => {
+            check('the settings forms load', false, String(e));
+            process.exit(1);
+        });
     });
 }
 
