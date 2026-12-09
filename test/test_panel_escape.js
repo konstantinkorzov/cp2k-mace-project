@@ -12,7 +12,9 @@
  */
 
 const fs = require('fs');
+const path = require('path');
 
+const ROOT_DIR = path.join(__dirname, '..');
 const FILE = '/workspace/src/webserver/views/pages/index.ejs';
 const src = fs.readFileSync(FILE, 'utf8');
 
@@ -71,6 +73,16 @@ const required = [
 for (const [label, needle] of required) {
     check(label, src.includes(needle), needle);
 }
+
+// The master's DELETE /admin/peers takes the peer as a QUERY parameter
+// (FastAPI `url: str`): the panel used to send a JSON body and got a 422
+// "query.url Field required" on every cross click. The proxy is in
+// reqHandler.js, not in the template.
+const reqHandler = fs.readFileSync(
+    path.join(ROOT_DIR, 'src', 'webserver', 'reqHandler.js'), 'utf8');
+check('a peer is removed with a query url',
+    reqHandler.includes('?url=${encodeURIComponent(peer)}'),
+    'DELETE with a body is a 422');
 
 // Inline scripts must stay syntactically valid after EJS substitution: a
 // broken quote in a dialog edit would otherwise surface only in a browser.

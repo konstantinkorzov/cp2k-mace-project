@@ -59,7 +59,7 @@ function isInsideRoot(p) {
 
 function postJson(url, payload, method = 'POST', timeoutMs = 4000) {
     return new Promise((resolve) => {
-        const body = JSON.stringify(payload);
+        const body = payload === null ? '' : JSON.stringify(payload);
         const req2 = http.request(url, {
             method,
             headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
@@ -349,9 +349,14 @@ async function onMasterPeers(req, res) {
         if (!port) return bad(res, 400, 'master port required');
         if (!body.url) return bad(res, 400, 'peer url required');
 
-        const url = `http://127.0.0.1:${port}/admin/peers`;
-        const text = await postJson(url, { url: String(body.url).trim() },
-            body.action === 'del' ? 'DELETE' : 'POST');
+        const peer = String(body.url).trim();
+        const base = `http://127.0.0.1:${port}/admin/peers`;
+        // The master's DELETE reads the peer as a QUERY parameter
+        // (`admin_peer_del(url: str)`): a JSON body is a 422 "query.url Field
+        // required". The POST takes a body, so the two differ on purpose.
+        const text = body.action === 'del'
+            ? await postJson(`${base}?url=${encodeURIComponent(peer)}`, null, 'DELETE')
+            : await postJson(base, { url: peer }, 'POST');
         let body2 = null;
         try { body2 = JSON.parse(text.body); } catch (e) { body2 = null; }
         if (text.status === 200 && body2) return res.json({ ok: true, peers: body2.peers });
