@@ -512,5 +512,7 @@
   "copy the address": "скопировать адрес",
   "address copied": "адрес скопирован",
   "could not copy the address": "не удалось скопировать адрес",
-  "reward address": "адрес награды"
+  "reward address": "адрес награды",
+  "priority master - the others are asked only when it has no task": "приоритетный мастер — остальные спрашиваются, только если у него нет задания",
+  "default: the local master": "по умолчанию — локальный мастер"
 }

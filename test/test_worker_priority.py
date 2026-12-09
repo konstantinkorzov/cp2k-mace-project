@@ -18,6 +18,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.master.http import admin_routes  # noqa: E402
 from dftnet.worker import client  # noqa: E402
+from dftnet.worker import masters as worker_masters  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -122,6 +123,28 @@ def main():
                                     priority=B, start_index=1)
     check("the priority is first", calls[0] == B, calls)
     check("then the circle of the rest", calls[1:] == [C, A], calls)
+
+    print("--- 5b. the default pin is the master on THIS machine ---")
+    check("127.0.0.1 is local",
+          worker_masters.is_loopback_url("http://127.0.0.1:8000") is True)
+    check("localhost is local",
+          worker_masters.is_loopback_url("http://localhost:8000/") is True)
+    check("an IPv6 loopback is local",
+          worker_masters.is_loopback_url("http://[::1]:8000") is True)
+    check("a remote master is not local",
+          worker_masters.is_loopback_url("http://94.141.101.51:8000") is False)
+    check("the default picks the local one",
+          worker_masters.default_priority([A, "http://127.0.0.1:8000"])
+          == "http://127.0.0.1:8000")
+    check("no local master means no default",
+          worker_masters.default_priority([A, B]) is None)
+
+    print("--- 5c. the default is asked first, like a pin ---")
+    local = "http://127.0.0.1:8000"
+    pin = worker_masters.default_priority([A, local])
+    (_u, _r, _t, _s), calls = fetch([A, local], {local: {"struct_id": "t6"}},
+                                    priority=pin)
+    check("the local master is asked first", calls[0] == local, calls)
 
     print("--- 6. the reward address of a master (the card) ---")
 

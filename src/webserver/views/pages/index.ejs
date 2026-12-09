@@ -607,8 +607,21 @@ function shortUrl(u) {
 
 let overview = { processes: [], masters: [], dirs: [] };
 let network = [];
-// The paperclip of the Worker tab: the master asked for work FIRST.
-let workerPriority = '';
+// The paperclip of the Worker tab: the master asked for work FIRST. Empty
+// until the operator picks one - and then the master on THIS machine wins, since
+// the worker usually runs next to it.
+let workerPriority = null;
+
+function isLocalMaster(url) {
+  return /^(?:https?:\/\/)?(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::|\/|$)/i
+    .test(String(url || ''));
+}
+
+function priorityMaster() {
+  if (workerPriority) return workerPriority;
+  const local = network.find((n) => isLocalMaster(n.url));
+  return (local && local.url) || '';
+}
 let activeTab = 'master';
 
 /* ==================== tabs ==================== */
@@ -1175,6 +1188,7 @@ function renderNetwork() {
     box.innerHTML = '<span class="muted">' + t('no masters yet - start one on the Master tab') + '</span>';
     return;
   }
+  const prio = priorityMaster();
   box.innerHTML = network.map((n) => `
     <div class="check-row">
       <span style="flex:1 1 auto; min-width:0">
@@ -1182,23 +1196,25 @@ function renderNetwork() {
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
         <span class="muted">${esc(n.source || '')}</span>
       </span>
-      <button class="icon-btn ${workerPriority === n.url ? 'on' : ''}"
+      <button class="icon-btn ${prio === n.url ? 'on' : ''}"
               data-pin="${esc(n.url)}"
-              title="${esc(t(workerPriority === n.url
-                ? 'priority master - click to unset'
-                : 'ask this master for work first'))}">${workerPriority === n.url ? '&#128204;' : '&#128206;'}</button>
+              title="${esc(t(prio === n.url
+                ? 'priority master - the others are asked only when it has no task'
+                : 'ask this master for work first'))}">${prio === n.url ? '&#128204;' : '&#128206;'}</button>
       ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>
       <button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
     </div>`).join('');
 
-  if (workerPriority) {
+  if (prio) {
     box.innerHTML += '<div class="muted" style="margin-top:6px">'
       + esc(t('the first task request goes to')) + ' <code class="mono">'
-      + esc(shortUrl(workerPriority)) + '</code></div>';
+      + esc(shortUrl(prio)) + '</code>'
+      + (workerPriority ? '' : ' - ' + esc(t('default: the local master')))
+      + '</div>';
   }
   $$('[data-pin]', box).forEach((b) => b.addEventListener('click', (ev) => {
     ev.preventDefault();
-    workerPriority = workerPriority === b.dataset.pin ? '' : b.dataset.pin;
+    workerPriority = b.dataset.pin;
     renderNetwork();
   }));
   $$('[data-del]', box).forEach((b) => b.addEventListener('click', (ev) => {
@@ -1296,7 +1312,7 @@ $('#btn-worker-start').addEventListener('click', async () => {
   if (!address) return;
   const r = await api('/api/worker/start', {
     rewardAddress: address,
-    priority: workerPriority,
+    priority: priorityMaster(),
     masters,
     verbose: $('#w-verbose').checked,
   });

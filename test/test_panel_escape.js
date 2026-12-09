@@ -44,8 +44,10 @@ const required = [
     ['the empty dialog names the directory', 'no wallets found in the directory {dir}'],
     // The paperclip: a pinned master is asked first, and the pin reaches the worker.
     ['a master can be pinned as the priority', 'data-pin="${esc(n.url)}"'],
-    ['the pinned state is drawn', "workerPriority === n.url ? 'on' : ''"],
-    ['the pin is sent with the worker start', 'priority: workerPriority,'],
+    ['the pinned state is drawn', "prio === n.url ? 'on' : ''"],
+    ['the default pin is the local master', 'function isLocalMaster(url)'],
+    ['the pin resolves to a master', 'function priorityMaster()'],
+    ['the pin is sent with the worker start', 'priority: priorityMaster(),'],
     ['the worker card names its priority', 'esc(shortUrl(p.priority))'],
     // Where the reward goes: both role cards and the master status.
     ['the worker card shows the reward address', 'esc(p.rewardAddress)'],

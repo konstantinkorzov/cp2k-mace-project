@@ -7,6 +7,7 @@ No CP2K and no task state live here.
 
 import os
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -42,6 +43,25 @@ def alive_masters(masters: list[str], limit: int = GOSSIP_PER_MASTER) -> list[st
     alive.sort(key=lambda u: -float(
         (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
     return alive[:limit]
+
+
+def is_loopback_url(url: str) -> bool:
+    """Is this the master on THIS machine? (127.0.0.1, localhost, [::1])"""
+    try:
+        host = (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("127.0.0.1", "localhost", "::1", "0.0.0.0")
+
+
+def default_priority(masters: list[str]) -> str | None:
+    """Which master is asked first when the worker was not given a pin.
+
+    The worker usually runs next to a master, so the default is the one on this
+    machine; an explicit `--priority-master` (the panel's paperclip) overrides it,
+    and without a local master there is no preference at all.
+    """
+    return next((u for u in masters if is_loopback_url(u)), None)
 
 
 def _is_self(url: str, http) -> bool:

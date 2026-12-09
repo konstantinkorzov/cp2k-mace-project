@@ -55,6 +55,7 @@ from .masters import (  # noqa: F401
     PEER_REFRESH_SEC,
     _masters_list,
     alive_masters,
+    default_priority,
     refresh_masters,
 )
 
@@ -574,7 +575,8 @@ def main():
                         help="master URL (several allowed); the first one is the main")
     parser.add_argument("--priority-master", type=str, default=None,
                         help="master asked for work FIRST (the panel's paperclip); "
-                             "the others are asked only when it has no task")
+                             "the others are asked only when it has no task. "
+                             "Default: the master on 127.0.0.1, if there is one")
     parser.add_argument("--verbose", dest="verbose", action="store_true", default=None,
                         help="verbose CP2K log (by default - as sent by the master)")
     parser.add_argument("--no-verbose", dest="verbose", action="store_false",
@@ -607,13 +609,21 @@ def main():
 
     base_url = f"http://{args.server}:{args.port}"
     masters = _masters_list(base_url, args.master)
-    priority = (str(args.priority_master).strip().rstrip("/")
-                if getattr(args, "priority_master", None) else None)
+    given = getattr(args, "priority_master", None)
+    note = ""
+    if given is None:
+        # Default: the master on THIS machine (the worker usually runs next to
+        # one). An explicit --priority-master overrides; no local master means no
+        # preference at all.
+        priority = default_priority(masters)
+        note = " (default, local)" if priority else ""
+    else:
+        priority = str(given).strip().rstrip("/") or None
     if priority:
         if priority not in masters:
             masters.insert(0, priority)
-        print(f"Priority master: {priority} - asked for work first; the others "
-              f"only when it has none")
+        print(f"Priority master{note}: {priority} - asked for work first; the "
+              f"others only when it has none")
 
     # PROJECT_ROOT is computed above taking src/<role>/ into account: after moving
     # the worker into src/worker/ a local dirname(dirname(__file__)) pointed at
