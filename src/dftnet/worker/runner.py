@@ -838,19 +838,13 @@ def main():
                                     f"{url} ({status}), block "
                                     f"{sub_data.get('block')}, height "
                                     f"{sub_data.get('height')}")
-                        got = _check_reward_in_chain(
+                        paid = _check_reward_in_chain(
                             url, sub_data.get("height"), pubkey_hash, logger)
-                        if got is not None and got <= 0:
-                            logger.warning(
-                                f"Master {url} accepted {struct_id}, but block "
-                                f"{sub_data.get('height')} has no output to my "
-                                f"address - the reward was not paid.")
-                        elif (sub_data.get("reward_paid") is not True
-                              and got is None):
-                            logger.warning(
-                                f"Master {url} accepted {struct_id}, but there is "
-                                f"no payout confirmation "
-                                f"(reward_paid={sub_data.get('reward_paid')}).")
+                        note = client.reward_warning(
+                            url, struct_id, sub_data.get("height"),
+                            sub_data.get("reward_paid"), paid)
+                        if note:
+                            logger.warning(note)
                     else:
                         logger.warning(f"Master {url} did not accept ({status})"
                                        + (f": {sub_data.get('reason')}"

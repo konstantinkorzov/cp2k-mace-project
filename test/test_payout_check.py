@@ -121,6 +121,26 @@ def main():
     check("an HTTP error is None, not a warning about the payout",
           run([p2pkh(WORKER, 1)], status=404) is None)
 
+    print("--- 8. the warning itself: a tuple is not a number ---")
+    note = client.reward_warning("http://m", "t1", 115, False, (0, [MASTER]))
+    check("unpaid and the payees are known -> a warning naming them",
+          note is not None and "no output" in note and MASTER in note, note)
+    check("a paid block is silent",
+          client.reward_warning("http://m", "t1", 115, True,
+                                (25_000_000, [WORKER])) is None)
+    check("an unreadable block + no confirmation -> a warning",
+          "no payout confirmation" in (client.reward_warning(
+              "http://m", "t1", 115, False, None) or ""))
+    check("an unreadable block + the master confirmed -> silent",
+          client.reward_warning("http://m", "t1", 115, True, None) is None)
+    # Exactly what broke the worker loop on 2026-12-09: the primary path
+    # compared (value, payees) with 0 and raised TypeError, hiding the warning.
+    try:
+        client.reward_warning("http://m", "t1", 115, False, (5, [WORKER]))
+        check("a tuple from the payout check does not raise", True)
+    except TypeError as e:
+        check("a tuple from the payout check does not raise", False, e)
+
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1
 

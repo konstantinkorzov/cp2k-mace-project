@@ -222,6 +222,36 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
     return None
 
 
+def reward_warning(url: str, struct_id: str, height: object,
+                   reward_paid: object,
+                   paid: tuple[int, list[str]] | None) -> str | None:
+    """What to say when a master accepted a result but nobody paid us.
+
+    `paid` is what `_check_reward_in_chain` returns: (value, payees) or None,
+    never a bare number. Both submission paths (the primary one in runner.main
+    and deliver_result here) build their warning through this function, because
+    the primary path once compared the tuple itself with 0 - "TypeError: '<=' not
+    supported between instances of 'tuple' and 'int'" on 2026-12-09 - and the
+    crash hid exactly the warning it was there to print.
+
+    Returns the sentence to log, or None when there is nothing to report.
+    """
+    block = f"block {height}"
+    if paid is None:
+        # The block could not be read (404, a zip without a coinbase): only the
+        # master's own claim is left, and it is a hint, not proof.
+        if reward_paid is True:
+            return None
+        return (f"Master {url} accepted {struct_id}, but there is no payout "
+                f"confirmation (reward_paid={reward_paid}, {block}).")
+    value, payees = paid
+    if value <= 0:
+        return (f"Master {url} accepted {struct_id}, but {block} has no output "
+                f"to my address - the reward was not paid (paid to: "
+                f"{', '.join(payees) or 'nobody'}).")
+    return None
+
+
 def deliver_result(masters: list[str], primary: str, element: str, name: str,
                    pubkey_hash: str, struct_id: str, data: dict, logger,
                    attempts: int = 30, delay: int = 10,
@@ -301,19 +331,12 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                 res = sub.json()
                 status = str(res.get("status") or "")
                 if status == "accepted":
-                    got = _check_reward_in_chain(url, res.get("height"),
-                                                 pubkey_hash, logger)
-                    if got is not None and got[0] <= 0:
-                        logger.warning(
-                            f"Master {url} accepted {struct_id}, but block "
-                            f"{res.get('height')} has no output to my address - "
-                            f"the reward was not paid (paid to: "
-                            f"{', '.join(got[1]) or 'nobody'}).")
-                    elif res.get("reward_paid") is not True and got is None:
-                        logger.warning(
-                            f"Master {url} accepted {struct_id}, but there is no payout "
-                            f"confirmation (reward_paid={res.get('reward_paid')}, "
-                            f"block {res.get('height')}).")
+                    paid = _check_reward_in_chain(url, res.get("height"),
+                                                  pubkey_hash, logger)
+                    note = reward_warning(url, struct_id, res.get("height"),
+                                          res.get("reward_paid"), paid)
+                    if note:
+                        logger.warning(note)
                     return url, res
                 if status in FINAL_STATUSES:
                     logger.warning(
