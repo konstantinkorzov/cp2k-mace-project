@@ -13,7 +13,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 
 from dftnet.core import log
-from dftnet.master import acceptance
+from dftnet.master import acceptance, verify_bar
 from dftnet.protocol import consensus
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
@@ -176,6 +176,24 @@ def admin_chain(verify: bool = False, token: str | None = None):
             multiplicity_check=lambda n: acceptance.effective_multiplicity(
                 n, _CTX.cfg))
     return result
+
+
+@app.get("/admin/verified")
+def admin_verified(cells: int = 160, token: str | None = None):
+    """How much of THIS chain the node's own CP2K has verified (panel strip).
+
+    The answer is in chain order: one cell per slice of the chain, filled by
+    the share of verified blocks in it, so a verified tip fills the rightmost
+    cell and a gap in the middle stays a gap. Genesis counts as verified (it is
+    a fixed hash rule), so a fully checked chain reads 100%.
+    """
+    _CTX.check_admin(token)
+    blocks = _CTX.chain.list_blocks(_CTX.cfg["output_dir"])
+    status = _CTX.cfg.get("dft_status")
+    flags = status.flags(blocks) if status is not None else [True] * len(blocks)
+    out = verify_bar.bar(blocks, flags, cells=cells)
+    out["element"] = _CTX.cfg["element"]
+    return out
 
 
 @app.get("/admin/peers")

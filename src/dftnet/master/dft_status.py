@@ -92,6 +92,23 @@ class DftStatus:
         rec = self.get(seq) or {}
         return str(rec.get("source") or "") or None
 
+    def flags(self, blocks: list[dict]) -> list[bool]:
+        """One flag per block: is THIS block_id verified? (panel strip)
+
+        A single lock for the whole list: the panel asks for every block of the
+        chain, and a record left by a replaced (reorged) block_id must not
+        count as the current block's verification.
+        """
+        with self.lock:
+            if not self.exists:
+                return [True] * len(blocks)
+            out: list[bool] = []
+            for b in blocks:
+                rec = self.blocks.get(str(int(b["seq"]))) or {}
+                out.append(bool(rec.get("verified"))
+                           and str(rec.get("block_id")) == str(b.get("block_id")))
+            return out
+
     def unverified(self, blocks: list[dict]) -> list[int]:
         """Seqs whose current block_id is not verified (ascending)."""
         out = []

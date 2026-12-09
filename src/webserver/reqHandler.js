@@ -97,6 +97,7 @@ exports.handle = function (app) {
     app.get('/api/worker/config', onGetWorkerConfig);
     app.post('/api/worker/config', onSaveWorkerConfig);
     app.get('/api/status', onStatus);
+    app.get('/api/verified', onVerified);
     app.get('/api/cluster', onClusterStatus);
     app.get('/api/log', onLog);
 
@@ -764,6 +765,20 @@ function onSaveWorkerConfig(req, res) {
 function onStatus(req, res) {
     const all = procs.list();
     res.json({ ok: true, processes: all });
+}
+
+// The verification strip of the panel: how much of a master's chain its
+// own CP2K has checked. The master answers in chain order (one cell per slice
+// of the chain), the drawing lives in static_pages/verifybar.js.
+async function onVerified(req, res) {
+    const port = parseInt(req.query.port, 10) || 8000;
+    const cells = Math.max(1, Math.min(parseInt(req.query.cells, 10) || 160, 400));
+    const data = await fetchJson(
+        `http://127.0.0.1:${port}/admin/verified?cells=${cells}`);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        return res.json({ ok: false, port });
+    }
+    res.json(Object.assign({ ok: true, port }, data));
 }
 
 async function onClusterStatus(req, res) {

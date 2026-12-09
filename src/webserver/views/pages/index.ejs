@@ -102,6 +102,16 @@
   }
   .chip button { border: 0; background: transparent; cursor: pointer; color: var(--red); font-weight: 700; }
   .checks { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow: auto; }
+  .vbar-row { margin-bottom: 10px; }
+  .vbar-row:last-child { margin-bottom: 0; }
+  .vbar-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; margin-bottom: 4px; }
+  .vbar-name { font-weight: 600; }
+  .vbar-pct { font-weight: 700; color: var(--green); font-variant-numeric: tabular-nums; }
+  .vbar {
+    display: flex; gap: 1px; height: 14px; background: #e9eef4;
+    border: 1px solid var(--line); border-radius: 3px; overflow: hidden;
+  }
+  .vbar i.vc { flex: 1 1 0; min-width: 1px; }
   .checks label { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--ink); margin: 0; }
   .check-row { display: flex; align-items: center; gap: 4px; }
   .check-row label { flex: 1 1 auto; min-width: 0; }
@@ -187,6 +197,14 @@
 <section class="tab active" id="tab-master">
   <div class="grid">
     <div>
+      <div class="card">
+        <h2><%= T("Block verification") %></h2>
+        <p class="muted" style="margin:2px 0 8px">
+          <%= T("How much of the chain this node has checked with CP2K, in block order: one cell per slice of the chain. The last verified block fills the last cell; an unchecked stretch in the middle stays empty.") %>
+        </p>
+        <div id="verify-bars" class="muted"><%= T("the master is not running") %></div>
+      </div>
+
       <div class="card">
         <h2><%= T("Start the master") %></h2>
         <p class="muted" style="margin-top:-4px">
@@ -447,6 +465,7 @@
 </div>
 
 <script src="/money.js"></script>
+<script src="/verifybar.js"></script>
 <script>
 /* ==================== common ==================== */
 
@@ -586,6 +605,7 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
+    if (activeTab === 'master') refreshVerified();
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
@@ -613,6 +633,7 @@ async function refreshOverview() {
   $('#st-workers').textContent = t('workers: ') + aliveWorkers;
   $('#st-height').textContent = t('height: ') + topHeight;
 
+  if (activeTab === 'master') refreshVerified();
   renderMasters(masters, data.masters, data.external || []);
   renderWorkers(workers);
   renderMace(mace);
@@ -622,6 +643,39 @@ async function refreshOverview() {
     master: masters.some((p) => p.alive),
     worker: workers.some((p) => p.alive),
   });
+}
+
+/* ==================== chain verification strip ==================== */
+
+// One row per known master: the name (or the port) and the strip the master
+// itself computed - the panel never guesses which blocks were verified.
+async function refreshVerified() {
+  const box = $('#verify-bars');
+  if (!box) return;
+  const rows = [];
+  const seen = new Set();
+  const add = (port, name) => {
+    const p = parseInt(port, 10);
+    if (!p || seen.has(p)) return;
+    seen.add(p);
+    rows.push({ port: p, name: name || '' });
+  };
+  ((overview && overview.masters) || []).forEach((p) => add(p.port, p.name));
+  ((overview && overview.external) || []).forEach(
+    (e) => add(e.port, t('master:') + ' ' + numText(e.port)));
+  if (!rows.length) {
+    box.innerHTML = '<span class="muted">' + esc(t('the master is not running')) + '</span>';
+    return;
+  }
+  const out = [];
+  for (const r of rows) {
+    const data = await api('/api/verified?port=' + encodeURIComponent(r.port));
+    out.push({
+      label: r.name || (t('master:') + ' ' + r.port),
+      data: data && data.ok ? data : null,
+    });
+  }
+  box.innerHTML = VerifyBar.render(out, { unreachable: t('unreachable') });
 }
 
 function fillDirSelects(dirs) {
