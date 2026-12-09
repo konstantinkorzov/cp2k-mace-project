@@ -902,6 +902,16 @@ with a higher fee than the conflicting ones. Up to `MAX_TXS_PER_BLOCK = 2000` tr
 enter a block **in descending fee order**, the rest wait for the next block. Disk writes
 are debounced by 2 s: the file is not rewritten on every submit.
 
+**Transaction gossip between masters.** The mempool is node-local: a client gives a tx
+to one master, and the others used to learn it only from a block. A NEWLY accepted tx is
+now posted to the peers (`POST <peer>/tx/submit`), and the receiver validates it exactly
+like a client submission (version, `forkid`, signatures, UTXO, fee, limits) - gossip
+cannot carry anything that could not be submitted directly. Dedup by `txid` on every
+node: A->B->A stops at the second hop. Bounded: one background worker, fan-out
+`MASTER_TX_GOSSIP_FANOUT` (8), 3 s timeout, a 1000-item queue, retries (60 s, 10
+attempts) for `busy`/`429`/unreachable; a `rejected` verdict is not retried. Disable
+with `MASTER_TX_GOSSIP=0`.
+
 **Request body limit.** JSON requests - 8 MB, `/submit-result` - 12 MB (base64 of a
 small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
 8/12 MB respectively. Exceeding gives `413` before JSON parsing; the body is buffered

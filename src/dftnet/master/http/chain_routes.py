@@ -15,6 +15,7 @@ from fastapi import HTTPException, Request
 
 from dftnet.core import log
 from dftnet.core import reasons as rc
+from dftnet.master import tx_gossip
 
 from .app import Announce, TxSubmit, app
 
@@ -427,6 +428,11 @@ def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignmen
         _CTX.mempool.put(tid, tx)
 
     _CTX.save_mempool()
+    # The mempool is node-local: announce a NEWLY accepted transfer to the
+    # peers so the wallet's one submission reaches every master (the receiving
+    # /tx/submit re-validates it). A known txid returned above and is never
+    # re-announced, so a loop stops at the second hop.
+    tx_gossip.publish(_CTX.cfg, tx)
     if clash:
         log.event(f"[Master] mempool: {len(clash)} conflicting tx replaced by a "
                   f"more expensive {tid[:12]}...",

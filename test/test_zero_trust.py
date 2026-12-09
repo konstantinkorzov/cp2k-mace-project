@@ -5314,9 +5314,25 @@ def mempool_policy_tests():
         t100 = make_tx(coinbases[0], 100_000)
         t200 = make_tx(coinbases[1], 200_000)
         t300 = make_tx(coinbases[2], 300_000)
-        check("a cheap tx is accepted", submit(t100).get("status") == "accepted")
-        check("a medium tx is accepted", submit(t200).get("status") == "accepted")
-        check("an expensive tx is accepted", submit(t300).get("status") == "accepted")
+        # Gossip: a NEW tx is announced to the peers exactly once; a resubmitted
+        # known tx returns early and must not be re-announced (no loop).
+        from dftnet.master import tx_gossip
+        gossiped = []
+        real_publish = tx_gossip.publish
+        tx_gossip.publish = lambda cfg, tx: gossiped.append(tx.get("txid")) or True
+        try:
+            check("a cheap tx is accepted", submit(t100).get("status") == "accepted")
+            check("an accepted tx is announced to the peers",
+                  t100["txid"] in gossiped, gossiped)
+            announced = len(gossiped)
+            check("resubmitting a known tx is accepted",
+                  submit(t100).get("status") == "accepted")
+            check("a known tx is not re-announced",
+                  len(gossiped) == announced, gossiped)
+            check("a medium tx is accepted", submit(t200).get("status") == "accepted")
+            check("an expensive tx is accepted", submit(t300).get("status") == "accepted")
+        finally:
+            tx_gossip.publish = real_publish
 
         too_cheap = submit(make_tx(coinbases[3], 50_000))
         check("a full mempool does not take a tx below the minimum fee",
