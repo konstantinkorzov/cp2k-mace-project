@@ -199,6 +199,15 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. An address (or its copy icon) goes to the clipboard with a toast. |
 
+**Updating from the panel.** The panel compares its HEAD with the git remote
+(`git fetch`, cached for 10 minutes) and shows a bright **New version** button in
+the header when the branch is behind. The dialog warns that every master and
+worker will be stopped and the panel restarted; on confirmation the panel starts
+`scripts/panel_update.sh` **detached** and the page reloads in 15 s. The script
+pulls **before** it stops anything: a dirty or diverged tree is a refusal and the
+node keeps running. The pull is done as the repository owner (`setpriv`), so new
+files are not left root-owned. Log: `logs/update.log`.
+
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
 **Stop takes the whole process tree.** A master/worker started by the panel is a
@@ -1355,7 +1364,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=48 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=49 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

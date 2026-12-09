@@ -10,6 +10,7 @@ const presets = require('./presets');
 const Money = require('./static_pages/money.js');
 const procs = require('./procs');
 const maceReport = require('./mace_report');
+const update = require('./update');
 
 // ==================== helpers ====================
 
@@ -98,6 +99,8 @@ exports.handle = function (app) {
     app.post('/api/worker/config', onSaveWorkerConfig);
     app.get('/api/status', onStatus);
     app.get('/api/verified', onVerified);
+    app.get('/api/update/check', onUpdateCheck);
+    app.post('/api/update/run', onUpdateRun);
     app.get('/api/cluster', onClusterStatus);
     app.get('/api/log', onLog);
 
@@ -781,6 +784,36 @@ async function onVerified(req, res) {
         return res.json({ ok: false, port });
     }
     res.json(Object.assign({ ok: true, port }, data));
+}
+
+// "A new version on GitHub": the check reads the git remote (cached in
+// update.js); the run starts the detached script that pulls the code, stops
+// every role and the panel, and starts the panel again.
+async function onUpdateCheck(req, res) {
+    try {
+        res.json(Object.assign({ ok: true }, await update.check()));
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onUpdateRun(req, res) {
+    try {
+        // A stray POST must not stop the whole node: the panel sends this only
+        // from the confirmation dialog.
+        if (!(req.body || {}).confirm) {
+            return bad(res, 400, 'confirm required: the update stops every role');
+        }
+        const state = await update.check(true);
+        if (!state.behind) {
+            return bad(res, 409, state.reason || 'no update available');
+        }
+        const launched = update.start();
+        res.json({ ok: true, started: true, pid: launched.pid,
+                   commits: state.behind });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
 }
 
 async function onClusterStatus(req, res) {

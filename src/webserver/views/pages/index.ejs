@@ -166,6 +166,14 @@
     display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50;
   }
   .modal[hidden] { display: none; }
+  .btn-update {
+    display: inline-flex; align-items: center; gap: 6px; margin-left: 12px;
+    background: #f6ad55; color: #1a202c; border: 0; border-radius: 999px;
+    padding: 6px 13px; font: inherit; font-weight: 600; cursor: pointer;
+    box-shadow: 0 0 0 2px rgba(246, 173, 85, .35);
+  }
+  .btn-update:hover { background: #ed8936; }
+  .btn-update .dot { width: 8px; height: 8px; border-radius: 50%; background: #c53030; }
   .modal .box {
     background: #fff; border-radius: 8px; padding: 16px; width: min(440px, 100%);
     box-shadow: 0 12px 40px rgba(15, 23, 32, .35);
@@ -180,6 +188,9 @@
 <header>
   <h1>CP2K + MACE</h1>
   <span class="hint"><%= T("master - worker - MACE - wallet, one window") %></span>
+  <button id="btn-update" class="btn-update" hidden title="">
+    <span class="dot"></span><%= T("New version") %>
+  </button>
   <div id="statusline">
     <span id="st-masters"><%= T("masters:") %> -</span>
     <span id="st-workers"><%= T("workers:") %> -</span>
@@ -475,6 +486,23 @@
   </div>
 </div>
 
+<div class="modal" id="update-modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="up-title">
+    <h3 id="up-title"><%= T("New version on GitHub") %></h3>
+    <p class="muted" id="up-text" style="margin:0 0 6px"></p>
+    <div id="up-commits" class="mono"
+         style="font-size:12px; max-height:140px; overflow:auto; margin:0 0 8px"></div>
+    <p style="margin:0 0 8px; color:var(--red); font-size:12.5px">
+      <%= T("Warning: all masters and workers will be stopped and the web panel restarted.") %>
+    </p>
+    <div class="actions">
+      <button class="btn danger" id="up-ok"><%= T("Update now") %></button>
+      <button class="btn secondary" id="up-cancel"><%= T("Cancel") %></button>
+      <span id="up-msg" class="muted"></span>
+    </div>
+  </div>
+</div>
+
 <script src="/money.js"></script>
 <script src="/verifybar.js"></script>
 <script>
@@ -669,6 +697,65 @@ async function refreshOverview() {
     master: masters.some((p) => p.alive),
     worker: workers.some((p) => p.alive),
   });
+}
+
+/* ==================== a new version ==================== */
+
+// The panel asks the git remote every few minutes (the call is cached on the
+// server for 10 min); the button appears only when the branch is behind.
+let updateState = null;
+let updateReload = null;
+
+async function checkUpdate() {
+  const btn = $('#btn-update');
+  if (!btn) return;
+  const data = await api('/api/update/check');
+  if (!data || !data.ok || !data.behind) {
+    btn.hidden = true;
+    return;
+  }
+  updateState = data;
+  btn.hidden = false;
+  btn.title = t('a new version on GitHub: ') + data.behind + ' ' + t('new commits');
+}
+
+function openUpdatePrompt() {
+  const data = updateState || {};
+  $('#up-text').textContent = t('There is a new version on GitHub. Update now?');
+  $('#up-commits').innerHTML = (data.commits || []).map((c) => `<div>${esc(c)}</div>`).join('');
+  $('#up-msg').textContent = '';
+  $('#up-ok').disabled = false;
+  $('#update-modal').hidden = false;
+}
+
+function closeUpdatePrompt() {
+  $('#update-modal').hidden = true;
+}
+
+async function runUpdate() {
+  const ok = $('#up-ok');
+  ok.disabled = true;
+  $('#up-msg').textContent = t('updating...');
+  // The script pulls the code, stops every role and the panel, then starts a
+  // fresh panel: this page will lose its connection for a moment.
+  const r = await api('/api/update/run', { confirm: true });
+  if (!r.ok) {
+    ok.disabled = false;
+    $('#up-msg').innerHTML = '<span class="err">'
+      + esc(r.error || t('could not start the update')) + '</span>';
+    return;
+  }
+  $('#up-msg').textContent = t('the update is running: the page will reload in 15 s');
+  clearTimeout(updateReload);
+  updateReload = setTimeout(() => location.reload(), 15000);
+}
+
+if ($('#btn-update')) {
+  $('#btn-update').addEventListener('click', openUpdatePrompt);
+  $('#up-ok').addEventListener('click', runUpdate);
+  $('#up-cancel').addEventListener('click', closeUpdatePrompt);
+  setTimeout(checkUpdate, 4000);
+  setInterval(checkUpdate, 10 * 60 * 1000);
 }
 
 /* ==================== chain verification strip ==================== */

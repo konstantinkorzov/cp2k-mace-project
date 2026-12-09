@@ -1,0 +1,129 @@
+'use strict';
+
+/**
+ * "A new version on GitHub": check the git remote, and on request run a
+ * detached script that pulls the code, stops every role and restarts the panel.
+ *
+ * The check is a network call (git fetch), so its result is cached and a failure
+ * only hides the button - a panel in an offline network works as before. The
+ * update itself never runs inside the panel: the panel is one of the processes
+ * that must die for the new code to be loaded, so it hands the work to
+ * `scripts/panel_update.sh` and lets it go.
+ *
+ * `_git` / `_spawn` exist for the tests: the panel never replaces them.
+ */
+
+const { execFile, spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+
+const ROOT = path.join(__dirname, '..', '..');
+const SCRIPT = path.join(ROOT, 'scripts', 'panel_update.sh');
+const LOG_FILE = path.join(ROOT, 'logs', 'update.log');
+const CACHE_MS = 10 * 60 * 1000;
+
+let cache = { at: 0, value: null };
+
+/**
+ * `git` argv, run as the repository owner when the panel is root.
+ *
+ * The panel runs as root in the container while the checkout belongs to the
+ * operator: a `git fetch` by root leaves `.git/FETCH_HEAD` root-owned and the
+ * operator's own git then fails with "permission denied". `setpriv` runs the
+ * same command as the owner; without it the plain call is used.
+ */
+function gitArgv(args) {
+    const base = ['-C', ROOT, '-c', `safe.directory=${ROOT}`, ...args];
+    if (typeof process.getuid === 'function' && process.getuid() === 0
+            && fs.existsSync('/usr/bin/setpriv')) {
+        try {
+            const st = fs.statSync(ROOT);
+            if (st.uid !== 0) {
+                return {
+                    cmd: '/usr/bin/setpriv',
+                    args: [`--reuid=${st.uid}`, `--regid=${st.gid}`,
+                           '--clear-groups', 'git', ...base],
+                };
+            }
+        } catch (e) { /* fall back to plain git */ }
+    }
+    return { cmd: 'git', args: base };
+}
+
+function defaultGit(args, timeoutMs) {
+    const argv = gitArgv(args);
+    return new Promise((resolve) => {
+        execFile(argv.cmd, argv.args,
+            { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+            (err, stdout, stderr) => resolve({
+                ok: !err,
+                out: String(stdout || '').trim(),
+                err: String(stderr || (err && err.message) || '').trim(),
+            }));
+    });
+}
+
+let git = defaultGit;
+let spawner = (cmd, args, opts) => spawn(cmd, args, opts);
+
+function remember(value) {
+    cache = { at: Date.now(), value };
+    return value;
+}
+
+/** Does the branch have a newer commit on the remote? (cached, may be slow) */
+async function check(force = false) {
+    if (!force && cache.value && Date.now() - cache.at < CACHE_MS) {
+        return cache.value;
+    }
+    const value = { ok: false, behind: 0, branch: null, local: null,
+                    remote: null, commits: [], reason: '' };
+    const br = await git(['rev-parse', '--abbrev-ref', 'HEAD'], 5000);
+    if (!br.ok || !br.out || br.out === 'HEAD') {
+        value.reason = 'the panel does not run from a git branch';
+        return remember(value);
+    }
+    value.branch = br.out;
+    const loc = await git(['rev-parse', '--short', 'HEAD'], 5000);
+    value.local = loc.ok ? loc.out : null;
+    const fetched = await git(['fetch', '--quiet', 'origin', value.branch], 30000);
+    if (!fetched.ok) {
+        value.reason = fetched.err || 'git fetch failed';
+        return remember(value);
+    }
+    const ref = `origin/${value.branch}`;
+    const rem = await git(['rev-parse', '--short', ref], 5000);
+    value.remote = rem.ok ? rem.out : null;
+    const count = await git(['rev-list', '--count', `HEAD..${ref}`], 5000);
+    value.behind = count.ok ? (parseInt(count.out, 10) || 0) : 0;
+    if (value.behind > 0) {
+        const log = await git(['log', '--format=%h %s', '-n', '8', `HEAD..${ref}`],
+                              5000);
+        value.commits = log.ok && log.out ? log.out.split('\n') : [];
+    }
+    value.ok = true;
+    return remember(value);
+}
+
+/** Start the detached update script: pull, stop the roles and the panel, restart. */
+function start() {
+    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+    const fd = fs.openSync(LOG_FILE, 'a');
+    const child = spawner('bash', [SCRIPT], {
+        cwd: ROOT,
+        env: process.env,          // the restarted panel keeps the same settings
+        detached: true,
+        stdio: ['ignore', fd, fd],
+    });
+    child.unref();
+    try { fs.closeSync(fd); } catch (e) { /* the child keeps its own copy */ }
+    return { pid: child.pid || null };
+}
+
+/** Tests only: replace the git runner and the spawner. */
+function _inject(runner, launched) {
+    if (runner) git = runner;
+    if (launched) spawner = launched;
+}
+
+module.exports = { check, start, _inject, SCRIPT, LOG_FILE };

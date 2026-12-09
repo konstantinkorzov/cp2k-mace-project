@@ -514,5 +514,15 @@
   "could not copy the address": "не удалось скопировать адрес",
   "reward address": "адрес награды",
   "priority master - the others are asked only when it has no task": "приоритетный мастер — остальные спрашиваются, только если у него нет задания",
-  "default: the local master": "по умолчанию — локальный мастер"
+  "default: the local master": "по умолчанию — локальный мастер",
+  "New version": "Новая версия",
+  "New version on GitHub": "На GitHub новая версия",
+  "a new version on GitHub: ": "на GitHub новая версия: ",
+  "new commits": "новых коммитов",
+  "There is a new version on GitHub. Update now?": "На GitHub есть новая версия. Обновить сейчас?",
+  "Warning: all masters and workers will be stopped and the web panel restarted.": "Внимание: все мастера и воркеры будут остановлены, веб-панель перезапущена.",
+  "Update now": "Обновить",
+  "updating...": "обновляем...",
+  "the update is running: the page will reload in 15 s": "обновление запущено: страница перезагрузится через 15 с",
+  "could not start the update": "не удалось запустить обновление"
 }

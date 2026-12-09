@@ -58,6 +58,12 @@ const required = [
     ['the copy listener survives a rebuild', "$('#wal-content').addEventListener"],
     ['the toast exists', 'function toast(text)'],
     ['the clipboard has a plain-http fallback', 'document.execCommand('],
+    // The update button: hidden until the check says the branch is behind, and
+    // the run is a confirmed POST (a stray one must not stop the node).
+    ['the update button is in the header', 'id="btn-update"'],
+    ['the update dialog exists', 'id="update-modal"'],
+    ['the warning names the roles', 'all masters and workers will be stopped'],
+    ['the run requires an explicit confirm', "api('/api/update/run', { confirm: true })"],
 ];
 for (const [label, needle] of required) {
     check(label, src.includes(needle), needle);

@@ -163,13 +163,15 @@ complete.
     group or a subtree), `node test/test_panel_escape.js` (the panel's inline JS
     parses, foreign strings are escaped), `node test/test_adopt.js` (a role
     started outside the panel is adopted and can be stopped)
+  - `node test/test_update.js` (a new version on the remote: the check, the
+    detached launcher, "pull before stop" in the script)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Expected on the current HEAD (record your own numbers): `test_zero_trust`
   1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
   `test_worker_priority` 21, `test_self_address` 17,
-  `check_project --no-cp2k` `PASS=48`. A different number is not a finding by itself: find out which test
+  `check_project --no-cp2k` `PASS=49`. A different number is not a finding by itself: find out which test
   changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -567,7 +569,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   `dft_status.json` reads as 100%). It is local status, not evidence, and the
   panel must escape the master names it prints. The MACE tab serves exactly one
   file - `mace_pipeline/config.json::html_name` inside the project - behind the
-  panel's auth; a path from the browser must not be read (SSRF/LFI).
+  panel's auth; a path from the browser must not be read (SSRF/LFI). The
+  "New version" button is a destructive action behind the same session: it must
+  require an explicit confirmation, and its script must pull the code BEFORE it
+  stops the roles (a failed update has to leave the node running) and restart the
+  panel detached.
 - Gossip layer: liveness ping `/chain/height`, "live first" ordering and
   `peers.json`; `/get_masters` (element/limit, rate limit, live only); when too
   few are alive - a broadcast request; candidates from `peers_candidates.json`
