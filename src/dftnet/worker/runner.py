@@ -572,6 +572,9 @@ def main():
                              "(otherwise WORKER_REWARD_ADDRESS); no wallet is used")
     parser.add_argument("--master", action="append", default=None,
                         help="master URL (several allowed); the first one is the main")
+    parser.add_argument("--priority-master", type=str, default=None,
+                        help="master asked for work FIRST (the panel's paperclip); "
+                             "the others are asked only when it has no task")
     parser.add_argument("--verbose", dest="verbose", action="store_true", default=None,
                         help="verbose CP2K log (by default - as sent by the master)")
     parser.add_argument("--no-verbose", dest="verbose", action="store_false",
@@ -604,6 +607,13 @@ def main():
 
     base_url = f"http://{args.server}:{args.port}"
     masters = _masters_list(base_url, args.master)
+    priority = (str(args.priority_master).strip().rstrip("/")
+                if getattr(args, "priority_master", None) else None)
+    if priority:
+        if priority not in masters:
+            masters.insert(0, priority)
+        print(f"Priority master: {priority} - asked for work first; the others "
+              f"only when it has none")
 
     # PROJECT_ROOT is computed above taking src/<role>/ into account: after moving
     # the worker into src/worker/ a local dirname(dirname(__file__)) pointed at
@@ -712,7 +722,7 @@ def main():
 
                 url, rec, task, statuses = _fetch_task(
                     masters, worker_name, pubkey_hash, public_key, wallet,
-                    sessions, sessions_lock, logger, rr)
+                    sessions, sessions_lock, logger, rr, priority=priority)
                 if task is None:
                     rr = (rr + 1) % max(1, len(masters))
                     if any("empty" not in st for st in statuses):

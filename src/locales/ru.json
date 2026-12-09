@@ -503,5 +503,14 @@
   "restored - can be stopped here": "восстановлен — можно остановить здесь",
   "Block verification": "Проверка блоков",
   "How much of the chain this node has checked with CP2K, in block order: one cell per slice of the chain. The last verified block fills the last cell; an unchecked stretch in the middle stays empty.": "Сколько блоков цепочки этот узел проверил через CP2K — в порядке блоков, одна клетка на участок цепочки. Последний проверенный блок закрашивает последнюю клетку; непроверенный участок в середине остаётся пустым.",
-  "the master is not running": "мастер не запущен"
+  "the master is not running": "мастер не запущен",
+  "priority master - click to unset": "приоритетный мастер — нажмите, чтобы снять",
+  "ask this master for work first": "спрашивать задания у этого мастера первым",
+  "the first task request goes to": "первый запрос задания уходит мастеру",
+  "priority: ": "приоритет: ",
+  "click to copy": "нажмите, чтобы скопировать",
+  "copy the address": "скопировать адрес",
+  "address copied": "адрес скопирован",
+  "could not copy the address": "не удалось скопировать адрес",
+  "reward address": "адрес награды"
 }

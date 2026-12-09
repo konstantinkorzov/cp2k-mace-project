@@ -168,7 +168,7 @@ complete.
   1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
-  `check_project --no-cp2k` `PASS=46`. A different number is not a finding by itself: find out which test
+  `test_worker_priority` 14, `check_project --no-cp2k` `PASS=47`. A different number is not a finding by itself: find out which test
   changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack

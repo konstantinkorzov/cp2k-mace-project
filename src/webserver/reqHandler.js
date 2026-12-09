@@ -158,6 +158,7 @@ async function masterInfo(rec) {
         failed: queue ? queue.failed : null,
         workers: status ? (status.workers || []).length : null,
         paused: status ? status.paused : null,
+        reward: status ? (status.reward_address || null) : null,
         peers: peers ? (peers.peers || []) : [],
     };
 }
@@ -215,6 +216,7 @@ async function onWorkerStart(req, res) {
         const rec = await procs.startWorker({
             name: body.name,
             rewardAddress: body.rewardAddress,
+            priority: body.priority,
             masters: Array.isArray(body.masters) ? body.masters : [],
         });
         res.json({ ok: true, process: rec });

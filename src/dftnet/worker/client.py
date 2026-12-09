@@ -403,17 +403,28 @@ def _session_for(url: str, name: str, pubkey_hash: str, public_key: str,
 
 def _fetch_task(masters: list[str], name: str, pubkey_hash: str,
                 public_key: str, wallet, sessions: dict,
-                lock: threading.Lock, logger, start_index: int = 0):
+                lock: threading.Lock, logger, start_index: int = 0,
+                priority: str | None = None):
     """Polls masters in a circle until someone gives a task.
 
     The worker is independent: it takes work from any master in the list, not
-    only the first. Returns (url, rec, task, statuses) or
+    only the first. `priority` (the panel's paperclip) is asked FIRST and, if it
+    has no task, the circle of the others follows - a pinned master is a
+    preference, not a hard requirement: a worker must not idle because the
+    pinned node is out of work. Returns (url, rec, task, statuses) or
     (None, None, None, statuses) - statuses are for the log.
     """
     statuses = []
-    n = max(1, len(masters))
-    for k in range(n):
-        url = masters[(start_index + k) % n]
+    if priority and priority in masters:
+        rest = [m for m in masters if m != priority]
+        n = max(1, len(rest))
+        k = int(start_index or 0) % n
+        order = [priority] + rest[k:] + rest[:k]
+    else:
+        n = max(1, len(masters))
+        k = int(start_index or 0) % n
+        order = masters[k:] + masters[:k]
+    for url in order:
         rec = _session_for(url, name, pubkey_hash, public_key, wallet,
                            sessions, lock, logger)
         if rec is None:

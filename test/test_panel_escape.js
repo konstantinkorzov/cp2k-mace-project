@@ -42,6 +42,20 @@ const required = [
     ['the dialog preselects a wallet', 'wallets[0].name'],
     ['the dialog hides the fields when no wallet exists', 'showFields(false)'],
     ['the empty dialog names the directory', 'no wallets found in the directory {dir}'],
+    // The paperclip: a pinned master is asked first, and the pin reaches the worker.
+    ['a master can be pinned as the priority', 'data-pin="${esc(n.url)}"'],
+    ['the pinned state is drawn', "workerPriority === n.url ? 'on' : ''"],
+    ['the pin is sent with the worker start', 'priority: workerPriority,'],
+    ['the worker card names its priority', 'esc(shortUrl(p.priority))'],
+    // Where the reward goes: both role cards and the master status.
+    ['the worker card shows the reward address', 'esc(p.rewardAddress)'],
+    ['the master card shows the reward address', 'esc(info.reward)'],
+    // Copying: the address text and the icon both carry the target, the
+    // listener sits on the list because it is rebuilt on every refresh.
+    ['a wallet address can be copied', 'data-copy="${esc(a.address)}"'],
+    ['the copy listener survives a rebuild', "$('#wal-content').addEventListener"],
+    ['the toast exists', 'function toast(text)'],
+    ['the clipboard has a plain-http fallback', 'document.execCommand('],
 ];
 for (const [label, needle] of required) {
     check(label, src.includes(needle), needle);

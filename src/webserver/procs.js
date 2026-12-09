@@ -454,6 +454,12 @@ async function startWorker(opts = {}) {
 
     const masters = (opts.masters || []).map((m) => String(m).trim()).filter(Boolean);
     if (!masters.length) throw new Error('no master addresses known');
+    // The paperclip: a preference, not a filter - the worker asks this master
+    // first and the rest only when it has no task.
+    const priority = String(opts.priority || '').trim().replace(/\/+$/, '');
+    if (priority && !masters.includes(priority)) {
+        throw new Error('the priority master is not in the list');
+    }
 
     // Pool style: the worker only names the address it wants to be paid to; it
     // does not open a wallet, and the registration proves its NODE key, not the
@@ -468,11 +474,13 @@ async function startWorker(opts = {}) {
     }
     const rec = addRecord('worker', name);
     rec.masters = masters;
+    rec.priority = priority || null;
     rec.rewardAddress = rewardAddress;
 
     const args = ['src/worker/worker.py', '--name', name,
         '--reward-address', rewardAddress];
     for (const url of masters) args.push('--master', url);
+    if (priority) args.push('--priority-master', priority);
     if (opts.verbose === true) args.push('--verbose');
     else if (opts.verbose === false) args.push('--no-verbose');
     rec.verbose = opts.verbose;
@@ -546,6 +554,9 @@ function publicRecord(rec) {
         port: rec.port || null,
         dir: rec.dir || null,
         masters: rec.masters || [],
+        // The worker card shows where its reward goes and which master is pinned.
+        priority: rec.priority || null,
+        rewardAddress: rec.rewardAddress || null,
         peers: rec.peers || [],
         args: rec.args || null,
         alive: isAlive(rec.pid),

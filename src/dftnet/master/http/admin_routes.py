@@ -50,6 +50,23 @@ def use(ctx: AdminContext) -> None:
     _CTX = ctx
 
 
+def _reward_address_of(cfg: dict):
+    """The master's own payout address, or None when nothing is configured."""
+    reward = cfg.get("reward_address")
+    if reward:
+        return str(reward)
+    wallet = cfg.get("wallet")
+    if wallet is None:
+        return None
+    try:
+        latest = wallet.latest_key() or {}
+        return str(latest.get("address") or "") or None
+    except Exception as e:  # noqa: BLE001 - the card simply shows no address
+        log.event(f"[Master] reward address of the wallet: {e}",
+                  event="admin.reward_address", level="debug")
+        return None
+
+
 def _wallet_or_refuse():
     """The master wallet, or a clear 409 in the pool (address-only) mode.
 
@@ -87,6 +104,9 @@ def admin_status(token: str | None = None):
         return {
             "paused": _CTX.state.paused,
             "element": _CTX.cfg["element"],
+            # Where THIS master's share of the emission goes: the configured
+            # reward address (pool role) or the wallet's latest key (legacy).
+            "reward_address": _reward_address_of(_CTX.cfg),
             "potential": _CTX.cfg["potential"],
             "pending": len(_CTX.state.pending_tasks),
             "active": len(_CTX.state.active_tasks),

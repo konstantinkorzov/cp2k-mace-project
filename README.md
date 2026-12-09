@@ -194,10 +194,10 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 
 | Tab | What it does |
 |---|---|
-| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for a reward address (`dft1...`) on start** and passes it to the master (`--reward-address`); no wallet and no password; queue, chain height, peers (add/remove), "Settings" (`src/config.json`); **block verification strip** - the share of the chain this node has checked with CP2K, drawn in block order: one cell per slice, so a verified tip fills the last cell and an unchecked stretch stays empty. |
-| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); master list with checkboxes (panel + peers); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. |
+| **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`, then `results-<port>`); **asks for a reward address (`dft1...`) on start** and passes it to the master (`--reward-address`); no wallet and no password; queue, chain height, peers (add/remove), the **reward address** this master pays itself to, "Settings" (`src/config.json`); **block verification strip** - the share of the chain this node has checked with CP2K, drawn in block order: one cell per slice, so a verified tip fills the last cell and an unchecked stretch stays empty. |
+| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); the master list (panel + peers) with a **paperclip**: the pinned master is asked for work first and the others only when it has no task; "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. The card shows the worker's reward address. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
-| **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. |
+| **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. An address (or its copy icon) goes to the clipboard with a toast. |
 
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
@@ -1349,7 +1349,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=46 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=47 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

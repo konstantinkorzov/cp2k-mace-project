@@ -112,6 +112,17 @@
     border: 1px solid var(--line); border-radius: 3px; overflow: hidden;
   }
   .vbar i.vc { flex: 1 1 0; min-width: 1px; }
+  .addr-row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+  .addr { cursor: pointer; word-break: break-all; }
+  .addr:hover { text-decoration: underline; }
+  .icon-btn.on { color: var(--green); border-color: var(--green); background: #f0fff4; }
+  #toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%) translateY(10px);
+    background: #1f2933; color: #fff; padding: 8px 14px; border-radius: 6px;
+    font-size: 13px; opacity: 0; pointer-events: none; z-index: 90;
+    transition: opacity .15s, transform .15s;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   .checks label { display: flex; gap: 8px; align-items: center; font-size: 12.5px; color: var(--ink); margin: 0; }
   .check-row { display: flex; align-items: center; gap: 4px; }
   .check-row label { flex: 1 1 auto; min-width: 0; }
@@ -596,6 +607,8 @@ function shortUrl(u) {
 
 let overview = { processes: [], masters: [], dirs: [] };
 let network = [];
+// The paperclip of the Worker tab: the master asked for work FIRST.
+let workerPriority = '';
 let activeTab = 'master';
 
 /* ==================== tabs ==================== */
@@ -755,7 +768,8 @@ function renderMasters(all, alive, external) {
           ${info ? `<span>${t('height')} <code>${numText(info.height)}</code></span>
           <span>${t('queue')} <code>${numText(info.pending)}</code></span>
           <span>${t('active')} <code>${numText(info.active)}</code></span>
-          <span>${t('workers')} <code>${numText(info.workers)}</code></span>` : ''}
+          <span>${t('workers')} <code>${numText(info.workers)}</code></span>
+          ${info.reward ? `<span>${t('reward address')} <code class="mono" style="font-size:11px">${esc(info.reward)}</code></span>` : ''}` : ''}
         </div>
         <h3>${t('Peers (the worker will see them)')}</h3>
         <div class="chips">${peerChips}</div>
@@ -814,7 +828,11 @@ function renderWorkers(all) {
         ${p.adopted ? '<span class="pill warn">' + t('restored - can be stopped here') + '</span>' : ''}
         <span class="mono muted">pid ${p.pid || '-'}</span>
       </div>
-      <div class="kv"><span>${t('masters: ')}<code>${esc((p.masters || []).map(shortUrl).join(', ') || '-')}</code></span></div>
+      <div class="kv">
+        <span>${t('masters: ')}<code>${esc((p.masters || []).map(shortUrl).join(', ') || '-')}</code></span>
+        ${p.priority ? `<span>${t('priority: ')}<code>${esc(shortUrl(p.priority))}</code></span>` : ''}
+        ${p.rewardAddress ? `<span>${t('reward address')} <code class="mono" style="font-size:11px">${esc(p.rewardAddress)}</code></span>` : ''}
+      </div>
       <div class="actions">
         <button class="btn secondary" data-show-log="${p.id}" data-kind="worker">${t('Log')}</button>
         <button class="btn secondary" data-cp2k="1">${t('CP2K log')}</button>
@@ -1164,10 +1182,25 @@ function renderNetwork() {
         <span class="pill ${n.ok ? 'ok' : 'off'}">${n.ok ? t('height ') + numText(n.height, '?') : t('unreachable')}</span>
         <span class="muted">${esc(n.source || '')}</span>
       </span>
+      <button class="icon-btn ${workerPriority === n.url ? 'on' : ''}"
+              data-pin="${esc(n.url)}"
+              title="${esc(t(workerPriority === n.url
+                ? 'priority master - click to unset'
+                : 'ask this master for work first'))}">${workerPriority === n.url ? '&#128204;' : '&#128206;'}</button>
       ${n.manual ? `<button class="icon-btn" data-edit="${esc(n.url)}" title="${t('change the address')}">E</button>
       <button class="icon-btn" data-del="${esc(n.url)}" title="${t('remove from the list')}">x</button>` : ''}
     </div>`).join('');
 
+  if (workerPriority) {
+    box.innerHTML += '<div class="muted" style="margin-top:6px">'
+      + esc(t('the first task request goes to')) + ' <code class="mono">'
+      + esc(shortUrl(workerPriority)) + '</code></div>';
+  }
+  $$('[data-pin]', box).forEach((b) => b.addEventListener('click', (ev) => {
+    ev.preventDefault();
+    workerPriority = workerPriority === b.dataset.pin ? '' : b.dataset.pin;
+    renderNetwork();
+  }));
   $$('[data-del]', box).forEach((b) => b.addEventListener('click', (ev) => {
     ev.preventDefault();
     network = network.filter((n) => n.url !== b.dataset.del);
@@ -1263,6 +1296,7 @@ $('#btn-worker-start').addEventListener('click', async () => {
   if (!address) return;
   const r = await api('/api/worker/start', {
     rewardAddress: address,
+    priority: workerPriority,
     masters,
     verbose: $('#w-verbose').checked,
   });
@@ -1525,7 +1559,12 @@ function renderWallet(data) {
     return;
   }
   const addrs = (w.addresses || []).map((a) => `
-    <div class="mono muted" style="font-size:11.5px">${esc(a.address)}</div>`).join('');
+    <div class="addr-row">
+      <span class="mono addr" style="font-size:11.5px" data-copy="${esc(a.address)}"
+            title="${esc(t('click to copy'))}">${esc(a.address)}</span>
+      <button class="icon-btn" data-copy="${esc(a.address)}"
+              title="${esc(t('copy the address'))}">&#10697;</button>
+    </div>`).join('');
   const txs = (w.transactions || []).slice()
     .sort((a, b) => {
       if (Boolean(a.mempool) !== Boolean(b.mempool)) return a.mempool ? -1 : 1;
@@ -1577,6 +1616,58 @@ function shortAddr(a) {
   if (!a) return '-';
   return a.length > 20 ? a.slice(0, 10) + '...' + a.slice(-6) : a;
 }
+
+/* ==================== copy to the clipboard ==================== */
+
+// navigator.clipboard needs a secure context (the panel is https, or localhost
+// over http); the textarea path is the fallback for a plain-HTTP origin.
+async function copyText(text) {
+  const value = String(text || '');
+  if (!value) return false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(value);
+      return true;
+    }
+  } catch (e) { /* fall through */ }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-1000px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+function toast(text) {
+  let el = $('#toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    document.body.appendChild(el);
+  }
+  el.textContent = String(text || '');
+  el.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => el.classList.remove('show'), 1800);
+}
+
+// The address list is rebuilt on every refresh, so the listener sits on the
+// container: a click on the text OR the icon copies the address.
+$('#wal-content').addEventListener('click', async (ev) => {
+  const el = ev.target.closest('[data-copy]');
+  if (!el) return;
+  ev.preventDefault();
+  const ok = await copyText(el.dataset.copy);
+  toast(ok ? t('address copied') : t('could not copy the address'));
+});
 
 async function showTxDetails(txid) {
   const card = document.getElementById('wal-tx-card');
