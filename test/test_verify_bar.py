@@ -151,6 +151,8 @@ def main():
         out = verify_bar.bar(blocks(3), status.flags(blocks(3)), cells=3)
         check("the strip shows 1 of 3", out["verified"] == 1
               and out["percent"] == 33.3, out)
+        check("genesis is verified by the rule, not by a record",
+              status.flags(blocks(3))[0] is True)
 
     print("--- 6. GET /admin/verified ---")
     with tempfile.TemporaryDirectory() as d:
@@ -177,8 +179,8 @@ def main():
                 json.dump({"version": 1, "blocks": {}}, f)
             ctx.cfg["dft_status"] = DftStatus(d)
             out = admin_routes.admin_verified(cells=10)
-            check("an existing empty status file means nothing is verified",
-                  out["verified"] == 0 and out["percent"] == 0.0, out)
+            check("an empty status file leaves only genesis (a rule)",
+                  out["verified"] == 1 and out["percent"] == 10.0, out)
         finally:
             admin_routes._CTX = old
 

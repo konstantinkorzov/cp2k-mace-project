@@ -104,7 +104,14 @@ class DftStatus:
                 return [True] * len(blocks)
             out: list[bool] = []
             for b in blocks:
-                rec = self.blocks.get(str(int(b["seq"]))) or {}
+                seq = int(b["seq"])
+                if seq == 1:
+                    # Genesis has no DFT result: the fixed rule is the proof,
+                    # so a fully checked chain reads 100% before the lazy
+                    # verifier gets its first round in.
+                    out.append(True)
+                    continue
+                rec = self.blocks.get(str(seq)) or {}
                 out.append(bool(rec.get("verified"))
                            and str(rec.get("block_id")) == str(b.get("block_id")))
             return out
