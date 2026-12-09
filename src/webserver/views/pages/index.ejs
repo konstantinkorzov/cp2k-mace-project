@@ -1770,9 +1770,12 @@ function toast(text) {
   toast.timer = setTimeout(() => el.classList.remove('show'), 1800);
 }
 
-// The address list is rebuilt on every refresh, so the listener sits on the
-// container: a click on the text OR the icon copies the address.
-$('#wal-content').addEventListener('click', async (ev) => {
+// The wallet tab is BUILT when it is opened, so `#wal-content` does not exist
+// at page start; and the list inside it is rebuilt on every refresh. One
+// listener on the document covers both - and it must never be attached to an
+// element that may be absent: that threw at load time and killed the rest of
+// the page script (the wallet tab came up empty).
+document.addEventListener('click', async (ev) => {
   const el = ev.target.closest('[data-copy]');
   if (!el) return;
   ev.preventDefault();

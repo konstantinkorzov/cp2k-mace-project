@@ -165,14 +165,16 @@ Ed25519 + ML-DSA-65 (FIPS 204) на гибридных адресах,
   - `node test/test_update.js` (новая версия на remote: проверка, отдельный
     запуск обновления, «pull до остановки» в скрипте), `node
     test/test_known_masters.js` (адресная книга панели: слияние, границы,
-    забывание)
+    забывание), `node test/test_panel_boot.js` (скрипт страницы выполняется до
+    конца на том DOM, который реально рендерит шаблон — обработчик на элементе,
+    создаваемом позже, убивал всю страницу)
   - `python3 test/check_project.py --no-cp2k` (запускает офлайн-набор)
 - Ожидаемые числа на текущем HEAD (свои запиши сам): `test_zero_trust` 1117
   проверок, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
   `test_worker_priority` 21, `test_self_address` 17,
-  `check_project --no-cp2k` `PASS=50`. Другое число — не находка само по себе: выясни, какой тест
+  `check_project --no-cp2k` `PASS=51`. Другое число — не находка само по себе: выясни, какой тест
   изменился.
 - Зафиксируй состояние: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, вывод тестов. Историю коммитов для выбора области

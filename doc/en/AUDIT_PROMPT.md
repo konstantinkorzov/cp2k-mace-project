@@ -166,14 +166,16 @@ complete.
   - `node test/test_update.js` (a new version on the remote: the check, the
     detached launcher, "pull before stop" in the script), `node
     test/test_known_masters.js` (the panel's address book: merge, bounds,
-    forgetting)
+    forgetting), `node test/test_panel_boot.js` (the page script runs to the end
+    against the DOM the template really renders - a listener on an element built
+    later used to kill the whole page)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
 - Expected on the current HEAD (record your own numbers): `test_zero_trust`
   1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
   `test_worker_priority` 21, `test_self_address` 17,
-  `check_project --no-cp2k` `PASS=50`. A different number is not a finding by itself: find out which test
+  `check_project --no-cp2k` `PASS=51`. A different number is not a finding by itself: find out which test
   changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
