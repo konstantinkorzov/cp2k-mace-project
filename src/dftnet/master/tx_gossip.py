@@ -105,6 +105,28 @@ def publish(cfg: dict, tx: Any) -> bool:
     return True
 
 
+def publish_all(cfg: dict, txs: Any, limit: int = 200) -> int:
+    """Announce the transfers that were already in the mempool (start-up).
+
+    A restart loses the "newly accepted" moment: the pool is loaded from disk
+    and push never fires for those txs again, so a peer that never got one
+    would wait for a block. One bounded pass re-announces the pool; every
+    receiver deduplicates by txid, so a peer that has them stays quiet.
+    """
+    if not ENABLED:
+        return 0
+    out = 0
+    for tx in list(txs or [])[:max(0, int(limit))]:
+        if pending() >= ITEM_MAX:
+            log.event("[Gossip] queue is full - the rest of the mempool is not "
+                      "announced at start-up", event="tx.gossip_full",
+                      level="warn")
+            break
+        if publish(cfg, tx):
+            out += 1
+    return out
+
+
 def _start() -> None:
     """One daemon worker per process; started on the first announcement."""
     global _WORKER

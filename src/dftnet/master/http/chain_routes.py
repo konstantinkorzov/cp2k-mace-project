@@ -19,6 +19,8 @@ from dftnet.master import tx_gossip
 
 from .app import Announce, TxSubmit, app
 
+TXID_RE = re.compile(r"[0-9a-f]{64}")
+
 
 class ChainContext:
     """What the chain routes need; wired once at start-up.
@@ -107,6 +109,30 @@ def tx_mempool(request: Request = None, full: int = 0):  # type: ignore[assignme
     if full and local:
         out["txs"] = txs
     return out
+
+
+@app.get("/tx/by-id/{txid}")
+def tx_by_id(txid: str, request: Request = None):  # type: ignore[assignment]
+    """One mempool transaction by id: the pull half of mempool sync.
+
+    `/tx/mempool` is public but hands bodies to loopback only (a whole pool is
+    a memory amplifier). A peer that missed a push fetches exactly the bodies
+    it lacks, one per request, under the read budget of its IP - and every
+    body is re-validated by `/tx/submit` on the receiving side.
+    """
+    if not TXID_RE.fullmatch(str(txid or "")):
+        raise HTTPException(status_code=400, detail="bad txid")
+    if request is not None and not _CTX.ip_rate_ok(
+            "txid", _CTX.client_ip(request), _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many requests: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    with _CTX.mempool_lock:
+        tx = _CTX.mempool.txs.get(str(txid))
+        tx = dict(tx) if isinstance(tx, dict) else None
+    if tx is None:
+        raise HTTPException(status_code=404, detail="unknown transaction")
+    return {"txid": str(txid), "tx": tx}
 
 
 @app.get("/chain/height")

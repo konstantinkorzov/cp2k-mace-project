@@ -88,10 +88,12 @@ from dftnet.master import (
     submit,
     sync,
     taskqueue,
+    tx_pull,
     verification,
     workers,
 )
 from dftnet.master import blocks as block_assembly
+from dftnet.master import tx_gossip
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
 from dftnet.master import states as state_files
@@ -421,8 +423,6 @@ STATE_TICKET_TTL = 120
 TICKETS = state_files.app_tickets(ttl=STATE_TICKET_TTL)
 
 
-
-
 # ---------- cluster settings (config.json -> "cluster") ----------
 # Everything the node offers the network: how many workers to remember, how many
 # CP2K checks to run at once and per hour, how many requests per minute per IP.
@@ -530,8 +530,6 @@ def _mempool_flush_loop(interval: float = MEMPOOL_SAVE_INTERVAL):
     _MEMPOOL.flush_loop(functools.partial(mempool.path, CONFIG), interval)
 
 
-
-
 def _prune_mempool(reason: str = "") -> int:
     """Cleans the mempool after a new block: drop what is invalid at the new head."""
     out_dir = CONFIG["output_dir"]
@@ -572,8 +570,6 @@ def queue_status(request: Request = None):
                 for sid, info in _STATE.active_tasks.items()
             }
         return out
-
-
 
 
 # ---------- worker session: the right to speak for worker_id ----------
@@ -909,8 +905,6 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
     return res
 
 
-
-
 def _bad_peer(peer: str, why: str) -> None:
     """A peer sent a block that did not match recomputation - quarantine."""
     _BAD_PEERS.mark(peer_liveness.normalize(peer), BAD_PEER_COOLDOWN)
@@ -940,6 +934,12 @@ def sync_from_peer(peer: str) -> dict:
         tr=tr, bad_cooldown=BAD_PEER_COOLDOWN)
 
 
+# Mempool pull (see dftnet.master.tx_pull): the peers' transactions that no
+# push could deliver to this node. A pulled body goes through the public
+# /tx/submit route, so the same rules and the same push announcement apply.
+TX_PULL = tx_pull.Puller(
+    cfg=CONFIG, mempool=_MEMPOOL, client=_peer_client,
+    submit=lambda tx: chain_routes.tx_submit(chain_routes.TxSubmit(tx=tx), None))
 
 
 # The periodic peer work (liveness, gossip, one catch-up thread) is
@@ -948,7 +948,8 @@ def sync_from_peer(peer: str) -> dict:
 PEER_LOOP = peerloop.app_loop(
     cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
     bad_peer=_bad_peer, persist_peers=_persist_peers,
-    local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake())
+    local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake(),
+    pull_tx=TX_PULL.kick)
 
 
 # Push sync: send our blocks to peers that are behind (see dftnet.master.push).
@@ -957,8 +958,6 @@ PUSH = push_mod.PushSync(
     peer_wiring=_peer_wiring, busy=BUSY, verify_busy=verification.Busy,
     budget_error=_PeerVerifyBudget, prune_mempool=_prune_mempool,
     sync_stage=_sync_stage, block_max_bytes=_block_max_bytes)
-
-
 
 
 # =====================================================================
@@ -1220,9 +1219,10 @@ def _start_background_threads() -> None:
             bad_cooldown=BAD_PEER_COOLDOWN,
             max_rounds=MAX_CATCHUP_ROUNDS), daemon=True).start()
     for target in (_watchdog_loop, _mempool_flush_loop, PEER_LOOP.gossip_loop,
-                   PEER_LOOP.ping_loop, _blob_gc_loop):
+                   PEER_LOOP.ping_loop, TX_PULL.loop, _blob_gc_loop):
         threading.Thread(target=target, daemon=True).start()
     PUSH.wake()
+    tx_gossip.publish_all(CONFIG, list(_MEMPOOL.txs.values()))  # restart
     lazy_verify.app_verifier(
         CONFIG, chain_mod, lambda: _peer_wiring(charge=False)).wake()
     try:

@@ -67,7 +67,8 @@ class PeerLoop:
                  persist_peers: Callable[[list[str]], None],
                  liveness: Any = None, bad_peers: Any = None,
                  local_height: Callable[[], int] | None = None,
-                 wake_push: Callable[[], None] | None = None) -> None:
+                 wake_push: Callable[[], None] | None = None,
+                 pull_tx: Callable[[], None] | None = None) -> None:
         self.cfg = cfg
         self.client = client
         self.secure = secure
@@ -81,6 +82,9 @@ class PeerLoop:
         # liveness-only test can build the loop without a chain.
         self.local_height = local_height
         self.wake_push = wake_push
+        # Mempool pull (dftnet.master.tx_pull): ping -> "what do you hold that
+        # we do not?" Optional, so a liveness-only test needs no mempool.
+        self.pull_tx = pull_tx
         # Last heights seen by ping_peers: get-task uses them to avoid handing
         # out work for a head that is about to be replaced by a sync block.
         self._peer_heights: dict[str, int | None] = {}
@@ -154,6 +158,9 @@ class PeerLoop:
         The ping response IS the peer's chain height. A peer behind is woken for
         push; a peer ahead starts the regular pull catch-up. This is what makes
         a newly found block reach a server without waiting for another wake.
+        A ping is also the moment to ask what the peer holds in its mempool: a
+        master behind NAT never receives a tx push, so pull is its only way to
+        learn the transaction (see dftnet.master.tx_pull).
         """
         now = time.time()
         peers = [p for p in (self.cfg.get("peers") or [])
@@ -198,6 +205,14 @@ class PeerLoop:
         self._peer_heights = heights
         self._last_local_height = local
         self.order_peers()
+        if ok and self.pull_tx is not None:
+            # In the background: the ping loop must not wait for a peer's
+            # mempool listing or a body download.
+            try:
+                self.pull_tx()
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Peer] tx pull: {e}", event="peer.pull_error",
+                          level="warn")
         if ahead:
             # A peer is ahead: the existing single-flight catch-up pulls it.
             self.start_sync("peer-height")

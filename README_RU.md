@@ -577,6 +577,9 @@ chain_index.rebuild('results/Cu')"`), при битом `index.db` список 
 Gossip: `MASTER_PEER_PING_INTERVAL` (60 с), `MASTER_PEER_ALIVE_SEC` (180),
 `MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
 `WORKER_MIN_ALIVE_MASTERS` (3), `WORKER_MASTER_ALIVE_SEC` (180).
+Синхронизация транзакций: `MASTER_TX_GOSSIP_FANOUT` (8), `MASTER_TX_PULL_INTERVAL`
+(20 с), `MASTER_TX_PULL_REFUSED_TTL` (600 с); `MASTER_TX_GOSSIP=0` /
+`MASTER_TX_PULL=0` отключают push и pull.
 
 Новые лимиты узла: `MASTER_PEER_VERIFY_PER_HOUR` (6000) и
 `MASTER_PEER_VERIFY_PER_PEER` (600) — пересчёт блока пира;
@@ -916,6 +919,19 @@ tx одному мастеру, и раньше другие узнавали е
 один фоновый поток, fan-out `MASTER_TX_GOSSIP_FANOUT` (8), таймаут 3 с,
 очередь 1000, ретраи (60 с, 10 попыток) для `busy`/`429`/недоступности;
 ответ `rejected` не повторяется. Отключить: `MASTER_TX_GOSSIP=0`.
+
+**Синхронизация мемпула — push и pull.** Push работает, только если получатель
+доступен извне; мастер за NAT не получает push никогда. Поэтому мемпул сходится
+и тянущим циклом: на каждом пинге мастер читает id транзакций пира
+(`GET <peer>/tx/mempool` — только id, тела публично не отдаются) и забирает
+недостающие (`GET <peer>/tx/by-id/<txid>`), по одному телу на запрос в счёт
+читающего бюджета пира. Тело пересчитывается в `txid` и проходит тот же
+`/tx/submit`, что и клиентская отправка, а этот путь ещё и рассылает новую tx
+остальным пирам — так транзакция доходит до всей сетки в обе стороны.
+Ограничено: 8 пиров и 64 тела за цикл, таймаут 5 с, 512 КБ на тело, один цикл
+одновременно, отказанный `txid` не спрашивается 10 минут, пинг запускает pull
+не чаще раза в 5 с. Период `MASTER_TX_PULL_INTERVAL` (20 с), отключить —
+`MASTER_TX_PULL=0`.
 
 **Лимит тела запроса.** JSON-запросы — 8 МБ, `/submit-result` — 12 МБ
 (base64 небольшого состояния; крупный wfn обязан идти потоком через
@@ -1315,8 +1331,8 @@ python3 test/check_project.py          # полная проверка (моду
 python3 test/check_project.py --no-cp2k
 ```
 
-Ожидаемое: `test_zero_trust.py` — 1085/1085, `attack_suite.py` — 23/23,
-`test_secure.py` — 16/16, `check_project.py` — `PASS=36 WARN=0 FAIL=0`
+Ожидаемое: `test_zero_trust.py` — 1117/1117, `attack_suite.py` — 23/23,
+`test_secure.py` — 16/16, `check_project.py` — `PASS=42 WARN=0 FAIL=0`
 (на чистом `results/`: шаги CP2K/`.out` пропускаются).
 Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
 

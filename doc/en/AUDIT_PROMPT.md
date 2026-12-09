@@ -495,7 +495,7 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   transaction and a body of 8x5.26 KB must stay inside `MAX_TX_BYTES`
   (512 KiB). Check the per-IP CPU budget and early exits, and that a block
   with hybrid outputs keeps acceptance cost bounded.
-- `/state-ticket`, `/secure/hello`, `/tx/mempool`, `/queue-status` - no public
+- `/state-ticket`, `/secure/hello`, `/tx/mempool`, `/tx/by-id/{txid}`, `/queue-status` - no public
   amplifiers.
 - Reorg: a peer with a greater height must not hold BUSY for hours or run a
   rollback without verifying the branch.

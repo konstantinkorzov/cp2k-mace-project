@@ -590,6 +590,9 @@ help: the IP is remembered at registration.
 Gossip: `MASTER_PEER_PING_INTERVAL` (60 s), `MASTER_PEER_ALIVE_SEC` (180),
 `MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
 `WORKER_MIN_ALIVE_MASTERS` (3), `WORKER_MASTER_ALIVE_SEC` (180).
+Transaction sync: `MASTER_TX_GOSSIP_FANOUT` (8) and `MASTER_TX_PULL_INTERVAL` (20 s),
+`MASTER_TX_PULL_REFUSED_TTL` (600 s); `MASTER_TX_GOSSIP=0` / `MASTER_TX_PULL=0`
+disable push and pull.
 
 New node limits: `MASTER_PEER_VERIFY_PER_HOUR` (6000) and `MASTER_PEER_VERIFY_PER_PEER`
 (600) - peer block recomputation; `MASTER_REORG_DEADLINE_SEC` (900) - reorg ceiling;
@@ -911,6 +914,17 @@ node: A->B->A stops at the second hop. Bounded: one background worker, fan-out
 `MASTER_TX_GOSSIP_FANOUT` (8), 3 s timeout, a 1000-item queue, retries (60 s, 10
 attempts) for `busy`/`429`/unreachable; a `rejected` verdict is not retried. Disable
 with `MASTER_TX_GOSSIP=0`.
+
+**Transaction sync - push and pull.** Push needs the receiver to be reachable, and a
+master behind NAT is reached by nobody. So the mempool also converges by pull: on every
+ping a master reads the peer's txids (`GET <peer>/tx/mempool` - ids only, bodies are
+never public) and fetches the ones it lacks (`GET <peer>/tx/by-id/<txid>`), one body per
+request under the peer's read budget. Each body is recomputed to its txid and revalidated
+by the same `/tx/submit` path, and that path pushes the new tx on to the remaining peers,
+so one transaction reaches the whole mesh in both directions. Bounded: 8 peers and 64
+bodies per cycle, 5 s timeout, 512 KB per body, one cycle at a time, a txid this node
+refused is not asked for again for 10 min, a ping starts at most one pull every 5 s.
+Period `MASTER_TX_PULL_INTERVAL` (20 s); disable with `MASTER_TX_PULL=0`.
 
 **Request body limit.** JSON requests - 8 MB, `/submit-result` - 12 MB (base64 of a
 small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
@@ -1316,8 +1330,8 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 1085/1085, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=36 WARN=0 FAIL=0`
+Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
+`test_secure.py` - 16/16, `check_project.py` - `PASS=42 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

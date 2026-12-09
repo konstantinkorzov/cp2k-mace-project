@@ -212,6 +212,29 @@ def main():
         peer.shutdown()
         tx_gossip.reset()
 
+    print("--- 8. the saved pool is re-announced at start-up ---")
+    peer = start_peer()
+    try:
+        tx_gossip.reset()
+        cfg = {"peers": [peer.url]}
+        pool = [transfer("cd" * 32), transfer("ef" * 32),
+                {"type": "coinbase", "txid": "11" * 32}]
+        sent = tx_gossip.publish_all(cfg, pool)
+        check("the transfers are queued, the coinbase is not", sent == 2, sent)
+        check("the queue drains", tx_gossip.flush(5))
+        got = wait_for(lambda: len(peer.received()) >= 2)
+        bodies = peer.received()
+        check("the peer got both transfers", got and len(bodies) == 2,
+              len(bodies))
+        check("a second pass announces nothing new",
+              tx_gossip.publish_all(cfg, pool) == 0)
+        check("a zero limit announces nothing",
+              tx_gossip.publish_all(cfg, pool, limit=0) == 0)
+    finally:
+        peer.shutdown()
+        peer.server_close()
+        tx_gossip.reset()
+
     print(f"\nTOTAL: {TOTAL}/{TOTAL}")
     return 0 if FAILED == 0 else 1
 
