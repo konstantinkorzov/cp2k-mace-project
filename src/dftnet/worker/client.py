@@ -19,6 +19,7 @@ import time
 import requests
 
 from ..protocol import crypto
+from ..protocol.tx import policy_addresses
 from .masters import alive_masters
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
@@ -171,11 +172,14 @@ def register_with_retry(reg_urls, name: str, pubkey_hash: str, public_key: str,
 
 
 def _check_reward_in_chain(url: str, height, address: str, logger):
-    """How many coins of block height actually went to the worker address.
+    """(paid, payees) for block `height`: coins to `address`, and to whom at all.
 
     The master answer (`reward_paid`) is a hint, not proof: a dishonest master
     would say "yes". The worker reads the block by height itself (audit 16, M-01).
-    Returns int (may be 0) or None if it could not be verified.
+    An output is canonical `{value, policy}` (a `p2pkh` with `address`, or a
+    nested `timelock`/`hashlock`/`or`); the legacy `{value, address}` form is
+    still read so an old block can be checked. Returns `(int, [str])` or None
+    when the block could not be read.
     """
     if not height:
         return None
@@ -196,13 +200,23 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
                 if tx.get("type") != "coinbase":
                     continue
                 total = 0
+                seen: set[str] = set()
                 for out in tx.get("outputs") or []:
-                    if str(out.get("address")) == str(address):
+                    if not isinstance(out, dict):
+                        continue
+                    if isinstance(out.get("policy"), dict):
+                        payees = policy_addresses(out["policy"])
+                    elif isinstance(out.get("address"), str):
+                        payees = {out["address"]}      # a pre-policy block
+                    else:
+                        payees = set()
+                    seen |= {str(p) for p in payees}
+                    if str(address) in {str(p) for p in payees}:
                         try:
                             total += int(out.get("value") or 0)
                         except (TypeError, ValueError):
                             pass
-                return total
+                return total, sorted(seen)
     except Exception as e:  # noqa: BLE001
         logger.warning(f"could not verify the payout in block {height}: {e}")
     return None
@@ -289,11 +303,12 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
                 if status == "accepted":
                     got = _check_reward_in_chain(url, res.get("height"),
                                                  pubkey_hash, logger)
-                    if got is not None and got <= 0:
+                    if got is not None and got[0] <= 0:
                         logger.warning(
                             f"Master {url} accepted {struct_id}, but block "
                             f"{res.get('height')} has no output to my address - "
-                            f"the reward was not paid.")
+                            f"the reward was not paid (paid to: "
+                            f"{', '.join(got[1]) or 'nobody'}).")
                     elif res.get("reward_paid") is not True and got is None:
                         logger.warning(
                             f"Master {url} accepted {struct_id}, but there is no payout "

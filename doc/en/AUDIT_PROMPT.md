@@ -167,8 +167,8 @@ complete.
 - Expected on the current HEAD (record your own numbers): `test_zero_trust`
   1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
-  `test_reward_address` 17, `test_verify_bar` 37, `check_project --no-cp2k`
-  `PASS=44`. A different number is not a finding by itself: find out which test
+  `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
+  `check_project --no-cp2k` `PASS=46`. A different number is not a finding by itself: find out which test
   changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -477,7 +477,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   signs the nonce with the worker's NODE key and names any payable hybrid
   address (the master pays it; a wrong address costs the worker, not the
   master). In both modes a plain 32-byte address is refused, a replayed nonce
-  is refused, and a body cannot prove a key it does not have. A role may be
+  is refused, and a body cannot prove a key it does not have. The worker
+  checks the payout itself, from the block (`GET /chain/block/{height}`) and not
+  from the master's `reward_paid`: an output is canonical `{value, policy}`, so
+  a check that reads only a flat `address` field reports a false "not paid" -
+  exactly what happened on block 115 (audit 16, M-01). A role may be
   started with `--reward-address` and no wallet at all: the panel asks for a
   payable `dft1...` address, passes it on, and a master in that mode must refuse
   key operations (409) and never open a wallet; the address is a claim, so a
