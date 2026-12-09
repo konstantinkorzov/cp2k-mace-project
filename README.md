@@ -696,6 +696,14 @@ Fork choice uses only **CP2K-verified** work: a structural tail is provisional,
 it neither defends the chain nor earns a reorg, and a peer's claimed `n³` only
 buys the deep check. Ties keep the first-seen branch.
 
+**Joining a chain.** A master that mined a block or two on its own and only then
+met the network has its divergence at the very bottom, so the peer's "branch" is
+its whole chain - longer than the 64-block reorg window. Such a chain (at most 64
+blocks) is rolled back to the block it shares with the peer and caught up block
+by block, but only after the peer's first block above that ancestor passed the
+structural check: a peer that merely claims a height cannot erase even a stub
+chain. A longer solo chain is a history - the operator resets it by hand.
+
 ### HTLC (atomic swap)
 
 ```bash

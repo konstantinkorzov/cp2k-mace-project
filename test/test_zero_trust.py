@@ -2972,9 +2972,18 @@ def audit4_tests():
               len(workers.app_proof().nonces))
 
         # ---------- H3: the reorg branch length is bounded ----------
+        # The bound is the rule for an ADULT chain. A chain shorter than the
+        # window is a newborn node and takes the join path instead (roll back to
+        # the common ancestor), covered by test_newborn_sync.py - disable it
+        # here so this check stays about the bound itself.
         bad_peers.clear()
-        res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
-                                         main.REORG_MAX_BLOCKS + 5)
+        saved_newborn = sync.NEWBORN_MAX_BLOCKS
+        sync.NEWBORN_MAX_BLOCKS = 0
+        try:
+            res_reorg = main.reorg_from_peer("http://peer-h3:8000", 0,
+                                             main.REORG_MAX_BLOCKS + 5)
+        finally:
+            sync.NEWBORN_MAX_BLOCKS = saved_newborn
         check("H3: an overlong reorg branch is rejected",
               res_reorg.get("accepted") == 0
               and res_reorg.get("reason_code") == reasons.BRANCH_TOO_LONG,

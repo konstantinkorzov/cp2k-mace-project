@@ -898,7 +898,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
         tr=tr, trf=trf, fetch_blob=FETCH_BLOB)
-    if res.get("accepted"):
+    if res.get("accepted") or res.get("reset"):
         canonical = {int(b["seq"]): str(b["block_id"])
                      for b in chain_mod.list_blocks(CONFIG["output_dir"])}
         forks.app_forks().drop_canonical(CONFIG["output_dir"], canonical)

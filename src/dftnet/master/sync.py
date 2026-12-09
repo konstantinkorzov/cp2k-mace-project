@@ -329,6 +329,14 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             break
         if not ok:
             text = "; ".join(why)
+            if "already exists" in text:
+                # Two catch-up passes ran at once (the start-up thread and the
+                # ping loop) and the other one wrote this height first. The block
+                # is in OUR chain and was accepted there - the peer told the
+                # truth, and quarantining it for our own race would cost a
+                # joining node its only peer.
+                accepted += 1
+                continue
             # A state blob that the peer does not serve is not a lie: the block
             # may be fine and a push may still bring it. Retry later instead of
             # excluding the peer for minutes.
@@ -361,6 +369,10 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                               f"common ancestor {ancestor}",
                               event="sync.fork_found", peer=peer, ancestor=ancestor)
                     res = reorg_from_peer(peer, ancestor, remote)
+                    if res.get("reset"):
+                        # Our newborn chain is gone and the tip is the common
+                        # ancestor: the loop below fetches forward normally.
+                        continue
                     accepted += res.get("accepted", 0)
                     if res.get("stale"):
                         # Our own chain grew past the branch while it was being
@@ -391,6 +403,76 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
     return {"ok": not errors, "accepted": accepted, "errors": errors,
             "budget_exceeded": budget_exceeded, "stale": stale,
             "blob_missing": blob_missing}
+
+
+# A newborn chain (a master that mined a few blocks on its own and only then
+# met the network) has its divergence at the very bottom. There is nothing to
+# defend: the whole local history fits the reorg window, so a peer's chain may
+# replace it. Above this number a solo chain is a history - the operator has to
+# decide (delete the chain) instead of an unasked rollback.
+NEWBORN_MAX_BLOCKS = 64
+
+
+def _newborn_reset(peer: str, ancestor: int, remote: int, *, cfg: dict,
+                   local: int, block_max_bytes: int, fetch_blob: Callable,
+                   bad_peer: Callable, requeue_orphan_txs: Callable | None,
+                   tr: Callable, trf: Callable) -> dict:
+    """Abandon a newborn chain for the peer's chain (the join path).
+
+    The peer's "branch" is its WHOLE chain here (the common ancestor is at the
+    bottom), so the bounded reorg refuses it - `branch {span} > {max}` - and
+    quarantines an honest master. There is no history to protect, so the stub is
+    rolled back to the ancestor and the caller catches up block by block, the way
+    a first sync does.
+
+    The peer must prove itself first: its first block above the ancestor is
+    downloaded and structurally checked (hashes, transactions, UTXO, schedule).
+    A peer that only claims a height cannot wipe even a stub chain.
+    """
+    if int(local) <= int(ancestor):
+        # Another catch-up pass (startup vs the ping loop) already rolled the
+        # stub back: the tip IS the common ancestor, nothing to abandon.
+        return {"accepted": 0, "errors": [], "reset": True,
+                "ancestor": int(ancestor)}
+    element_dir = cfg["output_dir"]
+    seq = int(ancestor) + 1
+    data = peer_http.fetch_block(peer, seq, limit_bytes=block_max_bytes)
+    if data is None:
+        log.event(f"[Sync] {peer}: newborn chain kept - block {seq} was not "
+                  f"downloaded", event="sync.newborn_kept", level="warn",
+                  peer=peer, block=seq)
+        return {"accepted": 0,
+                "errors": [trf("block {seq} was not downloaded", seq=seq)]}
+    try:
+        reorg.precheck_branch(cfg, chain_handle, peer, int(ancestor),
+                              [(seq, data)], fetch_blob=fetch_blob,
+                              blobs=blobs_mod.app_blobs(),
+                              forkid=chain_handle.forkid(element_dir))
+    except Exception as e:  # noqa: BLE001 - a broken first block is the peer's
+        bad_peer(peer, trf("the newborn branch failed precheck: {err}", err=e))
+        log.event(f"[Sync] {peer}: newborn chain kept - its first block failed "
+                  f"the precheck ({e})", event="sync.newborn_kept",
+                  level="warn", peer=peer, code=rc.BRANCH_PRECHECK)
+        return {"accepted": 0,
+                "errors": [trf("the branch failed precheck: {err}", err=e)],
+                "reason_code": rc.BRANCH_PRECHECK}
+    removed, txs = chain_handle.truncate_chain(element_dir, int(ancestor))
+    for b in removed:
+        try:
+            h, _d, _t, _n = chain_handle.read_block(b["orphan_path"])
+            blobs_mod.app_blobs().mark_unused(h.get("state_path"))
+        except Exception as e:  # noqa: BLE001 - a stale mark only leaks disk
+            log.event(f"[Sync] ! blob mark of the abandoned block: {e}",
+                      event="sync.newborn_blob_unmark_failed", level="warn")
+    if txs and requeue_orphan_txs is not None:
+        requeue_orphan_txs(txs)
+    frames.drop_orphan(removed, cfg, chain_handle)
+    log.event(f"[Sync] {peer}: newborn chain ({local} blocks) abandoned for its "
+              f"chain (height {remote}) - catching up from {ancestor}",
+              event="sync.newborn_reset", level="info", peer=peer,
+              blocks=len(removed), ancestor=int(ancestor), height=int(remote))
+    return {"accepted": 0, "errors": [], "reset": True,
+            "ancestor": int(ancestor)}
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
@@ -429,14 +511,22 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     if span <= 0:
         return {"accepted": 0,
                 "errors": [tr("the branch is not longer than the local one")]}
+    local_now, _ = local_head()
     if span > max_blocks:
+        if 0 < NEWBORN_MAX_BLOCKS and int(local_now) <= NEWBORN_MAX_BLOCKS:
+            # Our whole chain is a stub: the branch is longer only because our
+            # own blocks lost the race at the bottom. Reset and catch up.
+            return _newborn_reset(
+                peer, int(ancestor), int(remote), cfg=cfg,
+                local=int(local_now), block_max_bytes=block_max_bytes,
+                fetch_blob=fetch_blob, bad_peer=bad_peer,
+                requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf)
         bad_peer(peer, trf("branch {span} blocks > {max}",
                             span=span, max=max_blocks))
         return {"accepted": 0,
                 "errors": [trf("branch {span} blocks > {max}",
                                span=span, max=max_blocks)],
                 "reason_code": rc.BRANCH_TOO_LONG}
-    local_now, _ = local_head()
     if int(local_now) - int(ancestor) > int(max_blocks):
         # A very old fork cannot be ranked without reading the whole local tail;
         # the reorg window is bounded to max_blocks anyway.

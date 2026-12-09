@@ -315,7 +315,10 @@ does not depend on it.
   mempool is not "confirmed", and a peer that does not relay costs delivery
   time, not safety;
 - `dft_status.json` and the panel's verification strip are local status, not
-  consensus: two nodes may show different percentages for the same chain.
+  consensus: two nodes may show different percentages for the same chain;
+- a newborn chain (at most 64 blocks) may be abandoned to join a longer chain;
+  the peer must first prove a structurally valid next block. A longer solo chain
+  is a history: the operator resets it, the node does not.
 
 If a document promises more (escrow, a guaranteed worker payout, a cross-chain
 transfer) - that is a finding, not an "accepted risk".
@@ -538,7 +541,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   does not roll back; a provisional local tail neither blocks a genuinely
   heavier verified branch nor earns a reorg by itself; a candidate is never
   served as chain data; re-announcing the same branch cannot spend the per-peer
-  budget twice; fork depth stays <= 64.
+  budget twice; the rollback window stays <= 64. A chain shorter than that
+  window that diverged at the BOTTOM is a newborn node, not a branch: it is
+  rolled back to the common ancestor and joins by ordinary catch-up, but only
+  after the peer's first block above the ancestor passed the structural check -
+  check that a peer that merely claims a height cannot wipe even a stub chain.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
   after authentication, the password in argv/logs/files (see 5.8). Process control:
   Stop signals the role and its whole subtree (a worker's CP2K goes with it), an
