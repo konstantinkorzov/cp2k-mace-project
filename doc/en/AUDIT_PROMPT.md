@@ -546,6 +546,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   rolled back to the common ancestor and joins by ordinary catch-up, but only
   after the peer's first block above the ancestor passed the structural check -
   check that a peer that merely claims a height cannot wipe even a stub chain.
+  The same reset applies to a STALE chain (no block for 6 h, `resync_stale_sec`)
+  that a peer exceeds by more than the window: the peer must then prove a
+  structural prefix of 8 blocks, the old blocks stay in `orphan/`, and the
+  abandoned chain is the operator's to inspect. A live chain is never abandoned
+  this way.
 - Panel: XSS (numbers/strings from foreign URLs), CSP, CSRF, body parsers before/
   after authentication, the password in argv/logs/files (see 5.8). Process control:
   Stop signals the role and its whole subtree (a worker's CP2K goes with it), an

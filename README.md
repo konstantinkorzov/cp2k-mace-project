@@ -702,7 +702,17 @@ its whole chain - longer than the 64-block reorg window. Such a chain (at most 6
 blocks) is rolled back to the block it shares with the peer and caught up block
 by block, but only after the peer's first block above that ancestor passed the
 structural check: a peer that merely claims a height cannot erase even a stub
-chain. A longer solo chain is a history - the operator resets it by hand.
+chain.
+
+**Coming back after a long silence.** A master that was partitioned, mined on its
+own and went quiet is in the same position with a longer chain. If its head is
+older than `resync_stale_sec` (6 h by default; `0` disables) and a peer of the
+same genesis is longer by more than the 64-block window, the node rejoins
+automatically: the peer proves a structural prefix (8 blocks), the old chain goes
+to `orphan/`, its transactions return to the mempool, and the node catches up the
+way a first sync does (structural blocks now, CP2K lazily - task issuing stays
+gated until the head is verified). A LIVE chain is never abandoned this way: it
+needs the ordinary reorg, which is paid for with verified work.
 
 ### HTLC (atomic swap)
 

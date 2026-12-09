@@ -24,8 +24,11 @@ import threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+import time  # noqa: E402
+
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import sync  # noqa: E402
+from dftnet.protocol.block import format_block_time  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -57,7 +60,8 @@ class Resp:
 class Patches:
     """Everything the reset touches outside the module, in one place."""
 
-    def __init__(self):
+    def __init__(self, head_created=None):
+        self.head_created = head_created
         self.truncated = []
         self.requeued = []
         self.quarantined = []
@@ -79,6 +83,7 @@ class Patches:
             "read_block": sync.chain_handle.read_block,
             "app_blobs": sync.blobs_mod.app_blobs,
             "drop_orphan": sync.frames.drop_orphan,
+            "list_blocks": sync.chain_handle.list_blocks,
         }
 
         def precheck(cfg, chain, peer, ancestor, branch, **kw):
@@ -108,6 +113,9 @@ class Patches:
         sync.blobs_mod.app_blobs = lambda: Blobs()
         sync.frames.drop_orphan = lambda removed, cfg, chain: p.dropped.append(
             len(removed)) or len(removed)
+        if p.head_created is not None:
+            sync.chain_handle.list_blocks = lambda element_dir: [
+                {"seq": 1, "block_id": "g1", "created_at": p.head_created}]
         return self
 
     def __exit__(self, *_exc):
@@ -118,6 +126,7 @@ class Patches:
         sync.chain_handle.read_block = s["read_block"]
         sync.blobs_mod.app_blobs = s["app_blobs"]
         sync.frames.drop_orphan = s["drop_orphan"]
+        sync.chain_handle.list_blocks = s["list_blocks"]
         return False
 
 
@@ -292,6 +301,51 @@ def main():
               p.precheck_calls)
         check("the caller is told to just catch up", res.get("reset") is True,
               res)
+
+    print("--- 7. a stale chain rejoins automatically ---")
+    old_stamp = format_block_time(int(time.time()) - 10 * 3600)
+    with tempfile.TemporaryDirectory() as tmp:
+        bad, requeued = [], []
+        with Patches(head_created=old_stamp) as p:
+            res = reorg(100, 1, 200, bad=bad, requeued=requeued, tmp=tmp)
+        check("the silent node is not quarantined", bad == [], bad)
+        check("the answer is a reset", res.get("reset") is True, res)
+        check("the old chain is kept in orphan/", p.truncated == [1],
+              p.truncated)
+        check("the peer had to prove 8 blocks, not one",
+              p.precheck_calls == [(1, list(range(2, 10)))], p.precheck_calls)
+        check("its transactions go back to the pool", requeued == p.txs)
+    with tempfile.TemporaryDirectory() as tmp:
+        bad, requeued = [], []
+        with Patches(head_created=format_block_time(int(time.time()))) as p:
+            res = reorg(100, 1, 200, bad=bad, requeued=requeued, tmp=tmp)
+        check("a LIVE chain is not abandoned", p.truncated == [], p.truncated)
+        check("it still gets the bounded refusal",
+              res.get("reason_code") == rc.BRANCH_TOO_LONG, res)
+
+    print("--- 8. the staleness clock ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = {"output_dir": tmp, "element": "Cu"}
+
+        class Chain:
+            def __init__(self, stamp):
+                self.stamp = stamp
+
+            def list_blocks(self, element_dir):
+                return [{"seq": 1, "created_at": self.stamp}]
+
+        check("an old block is stale",
+              sync.head_is_stale(cfg, Chain(old_stamp), 6 * 3600) is True)
+        check("a fresh block is not",
+              sync.head_is_stale(cfg, Chain(format_block_time(int(time.time()))),
+                                 6 * 3600) is False)
+        check("an unreadable time is not stale",
+              sync.head_is_stale(cfg, Chain("not-a-time"), 6 * 3600) is False)
+        check("0 disables the check",
+              sync.head_is_stale(cfg, Chain(old_stamp), 0) is False)
+        check("an empty chain is not stale",
+              sync.head_is_stale(cfg, type("C", (), {
+                  "list_blocks": lambda self, d: []})(), 6 * 3600) is False)
 
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1
