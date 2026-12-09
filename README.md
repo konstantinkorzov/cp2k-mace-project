@@ -1248,9 +1248,11 @@ The same report opens from the panel: the **MACE** tab shows an **Open
 structures** link as soon as the file exists (`GET /mace/report?dir=...`, behind
 the panel session, directory taken from the "Output directory" field). The panel
 serves only the `html_name` file from `mace_pipeline/config.json` and only
-inside the project: an arbitrary path from the browser is not read. The viewer
-loads three.js from `unpkg.com`, so the interactive 3D scene needs the internet;
-`mace_output/structures.html` stays on disk as before.
+inside the project: an arbitrary path from the browser is not read. The panel
+ships its own three.js (`src/webserver/static_pages/vendor/three.module.js`,
+r160, MIT), so the 3D scene **works without the internet** and the page CSP is
+narrowed to `self`. `mace_output/structures.html` stays on disk as before and,
+opened directly, still imports three.js from unpkg (no scene offline).
 
 **By default it works without the internet.** The image contains the pretrained
 **MACE-MP-0 (small)** - `/opt/mace-models/mace-mp-0-small.model`, 32.6 MB, a universal

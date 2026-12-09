@@ -107,5 +107,48 @@ fs.mkdirSync(path.join(root, 'mace_output', 'structures.html'),
 check('a directory named structures.html is not served',
     report.resolveReport(root, '').exists === false);
 
+// --- 7. the viewer runs offline: the panel's own three.js ---
+const page = '<script type="importmap">{"imports":{"three":"'
+    + report.THREE_CDN + '"}}</script>';
+const panel = fs.mkdtempSync(path.join(os.tmpdir(), 'mace-panel-'));
+fs.mkdirSync(path.join(panel, 'static_pages', 'vendor'), { recursive: true });
+const vendor = path.join(panel, 'static_pages', 'vendor', 'three.module.js');
+fs.writeFileSync(vendor, '/* three */\n' + 'x'.repeat(2048), 'utf8');
+check('the vendored three.js is found', report.localThree(panel) === vendor,
+    String(report.localThree(panel)));
+const rewritten = report.rewriteThree(page, vendor);
+check('the CDN import is replaced with the local one',
+    rewritten.rewritten && rewritten.html.includes(report.THREE_LOCAL)
+    && !rewritten.html.includes(report.THREE_CDN), rewritten.html.slice(0, 120));
+check('a page without the CDN URL is left alone',
+    report.rewriteThree('<html>plain</html>', vendor).rewritten === false);
+check('without a vendored file nothing is rewritten',
+    report.rewriteThree(page, null).rewritten === false);
+check('the offline CSP forbids the CDN',
+    !report.cspFor(true).includes('unpkg.com'));
+check('the fallback CSP allows the CDN',
+    report.cspFor(false).includes('https://unpkg.com'));
+
+const shipped = path.join(__dirname, '..', 'src', 'webserver', 'static_pages',
+    'vendor', 'three.module.js');
+let shippedOk = false;
+try {
+    const text = fs.readFileSync(shipped, 'utf8');
+    shippedOk = text.length > 1024 && text.includes("REVISION = '160'");
+} catch (e) {
+    shippedOk = false;
+}
+check('the repository ships three.js revision 160', shippedOk, shipped);
+check('a tiny file is not treated as the library',
+    report.localThree(makeTinyVendor()) === null);
+
+function makeTinyVendor() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mace-panel-tiny-'));
+    fs.mkdirSync(path.join(dir, 'static_pages', 'vendor'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'static_pages', 'vendor', 'three.module.js'),
+        'x', 'utf8');
+    return dir;
+}
+
 console.log(failed ? 'FAILED (' + failed + ')' : 'OK');
 process.exit(failed ? 1 : 0);

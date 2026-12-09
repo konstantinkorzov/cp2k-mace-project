@@ -612,17 +612,21 @@ function onMaceReportPage(req, res) {
             + '<p>No structures report yet. Run MACE first; the file appears in '
             + 'the output directory when the run finishes.</p>');
     }
-    // The viewer is a standalone page: it loads three.js from unpkg, which the
-    // panel-wide CSP forbids. Allow the CDN for THIS document only (the panel
-    // itself keeps `default-src 'self'`). Everything else is unchanged, and the
-    // page is the operator's own generated report.
-    res.setHeader('Content-Security-Policy',
-        'default-src \'self\'; script-src \'self\' \'unsafe-inline\' '
-        + 'https://unpkg.com; style-src \'self\' \'unsafe-inline\'; '
-        + 'img-src \'self\' data: blob:; connect-src \'self\' '
-        + 'https://unpkg.com; frame-ancestors \'none\'; base-uri \'none\'');
+    let html;
+    try {
+        html = fs.readFileSync(found.file, 'utf8');
+    } catch (e) {
+        return res.status(500).type('html').send(
+            '<!doctype html><meta charset="utf-8"><p>Report is unreadable.</p>');
+    }
+    // The panel ships three.js (static_pages/vendor), so the report it serves
+    // runs without the internet: the CDN URL in the import map is replaced with
+    // the local one and the CSP drops unpkg. The file on disk keeps the CDN
+    // import and stays usable on its own.
+    const out = maceReport.rewriteThree(html, maceReport.localThree());
+    res.setHeader('Content-Security-Policy', maceReport.cspFor(out.rewritten));
     res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(found.file);
+    res.type('html').send(out.html);
 }
 
 // ==================== legacy handlers ====================
