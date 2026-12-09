@@ -176,6 +176,9 @@
   /* The author rule above beats the browser's [hidden] { display: none }:
      without this line the button is on screen even when there is no update. */
   .btn-update[hidden] { display: none !important; }
+  /* A locked Settings block (a master is running): readable as a heading,
+     cannot be opened. */
+  details.card.locked > summary { opacity: .55; cursor: default; }
   .btn-update .dot { width: 8px; height: 8px; border-radius: 50%; background: #c53030; }
   .modal .box {
     background: #fff; border-radius: 8px; padding: 16px; width: min(440px, 100%);
@@ -233,7 +236,7 @@
       <div class="card">
         <h2><%= T("Start the master") %></h2>
         <p class="muted" style="margin-top:-4px">
-          <%= T("Empty port means auto: the panel uses results/ if it is free. A second master needs an explicit port - it gets its own results-<port> directory and shares the wallets from results/wallets. Peers and other parameters are in Settings below (src/config.json).") %>
+          <%= T("Empty port means auto: the panel takes a free one from 8000 and runs one master at a time. While the master runs, Element, Port and Settings are locked - stop the master to change them.") %>
         </p>
         <div class="row">
           <div>
@@ -253,7 +256,7 @@
           </div>
         </div>
         <p class="muted" style="margin:2px 0 0">
-          <%= T("Two clicks: pick an element, then Start (the panel asks for the wallet name and its password; the master needs an address for emission). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.") %>
+          <%= T("Two clicks: pick an element, then Start (the panel asks for the reward address - the master pays its block share there). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.") %>
         </p>
         <div class="actions">
           <button class="btn" id="btn-master-start"><%= T("Start the master") %></button>
@@ -263,7 +266,7 @@
       </div>
 
       <details class="card" id="cfg-master-box">
-        <summary><b><%= T("Settings") %></b> <span class="muted"><%= T("src/config.json - master parameters") %></span></summary>
+        <summary><b><%= T("Settings") %></b> <span class="muted"><%= T("src/config.json - master parameters") %></span> <span class="muted" id="cfg-master-lock"></span></summary>
         <p class="muted" style="margin:8px 0 10px">
           <%= T("Master parameters only (src/config.json). The worker has its own file - src/worker.json. Changes apply to the next run; for a running master use master-cli.py config set.") %>
         </p>
@@ -272,7 +275,6 @@
           <button class="btn" id="cfg-master-save"><%= T("Save") %></button>
           <button class="btn secondary" id="cfg-master-reload"><%= T("Reload") %></button>
           <span class="muted" id="cfg-master-msg"></span>
-          <span class="muted" id="cfg-master-lock"></span>
         </div>
       </details>
 
@@ -519,7 +521,7 @@ function t(text, vars) {
   return out;
 }
 
-const RUN_LOCKS = { master: false, worker: false };
+const RUN_LOCKS = { master: false, worker: false, masterPort: null };
 
 function lockEl(el, locked) {
   if (!el) return;
@@ -530,27 +532,40 @@ function applyRunLocks(state) {
   if (state) {
     RUN_LOCKS.master = Boolean(state.master);
     RUN_LOCKS.worker = Boolean(state.worker);
+    RUN_LOCKS.masterPort = state.masterPort || null;
   }
   const master = RUN_LOCKS.master;
   const worker = RUN_LOCKS.worker;
 
-  // Master: the Settings block (config.json). The launch fields stay usable:
-  // the panel supports a second master on another port.
+  // One master at a time: Element, Port and the whole Settings block are part
+  // of what a running master closes. The server refuses a second start as well
+  // (a stale page or a CLI-started master cannot slip past this lock).
+  lockEl(document.getElementById('m-element'), master);
+  lockEl(document.getElementById('m-port'), master);
+  lockEl(document.getElementById('btn-master-start'), master);
+
   lockEl(document.getElementById('cfg-master-save'), master);
   const mbox = document.getElementById('cfg-master');
   if (mbox) {
     mbox.querySelectorAll('input, select, textarea, button')
       .forEach((el) => lockEl(el, master));
   }
+  const mboxCard = document.getElementById('cfg-master-box');
+  if (mboxCard) {
+    mboxCard.classList.toggle('locked', master);
+    if (master) mboxCard.open = false;
+  }
   const mLock = document.getElementById('m-lock');
   if (mLock) {
-    mLock.textContent = master
-      ? t('Master is running - config.json is shared by all masters; stop every master to change it.')
-      : '';
+    const port = RUN_LOCKS.masterPort;
+    mLock.textContent = !master ? ''
+      : (port
+          ? t('Master is running on port {port} - stop it to change Element, Port or Settings.', { port })
+          : t('Master is running - stop it to change Element, Port or Settings.'));
   }
   const mCfgLock = document.getElementById('cfg-master-lock');
   if (mCfgLock) {
-    mCfgLock.textContent = master ? t('locked while any master runs') : '';
+    mCfgLock.textContent = master ? t('locked while the master runs') : '';
   }
 
   // Worker: the Settings block (worker.json). The start form stays usable -
@@ -680,6 +695,11 @@ async function refreshOverview() {
   const masters = data.processes.filter((p) => p.kind === 'master' && p.alive);
   const workers = data.processes.filter((p) => p.kind === 'worker' && p.alive);
   const mace = data.processes.filter((p) => p.kind === 'mace' && p.alive);
+  // One master at a time: a role started outside the panel (run.sh, another
+  // results directory) locks the launch form too - the panel would refuse the
+  // second start anyway.
+  const external = data.external || [];
+  const runningMaster = masters[0] || external[0] || null;
 
   const aliveMasters = data.masters.length + (data.external || []).length;
   const aliveWorkers = workers.filter((p) => p.alive).length;
@@ -691,13 +711,14 @@ async function refreshOverview() {
   $('#st-height').textContent = t('height: ') + topHeight;
 
   if (activeTab === 'master') refreshVerified();
-  renderMasters(masters, data.masters, data.external || []);
+  renderMasters(masters, data.masters, external);
   renderWorkers(workers);
   renderMace(mace);
   fillDirSelects(data.dirs);
   refreshLogSelects(masters, workers, mace);
   applyRunLocks({
-    master: masters.some((p) => p.alive),
+    master: masters.length > 0 || external.length > 0,
+    masterPort: runningMaster ? runningMaster.port : null,
     worker: workers.some((p) => p.alive),
   });
 }
@@ -2479,6 +2500,12 @@ async function saveConfigForm(which) {
   const details = document.getElementById('cfg-' + which + '-box');
   if (!details) return;
   details.addEventListener('toggle', () => {
+    // Locked while a master runs: the block does not open at all, so a stray
+    // click cannot even edit the fields.
+    if (details.open && RUN_LOCKS.master) {
+      details.open = false;
+      return;
+    }
     if (details.open) loadConfigForm(which);
   });
   document.getElementById('cfg-' + which + '-reload')

@@ -197,6 +197,10 @@ async function onOverview(req, res) {
 async function onMasterStart(req, res) {
     try {
         const body = req.body || {};
+        // Refuse before any side effect: an element preset rewrites
+        // src/config.json, which the live master is reading.
+        const busy = procs.masterRunning();
+        if (busy) return bad(res, 400, procs.masterBusyText(busy));
         let element = null;
         if (body.element) {
             element = presets.applyElementPreset(
@@ -718,6 +722,10 @@ function onSaveConfig(req, res) {
     try {
         const incoming = req.body && req.body.config;
         if (!incoming || typeof incoming !== 'object') return bad(res, 400, 'config must be an object');
+        // Settings are closed while a master runs, in the API and not only in
+        // the page: src/config.json is read by the live master.
+        const busy = procs.masterRunning();
+        if (busy) return bad(res, 400, procs.masterBusyText(busy));
 
         const raw = fs.readFileSync(global.paths.CONFIG_PATH, 'utf8');
         const current = JSON.parse(raw);

@@ -125,7 +125,7 @@ function boot(html, { config, hardware } = {}) {
     const run = (code) => new Function(
         'document', 'window', 'localStorage', 'fetch', 'setTimeout', 'setInterval',
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
-        code + '\n;window.__boot = { loadConfigForm, renderConfig };')(
+        code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks };')(
         document, window,
         { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
         noop, noop, location, { clipboard: null },
@@ -180,6 +180,24 @@ function main() {
         const t = good.window.__boot;
         check('loadConfigForm exists after boot', t
             && typeof t.loadConfigForm === 'function');
+
+        // One master per panel: while it runs, Element, Port, Start and the
+        // Settings block are closed - the panel would refuse a second start.
+        t.applyRunLocks({ master: true, masterPort: 8000, worker: false });
+        const locked = (id) => good.document.getElementById(id).disabled === true;
+        check('a running master locks Element', locked('m-element'));
+        check('a running master locks Port', locked('m-port'));
+        check('a running master locks the Start button', locked('btn-master-start'));
+        check('a running master locks Settings save', locked('cfg-master-save'));
+        check('a running master closes the Settings block',
+            good.document.getElementById('cfg-master-box').open === false);
+        check('the lock names the port',
+            /8000/.test(good.document.getElementById('m-lock').textContent),
+            JSON.stringify(good.document.getElementById('m-lock').textContent));
+        t.applyRunLocks({ master: false, masterPort: null, worker: false });
+        check('with no master the launch fields are usable again',
+            !locked('m-element') && !locked('m-port') && !locked('btn-master-start')
+            && !locked('cfg-master-save'));
         const load = (which) => t.loadConfigForm(which).then(() => {
             const box = good.document.getElementById('cfg-' + which);
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];

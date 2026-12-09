@@ -209,9 +209,10 @@ from any address you control - creating a wallet is not required to start.
 On start the master and the worker ask only for the address and pass it as
 `--reward-address`; the last used one is prefilled.
 
-Wallets are per results directory (`results/wallets/`): a second master started
-on another port gets its own `results-<port>` directory; a shared reward address
-is passed explicitly.
+Wallets are per results directory (`results/wallets/`). The panel runs **one
+master at a time**: Element, Port and Settings are locked while it runs - stop it
+to change them. A second master on another port is a CLI scenario (it gets its
+own `results-<port>` directory; a shared reward address is passed explicitly).
 
 ## 5. The master: first start and sync
 

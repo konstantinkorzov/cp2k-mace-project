@@ -376,7 +376,32 @@ function restoreProcesses() {
     saveRegistry();
 }
 
+/** The live master of this box: a panel process or a role that /proc shows. */
+function masterRunning() {
+    adoptNewProcesses();
+    for (const rec of processes.values()) {
+        if (rec.kind === 'master' && isAlive(rec.pid)) return rec;
+    }
+    return null;
+}
+
+function masterBusyText(rec) {
+    return 'a master is already running'
+        + (rec && rec.port ? ` on port ${rec.port}` : '')
+        + ': the panel runs one master at a time - stop it first';
+}
+
 async function startMaster(opts = {}) {
+    // ONE master per panel. The page locks Element, Port and Settings while a
+    // master runs, and this guard is what makes that a rule for a second tab, a
+    // stale page or a role started from the CLI: two masters in one results
+    // store (two chains, two Settings blocks, one config.json rewritten under a
+    // live master) was the confusing case.
+    const busy = masterRunning();
+    if (busy) throw new Error(masterBusyText(busy));
+    if (dirBusy(path.join(ROOT, 'results'))) {
+        throw new Error('a master is already running in results/: stop it first');
+    }
     // Pool style: the role takes a payout address, not a wallet. The address is
     // checked here for a fast refusal; the master checks the bech32 checksum
     // itself and exits with its own message.
@@ -389,32 +414,14 @@ async function startMaster(opts = {}) {
         throw new Error('the reward address must be a dft1... address (63 characters)');
     }
     let port = parseInt(opts.port, 10);
-    const autoPort = !Number.isInteger(port) || port <= 0;
-    if (autoPort) {
+    if (!Number.isInteger(port) || port <= 0) {
         port = await pickPort(configuredMasterPort());
     } else if (!(await portFree(port))) {
         throw new Error(`port ${port} is busy - choose another one or leave "auto"`);
     }
 
     let dir = resolveDir(opts.dir);
-    if (dir) {
-        if (dirBusy(dir)) throw new Error(`a master is already running in ${dir}`);
-    } else if (autoPort) {
-        // "Auto" means this master in results/, not a silent second chain: a
-        // second master needs its own results-<port> directory and its own
-        // explicit port, otherwise the operator gets an error from a directory
-        // that was created behind his back.
-        const running = [...processes.values()].find(
-            (r) => r.kind === 'master' && isAlive(r.pid));
-        if (running || dirBusy(path.join(ROOT, 'results'))) {
-            throw new Error('a master is already running'
-                + (running && running.port ? ` on port ${running.port}` : '')
-                + ': stop it first, or set an explicit port to start a second '
-                + 'master');
-        }
-    } else {
-        dir = pickDir(port);
-    }
+    if (dir && dirBusy(dir)) throw new Error(`a master is already running in ${dir}`);
     if (!dir) dir = pickDir(port);
 
     const rec = addRecord('master', opts.name || `master :${port}`);
@@ -752,6 +759,8 @@ module.exports = {
     find,
     stop,
     startMaster,
+    masterRunning,
+    masterBusyText,
     startWorker,
     startMace,
     readLog,

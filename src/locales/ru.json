@@ -106,7 +106,6 @@
   "master is overloaded with workers: retry later": "мастер перегружен воркерами: повторите позже",
   "started outside the panel - can be stopped here": "запущен вне панели — отсюда можно остановить",
   "this address already runs {n} workers here (limit {limit}): raise cluster.limits.max_workers_per_address or stop one": "на этом адресе здесь уже работает воркеров: {n} (предел {limit}); увеличьте cluster.limits.max_workers_per_address или остановите одного",
-  "Empty port means auto: the panel uses results/ if it is free. A second master needs an explicit port - it gets its own results-<port> directory and shares the wallets from results/wallets. Peers and other parameters are in Settings below (src/config.json).": "Пустой порт — авто: панель использует results/, если он свободен. Второму мастеру нужен явный порт — он получит свой каталог results-<port> и общие кошельки из results/wallets. Пиры и остальные параметры — в «Настройках» ниже (src/config.json).",
   "registration requires a nonce signature: GET /register-challenge -> sign 'cp2k-mace-register:'+nonce -> POST here": "регистрация требует подписи nonce: GET /register-challenge → подписать «cp2k-mace-register:»+nonce → POST сюда",
   "registration not confirmed: {reason}": "регистрация не подтверждена: {reason}",
   "GET /register-worker no longer issues a worker_id: use POST with a nonce signature (GET /register-challenge)": "GET /register-worker больше не выдаёт worker_id: используйте POST с подписью nonce (GET /register-challenge)",
@@ -378,7 +377,6 @@
   "Cancel": "Отмена",
   "wallet name and password are required": "нужны имя кошелька и пароль",
   "The wallet is not created here: enter the name of an existing wallet and its password.": "Кошелёк здесь не создаётся: введите имя существующего кошелька и его пароль.",
-  "Two clicks: pick an element, then Start (the panel asks for the wallet name and its password; the master needs an address for emission). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.": "Два клика: выбрать элемент, затем «Запустить» (панель спросит имя и пароль кошелька; мастеру нужен адрес для эмиссии). Составные системы (Al2O3, NaCl) задаются в src/config.json вручную — пункт «Config.json».",
   "At start the panel asks for the wallet name and its password: the address receives the block reward, the key signature gets a task from the master.": "При запуске панель спросит имя и пароль кошелька: адрес получает награду за блок, подпись ключа — задачу у мастера.",
   "could not start the master": "не удалось запустить мастера",
   "could not start the worker": "не удалось запустить воркера",
@@ -496,8 +494,6 @@
   "Apply preset defaults": "Применить значения пресета",
   "Show all settings": "Показать все настройки",
   "preset applied - press Save to keep it": "пресет применён — нажмите «Сохранить», чтобы оставить",
-  "Master is running - config.json is shared by all masters; stop every master to change it.": "Мастер запущен — config.json общий для всех мастеров; остановите всех мастеров, чтобы изменить настройки.",
-  "locked while any master runs": "недоступно, пока запущен любой мастер",
   "Worker is running - worker.json is shared by all workers; stop every worker to change it.": "Воркер запущен — worker.json общий для всех воркеров; остановите всех воркеров, чтобы изменить настройки.",
   "locked while any worker runs": "недоступно, пока запущен любой воркер",
   "restored - can be stopped here": "восстановлен — можно остановить здесь",
@@ -525,5 +521,10 @@
   "updating...": "обновляем...",
   "the update is running: the page will reload in 15 s": "обновление запущено: страница перезагрузится через 15 с",
   "could not start the update": "не удалось запустить обновление",
-  "remembered, not answering now": "адрес запомнен, сейчас не отвечает"
+  "remembered, not answering now": "адрес запомнен, сейчас не отвечает",
+  "Empty port means auto: the panel takes a free one from 8000 and runs one master at a time. While the master runs, Element, Port and Settings are locked - stop the master to change them.": "Пустой порт — авто: панель берёт свободный начиная с 8000 и запускает только один мастер. Пока мастер работает, «Элемент», «Порт» и «Настройки» заблокированы — остановите мастера, чтобы их изменить.",
+  "Two clicks: pick an element, then Start (the panel asks for the reward address - the master pays its block share there). Composite systems (Al2O3, NaCl) are set in src/config.json by hand - the Config.json item.": "Два клика: выберите элемент, затем «Запустить» (панель спросит адрес для награды — туда мастер платит свою долю). Составные системы (Al2O3, NaCl) задаются в src/config.json вручную — пункт «Config.json».",
+  "Master is running on port {port} - stop it to change Element, Port or Settings.": "Мастер работает на порту {port} — остановите его, чтобы изменить «Элемент», «Порт» или «Настройки».",
+  "Master is running - stop it to change Element, Port or Settings.": "Мастер работает — остановите его, чтобы изменить «Элемент», «Порт» или «Настройки».",
+  "locked while the master runs": "недоступно, пока мастер работает"
 }
