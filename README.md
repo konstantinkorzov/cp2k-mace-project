@@ -208,6 +208,13 @@ pulls **before** it stops anything: a dirty or diverged tree is a refusal and th
 node keeps running. The pull is done as the repository owner (`setpriv`), so new
 files are not left root-owned. Log: `logs/update.log`.
 
+The button itself is part of the panel code: a panel older than this commit has
+none, and the check only fills the header of a running build. So the FIRST
+update is always manual on every host - `git pull && ./panel.sh restart` (the
+panel's `logs/panel.log` then shows `[update] local ... remote ... behind N`, or
+the reason it cannot check: no git, no remote, offline). After that the button
+appears by itself when the branch on GitHub is ahead.
+
 Processes started from the panel are remembered in `results/panel_processes.json` (no passwords). If the panel is restarted while a master or a worker runs, they are restored on the next login with a `restored` badge and can still be stopped from the panel; the Settings blocks stay locked while at least one of them runs (the file is shared by all processes of that role).
 
 **Stop takes the whole process tree.** A master/worker started by the panel is a

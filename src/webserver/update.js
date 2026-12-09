@@ -68,6 +68,12 @@ let spawner = (cmd, args, opts) => spawn(cmd, args, opts);
 
 function remember(value) {
     cache = { at: Date.now(), value };
+    // One line per real check (the cache keeps it to one per 10 min): the panel
+    // log then answers "why is there no button?" without a browser.
+    console.log('[update] local ' + (value.local || '?')
+        + ' remote ' + (value.remote || '?')
+        + ' behind ' + value.behind
+        + (value.reason ? ' (' + value.reason + ')' : ''));
     return value;
 }
 
