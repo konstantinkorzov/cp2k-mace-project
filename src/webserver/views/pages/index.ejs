@@ -173,6 +173,9 @@
     box-shadow: 0 0 0 2px rgba(246, 173, 85, .35);
   }
   .btn-update:hover { background: #ed8936; }
+  /* The author rule above beats the browser's [hidden] { display: none }:
+     without this line the button is on screen even when there is no update. */
+  .btn-update[hidden] { display: none !important; }
   .btn-update .dot { width: 8px; height: 8px; border-radius: 50%; background: #c53030; }
   .modal .box {
     background: #fff; border-radius: 8px; padding: 16px; width: min(440px, 100%);

@@ -61,6 +61,9 @@ const required = [
     // The update button: hidden until the check says the branch is behind, and
     // the run is a confirmed POST (a stray one must not stop the node).
     ['the update button is in the header', 'id="btn-update"'],
+    // `display: inline-flex` is an author rule and would beat the browser's
+    // [hidden] rule: the button must be forced off while there is no update.
+    ['the hidden button is really hidden', '.btn-update[hidden]'],
     ['the update dialog exists', 'id="update-modal"'],
     ['the warning names the roles', 'all masters and workers will be stopped'],
     ['the run requires an explicit confirm', "api('/api/update/run', { confirm: true })"],
