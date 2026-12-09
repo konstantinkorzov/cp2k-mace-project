@@ -562,6 +562,13 @@ production-прогона — поднять для медленно сходя�
 добавляется в активные пиры и `peers.json`; не прошедший остаётся в
 `results/peers_candidates.json` и не опрашивается. Приватные диапазоны
 (LAN/docker) разрешены — это и есть среда развёртывания.
+СВОЙ адрес отвергается в любом виде, в каком пир его вернул (публичный IP, имя в
+LAN, loopback, слэш на конце): проверка идёт по transport-ключу подписанного
+hello, а не по написанию. Разовая зачистка при старте убирает его и из
+`peers.json`; воркер делает то же для мастеров, выученных через gossip.
+Идентичность — это `<results>/node/*.json`, поэтому КОПИЯ `results/` — буквально
+тот же узел: удалите `results/node/` в копии, если клон должен быть отдельным
+пиром.
 
 **Индекс цепочки (SQLite, `results/<system>/index.db`).** Блоки и UTXO
 хранятся в индексе: `chain.list_blocks()` — это `SELECT`, а не чтение всех
@@ -1349,7 +1356,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Ожидаемое: `test_zero_trust.py` — 1117/1117, `attack_suite.py` — 23/23,
-`test_secure.py` — 16/16, `check_project.py` — `PASS=47 WARN=0 FAIL=0`
+`test_secure.py` — 16/16, `check_project.py` — `PASS=48 WARN=0 FAIL=0`
 (на чистом `results/`: шаги CP2K/`.out` пропускаются).
 Оба скрипта запускаются **внутри контейнера** (там есть CP2K, numpy, fastapi).
 

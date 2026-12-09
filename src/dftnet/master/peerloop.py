@@ -85,6 +85,9 @@ class PeerLoop:
         # Mempool pull (dftnet.master.tx_pull): ping -> "what do you hold that
         # we do not?" Optional, so a liveness-only test needs no mempool.
         self.pull_tx = pull_tx
+        # Our own address may arrive from gossip in any form; the identity of
+        # the peer (its signed hello) settles it. One sweep, then it is gone.
+        self._self_checked = False
         # Last heights seen by ping_peers: get-task uses them to avoid handing
         # out work for a head that is about to be replaced by a sync block.
         self._peer_heights: dict[str, int | None] = {}
@@ -152,6 +155,42 @@ class PeerLoop:
         return any(h is not None and int(h) > local
                    for h in self._peer_heights.values())
 
+    def drop_self_peers(self) -> list[str]:
+        """Remove peers that answer as THIS node (our own address from gossip).
+
+        An address is only a name: a peer may hand ours back as a public IP, a
+        LAN name or a loopback URL, with or without a trailing slash. The signed
+        `/secure/hello` carries the transport key, which is unique to the node -
+        one probe per configured peer settles it whatever the spelling is.
+        """
+        peers = list(self.cfg.get("peers") or [])
+        if not peers:
+            return []
+        # The identity is learnt from the transport client, so build it first:
+        # without it there is nothing to compare against and the sweep is a no-op.
+        client = self.client()
+        if selfinfo.identity() is None:
+            return []
+
+        def _one(url):
+            return url, peer_http.is_self(url, client=client,
+                                          secure=self.secure)
+
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(peers)))) as ex:
+            dropped = [u for u, mine in ex.map(_one, peers) if mine]
+        if not dropped:
+            return []
+        self.cfg["peers"] = [u for u in peers if u not in dropped]
+        try:
+            self.persist_peers(self.cfg["peers"])
+        except Exception as e:  # noqa: BLE001 - peers.json is a cache
+            log.event(f"[Peer] ! peers.json after dropping self: {e}",
+                      event="peer.persist_failed", level="warn")
+        log.event(f"[Peer] dropped my own address(es) from the peer list: "
+                  f"{', '.join(dropped)}", event="peer.self_address_dropped",
+                  level="info", count=len(dropped))
+        return dropped
+
     def ping_peers(self) -> dict:
         """Pings known masters in parallel, reorders them and compares heights.
 
@@ -162,6 +201,9 @@ class PeerLoop:
         master behind NAT never receives a tx push, so pull is its only way to
         learn the transaction (see dftnet.master.tx_pull).
         """
+        if not self._self_checked:
+            self._self_checked = True
+            self.drop_self_peers()
         now = time.time()
         peers = [p for p in (self.cfg.get("peers") or [])
                  if not self.bad_peers.bad(peer_liveness.normalize(p), now)]
@@ -600,7 +642,12 @@ def collect_peers(cfg: dict, args: Any, env: Any = None) -> list[str]:
     raw += [p.strip() for p in (env or {}).get("MASTER_PEERS", "").split(",")
             if p.strip()]
     port = getattr(args, "port", 8000)
-    self_urls = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
+    self_urls = {f"http://127.0.0.1:{port}", f"http://localhost:{port}",
+                 f"http://0.0.0.0:{port}"}
+    # The bind address is our own name too (MASTER_BIND=192.168.1.5:8000).
+    bind = str((env or {}).get("MASTER_BIND") or "").strip()
+    if bind and bind not in ("0.0.0.0", "::"):
+        self_urls.add(f"http://{bind}:{port}")
     out: list[str] = []
     for p in raw:
         p = peer_liveness.normalize(p)

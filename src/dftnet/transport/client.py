@@ -48,6 +48,12 @@ class SecureClient:
     def __init__(self, seed: bytes, trust_path: str, timeout: int = 30,
                  transport=None):
         self.seed = seed
+        # The node's own key, for "is this address ME?" checks: a peer may hand
+        # our address back in any form, and only the key tells the truth.
+        try:
+            selfinfo.set_identity(secure.transport_public(seed).hex())
+        except Exception:  # noqa: BLE001 - a helper, the client works without it
+            selfinfo.set_identity(None)
         self.trust = secure.TrustStore(trust_path)
         self.timeout = timeout
         self._peers: dict[str, str] = {}

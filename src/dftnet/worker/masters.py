@@ -10,7 +10,8 @@ import time
 
 import requests
 
-from ..core import netpolicy
+from ..core import log, netpolicy
+from ..transport import secure, selfinfo
 
 PEER_REFRESH_SEC = 60    # how often to ping masters and refresh the list
 MAX_MASTERS = 32         # how many master addresses the worker keeps
@@ -22,6 +23,9 @@ GOSSIP_PER_MASTER = 8    # how many addresses to ask one master for
 
 
 _MASTER_STATE: dict[str, dict] = {}
+# The first refresh drops our own address from the list once; gossip additions
+# are checked one by one.
+_SELF_CHECKED = False
 
 
 def _master_is_alive(url: str, now: float | None = None) -> bool:
@@ -40,6 +44,36 @@ def alive_masters(masters: list[str], limit: int = GOSSIP_PER_MASTER) -> list[st
     return alive[:limit]
 
 
+def _is_self(url: str, http) -> bool:
+    """Does this address answer with OUR transport key?"""
+    own = selfinfo.identity()
+    if not own:
+        return False
+    try:
+        r = http.get(url.rstrip("/") + "/secure/hello", timeout=5)
+        payload = r.json() if r.status_code == 200 else {}
+    except Exception as e:  # noqa: BLE001 - a dead address is not "us"
+        log.event(f"[Worker] hello of {url}: {e}", event="worker.hello_failed",
+                  level="debug", peer=url)
+        return False
+    if not isinstance(payload, dict) or secure.verify_hello(payload) is not None:
+        return False
+    return str(payload.get("x") or "").lower() == own
+
+
+def drop_self(masters: list[str], logger, http=None) -> list[str]:
+    """Remove our own address from the master list (by identity, not spelling)."""
+    http = requests if http is None else http
+    if not selfinfo.identity() or not masters:
+        return []
+    dropped = [u for u in list(masters) if _is_self(u, http)]
+    if dropped:
+        masters[:] = [u for u in masters if u not in dropped]
+        logger.warning("Dropped my own address from the master list: "
+                       + ", ".join(dropped))
+    return dropped
+
+
 def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     """Pings masters, lifts live ones to the top and gets new ones via
     get_masters when too few are alive.
@@ -49,7 +83,13 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     """
     from concurrent.futures import ThreadPoolExecutor
 
+    global _SELF_CHECKED
+
     http = requests if http is None else http
+    if not _SELF_CHECKED:
+        # One sweep: the panel or MASTER_PEERS may have handed us our own name.
+        _SELF_CHECKED = True
+        drop_self(masters, logger, http)
     now = time.time()
 
     def ping(url):
@@ -98,6 +138,9 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
                     continue
                 if not netpolicy.url_allowed(u):
                     logger.warning(f"Rejected master address from gossip: {u!r}")
+                    continue
+                if _is_self(u, http):
+                    logger.info(f"Ignored gossip with my own address: {u}")
                     continue
                 added.append(u)
     if added:

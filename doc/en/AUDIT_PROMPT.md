@@ -168,7 +168,8 @@ complete.
   1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
-  `test_worker_priority` 14, `check_project --no-cp2k` `PASS=47`. A different number is not a finding by itself: find out which test
+  `test_worker_priority` 14, `test_self_address` 17,
+  `check_project --no-cp2k` `PASS=48`. A different number is not a finding by itself: find out which test
   changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
@@ -575,7 +576,10 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   handler (only gossip + hello). A master that contacted US leaves a pair (IP,
   port hint `X-Master-Port`) in the contact book; the hint is verified in the
   gossip cycle (`netpolicy` + a signed `/secure/hello`) and only then becomes a
-  peer - never inside the request handler.
+  peer - never inside the request handler. A peer may hand our OWN address back
+  in any form (public, LAN, loopback, trailing slash): it must be refused by the
+  transport key of the hello, not by the URL, and a one-time sweep must remove it
+  from `peers.json` and from the worker's master list.
 
 ### 5.5 Availability and limits
 

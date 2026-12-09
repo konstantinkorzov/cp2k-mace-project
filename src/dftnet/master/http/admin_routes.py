@@ -237,6 +237,17 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
                             detail=_CTX.tr("peer address is not allowed (http(s) only, "
                                       "no link-local/metadata)"))
     from urllib.parse import urlparse
+
+    from dftnet.master import peer_http
+    from dftnet.transport import secure as secure_mod
+    # A loopback address needs no signature (the panel runs next to the master
+    # and an old build may not answer hello), but it may be THIS master: adding
+    # it would make the node a peer of itself. The identity check is by transport
+    # key, so "127.0.0.1", "0.0.0.0", the LAN name and the public address are one
+    # answer.
+    if peer_http.is_self(url, secure=secure_mod):
+        raise HTTPException(status_code=400,
+                            detail=_CTX.tr("this is this master's own address"))
     host = urlparse(url).hostname or ""
     if host not in ("127.0.0.1", "localhost", "::1") and not _CTX.is_master(url):
         raise HTTPException(status_code=400,

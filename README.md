@@ -571,6 +571,12 @@ filters - `netpolicy` (`http(s)://host:port` only, no link-local / cloud metadat
 arbitrary internal service). A passing one is added to active peers and `peers.json`;
 a failing one stays in `results/peers_candidates.json` and is not polled. Private
 ranges (LAN/docker) are allowed - that is the deployment environment.
+Our OWN address is refused in whatever form a peer hands it back (public IP, LAN
+name, loopback, a trailing slash): the check is the transport key of the signed
+hello, not the spelling. One sweep at start-up also removes it from `peers.json`;
+the worker does the same with the masters it learns from gossip. The identity
+is `<results>/node/*.json`, so a CLONE of `results/` is literally the same node:
+delete `results/node/` in the copy if the clone must be a separate peer.
 
 **Chain index (SQLite, `results/<system>/index.db`).** Blocks and UTXO are stored in
 the index: `chain.list_blocks()` is a `SELECT`, not reading every zip and hashing it.
@@ -1349,7 +1355,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=47 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=48 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped).
 Run them **inside the container** (it has CP2K, numpy, fastapi).
 

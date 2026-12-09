@@ -13,6 +13,13 @@ from __future__ import annotations
 
 _PORT: int | None = None
 
+# This node's transport key (X25519, hex). It is the one name a node has that no
+# address can hide: an address may be loopback, LAN or public, with or without a
+# trailing slash - the signed hello always carries the same key. Set by the
+# encrypted client; peer lists use it to drop "my own address" whoever gossiped
+# it.
+_IDENTITY: str | None = None
+
 
 def set_port(port: object) -> int | None:
     """Remember the port this node listens on (invalid values are ignored)."""
@@ -27,6 +34,19 @@ def set_port(port: object) -> int | None:
         value = None
     _PORT = value if value is not None and 1 <= value <= 65535 else None
     return _PORT
+
+
+def set_identity(key: object) -> str | None:
+    """Remember this node's transport key (None or "" forgets it)."""
+    global _IDENTITY
+    text = str(key or "").strip().lower()
+    _IDENTITY = text or None
+    return _IDENTITY
+
+
+def identity() -> str | None:
+    """This node's transport (X25519) key in hex, or None when not known yet."""
+    return _IDENTITY
 
 
 def port() -> int | None:

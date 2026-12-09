@@ -9,7 +9,7 @@ from typing import Any
 
 import requests
 
-from ..core import netpolicy
+from ..core import log, netpolicy
 from ..transport import selfinfo
 
 
@@ -43,22 +43,64 @@ def post(url: str, json_body: dict | None = None, timeout: float = 10,
     return client.post(url, json=json_body, timeout=timeout)
 
 
-def is_master(url: str, *, client: Any, secure: Any, timeout: float = 5) -> bool:
-    """Is there really our master at the address? (signed /secure/hello)
+def hello(url: str, *, client: Any = None, secure: Any = None,
+          timeout: float = 5.0) -> dict | None:
+    """The VERIFIED /secure/hello of a master, or None when it is not one.
 
-    A gossip address comes from a foreign node. To avoid turning the master into
-    an SSRF client to an arbitrary internal service, we require the self-signature
-    of the node key: a foreign service will not provide it.
+    The payload carries the node's transport key (`x`) and its Ed25519
+    self-signature; nothing else about the address is trusted.
     """
     if secure is None:
-        return False                 # cannot verify without transport
+        return None                 # cannot verify without transport
     try:
         r = get(f"{url}/secure/hello", timeout=timeout, client=client)
         if r.status_code != 200:
-            return False
-        return secure.verify_hello(r.json() or {}) is None
-    except Exception:  # noqa: BLE001
+            return None
+        payload = r.json() or {}
+    except Exception as e:  # noqa: BLE001 - a gossip address is best effort
+        log.event(f"[Peer] {url}: hello failed: {e}", event="peer.hello_failed",
+                  level="debug", peer=url)
+        return None
+    if not isinstance(payload, dict) or secure.verify_hello(payload) is not None:
+        return None
+    return payload
+
+
+def is_self(url: str, *, client: Any = None, secure: Any = None,
+            timeout: float = 5.0) -> bool:
+    """Is the master at `url` THIS node? (by transport key, not by address)
+
+    A peer may gossip our own address back - public, LAN or loopback, with a
+    trailing slash or another port - and a node cannot enumerate its own names.
+    The signed hello carries the one key that is unique to us.
+    """
+    own = selfinfo.identity()
+    if not own:
         return False
+    payload = hello(url, client=client, secure=secure, timeout=timeout)
+    if payload is None:
+        return False
+    return str(payload.get("x") or "").lower() == own
+
+
+def is_master(url: str, *, client: Any, secure: Any, timeout: float = 5) -> bool:
+    """Is there really a FOREIGN master at the address? (signed /secure/hello)
+
+    A gossip address comes from a foreign node. To avoid turning the master into
+    an SSRF client to an arbitrary internal service, we require the self-signature
+    of the node key: a foreign service will not provide it. Our OWN key is
+    refused too: the address may be our public one, and pinging ourselves would
+    make the node a peer of itself.
+    """
+    payload = hello(url, client=client, secure=secure, timeout=timeout)
+    if payload is None:
+        return False
+    own = selfinfo.identity()
+    if own and str(payload.get("x") or "").lower() == own:
+        log.event(f"[Peer] {url} is this node - not a peer",
+                  event="peer.self_address", level="info", peer=url)
+        return False
+    return True
 
 
 def fetch_header(peer: str, seq: int, *, timeout: float = 10,

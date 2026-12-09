@@ -271,6 +271,7 @@ def step_offline_tests():
                           ("test_reward_address.py", 120),
                           ("test_payout_check.py", 60),
                           ("test_worker_priority.py", 60),
+                          ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),
                           ("test_verify_bar.py", 60),

@@ -167,7 +167,8 @@ Ed25519 + ML-DSA-65 (FIPS 204) на гибридных адресах,
   проверок, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
   `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
   `test_reward_address` 17, `test_verify_bar` 37, `test_payout_check` 10,
-  `test_worker_priority` 14, `check_project --no-cp2k` `PASS=47`. Другое число — не находка само по себе: выясни, какой тест
+  `test_worker_priority` 14, `test_self_address` 17,
+  `check_project --no-cp2k` `PASS=48`. Другое число — не находка само по себе: выясни, какой тест
   изменился.
 - Зафиксируй состояние: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, вывод тестов. Историю коммитов для выбора области
@@ -568,7 +569,10 @@ Ed25519 + ML-DSA-65 (FIPS 204) на гибридных адресах,
   сам к нам обратился, оставляет в книге контактов пару (IP, подсказка порта
   `X-Master-Port`); подсказка проверяется в gossip-цикле (`netpolicy` +
   подписанный `/secure/hello`) и только потом становится пиром — никогда в
-  обработчике запроса.
+  обработчике запроса. Пир может вернуть НАШ собственный адрес в любом виде
+  (публичный, LAN, loopback, слэш на конце): его надо отвергать по
+  transport-ключу hello, а не по URL, и разовая зачистка должна убрать его из
+  `peers.json` и из списка мастеров воркера.
 
 ### 5.5 Доступность и лимиты
 
