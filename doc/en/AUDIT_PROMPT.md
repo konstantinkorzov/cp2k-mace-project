@@ -3,6 +3,11 @@
 > Copy this file into the auditor as is. It is self-contained: context, threat
 > model, what to check, how to report findings and what counts as "done".
 
+> Revision 2026-12-09b. The code under audit includes the mempool relay (push
+> and pull, `GET /tx/by-id`), the panel's verification strip (`/admin/verified`)
+> and the role-by-reward-address mode - check them as layers, not as "recent
+> changes".
+
 > The audit report must be written in Russian (see §7): the team works in Russian
 > even though the code and logs are in English.
 
@@ -22,16 +27,20 @@ Do not trust this brief: check `BLOCK_VERSION`, `TX_VERSION`,
 behind the code - that is also a finding (Info), but not an excuse.
 
 At the time of writing (2026-12-09): `BLOCK_VERSION = 30`, `TX_VERSION = 8`,
-`GEOM_VERSION = 5` - hybrid Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid
-addresses, the chain identity is the `block_id` of block 1 (there is no
-`chain_id` field anywhere; every transaction except the genesis coinbase
+`GEOM_VERSION = 5`, `COINBASE_MATURITY = 30`, `COINBASE_VALUE = 50 000 000`
+base units, `MAX_OUTPUT_VALUE = 10^15`, `MAX_TXS_PER_BLOCK = 2000` - hybrid
+Ed25519 + ML-DSA-65 signatures (FIPS 204) on hybrid addresses, the chain
+identity is the `block_id` of block 1 (there is no `chain_id` field anywhere;
+every transaction except the genesis coinbase
 carries `forkid`), the header carries `utxo_root` - a Patricia-trie commitment to the
 unspent set AFTER the block (incremental, snapshots and path proofs, §5.9) -
 and competing chains
 are ranked by **CP2K-verified** work, not by a claimed `n³` (§5.4). A node's
 transport key is its own (`<results>/node/*.json`), not a wallet key, and one
-wallet may run several workers (§5.4). If the numbers differ, believe the code
-and say so.
+wallet may run several workers (§5.4). A master or a worker may also run on a
+reward address with no wallet at all (§5.4). The mempool is node-local and
+converges by push and pull (§5.4); the panel draws how much of the chain this
+node has verified (§5.4). If the numbers differ, believe the code and say so.
 
 ## 1. The main goal of the project (do not lose it in the audit)
 
@@ -112,6 +121,10 @@ complete.
 - Structure ratchet: `test/test_architecture.py` fails if `src/master/main.py`
   grows, a function exceeds the recorded maximum, or the alias/wrapper count
   grows. Growth of these numbers is a finding; shrinking them is expected.
+- Mempool relay: `dftnet/master/tx_gossip.py` (push) and
+  `dftnet/master/tx_pull.py` (`Puller`, pull); the panel's strip math is
+  `dftnet/master/verify_bar.py` (pure) and the drawing is
+  `src/webserver/static_pages/verifybar.js` (the node test runs the same file).
 - Run and attach the output (inside the container:
   `docker exec <container> bash -lc 'cd /workspace && python3 ...'`, otherwise
   WSL has no dependencies and `test/_test_env` belongs to root):
@@ -138,11 +151,25 @@ complete.
     is not divergence), `test/test_genesis.py` (block 1 is a rule, not an
     artifact: the system fields change its `block_id`), `test/test_wallet_name.py`
     (a wallet name cannot escape the store)
+  - `python3 test/test_tx_gossip.py`, `test/test_tx_pull.py` (a tx accepted
+    here is pushed to the peers, and a peer's listing is pulled; both revalidate
+    the transaction), `node test/test_verifybar.js` + `python3
+    test/test_verify_bar.py` (the panel's verification strip), `node
+    test/test_mace_report.js` (the MACE tab serves one file from inside the
+    project), `test/test_peer_exchange.py` (a master that contacted us is
+    verified before it becomes a peer), `test/test_reward_address.py` (roles
+    start with a `dft1...` address, no wallet)
   - `node test/test_pidstate.js` (a zombie is not alive; Stop signals a process
     group or a subtree), `node test/test_panel_escape.js` (the panel's inline JS
     parses, foreign strings are escaped), `node test/test_adopt.js` (a role
     started outside the panel is adopted and can be stopped)
   - `python3 test/check_project.py --no-cp2k` (runs the offline set)
+- Expected on the current HEAD (record your own numbers): `test_zero_trust`
+  1117 checks, `attack_suite` 23, `test_secure` 16, `test_audit_repro` 83,
+  `test_tx_gossip` 25, `test_tx_pull` 29, `test_peer_exchange` 24,
+  `test_reward_address` 17, `test_verify_bar` 37, `check_project --no-cp2k`
+  `PASS=44`. A different number is not a finding by itself: find out which test
+  changed.
 - Record the state: `git rev-parse HEAD`, `grep BLOCK_VERSION
   src/dftnet/protocol/consensus.py`, test output. Do not use commit history to choose the attack
   area (§1.1); numbers in briefs/docs may be older than the code.
@@ -174,6 +201,11 @@ Adversaries:
   must not query those addresses in the submission handler (only in the gossip
   cycle, after `netpolicy` and a signed `/secure/hello`), otherwise a submission
   becomes a LAN scanning channel;
+- **mempool relayer**: a peer may withhold a transaction, announce txids it
+  does not have, serve a body under a foreign id, or answer `busy` forever; a
+  master behind NAT is reached by no push at all. The node must not treat an
+  announced txid as a transaction, must never accept a body whose recomputed
+  `txid` differs, and must not let a peer decide what enters the mempool;
 - **HTLC/swap**: the recipient does not reveal the preimage, the sender
   "refunds" before/during the claim (timelock race), a claim is replayed on
   another chain, the preimage leaks early;
@@ -248,6 +280,13 @@ does not depend on it.
    switch, and a claimed `n³` only pays for the deep check. Ties keep the first
    seen; a foreign genesis is not a branch. Node policy, not a block-validity
    rule.
+12. **Propagation.** A valid transaction accepted by one master reaches the other
+    masters of the same chain in both directions: push (the accepting node posts
+    it) and pull (a node behind NAT asks its peers for the txids it lacks and
+    fetches the bodies). A pulled body is recomputed to its `txid` and goes
+    through the SAME `/tx/submit` as a client submission - a peer can supply
+    delivery, never validity. The mempool stays node-local: convergence is best
+    effort, blocks are the only consensus.
 
 ### 4.1. Deliberate decisions (not findings, but check the docs do not promise more)
 
@@ -271,7 +310,12 @@ does not depend on it.
 - the panel is an operator tool, not consensus: it starts and stops processes in
   the same container, adopts roles it did not start and stops them with their
   CP2K subtree; `panel_processes.json` and the admin password file are local
-  state, not chain data.
+  state, not chain data;
+- the mempool is node-local: convergence is push+pull and best effort; a tx in a
+  mempool is not "confirmed", and a peer that does not relay costs delivery
+  time, not safety;
+- `dft_status.json` and the panel's verification strip are local status, not
+  consensus: two nodes may show different percentages for the same chain.
 
 If a document promises more (escrow, a guaranteed worker payout, a cross-chain
 transfer) - that is a finding, not an "accepted risk".
@@ -430,7 +474,11 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   signs the nonce with the worker's NODE key and names any payable hybrid
   address (the master pays it; a wrong address costs the worker, not the
   master). In both modes a plain 32-byte address is refused, a replayed nonce
-  is refused, and a body cannot prove a key it does not have.
+  is refused, and a body cannot prove a key it does not have. A role may be
+  started with `--reward-address` and no wallet at all: the panel asks for a
+  payable `dft1...` address, passes it on, and a master in that mode must refuse
+  key operations (409) and never open a wallet; the address is a claim, so a
+  typo costs the worker its reward, not the master.
 - One address, several workers: a live worker is (payout address, node key), and the
   node key is taken from the authenticated envelope (`secure_from`), not from the body.
   The worker name *is* the node identity (`<results>/node/worker-<name>.json`): the
@@ -450,6 +498,30 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   is parsed and must not trust `height`; a one-byte POST with `height=10^9`
   must not pause `/get-task` (H-1). The flag is set only after an accepted
   block, capped and only for a plausible remaining sequence.
+- Mempool relay, push (`dftnet/master/tx_gossip.py`): every tx THIS node
+  accepted is posted to the peers' `/tx/submit`; the receiver revalidates it
+  exactly like a client submission (version, `forkid`, signatures, UTXO, fee,
+  limits). Dedup is by `txid` on every node (A->B->A stops at the second hop);
+  one background worker, fan-out `MASTER_TX_GOSSIP_FANOUT` (8), a 1000-item
+  queue, a 3 s timeout and retries (60 s, 10 attempts) only for
+  `busy`/`429`/unreachable; `MASTER_TX_GOSSIP=0` disables it. At start-up the
+  saved pool is re-announced once (`tx_gossip.publish_all`, 200 tx) - a restart
+  loses the "newly accepted" moment. Check: a refused tx is not re-announced, a
+  coinbase is never gossiped, a full queue does not silently drop an
+  already-accepted tx, and a peer cannot make us announce a tx we did not
+  accept.
+- Mempool pull, NAT (`dftnet/master/tx_pull.py`, `Puller`): on every ping (and
+  on its own `MASTER_TX_PULL_INTERVAL`, 20 s) a master reads the peer's listing
+  (`GET /tx/mempool`, ids only - bodies are served to loopback alone) and fetches
+  the missing bodies one by one (`GET /tx/by-id/{txid}`, under the read budget).
+  A body is recomputed to its `txid` (a body under a foreign id is dropped) and
+  fed to the same `/tx/submit`, which announces it onward. Bounds: 8 peers and
+  64 bodies per cycle, 5 s timeout, 512 KB per body, one cycle at a time, a
+  refused txid is not asked for again for 10 min
+  (`MASTER_TX_PULL_REFUSED_TTL`), `busy` is retried next cycle,
+  `MASTER_TX_PULL=0` disables it. Check: the listing cannot amplify memory (ids
+  only, `MAX_IDS`), a hostile peer cannot push through pull anything it could
+  not submit directly, and a refused id does not become a request loop.
 - Branch choice by **verified** work (`dftnet/master/forks.py`): candidates are
   headers only (`GET /chain/forks`, `GET /chain/header/{seq}`), work =
   `n_atoms^3` (the difficulty of a block; how long it took buys nothing),
@@ -471,13 +543,23 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   after authentication, the password in argv/logs/files (see 5.8). Process control:
   Stop signals the role and its whole subtree (a worker's CP2K goes with it), an
   adopted role (started outside the panel) is stopped the same way, and Start always
-  needs the wallet name and password - they are not stored.
+  needs the wallet name and password - they are not stored. The Master tab
+  draws a verification strip (`/admin/verified`: the chain cut into cells in
+  block order, the share of blocks this node's CP2K checked; a record of a
+  replaced `block_id` after a reorg is not counted, a chain without
+  `dft_status.json` reads as 100%). It is local status, not evidence, and the
+  panel must escape the master names it prints. The MACE tab serves exactly one
+  file - `mace_pipeline/config.json::html_name` inside the project - behind the
+  panel's auth; a path from the browser must not be read (SSRF/LFI).
 - Gossip layer: liveness ping `/chain/height`, "live first" ordering and
   `peers.json`; `/get_masters` (element/limit, rate limit, live only); when too
   few are alive - a broadcast request; candidates from `peers_candidates.json`
   are thinned out; unconfirmed addresses are not polled again; a worker client
   passes `masters` in a submission - the master must not fetch them in the
-  handler (only gossip + hello).
+  handler (only gossip + hello). A master that contacted US leaves a pair (IP,
+  port hint `X-Master-Port`) in the contact book; the hint is verified in the
+  gossip cycle (`netpolicy` + a signed `/secure/hello`) and only then becomes a
+  peer - never inside the request handler.
 
 ### 5.5 Availability and limits
 
@@ -497,6 +579,10 @@ finding (audit-20 L-02 was exactly that) - require the code, as
   with hybrid outputs keeps acceptance cost bounded.
 - `/state-ticket`, `/secure/hello`, `/tx/mempool`, `/tx/by-id/{txid}`, `/queue-status` - no public
   amplifiers.
+- Pull is a read amplifier too: for a foreign IP `/tx/mempool` must stay
+  ids-only (bodies to loopback), `/tx/by-id` returns one body per request, and
+  one cycle is capped (8 peers x 64 bodies); a pool of thousands of tx must not
+  turn one ping into a full copy of it.
 - Reorg: a peer with a greater height must not hold BUSY for hours or run a
   rollback without verifying the branch.
 - A broken `index.db` must not make the node "alive but useless".
@@ -627,8 +713,10 @@ replaying the history.
   in full.
 - A proof is the list of steps from the root: extension bits, branch siblings
   and the leaf suffix; the verifier replays the key bits, rebuilds the hashes
-  bottom-up and compares the root. Inclusion and non-inclusion are both
-  decidable; a wrong bit, sibling or suffix must fail.
+  bottom-up and compares the root. The API serves INCLUSION proofs only: a key
+  that is absent (a spent output, a typo) is answered 404, so "no proof" is not
+  a proof of absence and a client must not read it as one. A wrong bit, sibling
+  or suffix must fail.
 - `GET /utxo/snapshot?seq=N` -> `{seq, block_id, utxo_root, count, entries[]}`;
   `GET /utxo/proof?seq=N&key=txid:vout` -> `{entry, count, path[]}`.
   Both are public (rate-limited); any master may serve them.
@@ -792,8 +880,8 @@ are Russian text. English is allowed only inside code/log quotes.
 ```
 0. Repository state: HEAD, BLOCK_VERSION, test output (fact, not the brief).
 0.1. Coverage map: which layers of §5 were checked and how (money/policy,
-   address, header, acceptance, P2P/gossip, DoS, economics/swaps); "delta"
-   does not count.
+   address, header, acceptance, P2P/gossip, mempool push/pull, the panel,
+   DoS, economics/swaps); "delta" does not count.
 1. Verdict on the §4 invariants (holds / broken / caveats).
 2. Findings table:
    ID | Sev | file:line | scenario | consequence | how to fix | cost
@@ -819,6 +907,9 @@ are Russian text. English is allowed only inside code/log quotes.
 - double spend: UTXO along the block, coinbase maturity, repeated inputs;
 - replay/signature: nonce, ts, AAD, TOFU;
 - limits: body, block, mempool, quotas, threads, dictionaries, reorg;
+- mempool propagation: both push and pull exist, a pulled body is revalidated
+  by the same route, a foreign body id is refused, the directions converge, and
+  a node behind NAT still learns transactions;
 - fork/reorg handling: branch check before rollback, recovery, atomicity;
   branch choice by **verified** work (a claim buys only a deep check), first-seen
   on ties, a foreign genesis is not a branch; a provisional fast-sync tail is
@@ -858,6 +949,13 @@ Do not require PoW, privacy or instant finality - they are out of scope.
 - node identity is checked: `/secure/hello` carries no wallet key, a wallet
   change does not move the node key, and two node keys of one wallet are two
   workers with two tasks under `max_workers_per_address`;
+- the relay is checked in both directions: a tx accepted here is pushed once
+  (dedup, no loop), a peer's id listing with a foreign body does not enter the
+  mempool, a refused id is not re-requested within the TTL, and a restart
+  re-announces the saved pool;
+- the verification strip is checked: the percentage equals verified/total, the
+  cells follow block order (a verified tip fills the last cell), a reorged
+  record does not count, and master names are escaped;
 - all High findings reproduced by scripts;
 - a report in the §7 form, written in Russian;
 - a separate "compliance with the main goal" section: what is implemented, what
