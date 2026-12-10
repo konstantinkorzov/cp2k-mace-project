@@ -280,59 +280,107 @@ async function onForks(req, res) {
     }
 }
 
+/** Peer URLs from the master's own config.json: a seed that needs no master. */
+function configuredPeers() {
+    try {
+        const raw = JSON.parse(fs.readFileSync(global.paths.CONFIG_PATH, 'utf8'));
+        const entry = raw.peers;
+        const value = (entry && typeof entry === 'object' && 'value' in entry)
+            ? entry.value : entry;
+        return Array.isArray(value)
+            ? value.map((u) => String(u).trim()).filter(Boolean) : [];
+    } catch (e) {
+        return [];
+    }
+}
+
 async function onNetwork(req, res) {
     try {
-        const found = new Map(); // url -> entry
-        const peerLists = new Map(); // master url -> its peer list
+        const found = new Map();      // url -> entry
+        const peerLists = new Map();  // master url -> its peer list (for gossip)
 
+        // 1. The panel's own masters and roles started outside it.
         for (const rec of procs.list().filter((r) => r.kind === 'master' && r.alive)) {
             const url = `http://127.0.0.1:${rec.port}`;
             const info = await masterInfo(rec);
             found.set(url, {
                 url, source: 'this panel', ok: info.reachable,
-                height: info.height, peers: info.peers | 0,
+                height: info.height, peers: (info.peers || []).length,
                 pid: rec.pid, dir: rec.dir,
             });
             peerLists.set(url, (info.peers || []).map(normaliseUrl));
         }
-
-        // masters launched outside the panel (from a terminal)
         for (const ext of await procs.discoverMasters(8000, 8010)) {
-            if (!found.has(ext.url)) {
-                found.set(ext.url, {
-                    url: ext.url, source: 'outside the panel', ok: true,
-                    height: ext.height, peers: (ext.peers || []).length,
-                });
-                peerLists.set(ext.url, (ext.peers || []).map(normaliseUrl));
-            }
+            if (found.has(ext.url)) continue;
+            found.set(ext.url, {
+                url: ext.url, source: 'outside the panel', ok: true,
+                height: ext.height, peers: (ext.peers || []).length,
+            });
+            peerLists.set(ext.url, (ext.peers || []).map(normaliseUrl));
         }
 
-        // addresses the master reports to workers (its peer list)
-        const seeds = [...found.keys()];
-        for (const url of seeds) {
-            const peers = await fetchJson(url + '/admin/peers');
-            if (!peerLists.has(url)) peerLists.set(url, []);
-            for (const peer of (peers && peers.peers) || []) {
-                const clean = normaliseUrl(peer);
-                peerLists.get(url).push(clean);
-                if (found.has(clean)) {
-                    found.get(clean).source = found.get(clean).source + ', peer';
-                    continue;
-                }
-                const h = await fetchJson(clean + '/chain/height');
+        // 2. Seeds that do not need a LOCAL master: the operator's peer list
+        // from config.json and the address book of remembered masters. The
+        // wallet (and the worker list) must keep working when the master on
+        // this host is down - one reachable master anywhere is enough.
+        for (const url of configuredPeers()) {
+            const clean = normaliseUrl(url);
+            if (clean && !found.has(clean)) {
                 found.set(clean, {
-                    url: clean, source: 'master peer', ok: Boolean(h),
-                    height: h ? h.height : null, peers: 0,
+                    url: clean, source: 'config.json', ok: false,
+                    height: null, peers: 0,
                 });
             }
         }
+        for (const [url, rec] of Object.entries(knownMasters.load())) {
+            const clean = normaliseUrl(url);
+            if (!clean || found.has(clean)) continue;
+            found.set(clean, {
+                url: clean, source: rec.source || 'remembered', ok: false,
+                height: rec.height, peers: 0, remembered: true,
+            });
+        }
 
-        // The address book: an address once seen stays in the list. Stopping
-        // the only local master used to erase every foreign address the worker
-        // could still use, because the list was rebuilt from live nodes alone.
-        const live = new Set(found.keys());
-        const book = knownMasters.merge(knownMasters.load(),
-                                        Object.fromEntries(found), Date.now());
+        // 3. Public address exchange: /peers (its config) and /get_masters
+        // (alive ones) need no admin token, so ANY reachable master grows the
+        // graph; /admin/peers answers only the local ones.
+        for (const url of [...found.keys()].slice(0, 12)) {
+            const [own, alive] = await Promise.all([
+                fetchJson(url + '/peers'),
+                fetchJson(url + '/get_masters?limit=16'),
+            ]);
+            for (const info of [own, alive]) {
+                for (const peer of (info && info.peers) || []) {
+                    const clean = normaliseUrl(peer);
+                    if (!clean) continue;
+                    if (!peerLists.has(url)) peerLists.set(url, []);
+                    const list = peerLists.get(url);
+                    if (!list.includes(clean)) list.push(clean);
+                    if (!found.has(clean)) {
+                        found.set(clean, {
+                            url: clean, source: 'master peer', ok: false,
+                            height: null, peers: 0,
+                        });
+                    }
+                }
+            }
+        }
+
+        // 4. Probe what has not answered yet (a height is also the liveness
+        // check), capped so a big address book cannot turn one refresh into a
+        // hundred slow requests.
+        let probes = 0;
+        for (const entry of found.values()) {
+            if (entry.ok || probes >= 24) continue;
+            probes += 1;
+            const h = await fetchJson(entry.url + '/chain/height');
+            if (h) { entry.ok = true; entry.height = h.height; }
+        }
+
+        // 5. The address book: refresh only what answered, keep the rest.
+        const live = {};
+        for (const [url, entry] of found) if (entry.ok) live[url] = entry;
+        const book = knownMasters.merge(knownMasters.load(), live, Date.now());
         for (const [url, rec] of Object.entries(book)) {
             if (found.has(url)) continue;
             found.set(url, {
@@ -346,12 +394,12 @@ async function onNetwork(req, res) {
             console.log('[network] could not write the address book:', String(e));
         }
 
-        // Address exchange (as in p2p): tell every master about the nodes we know
-        // that it does not have. At most once per 30 s, one address at a time.
+        // 6. Gossip (local masters only: adding a peer needs the admin token,
+        // which a remote master never gives to the panel).
         const gossip = [];
         if (Date.now() - _lastGossip > 30000) {
             _lastGossip = Date.now();
-            const all = [...live];
+            const all = [...found.keys()];
             for (const [masterUrl, known] of peerLists) {
                 const knownSet = new Set(known);
                 const candidate = all.find((u) => u !== masterUrl && !knownSet.has(u));
@@ -366,6 +414,7 @@ async function onNetwork(req, res) {
         bad(res, 500, String(e));
     }
 }
+
 
 async function onNetworkForget(req, res) {
     try {

@@ -24,6 +24,7 @@ from _maturity import relax  # noqa: E402
 
 from dftnet import chain                      # noqa: E402
 from dftnet.protocol import consensus         # noqa: E402
+from dftnet.wallet import remote              # noqa: E402
 from dftnet.wallet import scan                # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
 from dftnet.wallet import web                 # noqa: E402
@@ -37,6 +38,57 @@ def check(name, ok, note=""):
     if not ok:
         FAILS.append(name)
     return bool(ok)
+
+
+class _Resp:
+    """A tiny requests.Response for the fake master."""
+
+    def __init__(self, code, body):
+        self.status_code = code
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def test_remote_mempool():
+    """A remote master hands ids only; bodies are fetched by id and cached.
+
+    `full=1` is loopback-only (a whole pool is a memory amplifier), so a wallet
+    on another host - or one whose local master is down - reads the public id
+    list and fetches exactly the bodies it lacks. The fetched body is cached on
+    disk: the panel polls the wallet every 5 s, and re-fetching every pending
+    tx each time would eat the master's read budget.
+    """
+    print("\n--- a remote master: ids public, bodies by id ---")
+    tx = {"txid": "a" * 64, "type": "transfer", "inputs": [], "outputs": []}
+    calls = {"list": 0, "body": 0}
+
+    def fake_get(url, timeout=None):
+        if url.endswith("/tx/mempool?full=1"):
+            calls["list"] += 1
+            return _Resp(200, {"count": 1, "txids": [tx["txid"]]})
+        if "/tx/by-id/" in url:
+            calls["body"] += 1
+            return _Resp(200, {"txid": tx["txid"], "tx": tx})
+        return _Resp(404, {})
+
+    saved = remote.requests.get
+    remote.requests.get = fake_get
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "wallet", "mempool.json")
+            got = remote._mempool(["http://remote:8000"], "Cu", None, cache)
+            check("the remote body is fetched by id", tx["txid"] in got,
+                  sorted(got))
+            check("the body was requested once", calls["body"] == 1, calls)
+            again = remote._mempool(["http://remote:8000"], "Cu", None, cache)
+            check("the next poll takes it from the disk cache",
+                  calls["body"] == 1 and tx["txid"] in again, calls)
+            check("the public id list is asked every poll",
+                  calls["list"] == 2, calls)
+    finally:
+        remote.requests.get = saved
 
 
 def main():
@@ -103,6 +155,8 @@ def main():
               rows[:1])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+    test_remote_mempool()
 
     print()
     print("=" * 60)

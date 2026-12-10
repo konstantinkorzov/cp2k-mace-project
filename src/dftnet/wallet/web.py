@@ -100,6 +100,15 @@ def list_chains(root: str) -> dict:
     return {"ok": True, "root": root, "element": current, "chains": out}
 
 
+def _mempool_cache(root: str) -> str:
+    """Where the wallet keeps bodies fetched from remote mempools.
+
+    Local state next to the address book, not chain data: a 5 s poll must not
+    fetch every pending tx from a remote master again and again.
+    """
+    return os.path.join(root, ".wallet", "mempool.json")
+
+
 def _has_wallets(root: str) -> bool:
     """A wallet store is the wallet directory; there is no database any more."""
     return os.path.isdir(wallet_file.wallets_dir(root))
@@ -170,7 +179,8 @@ def collect(root: str, name: str, password: str, confirmations: int,
 
     balances, txs = {}, []
     warnings: list[dict] = []
-    mempool = _mempool(masters, element, chain.forkid(element_dir))
+    mempool = _mempool(masters, element, chain.forkid(element_dir),
+                       _mempool_cache(root))
     if mempool:
         index, index_warnings = _outputs_index(element_dir)
         warnings.extend(index_warnings)
@@ -254,7 +264,8 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             return payload
 
     # not found in blocks - look in the mempools of known masters
-    for tid, tx in _mempool(masters, element, chain.forkid(element_dir)).items():
+    for tid, tx in _mempool(masters, element, chain.forkid(element_dir),
+                            _mempool_cache(root)).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
             payload["element"] = element
@@ -307,8 +318,9 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
     tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
-                                     exclude=locked_utxos(masters, element,
-                                                           element_dir),
+                                     exclude=locked_utxos(
+                                         masters, element, element_dir,
+                                         _mempool_cache(root)),
                                      to_policy=policy, secrets=secrets,
                                      include=spend)
     if tx is None:

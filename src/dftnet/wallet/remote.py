@@ -6,10 +6,24 @@ forkid: unconfirmed transfers (and locked outputs) of another chain must not
 leak into the selected wallet.
 """
 
+import json
+import os
+import time
+
 import requests
 
 from .. import chain
+from ..core import log as applog
 from .scan import OutputRef
+
+# A remote master hands mempool BODIES to loopback only (`full=1` is a memory
+# amplifier), so a wallet on another host reads the public id list and fetches
+# the bodies it lacks through /tx/by-id. Fetched bodies are cached on disk: the
+# panel polls the wallet every 5 s, and one request per pending tx per poll
+# would eat the master's read budget.
+BODY_FETCH_MAX = 64
+CACHE_TTL_SEC = 3600
+CACHE_MAX = 256
 
 
 def _master_chain(url: str) -> dict | None:
@@ -25,8 +39,85 @@ def _master_chain(url: str) -> dict | None:
         return None
 
 
+def _fetch_body(url: str, txid: str) -> dict:
+    """One mempool body by id (public endpoint); {} when it is not there."""
+    try:
+        r = requests.get(f"{url}/tx/by-id/{txid}", timeout=3)
+        if r.status_code != 200:
+            return {}
+        tx = (r.json() or {}).get("tx")
+        return tx if isinstance(tx, dict) else {}
+    except Exception:  # noqa: BLE001 - one body must not lose the whole view
+        return {}
+
+
+def _load_cache(path: str | None) -> dict:
+    """Cached bodies {txid: {"tx", "at"}} from a previous call (old ones drop)."""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    items = raw.get("txs") if isinstance(raw, dict) else None
+    if not isinstance(items, dict):
+        return {}
+    now = time.time()
+    out = {}
+    for tid, rec in items.items():
+        if not isinstance(rec, dict) or not isinstance(rec.get("tx"), dict):
+            continue
+        at = float(rec.get("at") or 0)
+        if now - at <= CACHE_TTL_SEC:
+            out[str(tid)] = {"tx": rec["tx"], "at": at}
+    return out
+
+
+def _save_cache(path: str | None, cache: dict) -> None:
+    """Write the cache atomically; a failure is a debug line, not an error."""
+    if not path:
+        return
+    newest = sorted(cache.items(),
+                    key=lambda kv: float(kv[1].get("at") or 0),
+                    reverse=True)[:CACHE_MAX]
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "txs": dict(newest)}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError as e:
+        applog.event(f"wallet mempool cache was not written: {e}",
+                     event="wallet.cache_write", level="debug", path=path)
+
+
+def _remote_bodies(url: str, txids, cache: dict,
+                   budget: int) -> tuple[list[dict], int]:
+    """Bodies of a remote mempool: the cached ones, then new ones by id.
+
+    Returns (bodies, how many were fetched). `budget` caps one wallet view so a
+    large pool cannot turn one panel poll into hundreds of requests.
+    """
+    out: list[dict] = []
+    fetched = 0
+    for tid in [str(t) for t in (txids or [])]:
+        hit = cache.get(tid)
+        if hit is not None:
+            out.append(hit["tx"])
+            continue
+        if fetched >= max(0, int(budget)):
+            continue
+        tx = _fetch_body(url, tid)
+        fetched += 1
+        if tx:
+            cache[tid] = {"tx": tx, "at": time.time()}
+            out.append(tx)
+    return out, fetched
+
+
 def _mempool(masters: list[str] | None, element: str | None = None,
-             forkid: str | None = None) -> dict:
+             forkid: str | None = None, cache_path: str | None = None) -> dict:
     """
     Merged mempool of masters of ONE chain: txid -> tx.
 
@@ -37,6 +128,8 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     master of another forkid is skipped as well (audit 6e0b05f, M-01).
     """
     out = {}
+    cache = _load_cache(cache_path)
+    budget = BODY_FETCH_MAX
     for url in masters or []:
         url = str(url).rstrip("/")
         if not url:
@@ -49,17 +142,25 @@ def _mempool(masters: list[str] | None, element: str | None = None,
             if forkid is not None and remote_id and remote_id != forkid:
                 continue
         try:
-            # full=1: the client is local (the panel on the same node), and
-            # the master serves bodies only to a loopback client (audit 19,
-            # M-06).
+            # full=1 gives the bodies in one reply to a LOOPBACK client (the
+            # panel next to the master). A remote master answers with txids
+            # only, and that is enough: the bodies are fetched by id below, so
+            # the wallet does not need a master on ITS host.
             r = requests.get(url + "/tx/mempool?full=1", timeout=5)
             if r.status_code != 200:
                 continue
-            for tx in (r.json().get("txs") or []):
+            data = r.json() or {}
+            bodies = data.get("txs")
+            if not isinstance(bodies, list):
+                bodies, used = _remote_bodies(url, data.get("txids") or [],
+                                              cache, budget)
+                budget -= used
+            for tx in bodies:
                 tid = tx.get("txid") or chain.txid_of(tx)
                 out[tid] = tx
         except Exception:  # noqa: BLE001
             continue
+    _save_cache(cache_path, cache)
     return out
 
 
@@ -119,11 +220,12 @@ def _masters_info(masters: list[str] | None,
 
 def locked_utxos(masters: list[str] | None,
                  element: str | None = None,
-                 element_dir: str | None = None) -> set[tuple[str, int]]:
+                 element_dir: str | None = None,
+                 cache_path: str | None = None) -> set[tuple[str, int]]:
     """Outputs already spent in mempools: they must not be spent again."""
     locked = set()
     identity = chain.forkid(element_dir) if element_dir else None
-    for tx in _mempool(masters, element, identity).values():
+    for tx in _mempool(masters, element, identity, cache_path).values():
         for i in tx.get("inputs", []):
             if i.get("coinbase"):
                 continue
