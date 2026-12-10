@@ -1323,7 +1323,22 @@ python3 mace_pipeline/run_mace.py --element Fe
 python3 mace_pipeline/run_mace.py --skip-train --model path/to.model
 ```
 
-Results are in `mace_output/`: `*_train.xyz`, `*_best_n*.xyz`, `structures.html`.
+Results are in `mace_output/`: `*_train.xyz`, `*_best_n*.xyz` (one best
+structure per size), `*_best_minima.xyz` (those structures in one file - what
+the page shows) and `structures.html`.
+
+**Dataset, search and the report.** Training keeps each size's own ground state
+(`multiplicity: "per_size"`: Cu2/Cu4 singlet, Cu3/Cu5 doublet - the old "auto"
+kept only the global majority and dropped whole sizes). The search covers the
+chain's sizes plus `search.extra_sizes` above them (default 3); those are marked
+**экстраполяция**. Starts are the chain's own clusters plus bonded random ones
+(the chain's generator - uniform points fall apart, and BFGS then stops at step
+0 with a "minimum" of separated atoms). `search.count` is starts per size. The
+page shows ONE best structure per size and a table: E, E/n, d_min, fmax,
+starts, distinct minima, gap to the next isomer, Δ²E (peaks = "magic numbers"),
+the best DFT frame of the same size and MACE−DFT per atom. A "minimum" is the
+best of the starts, not a proof of the global one; a row where BFGS hit the step
+limit is marked.
 
 The same report opens from the panel: the **MACE** tab shows an **Open
 structures** link as soon as the file exists (`GET /mace/report?dir=...`, behind
@@ -1384,7 +1399,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=55 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=56 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.

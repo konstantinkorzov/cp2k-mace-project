@@ -86,7 +86,141 @@ def compute_distances(atoms):
         return {"min": min(dists), "max": max(dists), "n_pairs": len(dists)}
     return {}
 
-def generate_html(structures, output_path):
+def _num(value, digits=3, dash="—"):
+    """A number for the report table; anything unusable becomes a dash."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return dash
+    if number != number or number in (float("inf"), float("-inf")):
+        return dash
+    return f"{number:.{digits}f}"
+
+
+def _svg_energy_curve(summary, width=430, height=150):
+    """E/n against n: the curve whose limit is the cohesive energy."""
+    pts = [(s["n"], s["energy_per_atom"]) for s in summary
+           if s.get("energy_per_atom") is not None]
+    if len(pts) < 2:
+        return ""
+    pad_l, pad_r, pad_t, pad_b = 52, 12, 12, 24
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    lo, hi = min(ys), max(ys)
+    if hi - lo < 1e-9:
+        hi = lo + 1.0
+
+    def px(n):
+        span = max(1, max(xs) - min(xs))
+        return pad_l + (n - min(xs)) / span * (width - pad_l - pad_r)
+
+    def py(e):
+        return pad_t + (hi - e) / (hi - lo) * (height - pad_t - pad_b)
+
+    poly = " ".join(f"{px(n):.1f},{py(e):.1f}" for n, e in pts)
+    dots = "".join(
+        f"<circle cx='{px(n):.1f}' cy='{py(e):.1f}' r='3' fill='#ffcc66'/>"
+        f"<text x='{px(n):.1f}' y='{height - 6}' fill='#889' font-size='10'"
+        f" text-anchor='middle'>{n}</text>"
+        for n, e in pts)
+    axis = "".join(
+        f"<text x='4' y='{py(e) + 3:.1f}' fill='#889' font-size='10'>{e:.2f}</text>"
+        for e in (lo, (lo + hi) / 2, hi))
+    return (f"<div><div class='cap'>E/n, eV — минимум по размеру</div>"
+            f"<svg width='{width}' height='{height}' role='img'>"
+            f"<line x1='{pad_l}' y1='{pad_t}' x2='{pad_l}'"
+            f" y2='{height - pad_b}' stroke='#445'/>"
+            f"{axis}<polyline points='{poly}' fill='none' stroke='#ffcc66'"
+            f" stroke-width='1.6'/>{dots}</svg></div>")
+
+
+def _svg_delta2(summary, width=430, height=120):
+    """d2E = E(n+1) - 2E(n) + E(n-1), meV: peaks are the magic numbers."""
+    pts = [(s["n"], s["delta2_ev"] * 1000.0) for s in summary
+           if s.get("delta2_ev") is not None]
+    if not pts:
+        return ""
+    pad_l, pad_r, pad_t, pad_b = 52, 12, 12, 24
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    lo, hi = min(0.0, min(ys)), max(0.0, max(ys))
+    if hi - lo < 1e-9:
+        hi = lo + 1.0
+
+    def px(n):
+        span = max(1, max(xs) - min(xs))
+        return pad_l + (n - min(xs)) / span * (width - pad_l - pad_r)
+
+    def py(value):
+        return pad_t + (hi - value) / (hi - lo) * (height - pad_t - pad_b)
+
+    zero = py(0.0)
+    bars = ""
+    for n, value in pts:
+        x = px(n)
+        w = max(2.0, (width - pad_l - pad_r) / (max(xs) - min(xs) + 2) * 0.5)
+        y = py(value)
+        color = "#8fd18f" if value > 0 else "#e07a7a"
+        bars += (f"<rect x='{x - w / 2:.1f}' y='{min(y, zero):.1f}'"
+                 f" width='{w:.1f}' height='{abs(zero - y):.1f}' fill='{color}'/>"
+                 f"<text x='{x:.1f}' y='{height - 6}' fill='#889' font-size='10'"
+                 f" text-anchor='middle'>{n}</text>")
+    return (f"<div><div class='cap'>Δ²E, meV — пики = «магические» размеры</div>"
+            f"<svg width='{width}' height='{height}' role='img'>"
+            f"<line x1='{pad_l}' y1='{zero:.1f}' x2='{width - pad_r}'"
+            f" y2='{zero:.1f}' stroke='#556'/>"
+            f"<text x='4' y='{zero + 3:.1f}' fill='#889' font-size='10'>0</text>"
+            f"{bars}</svg></div>")
+
+
+def _summary_block(summary, note=""):
+    """The report above the gallery: one row per size, plus the two curves."""
+    if not summary:
+        return ""
+    head = ("<tr><th class='l'>n</th><th>E, eV</th><th>E/n, eV</th>"
+            "<th>d<sub>min</sub>, Å</th><th>f<sub>max</sub></th>"
+            "<th>стартов</th><th>минимумов</th><th>ΔE₂, meV</th>"
+            "<th>Δ²E, meV</th><th>DFT E/n</th><th>MACE−DFT, meV/atom</th>"
+            "<th class='l'></th></tr>")
+    rows = []
+    for s in summary:
+        dft = s.get("dft_best_per_atom")
+        delta = None
+        if dft is not None and s.get("energy_per_atom") is not None:
+            delta = (s["energy_per_atom"] - dft) * 1000.0
+        gap = s.get("second_gap_ev")
+        d2 = s.get("delta2_ev")
+        flags = []
+        if s.get("extrapolated"):
+            flags.append("<span class='flag-x'>экстраполяция</span>")
+        if s.get("converged") is False:
+            flags.append("<span class='flag-x'>BFGS не сошёлся</span>")
+        flag = " ".join(flags)
+        rows.append(
+            "<tr>"
+            f"<td class='l'>{s.get('n')}</td>"
+            f"<td>{_num(s.get('energy'), 4)}</td>"
+            f"<td>{_num(s.get('energy_per_atom'), 4)}</td>"
+            f"<td>{_num(s.get('min_dist'), 3)}</td>"
+            f"<td>{_num(s.get('fmax'), 3)}</td>"
+            f"<td>{int(s.get('starts') or 0)}</td>"
+            f"<td>{int(s.get('distinct') or 0)}</td>"
+            f"<td>{_num(gap * 1000.0 if gap is not None else None, 1)}</td>"
+            f"<td>{_num(d2 * 1000.0 if d2 is not None else None, 1)}</td>"
+            f"<td>{_num(dft, 4)}</td>"
+            f"<td>{_num(delta, 1)}</td>"
+            f"<td class='l'>{flag}</td>"
+            "</tr>")
+    charts = _svg_energy_curve(summary) + _svg_delta2(summary)
+    return (
+        "<h3>Минимумы по размерам</h3>"
+        + (f"<div class='note'>{note}</div>" if note else "")
+        + f"<table>{head}{''.join(rows)}</table>"
+        + (f"<div class='charts'>{charts}</div>" if charts else "")
+    )
+
+
+def generate_html(structures, output_path, summary=None, note=""):
     # Подготавливаем данные для JS
     js_structures = []
     for s in structures:
@@ -133,6 +267,7 @@ def generate_html(structures, output_path):
         })
 
     structures_json = json.dumps(js_structures)
+    summary_html = _summary_block(summary or [], note)
 
     html = f"""<!DOCTYPE html>
 <html lang="ru">
@@ -216,9 +351,31 @@ def generate_html(structures, output_path):
             color: #ddd; font-size: 14px; cursor: pointer; border: 1px solid #445566;
         }}
         #btn-reset:hover {{ background: rgba(60,80,110,0.95); color: #fff; }}
-    </style>
+            /* Отчёт: минимумы по размерам, E/n и Δ²E */
+        #summary {{
+            flex-shrink: 0; max-height: 34vh; overflow: auto;
+            background: {GALLERY_BG}; border-bottom: 2px solid #445566;
+            padding: 8px 12px; color: #ccd; font-size: 13px;
+        }}
+        #summary:empty {{ display: none; }}
+        #summary h3 {{ margin: 0 0 6px; color: #ffcc66; font-size: 15px; }}
+        #summary .note {{ color: #99a; font-size: 12px; margin-bottom: 6px; }}
+        #summary table {{ border-collapse: collapse; width: 100%; }}
+        #summary th, #summary td {{
+            padding: 2px 6px; text-align: right; border-bottom: 1px solid #334;
+            white-space: nowrap;
+        }}
+        #summary th {{ color: #9ab; font-weight: 600; }}
+        #summary td.l, #summary th.l {{ text-align: left; }}
+        #summary .flag-x {{ color: #ff9966; font-size: 11px; }}
+        #summary .charts {{ display: flex; gap: 18px; margin-top: 8px; flex-wrap: wrap; }}
+        #summary .charts > div {{ background: #1c1c2c; padding: 4px; border-radius: 6px; }}
+        #summary .cap {{ color: #9ab; font-size: 12px; margin-bottom: 2px; }}
+</style>
 </head>
 <body>
+    <div id="summary">{summary_html}</div>
+
     <!-- Верхняя панель галереи -->
     <div id="gallery-container">
         <button class="scroll-btn" id="scroll-left">&#10094;</button>
@@ -440,7 +597,9 @@ def generate_html(structures, output_path):
     print(f"HTML сохранён: {output_path}")
 
 # ---------- ПУБЛИЧНАЯ ФУНКЦИЯ ДЛЯ ИМПОРТА ----------
-def structure_to_html(xyz_path: str, output_html: str = None) -> str:
+def structure_to_html(xyz_path: str, output_html: str = None,
+                      summary=None, note: str = "") -> str:
+    """Render the gallery; `summary` adds the per-size report table above it."""
     if output_html is None:
         base, _ = os.path.splitext(xyz_path)
         output_html = f"{base}.html"
@@ -448,8 +607,8 @@ def structure_to_html(xyz_path: str, output_html: str = None) -> str:
     structures = read_all_structures(xyz_path)
     if not structures:
         raise ValueError(f"Не найдено структур в {xyz_path}")
-        
-    generate_html(structures, output_html)
+
+    generate_html(structures, output_html, summary=summary, note=note)
     return output_html
 
 # ---------- ЗАПУСК КАК САМОСТОЯТЕЛЬНОГО СКРИПТА ----------

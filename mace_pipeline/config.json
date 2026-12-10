@@ -13,10 +13,14 @@
   "eval_interval": 5,
   "energy_weight": 1.0,
   "forces_weight": 10.0,
+  "_search": "n_atoms: auto = размеры из цепочки + extra_sizes сверху (там модель экстраполирует); можно число или список. count — стартов на КАЖДЫЙ размер: сначала геометрии из цепочки (chain_starts), остаток — случайные. chain_starts=false — только случайные.",
   "search": {
-    "n_atoms": 2,
+    "n_atoms": "auto",
+    "extra_sizes": 3,
+    "max_n": 12,
+    "count": 20,
+    "chain_starts": true,
     "dim": 3,
-    "count": 10,
     "min_dist": 2.0,
     "max_dist": 4.0,
     "fmax": 0.05,
@@ -24,7 +28,8 @@
   },
   "html_name": "structures.html",
   "E0s": "average",
-  "multiplicity": "auto",
+  "_multiplicity": "per_size — у каждого размера своё основное спиновое состояние (чётность электронов: Cu2/Cu4 синглет, Cu3/Cu5 дублет); auto — одно на модель, выбрасывает целые размеры; число — только это состояние.",
+  "multiplicity": "per_size",
   "split": "group",
   "target": "auto"
 }

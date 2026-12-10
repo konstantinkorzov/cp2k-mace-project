@@ -273,6 +273,7 @@ def step_offline_tests():
                           ("test_worker_priority.py", 60),
                           ("test_worker_status.py", 60),
                           ("test_lazy_parallel.py", 120),
+                          ("test_mace_selection.py", 60),
                           ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),

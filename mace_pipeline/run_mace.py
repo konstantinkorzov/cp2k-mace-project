@@ -34,8 +34,10 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "light"))
 
 from dftnet import chain as chain_mod  # noqa: E402
+from dftnet.protocol import geometry as chain_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
 import find_minimum                 # noqa: E402
+import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
 
 
@@ -74,6 +76,9 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             # binding per atom is peer-verified; the E_iso map lives in block 1
             "binding_per_atom": dft.get("e_binding_per_atom_ev"),
             "e_iso_map": dft.get("e_isolated_atom"),
+            # the chain's own bond scale: random starts for sizes the chain does
+            # not have must grow with the same diameter, not with a guess
+            "diameter": header.get("atom_diameter"),
             "seq": b["seq"],
         })
     return frames
@@ -138,39 +143,6 @@ def resolve_target(frames: list[dict], mode: str, log=print):
                             else float(fr["energy"]))
     log(f"  target: {mode} (REF_energy in eV, total)")
     return mode, frames
-
-
-def select_frames(frames: list[dict], multiplicity="auto", log=print) -> list[dict]:
-    """One spin state per model.
-
-    Mixing multiplicities teaches one model a blend of two potential energy
-    surfaces. multiplicity="auto" takes the most common value and reports what
-    it dropped; an explicit number pins the choice.
-    """
-    by_kind = list(frames)
-    counts = {}
-    for fr in by_kind:
-        mult = fr.get("multiplicity")
-        if mult is not None:
-            counts[int(mult)] = counts.get(int(mult), 0) + 1
-    if multiplicity in (None, "auto", "Auto"):
-        if not counts:
-            chosen = None
-        elif len(counts) == 1:
-            chosen = next(iter(counts))
-        else:
-            chosen = max(counts, key=lambda k: (counts[k], -k))
-            dropped = sum(v for k, v in counts.items() if k != chosen)
-            log(f"  ! multiplicity mixed {counts} -> using {chosen}, "
-                f"excluded {dropped} frames; use --multiplicity N for another one")
-    else:
-        chosen = int(multiplicity)
-    out = by_kind if chosen is None else [
-        fr for fr in by_kind if fr.get("multiplicity") is not None
-        and int(fr["multiplicity"]) == chosen]
-    log(f"  dataset frames: {len(out)} / {len(frames)} "
-        f"(multiplicity={chosen if chosen is not None else 'any'})")
-    return out
 
 
 def split_by_group(frames: list[dict], fraction: float, log=print):
@@ -329,6 +301,143 @@ def generate_cluster(element: str, n_atoms: int, dim: int, count: int,
     return out
 
 
+def build_starts(element: str, sizes: list[int], frames: list[dict],
+                 search: dict, log=print) -> list:
+    """Initial geometries for BFGS: the chain's clusters first, then random.
+
+    Training uses DFT frames only; a START is not training data - it is just
+    the geometry BFGS begins from, and the model is asked to relax it. The
+    chain already holds physical clusters of every size (the very structures
+    the model was trained on), so they are the cheapest good starts. Random
+    points cover the sizes the chain does not have (the extrapolation band)
+    and add diversity inside the trained sizes. A start needs only species and
+    coordinates; no DFT energy is used here.
+    """
+    from ase import Atoms
+    count = max(1, int(search.get("count", 20)))
+    dim = int(search.get("dim", 3))
+    min_d = float(search.get("min_dist", 2.0))
+    max_d = float(search.get("max_dist", 4.0))
+    seed = int(search.get("seed", 42))
+    diameter = 2.5
+    for fr in frames:
+        if fr.get("diameter"):
+            diameter = float(fr["diameter"])
+            break
+    by_n: dict[int, list[dict]] = {}
+    if search.get("chain_starts", True):
+        for fr in frames:
+            by_n.setdefault(len(fr["geometry"]), []).append(fr)
+    out = []
+    for n in sizes:
+        starts = []
+        seen = set()
+        for fr in by_n.get(n, []):
+            key = selection.geometry_fingerprint(fr["geometry"])
+            if key in seen:
+                continue
+            seen.add(key)
+            species = fr.get("species") or [element] * n
+            if len(species) != n:
+                species = [element] * n
+            starts.append(Atoms(symbols=[str(x) for x in species],
+                                positions=fr["geometry"]))
+            if len(starts) >= count:
+                break
+        from_chain = len(starts)
+        need = count - from_chain
+        if need > 0:
+            starts += _random_starts(element, n, dim, need, seed, diameter,
+                                     min_d, max_d)
+        log(f"  n={n}: {len(starts)} стартов "
+            f"({from_chain} из цепочки, {max(0, need)} случайных)")
+        out.extend(starts)
+    return out
+
+
+def _random_starts(element: str, n: int, dim: int, need: int, seed: int,
+                   diameter: float, min_d: float, max_d: float) -> list:
+    """Bonded random clusters (the chain's generator), scatter as a fallback.
+
+    Uniform points in a box fall apart at larger n: atoms further apart than
+    the interaction cutoff feel no force, BFGS stops at step 0 and the report
+    gets a "minimum" of separated atoms. The chain's generator places every
+    atom within [diameter, 2*diameter] of a neighbour, so a start is a real
+    cluster of the same bond scale the model was trained on.
+    """
+    from ase import Atoms
+    cfg = {"composition": {element: 1}, "atom_diameter": diameter}
+    try:
+        coords = [chain_geometry.generate_random_cluster(
+            n, dim, cfg, seed=seed + 17 * n + i) for i in range(need)]
+    except Exception:  # noqa: BLE001 - old behaviour is better than no starts
+        return generate_cluster(element, n, dim, need, min_d, max_d,
+                                seed + 17 * n)
+    return [Atoms(symbols=[element] * n, positions=c) for c in coords]
+
+
+def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
+    """One best structure per size in one file (what the report page shows)."""
+    base, ext = os.path.splitext(best_xyz)
+    out = f"{base}_minima{ext}"
+    wrote = 0
+    with open(out, "w", encoding="utf-8") as dst:
+        for n in sizes:
+            src = f"{base}_n{n}{ext}"
+            if not os.path.exists(src):
+                continue
+            with open(src, encoding="utf-8") as f:
+                dst.write(f.read())
+            wrote += 1
+    return out if wrote else None
+
+
+def build_summary(results: dict, chain_frames: list[dict],
+                  data_max: int) -> list[dict]:
+    """Per-size rows for the page: MACE minimum, DFT best, stability.
+
+    E/n is the size-normalised energy (its limit is the cohesive energy) and
+    d2E = E(n+1) - 2E(n) + E(n-1) is the standard second difference: its peaks
+    are the "magic numbers" - sizes that are extra stable relative to their
+    neighbours. Both are computed from the MACE minima; the DFT column is the
+    best frame of that size in this chain, so the model's error is visible.
+    """
+    dft_best: dict[int, float] = {}
+    for fr in chain_frames:
+        n = len(fr["geometry"])
+        energy = float(fr["energy"])
+        if n not in dft_best or energy < dft_best[n]:
+            dft_best[n] = energy
+    rows = []
+    for n in sorted(results):
+        r = results[n]
+        energy = float(r["energy"])
+        rows.append({
+            "n": int(n),
+            "energy": energy,
+            "energy_per_atom": energy / n,
+            "fmax": float(r["fmax"]),
+            "min_dist": float(r.get("distance") or float("nan")),
+            "starts": int(r.get("n_structures_in_group") or 0),
+            "distinct": int(r.get("distinct") or 0),
+            "second_gap_ev": r.get("second_gap_ev"),
+            "converged": bool(r.get("converged", True)),
+            "extrapolated": int(n) > data_max,
+            "dft_best": dft_best.get(int(n)),
+            "dft_best_per_atom": (dft_best[int(n)] / n) if int(n) in dft_best
+            else None,
+        })
+    by_n = {row["n"]: row for row in rows}
+    for row in rows:
+        n = row["n"]
+        if n - 1 in by_n and n + 1 in by_n:
+            row["delta2_ev"] = (by_n[n + 1]["energy"] - 2 * row["energy"]
+                                + by_n[n - 1]["energy"])
+        else:
+            row["delta2_ev"] = None
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser(description="MACE-пайплайн поверх блокчейна (отдельно от мастера)")
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
@@ -389,10 +498,15 @@ def main():
     os.makedirs(cfg["output_dir"], exist_ok=True)
     multiplicity = args.multiplicity if args.multiplicity is not None \
         else cfg.get("multiplicity", "auto")
-    frames = select_frames(frames, multiplicity=multiplicity)
+    frames = selection.select_frames(frames, multiplicity=multiplicity)
     if not frames:
         print("✗ после фильтра не осталось кадров (multiplicity)")
         return 1
+    # The chain's own frames drive three things below: the search sizes (and
+    # the extrapolation band above them), the BFGS starts, and the DFT
+    # comparison in the report. resolve_target may drop frames afterwards (no
+    # formation energy), so keep the full filtered list here.
+    chain_frames = list(frames)
     target_mode, frames = resolve_target(
         frames, args.target or cfg.get("target", "auto"))
 
@@ -431,9 +545,11 @@ def main():
     from ase.io import write
 
     search = cfg["search"]
-    starts = generate_cluster(element, int(search["n_atoms"]), int(search["dim"]),
-                              int(search["count"]), float(search["min_dist"]),
-                              float(search["max_dist"]), int(cfg["seed"]))
+    sizes = selection.search_sizes(chain_frames, search)
+    if not sizes:
+        print("✗ Не удалось определить размеры для поиска")
+        return 1
+    starts = build_starts(element, sizes, chain_frames, search)
     if not starts:
         print("✗ Не удалось сгенерировать стартовые структуры")
         return 1
@@ -449,12 +565,23 @@ def main():
         fmax=float(search["fmax"]), steps=int(search["steps"]),
     )
     for n, r in sorted(results.items()):
-        print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}")
+        print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "
+              f"минимумов {r.get('distinct', '?')}")
 
-    all_opt = os.path.splitext(best_xyz)[0] + "_all_optimized.xyz"
-    if os.path.exists(all_opt):
-        html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))
-        xyz_to_html.structure_to_html(all_opt, html)
+    # The page shows ONE best structure per size (the per-size minima), not
+    # every relaxed start: ten dimers with slightly different energies were the
+    # old output and said nothing. The summary table adds E/n, the gap to the
+    # next isomer and the comparison with the chain's own DFT frames.
+    data_max = max((len(fr["geometry"]) for fr in chain_frames), default=0)
+    summary = build_summary(results, chain_frames, data_max)
+    minima_xyz = merge_minima(best_xyz, sorted(results))
+    html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))
+    if minima_xyz:
+        note = (f"model: {os.path.basename(str(model))} | dataset "
+                f"{len(frames)} frames | sizes {sizes[0]}..{sizes[-1]} | "
+                f"{int(search.get('count', 20))} starts per size | "
+                f"«минимум» = лучший из стартов, не доказанный глобальный")
+        xyz_to_html.structure_to_html(minima_xyz, html, summary=summary, note=note)
         print(f"HTML: {html}")
 
     print("Готово")
