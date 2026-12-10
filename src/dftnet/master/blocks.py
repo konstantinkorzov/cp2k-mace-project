@@ -429,14 +429,37 @@ def check_chain_integrity(cfg: dict, chain_mod, *, tr) -> dict:
                                                       cfg["element"])
     status = cfg.get("dft_status")
     missing_ok = None
+    demoted: list[tuple[int, str, bool, str]] = []
     if status is not None:
-        missing_ok = (lambda seq, header:
-                      not status.is_verified(seq, header.get("block_id")))
-    return chain_mod.verify_chain(
+        def missing_ok(seq: int, header: dict) -> bool:
+            """A missing .wfn is re-queued, not "the chain is damaged".
+
+            A structurally synced chain has blocks without state files, and
+            `dft_status` may still claim them verified: `migrate()` marks the
+            prefix verified when the status file is missing (an old chain or a
+            copy without it), and a blob can be deleted by the GC after a
+            rollback while the record survives. Refusing to start over a state
+            that can be fetched again is wrong: drop the claim here and let the
+            lazy verifier download and re-run CP2K. Everything that IS damage
+            (hash mismatch, forged transactions, broken geometry) is still
+            reported by the other checks.
+            """
+            if not status.is_verified(seq, header.get("block_id")):
+                return True
+            demoted.append((int(seq), str(header.get("block_id") or ""), False,
+                            "state file is missing - verification re-queued"))
+            return True
+    result = chain_mod.verify_chain(
         cfg["output_dir"], cfg["element"],
         multiplicity_check=lambda n: acceptance.effective_multiplicity(n, cfg),
         deep=deep, genesis_id=cfg.get("genesis_id"),
         state_missing_ok=missing_ok)
+    if status is not None and demoted:
+        status.mark_many(demoted)
+        log.event(f"[Master] {len(demoted)} block(s) claim a state file that is "
+                  f"not on disk; their verification is re-queued",
+                  event="chain.state_missing", level="warn", count=len(demoted))
+    return result
 
 
 def isolated_atom_energy(cfg: dict) -> float | None:

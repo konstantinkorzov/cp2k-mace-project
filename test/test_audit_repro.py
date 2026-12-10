@@ -1300,6 +1300,9 @@ def audit_20261209():
             def mark(self, *a, **k):
                 pass
 
+            def drop_above(self, seq):
+                return 0
+
         cfg = {"output_dir": d, "dft_status": _Status(), "peers": []}
         verifier = lazy_verify.LazyVerifier(cfg, chain, lambda: None)
         check("H-03: a transient refusal is not a lie",
@@ -1330,6 +1333,9 @@ def audit_20261209():
             def mark(self, *a, **k):
                 pass
 
+            def drop_above(self, seq):
+                return 0
+
         class _Wiring2:
             def accept(self, *_a, **_k):
                 return False, ["energy differs: claimed -123456 eV"]
@@ -1354,6 +1360,9 @@ def audit_20261209():
 
             def mark(self, *a, **k):
                 pass
+
+            def drop_above(self, seq):
+                return 0
 
         class _Wiring3:
             def accept(self, *_a, **_k):

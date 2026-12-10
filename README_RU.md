@@ -1403,7 +1403,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Ожидаемое: `test_zero_trust.py` — 1117/1117, `attack_suite.py` — 23/23,
-`test_secure.py` — 16/16, `check_project.py` — `PASS=57 WARN=0 FAIL=0`
+`test_secure.py` — 16/16, `check_project.py` — `PASS=58 WARN=0 FAIL=0`
 (на чистом `results/`: шаги CP2K/`.out` пропускаются). Запускайте проверку с
 системой **Cu** по умолчанию в `src/config.json`: оффлайн-набор строит медные
 фикстуры, и на другом элементе `test_zero_trust.py` падает по построению.
@@ -1420,6 +1420,7 @@ python3 test/check_project.py --no-cp2k
 | Симптом | Причина и решение |
 |---|---|
 | Не получается первый запуск | пошагово: [QUICKSTART §10](doc/ru/QUICKSTART.md#10-если-что-то-не-так-в-первые-10-минут) |
+| Мастер падает на старте: `chain is damaged: … no state file blobs/….wfn` | В цепи есть блоки без `.wfn` (структурный синк), а `dft_status.json` всё ещё считает их проверенными: `migrate()` помечает префикс verified, если файла статуса нет, а GC удаляет блобы откаченных блоков. Теперь проверка **понижает** такие блоки (`state file is missing - verification re-queued`), и lazy verifier скачивает состояние заново — узел стартует. Не «лечите» это удалением `dft_status.json`: миграция повторится. |
 | `libcuda.so.1: cannot open shared object file` | GPU-образ без видеокарты/драйверов: запустите `--cpu` или поставьте NVIDIA Container Toolkit. |
 | `Docker daemon not accessible` | `run.sh` добавляет пользователя в группу `docker`; перезайдите в систему. |
 | `port is already allocated` | занят порт хоста: `--port2 8002` или `--port 8445`. |

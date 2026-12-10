@@ -71,6 +71,40 @@ class DftStatus:
             self.blocks[key] = rec
             self._save()
 
+    def mark_many(self, items: list[tuple[int, str, bool, str]]) -> int:
+        """Apply several (seq, block_id, verified, reason) records, ONE save.
+
+        The startup chain check can demote thousands of blocks whose .wfn is
+        gone (a structurally synced chain, a stale verified record); saving the
+        whole map per block would be quadratic.
+        """
+        with self.lock:
+            for seq, block_id, verified, reason in items:
+                rec = {"block_id": str(block_id or ""),
+                       "verified": bool(verified),
+                       "checked_at": time.time()}
+                if reason:
+                    rec["reason"] = str(reason)
+                self.blocks[str(int(seq))] = rec
+            if items:
+                self._save()
+        return len(items)
+
+    def drop_above(self, seq: int) -> int:
+        """Forget the records above `seq` (blocks removed by a rollback).
+
+        A record that outlives its block would claim "verified" for a state
+        file the GC has already deleted - exactly the state that stopped a
+        master from starting ("no state file").
+        """
+        with self.lock:
+            keys = [k for k in self.blocks if int(k) > int(seq)]
+            for key in keys:
+                self.blocks.pop(key, None)
+            if keys:
+                self._save()
+        return len(keys)
+
     def get(self, seq: int) -> dict | None:
         """The record for one height (a copy; None when unknown)."""
         with self.lock:

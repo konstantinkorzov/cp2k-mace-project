@@ -1399,7 +1399,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=57 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=58 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.
@@ -1416,6 +1416,7 @@ Signs of a healthy run in `logs/master.log`:
 | Symptom | Cause and fix |
 |---|---|
 | The first run does not work | step by step: [QUICKSTART §10](doc/en/QUICKSTART.md#10-if-something-is-wrong-in-the-first-10-minutes) |
+| The master stops at start with `chain is damaged: … no state file blobs/….wfn` | The chain has blocks without `.wfn` (structural sync), while `dft_status.json` still calls them verified: `migrate()` marks the prefix verified when the status file is missing, and the GC deletes blobs of rolled-back blocks. The check now demotes exactly those blocks (`state file is missing - verification re-queued`) and the lazy verifier fetches the state again; the node starts. Do not "repair" it by deleting `dft_status.json` - that repeats the migration. |
 | `libcuda.so.1: cannot open shared object file` | GPU image without a GPU/drivers: run with `--cpu` or install the NVIDIA Container Toolkit. |
 | `Docker daemon not accessible` | `run.sh` adds the user to the `docker` group; sign in again. |
 | `port is already allocated` | the host port is taken: `--port2 8002` or `--port 8445`. |

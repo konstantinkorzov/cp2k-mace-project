@@ -354,6 +354,11 @@ class LazyVerifier:
                 self._last_recover = now
                 self._transient_tries.pop(int(failed_seq), None)
                 self._blocks = None          # the list just changed
+            # The removed blocks are gone; their "verified" records must go
+            # too, or a state file the GC deletes later would make the chain
+            # look damaged at the next start.
+            if status is not None:
+                status.drop_above(keep)
             log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
                       f"dropped {len(removed)} unverified block(s), head back to "
                       f"{keep} (last verified); tasks resume",
