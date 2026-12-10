@@ -1,0 +1,241 @@
+"""The wallet's own chain view: blocks from the masters, not from the local node.
+
+The wallet used to read ``results/<system>`` - the chain of the master running
+on THIS host. With that master stopped the chain stopped there too: payments
+after the last sync were invisible and a transfer could be built on an output
+that was already spent. Here the wallet keeps its own view under
+``results/.wallet/chain/<system>``: seeded from the local chain by hardlinks (no
+copy of the data), extended with the blocks any reachable master serves through
+the public ``/chain/block/{seq}``. Balances, transactions and transfer building
+only need blocks; ``.wfn`` blobs and the CP2K verification stay with the master.
+
+Trust: the view takes the blocks as the master serves them - exactly what the
+old path did with the local master's files. Structural continuity (seq,
+prev_id, the identity of block 1) is checked so two chains cannot be mixed;
+signatures and DFT are NOT re-verified here: that is a master's job, and a
+wallet is a client.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+
+import requests
+
+from .. import chain as chain_mod
+from ..core import log as applog
+
+VIEW_DIR = ".wallet/chain"
+HTTP_TIMEOUT = 4
+MAX_NEW_BLOCKS = 2000       # one call's tail: the wallet is not a chain archive
+REBUILD_MAX_BLOCKS = 5000   # a fork rebuild is allowed only for a small chain
+
+
+def view_dir(root: str, system: str) -> str:
+    """Directory of the wallet's own copy of one chain."""
+    return os.path.join(root, VIEW_DIR, system)
+
+
+def _master_height(url: str, system: str) -> dict:
+    """{height, forkid} of a master that serves THIS system; {} otherwise."""
+    try:
+        r = requests.get(str(url).rstrip("/") + "/chain/height",
+                         timeout=HTTP_TIMEOUT)
+        if r.status_code != 200:
+            return {}
+        info = r.json() or {}
+        if str(info.get("element") or "") != str(system):
+            return {}
+        return {"height": int(info.get("height") or 0),
+                "forkid": info.get("forkid")}
+    except Exception:  # noqa: BLE001 - an unreachable master is just skipped
+        applog.event(f"wallet sync: {url} did not answer",
+                     event="wallet.sync_master", level="debug", url=str(url))
+        return {}
+
+
+def _fetch_block(url: str, seq: int) -> bytes:
+    """One block zip from a master; b"" when it cannot be had."""
+    try:
+        r = requests.get(f"{str(url).rstrip('/')}/chain/block/{int(seq)}",
+                         timeout=HTTP_TIMEOUT * 3)
+        if r.status_code != 200:
+            return b""
+        return r.content or b""
+    except Exception:  # noqa: BLE001 - a timeout is a missing block, not a crash
+        applog.event(f"wallet sync: block {seq} of {url} was not fetched",
+                     event="wallet.sync_fetch", level="debug", seq=int(seq))
+        return b""
+
+
+def _header_of(data: bytes) -> dict:
+    """The header of a block zip; {} when the bytes are not a block."""
+    try:
+        header, _dft, _txs, _names = chain_mod.read_block_bytes(data)
+        return header if isinstance(header, dict) else {}
+    except Exception:  # noqa: BLE001 - broken bytes are not a block
+        return {}
+
+
+def _blocks_in(where: str) -> list[dict]:
+    """Blocks of a directory (ascending seq); [] when there is no chain."""
+    try:
+        return chain_mod.list_blocks(where)
+    except Exception:  # noqa: BLE001 - an empty or broken view is "empty"
+        return []
+
+
+def _forkid_of(where: str) -> str | None:
+    """Identity of the chain in `where` (block 1), or None."""
+    try:
+        return chain_mod.forkid(where)
+    except Exception:  # noqa: BLE001 - no block 1 yet
+        return None
+
+
+def _link_or_copy(src: str, dst: str) -> bool:
+    """Hardlink a local block into the view; copy when linking is not possible."""
+    try:
+        os.link(src, dst)
+        return True
+    except OSError:
+        try:
+            shutil.copy2(src, dst)
+            return True
+        except OSError as e:
+            applog.event(f"wallet sync: block {os.path.basename(src)} was not "
+                         f"seeded: {e}", event="wallet.sync_seed", level="warn")
+            return False
+
+
+def _write_block(path: str, data: bytes) -> bool:
+    """Write a fetched block atomically."""
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        return True
+    except OSError as e:
+        applog.event(f"wallet sync: block was not written: {e}",
+                     event="wallet.sync_write", level="warn", path=path)
+        return False
+
+
+def _seed_from_local(where: str, local_by_seq: dict, upto: int) -> int:
+    """Hardlink the local chain's blocks into the view; returns how many."""
+    blocks = os.path.join(where, "blocks")
+    linked = 0
+    for seq in range(1, int(upto) + 1):
+        block = local_by_seq.get(seq)
+        if block is None:
+            continue
+        dst = os.path.join(blocks, os.path.basename(block["path"]))
+        if os.path.exists(dst):
+            continue
+        if _link_or_copy(block["path"], dst):
+            linked += 1
+    return linked
+
+
+def ensure_view(root: str, system: str, masters, *,
+                local_dir: str | None = None,
+                max_new: int = MAX_NEW_BLOCKS) -> dict:
+    """Bring the wallet's chain view up to the best reachable master.
+
+    Returns {"ok", "dir", "height", "forkid", "fetched", "linked", "source",
+    "reason"}. ok=False means "use the local chain as before": no master
+    answered, or the view cannot be trusted (another genesis, too deep a reorg).
+    """
+    where = view_dir(root, system)
+    os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+
+    targets = []
+    for url in masters or []:
+        info = _master_height(url, system)
+        if info:
+            targets.append((int(info["height"]), info.get("forkid"),
+                            str(url).rstrip("/")))
+    local = _blocks_in(local_dir) if local_dir and os.path.isdir(local_dir) else []
+    local_by_seq = {int(b["seq"]): b for b in local}
+    local_height = max(local_by_seq) if local_by_seq else 0
+
+    if not targets:
+        head = _blocks_in(where)
+        height = int(head[-1]["seq"]) if head else local_height
+        if not height:
+            return {"ok": False, "dir": where, "reason": "no master answered",
+                    "height": 0, "fetched": 0, "linked": 0}
+        return {"ok": True, "dir": where, "height": height,
+                "forkid": _forkid_of(where), "fetched": 0,
+                "linked": 0, "reason": "no master: cached view"}
+
+    targets.sort(key=lambda t: t[0], reverse=True)
+    target_height, target_fork, source = targets[0]
+    height = max(target_height, local_height)
+
+    # Another genesis in the view: the wallet follows the master's chain.
+    view_fork = _forkid_of(where) if _blocks_in(where) else None
+    if view_fork and target_fork and view_fork != target_fork:
+        if target_height > REBUILD_MAX_BLOCKS:
+            return {"ok": False, "dir": where, "height": 0, "fetched": 0,
+                    "linked": 0, "reason": "the view is another chain"}
+        shutil.rmtree(where, ignore_errors=True)
+        os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+
+    linked = _seed_from_local(where, local_by_seq, min(height, local_height))
+    have = _blocks_in(where)
+    head_seq = int(have[-1]["seq"]) if have else 0
+    prev_id = str(have[-1].get("block_id")) if have else chain_mod.ZERO_HASH
+
+    fetched = 0
+    rebuilt = False
+    seq = head_seq + 1
+    while seq <= height and fetched < max(1, int(max_new)):
+        data = _fetch_block(source, seq)
+        if not data:
+            return {"ok": False, "dir": where, "height": head_seq,
+                    "fetched": fetched, "linked": linked,
+                    "reason": f"block {seq} was not served"}
+        header = _header_of(data)
+        if int(header.get("seq") or 0) != seq:
+            return {"ok": False, "dir": where, "height": head_seq,
+                    "fetched": fetched, "linked": linked,
+                    "reason": f"block {seq} has another number"}
+        if str(header.get("system") or system) != str(system):
+            return {"ok": False, "dir": where, "height": head_seq,
+                    "fetched": fetched, "linked": linked,
+                    "reason": f"block {seq} belongs to {header.get('system')!r}"}
+        if str(header.get("prev_id") or "") != prev_id:
+            # A reorg (or another chain): the view's top is not the parent the
+            # master builds on. Rebuild once from the master when the chain is
+            # small; otherwise report and let the local chain be the fallback.
+            if rebuilt or height > REBUILD_MAX_BLOCKS:
+                return {"ok": False, "dir": where, "height": head_seq,
+                        "fetched": fetched, "linked": linked,
+                        "reason": "the master's chain does not continue the view"}
+            rebuilt = True
+            shutil.rmtree(where, ignore_errors=True)
+            os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+            applog.event(f"wallet sync: rebuilding the view of {system} from "
+                         f"{source} (block {seq})",
+                         event="wallet.sync_rebuild", level="warn",
+                         system=system, seq=seq)
+            head_seq, prev_id, fetched, seq = 0, chain_mod.ZERO_HASH, 0, 1
+            continue
+        name = (f"{seq:06d}_{str(header.get('system') or system)}_"
+                f"{int(header.get('n_atoms') or 0)}.zip")
+        if not _write_block(os.path.join(where, "blocks", name), data):
+            return {"ok": False, "dir": where, "height": head_seq,
+                    "fetched": fetched, "linked": linked,
+                    "reason": "the block could not be written"}
+        prev_id = str(header.get("block_id") or "")
+        head_seq = seq
+        fetched += 1
+        seq += 1
+
+    return {"ok": True, "dir": where, "height": head_seq,
+            "forkid": _forkid_of(where) or target_fork, "fetched": fetched,
+            "linked": linked, "source": source,
+            "reason": "" if head_seq >= height else "tail is longer than one call"}

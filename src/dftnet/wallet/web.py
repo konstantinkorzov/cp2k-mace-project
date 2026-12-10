@@ -25,6 +25,7 @@ from .. import chain
 from ..core import money
 from ..core.paths import project_root
 from . import settings as wallet_settings
+from . import sync as chain_sync
 from . import file as wallet_file
 from . import store as wallet_store
 from .core import _element
@@ -109,6 +110,27 @@ def _mempool_cache(root: str) -> str:
     return os.path.join(root, ".wallet", "mempool.json")
 
 
+def _sync_view(root: str, element: str, local_dir: str,
+               masters: list[str] | None) -> tuple[str, dict]:
+    """(chain dir, report): the wallet's own view when a master can feed it.
+
+    The local `results/<system>` is the master's chain copy; with that master
+    stopped the wallet would keep reading a frozen chain. `sync.ensure_view`
+    keeps `results/.wallet/chain/<system>` fresh from any reachable master and
+    falls back to the local directory when none answers.
+    """
+    if not masters:
+        return local_dir, {"ok": False, "reason": "no masters"}
+    try:
+        report = chain_sync.ensure_view(root, element, masters,
+                                        local_dir=local_dir)
+    except Exception as e:  # noqa: BLE001 - the local chain is the fallback
+        return local_dir, {"ok": False, "reason": f"{type(e).__name__}: {e}"}
+    if report.get("ok"):
+        return str(report.get("dir") or local_dir), report
+    return local_dir, report
+
+
 def _has_wallets(root: str) -> bool:
     """A wallet store is the wallet directory; there is no database any more."""
     return os.path.isdir(wallet_file.wallets_dir(root))
@@ -179,23 +201,29 @@ def collect(root: str, name: str, password: str, confirmations: int,
 
     balances, txs = {}, []
     warnings: list[dict] = []
-    mempool = _mempool(masters, element, chain.forkid(element_dir),
+    # The wallet's own chain view (blocks from a reachable master), with the
+    # local chain as the fallback: balances must not freeze when the master on
+    # THIS host is stopped.
+    chain_dir, sync_report = _sync_view(root, element, element_dir, masters)
+    if sync_report.get("ok"):
+        tip = max(tip, int(sync_report.get("height") or 0))
+    mempool = _mempool(masters, element, chain.forkid(chain_dir),
                        _mempool_cache(root))
     if mempool:
-        index, index_warnings = _outputs_index(element_dir)
+        index, index_warnings = _outputs_index(chain_dir)
         warnings.extend(index_warnings)
     else:
         index = {}
-    if addresses and os.path.isdir(element_dir):
+    if addresses and os.path.isdir(chain_dir):
         try:
-            balances = chain.balances(element_dir, addresses, confirmations)
+            balances = chain.balances(chain_dir, addresses, confirmations)
         except Exception as e:  # noqa: BLE001
             balances = {}
             warnings.append({"what": "balances",
                              "error": f"{type(e).__name__}: {e}"})
         try:
-            txs = _transactions(element_dir, addresses)
-            warnings.extend(scan_warnings(element_dir))
+            txs = _transactions(chain_dir, addresses)
+            warnings.extend(scan_warnings(chain_dir))
         except Exception as e:  # noqa: BLE001
             txs = []
             warnings.append({"what": "transactions",
@@ -229,6 +257,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
             "chains": list_chains(root)["chains"],
             "masters": _masters_info(masters, element),
             "mempool_count": len(mempool),
+            "sync": sync_report,
             "warnings": _unique_warnings(warnings)}
 
 
@@ -240,13 +269,14 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
         element, element_dir = _chain_dir(root, element)
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    if not os.path.isdir(element_dir):
-        return {"ok": False, "error": f"no directory {element_dir}"}
+    chain_dir, sync_report = _sync_view(root, element, element_dir, masters)
+    if not os.path.isdir(chain_dir):
+        return {"ok": False, "error": f"no directory {chain_dir}"}
 
-    tip = chain.next_seq(element_dir) - 1
-    index, warnings = _outputs_index(element_dir)
+    tip = chain.next_seq(chain_dir) - 1
+    index, warnings = _outputs_index(chain_dir)
 
-    for b in chain.list_blocks(element_dir):
+    for b in chain.list_blocks(chain_dir):
         try:
             txs = chain.read_block_txs(b["path"])
         except Exception as e:  # noqa: BLE001
@@ -264,7 +294,7 @@ def tx_details(root: str, txid: str, masters: list[str] | None = None,
             return payload
 
     # not found in blocks - look in the mempools of known masters
-    for tid, tx in _mempool(masters, element, chain.forkid(element_dir),
+    for tid, tx in _mempool(masters, element, chain.forkid(chain_dir),
                             _mempool_cache(root)).items():
         if tid == txid:
             payload = _tx_payload(tx, index, None, 0)
@@ -291,6 +321,9 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         return {"ok": False, "error": str(e)}
     if not os.path.isdir(element_dir):
         return {"ok": False, "error": f"no chain {element}: {element_dir}"}
+    chain_dir, sync_report = _sync_view(root, element, element_dir, masters)
+    if not os.path.isdir(chain_dir):
+        return {"ok": False, "error": f"no chain {element}: {chain_dir}"}
 
     if policy is None:
         if not chain.is_address(str(to or "")):
@@ -316,10 +349,10 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         if len(raw) != 32:
             return {"ok": False, "error": "preimage must be 32 bytes of hex"}
         secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
-    tx = chain.build_wallet_transfer(wallet, element_dir, to or "", amount,
+    tx = chain.build_wallet_transfer(wallet, chain_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
                                      exclude=locked_utxos(
-                                         masters, element, element_dir,
+                                         masters, element, chain_dir,
                                          _mempool_cache(root)),
                                      to_policy=policy, secrets=secrets,
                                      include=spend)
