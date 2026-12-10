@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Lazy verification runs as a POOL, bounded by the node's own limit.
+
+During a sync the master upgrades structurally accepted blocks to DFT-verified
+ones in the background. One block at a time is the desktop default (a single
+CP2K run already eats the node), but a cluster that allows several CP2K runs
+(`cluster.limits.verify_max_concurrent`, auto = min(cores/8, RAM_GB/7)) must not
+verify them one by one. Covered here:
+  * with parallel=3 three blocks are recomputed at the same time;
+  * no block is verified twice, genesis is verified by the rule, not CP2K;
+  * parallel=1 stays strictly sequential (the desktop default);
+  * a busy slot (an acceptance run took it) is retried in seconds and is NOT
+    recorded as a failed block - a busy node must not "reject" a good chain.
+
+No CP2K, no network: the wiring is a fake that sleeps and says "matched".
+Run: python3 test/test_lazy_parallel.py
+"""
+
+import os
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.master import dft_status, lazy_verify, verification  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    """One assertion with a readable line."""
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+class FakeWiring:
+    """A peer recompute that "matches" after a short pause."""
+
+    def __init__(self, delay=0.2, busy=False):
+        self.delay = delay
+        self.busy = busy
+        self.lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.calls: dict[int, int] = {}
+
+    def accept(self, peer, seq, prev, data, *, verify_dft=True,
+               charge=False, write=False):
+        with self.lock:
+            self.calls[seq] = self.calls.get(seq, 0) + 1
+        if self.busy:
+            raise verification.Busy("master is busy verifying (at most 1)")
+        with self.lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            time.sleep(self.delay)
+            return True, []
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def make_chain(tmp, n):
+    """n fake blocks with real files (the verifier opens the path)."""
+    blocks = []
+    for seq in range(1, n + 1):
+        path = os.path.join(tmp, f"block-{seq}.zip")
+        with open(path, "wb") as f:
+            f.write(b"x")
+        blocks.append({"seq": seq, "block_id": f"id{seq}", "path": path,
+                       "system": "Cu"})
+    return blocks
+
+
+def wait_until(predicate, timeout=10.0):
+    """Poll a predicate (the pool runs in background threads)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def make_verifier(tmp, blocks, fake, parallel):
+    """A verifier whose chain list and wiring are the fakes."""
+    status = dft_status.DftStatus(tmp)
+    # An absent status file means "this is an old, fully verified chain" for
+    # EVERY height - a fresh temp dir would make the wait below trivially true.
+    status.mark(1, "id1", True, source=None)
+    cfg = {"output_dir": tmp, "dft_status": status}
+    lazy_verify.chain_mod.list_blocks = lambda _element_dir: blocks
+    verifier = lazy_verify.LazyVerifier(
+        cfg, chain=None, wiring=lambda: fake, peers=lambda: ["http://peer:8000"],
+        interval=1, parallel=parallel)
+    return verifier, status
+
+
+def test_pool():
+    """Three slots verify three blocks at once, each exactly once."""
+    print("--- 1. a pool of three verifies in parallel")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 6)
+        fake = FakeWiring()
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 3)
+        check("the pool size is the node limit", verifier.limit() == 3,
+              verifier.limit())
+        verifier.wake()
+        done = wait_until(lambda: all(
+            status.is_verified(i, f"id{i}") for i in range(2, 7)))
+        check("all blocks are verified", done, status.blocks)
+        check("three CP2K runs were active at the same time",
+              fake.max_active >= 3, fake.max_active)
+        check("no block was verified twice",
+              all(c == 1 for c in fake.calls.values()), fake.calls)
+        check("genesis is verified by the rule, not by CP2K",
+              1 not in fake.calls and status.is_verified(1, "id1"), fake.calls)
+
+
+def test_sequential():
+    """The desktop default (one slot) stays one block at a time."""
+    print("--- 2. one slot stays sequential")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 4)
+        fake = FakeWiring(delay=0.05)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        verifier.wake()
+        done = wait_until(lambda: all(
+            status.is_verified(i, f"id{i}") for i in range(2, 5)))
+        check("all blocks are verified", done)
+        check("never more than one run at a time", fake.max_active == 1,
+              fake.max_active)
+
+
+def test_busy_is_not_a_verdict():
+    """A slot held by acceptance is retried, not recorded as a bad block."""
+    print("--- 3. a busy slot is not a verdict on the block")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 3)
+        fake = FakeWiring(busy=True)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        verifier._verify(2, blocks)
+        check("the busy block has no 'not verified' record",
+              status.get(2) == {}, status.get(2))
+        wait = verifier._next_try.get(2, 0) - time.time()
+        check("the retry is seconds away, not the 300 s backoff",
+              0 < wait <= verifier.BUSY_RETRY_SEC, wait)
+        check("a busy answer is not counted toward the drop limit",
+              2 not in verifier._transient_tries, verifier._transient_tries)
+
+
+def test_limits():
+    """0/None mean one run; a typo cannot spawn an army of threads."""
+    print("--- 4. the limit is clamped")
+    cfg = {"output_dir": "/tmp", "dft_status": None}
+    one = lazy_verify.LazyVerifier(cfg, None, lambda: None, parallel=None)
+    check("no setting means one run", one.limit() == 1, one.limit())
+    zero = lazy_verify.LazyVerifier(cfg, None, lambda: None, parallel=lambda: 0)
+    check("zero means one run", zero.limit() == 1, zero.limit())
+    huge = lazy_verify.LazyVerifier(cfg, None, lambda: None,
+                                    parallel=lambda: 10_000)
+    cap = lazy_verify.LazyVerifier.MAX_POOL
+    check("a typo is capped at MAX_POOL", huge.limit() == cap, huge.limit())
+
+
+def main():
+    """Run the checks; the exit code is the verdict."""
+    test_pool()
+    test_sequential()
+    test_busy_is_not_a_verdict()
+    test_limits()
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

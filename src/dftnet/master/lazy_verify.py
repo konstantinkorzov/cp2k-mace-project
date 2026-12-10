@@ -5,6 +5,13 @@ transactions, UTXO) is not yet a DFT-verified block: its dft.json may be
 invented. The head must be verified before the master issues tasks; the rest of
 the history is upgraded lazily, head first and then random heights.
 
+Verification is a pool of CP2K runs, not one at a time: the number of threads is
+the node's own `cluster.limits.verify_max_concurrent` (0 means auto by CPU and
+RAM - one run on a desktop, several on a cluster). The same setting gates worker
+acceptance, so the pool never starts more CP2K processes than the node allows; a
+slot taken by an acceptance run is not a verdict on a block - it is retried in
+seconds, not in minutes.
+
 This module never writes blocks. It calls the same `accept_peer_block` with
 `write=False`, which runs the normal CP2K recomputation and only on success is
 the status marked verified. A failure is recorded and retried with backoff;
@@ -17,6 +24,7 @@ import time
 
 from .. import chain as chain_mod
 from ..core import log
+from . import verification
 
 
 class LazyVerifier:
@@ -26,14 +34,26 @@ class LazyVerifier:
     # minute: a peer that keeps re-pushing the same lie must not turn the node
     # into a rollback loop.
     RECOVER_MIN_SEC = 60
-    # A block that cannot even be TRIED (the peer never serves its state, all
-    # attempts busy) is not a proven lie, but it must not pause the node
-    # forever either: after this many attempts (~1 h at the 300 s backoff) the
-    # unverified tail is dropped as well, and a real chain can be fetched.
+    # A block that cannot even be TRIED (the peer never serves its state) is not
+    # a proven lie, but it must not pause the node forever either: after this
+    # many attempts (~1 h at the 300 s backoff) the unverified tail is dropped
+    # as well, and a real chain can be fetched.
     MAX_TRANSIENT_TRIES = 12
+    # Every CP2K slot busy (an acceptance run, a reorg, another verifier) is
+    # not a verdict: retry soon and do not count it toward the drop limit.
+    # Otherwise a busy node would "reject" a perfectly good chain in an hour.
+    BUSY_RETRY_SEC = 15
+    # A hard cap for the pool: the limit is a node policy, this is a guard
+    # against a typo in config.json (1000 threads is never a good idea).
+    MAX_POOL = 32
+    # The block list is shared by the pool threads for a few seconds: at 100k
+    # blocks reading every header on every 10 s tick of every thread is the
+    # poll becoming the load.
+    BLOCKS_TTL = 5.0
 
     def __init__(self, cfg: dict, chain, wiring, *, peers=None,
-                 interval: int = 10, backoff_sec: int = 300) -> None:
+                 interval: int = 10, backoff_sec: int = 300,
+                 parallel=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.wiring = wiring              # callable -> PeerBlockWiring
@@ -41,39 +61,93 @@ class LazyVerifier:
         self.peers = peers or (lambda: list(cfg.get("peers") or []))
         self.interval = max(1, int(interval))
         self.backoff_sec = max(10, int(backoff_sec))
-        self._wake = threading.Event()
-        self._thread: threading.Thread | None = None
-        self._lock = threading.Lock()
+        # int or callable -> int: the master passes `lambda: VERIFY_SLOTS.limit`,
+        # so an admin resize applies without a restart.
+        self.parallel = parallel if callable(parallel) else (
+            lambda: int(parallel or 1))
+        # One condition for the pool: `wake` bumps the tick and notifies every
+        # thread. A shared Event would be lost as soon as one thread cleared it
+        # (the others then slept a full interval - the pool moved like a queue).
+        self._cond = threading.Condition()
+        self._tick = 0
+        self._threads: list[threading.Thread] = []
+        self._state_lock = threading.Lock()    # in-flight, retries, cache
+        self._recover_lock = threading.Lock()  # one rollback at a time
+        self._inflight: set[int] = set()
         self._next_try: dict[int, float] = {}
         self._random_tried: set[int] = set()
         self._transient_tries: dict[int, int] = {}
         self._last_recover = 0.0
+        self._logged_limit = 0
+        self._blocks: list[dict] | None = None
+        self._blocks_at = 0.0
+
+    def limit(self) -> int:
+        """How many CP2K runs this node allows at once (at least one)."""
+        try:
+            n = int(self.parallel())
+        except (TypeError, ValueError):
+            return 1            # a broken setting means one run, not a crash
+        return max(1, min(n, self.MAX_POOL))
 
     def wake(self) -> None:
-        """Start the verifier thread (or wake it) without blocking the caller."""
-        with self._lock:
-            self._wake.set()
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._worker,
-                                                daemon=True,
-                                                name="lazy-verify")
-                self._thread.start()
+        """Start the pool (or wake it) without blocking the caller."""
+        with self._cond:
+            self._tick += 1
+            self._ensure_threads()
+            self._cond.notify_all()
+
+    def _ensure_threads(self) -> None:
+        """Keep one worker thread per verification slot (called with `_lock`)."""
+        want = self.limit()
+        self._threads = [t for t in self._threads if t.is_alive()]
+        while len(self._threads) < want:
+            name = f"lazy-verify-{len(self._threads) + 1}"
+            thread = threading.Thread(target=self._worker, daemon=True,
+                                      name=name)
+            self._threads.append(thread)
+            thread.start()
+        if want != self._logged_limit:
+            self._logged_limit = want
+            log.event(f"[Verify] lazy verification: {want} CP2K run(s) at once "
+                      f"(cluster.limits.verify_max_concurrent)",
+                      event="verify.parallel", n=want)
 
     def _worker(self) -> None:
+        seen = 0
         while True:
-            self._wake.wait(timeout=self.interval)
-            self._wake.clear()
+            with self._cond:
+                if len(self._threads) > self.limit():
+                    # The node lowered the slot limit: an extra thread retires.
+                    self._threads = [t for t in self._threads
+                                     if t is not threading.current_thread()]
+                    return
+                if seen == self._tick:
+                    self._cond.wait(timeout=self.interval)
+                seen = self._tick
             try:
                 self._round()
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Verify] round: {e}", event="verify.error",
                           level="warn")
 
+    def _blocks_now(self) -> list[dict]:
+        """The chain list, shared by the pool for `BLOCKS_TTL` seconds."""
+        now = time.time()
+        with self._state_lock:
+            if self._blocks is not None and now - self._blocks_at < self.BLOCKS_TTL:
+                return self._blocks
+        blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+        with self._state_lock:
+            self._blocks = blocks
+            self._blocks_at = time.time()
+        return blocks
+
     def _round(self) -> None:
         status = self.status
         if status is None:
             return
-        blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+        blocks = self._blocks_now()
         if not blocks:
             return
         # Genesis has no DFT result; never spend CP2K on it.
@@ -81,36 +155,65 @@ class LazyVerifier:
             if int(b["seq"]) == 1 and not status.is_verified(
                     1, b.get("block_id")):
                 status.mark(1, b.get("block_id"), True, source=None)
-        now = time.time()
-        pending = [b for b in blocks
-                   if not status.is_verified(int(b["seq"]),
-                                            b.get("block_id"))]
-        if not pending:
+        with self._cond:
+            self._ensure_threads()   # an admin resize applies without a restart
+        seq = self._claim(blocks)
+        if seq is None:
             return
-        head = blocks[-1]
-        head_seq = int(head["seq"])
-        if (not status.is_verified(head_seq, head.get("block_id"))
-                and self._next_try.get(head_seq, 0) <= now):
-            seq = head_seq
-        else:
-            # The last RECENT_WINDOW blocks first, newest first: this is the
-            # part a worker/transaction client is most likely to touch.
-            floor = max(1, head_seq - self.RECENT_WINDOW + 1)
-            recent = [int(b["seq"]) for b in pending
-                      if floor <= int(b["seq"]) < head_seq
-                      and self._next_try.get(int(b["seq"]), 0) <= now]
-            if recent:
-                seq = max(recent)
+        try:
+            self._verify(seq, blocks)
+        finally:
+            with self._state_lock:
+                self._inflight.discard(seq)
+
+    def _claim(self, blocks: list[dict]) -> int | None:
+        """Pick one unverified block for THIS thread; None when there is none.
+
+        The seq is put in flight under the same lock, so two threads never
+        spend two CP2K runs on one block.
+        """
+        status = self.status
+        if status is None:
+            return None
+        now = time.time()
+        with self._state_lock:
+            pending = [b for b in blocks
+                       if not status.is_verified(int(b["seq"]),
+                                                 b.get("block_id"))]
+            if not pending:
+                return None
+
+            def ready(seq: int) -> bool:
+                """Is this block free right now (not in flight, backoff over)?"""
+                return (seq not in self._inflight
+                        and self._next_try.get(seq, 0) <= now)
+
+            head = blocks[-1]
+            head_seq = int(head["seq"])
+            seq: int | None = None
+            if (not status.is_verified(head_seq, head.get("block_id"))
+                    and ready(head_seq)):
+                seq = head_seq
             else:
-                older = [int(b["seq"]) for b in pending
-                         if int(b["seq"]) < floor
-                         and int(b["seq"]) not in self._random_tried
-                         and self._next_try.get(int(b["seq"]), 0) <= now]
-                if not older:
-                    return
-                seq = random.SystemRandom().choice(older)
-                self._random_tried.add(seq)
-        self._verify(seq, blocks)
+                # The last RECENT_WINDOW blocks first, newest first: this is
+                # the part a worker/transaction client is most likely to touch.
+                floor = max(1, head_seq - self.RECENT_WINDOW + 1)
+                recent = [int(b["seq"]) for b in pending
+                          if floor <= int(b["seq"]) < head_seq
+                          and ready(int(b["seq"]))]
+                if recent:
+                    seq = max(recent)
+                else:
+                    older = [int(b["seq"]) for b in pending
+                             if int(b["seq"]) < floor
+                             and int(b["seq"]) not in self._random_tried
+                             and ready(int(b["seq"]))]
+                    if older:
+                        seq = random.SystemRandom().choice(older)
+                        self._random_tried.add(seq)
+            if seq is not None:
+                self._inflight.add(seq)
+            return seq
 
     def _verify(self, seq: int, blocks: list[dict]) -> None:
         block = next((b for b in blocks if int(b["seq"]) == seq), None)
@@ -129,6 +232,12 @@ class LazyVerifier:
                     next(str(b.get("block_id")) for b in blocks
                          if int(b["seq"]) == seq - 1))
             wiring = self.wiring()
+        except (FileNotFoundError, StopIteration):
+            # The chain moved under us (rollback or reorg in another thread):
+            # there is nothing to verify here - the next round sees the new one.
+            log.event(f"[Verify] block {seq}: the chain moved, skip",
+                      event="verify.gone", level="debug", seq=seq)
+            return
         except Exception as e:  # noqa: BLE001
             ok, why, source = False, [f"{type(e).__name__}: {e}"], None
         else:
@@ -147,31 +256,47 @@ class LazyVerifier:
                            for w in why):
                     break
         if ok:
-            self._transient_tries.pop(seq, None)
+            with self._state_lock:
+                self._transient_tries.pop(seq, None)
+                self._next_try.pop(seq, None)
             status.mark(seq, block.get("block_id"), True, source=source)
             log.event(f"[Verify] block {seq}: DFT verified",
                       event="verify.block_ok", seq=seq)
             return
-        self._next_try[seq] = time.time() + self.backoff_sec
         text = "; ".join(str(w) for w in why)[:300]
+        if self._is_busy(why):
+            with self._state_lock:
+                self._next_try[seq] = time.time() + self.BUSY_RETRY_SEC
+            log.event(f"[Verify] block {seq}: no free CP2K slot ({text}), "
+                      f"retry in {self.BUSY_RETRY_SEC} s",
+                      event="verify.busy", level="debug", seq=seq)
+            return
+        with self._state_lock:
+            self._next_try[seq] = time.time() + self.backoff_sec
+            tries = self._transient_tries.get(seq, 0) + 1
+            self._transient_tries[seq] = tries
         status.mark(seq, block.get("block_id"), False, source=source,
                     reason=text)
         log.event(f"[Verify] block {seq}: not verified ({text})",
                   event="verify.block_failed", level="warn", seq=seq,
                   reason=text)
-        # A PROVEN lie (not a missing blob, busy slot or timeout) must not
-        # freeze the node: the structural block used to stay the canonical head
-        # forever, `head_verified` false, so /get-task answered "busy" until an
-        # operator stepped in (audit 2026-12-09, H-03). Drop the unverified tail
-        # to the last block this node actually recomputed; the sync layer then
-        # fetches a real chain.
+        # A PROVEN lie (not a missing blob or timeout) must not freeze the node:
+        # the structural block used to stay the canonical head forever,
+        # `head_verified` false, so /get-task answered "busy" until an operator
+        # stepped in (audit 2026-12-09, H-03). Drop the unverified tail to the
+        # last block this node actually recomputed; the sync layer then fetches
+        # a real chain.
         if self._proven_lie(why):
             self._recover(seq, text)
             return
-        tries = self._transient_tries.get(seq, 0) + 1
-        self._transient_tries[seq] = tries
         if tries >= self.MAX_TRANSIENT_TRIES:
             self._recover(seq, f"{text} (no verdict after {tries} attempts)")
+
+    @staticmethod
+    def _is_busy(why) -> bool:
+        """Was the block merely not tried because every CP2K slot was taken?"""
+        text = " | ".join(str(w) for w in why or []).lower()
+        return "busy" in text
 
     @staticmethod
     def _proven_lie(why) -> bool:
@@ -189,52 +314,69 @@ class LazyVerifier:
         before, and truncating around it would discard good work. The removed
         blocks go to orphan/ (rebuilding the index is derived), so an honest
         chain can be re-fetched.
-        """
-        now = time.time()
-        if now - self._last_recover < self.RECOVER_MIN_SEC:
-            return False
-        status = self.status
-        try:
-            blocks = chain_mod.list_blocks(self.cfg["output_dir"])
-        except Exception as e:  # noqa: BLE001 - a verdict, not a crash
-            log.event(f"[Verify] ! recovery: cannot list the chain ({e})",
-                      event="verify.rollback_failed", level="error")
-            return False
-        lowest = None
-        for b in blocks:
-            if not status.is_verified(int(b["seq"]), b.get("block_id")):
-                lowest = int(b["seq"])
-                break
-        if lowest is None or int(failed_seq) < lowest or lowest <= 1:
-            return False
-        keep = lowest - 1
-        try:
-            removed, _txs = chain_mod.truncate_chain(
-                self.cfg["output_dir"], keep)
-        except Exception as e:  # noqa: BLE001
-            log.event(f"[Verify] ! rollback to {keep} failed: {e}",
-                      event="verify.rollback_failed", level="error",
-                      kept=keep)
-            return False
-        if not removed:
-            return False
-        self._last_recover = now
-        self._transient_tries.pop(int(failed_seq), None)
-        log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
-                  f"dropped {len(removed)} unverified block(s), head back to "
-                  f"{keep} (last verified); tasks resume",
-                  event="verify.rollback", level="error", seq=failed_seq,
-                  kept=keep, dropped=len(removed))
-        return True
 
+        Serialised: the pool may discover two bad blocks at once, and two
+        truncations of the same chain would fight over the files.
+        """
+        with self._recover_lock:
+            now = time.time()
+            with self._state_lock:
+                if now - self._last_recover < self.RECOVER_MIN_SEC:
+                    return False
+            status = self.status
+            if status is None:
+                return False
+            try:
+                blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+            except Exception as e:  # noqa: BLE001 - a verdict, not a crash
+                log.event(f"[Verify] ! recovery: cannot list the chain ({e})",
+                          event="verify.rollback_failed", level="error")
+                return False
+            lowest = None
+            for b in blocks:
+                if not status.is_verified(int(b["seq"]), b.get("block_id")):
+                    lowest = int(b["seq"])
+                    break
+            if lowest is None or int(failed_seq) < lowest or lowest <= 1:
+                return False
+            keep = lowest - 1
+            try:
+                removed, _txs = chain_mod.truncate_chain(
+                    self.cfg["output_dir"], keep)
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Verify] ! rollback to {keep} failed: {e}",
+                          event="verify.rollback_failed", level="error",
+                          kept=keep)
+                return False
+            if not removed:
+                return False
+            with self._state_lock:
+                self._last_recover = now
+                self._transient_tries.pop(int(failed_seq), None)
+                self._blocks = None          # the list just changed
+            log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
+                      f"dropped {len(removed)} unverified block(s), head back to "
+                      f"{keep} (last verified); tasks resume",
+                      event="verify.rollback", level="error", seq=failed_seq,
+                      kept=keep, dropped=len(removed))
+            return True
 
 
 _APP: "LazyVerifier | None" = None
 
 
-def app_verifier(cfg: dict, chain, wiring, *, peers=None) -> LazyVerifier:
-    """One lazy verifier per master process (the entry point calls wake())."""
+def app_verifier(cfg: dict, chain, wiring, *, peers=None,
+                 parallel=None) -> LazyVerifier:
+    """One lazy verifier per master process (the entry point calls wake()).
+
+    The pool size defaults to the node's verification slots - the same limit
+    that gates worker acceptance (`cluster.limits.verify_max_concurrent`, an
+    admin resize applies without a restart), so the entry point passes nothing.
+    """
     global _APP
     if _APP is None:
-        _APP = LazyVerifier(cfg, chain, wiring, peers=peers)
+        if parallel is None:
+            parallel = lambda: verification.app_slots().limit
+        _APP = LazyVerifier(cfg, chain, wiring, peers=peers,
+                            parallel=parallel)
     return _APP

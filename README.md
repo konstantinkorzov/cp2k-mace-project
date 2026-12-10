@@ -709,7 +709,13 @@ consensus. UTXO is replayed from transactions, not taken from a random master.
 
 Before issuing tasks the master requires a **verified head**: a background lazy
 verifier fetches the head `.wfn`, runs the normal CP2K acceptance, then verifies
-history (recent blocks and random heights) with retry/rollback. A block without
+history (recent blocks and random heights) with retry/rollback. It is a **pool,
+not a queue**: `cluster.limits.verify_max_concurrent` blocks are recomputed at
+once (0 = auto: `min(cores/8, RAM_GB/7)` - one run on a desktop, several on a
+cluster; env `MASTER_VERIFY_CONCURRENCY` wins). The same slots gate worker
+acceptance, so a slot taken by an acceptance run is retried in seconds and is
+not counted as a bad block. The pool size is logged once:
+`[Verify] lazy verification: N CP2K run(s) at once`. A block without
 `.wfn` is structurally accepted but not DFT-verified; its coinbase must not be
 spent before verification (maturity 30 gives the window).
 
@@ -1378,7 +1384,7 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=54 WARN=0 FAIL=0`
+`test_secure.py` - 16/16, `check_project.py` - `PASS=55 WARN=0 FAIL=0`
 (on a clean `results/`: the CP2K/`.out` steps are skipped). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.
