@@ -120,10 +120,48 @@ def test_prune():
         st.clear()
 
 
+def test_runner_binding():
+    """The status object must not share a name the submit block rebinds.
+
+    runner.main assigns `status = sub_data.get("status")` for the master's
+    answer; naming the WorkerStatus object `status` too killed the worker on
+    the first accepted result ("AttributeError: 'str' object has no attribute
+    'idle'", 2026-12-10). A name check keeps the two apart without running the
+    network loop.
+    """
+    import ast
+    path = os.path.join(ROOT, "src", "dftnet", "worker", "runner.py")
+    with open(path, encoding="utf-8") as f:
+        tree = ast.parse(f.read(), path)
+    main_fn = next(n for n in tree.body
+                   if isinstance(n, ast.FunctionDef) and n.name == "main")
+    names = set()
+    for node in ast.walk(main_fn):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            func = node.value.func
+            called = getattr(func, "attr", None) or getattr(func, "id", "")
+            if called == "WorkerStatus":
+                names |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+    check("main creates exactly one WorkerStatus", len(names) == 1, names)
+    name = next(iter(names), "")
+    stores = [n.lineno for n in ast.walk(main_fn)
+              if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+              and n.id == name]
+    check("nothing else rebinds that name in the loop", len(stores) == 1,
+          stores)
+    called = {n.func.attr for n in ast.walk(main_fn)
+              if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+              and isinstance(n.func.value, ast.Name)
+              and n.func.value.id == name}
+    check("the loop calls idle/working/clear on it",
+          {"idle", "working", "clear"} <= called, called)
+
+
 def main():
     """Run the checks; the exit code is the verdict."""
     test_transitions()
     test_prune()
+    test_runner_binding()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

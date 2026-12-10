@@ -707,9 +707,12 @@ def main():
                 f"address={pubkey_hash[:16]}...). Logs: {log_dir}/{worker_id}.log")
     # The panel shows which system this process computes NOW: a worker has no
     # port to ask, and the master that issued the task may be out of its reach.
-    status = worker_status.WorkerStatus(project_root, worker_name)
-    status.update(worker_id=worker_id)
-    status.idle()
+    # It is `wstatus`, not `status`: the submit block below already uses
+    # `status` for the master's answer, and sharing the name killed the worker
+    # on the first accepted result (2026-12-10).
+    wstatus = worker_status.WorkerStatus(project_root, worker_name)
+    wstatus.update(worker_id=worker_id)
+    wstatus.idle()
     if wallet is not None:
         logger.info(f"Wallet '{wallet.name}': {len(wallet.keys())} address(es), "
                     f"rewards go to {key['address'][:16]}...")
@@ -733,7 +736,7 @@ def main():
         while True:
             # No task in hand between iterations; a long run_task stays inside
             # one iteration, so "working" is not cleared by this call.
-            status.idle()
+            wstatus.idle()
             try:
                 if time.time() - last_peer_refresh > PEER_REFRESH_SEC:
                     last_peer_refresh = time.time()
@@ -771,7 +774,7 @@ def main():
 
                 logger.info(f"Got task {struct_id} from {url}: element "
                             f"{cfg['element']} ({cfg['potential']}), n={n_atoms}, dim={dim}")
-                status.working(element=cfg["element"],
+                wstatus.working(element=cfg["element"],
                                potential=cfg.get("potential"),
                                n_atoms=n_atoms, dim=dim,
                                struct_id=str(struct_id), master=url,
@@ -894,7 +897,7 @@ def main():
 
     except KeyboardInterrupt:
         logger.info("Worker stopped by the user.")
-        status.clear()
+        wstatus.clear()
 
 
 if __name__ == "__main__":
