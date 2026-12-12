@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""The /submit-template-result route: gating, auth and status mapping.
+
+The handler is called directly (the image has no httpx for TestClient); the
+service is faked, so this covers the thin HTTP layer only.
+
+Run: python3 test/test_v301_route.py
+"""
+
+import asyncio
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from fastapi import HTTPException  # noqa: E402
+
+from dftnet.master.http import template_routes  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+class FakeRequest:
+    """The one thing the route uses: the raw body."""
+
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+
+    async def body(self) -> bytes:
+        return self.raw
+
+
+class FakeService:
+    """Records calls; answers with whatever the test set."""
+
+    def __init__(self) -> None:
+        self.answer = {"status": "queued", "template_hash": "ab" * 32,
+                       "assembly": []}
+        self.calls = []
+
+    def accept(self, body, worker_id):
+        self.calls.append((body, worker_id))
+        return self.answer
+
+
+def wire(enabled: bool, service: FakeService, seen: dict):
+    template_routes.use(template_routes.TemplateContext(
+        service=service, enabled=enabled,
+        auth_worker=lambda w, s: seen.update({"worker": w, "session": s}),
+        rate_limit=lambda kind, key, sec: seen.update({"rate": (kind, key, sec)}),
+        rate_sec=1.0,
+        http_error=lambda code, detail: HTTPException(status_code=code,
+                                                      detail=detail),
+        tr=lambda s: s))
+
+
+def call(raw: bytes, **kw):
+    """Run the handler; returns (answer, HTTPException)."""
+    try:
+        return asyncio.run(template_routes.submit_template_result(
+            FakeRequest(raw), **kw)), None
+    except HTTPException as e:
+        return None, e
+
+
+def main():
+    service = FakeService()
+    seen: dict = {}
+    body = json.dumps({"template": {"template_hash": "ab" * 32},
+                       "geometry": [[0, 0, 0]], "species": ["Cu"],
+                       "state_sha256": "cd" * 32,
+                       "worker_id": "spoofed"}).encode("utf-8")
+
+    wire(False, service, seen)
+    _, err = call(body, worker_id="w1")
+    check("a disabled master answers 404", err is not None
+          and err.status_code == 404 and not service.calls, err)
+
+    wire(True, service, seen)
+    answer, err = call(body, worker_id="w1", session="s1")
+    check("a queued result answers 200", err is None
+          and answer.get("status") == "queued", err)
+    check("the session identity is what the service sees",
+          service.calls and service.calls[0][1] == "w1"
+          and seen.get("worker") == "w1" and seen.get("session") == "s1")
+    check("the rate limiter is keyed by the worker",
+          seen.get("rate") == ("template", "w1", 1.0))
+
+    service.answer = {"status": "duplicate", "code": 4034}
+    answer, err = call(body, worker_id="w1")
+    check("a duplicate answers 200 with the code",
+          err is None and answer.get("code") == 4034)
+
+    service.answer = {"status": "rejected", "reason": "no", "code": 4029,
+                      "problems": ["a", "b"]}
+    _, err = call(body, worker_id="w1")
+    check("a rejection answers 400 with the code",
+          err is not None and err.status_code == 400
+          and err.detail.get("code") == 4029, err)
+
+    service.answer = {"status": "busy", "reason": "all slots"}
+    _, err = call(body, worker_id="w1")
+    check("a busy verifier answers 503",
+          err is not None and err.status_code == 503, err)
+
+    service.answer = {"status": "queued"}
+    _, err = call(b"{not json", worker_id="w1")
+    check("a body that is not JSON answers 400",
+          err is not None and err.status_code == 400, err)
+
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

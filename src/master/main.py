@@ -80,7 +80,6 @@ from dftnet.master import (
     peer_budget,
     peer_http,
     peerloop,
-    push as push_mod,
     quotas,
     rate,
     state,
@@ -88,14 +87,18 @@ from dftnet.master import (
     submit,
     sync,
     taskqueue,
+    template_wiring,
+    tx_gossip,
     tx_pull,
     verification,
     workers,
 )
 from dftnet.master import blocks as block_assembly
-from dftnet.master import tx_gossip
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
+from dftnet.master import (
+    push as push_mod,
+)
 from dftnet.master import states as state_files
 from dftnet.master import tasks as task_policy
 from dftnet.master.context import MasterContext
@@ -243,6 +246,7 @@ STATUS_FILE = os.path.join(RESULTS_ROOT, "main.status.json")
 
 # ---------- Tee logger ----------
 import runtime
+
 
 def install_tee_logger():
     runtime.install_tee(LOG_FILE, RESULTS_ROOT)
@@ -1012,6 +1016,13 @@ submit_routes.use(submit_routes.SubmitContext(
         max_bytes=LIMITS.incoming_max_bytes if max_bytes is None else int(max_bytes),
         min_age=INCOMING_MIN_AGE_SEC),
     read_timeout=BODY_READ_TIMEOUT, tr=tr, trf=trf))
+
+
+# v30.1 template acceptance (off unless config.json sets enable_templates).
+template_wiring.install(CONFIG, chain_mod, _STATE, QUOTA, VERIFY_SLOTS,
+                        _BLOBS, DRAIN_MEMPOOL, _mempool_commit, tr, trf,
+                        _auth_worker, _rate_limit,
+                        (INLINE_STATE_MAX_BYTES, TOL_ENERGY_EV), block_assembly)
 
 
 # Task issuing (/get-task) lives in task_routes.py.

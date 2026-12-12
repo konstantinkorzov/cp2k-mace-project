@@ -287,6 +287,9 @@ def accept_result(result: dict, *, counts: dict | None, floor_n: int,
         return {"status": "duplicate", "code": rc.TEMPLATE_DUPLICATE,
                 "template_hash": template["template_hash"]}
     verdict = verify(result) or {}
+    if verdict.get("busy"):
+        return {"status": "busy",
+                "reason": str(verdict.get("reason") or "master is busy")}
     if not verdict.get("valid"):
         reason = str(verdict.get("reason") or "verification failed")
         return {"status": "rejected",

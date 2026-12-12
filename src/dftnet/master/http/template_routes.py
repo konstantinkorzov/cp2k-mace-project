@@ -1,0 +1,88 @@
+"""Template result submission for a v30.1 master.
+
+Thin on purpose: the route authenticates, reads JSON and maps the service's
+status to HTTP; the rules, the verifier, the queue and the block assembly live
+in dftnet.master.template_service and dftnet.master.templates.
+
+The route is disabled unless the node sets `enable_templates`: a v30 chain is
+built by the task path, and an unasked-for second acceptance path would be a
+new attack surface for no gain.
+"""
+
+import json
+
+from fastapi import HTTPException, Request
+
+from .app import app
+
+MAX_BODY_BYTES = 4 * 1024 * 1024
+
+
+class TemplateContext:
+    """What the template routes need; wired once at start-up."""
+
+    def __init__(self, *, service, enabled: bool, auth_worker, rate_limit,
+                 rate_sec: float, http_error, tr) -> None:
+        """Bind the route to this master (service, auth and translations)."""
+        self.service = service
+        self.enabled = bool(enabled)
+        self.auth_worker = auth_worker
+        self.rate_limit = rate_limit
+        self.rate_sec = float(rate_sec)
+        self.http_error = http_error
+        self.tr = tr
+
+
+_CTX: TemplateContext | None = None
+
+
+def use(ctx: TemplateContext) -> None:
+    """Bind the routes to the master (called from main at import)."""
+    global _CTX
+    _CTX = ctx
+
+
+def _disabled() -> HTTPException:
+    """404 when the node does not run the v30.1 acceptance path."""
+    return HTTPException(status_code=404,
+                         detail="template results are not enabled on this master")
+
+
+@app.post("/submit-template-result")
+async def submit_template_result(request: Request,
+                                 worker_id: str | None = None,
+                                 session: str | None = None):
+    """One template result from an authenticated worker.
+
+    The body is the result (template, geometry, species, state_sha256, the
+    claims); the answer is the master's verdict on it. The worker is the
+    session, and the payout is inside the template hash - neither is taken from
+    the body.
+    """
+    if _CTX is None or not _CTX.enabled:
+        raise _disabled()
+    _CTX.auth_worker(worker_id, session)
+    _CTX.rate_limit("template", str(worker_id), _CTX.rate_sec)
+    raw = await request.body()
+    if len(raw) > MAX_BODY_BYTES:
+        raise _CTX.http_error(413, "the result is larger than the limit")
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise _CTX.http_error(400, "the body is not JSON")
+    out = _CTX.service.accept(body, str(worker_id))
+    status = out.get("status")
+    if status == "queued":
+        return {"status": "queued",
+                "template_hash": out.get("template_hash"),
+                "assembly": out.get("assembly")}
+    if status == "duplicate":
+        return {"status": "duplicate", "code": out.get("code")}
+    if status == "busy":
+        raise _CTX.http_error(503, out.get("reason") or "master is busy")
+    raise _CTX.http_error(400, {
+        "status": "rejected",
+        "reason": out.get("reason") or "the result is not accepted",
+        "code": out.get("code"),
+        "problems": [str(p) for p in out.get("problems") or []][:6],
+    })
