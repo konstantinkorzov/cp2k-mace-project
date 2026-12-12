@@ -255,6 +255,7 @@ def step_offline_tests():
     hr("4. OFFLINE LOGIC TESTS (no CP2K)")
     for name, timeout in (("test_zero_trust.py", 600),
                           ("test_v301_protocol.py", 120),
+                          ("test_v301_block.py", 120),
                           ("test_wallet_mempool.py", 60),
                           ("test_wallet_sync.py", 120),
                           ("test_blob_recovery.py", 60),

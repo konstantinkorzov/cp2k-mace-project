@@ -16,7 +16,7 @@ import numpy as np
 from ..core.elements import COVALENT_RADIUS, VDW_RADIUS
 from . import consensus
 from .hashing import geometry_seed
-from .template import template_seed, template_shape_problems
+from .template import template_seed, template_seed_from_hash, template_shape_problems
 
 # ============================================================
 # Structure generation parameters - constants (not in config.json).
@@ -79,7 +79,7 @@ REPAIR_PASSES = 5
 # node with "atom_diameter": 2.568 therefore draws the same structure as one
 # with 2.0, and the diameter is a rule (genesis), not a setting.
 DRAW_DIAMETER_ANG = 2.0
-GEOM_VERSION = 7
+GEOM_VERSION = consensus.GEOM_VERSION_V301
 DRAW_TOL_ANG = 1e-6
 
 
@@ -748,18 +748,64 @@ def template_geometry_problems(template: dict, geometry, species,
     return []
 
 
-def expected_geometry(header: dict) -> np.ndarray:
-    """Which geometry a block must have for its prev_id/nonce/parameters."""
+def _draw_cfg_from_header(header: dict) -> dict:
+    """Draw config of a header: its own composition, the fixed diameter."""
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
         comp = {str(header.get("system") or "X"): 1}
-    comp = {str(k): int(v) for k, v in comp.items()}
-    # Not `or 2.0`: an empty string/None means the field is absent, while an
-    # explicit zero is a header error and must not be replaced by a default (audit 8, L3).
-    raw_diameter = header.get("atom_diameter")
-    cfg = {"atom_diameter": 2.0 if raw_diameter in (None, "")
-           else float(raw_diameter),
-           "composition": comp}
+    comp = {str(k): int(v) for k, v in sorted(comp.items())}
+    return {"composition": comp, "atom_diameter": DRAW_DIAMETER_ANG}
+
+
+def expected_header_species(header: dict) -> list[str]:
+    """Species of a v30.1 block: the template seed's deterministic shuffle."""
+    return assign_species(int(header["n_atoms"]), _draw_cfg_from_header(header),
+                          seed=template_seed_from_hash(str(header["template_hash"])))
+
+
+def expected_header_geometry(header: dict) -> np.ndarray:
+    """Coordinates a v30.1 block must have: the draw of its template hash.
+
+    The template's fields are header fields (`system`, `composition`, `dim`,
+    `n_atoms`, `nonce`, `base`, `worker_address`) and the hash binds them, so a
+    verifier recomputes the structure without an extra zip member.
+    """
     return generate_for_seed(
-        geometry_seed(str(header["prev_id"]), int(header["nonce"])),
-        int(header["n_atoms"]), int(header["dim"]), cfg)
+        template_seed_from_hash(str(header["template_hash"])),
+        int(header["n_atoms"]), int(header["dim"]),
+        _draw_cfg_from_header(header))
+
+
+def draw_diameter(points) -> float:
+    """The cluster diameter of a draw: 2 * the farthest atom from the centroid.
+
+    In v30.1 the header's `atom_diameter` is not a generation setting (the draw
+    uses DRAW_DIAMETER_ANG and covalent radii); it is a label derived from the
+    structure, so it cannot be used to draw another cluster.
+    """
+    arr = np.asarray(points, dtype=np.float64)
+    if arr.size == 0:
+        return consensus.MIN_DIAMETER_ANG
+    centered = arr - arr.mean(axis=0)
+    return consensus.canonical_diameter(
+        2.0 * float(np.linalg.norm(centered, axis=1).max()))
+
+
+def geometry_for_header(header: dict) -> np.ndarray:
+    """The geometry a block must have: its template draw, or the v30 generator."""
+    from .template import header_is_v301
+    if header_is_v301(header):
+        return expected_header_geometry(header)
+    from .geometry import expected_geometry as v30_expected
+    return v30_expected(header)
+
+
+def species_for_header(header: dict) -> list[str]:
+    """Atom species of a block: from the template seed, or from v30."""
+    from .template import header_is_v301
+    if header_is_v301(header):
+        return expected_header_species(header)
+    from .geometry import assign_species as v30_species
+    return v30_species(
+        int(header["n_atoms"]), {"composition": header.get("composition")},
+        seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))

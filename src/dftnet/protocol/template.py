@@ -62,6 +62,17 @@ def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
     return body
 
 
+def template_seed_from_hash(template_hash: str) -> int:
+    """The generator seed of a template hash.
+
+    A block stores only the hash (every other template field is a header
+    field), so this is the entry point of the generator on a chain.
+    """
+    digest = hashlib.sha256(TEMPLATE_SEED_DOMAIN
+                            + bytes.fromhex(str(template_hash))).digest()
+    return int.from_bytes(digest, "big")
+
+
 def template_seed(template: dict) -> int:
     """The generator seed: a hash of the template hash, never of the head.
 
@@ -69,9 +80,38 @@ def template_seed(template: dict) -> int:
     cluster generator takes it without special cases.
     """
     template_hash = str(template.get("template_hash") or template_hash_of(template))
-    digest = hashlib.sha256(TEMPLATE_SEED_DOMAIN
-                            + bytes.fromhex(template_hash)).digest()
-    return int.from_bytes(digest, "big")
+    return template_seed_from_hash(template_hash)
+
+
+def header_is_v301(header: dict) -> bool:
+    """Does this header carry a job template (a v30.1 block)?
+
+    The template hash is the marker: it is in the field set, in `block_id` and
+    in the geometry seed. A v30 block has no template and is checked by its
+    old (prev_id, nonce) rules, so both forms share one validator.
+    """
+    return isinstance(header, dict) and "template_hash" in header
+
+
+def template_from_header(header: dict) -> dict:
+    """The template a v30.1 header commits to.
+
+    A block stores the hash and the three fields the v30 header lacks (`base`,
+    `worker_address`; `nonce` is its own). Everything else is a header field,
+    so the template is rebuilt here and `template_hash_of` binds it: no extra
+    zip member, no dependency on the moving head.
+    """
+    return {
+        "version": TEMPLATE_VERSION,
+        "system": header.get("system"),
+        "composition": header.get("composition"),
+        "dim": header.get("dim"),
+        "n_atoms": header.get("n_atoms"),
+        "nonce": header.get("nonce"),
+        "base_id": header.get("base"),
+        "worker_address": header.get("worker_address"),
+        "template_hash": header.get("template_hash"),
+    }
 
 
 def _is_int(value) -> TypeGuard[int]:

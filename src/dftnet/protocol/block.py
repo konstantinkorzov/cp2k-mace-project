@@ -14,7 +14,8 @@ from ..core import reasons as rc
 from . import consensus, crypto, wire  # noqa: F401 - re-exported by dftnet.chain
 from . import pq as pq_sig
 from .consensus import BLOCK_VERSION
-from .hashing import block_id_of
+from .hashing import ZERO_HASH, block_id_of
+from .template import header_is_v301, template_from_header, template_shape_problems
 from .tx import KEY_RE, SHA_RE
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
@@ -26,6 +27,12 @@ HEADER_FIELDS = frozenset({
     "cp2k_build", "cp2k_params", "tx_root", "utxo_root", "nonce",
     "dft_sha256", "geom_version", "block_id",
 })
+
+# v30.1: a template block keeps the v30 header and adds the template hash, its
+# base block and the payout address. The block version stays 30, so old blocks
+# and their verifier are untouched; the field set tells the two forms apart.
+V301_HEADER_FIELDS = frozenset({"template_hash", "base", "worker_address"})
+HEADER_FIELDS_V301 = HEADER_FIELDS | V301_HEADER_FIELDS
 
 REQUIRED_CP2K_PARAMS = ("cutoff", "rel_cutoff", "eps_default", "eps_scf",
                         "max_scf", "min_cell_size", "cell_padding_frac",
@@ -271,12 +278,51 @@ def _header_diameter_value(header: dict) -> float | None:
     return value if value > 0 else None
 
 
+def template_header_problems(header: dict,
+                             allowed_bases: set[str] | None = None) -> list[str]:
+    """The v30.1 header fields: template hash, base, payout address.
+
+    The template is rebuilt from the header (`template_from_header`) and its
+    hash recomputed, so an edited payout address, base or size no longer
+    matches. `allowed_bases` is the set of block ids of the last
+    TEMPLATE_WINDOW_BLOCKS blocks: a base outside it is not an ancestor of the
+    block being checked (None means "the caller has no chain context").
+    """
+    problems: list[str] = []
+    declared = header.get("template_hash")
+    if not isinstance(declared, str) or not SHA_RE.match(declared):
+        problems.append(rc.problem(rc.TEMPLATE_HASH,
+                                   "template_hash is not 64 hex"))
+    base = header.get("base")
+    if not isinstance(base, str) or not SHA_RE.match(base) or base == ZERO_HASH:
+        problems.append(rc.problem(rc.TEMPLATE_BASE, "base is not a block id"))
+    elif allowed_bases is not None and base not in allowed_bases:
+        problems.append(rc.problem(
+            rc.TEMPLATE_BASE,
+            f"base {base[:12]}... is not an ancestor within "
+            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
+    address = header.get("worker_address")
+    if not isinstance(address, str) or not crypto.address_is_valid(address):
+        problems.append(rc.problem(
+            rc.TEMPLATE_PAYOUT,
+            f"worker_address {address!r} is not a payable address"))
+    if isinstance(declared, str) and SHA_RE.match(declared):
+        try:
+            problems.extend(template_shape_problems(template_from_header(header)))
+        except Exception as e:  # noqa: BLE001 - a verdict, not a crash
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE,
+                f"template cannot be rebuilt from the header: {e}"))
+    return problems
+
+
 def validate_header(header: dict, *, expected_seq: int | None = None,
                     expected_system: str | None = None,
                     expected_n_atoms: int | None = None,
                     prev_time: int | None = None,
                     time_window: list[int] | None = None,
-                    now_sec: int | None = None) -> list[str]:
+                    now_sec: int | None = None,
+                    allowed_bases: set[str] | None = None) -> list[str]:
     """Strict check of header.json v2. Returns a list of problems.
 
     `expected_n_atoms` is the v17 schedule value for this height. When given,
@@ -287,15 +333,25 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     `time_window` switches on the v17 block-time bounds: the previous block's
     time, the last (up to) 11 times and the local clock. None means "the caller
     has no chain context" (a values-only check).
+
+    `allowed_bases` is the v30.1 chain context: the block ids of the last
+    TEMPLATE_WINDOW_BLOCKS blocks. None skips the "base is an ancestor" check
+    (a values-only call); the header's template hash is still verified, because
+    it needs no chain.
     """
     problems: list[str] = []
     if not isinstance(header, dict):
         return ["header is not an object"]
 
+    # The field set tells the two block forms apart: a v30 header, or a v30.1
+    # header (v30 + template_hash/base/worker_address). A partially filled
+    # template set is reported as missing fields, so it cannot pass as v30.
+    template_mode = header_is_v301(header)
+    allowed_fields = HEADER_FIELDS_V301 if template_mode else HEADER_FIELDS
     keys = set(header)
-    if keys != HEADER_FIELDS:
-        missing = sorted(HEADER_FIELDS - keys)
-        extra = sorted(keys - HEADER_FIELDS)
+    if keys != allowed_fields:
+        missing = sorted(allowed_fields - keys)
+        extra = sorted(keys - allowed_fields)
         problems.append(rc.problem(
             rc.BLOCK_HEADER_FIELDS,
             f"header field set violated: missing {missing}, extra {extra}"))
@@ -326,7 +382,7 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         problems.append(rc.problem(
             rc.BLOCK_SCHEDULE,
             f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}"))
-    elif expected_n_atoms is not None:
+    elif expected_n_atoms is not None and not template_mode:
         # v17: a harder block (one atom more) is accepted; anything else is not.
         if n_atoms not in (int(expected_n_atoms), int(expected_n_atoms) + 1):
             problems.append(rc.problem(
@@ -357,7 +413,8 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                     rc.BLOCK_SCHEDULE,
                     f"n_atoms {n_atoms} is not a multiple of the formula "
                     f"({total} atoms)"))
-            elif (expected_n_atoms is None and type(seq) is int and seq >= 1
+            elif (expected_n_atoms is None and not template_mode
+                  and type(seq) is int and seq >= 1
                   and type(n_atoms) is int
                   and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
                 # Without a schedule context the staircase above decides. The
@@ -391,7 +448,14 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}"))
 
     dim = header.get("dim")
-    if type(dim) is not int or dim not in consensus.DIM_CYCLE:
+    if template_mode:
+        # The template decides the sampling mode, and its hash binds it. The
+        # v17 height rule does not apply: sizes come from templates, not from
+        # the block times.
+        if type(dim) is not int or dim not in (2, 3):
+            problems.append(rc.problem(
+                rc.BLOCK_DIM, f"dim {dim!r} is not 2 or 3"))
+    elif type(dim) is not int or dim not in consensus.DIM_CYCLE:
         problems.append(rc.problem(
             rc.BLOCK_DIM, f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}"))
     elif type(seq) is int and seq >= 1:
@@ -435,6 +499,9 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     prev = header.get("prev_id")
     if not isinstance(prev, str) or not SHA_RE.match(prev):
         problems.append(rc.problem(rc.BLOCK_ID, "prev_id is not 64 hex"))
+
+    if template_mode:
+        problems.extend(template_header_problems(header, allowed_bases))
 
     created_sec = parse_block_time(header.get("created_at"))
     if created_sec is None:
@@ -511,12 +578,15 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             rc.BLOCK_HEADER_FIELDS, "geom_version is not an integer"))
     else:
         # The generator is the only source of geometry: a block computed by another
-        # generation of it cannot be reproduced (audit 10, L4).
+        # generation of it cannot be reproduced (audit 10, L4). A template block
+        # uses the v30.1 sampler, a v30 block the grown-cluster one.
+        want_gv = (consensus.GEOM_VERSION_V301 if template_mode
+                   else consensus.GEOM_VERSION)
         try:
-            if gv != consensus.GEOM_VERSION:
+            if gv != want_gv:
                 problems.append(rc.problem(
                     rc.BLOCK_HEADER_FIELDS,
-                    f"geom_version {gv} != generator {consensus.GEOM_VERSION}"))
+                    f"geom_version {gv} != generator {want_gv}"))
         except Exception:  # noqa: BLE001
             pass
 

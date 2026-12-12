@@ -9,7 +9,8 @@ import zipfile
 import numpy as np
 
 from ..core.elements import chemistry_for
-from ..protocol import consensus
+from ..protocol import consensus, geometry_v301
+from ..protocol import template as job_template
 from ..protocol.block import SYMBOL_RE, format_block_time
 from ..protocol.consensus import (
     BLOCK_VERSION,
@@ -195,7 +196,10 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 charge: int = 0,
                 multiplicity: int = 1,
                 forkid: str | None = None,
-                utxo_before=None) -> str:
+                utxo_before=None,
+                template_hash: str | None = None,
+                base: str | None = None,
+                worker_address: str | None = None) -> str:
     """Creates the next block of the element chain.
 
     block_id is the canonical header hash (including tx_root, utxo_root,
@@ -212,10 +216,17 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     hash of block 1 DEFINES it. Every transaction of the block carries it, so a
     transfer cannot move to another chain. A value that disagrees with block 1
     is refused - a chain cannot change its identity mid-way.
+
+    template_hash/base/worker_address - a v30.1 block: the geometry is the draw
+    of that template, not of (prev_id, nonce). All three are required together;
+    `dim` is then mandatory and `atom_diameter` is DERIVED from the draw (the
+    template has no diameter, so the field is a label, not a setting).
     """
 
+    template_mode = template_hash is not None
     if geom_version is None:
-        geom_version = consensus.GEOM_VERSION
+        geom_version = (consensus.GEOM_VERSION_V301 if template_mode
+                        else consensus.GEOM_VERSION)
 
     # Chain identity: the `block_id` of block 1. Every transaction repeats it
     # as the forkid. Nothing is generated here: the hash of block 1 defines the
@@ -246,6 +257,36 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         # utilities get a consistent set without extra arguments.
         chemistry = chemistry_for(composition)
     chemistry = {str(sym): dict(rec) for sym, rec in chemistry.items()}
+
+    # --- v30.1: the template is the geometry, and the base is its anchor ---
+    draw_points = None
+    if template_mode:
+        if base is None or worker_address is None:
+            raise ValueError("a v30.1 block needs template_hash, base and "
+                             "worker_address")
+        if dim is None:
+            raise ValueError("a v30.1 block needs dim (a template field)")
+        recent = {b["block_id"] for b in
+                  first[-consensus.TEMPLATE_WINDOW_BLOCKS:]}
+        if str(base) not in recent:
+            raise ValueError(
+                f"base {str(base)[:16]}... is not a block of the last "
+                f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks (the window keeps "
+                f"old work valid, not any work)")
+        made = job_template.make_template(
+            system=system, composition=composition, dim=int(dim),
+            n_atoms=int(n_atoms), nonce=int(nonce), base_id=str(base),
+            worker_address=str(worker_address))
+        unusable = job_template.template_shape_problems(made)
+        if unusable:
+            raise ValueError(
+                "the template is not usable: " + "; ".join(unusable[:3]))
+        if made["template_hash"] != str(template_hash):
+            raise ValueError(
+                f"template_hash {str(template_hash)[:12]}... does not match the "
+                f"block fields ({made['template_hash'][:12]}...)")
+        draw_points = geometry_v301.expected_template_geometry(made)[1]
+        atom_diameter = geometry_v301.draw_diameter(draw_points)
 
     # Canonicalize txid BEFORE computing tx_root: otherwise the root would be
     # computed from the submitted field while the archive got the recomputed one - the block lost validity.
@@ -326,14 +367,24 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         "dft_sha256": dft_sha256(dft or {}),
         "geom_version": int(geom_version),
     }
+    if template_mode:
+        header["template_hash"] = str(template_hash)
+        header["base"] = str(base)
+        header["worker_address"] = str(worker_address)
     header["block_id"] = block_id_of(header)
 
-    # Cheap check in place: geometry must follow from prev_id+nonce.
+    # Cheap check in place: the geometry must follow from the block itself
+    # (its template draw, or for v30 from prev_id+nonce).
     if dft is not None:
-        expect = expected_geometry(header)
+        if template_mode and draw_points is not None:
+            expect = draw_points
+        else:
+            expect = expected_geometry(header)
         got = np.asarray(dft.get("geometry"), dtype=float)
         if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-            raise ValueError("geometry does not match seed(prev_id, nonce)")
+            raise ValueError("geometry is not the draw of its template"
+                             if template_mode
+                             else "geometry does not match seed(prev_id, nonce)")
 
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:

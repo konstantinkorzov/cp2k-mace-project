@@ -70,6 +70,16 @@ superseded before the chain carried value; the header check rejects them, and
 nothing on disk was produced with them. The coordinate rule is versioned
 separately, as `GEOM_VERSION` (below).
 
+**v30.1 - template blocks, the same `version` 30.** A block that carries a job
+template adds `template_hash`, `base` and `worker_address` to the header; the
+geometry is the draw of that template (`geom_version` 7) and the size is set by
+the template and the quotas, not by the height. The coinbase pays the template
+address exactly `REWARD_VALUE` and puts the remainder into one assembler
+output. Because the field set is different, the two forms are told apart
+without a version bump: a v30 header (no template fields, `geom_version` 5)
+remains valid and verifiable, and both may live in one chain directory. A base
+older than `TEMPLATE_WINDOW_BLOCKS` (10) or outside the chain is refused.
+
 ## Transaction versions
 
 | Version | Change |

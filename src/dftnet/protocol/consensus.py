@@ -121,6 +121,12 @@ def multiplicity_for(n_atoms: int, *, n_valence, formula_size,
 # coordination. Canonicalisation to 1e-3 A is unchanged from v3.
 GEOM_VERSION = 5
 
+# v30.1: the geometry is the draw of a job template, not of (prev_id, nonce):
+# a block stores the template hash, so a result stays valid while its base
+# block is fresh. The sampler is protocol/geometry_v301.py; the header field
+# `geom_version` of a template block carries this number.
+GEOM_VERSION_V301 = 7
+
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
 HARTREE_TO_EV = 27.211386

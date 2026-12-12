@@ -28,14 +28,14 @@ from ..protocol.consensus import (
     MAX_INPUTS_PER_TX,
     MAX_TXS_PER_BLOCK,
 )
-from ..protocol.geometry import assign_species, expected_geometry
+from ..protocol.geometry_v301 import draw_diameter, geometry_for_header, species_for_header
 from ..protocol.hashing import (
     ZERO_HASH,
     dft_sha256,
-    geometry_seed,
     tx_root_of,
     txid_of,
 )
+from ..protocol.template import header_is_v301
 from ..protocol.tx import (
     SHA_RE,
     _is_finite_number,
@@ -389,14 +389,31 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
         problems.append(rc.problem(rc.DFT_NUMBER,
                                    "dft_sha256 does not match dft.json"))
     if deep:
+        template_block = header_is_v301(header)
         try:
-            expect = expected_geometry(header)
+            expect = geometry_for_header(header)
             got = np.asarray(geom, dtype=float)
             if got.shape != expect.shape or not np.allclose(got, expect,
                                                             atol=1e-6, rtol=0.0):
                 problems.append(rc.problem(
                     rc.BLOCK_GEOMETRY,
-                    "geometry does not follow from seed(prev_id, nonce)"))
+                    "geometry is not the draw of its template" if template_block
+                    else "geometry does not follow from seed(prev_id, nonce)"))
+            if template_block:
+                # The diameter is a label derived from the drawn structure:
+                # a header that carries another one describes another cluster.
+                try:
+                    want_d = consensus.canonical_diameter_text(
+                        draw_diameter(expect))
+                    got_d = consensus.canonical_diameter_text(
+                        header.get("atom_diameter"))
+                except (TypeError, ValueError):
+                    want_d = got_d = None
+                if want_d is not None and got_d != want_d:
+                    problems.append(rc.problem(
+                        rc.BLOCK_DIAMETER,
+                        f"atom_diameter {got_d} is not the drawn structure "
+                        f"({want_d})"))
         except Exception as e:  # noqa: BLE001
             problems.append(rc.problem(
                 rc.BLOCK_GEOMETRY, f"geometry cannot be reproduced: {e}"))
@@ -411,17 +428,54 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             "dft.json: no species for a multi-component system"))
     elif species is not None:
         try:
-            want = assign_species(
-                n_atoms, {"composition": comp},
-                seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
+            want = species_for_header(header)
             if [str(s) for s in species] != want:
                 problems.append(rc.problem(
                     rc.DFT_SPECIES,
-                    "atom species do not follow from seed(prev_id, nonce)"))
+                    "atom species are not the template draw"
+                    if header_is_v301(header)
+                    else "atom species do not follow from seed(prev_id, nonce)"))
         except Exception as e:  # noqa: BLE001
             problems.append(rc.problem(
                 rc.DFT_SPECIES, f"atom species cannot be reproduced: {e}"))
     return problems
+
+
+def template_coinbase_problems(header: dict, txs: list[dict]) -> list[str]:
+    """v30.1: the coinbase pays the template's address exactly the worker reward.
+
+    The payout address is inside `template_hash`, so a block that pays someone
+    else is invalid for every peer, not only for the worker who computed it.
+    The rest of the emission (and the fees) is one output to the assembler.
+    """
+    if not header_is_v301(header):
+        return []
+    coins = [t for t in txs
+             if isinstance(t, dict) and t.get("type") == "coinbase"]
+    if len(coins) != 1:
+        return []      # the count is already reported as BLOCK_COINBASE
+    outs = coins[0].get("outputs")
+    if not isinstance(outs, list) or not outs:
+        return []      # shape is reported by tx_shape_problems
+    address = header.get("worker_address")
+
+    def pays_worker(out) -> bool:
+        return (isinstance(out, dict)
+                and out.get("value") == consensus.REWARD_VALUE
+                and address in policy_addresses(out.get("policy")))
+
+    if not any(pays_worker(o) for o in outs):
+        return [rc.problem(
+            rc.TEMPLATE_REWARD,
+            f"coinbase: no output pays the template address "
+            f"{str(address)[:12]}... exactly {consensus.REWARD_VALUE}")]
+    rest = [o for o in outs if not pays_worker(o)]
+    if len(rest) > 1:
+        return [rc.problem(
+            rc.TEMPLATE_REWARD,
+            f"coinbase: the remainder must be one output to the assembler, "
+            f"found {len(rest)}")]
+    return []
 
 
 def state_problems(element_dir: str, header: dict) -> list[str]:
@@ -499,7 +553,8 @@ def verify_block(element_dir: str, block_path: str,
                  forkid: str | None = None,
                  require_state: bool = True,
                  genesis_id: str | None = None,
-                 check_utxo_root: bool = True) -> dict:
+                 check_utxo_root: bool = True,
+                 allowed_bases: set[str] | None = None) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
@@ -526,7 +581,8 @@ def verify_block(element_dir: str, block_path: str,
                              now_sec=now_sec, forkid=forkid,
                              require_state=require_state,
                              genesis_id=genesis_id,
-                             check_utxo_root=check_utxo_root)
+                             check_utxo_root=check_utxo_root,
+                             allowed_bases=allowed_bases)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -545,7 +601,8 @@ def _verify_block(element_dir: str, block_path: str,
                   forkid: str | None = None,
                   require_state: bool = True,
                   genesis_id: str | None = None,
-                  check_utxo_root: bool = True) -> dict:
+                  check_utxo_root: bool = True,
+                  allowed_bases: set[str] | None = None) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -580,7 +637,8 @@ def _verify_block(element_dir: str, block_path: str,
                 rc.BLOCK_COMPOSITION,
                 f"composition {comp} != chain composition {first_comp}"))
     if type(seq_hint) is int and seq_hint >= 1:
-        if expected_n_atoms is None:
+        if expected_n_atoms is None and not header_is_v301(header):
+            # v30.1: the size comes from the template, not from the height.
             expected_n_atoms = chain_schedule.expected_n_at(
                 element_dir, seq_hint - 1, fsize)
         if time_window is None:
@@ -588,12 +646,19 @@ def _verify_block(element_dir: str, block_path: str,
                 element_dir, seq_hint - 1)
     if now_sec is None:
         now_sec = int(time.time())
+    if allowed_bases is None and header_is_v301(header):
+        seq_now = header.get("seq")
+        earlier = [b["block_id"] for b in first
+                   if type(seq_now) is not int or b["seq"] < seq_now]
+        allowed_bases = {b_id for b_id in
+                         earlier[-consensus.TEMPLATE_WINDOW_BLOCKS:] if b_id}
     problems.extend(validate_header(header, expected_seq=expected_seq,
                                     expected_system=system,
                                     expected_n_atoms=expected_n_atoms,
                                     prev_time=prev_time,
                                     time_window=time_window,
-                                    now_sec=now_sec))
+                                    now_sec=now_sec,
+                                    allowed_bases=allowed_bases))
     if expected_prev is not None and header.get("prev_id") != expected_prev:
         problems.append(rc.problem(rc.BLOCK_ID,
                                    "prev_id does not match the local chain head"))
@@ -651,6 +716,8 @@ def _verify_block(element_dir: str, block_path: str,
                                     height=seq, n_atoms=n_atoms,
                                     forkid=forkid)
         problems.extend(tx_problems)
+        problems.extend(_labelled(os.path.basename(block_path),
+                                  template_coinbase_problems(header, txs)))
         if check_utxo_root and not tx_problems:
             problems.extend(_utxo_root_problems(header, txs, utxo, seq))
     finally:
@@ -743,6 +810,7 @@ def verify_chain(element_dir: str, system: str | None = None,
     expected_seq = 1
     chain_composition = None
     chain_diameter = None
+    recent_ids: list[str] = []
     chain_chemistry = None
     chain_charge = None
     chain_forkid = None
@@ -769,13 +837,15 @@ def verify_chain(element_dir: str, system: str | None = None,
             expected_seq += 1
             continue
 
+        is_v301 = header_is_v301(header)
         if sched is None:
             comp = header.get("composition")
             fsize = (sum(v for v in comp.values()
                          if type(v) is int and v > 0)
                      if isinstance(comp, dict) else 1) or 1
             sched = consensus.Schedule(fsize)
-        expected_n = sched.n_at(b["seq"] - 1)
+        # A v30.1 size is set by its template and the quotas, not by height.
+        expected_n = None if is_v301 else sched.n_at(b["seq"] - 1)
         prev_t = times[-1] if times else None
 
         # Any garbage in a block is a problems entry, not an exception:
@@ -786,7 +856,8 @@ def verify_chain(element_dir: str, system: str | None = None,
                 header, expected_seq=b["seq"], expected_system=b["system"],
                 expected_n_atoms=expected_n, prev_time=prev_t,
                 time_window=times[-consensus.V17_MTP_WINDOW:],
-                now_sec=now_sec)))
+                now_sec=now_sec,
+                allowed_bases=set(recent_ids[-consensus.TEMPLATE_WINDOW_BLOCKS:]))))
             if multiplicity_check is not None:
                 try:
                     want_mult = int(multiplicity_check(int(header.get("n_atoms") or 0)))
@@ -825,15 +896,18 @@ def verify_chain(element_dir: str, system: str | None = None,
                     f"block of the chain (another basis/potential = "
                     f"another chain)"))
 
-            # atom_diameter defines the geometry distribution: it must be one per chain,
-            # otherwise the dataset mixes different generators.
-            if chain_diameter is None:
-                chain_diameter = header.get("atom_diameter")
-            elif header.get("atom_diameter") != chain_diameter:
-                problems.append(rc.problem(
-                    rc.BLOCK_DIAMETER,
-                    f"{b['name']}: atom_diameter {header.get('atom_diameter')} "
-                    f"!= {chain_diameter} (as in the first block)"))
+            # atom_diameter defines the v30 geometry distribution: it must be one
+            # per chain, otherwise the dataset mixes different generators. A v30.1
+            # block has no generation diameter - its own is derived from its draw.
+            if not is_v301:
+                if chain_diameter is None:
+                    chain_diameter = header.get("atom_diameter")
+                elif header.get("atom_diameter") != chain_diameter:
+                    problems.append(rc.problem(
+                        rc.BLOCK_DIAMETER,
+                        f"{b['name']}: atom_diameter "
+                        f"{header.get('atom_diameter')} != {chain_diameter} "
+                        f"(as in the first block)"))
             if chain_composition is None:
                 chain_composition = header.get("composition")
             elif header.get("composition") != chain_composition:
@@ -864,6 +938,7 @@ def verify_chain(element_dir: str, system: str | None = None,
                                or consensus.GENESIS_TIME)
                 times.append(gen_created)
                 sched.record(gen_created, int(header.get("n_atoms") or 0))
+                recent_ids.append(str(header.get("block_id") or ""))
                 expected_prev = header.get("block_id") or ""
                 expected_seq += 1
                 continue
@@ -932,6 +1007,8 @@ def verify_chain(element_dir: str, system: str | None = None,
                                         height=b["seq"], n_atoms=b["n_atoms"],
                                         forkid=chain_forkid)
             problems.extend(tx_problems)
+            problems.extend(_labelled(b["name"],
+                                      template_coinbase_problems(header, txs)))
             # The commitment is maintained INCREMENTALLY: one block touches a
             # few leaves, so a deep check stays O(n log N), not O(n * N).
             if trie_state is not None:
@@ -962,6 +1039,7 @@ def verify_chain(element_dir: str, system: str | None = None,
         rec_time = created if created is not None else (times[-1] if times else 0)
         times.append(rec_time)
         sched.record(rec_time, int(header.get("n_atoms") or 0))
+        recent_ids.append(str(header.get("block_id") or ""))
         expected_prev = header.get("block_id") or ""
         expected_seq += 1
 

@@ -48,7 +48,7 @@ from ..protocol.tx import (  # noqa: F401
     _witness_entries, policy_label, policy_problems, tx_fee_safe,
 )
 from ..protocol.hashing import (  # noqa: F401
-    EMPTY_MERKLE_ROOT, EMPTY_UTXO_ROOT, merkle_root,
+    EMPTY_MERKLE_ROOT, EMPTY_UTXO_ROOT, geometry_seed, merkle_root,
 )
 from .verify import (  # noqa: F401
     _VERIFIED_SCHEMA, _chain_digest, _utxo_apply, _verify_block, _write_marker,

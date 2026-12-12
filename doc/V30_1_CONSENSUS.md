@@ -15,9 +15,22 @@ block while its base is fresh.
 
 One result per block, as in v30. The header keeps the v30 fields (seq, system,
 composition, chemistry, charge, multiplicity, n_atoms, dim, cp2k version/build/
-params, tx_root, utxo_root, created_at, block_id) and adds `template_hash`.
-`atom_diameter` is no longer part of the draw or the consensus: geometry uses
-the covalent-radii bond range. `geom_version` is bumped (new chain).
+params, tx_root, utxo_root, created_at, block_id) and adds three:
+`template_hash`, `base` (the template's `base_id`) and `worker_address` (the
+template's payout). The v30 header without them stays valid under the same
+`version`; the field set tells the two forms apart, so an old chain and its
+verifier are untouched.
+
+The template is NOT a separate zip member: `template_from_header` rebuilds it
+from the header (system, composition, dim, n_atoms, nonce, base, worker_address)
+and `template_hash_of` must match `template_hash`. Editing any of them in a
+written block breaks the hash, and every peer sees it without extra data.
+
+`atom_diameter` is no longer part of the draw: geometry uses the covalent-radii
+bond range, and the header value is derived from the drawn structure
+(`draw_diameter`, 2 x the farthest atom from the centroid) so it cannot be used
+to draw another cluster. `geom_version` is `GEOM_VERSION_V301` (7); a v30 block
+keeps 5.
 
 ## Template (unsigned, anyone may issue one)
 
