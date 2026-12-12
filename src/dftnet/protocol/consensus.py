@@ -660,3 +660,49 @@ def peer_tol_energy_ev(n_atoms: int) -> float:
     let it through.
     """
     return max(0.02, 1e-4 * float(max(1, int(n_atoms))))
+
+
+# ---------- v30.1 templates: size quotas ----------
+# A result is accepted only while its template's base block is at most this
+# many blocks behind the including block. The same number bounds how much
+# history a reorg can rewrite by reusing old work (see doc/V30_1_CONSENSUS.md).
+TEMPLATE_WINDOW_BLOCKS = 10
+# Quotas come from the v30 stage sizes: blocks = round(10 * s^1.5), so the
+# first four sizes get 10, 28, 52, 80 results, and every later size is capped
+# at the same 80. Non-exponential on purpose: the goal is to reach large n.
+SIZE_SLOT_BASE_BLOCKS = 10
+SIZE_SLOT_EXPONENT = 1.5
+SIZE_SLOT_CAP = 80
+
+
+def size_slots(n_atoms: int, formula_size: int = 1) -> int:
+    """How many distinct results of this size the chain will pay for.
+
+    Sizes are counted in formula units: s = 1 is the smallest allowed cluster
+    (n0 = max(V17_MIN_ATOMS, formula_size)), so a compound such as Al2O3 starts
+    at 10 slots for its first 5 atoms, not at an arbitrary atom count.
+    """
+    step = max(1, int(formula_size or 1))
+    first = max(int(V17_MIN_ATOMS), step)
+    n_atoms = int(n_atoms)
+    if n_atoms < first or (n_atoms - first) % step:
+        return 0
+    s = (n_atoms - first) // step + 1
+    grown = int(round(SIZE_SLOT_BASE_BLOCKS * (s ** SIZE_SLOT_EXPONENT)))
+    return int(min(SIZE_SLOT_CAP, max(SIZE_SLOT_BASE_BLOCKS, grown)))
+
+
+def first_open_size(counts: dict, *, start: int = 0, step: int = 1) -> int:
+    """The smallest size at or above `start` whose quota is not filled.
+
+    `counts` is {n_atoms: results on the chain}. A filled size never reopens,
+    so this is also the hard lower bound of the floor: the difficulty may want
+    a smaller size, but there is nothing left to compute there.
+    """
+    step = max(1, int(step or 1))
+    n = max(int(V17_MIN_ATOMS), int(start or 0), step)
+    if n % step:
+        n += step - n % step
+    while n <= int(V17_MAX_ATOMS) and int(counts.get(n, 0)) >= size_slots(n, step):
+        n += step
+    return int(min(n, int(V17_MAX_ATOMS)))

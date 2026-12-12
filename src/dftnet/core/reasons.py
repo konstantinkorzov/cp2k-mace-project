@@ -82,6 +82,12 @@ BLOCK_CHECK = 4026            # a block that could not be checked at all
 DFT_DIAMETER = 4027           # dft.json atom_diameter vs the header
 BLOCK_UTXO_ROOT = 4028        # utxo_root vs the set after the block
 
+# v30.1 job template
+TEMPLATE_SHAPE = 4029         # fields, size, dim, nonce, composition
+TEMPLATE_HASH = 4030          # template_hash vs the body
+TEMPLATE_BASE = 4031          # base_id is not a block id / not an ancestor
+TEMPLATE_PAYOUT = 4032        # worker address is not payable
+
 
 class Problem(str):
     """A message that also carries its stable code.

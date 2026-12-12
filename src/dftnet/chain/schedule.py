@@ -19,7 +19,8 @@ from ..protocol.block import parse_block_time
 from . import index as chain_index
 from .store import read_header
 
-__all__ = ["block_times", "expected_n_at", "time_window_before"]
+__all__ = ["block_times", "expected_n_at", "floor_n_at", "size_counts",
+           "time_window_before"]
 
 _LOCK = threading.Lock()
 # (name, block_id) -> (created_at_sec, n_atoms). A rewritten block gets a new
@@ -61,6 +62,36 @@ def expected_n_at(element_dir, height: int, formula_size: int = 1) -> int:
     for created, n_atoms in block_times(element_dir):
         sched.record(created, n_atoms)
     return sched.n_at(int(height))
+
+
+def size_counts(element_dir, height: int | None = None) -> dict:
+    """{n_atoms: results on the chain} up to `height` (all when None).
+
+    v30.1 has one result per block, so the header's n_atoms is the count of
+    that size. The quota rules use this map; a full verifier can maintain it
+    incrementally, the files remain the source of truth.
+    """
+    blocks = chain_index.list_blocks(str(element_dir))
+    stop = len(blocks) if height is None else max(0, int(height))
+    counts: dict = {}
+    for block in blocks[:stop]:
+        n_atoms = int(block["n_atoms"])
+        counts[n_atoms] = counts.get(n_atoms, 0) + 1
+    return counts
+
+
+def floor_n_at(element_dir, height: int, formula_size: int = 1) -> int:
+    """Smallest allowed size for the block at `height`: v17 size or quota.
+
+    The v17 schedule is the growth engine (block cadence); the quota frontier
+    only lifts it when the scheduled size is already filled and never lets it
+    fall back onto a closed size. Both are functions of the prefix, so a peer
+    reaches the same floor from the same files.
+    """
+    step = max(1, int(formula_size or 1))
+    base = expected_n_at(element_dir, height, step)
+    return consensus.first_open_size(size_counts(element_dir, height),
+                                     start=base, step=step)
 
 
 def time_window_before(element_dir, height: int) -> tuple[int | None, list[int]]:
