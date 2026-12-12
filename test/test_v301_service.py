@@ -64,7 +64,9 @@ def body_for(template: dict, sha: str = None) -> dict:
 def service(*, verify, assemble, rules=None, queue=None):
     holder = {"rules": rules or {"counts": {}, "floor_n": 2,
                                  "formula_size": 1,
-                                 "allowed_bases": {BASE}, "known": []},
+                                 "allowed_bases": {BASE}, "known": [],
+                                 "head_id": BASE,
+                                 "composition": {"Cu": 1}, "dim": 3},
               "verified": [], "assembled": []}
 
     def rules_fn():
@@ -78,7 +80,7 @@ def service(*, verify, assemble, rules=None, queue=None):
         holder["assembled"].append(item)
         return assemble(item)
 
-    svc = TemplateService(cfg={}, queue=queue or mt.ResultQueue(),
+    svc = TemplateService(cfg={"element": "Cu"}, queue=queue or mt.ResultQueue(),
                           rules=rules_fn, verifier=verify_fn,
                           assemble=assemble_fn, charge=0,
                           multiplicity_fn=lambda n: 1)
@@ -89,6 +91,7 @@ def main():
     tmp = tempfile.mkdtemp(prefix="v301_service_")
     try:
         run(tmp)
+        issue_tests()
         verifier_mode_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -164,6 +167,43 @@ def run(tmp):
     check("a replay is a duplicate and does not pay a second SCF",
           first.get("status") == "queued" and replay_refused
           and len(h["verified"]) == 1, second)
+
+
+def issue_tests():
+    print("--- issuing a template ---")
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    bad = svc.issue("not-an-address")
+    check("an unpayable address gets no template",
+          bad.get("status") == "rejected" and bad.get("code") == rc.TEMPLATE_PAYOUT)
+    out = svc.issue(WORKER, roll=0)
+    template = out.get("template") or {}
+    check("a template is offered", out.get("status") == "ok"
+          and tpl.template_shape_problems(template) == [], out)
+    check("the template orders work against the head",
+          template.get("base_id") == BASE)
+    check("the payout is the address the worker named",
+          template.get("worker_address") == WORKER)
+    n = int(template.get("n_atoms") or 0)
+    check("the offered size holds a reserved slot",
+          svc.reservations().get(n) == 1, svc.reservations())
+    body = body_for(template)
+    out = svc.accept(body, "w")
+    check("an accepted result frees its slot",
+          out.get("status") == "queued" and svc.reservations() == {})
+    second = svc.issue(WORKER, roll=51)
+    check("the next offer is a different draw",
+          second.get("status") == "ok"
+          and second["template"]["template_hash"] != template["template_hash"])
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1",
+                     rules={"counts": {2: 10, 3: 28, 4: 52}, "floor_n": 2,
+                            "formula_size": 1, "allowed_bases": {BASE},
+                            "known": [], "head_id": BASE,
+                            "composition": {"Cu": 1}, "dim": 3})
+    check("a closed frontier offers nothing",
+          svc.issue(WORKER).get("code") == rc.QUOTA)
 
 
 def verifier_mode_tests():

@@ -13,9 +13,13 @@ Security boundaries kept here:
 """
 
 import os
+import secrets
+import time
 
 from ..core import log
 from ..core import reasons as rc
+from ..protocol import crypto
+from ..protocol import template as job
 from ..protocol.tx import SHA_RE
 from . import templates as templates_mod
 
@@ -30,6 +34,8 @@ class TemplateService:
     path (or None).
     """
 
+    TTL_SEC = 600
+
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
                  multiplicity_fn=None) -> None:
@@ -41,12 +47,104 @@ class TemplateService:
         self.assemble = assemble
         self.charge = int(charge)
         self.multiplicity_fn = multiplicity_fn
+        # Reservations: a template costs nothing, so the offer must hold its
+        # slot until the result arrives or the offer expires.
+        self._issued: dict[str, dict] = {}
+        self._reserved: dict[int, int] = {}
 
     def _multiplicity(self, n_atoms: int) -> int:
         """The consensus multiplicity of this size (the caller's rule)."""
         if self.multiplicity_fn is None:
             return 1
         return int(self.multiplicity_fn(int(n_atoms)))
+
+    def reservations(self) -> dict:
+        """Live reservations {n_atoms: held slots}, expired offers dropped."""
+        self._prune()
+        return dict(self._reserved)
+
+    def _prune(self) -> None:
+        """Drop offers that were not answered within the TTL."""
+        cutoff = time.time() - self.TTL_SEC
+        for key in [k for k, v in self._issued.items()
+                    if float(v.get("at") or 0) < cutoff]:
+            self._release(key)
+
+    def _release(self, template_hash: str) -> None:
+        """Free the slot held by an answered or expired template."""
+        item = self._issued.pop(str(template_hash), None)
+        if not item:
+            return
+        n = int(item["template"]["n_atoms"])
+        left = int(self._reserved.get(n, 0)) - 1
+        if left > 0:
+            self._reserved[n] = left
+        else:
+            self._reserved.pop(n, None)
+
+    def issue(self, worker_address: str, roll: int | None = None) -> dict:
+        """Offer a template for a worker address (50/25/25 over open sizes).
+
+        The geometry is checked (draw + novelty against the chain, the queue
+        and other live offers) BEFORE the slot is reserved: a master hands out
+        only work that can still become a block. The payout is the address the
+        worker named (validated here) and is inside the template hash.
+        """
+        address = str(worker_address or "")
+        if not crypto.address_is_valid(address):
+            return {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
+                    "reason": "worker_address is not a payable address"}
+        self._prune()
+        snapshot = self.rules() or {}
+        counts = templates_mod.counts_with_reserved(
+            snapshot.get("counts") or {}, self._reserved)
+        formula = int(snapshot.get("formula_size") or 1)
+        sizes = templates_mod.open_sizes(
+            int(snapshot.get("floor_n") or 2), counts, formula)
+        if not sizes:
+            return {"status": "rejected", "code": rc.QUOTA,
+                    "reason": "every open size is at its quota"}
+        size = templates_mod.pick_size(
+            sizes, secrets.randbelow(100) if roll is None else int(roll))
+        if size is None:            # sizes is not empty; the type stays honest
+            return {"status": "rejected", "code": rc.QUOTA,
+                    "reason": "every open size is at its quota"}
+        known = list(snapshot.get("known") or ())
+        known.extend(item["fingerprint"] for item in self._issued.values())
+        base = str(snapshot.get("head_id") or "")
+        if not base:
+            return {"status": "rejected", "code": rc.TEMPLATE_BASE,
+                    "reason": "the chain has no head to order the work against"}
+        multip = self._multiplicity(size)
+        for _ in range(8):
+            nonce = secrets.randbits(64)
+            template = job.make_template(
+                system=str(self.cfg.get("element") or ""),
+                composition=dict(snapshot.get("composition")
+                                 or self.cfg.get("composition") or {}),
+                dim=int(snapshot.get("dim") or 3), n_atoms=int(size),
+                nonce=nonce, base_id=base, worker_address=address)
+            problems = templates_mod.issue_problems(
+                template, counts=snapshot.get("counts") or {},
+                floor_n=int(snapshot.get("floor_n") or 2),
+                reserved=self._reserved, formula_size=formula,
+                allowed_bases=set(snapshot.get("allowed_bases") or ()),
+                known=known, charge=self.charge, multiplicity=multip)
+            if problems:
+                if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
+                    continue
+                return {"status": "rejected",
+                        "code": rc.codes_of(problems)[0],
+                        "reason": str(problems[0])}
+            mine = templates_mod.template_fingerprint(
+                template, self.charge, multip)
+            self._issued[str(template["template_hash"])] = {
+                "template": template, "fingerprint": mine,
+                "at": time.time()}
+            self._reserved[size] = int(self._reserved.get(size, 0)) + 1
+            return {"status": "ok", "template": template}
+        return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
+                "reason": "no new structure of this size was drawn"}
 
     def accept(self, body, worker_id: str) -> dict:
         """One submitted template result: shape, rules, CP2K, the queue.
@@ -94,6 +192,7 @@ class TemplateService:
             verify=lambda one: self.verifier(one),
             queue=self.queue)
         if out.get("status") == "queued":
+            self._release(str(template.get("template_hash") or ""))
             try:
                 out["assembly"] = self.pump()
             except Exception as e:  # noqa: BLE001 - the result is already queued

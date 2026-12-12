@@ -55,6 +55,10 @@ class FakeService:
         self.calls.append((body, worker_id))
         return self.answer
 
+    def issue(self, worker_address):
+        self.calls.append(({"worker_address": worker_address}, None))
+        return self.answer
+
 
 def wire(enabled: bool, service: FakeService, seen: dict):
     template_routes.use(template_routes.TemplateContext(
@@ -120,6 +124,17 @@ def main():
     _, err = call(b"{not json", worker_id="w1")
     check("a body that is not JSON answers 400",
           err is not None and err.status_code == 400, err)
+
+    service.answer = {"status": "ok", "template": {"template_hash": "cd" * 32}}
+    try:
+        answer = asyncio.run(template_routes.get_template(
+            FakeRequest(json.dumps({"worker_address": "dft1q"}).encode()),
+            worker_id="w1"))
+        got = answer.get("template", {}).get("template_hash")
+    except HTTPException:
+        got = None
+    check("the template offer answers with a template",
+          got == "cd" * 32)
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

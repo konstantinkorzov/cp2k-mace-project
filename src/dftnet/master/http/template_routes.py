@@ -86,3 +86,35 @@ async def submit_template_result(request: Request,
         "code": out.get("code"),
         "problems": [str(p) for p in out.get("problems") or []][:6],
     })
+
+
+@app.post("/get-template")
+async def get_template(request: Request, worker_id: str | None = None,
+                       session: str | None = None):
+    """Offer a template to an authenticated worker.
+
+    The worker names its payout address; the master picks an open size (50/25/25),
+    draws the structure, refuses duplicates against the chain and the offers in
+    flight, and reserves the slot until the result arrives or the offer expires.
+    """
+    if _CTX is None or not _CTX.enabled:
+        raise _disabled()
+    _CTX.auth_worker(worker_id, session)
+    _CTX.rate_limit("template-get", str(worker_id), _CTX.rate_sec)
+    raw = await request.body()
+    if len(raw) > MAX_BODY_BYTES:
+        raise _CTX.http_error(413, "the request is larger than the limit")
+    try:
+        body = json.loads(raw.decode("utf-8")) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        raise _CTX.http_error(400, "the body is not JSON")
+    if not isinstance(body, dict):
+        raise _CTX.http_error(400, "the body is not an object")
+    out = _CTX.service.issue(str(body.get("worker_address") or ""))
+    if out.get("status") == "ok":
+        return {"status": "ok", "template": out["template"]}
+    raise _CTX.http_error(429 if out.get("code") == 1009 else 400, {
+        "status": "rejected",
+        "reason": out.get("reason") or "no template can be offered",
+        "code": out.get("code"),
+    })

@@ -34,6 +34,9 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             "floor_n": chain.floor_n_at(out_dir, height, formula),
             "formula_size": formula,
             "allowed_bases": {b["block_id"] for b in blocks[-window:]},
+            "head_id": str(blocks[-1]["block_id"]) if blocks else "",
+            "composition": dict(cfg.get("composition") or {}),
+            "dim": 3,
             "known": (templates_mod.prefix_fingerprints(out_dir)
                       + _service.queue.fingerprints()),
         }
