@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""v30.1 acceptance service: body shape, session identity, verifier, assembly.
+
+Offline: the verifier and the block writer are injected, no CP2K and no HTTP.
+
+Run: python3 test/test_v301_service.py
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.core import reasons as rc  # noqa: E402
+from dftnet.master import templates as mt  # noqa: E402
+from dftnet.master import verification as ver  # noqa: E402
+from dftnet.master.template_service import TemplateService  # noqa: E402
+from dftnet.protocol import crypto, pq  # noqa: E402
+from dftnet.protocol import fingerprint as fp
+from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import template as tpl  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+BASE = "ab" * 32
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+WORKER = payable(0x22)
+
+
+def make(n_atoms: int = 4, nonce: int = 91) -> dict:
+    return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                             n_atoms=n_atoms, nonce=nonce, base_id=BASE,
+                             worker_address=WORKER)
+
+
+def body_for(template: dict, sha: str = None) -> dict:
+    species, points = draw.expected_template_geometry(template)
+    return {"template": template, "geometry": points.tolist(),
+            "species": species, "state_sha256": sha or "ab" * 32,
+            "energy_ev": -1.0}
+
+
+def service(*, verify, assemble, rules=None, queue=None):
+    holder = {"rules": rules or {"counts": {}, "floor_n": 2,
+                                 "formula_size": 1,
+                                 "allowed_bases": {BASE}, "known": []},
+              "verified": [], "assembled": []}
+
+    def rules_fn():
+        return holder["rules"]
+
+    def verify_fn(one):
+        holder["verified"].append(one)
+        return verify(one)
+
+    def assemble_fn(item):
+        holder["assembled"].append(item)
+        return assemble(item)
+
+    svc = TemplateService(cfg={}, queue=queue or mt.ResultQueue(),
+                          rules=rules_fn, verifier=verify_fn,
+                          assemble=assemble_fn, charge=0,
+                          multiplicity_fn=lambda n: 1)
+    return svc, holder
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="v301_service_")
+    try:
+        run(tmp)
+        verifier_mode_tests()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+def run(tmp):
+    print("--- the acceptance service ---")
+    t = make()
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    out = svc.accept(body_for(t), "worker-1")
+    check("a valid result is queued and assembled",
+          out.get("status") == "queued"
+          and out.get("assembly", [{}])[0].get("status") == "written", out)
+    check("the worker id comes from the session",
+          h["verified"][0]["worker_id"] == "worker-1")
+    spoof = dict(body_for(make(nonce=92)), worker_id="someone-else")
+    svc, h = service(verify=lambda one: {"valid": False, "reason": "no",
+                                         "code": rc.NOT_CONVERGED},
+                     assemble=lambda item: "block-x")
+    out = svc.accept(spoof, "worker-2")
+    check("the body cannot name another worker",
+          h["verified"][0]["worker_id"] == "worker-2")
+    check("a refused CP2K verdict is not queued",
+          out.get("status") == "rejected"
+          and rc.has_code(out["problems"], rc.NOT_CONVERGED))
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    bad = body_for(make())
+    bad["state_sha256"] = "nope"
+    out = svc.accept(bad, "w")
+    check("a bad state hash is refused before anything else",
+          out.get("status") == "rejected" and not h["verified"]
+          and not h["assembled"])
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1",
+                     rules={"counts": {}, "floor_n": 2, "formula_size": 1,
+                            "allowed_bases": {"cd" * 32}, "known": []})
+    out = svc.accept(body_for(make()), "w")
+    check("a stale base never reaches the verifier",
+          out.get("status") == "rejected" and not h["verified"])
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    first_block = body_for(make(nonce=94))
+    first_block["e_isolated_atom"] = {"Cu": -1500.0}
+    svc.accept(first_block, "w")
+    check("the isolated-atom map reaches the verifier",
+          h["verified"][0].get("e_isolated_atom") == {"Cu": -1500.0})
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: None)
+    out = svc.accept(body_for(make()), "w")
+    failed = [r for r in out.get("assembly") or [] if r["status"] == "failed"]
+    check("a failed assembly leaves the result queued for the next pump",
+          out.get("status") == "queued" and len(failed) == 1, out)
+
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    replay = body_for(make(nonce=93))
+    first = svc.accept(replay, "w")
+    # The block is on the chain now: the prefix carries its fingerprint.
+    h["rules"]["known"] = [fp.fingerprint_of(
+        replay["geometry"], replay["species"], 0, 1)]
+    second = svc.accept(replay, "w")
+    replay_refused = (second.get("status") == "duplicate"
+                      or rc.has_code(second.get("problems") or [], rc.TEMPLATE_DUPLICATE))
+    check("a replay is a duplicate and does not pay a second SCF",
+          first.get("status") == "queued" and replay_refused
+          and len(h["verified"]) == 1, second)
+
+
+def verifier_mode_tests():
+    print("--- the verifier in template mode ---")
+    cfg = {"output_dir": "/nonexistent", "element": "Cu"}
+    ctx = ver.VerificationContext(tr=lambda s: s, trf=lambda s, **kw: s,
+                                  inline_max_bytes=16, tol_energy_ev=0.02)
+    calls = []
+    original = ver.stale_reason
+
+    def stale(cfg_one, n, trf):
+        calls.append(n)
+        return "STALE"
+
+    ver.stale_reason = stale
+    try:
+        task = {"struct_id": "t", "n_atoms": 3}
+        v30 = ver.verify_state_payload(cfg, task, {}, ctx=ctx, template=False)
+        check("the v30 path still applies the stage rule",
+              v30.get("reason") == "STALE" and calls == [3], v30)
+        tpl = ver.verify_state_payload(cfg, task, {}, ctx=ctx, template=True)
+        check("the template path skips only the stage rule",
+              tpl.get("reason") == "no geometry in the payload"
+              and calls == [3], tpl)
+    finally:
+        ver.stale_reason = original
+
+
+if __name__ == "__main__":
+    sys.exit(main())

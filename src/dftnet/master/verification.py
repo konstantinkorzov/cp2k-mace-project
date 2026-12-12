@@ -72,11 +72,23 @@ class VerificationContext:
     quota_ok: Optional[Callable] = None
     quota_reason: Optional[Callable] = None
 
-    def __call__(self, cfg, task: dict, payload: dict,
+    def __call__(self, cfg: dict, task: dict, payload: dict,
                  issued: dict | None = None,
-                 quota_kind: str | None = None) -> dict:
-        """Verify one submission (the shape `MasterContext.verify` expects)."""
-        return verify_state_payload(cfg, task, payload, issued, quota_kind, ctx=self)
+                 quota_kind: str | None = None,
+                 template: bool = False) -> dict:
+        """Verify one submission (the shape `MasterContext.verify` expects).
+
+        template=True is the v30.1 path: the size comes from the template and the
+        quota row, not from the v17 stage, so the stage equality is not applied.
+        Every other check (geometry, state, CP2K, tolerances) stays the same.
+        """
+        # The v30 path keeps the old call shape: tests and tools replace
+        # verify_state_payload with a function that knows nothing about templates.
+        if template:
+            return verify_state_payload(cfg, task, payload, issued, quota_kind,
+                                        ctx=self, template=True)
+        return verify_state_payload(cfg, task, payload, issued, quota_kind,
+                                    ctx=self)
 
 
 def decode_inline(payload: dict, max_bytes: int) -> bytes | None:
@@ -122,7 +134,8 @@ def same_geometry(coords: np.ndarray, species, issued: dict, *, trf) -> tuple[bo
 def verify_state_payload(cfg: dict, task: dict, payload: dict,
                          issued: dict | None = None,
                          quota_kind: str | None = None, *,
-                         ctx: VerificationContext) -> dict:
+                         ctx: VerificationContext,
+                         template: bool = False) -> dict:
     """Verify a submitted state; returns the verdict dict (see module docstring)."""
     tr, trf = ctx.tr, ctx.trf
     t0 = time.perf_counter()
@@ -141,9 +154,10 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         return _fail(trf("n_atoms {n} is outside the range 1..{max}",
                         n=n_atoms, max=consensus.MAX_TASK_ATOMS),
                     code=rc.N_ATOMS_OUT_OF_RANGE)
-    stale = stale_reason(cfg, n_atoms, trf=trf)
-    if stale:
-        return _fail(stale)
+    if not template:
+        stale = stale_reason(cfg, n_atoms, trf=trf)
+        if stale:
+            return _fail(stale)
 
     print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
 

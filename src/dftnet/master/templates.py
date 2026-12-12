@@ -301,8 +301,8 @@ def accept_result(result: dict, *, counts: dict | None, floor_n: int,
 
 def ready_for_block(item: dict, *, counts: dict | None, floor_n: int,
                     formula_size: int = 1, allowed_bases: set[str] | None = None,
-                    known=(), charge: int = 0,
-                    multiplicity: int = 1) -> list[str]:
+                    known=(), charge: int = 0, multiplicity: int = 1,
+                    multiplicity_fn=None) -> list[str]:
     """Re-check a queued item right before it becomes a block.
 
     The rules were checked when the result arrived; by the time CP2K finished
@@ -318,15 +318,23 @@ def ready_for_block(item: dict, *, counts: dict | None, floor_n: int,
                                               "is not an object")]
     shaped = dict(result)
     shaped.setdefault("template", template)
+    # Multiplicity is a function of n: a batch of mixed sizes cannot share one.
+    mult = int(multiplicity)
+    if multiplicity_fn is not None:
+        try:
+            mult = int(multiplicity_fn(int(template.get("n_atoms") or 0)))
+        except (TypeError, ValueError):
+            mult = int(multiplicity)
     return result_accept_problems(
         shaped, counts=counts, floor_n=floor_n, formula_size=formula_size,
         allowed_bases=allowed_bases, known=known, charge=charge,
-        multiplicity=multiplicity)
+        multiplicity=mult)
 
 
 def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
                    formula_size: int = 1, allowed_bases_fn, known_fn,
                    charge: int = 0, multiplicity: int = 1,
+                   multiplicity_fn=None, floor_fn=None,
                    assemble) -> list[dict]:
     """Drain the queue and write only what is still valid.
 
@@ -362,11 +370,12 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
                                 "queue item: the verdict is for another "
                                 "state file")]})
             continue
+        fresh_floor = int(floor_fn()) if floor_fn is not None else int(floor_n)
         problems = ready_for_block(
-            item, counts=dict(counts_fn() or {}), floor_n=floor_n,
+            item, counts=dict(counts_fn() or {}), floor_n=fresh_floor,
             formula_size=formula_size, allowed_bases=set(allowed_bases_fn()),
             known=list(known_fn()) + written, charge=charge,
-            multiplicity=multiplicity)
+            multiplicity=multiplicity, multiplicity_fn=multiplicity_fn)
         if problems:
             results.append({"template_hash": template_hash,
                             "status": "dropped", "problems": problems})
