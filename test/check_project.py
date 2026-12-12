@@ -260,6 +260,7 @@ def step_offline_tests():
                           ("test_v301_service.py", 120),
                           ("test_v301_route.py", 120),
                           ("test_v301_client.py", 120),
+                          ("test_v301_stand.py", 120),
                           ("test_v301_assembly.py", 120),
                           ("test_wallet_mempool.py", 60),
                           ("test_wallet_sync.py", 120),
