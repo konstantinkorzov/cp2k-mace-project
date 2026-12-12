@@ -203,6 +203,39 @@ def queue_tests():
           len(items) == 1 and len(q) == 0)
 
 
+def persistence_tests(tmp: str):
+    print("--- the queue survives a restart ---")
+    path = os.path.join(tmp, "queue.json")
+    q = mt.ResultQueue(path)
+    t1 = make(n_atoms=4, nonce=41)
+    t2 = make(n_atoms=4, nonce=42)
+    s1, p1 = draw.expected_template_geometry(t1)
+    s2, p2 = draw.expected_template_geometry(t2)
+    f1 = fp.fingerprint_of(p1.tolist(), s1, 0, 1)
+    f2 = fp.fingerprint_of(p2.tolist(), s2, 0, 1)
+    q.add(t1, {"geometry": p1.tolist()}, f1)
+    q.add(t2, {"geometry": p2.tolist()}, f2)
+    check("the queue file is written", os.path.exists(path))
+    again = mt.ResultQueue(path)
+    check("a restarted queue has the results", len(again) == 2)
+    check("fingerprints come back too", len(again.fingerprints()) == 2)
+    check("a result is still a duplicate after a restart",
+          not again.add(t2, {}, f2))
+    again.pop(t1["template_hash"])
+    check("pop is persisted", len(mt.ResultQueue(path)) == 1)
+    again.drain()
+    check("drain is persisted", len(mt.ResultQueue(path)) == 0)
+
+    broken = os.path.join(tmp, "broken.json")
+    with open(broken, "w", encoding="utf-8") as f:
+        f.write("{not json")
+    check("a broken queue file starts empty", len(mt.ResultQueue(broken)) == 0)
+    other = os.path.join(tmp, "other.json")
+    with open(other, "w", encoding="utf-8") as f:
+        f.write('{"schema": 99, "items": [{"template": {}}]}')
+    check("another schema starts empty", len(mt.ResultQueue(other)) == 0)
+
+
 def prefix_tests(tmp: str):
     print("--- fingerprints over the chain prefix ---")
     d = os.path.join(tmp, "Cu")
@@ -243,6 +276,7 @@ def main():
         issue_tests()
         accept_tests()
         queue_tests()
+        persistence_tests(tmp)
         prefix_tests(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

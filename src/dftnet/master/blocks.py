@@ -22,7 +22,7 @@ from typing import Any
 from .. import chain
 from ..core import log
 from ..core import reasons as rc
-from ..protocol import consensus
+from ..protocol import consensus, geometry_v301
 from ..worker import cp2k
 from . import acceptance, states
 
@@ -213,8 +213,12 @@ def prepare_state(cfg, task_data, payload, verdict, *, inline_max_bytes: int,
     return state_sha, state_rel
 
 
-def check_chain(cfg, chain_mod, *, tr) -> int:
-    """Refuse to build on a chain that peers would reject; returns the next seq."""
+def check_chain(cfg, chain_mod, *, tr, check_diameter: bool = True) -> int:
+    """Refuse to build on a chain that peers would reject; returns the next seq.
+
+    check_diameter is False for a v30.1 template block: its diameter is derived
+    from its own draw, so the first block's value is not a chain property there.
+    """
     chain_dir = cfg["output_dir"]
     # A broken block means a wrong UTXO view: our block would be built but
     # peers would reject it (or it would fail itself). Better not to write at all.
@@ -230,7 +234,7 @@ def check_chain(cfg, chain_mod, *, tr) -> int:
     # Diameter is a chain property (it is in the header and defines the geometry):
     # changing it mid-chain means the block cannot be built, otherwise peers would
     # reject it for dataset inconsistency.
-    pinned = chain_mod.chain_diameter(chain_dir)
+    pinned = chain_mod.chain_diameter(chain_dir) if check_diameter else None
     if pinned is not None and str(pinned) != consensus.canonical_diameter_text(
             cfg.get("atom_diameter") or 2.0):
         log.event(f"[Master] FAIL atom_diameter in config "
@@ -412,6 +416,128 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
         info["emission"] = int(total)
         info["worker_share"] = int(worker_share) if worker_address else 0
         info["coinbase_txid"] = (chain_mod.txid_of(txs[0]) if txs else None)
+    return path
+
+
+def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
+                         info: dict | None = None, tr, inline_max_bytes,
+                         drain_mempool, blob_mark_used, mempool_commit,
+                         master_reward=None, multiplicity: int | None = None):
+    """Puts one verified template result into the next block (v30.1).
+
+    The block carries `template_hash`, `base` and the payout address; its
+    geometry is the draw of the template, checked again by `write_block` and by
+    the full block check below. The coinbase pays the template address the fixed
+    worker reward and the rest to the assembler - the payout is bound by the
+    template hash, so no local worker registry decides it.
+    """
+    def fail(reason: str) -> None:
+        """Refuse to build the block and report why."""
+        if info is not None:
+            info["reason"] = reason
+
+    n_atoms = int(template["n_atoms"])
+    if multiplicity is None:
+        multiplicity = acceptance.effective_multiplicity(n_atoms, cfg)
+    chain_composition = cfg.get("composition") or {}
+    if dict(template.get("composition") or {}) != dict(chain_composition):
+        fail(tr("the template composition is not the system of this chain"))
+        return None
+    worker_address = reward_address(str(template.get("worker_address") or ""))
+    if worker_address != template.get("worker_address"):
+        fail(tr("the template payout address is not payable"))
+        return None
+
+    try:
+        state_sha, state_rel = prepare_state(
+            cfg, {"struct_id": f"t{str(template.get('template_hash'))[:12]}"},
+            payload, verdict, inline_max_bytes=inline_max_bytes, tr=tr)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+    try:
+        latest = master_key(wallet, master_reward, tr=tr)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+    try:
+        seq = check_chain(cfg, chain_mod, tr=tr, check_diameter=False)
+    except BlockBuildError as e:
+        fail(e.reason)
+        return None
+
+    utxo = chain_mod.utxo_view(cfg["output_dir"])
+    mem_txs, mem_fee = drain_mempool(
+        utxo.child() if hasattr(utxo, "child") else utxo, seq, 0)
+    outputs, _subsidy, worker_share, total = coinbase_outputs(
+        n_atoms, worker_address, latest["address"], mem_fee)
+    forkid_now = chain_mod.forkid(cfg["output_dir"])
+    coinbase = make_coinbase(seq, forkid_now if seq > 1 else None, outputs)
+    txs = [coinbase] + mem_txs
+
+    dft = dft_payload(verdict, payload, cfg, int(multiplicity), None)
+    # The header diameter of a v30.1 block is DERIVED from the draw; dft.json
+    # repeats it and must not carry the node's config value instead.
+    geometry = payload.get("geometry")
+    if not isinstance(geometry, list) or not geometry:
+        fail(tr("no geometry in the result"))
+        return None
+    dft["atom_diameter"] = consensus.canonical_diameter(
+        geometry_v301.draw_diameter(geometry))
+
+    try:
+        path = chain_mod.write_block(
+            cfg["output_dir"], cfg["element"], n_atoms, state_sha, state_rel, txs,
+            cp2k_version=cfg.get("cp2k_version", "unknown"),
+            cp2k_build=cfg.get("cp2k_build", ""),
+            cp2k_params=dict(consensus.CP2K_PROFILE),
+            dft=dft,
+            nonce=int(template["nonce"]),
+            dim=int(template["dim"]),
+            composition=dict(template["composition"]),
+            chemistry=cfg.get("chemistry"),
+            charge=int(cfg.get("charge") or 0),
+            multiplicity=int(multiplicity),
+            forkid=forkid_now if seq > 1 else None,
+            utxo_before=utxo,
+            template_hash=str(template["template_hash"]),
+            base=str(template["base_id"]),
+            worker_address=worker_address)
+    except (ValueError, KeyError) as e:
+        log.event(f"[Master] FAIL template block not built: {e}",
+                  event="template.block_refused", level="warn")
+        fail(str(e))
+        return None
+
+    v = chain_mod.verify_block(cfg["output_dir"], path, expected_seq=seq,
+                               utxo=utxo,
+                               forkid=forkid_now if seq > 1 else None)
+    if not v["ok"]:
+        quarantine(cfg["output_dir"], path)
+        log.event("[Master] FAIL template block failed verification and is not "
+                  "published: " + "; ".join(v["problems"][:3]),
+                  event="block.verify_failed", level="error")
+        fail(tr("block failed verification: ") + "; ".join(v["problems"][:2]))
+        return None
+
+    blob_mark_used(state_rel)
+    log.event(f"[Master] block {os.path.basename(path)}: template "
+              f"{str(template.get('template_hash'))[:12]}..., emission {total:d} "
+              f"(worker {worker_share:d} -> {str(worker_address)[:12]}...)",
+              event="block.written", block=os.path.basename(path),
+              emission=int(total), worker_share=int(worker_share))
+    if mem_txs:
+        mempool_commit(mem_txs)
+        log.event(f"[Master] mempool transactions included into the block: "
+                  f"{len(mem_txs)} (fee {mem_fee:g})",
+                  event="block.mempool_included", count=len(mem_txs))
+    if info is not None:
+        info["block"] = path
+        info["seq"] = int(seq)
+        info["reward_paid"] = True
+        info["emission"] = int(total)
+        info["worker_share"] = int(worker_share)
+        info["coinbase_txid"] = chain_mod.txid_of(txs[0]) if txs else None
     return path
 
 

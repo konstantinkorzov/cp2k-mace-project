@@ -12,6 +12,7 @@ not against a local assignment. Nothing here reads config or the network: the
 chain view, the verifier and the profile are passed on every call.
 """
 
+import json
 import os
 
 from .. import chain as chain_mod
@@ -260,16 +261,72 @@ def prefix_fingerprints(element_dir: str) -> list[dict]:
 class ResultQueue:
     """Accepted results waiting for a block, deduplicated by structure.
 
-    Memory only for now (the chain write path lands in the next stage): two
-    submits of one template or two templates with one draw are one entry.
+    Two submits of one template or two templates with one draw are one entry.
+    With a `path` the queue is written atomically after every change: work that
+    was already verified must survive a master restart, otherwise the CP2K run
+    is paid for and lost.
     """
 
-    def __init__(self) -> None:
+    SCHEMA = 1
+
+    def __init__(self, path: str | None = None) -> None:
+        self.path = str(path) if path else None
         self._items: dict[str, dict] = {}
         self._fingerprints: list[dict] = []
+        if self.path:
+            self._load()
 
     def __len__(self) -> int:
         return len(self._items)
+
+    def _save(self) -> None:
+        """Write the queue atomically; a failed write must not stop the master."""
+        path = self.path
+        if not path:
+            return
+        payload = {"schema": self.SCHEMA,
+                   "items": list(self._items.values())}
+        tmp = path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, path)
+        except OSError as e:
+            log.event(f"[Templates] the result queue is not saved: {e}",
+                      event="template.queue_save_failed", level="error")
+
+    def _load(self) -> None:
+        """Read a saved queue; a broken file starts empty (logged, not fatal)."""
+        path = self.path
+        if not path or not os.path.exists(path):
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                payload = json.load(f)
+        except (OSError, ValueError) as e:
+            log.event(f"[Templates] the result queue is unreadable, starting "
+                      f"empty: {e}", event="template.queue_broken", level="error")
+            return
+        if not isinstance(payload, dict) or payload.get("schema") != self.SCHEMA:
+            log.event("[Templates] the result queue has another schema, "
+                      "starting empty", event="template.queue_schema",
+                      level="warn")
+            return
+        for item in payload.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            template = item.get("template")
+            fp = item.get("fingerprint")
+            key = str((template or {}).get("template_hash") or "")
+            if not key or not isinstance(fp, dict):
+                continue
+            if key in self._items:
+                continue
+            self._items[key] = {"template": template,
+                                "result": item.get("result"),
+                                "fingerprint": fp}
+            self._fingerprints.append(fp)
 
     def fingerprints(self) -> list[dict]:
         """Fingerprints of queued results (the queue side of the duplicate rule)."""
@@ -285,6 +342,7 @@ class ResultQueue:
         self._items[key] = {"template": template, "result": result,
                             "fingerprint": fp}
         self._fingerprints.append(fp)
+        self._save()
         return True
 
     def pop(self, template_hash: str) -> dict | None:
@@ -293,6 +351,7 @@ class ResultQueue:
         if item is not None:
             self._fingerprints = [f for f in self._fingerprints
                                   if f is not item["fingerprint"]]
+            self._save()
         return item
 
     def drain(self) -> list[dict]:
@@ -300,4 +359,5 @@ class ResultQueue:
         items = list(self._items.values())
         self._items.clear()
         self._fingerprints.clear()
+        self._save()
         return items
