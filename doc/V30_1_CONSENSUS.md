@@ -123,3 +123,48 @@ plus quotas are what make a block cost real, unique work.
 The draw rules, header and floor change: this is a new chain. `BLOCK_VERSION`,
 `GENESIS_VERSION` and `GEOM_VERSION` are bumped; a v30 chain is not continued by
 v30.1. Nothing is pushed automatically; the v31 receipts branch stays separate.
+
+## Implementation status (2026-12-13)
+
+Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
+
+- Blocks: the v30 header plus `template_hash`/`base`/`worker_address`, the
+  template rebuilt from the header, `geom_version` 7 for template blocks,
+  the base window, the derived diameter and the coinbase payout rule
+  (`protocol/template.py`, `protocol/geometry_v301.py`, `protocol/block.py`,
+  `chain/blocks.py`, `chain/verify.py`).
+- Novelty: `protocol/fingerprint.py` (composition, charge, multiplicity and
+  sorted distances by element pair, 0.1 A), used by the master on the chain
+  prefix, the queue and the offers in flight.
+- Master: `master/templates.py` (open sizes, the 50/25/25 roll with a
+  reservation, accept and re-check-before-block) and
+  `master/template_service.py` (body shape, session identity, verifier, queue,
+  issuance with a 10-minute reservation TTL).
+- Routes (behind `enable_templates`, 404 when off):
+  `POST /get-template`, `POST /submit-template-result`; the node wiring is
+  `master/template_wiring.py`, one call from `src/master/main.py`.
+- Verification: `verify_state_payload(template=True)` skips only the v17
+  stage-size equality; CP2K, the state checks and the tolerances are the v30
+  ones. `write_template_block` assembles the block and runs the full
+  `verify_block` before publishing.
+- Worker: `worker/template_client.py` (template -> draw -> state -> result),
+  a persistent outbox, and delivery to another configured master on
+  busy/unreachable without recomputation.
+- Tests: `test_v301_protocol`, `test_v301_block`, `test_v301_templates`,
+  `test_v301_assembly`, `test_v301_service`, `test_v301_route`,
+  `test_v301_client`, `test_v301_stand`.
+
+Known gaps, in order:
+
+1. `verify_chain` does not yet reject a chain that repeats a structure: an
+   honest master refuses to build one, but a malicious master could, and peers
+   would accept it. That is emission inflation, not a double spend - the money
+   rules (UTXO, cap, maturity, signatures) are untouched. Closing it needs a
+   fingerprint index for peers; the naive O(N^2) pass is not acceptable at
+   chain scale.
+2. The worker client's transport (HTTP to `/get-template`, `/submit-state`,
+   `/submit-template-result`) and the CP2K `compute` are not wired in the
+   live worker yet; the client is injected, so the live v30 node is unchanged.
+3. No live two-node stand has been run; `enable_templates` stays off until it
+   is.
+
