@@ -258,6 +258,130 @@ def prefix_fingerprints(element_dir: str) -> list[dict]:
     return out
 
 
+def accept_result(result: dict, *, counts: dict | None, floor_n: int,
+                  formula_size: int = 1, allowed_bases: set[str] | None = None,
+                  known=(), charge: int = 0, multiplicity: int = 1,
+                  verify, queue: "ResultQueue") -> dict:
+    """One result through the acceptance gate: rules, CP2K, the queue.
+
+    `verify(result) -> verdict` is the master's own verifier: it runs CP2K from
+    the submitted state and returns {"valid": bool, "reason": str, ...}. The
+    verdict is what the block will carry, never the worker's claim.
+
+    A refused result is not queued, and a queued one is still re-checked right
+    before its block (`ready_for_block`): the chain moves while CP2K runs.
+    """
+    problems = result_accept_problems(
+        result, counts=counts, floor_n=floor_n, formula_size=formula_size,
+        allowed_bases=allowed_bases, known=known, charge=charge,
+        multiplicity=multiplicity)
+    if problems:
+        return {"status": "rejected", "problems": problems,
+                "code": rc.codes_of(problems)[0] if problems else rc.OK}
+    # A duplicate of the queue is known before any CP2K run: refusing it here
+    # costs one comparison instead of a full SCF the master would pay for.
+    template = result["template"]
+    mine = fingerprint.fingerprint_of(result["geometry"], result["species"],
+                                      int(charge), int(multiplicity))
+    if not fingerprint.is_novel(mine, queue.fingerprints()):
+        return {"status": "duplicate", "code": rc.TEMPLATE_DUPLICATE,
+                "template_hash": template["template_hash"]}
+    verdict = verify(result) or {}
+    if not verdict.get("valid"):
+        reason = str(verdict.get("reason") or "verification failed")
+        return {"status": "rejected",
+                "problems": [rc.problem(verdict.get("code") or rc.INVALID_PAYLOAD,
+                                        reason)],
+                "code": verdict.get("code") or rc.INVALID_PAYLOAD}
+    if not queue.add(template, result, mine, verdict):
+        return {"status": "duplicate", "code": rc.TEMPLATE_DUPLICATE}
+    return {"status": "queued", "verdict": verdict,
+            "template_hash": template["template_hash"]}
+
+
+def ready_for_block(item: dict, *, counts: dict | None, floor_n: int,
+                    formula_size: int = 1, allowed_bases: set[str] | None = None,
+                    known=(), charge: int = 0,
+                    multiplicity: int = 1) -> list[str]:
+    """Re-check a queued item right before it becomes a block.
+
+    The rules were checked when the result arrived; by the time CP2K finished
+    and the queue drained, the chain may have grown with the same structure or
+    the base may have left the window. A duplicate written late is a free
+    block, so the whole accept rule runs again; `known` must be the fresh
+    prefix plus the queue WITHOUT this item (`ResultQueue.fingerprints(except_hash)`).
+    """
+    result = item.get("result") if isinstance(item, dict) else None
+    template = item.get("template") if isinstance(item, dict) else None
+    if not isinstance(result, dict) or not isinstance(template, dict):
+        return [rc.problem(rc.TEMPLATE_SHAPE, "queue item: result or template "
+                                              "is not an object")]
+    shaped = dict(result)
+    shaped.setdefault("template", template)
+    return result_accept_problems(
+        shaped, counts=counts, floor_n=floor_n, formula_size=formula_size,
+        allowed_bases=allowed_bases, known=known, charge=charge,
+        multiplicity=multiplicity)
+
+
+def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
+                   formula_size: int = 1, allowed_bases_fn, known_fn,
+                   charge: int = 0, multiplicity: int = 1,
+                   assemble) -> list[dict]:
+    """Drain the queue and write only what is still valid.
+
+    Every item is re-checked against the FRESH chain (`ready_for_block`) right
+    before its block; an item that no longer passes - a duplicate that appeared
+    while CP2K ran, a base that left the window, a size now closed - is dropped
+    instead of written late. `counts_fn`/`known_fn`/`allowed_bases_fn` are read
+    again after every written block, so a batch cannot overshoot a quota or
+    write one structure twice. `assemble(item)` returns the block path or None.
+    """
+    results: list[dict] = []
+    written: list[dict] = []
+    for item in queue.drain():
+        template = (item or {}).get("template") or {}
+        template_hash = str(template.get("template_hash") or "")
+        # A queued item must carry the verdict of the CP2K run on ITS state:
+        # an edited queue file cannot turn an unverified result into a block.
+        verdict = item.get("verdict") if isinstance(item, dict) else None
+        state = ((item.get("result") or {}).get("state_sha256")
+                 if isinstance(item, dict) else None)
+        if not isinstance(verdict, dict) or not verdict.get("valid"):
+            results.append({"template_hash": template_hash,
+                            "status": "dropped",
+                            "problems": [rc.problem(
+                                rc.INVALID_PAYLOAD,
+                                "queue item: no valid CP2K verdict")]})
+            continue
+        if verdict.get("state_sha256") not in (None, state):
+            results.append({"template_hash": template_hash,
+                            "status": "dropped",
+                            "problems": [rc.problem(
+                                rc.BLOCK_STATE,
+                                "queue item: the verdict is for another "
+                                "state file")]})
+            continue
+        problems = ready_for_block(
+            item, counts=dict(counts_fn() or {}), floor_n=floor_n,
+            formula_size=formula_size, allowed_bases=set(allowed_bases_fn()),
+            known=list(known_fn()) + written, charge=charge,
+            multiplicity=multiplicity)
+        if problems:
+            results.append({"template_hash": template_hash,
+                            "status": "dropped", "problems": problems})
+            continue
+        path = assemble(item)
+        if not path:
+            results.append({"template_hash": template_hash,
+                            "status": "failed"})
+            continue
+        written.append(item.get("fingerprint") or {})
+        results.append({"template_hash": template_hash,
+                        "status": "written", "block": path})
+    return results
+
+
 class ResultQueue:
     """Accepted results waiting for a block, deduplicated by structure.
 
@@ -328,19 +452,30 @@ class ResultQueue:
                                 "fingerprint": fp}
             self._fingerprints.append(fp)
 
-    def fingerprints(self) -> list[dict]:
-        """Fingerprints of queued results (the queue side of the duplicate rule)."""
-        return list(self._fingerprints)
+    def fingerprints(self, except_hash: str | None = None) -> list[dict]:
+        """Fingerprints of queued results (the queue side of the duplicate rule).
 
-    def add(self, template: dict, result: dict, fp: dict) -> bool:
-        """Queue one accepted result; False when it is a duplicate."""
+        `except_hash` leaves one item out: when the insertion of that item is
+        re-checked, it must not be a duplicate of itself.
+        """
+        if except_hash is None:
+            return list(self._fingerprints)
+        skip = self._items.get(str(except_hash))
+        if skip is None:
+            return list(self._fingerprints)
+        return [f for f in self._fingerprints
+                if f is not skip["fingerprint"]]
+
+    def add(self, template: dict, result: dict, fp: dict,
+            verdict: dict | None = None) -> bool:
+        """Queue one accepted result with its CP2K verdict; False on a duplicate."""
         key = str(template.get("template_hash") or "")
         if not key or key in self._items:
             return False
         if not fingerprint.is_novel(fp, self._fingerprints):
             return False
         self._items[key] = {"template": template, "result": result,
-                            "fingerprint": fp}
+                            "verdict": verdict, "fingerprint": fp}
         self._fingerprints.append(fp)
         self._save()
         return True

@@ -203,6 +203,166 @@ def queue_tests():
           len(items) == 1 and len(q) == 0)
 
 
+def flow_tests():
+    print("--- acceptance flow and the assembly-time re-check ---")
+    t = make(n_atoms=3, nonce=77)
+    species, points = draw.expected_template_geometry(t)
+    result = {"template": t, "geometry": points.tolist(), "species": species,
+              "state_sha256": "ab" * 32}
+    q = mt.ResultQueue()
+    calls = []
+
+    def verify(one):
+        calls.append(1)
+        return {"valid": True, "reason": ""}
+
+    out = mt.accept_result(result, counts={}, floor_n=2,
+                           allowed_bases={BASE}, verify=verify, queue=q)
+    check("a valid result is queued", out["status"] == "queued" and len(q) == 1,
+          out)
+    check("the verifier ran once", len(calls) == 1)
+    again = mt.accept_result(result, counts={}, floor_n=2,
+                             allowed_bases={BASE}, verify=verify, queue=q)
+    check("the same result is a duplicate", again["status"] == "duplicate"
+          and len(q) == 1)
+    check("the duplicate did not pay a second CP2K run", len(calls) == 1)
+
+    bad = mt.accept_result(result, counts={}, floor_n=2,
+                           allowed_bases={"cd" * 32}, verify=verify, queue=q)
+    check("a stale base never reaches the verifier",
+          bad["status"] == "rejected" and len(calls) == 1)
+
+    def refuse(one):
+        calls.append(1)
+        return {"valid": False, "reason": "SCF did not converge",
+                "code": rc.NOT_CONVERGED}
+
+    t2 = make(n_atoms=3, nonce=78)
+    species2, points2 = draw.expected_template_geometry(t2)
+    other = {"template": t2, "geometry": points2.tolist(),
+             "species": species2, "state_sha256": "cd" * 32}
+    refused = mt.accept_result(other, counts={}, floor_n=2,
+                               allowed_bases={BASE}, verify=refuse, queue=q)
+    check("a failed CP2K check is not queued",
+          refused["status"] == "rejected"
+          and rc.has_code(refused["problems"], rc.NOT_CONVERGED)
+          and len(q) == 1)
+
+    item = q._items[t["template_hash"]]
+    check("a queued item passes the fresh re-check",
+          mt.ready_for_block(item, counts={}, floor_n=2,
+                             allowed_bases={BASE}) == [])
+    check("the queue excludes itself from the duplicate check",
+          q.fingerprints(except_hash=t["template_hash"]) == [])
+    mine = q.fingerprints()
+    stale = mt.ready_for_block(item, counts={}, floor_n=2,
+                               allowed_bases={BASE}, known=mine)
+    check("a duplicate that appeared while CP2K ran is refused",
+          rc.has_code(stale, rc.TEMPLATE_DUPLICATE), stale[:2])
+    moved = mt.ready_for_block(item, counts={}, floor_n=2,
+                               allowed_bases={"cd" * 32})
+    check("a base that left the window is refused",
+          rc.has_code(moved, rc.TEMPLATE_BASE), moved[:2])
+    closed = mt.ready_for_block(item, counts={3: 28}, floor_n=2,
+                                allowed_bases={BASE})
+    check("a size closed meanwhile is refused", rc.has_code(closed, rc.QUOTA))
+
+
+def assemble_tests():
+    print("--- the queue drains only what is still valid ---")
+    t1 = make(n_atoms=4, nonce=81)
+    t2 = make(n_atoms=4, nonce=82)
+    s1, p1 = draw.expected_template_geometry(t1)
+    s2, p2 = draw.expected_template_geometry(t2)
+    f1 = fp.fingerprint_of(p1.tolist(), s1, 0, 1)
+    f2 = fp.fingerprint_of(p2.tolist(), s2, 0, 1)
+    item1 = {"template": t1,
+             "result": {"geometry": p1.tolist(), "species": s1,
+                        "state_sha256": "ab" * 32},
+             "verdict": {"valid": True, "state_sha256": "ab" * 32},
+             "fingerprint": f1}
+    item2 = {"template": t2,
+             "result": {"geometry": p2.tolist(), "species": s2,
+                        "state_sha256": "cd" * 32},
+             "verdict": {"valid": True, "state_sha256": "cd" * 32},
+             "fingerprint": f2}
+
+    def run(items, *, known=(), bases=None, counts_after=None):
+        q = mt.ResultQueue()
+        for item in items:
+            q._items[item["template"]["template_hash"]] = item
+            q._fingerprints.append(item["fingerprint"])
+        state = {"written": 0}
+        calls = []
+
+        def counts_fn():
+            if counts_after is not None and state["written"] >= 1:
+                return counts_after
+            return {}
+
+        def assemble(item):
+            calls.append(item["template"]["template_hash"])
+            state["written"] += 1
+            return f"block-{state['written']}"
+
+        out = mt.assemble_ready(
+            q, counts_fn=counts_fn, floor_n=2,
+            allowed_bases_fn=lambda: set(bases if bases is not None else {BASE}),
+            known_fn=lambda: list(known), assemble=assemble)
+        return out, calls, q
+
+    out, calls, q = run([item1, item2])
+    check("both valid results become blocks",
+          [r["status"] for r in out] == ["written", "written"]
+          and calls == [t1["template_hash"], t2["template_hash"]], out)
+    check("the queue is empty after the batch", len(q) == 0)
+
+    out, calls, _ = run([item1, item2], known=[f1])
+    check("a structure that reached the chain meanwhile is dropped",
+          out[0]["status"] == "dropped"
+          and rc.has_code(out[0]["problems"], rc.TEMPLATE_DUPLICATE)
+          and calls == [t2["template_hash"]], out)
+
+    out, calls, _ = run([item1, item2], bases={"cd" * 32})
+    check("a stale base drops the item without a block",
+          all(r["status"] == "dropped" for r in out) and calls == [])
+
+    out, calls, _ = run([item1, item2], counts_after={4: 52})
+    check("a size closed by the first write drops the second",
+          out[0]["status"] == "written" and out[1]["status"] == "dropped"
+          and rc.has_code(out[1]["problems"], rc.QUOTA)
+          and len(calls) == 1, out)
+
+    q = mt.ResultQueue()
+    q._items[t1["template_hash"]] = item1
+    q._fingerprints.append(f1)
+    out = mt.assemble_ready(
+        q, counts_fn=lambda: {}, floor_n=2,
+        allowed_bases_fn=lambda: {BASE}, known_fn=lambda: [],
+        assemble=lambda item: None)
+    check("a failed assembly is reported and not retried",
+          out[0]["status"] == "failed" and len(q) == 0, out)
+
+    no_verdict = dict(item1)
+    no_verdict.pop("verdict")
+    out, calls, _ = run([no_verdict])
+    check("an item without a CP2K verdict is dropped",
+          out[0]["status"] == "dropped"
+          and rc.has_code(out[0]["problems"], rc.INVALID_PAYLOAD)
+          and calls == [], out)
+    wrong_state = dict(item1,
+                       verdict={"valid": True, "state_sha256": "ef" * 32})
+    out, calls, _ = run([wrong_state])
+    check("a verdict for another state file is dropped",
+          out[0]["status"] == "dropped"
+          and rc.has_code(out[0]["problems"], rc.BLOCK_STATE)
+          and calls == [], out)
+    refused = dict(item1, verdict={"valid": False, "reason": "no"})
+    out, calls, _ = run([refused])
+    check("a refused verdict is dropped",
+          out[0]["status"] == "dropped" and calls == [], out)
+
+
 def persistence_tests(tmp: str):
     print("--- the queue survives a restart ---")
     path = os.path.join(tmp, "queue.json")
@@ -276,6 +436,8 @@ def main():
         issue_tests()
         accept_tests()
         queue_tests()
+        flow_tests()
+        assemble_tests()
         persistence_tests(tmp)
         prefix_tests(tmp)
     finally:
