@@ -205,6 +205,25 @@ def issue_tests():
     check("a closed frontier offers nothing",
           svc.issue(WORKER).get("code") == rc.QUOTA)
 
+    # A result kept from an earlier cycle must be written before new work.
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: None)
+    kept = svc.issue(WORKER, roll=0)["template"]
+    first = svc.accept(body_for(kept), "w")
+    check("the result stays queued while the writer fails",
+          first.get("status") == "queued" and len(svc.queue) == 1)
+    h["assembled"].clear()
+
+    def late(item):
+        h["assembled"].append(item)
+        return "block-late"
+
+    svc.assemble = late
+    out = svc.issue(WORKER, roll=50)
+    check("a kept result is written before the next offer",
+          out.get("status") == "ok" and len(h["assembled"]) == 1
+          and len(svc.queue) == 0, out)
+
 
 def verifier_mode_tests():
     print("--- the verifier in template mode ---")

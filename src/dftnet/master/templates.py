@@ -385,6 +385,12 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
             continue
         path = assemble(item)
         if not path:
+            # A writer failure is transient (the chain is locked, the reward
+            # address is not set yet): the verified result goes back to the
+            # queue instead of being lost after a paid CP2K run.
+            queue.add(item.get("template") or {}, item.get("result") or {},
+                      item.get("fingerprint") or {},
+                      item.get("verdict"))
             results.append({"template_hash": template_hash,
                             "status": "failed"})
             continue

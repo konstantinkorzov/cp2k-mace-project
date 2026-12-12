@@ -95,6 +95,16 @@ class TemplateService:
             return {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
                     "reason": "worker_address is not a payable address"}
         self._prune()
+        # A result kept from an earlier cycle (restart, a failed assembly) is
+        # written before new work is handed out: verified work must not wait
+        # for another submission to become a block.
+        if len(self.queue):
+            try:
+                self.pump()
+            except Exception as e:  # noqa: BLE001 - the offer still stands
+                log.event(f"[Templates] the kept queue is not drained yet: "
+                          f"{type(e).__name__}: {e}",
+                          event="template.pump_failed", level="error")
         snapshot = self.rules() or {}
         counts = templates_mod.counts_with_reserved(
             snapshot.get("counts") or {}, self._reserved)

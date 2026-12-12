@@ -340,8 +340,8 @@ def assemble_tests():
         q, counts_fn=lambda: {}, floor_n=2,
         allowed_bases_fn=lambda: {BASE}, known_fn=lambda: [],
         assemble=lambda item: None)
-    check("a failed assembly is reported and not retried",
-          out[0]["status"] == "failed" and len(q) == 0, out)
+    check("a failed assembly is reported and the result is kept",
+          out[0]["status"] == "failed" and len(q) == 1, out)
 
     no_verdict = dict(item1)
     no_verdict.pop("verdict")
