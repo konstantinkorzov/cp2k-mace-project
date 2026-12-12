@@ -677,6 +677,10 @@ def peer_tol_energy_ev(n_atoms: int) -> float:
 # many blocks behind the including block. The same number bounds how much
 # history a reorg can rewrite by reusing old work (see doc/V30_1_CONSENSUS.md).
 TEMPLATE_WINDOW_BLOCKS = 10
+# Two structures are one result when every interatomic distance (grouped
+# by element pair) differs by at most this much; mirrors and permutations
+# are the same structure on purpose (protocol/fingerprint.py).
+NOVELTY_DELTA_ANG = 0.1
 # Quotas come from the v30 stage sizes: blocks = round(10 * s^1.5), so the
 # first four sizes get 10, 28, 52, 80 results, and every later size is capped
 # at the same 80. Non-exponential on purpose: the goal is to reach large n.

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""v30.1 master core: open sizes, the 50/25/25 roll, novelty, the result queue.
+
+No CP2K, no HTTP: these are the decisions the master makes around a template -
+which size to offer, whether a template may be issued, whether a result may be
+queued - and the same functions a peer repeats over the chain prefix.
+
+Run: python3 test/test_v301_templates.py
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet import chain  # noqa: E402
+from dftnet.core import reasons as rc  # noqa: E402
+from dftnet.master import templates as mt  # noqa: E402
+from dftnet.protocol import consensus, crypto, pq  # noqa: E402
+from dftnet.protocol import fingerprint as fp  # noqa: E402
+from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import template as tpl  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+BASE = "ab" * 32
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+WORKER = payable(0x22)
+ASSEMBLER = payable(0x11)
+
+
+def make(n_atoms: int = 2, nonce: int = 7, base: str = BASE,
+         dim: int = 3, composition: dict | None = None) -> dict:
+    return tpl.make_template(system="Cu", composition=composition or {"Cu": 1},
+                             dim=dim, n_atoms=n_atoms, nonce=nonce,
+                             base_id=base, worker_address=WORKER)
+
+
+def fingerprint_tests():
+    print("--- the structural fingerprint ---")
+    geometry = [[0.0, 0.0, 0.0], [2.3, 0.0, 0.0]]
+    species = ["Cu", "Cu"]
+    a = fp.fingerprint_of(geometry, species, 0, 1)
+    permuted = fp.fingerprint_of([geometry[1], geometry[0]], species, 0, 1)
+    shifted = fp.fingerprint_of([[10.0, -5.0, 3.0], [12.3, -5.0, 3.0]],
+                                species, 0, 1)
+    wider = fp.fingerprint_of([[0.0, 0.0, 0.0], [2.6001, 0.0, 0.0]],
+                              species, 0, 1)
+    other_spin = fp.fingerprint_of(geometry, species, 0, 3)
+    check("a permuted structure is the same",
+          fp.same_structure(a, permuted))
+    check("a translated structure is the same", fp.same_structure(a, shifted))
+    check("a 0.3 A longer bond is another structure",
+          not fp.same_structure(a, wider))
+    check("another multiplicity is another result",
+          not fp.same_structure(a, other_spin))
+    compound = fp.fingerprint_of([[0, 0, 0], [2, 0, 0], [4, 0, 0]],
+                                 ["Al", "Al", "O"], 0, 2)
+    check("a compound groups distances by element pair",
+          set(compound["pairs"]) == {"Al-Al", "Al-O"}
+          and compound["composition"] == {"Al": 2, "O": 1})
+
+
+def size_tests():
+    print("--- open sizes and the 50/25/25 roll ---")
+    check("empty counts: the first three sizes are open",
+          mt.open_sizes(2, {}) == [2, 3, 4])
+    check("a closed size is dropped from the offer",
+          mt.open_sizes(2, {2: 10}) == [3, 4])
+    check("a reserved slot closes the size too",
+          mt.open_sizes(2, mt.counts_with_reserved({}, {2: 10})) == [3, 4])
+    check("all three sizes closed -> nothing to offer",
+          mt.open_sizes(2, {2: 10, 3: 28, 4: 52}) == [])
+    check("a compound steps by a formula unit",
+          mt.open_sizes(5, {}, formula_size=5) == [5, 10, 15])
+    check("the compound quota counts formula units",
+          mt.open_sizes(5, {5: 10}, formula_size=5) == [10, 15])
+    check("counts and reservations add up",
+          mt.counts_with_reserved({2: 9}, {2: 1}) == {2: 10})
+
+    sizes = [2, 3, 4]
+    check("roll 0..49 picks the floor",
+          all(mt.pick_size(sizes, r) == 2 for r in (0, 25, 49)))
+    check("roll 50..74 picks floor + 1",
+          all(mt.pick_size(sizes, r) == 3 for r in (50, 60, 74)))
+    check("roll 75..99 picks floor + 2",
+          all(mt.pick_size(sizes, r) == 4 for r in (75, 90, 99)))
+    check("with two sizes the weights renormalise",
+          mt.pick_size([3, 4], 49) == 3 and mt.pick_size([3, 4], 60) == 4)
+    check("no sizes - no template", mt.pick_size([], 5) is None)
+
+
+def issue_tests():
+    print("--- may this template be issued? ---")
+    t = make()
+    check("a fresh template at the floor is allowed",
+          mt.issue_problems(t, counts={}, floor_n=2,
+                            allowed_bases={BASE}) == [],
+          mt.issue_problems(t, counts={}, floor_n=2,
+                            allowed_bases={BASE})[:2])
+    check("a stale base is refused",
+          rc.has_code(mt.issue_problems(t, counts={}, floor_n=2,
+                                        allowed_bases={"cd" * 32}),
+                      rc.TEMPLATE_BASE))
+    check("a size below the floor is refused",
+          rc.has_code(mt.issue_problems(make(n_atoms=2), counts={},
+                                        floor_n=3), rc.QUOTA))
+    check("a closed size is refused",
+          rc.has_code(mt.issue_problems(t, counts={2: 10}, floor_n=2),
+                      rc.QUOTA))
+    check("a reserved slot closes the size before the result exists",
+          rc.has_code(mt.issue_problems(t, counts={2: 9}, floor_n=2,
+                                        reserved={2: 1}), rc.QUOTA))
+    mine = mt.template_fingerprint(t, 0, 1)
+    check("a structure already in the chain is not offered",
+          rc.has_code(mt.issue_problems(t, counts={}, floor_n=2, known=[mine]),
+                      rc.TEMPLATE_DUPLICATE))
+    bad = dict(t, worker_address="nope")
+    check("a template with an invalid payout cannot be issued",
+          rc.has_code(mt.issue_problems(bad, counts={}, floor_n=2),
+                      rc.TEMPLATE_PAYOUT))
+
+
+def accept_tests():
+    print("--- may this result be queued? ---")
+    t = make()
+    species, points = draw.expected_template_geometry(t)
+    result = {"template": t, "geometry": points.tolist(), "species": species,
+              "state_sha256": "ab" * 32}
+    check("the draw of its own template is accepted",
+          mt.result_accept_problems(result, counts={}, floor_n=2,
+                                    allowed_bases={BASE}) == [],
+          mt.result_accept_problems(result, counts={}, floor_n=2,
+                                    allowed_bases={BASE})[:2])
+    check("a foreign base is refused",
+          rc.has_code(mt.result_accept_problems(
+              result, counts={}, floor_n=2, allowed_bases={"cd" * 32}),
+              rc.TEMPLATE_BASE))
+    moved = dict(result, geometry=[[float(x) + 0.3 for x in p] for p in
+                                   points.tolist()])
+    check("a hand-picked geometry is refused",
+          rc.has_code(mt.result_accept_problems(moved, counts={}, floor_n=2),
+                      rc.BLOCK_GEOMETRY))
+    bad_state = dict(result, state_sha256="xyz")
+    check("a result without a state hash is refused",
+          rc.has_code(mt.result_accept_problems(bad_state, counts={},
+                                                floor_n=2),
+                      rc.TEMPLATE_SHAPE))
+    known = [fp.fingerprint_of(points.tolist(), species, 0, 1)]
+    check("a duplicate of the chain prefix is refused",
+          rc.has_code(mt.result_accept_problems(result, counts={}, floor_n=2,
+                                                known=known),
+                      rc.TEMPLATE_DUPLICATE))
+    check("a closed size refuses the result",
+          rc.has_code(mt.result_accept_problems(result, counts={2: 10},
+                                                floor_n=2), rc.QUOTA))
+
+
+def queue_tests():
+    print("--- the pending queue ---")
+    q = mt.ResultQueue()
+    t1 = make(n_atoms=4, nonce=11)
+    t2 = make(n_atoms=4, nonce=12)
+    s1, p1 = draw.expected_template_geometry(t1)
+    s2, p2 = draw.expected_template_geometry(t2)
+    f1 = fp.fingerprint_of(p1.tolist(), s1, 0, 1)
+    f2 = fp.fingerprint_of(p2.tolist(), s2, 0, 1)
+    check("the first result is queued", q.add(t1, {"n": 1}, f1) and len(q) == 1)
+    check("the same template twice is one entry",
+          not q.add(t1, {"n": 1}, f1) and len(q) == 1)
+    check("another template with the same draw is a duplicate",
+          not q.add(t2, {"n": 2}, f1) and len(q) == 1)
+    check("another structure is queued", q.add(t2, {"n": 2}, f2) and len(q) == 2)
+    check("fingerprints of the queue are exposed",
+          len(q.fingerprints()) == 2)
+    item = q.pop(t1["template_hash"])
+    check("one item can be taken out",
+          item is not None and item["template"] == t1 and len(q) == 1)
+    check("popping an unknown item is None", q.pop("00" * 32) is None)
+    items = q.drain()
+    check("drain returns what is left and empties the queue",
+          len(items) == 1 and len(q) == 0)
+
+
+def prefix_tests(tmp: str):
+    print("--- fingerprints over the chain prefix ---")
+    d = os.path.join(tmp, "Cu")
+    os.makedirs(d)
+    wfn = os.path.join(tmp, "s.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"x" * 1200)
+    sha, rel = chain.store_blob(d, wfn)
+    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
+           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
+           "system": "Cu", "composition": {"Cu": 1}}
+    geometry = chain.expected_geometry(hdr)
+    path = chain.write_block(
+        d, "Cu", 2, sha, rel,
+        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
+                                          "address": ASSEMBLER}])],
+        cp2k_version="audit", cp2k_build="",
+        cp2k_params=dict(consensus.CP2K_PROFILE),
+        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
+             "geometry": geometry.tolist(), "species": ["Cu", "Cu"]},
+        nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+    block1 = chain.read_block(path)[0]
+    known = mt.prefix_fingerprints(d)
+    check("a one-block chain gives one fingerprint", len(known) == 1)
+    direct = fp.fingerprint_of(geometry.tolist(), ["Cu", "Cu"],
+                               block1["charge"], block1["multiplicity"])
+    check("the prefix fingerprint is the block's structure",
+          fp.same_structure(known[0], direct))
+    again = mt.prefix_fingerprints(d)
+    check("the cache returns the same list", again is known)
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="v301_templates_")
+    try:
+        fingerprint_tests()
+        size_tests()
+        issue_tests()
+        accept_tests()
+        queue_tests()
+        prefix_tests(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

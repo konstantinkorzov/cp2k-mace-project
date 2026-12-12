@@ -88,6 +88,7 @@ TEMPLATE_HASH = 4030          # template_hash vs the body
 TEMPLATE_BASE = 4031          # base_id is not a block id / not an ancestor
 TEMPLATE_PAYOUT = 4032        # worker address is not payable
 TEMPLATE_REWARD = 4033        # coinbase does not pay the template address 25M
+TEMPLATE_DUPLICATE = 4034     # the structure is already known (novelty)
 
 
 class Problem(str):
