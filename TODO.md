@@ -1,5 +1,38 @@
 # TODO
 
+## 0. v30.1 templates: work survives a new block (branch `v30.1`)
+
+Branch `v30.1` from `origin/main` (0527be9); commits are local, NOT pushed. The
+design is in `doc/V30_1_CONSENSUS.md` (including an implementation-status
+section); `enable_templates` in `src/config.json` is the switch and it is OFF.
+
+Done:
+
+- [x] Block layer: `template_hash`/`base`/`worker_address` in the v30 header,
+      the template rebuilt from the header, `geom_version` 7, the base window,
+      the derived diameter, the coinbase payout rule.
+- [x] Novelty: `protocol/fingerprint.py`, used by issue/accept/re-check.
+- [x] Master: quotas 50/25/25 with reservations, accept and
+      re-check-before-block (`master/templates.py`, `master/template_service.py`),
+      block assembly (`write_template_block`), a route for results and for
+      offers behind `enable_templates`.
+- [x] Worker client: template -> draw -> state -> result, a persistent outbox,
+      delivery to another master on busy/unreachable without recomputation.
+- [x] Offline stand: a new block does not lose the work; a duplicate and an
+      11-block-old base are refused.
+
+Next, in order:
+
+- [ ] `verify_chain` novelty: peers must reject a chain that repeats a
+      structure. Needs a fingerprint index (the naive O(N^2) pass is not
+      acceptable at chain scale). Until then a malicious master can inflate
+      emission - but not double spend: the money rules are untouched.
+- [ ] Wire the live worker: HTTP to `/get-template`, `/submit-state`,
+      `/submit-template-result` and CP2K `compute` into `worker/template_client`
+      (the transport is injected, so the v30 node is unchanged today).
+- [ ] Live two-node stand, then decide whether `enable_templates` goes on.
+- [ ] Only after that: push the branch and merge.
+
 ## 9. Fast sync follow-ups (2026-12-08)
 
 Fast sync сделан: structural sync без `.wfn`/CP2K, локальный
