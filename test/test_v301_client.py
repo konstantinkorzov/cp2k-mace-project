@@ -161,6 +161,49 @@ def run(tmp):
     check("a state that was not stored is a failed run",
           out.get("status") == "failed" and not h.submitted)
 
+    print("--- the result follows its base to another master ---")
+    calls = []
+
+    def down(record):
+        calls.append("down")
+        return {"status": "unreachable"}
+
+    h = Harness(template, answer={"status": "queued"})
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute, upload_state=h.upload_state,
+                            submit=[down, h.submit])
+    out = client.run_once()
+    check("an unreachable master is skipped for the next",
+          out.get("status") == "queued" and calls == ["down"]
+          and len(client.outbox) == 0, (out, calls))
+
+    h = Harness(template, answer={"status": "queued"})
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute, upload_state=h.upload_state,
+                            submit=[lambda r: {"status": "busy"}, h.submit])
+    out = client.run_once()
+    check("a busy master is skipped too", out.get("status") == "queued")
+
+    def raises(record):
+        raise OSError("no route")
+
+    h = Harness(template)
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute, upload_state=h.upload_state,
+                            submit=[raises])
+    out = client.run_once()
+    check("a transport error keeps the result",
+          out.get("status") == "unreachable" and len(client.outbox) == 1)
+
+    h = Harness(template)
+    client = TemplateClient(
+        worker_address=WORKER,
+        fetch=[lambda a: {"status": "busy"}, h.fetch],
+        compute=h.compute, upload_state=h.upload_state, submit=h.submit)
+    out = client.run_once()
+    check("a busy master is skipped when asking for work",
+          out.get("status") == "queued" and h.fetched == 1)
+
 
 if __name__ == "__main__":
     sys.exit(main())

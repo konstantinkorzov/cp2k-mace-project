@@ -97,16 +97,20 @@ class TemplateClient:
     fetch(worker_address) -> {"status": "ok", "template": T} or a refusal;
     compute(template, species, points) -> {"state_path", "energy_ev", ...};
     upload_state(state_path) -> sha256 hex; submit(record) -> master answer.
+
+    fetch and submit may be one callable or a list of masters: a busy or
+    unreachable one is skipped for the next, so a finished result follows its
+    base to another master instead of being recomputed.
     """
 
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
                  submit, outbox: Outbox | None = None) -> None:
-        """Wire the client: who gets paid and how to reach a master."""
+        """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
-        self.fetch = fetch
+        self.fetch = _as_list(fetch)
         self.compute = compute
         self.upload_state = upload_state
-        self.submit = submit
+        self.submit = _as_list(submit)
         self.outbox = outbox if outbox is not None else Outbox()
 
     def deliver(self) -> dict:
@@ -123,7 +127,7 @@ class TemplateClient:
         """One cycle: deliver what is kept, otherwise take a new template."""
         if len(self.outbox):
             return self.deliver()
-        answer = self.fetch(self.worker_address) or {}
+        answer = self._ask(self.fetch, self.worker_address)
         if answer.get("status") != "ok":
             return answer
         template = answer.get("template")
@@ -150,11 +154,25 @@ class TemplateClient:
                   "e_isolated_atom": made.get("e_isolated_atom")}
         return self._submit(record)
 
+    def _ask(self, callables, arg) -> dict:
+        """First master that answers anything other than busy/unreachable."""
+        last: dict = {"status": "unreachable"}
+        for call in callables:
+            try:
+                answer = call(arg) or {}
+            except (OSError, TimeoutError, RuntimeError) as e:
+                last = {"status": "unreachable", "reason": str(e)}
+                continue
+            last = answer
+            if answer.get("status") not in ("unreachable", "busy"):
+                return answer
+        return last
+
     def _submit(self, record: dict) -> dict:
         """Hand one result to a master; keep it unless it is settled."""
         template_hash = str((record.get("template") or {}).get("template_hash")
                             or "")
-        answer = self.submit(record) or {}
+        answer = self._ask(self.submit, record)
         status = answer.get("status")
         if status in ("queued", "duplicate"):
             self.outbox.pop(template_hash)
@@ -174,3 +192,10 @@ class TemplateClient:
                   f"{answer.get('reason')}", event="template.result_dropped",
                   level="warn", code=answer.get("code"))
         return answer
+
+
+def _as_list(value) -> list:
+    """One callable or a sequence of masters (the order is the preference)."""
+    if callable(value):
+        return [value]
+    return list(value or [])
