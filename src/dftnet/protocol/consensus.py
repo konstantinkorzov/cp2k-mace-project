@@ -390,6 +390,10 @@ V17_STEP_MARGIN = 0.15        # a neighbour must be 15 % closer in log terms
 V17_MIN_MEASURED = 6          # fewer measurable blocks - hold the value
 V17_MIN_ATOMS = 2             # floor
 V17_MAX_ATOMS = 2000          # same cap as the task limit
+# v30.1 draw: a bond length is a multiple of the pair's covalent-radii sum.
+# 0.85 allows a compressed bond, 2.0 a stretched one; one pair rule works for
+# compounds where a single atom diameter cannot (Al-O 1.87 A, Al-Al 2.86 A).
+BOND_RANGE = (0.85, 2.0)
 
 
 def median_time(values) -> int | None:

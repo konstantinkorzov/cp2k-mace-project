@@ -16,6 +16,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 from dftnet.chain import schedule  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
+from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 
 TOTAL = 0
@@ -118,6 +119,45 @@ def template_tests():
           rc.has_code(tpl.template_shape_problems(bad), rc.TEMPLATE_SHAPE))
 
 
+def geometry_tests():
+    print("--- the v30.1 draw ---")
+    t3 = valid_template(n_atoms=5, dim=3)
+    species3, points3 = draw.expected_template_geometry(t3)
+    check("3D: one species per atom", len(species3) == 5 and len(points3) == 5)
+    check("3D: the composition is Cu5", species3.count("Cu") == 5)
+    check("3D: the draw is deterministic",
+          (draw.expected_template_geometry(t3)[1] == points3).all())
+    check("3D: the template geometry passes its own check",
+          draw.template_geometry_problems(t3, points3.tolist(), species3) == [],
+          draw.template_geometry_problems(t3, points3.tolist(), species3)[:2])
+
+    t2 = valid_template(n_atoms=5, dim=2)
+    species2, points2 = draw.expected_template_geometry(t2)
+    check("2D: z is exactly zero",
+          all(abs(float(point[2])) < 1e-12 for point in points2))
+    check("2D: the template geometry passes its own check",
+          draw.template_geometry_problems(t2, points2.tolist(), species2) == [])
+    check("2D and 3D are different draws",
+          not (points2 == points3).all())
+
+    other = valid_template(n_atoms=5, dim=3, base_id="cd" * 32)
+    check("another base draws another structure",
+          not (draw.expected_template_geometry(other)[1] == points3).all())
+
+    moved = [list(point) for point in points3.tolist()]
+    moved[0][0] += 0.5
+    check("a moved atom is not the template draw",
+          rc.has_code(draw.template_geometry_problems(t3, moved, species3),
+                      rc.BLOCK_GEOMETRY))
+    check("another species list is refused",
+          rc.has_code(draw.template_geometry_problems(
+              t3, points3.tolist(), ["H"] * 5), rc.DFT_SPECIES))
+    check("a compound draw uses both species",
+          set(draw.expected_template_geometry(valid_template(
+              system="Al2O3", composition={"Al": 2, "O": 3},
+              n_atoms=5))[0]) == {"Al", "O"})
+
+
 def quota_tests():
     print("--- quotas (row B) ---")
     cu = {2: 10, 3: 28, 4: 52, 5: 80, 6: 80, 10: 80}
@@ -162,6 +202,7 @@ def schedule_tests():
 
 def main():
     template_tests()
+    geometry_tests()
     quota_tests()
     schedule_tests()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
