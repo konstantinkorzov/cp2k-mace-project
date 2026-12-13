@@ -372,6 +372,20 @@ def deliver_result(masters: list[str], primary: str, element: str, name: str,
     return None, None
 
 
+def session_lost(status_code: int, body) -> bool:
+    """True when the master no longer knows this session.
+
+    /heartbeat answers 200 with {"status": "unknown"} or {"status":
+    "unauthorized"}; a restarted master is not required to answer 400/403, so
+    the status code alone missed a lost session and the worker kept a stale
+    one forever (seen live on 2026-12-13 after a master restart).
+    """
+    if int(status_code) in (400, 403):
+        return True
+    return isinstance(body, dict) and body.get("status") in (
+        "unknown", "unauthorized")
+
+
 def start_heartbeat(sessions: dict, lock: threading.Lock, logger,
                     interval: int = HEARTBEAT_SEC) -> threading.Thread:
     """Background heartbeat to EVERY master with a session.
@@ -394,7 +408,11 @@ def start_heartbeat(sessions: dict, lock: threading.Lock, logger,
                                     params={"worker_id": rec["worker_id"],
                                             "session": rec["session"]},
                                     timeout=5)
-                    if r.status_code in (400, 403):
+                    try:
+                        body = r.json()
+                    except ValueError:
+                        body = None
+                    if session_lost(r.status_code, body):
                         # the master restarted and forgot the session: reset,
                         # the task loop will re-register on the next poll
                         with lock:

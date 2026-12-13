@@ -265,6 +265,19 @@ def run(tmp):
     check("a busy master is skipped when asking for work",
           out.get("status") == "queued" and h.fetched == 1)
 
+    print("--- a lost session is noticed from the heartbeat ---")
+    from dftnet.worker import client as worker_client
+
+    check("an unknown worker is a lost session",
+          worker_client.session_lost(200, {"status": "unknown"}))
+    check("an unauthorized session is a lost session",
+          worker_client.session_lost(200, {"status": "unauthorized"}))
+    check("a live session is not",
+          not worker_client.session_lost(200, {"status": "ok"}))
+    check("a 400/403 is a lost session too",
+          worker_client.session_lost(400, None)
+          and worker_client.session_lost(403, None))
+
     print("--- an old outbox record without a state file ---")
     box = Outbox(os.path.join(tmp, "legacy.json"))
     box.add({"template": template, "geometry": [[0, 0, 0]], "species": ["Cu"],
