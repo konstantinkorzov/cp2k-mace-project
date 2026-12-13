@@ -149,7 +149,16 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
   `verify_block` before publishing.
 - Worker: `worker/template_client.py` (template -> draw -> state -> result),
   a persistent outbox, and delivery to another configured master on
-  busy/unreachable without recomputation.
+  busy/unreachable without recomputation; `worker/template_http.py` (wire
+  shapes, only protocol fields leave the node) and `worker/template_runner.py`
+  (transport binding, master order, 5 s -> 300 s backoff). The transport and
+  the CP2K `compute` are injected: the live worker is unchanged until the
+  entry point binds them.
+- Operations: after a long idle the block time walks toward the wall clock
+  (`BLOCK_TIME_CATCH_UP_SEC = 600`, TODO 0.1) so a chain idle for days can be
+  continued; the consensus bound (<= 1 day after the previous block) is
+  unchanged. Roles started by hand must live in the panel's container to be
+  visible and stoppable (the panel scans its own `/proc`).
 - Tests: `test_v301_protocol`, `test_v301_block`, `test_v301_templates`,
   `test_v301_assembly`, `test_v301_service`, `test_v301_route`,
   `test_v301_client`, `test_v301_stand`.

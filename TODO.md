@@ -27,9 +27,11 @@ Next, in order:
       structure. Needs a fingerprint index (the naive O(N^2) pass is not
       acceptable at chain scale). Until then a malicious master can inflate
       emission - but not double spend: the money rules are untouched.
-- [ ] Wire the live worker: HTTP to `/get-template`, `/submit-state`,
-      `/submit-template-result` and CP2K `compute` into `worker/template_client`
-      (the transport is injected, so the v30 node is unchanged today).
+- [x] Wire shapes and the runner: `worker/template_http.py`,
+      `worker/template_runner.py` (masters, backoff, injected transport and
+      compute). Commits a6817fd, a9cf78b.
+- [ ] Bind the real transport and CP2K `compute` in the entry point (the
+      client and runner are ready; the live worker stays untouched until then).
 - [ ] Live two-node stand, then decide whether `enable_templates` goes on.
 - [ ] Only after that: push the branch and merge.
 
