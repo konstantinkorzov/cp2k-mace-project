@@ -19,7 +19,11 @@ class Tee:
 
     def __init__(self, path: str, stream):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.file = open(path, "w", encoding="utf-8", buffering=1)
+        # Append, not truncate: the launcher writes a header with the command
+        # line (the panel matches a role to its log by that line in the first
+        # 4 KB), and a restart must not wipe it - the panel then showed an old
+        # logs/processes/master-N.log instead of the live log.
+        self.file = open(path, "a", encoding="utf-8", buffering=1)
         self.stream = stream
 
     def write(self, data):

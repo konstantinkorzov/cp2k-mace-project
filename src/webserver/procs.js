@@ -315,13 +315,26 @@ function scanKnownProcesses() {
             rec.name = 'MACE ' + (argValue(argv, '--element') || '');
             rec.args = argv.slice(argv.indexOf('mace_pipeline/run_mace.py') + 1);
         }
-        const log = guessLog(kind === 'master'
+        let log = guessLog(kind === 'master'
             ? ['src/master/main.py', rec.port ? `--port ${rec.port}` : '']
             : kind === 'worker'
                 ? [line.includes('src/worker/template_worker.py')
                     ? 'src/worker/template_worker.py'
                     : 'src/worker/worker.py', `--name ${rec.name}`]
                 : ['mace_pipeline/run_mace.py']);
+        // A role started by hand logs to the SHARED logs/master.log (or
+        // logs/worker.log), while logs/processes/ may still hold an older
+        // file for the same port. Prefer whichever was written last, so the
+        // panel shows the live log instead of a stale one.
+        const shared = kind === 'master' ? path.join(ROOT, 'logs', 'master.log')
+            : kind === 'worker' ? path.join(ROOT, 'logs', 'worker.log') : null;
+        if (shared && fs.existsSync(shared)) {
+            const sharedMtime = fs.statSync(shared).mtimeMs;
+            if (!log || sharedMtime > fs.statSync(log.file).mtimeMs) {
+                log = { file: shared, name: path.basename(shared),
+                        mtime: sharedMtime };
+            }
+        }
         rec.id = log ? path.basename(log.name, '.log') : `${kind}-r${pid}`;
         rec.logFile = log ? log.file : path.join(LOG_DIR, rec.id + '.log');
         if (!log) {
