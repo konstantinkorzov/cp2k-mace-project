@@ -61,13 +61,17 @@ Next, in order:
       6, was assembled as block 8 with `base` = block 6 after node B wrote
       block 7 from the same prefix (block 8: prev 99d5897b, base 48b5801c,
       template 8112b40b). `verify_chain` on 10 blocks: ok, no problems.
-- [ ] Live stand, part 2c (open): an equal-height sibling reorg on an
-      isolated pair; the quota refusal once the floor returns to 2 with one
-      slot left. The quota is not reachable today: at height 10 the schedule
-      moved the floor to 3 while n=2 stood at 9/10, and the first size's
-      quota (10) equals the epoch length (10 blocks), so the 11th n=2 needs
-      an epoch with no +1/+2 roll; the refusal path is covered by
-      `test_v301_stand`/`test_v301_service`.
+- [x] Live stand, part 2c (2026-12-13): sibling reorg of a template chain.
+      A real fork at height 11 existed between the live node A (11 =
+      9b28952a, then 12..13) and node F on a copy of B's chain (11 =
+      77119a78), common prefix 10. F was peered to A: ancestor 10, the
+      branch was heavier (work 81 vs 27), F rolled its block 11 back to
+      `orphan/000011_Cu_3.zip`, adopted A's 11..13 and `verify_chain` is
+      clean. The live node was only read; the same run also caught the two
+      reorg defects fixed in 872fab5 (branch base window, busy slot blamed
+      as a peer lie). The quota refusal stays the only stand item never seen
+      live: at height 10 the floor moved to 3 with n=2 at 9/10, and the
+      first size's quota (10) equals the epoch length (10 blocks).
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):
@@ -82,15 +86,13 @@ Live stand findings (2026-12-13):
    Tests: `test_v301_client` 25, `test_v301_runner` 13, `test_v301_http`
    19, `test_v301_route` 11. Live check: block 5 was built by node B from a
    template issued by the live node A while A was down (stand 2a above).
-2. tpl1 went silent for 19 min after the guard cancelled the n=4 run
-   (16:18-16:37 UTC); the master had been restarted at 15:39. No log
-   line, no CP2K, low CPU, a live socket. A freshly started worker works
-   at once, and killing CP2K on a fresh session made it fetch a new
-   template at once - the stall is tied to the session the master had
-   lost. Re-registration now exists (`ensure`/`on_auth`, 401 from the
-   template routes), but the template loop still logs no non-ok fetch
-   answer, so a silent cycle remains hard to diagnose. Remaining: log the
-   answer of a failed fetch and re-check this scenario live.
+2. [x] Root cause found and fixed (943fbf4): `/heartbeat` answers 200 with
+   `{"status": "unknown"}`, but the worker only treated 400/403 as a lost
+   session, so after a master restart it kept a stale session forever and
+   every state upload failed with 400. `session_lost()` now reads the body;
+   the heartbeat drops the session and `ensure_sessions` registers again.
+   Seen live: the kept result was delivered right after the fix. Remaining:
+   log a non-ok fetch answer, so a silent cycle is diagnosable.
 3. The cost of one size is draw-dependent: one stretched Cu4 draw ran
    at 62 s per step with no other CP2K on the node and was killed at
    `DEADLINE_SEC = 2700` with conv 6.4e-6 at step 35, while the next
@@ -100,12 +102,12 @@ Live stand findings (2026-12-13):
    though the same size sometimes finishes in ten minutes. Decide:
    raise the deadline (an implementation constant, not consensus),
    make it size/step-aware, or accept the loss.
-4. A master verification blocks its HTTP API for its duration: during a
-   2-3 minute CP2K verification, `/chain/height` answered after the timeout
-   and the peer's push timed out, so the peer quarantined the node for
-   300 s. In a network of many nodes this looks like a dead peer. The
-   acceptance verification should leave the event loop free (a thread pool
-   or a process), or the API should stay responsive while a slot runs.
+4. [x] Fixed (9e1b159): the template routes read the body with `await` and
+   then ran the service (CP2K, minutes) on the event loop, so every other
+   route froze - peers timed out and quarantined the node for 300 s. The
+   service calls now run in an executor, and TemplateService has one lock
+   over offers/reservations/queue; a test pins that the acceptance does not
+   run on the event loop thread.
 
 ### 0.1. Длинный простой цепи: время блока подтягивать постепенно (фикс реализации, НЕ консенсуса)
 

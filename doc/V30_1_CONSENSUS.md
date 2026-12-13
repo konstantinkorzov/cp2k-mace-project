@@ -172,10 +172,11 @@ Known gaps, in order:
 1. The live two-node stand has synced/re-verified the chain, delivered a
    result across masters (a template issued by node A, computed on node B,
    assembled into block 5 and re-verified by A's own CP2K), refused a
-   duplicate structure before CP2K, and assembled a result whose base was
-   one block behind the head (block 8: base 6, prev 7). Still offline-only:
-   an equal-height sibling reorg and a quota refusal (the first size's quota
-   equals the epoch length, so it needs an all-floor epoch; TODO 0, 2c).
+   duplicate structure before CP2K, assembled a result whose base was one
+   block behind the head (block 8: base 6, prev 7), and reorged a real fork
+   at height 11 (node F rolled its own block 11 back to orphan/ and adopted
+   A's branch, verify_chain clean). Still offline-only: a quota refusal (the
+   first size's quota equals the epoch length; TODO 0, 2c).
 2. A size-4 draw can be much more expensive than another: one exceeded
    `DEADLINE_SEC` with conv 6.4e-6 after 45 minutes, the next finished at
    19 s per step. The deadline is implementation, not consensus (TODO 0,
