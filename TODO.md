@@ -54,8 +54,20 @@ Next, in order:
       restart A synced block 5 and re-verified it with its own CP2K 2026.2
       ("[Verify] block 5: DFT verified"). Chain: height 5, head e922ed67,
       no rollback. The live tpl1 was restarted on the new code afterwards.
-- [ ] Live stand, part 2b (open): duplicate and quota refusals and a
-      sibling reorg are still offline-only.
+- [x] Live stand, part 2b (2026-12-13): duplicate refused live - block 6's
+      structure resubmitted through a registered probe worker: `code 4034`,
+      "n=2 is the structure already known", no CP2K run. A new block does
+      not kill the work: tpl1's n=4 result, computed while the head was block
+      6, was assembled as block 8 with `base` = block 6 after node B wrote
+      block 7 from the same prefix (block 8: prev 99d5897b, base 48b5801c,
+      template 8112b40b). `verify_chain` on 10 blocks: ok, no problems.
+- [ ] Live stand, part 2c (open): an equal-height sibling reorg on an
+      isolated pair; the quota refusal once the floor returns to 2 with one
+      slot left. The quota is not reachable today: at height 10 the schedule
+      moved the floor to 3 while n=2 stood at 9/10, and the first size's
+      quota (10) equals the epoch length (10 blocks), so the 11th n=2 needs
+      an epoch with no +1/+2 roll; the refusal path is covered by
+      `test_v301_stand`/`test_v301_service`.
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):
@@ -88,6 +100,12 @@ Live stand findings (2026-12-13):
    though the same size sometimes finishes in ten minutes. Decide:
    raise the deadline (an implementation constant, not consensus),
    make it size/step-aware, or accept the loss.
+4. A master verification blocks its HTTP API for its duration: during a
+   2-3 minute CP2K verification, `/chain/height` answered after the timeout
+   and the peer's push timed out, so the peer quarantined the node for
+   300 s. In a network of many nodes this looks like a dead peer. The
+   acceptance verification should leave the event loop free (a thread pool
+   or a process), or the API should stay responsive while a slot runs.
 
 ### 0.1. Длинный простой цепи: время блока подтягивать постепенно (фикс реализации, НЕ консенсуса)
 
