@@ -169,10 +169,11 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
 
 Known gaps, in order:
 
-1. The live two-node stand is half done: an independent node syncs the chain
-   and re-verifies template blocks with its own CP2K (2024.3 against the live
-   node's 2026.2), but duplicate/quota refusals, outbox delivery across
-   masters and a sibling reorg are still offline-only (TODO 0, findings).
+1. The live two-node stand has synced/re-verified the chain and delivered a
+   result across masters (a template issued by node A was computed on node B
+   and assembled into block 5, which A then re-verified with its own CP2K),
+   but duplicate/quota refusals and a sibling reorg are still offline-only
+   (TODO 0, stand 2b).
 2. A size-4 draw can be much more expensive than another: one exceeded
    `DEADLINE_SEC` with conv 6.4e-6 after 45 minutes, the next finished at
    19 s per step. The deadline is implementation, not consensus (TODO 0,

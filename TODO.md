@@ -46,9 +46,16 @@ Next, in order:
       DFT verified`), no rollback. A second worker in netB reached the
       live master over the docker bridge and computed an offered
       template. Live chain: height 4, head d3e8ba6c.
-- [ ] Live stand, part 2 (open): the outbox mechanism is fixed (finding 1
-      below), so the cross-master delivery can be re-run live; duplicate and
-      quota refusals and a sibling reorg are still offline-only.
+- [x] Live stand, part 2a (2026-12-13): cross-master delivery without
+      recomputation. Worker tpl2 in netB registered with both masters
+      (worker_3 on A, worker_1 on B), took a template from the live node A
+      (base block 4), A was stopped for the run, the result was uploaded to
+      B and B assembled block 5 (Verdict PASS, CP2K 2024.3); after the
+      restart A synced block 5 and re-verified it with its own CP2K 2026.2
+      ("[Verify] block 5: DFT verified"). Chain: height 5, head e922ed67,
+      no rollback. The live tpl1 was restarted on the new code afterwards.
+- [ ] Live stand, part 2b (open): duplicate and quota refusals and a
+      sibling reorg are still offline-only.
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):
@@ -61,8 +68,8 @@ Live stand findings (2026-12-13):
    a 401 from the template routes - keeps the result, and `ensure`/`on_auth`
    register again on the next cycle instead of dropping paid-for work.
    Tests: `test_v301_client` 25, `test_v301_runner` 13, `test_v301_http`
-   19, `test_v301_route` 11. Live cross-master delivery is to be re-run now
-   that the mechanism exists.
+   19, `test_v301_route` 11. Live check: block 5 was built by node B from a
+   template issued by the live node A while A was down (stand 2a above).
 2. tpl1 went silent for 19 min after the guard cancelled the n=4 run
    (16:18-16:37 UTC); the master had been restarted at 15:39. No log
    line, no CP2K, low CPU, a live socket. A freshly started worker works
