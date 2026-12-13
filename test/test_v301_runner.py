@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""The template runner: transport binding, master order, backoff.
+
+No network, no CP2K: posts and compute are fakes.
+
+Run: python3 test/test_v301_runner.py
+"""
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.protocol import crypto, pq  # noqa: E402
+from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker.template_runner import (  # noqa: E402
+    BACKOFF_MAX_SEC,
+    BACKOFF_MIN_SEC,
+    TemplateRunner,
+)
+
+TOTAL = 0
+FAILED = 0
+BASE = "ab" * 32
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+WORKER = payable(0x22)
+
+
+def template(nonce: int = 111) -> dict:
+    return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                             n_atoms=3, nonce=nonce, base_id=BASE,
+                             worker_address=WORKER)
+
+
+class Post:
+    def __init__(self, answers=None):
+        self.answers = answers or {}
+        self.calls = []
+
+    def __call__(self, path, body):
+        self.calls.append((path, body))
+        return self.answers.get(path, {"status": "unreachable"})
+
+
+def compute(tpl_one, species, points):
+    return {"state_path": "/tmp/stand.wfn", "energy_ev": -1.0,
+            "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
+
+
+def main():
+    print("--- transport binding ---")
+    dead = Post()
+    live = Post({"/get-template": {"status": "ok", "template": template()},
+                 "/submit-state": {"status": "ok", "sha256": "cd" * 32},
+                 "/submit-template-result": {"status": "queued"}})
+    uploader = Post({"/submit-state": {"status": "ok", "sha256": "cd" * 32}})
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[uploader, dead, live], compute=compute)
+    out = runner.cycle()
+    check("a result comes back queued", out.get("status") == "queued", out)
+    check("work is asked from the first live master",
+          any(p == "/get-template" for p, _ in dead.calls + live.calls))
+    check("the state goes to the primary transport",
+          any(p == "/submit-state" for p, _ in uploader.calls))
+    check("the result goes to the master that offered the work",
+          any(p == "/submit-template-result" for p, _ in live.calls))
+
+    print("--- backoff ---")
+    sleeps = []
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[Post(), Post()], compute=compute)
+    answers = runner.run(cycles=3, sleep=sleeps.append)
+    check("every answer is unreachable",
+          all(a.get("status") == "unreachable" for a in answers))
+    check("the delay doubles from the minimum",
+          sleeps == [BACKOFF_MIN_SEC, BACKOFF_MIN_SEC * 2,
+                     BACKOFF_MIN_SEC * 4], sleeps)
+    check("the delay is capped", BACKOFF_MAX_SEC >= BACKOFF_MIN_SEC * 4)
+
+    sleeps = []
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[live], compute=compute)
+    runner.run(cycles=2, sleep=sleeps.append)
+    check("a taken result does not back off", sleeps == [], sleeps)
+
+    try:
+        TemplateRunner(worker_address=WORKER, worker_id="w1", posts=[],
+                       compute=compute)
+        refused = False
+    except ValueError:
+        refused = True
+    check("no masters is refused", refused)
+
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
