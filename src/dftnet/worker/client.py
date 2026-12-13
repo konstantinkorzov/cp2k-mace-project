@@ -171,6 +171,20 @@ def register_with_retry(reg_urls, name: str, pubkey_hash: str, public_key: str,
             sys.exit(0)
 
 
+def register_once(base_url: str, name: str, pubkey_hash: str,
+                  public_key: str, wallet=None) -> dict | None:
+    """One registration with one master (raises when it cannot be reached).
+
+    The template worker registers with EVERY master it knows: one master's
+    worker_id/session proves nothing to another, and a finished result may be
+    delivered to any master that has the template's base. Reporting and
+    skipping a dead master is the caller's business - this module only talks
+    to one master and must not mix the sink into its print-based CLI output.
+    """
+    reg_url = str(base_url).rstrip("/") + "/register-worker"
+    return _register_once(reg_url, name, pubkey_hash, public_key, wallet)
+
+
 def _check_reward_in_chain(url: str, height, address: str, logger):
     """(paid, payees) for block `height`: coins to `address`, and to whom at all.
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """v30.1 worker client: template -> draw -> result -> outbox, offline.
 
-compute/upload/submit are fakes; this covers the protocol and the promise that
-a finished result is not recomputed when the master is busy or unreachable.
+compute/upload/submit are fakes; this covers the protocol, the promise that a
+finished result is not recomputed when a master is busy, unreachable or has
+lost the session, and the cross-master delivery: each master gets its own
+state upload, a kept result is uploaded again on the next cycle.
 
 Run: python3 test/test_v301_client.py
 """
@@ -54,10 +56,12 @@ def make(nonce: int = 101) -> dict:
 class Harness:
     """Fakes and counters for one client run."""
 
-    def __init__(self, template: dict, answer=None, state_sha="ab" * 32):
+    def __init__(self, template: dict, answer=None, state_sha="ab" * 32,
+                 state_path="/tmp/x.wfn"):
         self.template = template
         self.answer = answer or {"status": "queued"}
         self.state_sha = state_sha
+        self.state_path = state_path
         self.fetched = 0
         self.computed = []
         self.uploaded = []
@@ -69,7 +73,7 @@ class Harness:
 
     def compute(self, template, species, points):
         self.computed.append((template, species, points))
-        return {"state_path": "/tmp/x.wfn", "energy_ev": -2.0,
+        return {"state_path": self.state_path, "energy_ev": -2.0,
                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
 
     def upload_state(self, path):
@@ -85,7 +89,8 @@ class Harness:
 
     def client(self, outbox=None):
         return TemplateClient(worker_address=WORKER, fetch=self.fetch,
-                              compute=self.compute, upload_state=self.upload_state,
+                              compute=self.compute,
+                              upload_state=self.upload_state,
                               submit=self.submit, outbox=outbox)
 
 
@@ -101,9 +106,13 @@ def main():
 
 
 def run(tmp):
+    state = os.path.join(tmp, "state.wfn")
+    with open(state, "wb") as f:
+        f.write(b"v301-state" * 8)
+
     print("--- the worker client ---")
     template = make()
-    h = Harness(template)
+    h = Harness(template, state_path=state)
     out = h.client().run_once()
     check("a template becomes a submitted result", out.get("status") == "queued")
     check("the geometry is the draw of the template",
@@ -116,14 +125,17 @@ def run(tmp):
           h.submitted[0]["state_sha256"] == "ab" * 32)
     check("the client asks for work by its payout address",
           h.fetched == 1)
+    check("the record keeps the local state path",
+          h.submitted[0].get("state_path") == state, h.submitted[0])
 
     bad = dict(template, worker_address="nope")
-    h = Harness(bad)
+    h = Harness(bad, state_path=state)
     out = h.client().run_once()
     check("a bad template is refused before CP2K",
           out.get("status") == "bad_template" and not h.computed)
 
-    h = Harness(template, answer={"status": "busy", "reason": "syncing"})
+    h = Harness(template, answer={"status": "busy", "reason": "syncing"},
+                state_path=state)
     box = Outbox(os.path.join(tmp, "outbox.json"))
     client = h.client(box)
     out = client.run_once()
@@ -134,8 +146,10 @@ def run(tmp):
     check("the next cycle delivers it without a new CP2K run",
           out.get("status") == "queued" and len(h.computed) == 1
           and len(box) == 0 and h.fetched == 1, (out, len(h.computed)))
+    check("it uploaded the state again before the retry",
+          len(h.uploaded) == 2, h.uploaded)
 
-    h = Harness(template)
+    h = Harness(template, state_path=state)
     box = Outbox(os.path.join(tmp, "outbox2.json"))
     os.makedirs(os.path.dirname(box.path), exist_ok=True)
     client = h.client(box)
@@ -145,21 +159,46 @@ def run(tmp):
           len(box) == 1 and len(h.computed) == 1)
     again = Outbox(box.path)
     check("the outbox survives a restart", len(again) == 1)
+    check("the restarted outbox still knows the local state",
+          again.items()[0].get("state_path") == state)
 
-    h.answer = {"status": "rejected", "reason": "stale base", "code": 4031}
+    h = Harness(template, answer={"status": "rejected", "reason": "stale base",
+                                  "code": 4031}, state_path=state)
     out = h.client().run_once()
     check("a refusal for good is not kept",
           out.get("status") == "rejected" and len(h.client().outbox) == 0)
 
-    h = Harness(template, answer={"status": "duplicate", "code": 4034})
+    h = Harness(template, answer={"status": "duplicate", "code": 4034},
+                state_path=state)
     out = h.client().run_once()
     check("a duplicate is settled, not retried",
           out.get("status") == "duplicate" and len(h.client().outbox) == 0)
 
-    h = Harness(template, state_sha="short")
-    out = h.client().run_once()
-    check("a state that was not stored is a failed run",
-          out.get("status") == "failed" and not h.submitted)
+    h = Harness(template, state_sha="short", state_path=state)
+    client = h.client()
+    out = client.run_once()
+    check("a state that was not stored keeps the result",
+          out.get("status") == "unreachable" and not h.submitted
+          and len(client.outbox) == 1)
+
+    h = Harness(template, answer={"status": "auth", "reason": "session gone"},
+                state_path=state)
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state, submit=h.submit,
+                            masters=["http://m1:8000"])
+    out = client.run_once()
+    check("a lost session keeps the result and names the master",
+          out.get("status") == "auth" and len(client.outbox) == 1
+          and out.get("master") == "http://m1:8000", out)
+
+    print("--- a lost local state is not recomputed ---")
+    h = Harness(template, state_path=os.path.join(tmp, "gone.wfn"))
+    client = h.client()
+    out = client.run_once()
+    check("a missing state drops the result instead of a second CP2K run",
+          out.get("status") == "failed" and len(h.computed) == 1
+          and not h.submitted and len(client.outbox) == 0, (out, h.computed))
 
     print("--- the result follows its base to another master ---")
     calls = []
@@ -168,18 +207,40 @@ def run(tmp):
         calls.append("down")
         return {"status": "unreachable"}
 
-    h = Harness(template, answer={"status": "queued"})
+    h = Harness(template, answer={"status": "queued"}, state_path=state)
+    uploads = [lambda p: "ef" * 32, lambda p: "cd" * 32]
     client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
-                            compute=h.compute, upload_state=h.upload_state,
-                            submit=[down, h.submit])
+                            compute=h.compute, upload_state=uploads,
+                            submit=[down, h.submit],
+                            masters=["http://m1:8000", "http://m2:8000"])
     out = client.run_once()
     check("an unreachable master is skipped for the next",
           out.get("status") == "queued" and calls == ["down"]
           and len(client.outbox) == 0, (out, calls))
+    check("the second master got its own upload and its own hash",
+          h.submitted and h.submitted[0]["state_sha256"] == "cd" * 32,
+          h.submitted)
 
-    h = Harness(template, answer={"status": "queued"})
+    h = Harness(template, answer={"status": "queued"}, state_path=state)
+    calls_upload = []
+
+    def no_upload(path):
+        calls_upload.append("bad")
+        return ""
+
     client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
-                            compute=h.compute, upload_state=h.upload_state,
+                            compute=h.compute,
+                            upload_state=[no_upload, h.upload_state],
+                            submit=[h.submit, h.submit])
+    out = client.run_once()
+    check("a master whose upload did not land is skipped",
+          out.get("status") == "queued" and calls_upload == ["bad"]
+          and len(h.submitted) == 1, (out, calls_upload, h.submitted))
+
+    h = Harness(template, answer={"status": "queued"}, state_path=state)
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state,
                             submit=[lambda r: {"status": "busy"}, h.submit])
     out = client.run_once()
     check("a busy master is skipped too", out.get("status") == "queued")
@@ -187,7 +248,7 @@ def run(tmp):
     def raises(record):
         raise OSError("no route")
 
-    h = Harness(template)
+    h = Harness(template, state_path=state)
     client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
                             compute=h.compute, upload_state=h.upload_state,
                             submit=[raises])
@@ -195,7 +256,7 @@ def run(tmp):
     check("a transport error keeps the result",
           out.get("status") == "unreachable" and len(client.outbox) == 1)
 
-    h = Harness(template)
+    h = Harness(template, state_path=state)
     client = TemplateClient(
         worker_address=WORKER,
         fetch=[lambda a: {"status": "busy"}, h.fetch],
@@ -203,6 +264,15 @@ def run(tmp):
     out = client.run_once()
     check("a busy master is skipped when asking for work",
           out.get("status") == "queued" and h.fetched == 1)
+
+    print("--- an old outbox record without a state file ---")
+    box = Outbox(os.path.join(tmp, "legacy.json"))
+    box.add({"template": template, "geometry": [[0, 0, 0]], "species": ["Cu"],
+             "state_sha256": "ab" * 32})
+    out = Harness(template, answer={"status": "queued"},
+                  state_path=state).client(box).run_once()
+    check("a legacy record is still delivered with its hash",
+          out.get("status") == "queued" and len(box) == 0)
 
 
 if __name__ == "__main__":

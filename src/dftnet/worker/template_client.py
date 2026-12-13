@@ -3,8 +3,13 @@
 The worker never watches the chain head: its work is bound to the template
 hash (and the template's base), so a new block does not invalidate a running
 CP2K job. A finished result lives in a persistent outbox until a master takes
-it; busy and unreachable answers keep it for the next cycle instead of paying
-for the computation again.
+it; busy, unreachable and auth-failed answers keep it for the next cycle
+instead of paying for the computation again.
+
+A result follows its base to another master WITHOUT a second run: the worker
+keeps its state file and uploads it to the master that is about to answer.
+Each master stores states under its own ticket and session, and a master that
+never saw the file cannot verify the result - so the upload is per master too.
 
 The transport is injected: fetch/template, upload_state and submit are plain
 callables returning dicts (the HTTP client maps its exceptions to
@@ -17,6 +22,10 @@ import os
 from ..core import log
 from ..protocol import geometry_v301
 from ..protocol import template as job
+
+SETTLED = ("queued", "duplicate")
+# Answers that keep the result: another cycle (and another master) may take it.
+KEEP = ("unreachable", "busy", "auth")
 
 
 class Outbox:
@@ -31,6 +40,7 @@ class Outbox:
         self._load()
 
     def __len__(self) -> int:
+        """How many results are kept."""
         return len(self._items)
 
     def items(self) -> list[dict]:
@@ -54,6 +64,7 @@ class Outbox:
         return item
 
     def _save(self) -> None:
+        """Write the outbox atomically; a failure is logged, not raised."""
         path = self.path
         if not path:
             return
@@ -62,13 +73,15 @@ class Outbox:
         try:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+                json.dump(payload, f, ensure_ascii=False,
+                          separators=(",", ":"))
             os.replace(tmp, path)
         except OSError as e:
             log.event(f"[Worker] the outbox is not saved: {e}",
                       event="template.outbox_save_failed", level="error")
 
     def _load(self) -> None:
+        """Read the outbox; a broken file is reported and starts empty."""
         path = self.path
         if not path or not os.path.exists(path):
             return
@@ -96,22 +109,25 @@ class TemplateClient:
 
     fetch(worker_address) -> {"status": "ok", "template": T} or a refusal;
     compute(template, species, points) -> {"state_path", "energy_ev", ...};
-    upload_state(state_path) -> sha256 hex; submit(record) -> master answer.
+    upload_state(state_path) -> sha256 hex for the master it is bound to;
+    submit(record) -> master answer.
 
-    fetch and submit may be one callable or a list of masters: a busy or
-    unreachable one is skipped for the next, so a finished result follows its
-    base to another master instead of being recomputed.
+    fetch, submit and upload_state may be single callables or lists aligned
+    with the masters (the order is the preference). busy, unreachable and
+    auth-failed masters are skipped for the next one, so a finished result
+    follows its base to another master instead of being recomputed.
     """
 
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
-                 submit, outbox: Outbox | None = None) -> None:
+                 submit, outbox: Outbox | None = None, masters=None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
         self.fetch = _as_list(fetch)
         self.compute = compute
-        self.upload_state = upload_state
+        self.uploads = _as_list(upload_state)
         self.submit = _as_list(submit)
         self.outbox = outbox if outbox is not None else Outbox()
+        self.masters = [str(m).rstrip("/") for m in (masters or [])]
 
     def deliver(self) -> dict:
         """Try every kept result once; returns the last answer."""
@@ -119,8 +135,8 @@ class TemplateClient:
         for record in self.outbox.items():
             answer = self._submit(record)
             last = answer
-            if answer.get("status") in ("unreachable", "busy"):
-                break           # the next kept result waits for the same master
+            if answer.get("status") in KEEP:
+                break       # the next kept result waits for the same masters
         return last
 
     def run_once(self) -> dict:
@@ -144,54 +160,119 @@ class TemplateClient:
         state_path = made.get("state_path")
         if not state_path:
             return {"status": "failed", "reason": "the run produced no state"}
-        sha = self.upload_state(state_path)
-        if not isinstance(sha, str) or len(sha) != 64:
-            return {"status": "failed", "reason": "the state was not stored"}
+        # The state hash is minted by the upload of the master that answers:
+        # the record keeps the local file, so the next cycle re-uploads it
+        # instead of paying for CP2K again.
         record = {"template": template, "geometry": points.tolist(),
-                  "species": species, "state_sha256": sha,
+                  "species": species, "state_path": str(state_path),
                   "energy_ev": made.get("energy_ev"),
                   "forces_ev_ang": made.get("forces_ev_ang"),
                   "e_isolated_atom": made.get("e_isolated_atom")}
         return self._submit(record)
 
+    def _master(self, index: int) -> str:
+        """A readable name of the index-th master (logs, re-registration)."""
+        if index < len(self.masters):
+            return self.masters[index]
+        return f"master-{index + 1}"
+
+    def _upload_for(self, index: int):
+        """The upload bound to the index-th master (None - no target)."""
+        if not self.uploads:
+            return None
+        if index < len(self.uploads):
+            return self.uploads[index]
+        return self.uploads[0]
+
+    def _call(self, call, arg) -> dict:
+        """One transport call; an exception is an answer, not a crash."""
+        try:
+            answer = call(arg) or {}
+        except (OSError, TimeoutError, RuntimeError) as e:
+            return {"status": "unreachable", "reason": str(e)}
+        return answer if isinstance(answer, dict) else {
+            "status": "rejected", "reason": "the master answered no object"}
+
     def _ask(self, callables, arg) -> dict:
-        """First master that answers anything other than busy/unreachable."""
+        """First master that answers anything other than keep-worthy answers."""
         last: dict = {"status": "unreachable"}
-        for call in callables:
-            try:
-                answer = call(arg) or {}
-            except (OSError, TimeoutError, RuntimeError) as e:
-                last = {"status": "unreachable", "reason": str(e)}
-                continue
-            last = answer
-            if answer.get("status") not in ("unreachable", "busy"):
+        for index, call in enumerate(callables):
+            answer = self._call(call, arg)
+            if answer.get("status") not in KEEP:
                 return answer
+            last = dict(answer, master=self._master(index))
         return last
 
+    def _uploaded(self, record: dict, index: int) -> str:
+        """The state hash for this master: upload now, or the legacy one.
+
+        An empty string means the state is not where this master can see it;
+        the caller skips that master instead of submitting a result it would
+        have to reject.
+        """
+        path = record.get("state_path")
+        upload = self._upload_for(index)
+        if path and upload is not None:
+            try:
+                sha = upload(str(path))
+            except (OSError, TimeoutError, RuntimeError) as e:
+                log.event(f"[Worker] the state is not uploaded: {e}",
+                          event="template.state_upload_failed", level="warn")
+                return ""
+            return sha if isinstance(sha, str) and len(sha) == 64 else ""
+        sha = record.get("state_sha256")
+        return sha if isinstance(sha, str) and len(sha) == 64 else ""
+
     def _submit(self, record: dict) -> dict:
-        """Hand one result to a master; keep it unless it is settled."""
+        """Hand one result to the masters in order, each with its own upload.
+
+        The state file is local and content addressed; the storage is per
+        master, so the upload goes to the master that is about to answer. No
+        master is trusted to already have the file, and no second CP2K run is
+        needed to deliver a kept result elsewhere.
+        """
         template_hash = str((record.get("template") or {}).get("template_hash")
                             or "")
-        answer = self._ask(self.submit, record)
-        status = answer.get("status")
-        if status in ("queued", "duplicate"):
+        path = record.get("state_path")
+        if path and not os.path.exists(str(path)):
             self.outbox.pop(template_hash)
-            log.event(f"[Worker] template {template_hash[:12]}... is {status}",
-                      event="template.result_settled", outcome=status)
+            log.event(f"[Worker] template {template_hash[:12]}...: the local "
+                      f"state is gone - dropped", event="template.state_missing",
+                      level="error", path=str(path))
+            return {"status": "failed", "reason": "the local state is gone"}
+        last: dict = {"status": "unreachable"}
+        for index, submit in enumerate(self.submit):
+            master = self._master(index)
+            sha = self._uploaded(record, index)
+            if not sha:
+                last = {"status": "unreachable", "master": master,
+                        "reason": "the state was not uploaded"}
+                continue
+            answer = self._call(submit, dict(record, state_sha256=sha))
+            status = answer.get("status")
+            answer = dict(answer, master=master)
+            if status in SETTLED:
+                self.outbox.pop(template_hash)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"{status}", event="template.result_settled",
+                          outcome=status, master=master)
+                return answer
+            if status in KEEP:
+                last = answer
+                continue
+            # Rejected for good (stale base, duplicate structure, a bad run):
+            # a retry would pay for CP2K again and could never be accepted.
+            self.outbox.pop(template_hash)
+            log.event(f"[Worker] template {template_hash[:12]}... is dropped: "
+                      f"{answer.get('reason')}", event="template.result_dropped",
+                      level="warn", code=answer.get("code"), master=master)
             return answer
-        if status in ("unreachable", "busy"):
-            self.outbox.add(record)
-            log.event(f"[Worker] template {template_hash[:12]}... is kept: "
-                      f"{status}", event="template.result_kept", level="warn",
-                      outcome=status)
-            return answer
-        # Rejected for good (stale base, duplicate structure, a bad run): a
-        # retry would pay for CP2K again and could never be accepted.
-        self.outbox.pop(template_hash)
-        log.event(f"[Worker] template {template_hash[:12]}... is dropped: "
-                  f"{answer.get('reason')}", event="template.result_dropped",
-                  level="warn", code=answer.get("code"))
-        return answer
+        self.outbox.add(record)
+        log.event(f"[Worker] template {template_hash[:12]}... is kept: "
+                  f"{last.get('status')}", event="template.result_kept",
+                  level="warn", outcome=last.get("status"),
+                  reason=last.get("reason"))
+        return last
 
 
 def _as_list(value) -> list:

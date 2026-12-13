@@ -48,6 +48,24 @@ def _disabled() -> HTTPException:
                          detail="template results are not enabled on this master")
 
 
+def _auth_or_401(worker_id: str | None, session: str | None) -> None:
+    """Authenticate; a session failure becomes 401 with an auth status.
+
+    A plain 400/403 would read as a final rejection on the worker side, and a
+    worker must not drop paid-for work because its session went away with a
+    master restart. The client keeps the result and registers again.
+    """
+    if _CTX is None:                     # a route without wiring is disabled
+        raise _disabled()
+    try:
+        _CTX.auth_worker(worker_id, session)
+    except HTTPException as exc:
+        raise HTTPException(status_code=401,
+                            detail={"status": "auth",
+                                    "reason": str(exc.detail),
+                                    "code": exc.status_code}) from exc
+
+
 @app.post("/submit-template-result")
 async def submit_template_result(request: Request,
                                  worker_id: str | None = None,
@@ -61,7 +79,7 @@ async def submit_template_result(request: Request,
     """
     if _CTX is None or not _CTX.enabled:
         raise _disabled()
-    _CTX.auth_worker(worker_id, session)
+    _auth_or_401(worker_id, session)
     _CTX.rate_limit("template", str(worker_id), _CTX.rate_sec)
     raw = await request.body()
     if len(raw) > MAX_BODY_BYTES:
@@ -99,7 +117,7 @@ async def get_template(request: Request, worker_id: str | None = None,
     """
     if _CTX is None or not _CTX.enabled:
         raise _disabled()
-    _CTX.auth_worker(worker_id, session)
+    _auth_or_401(worker_id, session)
     _CTX.rate_limit("template-get", str(worker_id), _CTX.rate_sec)
     raw = await request.body()
     if len(raw) > MAX_BODY_BYTES:

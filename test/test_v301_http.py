@@ -81,6 +81,13 @@ def main():
           th.answer_from_http(200, '{"status": "ok", "template": {}}')
           == {"status": "ok", "template": {}})
     check("a 503 is busy", th.answer_from_http(503, '{}')["status"] == "busy")
+    check("a 401 with an auth detail is an auth answer",
+          th.answer_from_http(
+              401, '{"detail": {"status": "auth", "code": 403}}')
+          == {"status": "auth", "code": 403})
+    check("a 403 is an auth answer, not a rejection",
+          th.answer_from_http(403, '{"detail": "invalid session"}')["status"]
+          == "auth")
     check("a 400 detail dict is a rejection",
           th.answer_from_http(
               400, '{"detail": {"status": "rejected", "code": 4029}}')
@@ -112,6 +119,13 @@ def main():
               seen.get("base") == "http://m:8000"
               and seen.get("session") == "s2" and seen.get("worker") == "w1"
               and seen.get("path") == "/tmp/x.wfn")
+
+        upload3 = th.state_uploader("http://m:8000", lambda: "w9",
+                                    lambda: "s9", logger="L")
+        upload3("/tmp/x.wfn")
+        check("the uploader asks each master for its own worker id",
+              seen.get("worker") == "w9" and seen.get("session") == "s9",
+              seen)
 
         client_mod._upload_state = lambda *a, **k: None
         upload2 = th.state_uploader("http://m:8000", "w1", "s3", logger="L")

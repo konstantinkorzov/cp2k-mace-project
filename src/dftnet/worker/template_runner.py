@@ -3,11 +3,19 @@
 The pieces are already separate: TemplateClient knows the protocol and the
 outbox, template_http knows the wire shapes, `post(path, body)` is the
 transport and `compute(template, species, points)` is the CP2K run. This module
-is the loop that joins them: one client per worker, one entry per master, and
-a backoff that slows down while every master says busy/unreachable.
+is the loop that joins them: one client per worker, one entry per master with
+its own state upload, and a backoff that slows down while every master says
+busy/unreachable.
+
+`ensure` is called before every cycle: the entry point (re)registers with a
+master that has no session - a fresh worker, or a session the heartbeat dropped
+because the master restarted. An `auth` answer also calls `on_auth(master)`, so
+the next cycle registers again instead of retrying a session nobody accepts.
+Neither hook is trusted with money or physics: they only maintain the address
+book and the sessions of this worker.
 
 Nothing here opens a socket or starts CP2K by itself; the entry point passes
-those two callables.
+those callables.
 """
 
 import functools
@@ -22,26 +30,39 @@ BUSY_OR_UNREACHABLE = ("unreachable", "busy")
 
 
 class TemplateRunner:
-    """Bound template client: transport + masters + backoff."""
+    """Bound template client: transport, masters, uploads and backoff."""
 
     def __init__(self, *, worker_address: str, worker_id: str, posts,
-                 compute, outbox: Outbox | None = None,
-                 upload_state=None) -> None:
-        """posts: one callable or a list; upload_state: the streamed upload."""
+                 compute, upload_state=None, outbox: Outbox | None = None,
+                 masters=None, ensure=None, on_auth=None) -> None:
+        """posts: one callable or a list; uploads: one per master or derived.
+
+        upload_state may be one callable or a list aligned with posts (each
+        master stores states itself). Without it the runner derives one upload
+        per post over the same transport. ensure() runs before every cycle and
+        on_auth(master) after an auth answer; both are optional.
+        """
         self.worker_id = str(worker_id)
         self.posts = list(posts) if not callable(posts) else [posts]
         if not self.posts:
             raise ValueError("at least one master transport is required")
+        self.ensure = ensure
+        self.on_auth = on_auth
         self.cfg: dict = {}
         fetches = [self._fetcher(post) for post in self.posts]
         submits = [functools.partial(wire.submit_result, post)
                    for post in self.posts]
-        primary = self.posts[0]
-        upload = upload_state or (lambda path: wire.upload_state(
-            primary, self.worker_id, path))
+        uploads = upload_state
+        if uploads is None:
+            uploads = [functools.partial(wire.upload_state, post,
+                                         self.worker_id)
+                       for post in self.posts]
+        elif callable(uploads):
+            uploads = [uploads]
         self.client = TemplateClient(
             worker_address=worker_address, fetch=fetches, compute=compute,
-            upload_state=upload, submit=submits, outbox=outbox)
+            upload_state=list(uploads), submit=submits, outbox=outbox,
+            masters=masters)
 
     def _fetcher(self, post):
         """fetch(worker_address) that remembers the physics of the offer."""
@@ -54,14 +75,20 @@ class TemplateRunner:
         return fetch
 
     def cycle(self) -> dict:
-        """One step of the client (deliver kept work, else one new result)."""
-        return self.client.run_once()
+        """One step: (re)register if needed, deliver kept work, else compute."""
+        if self.ensure is not None:
+            self.ensure()
+        answer = self.client.run_once()
+        if answer.get("status") == "auth" and self.on_auth is not None:
+            self.on_auth(str(answer.get("master") or ""))
+        return answer
 
     def run(self, *, cycles: int | None = None, sleep=time.sleep) -> list:
         """Run `cycles` steps (None - for ever), backing off while nobody takes.
 
         The backoff is reset by any answer that is not busy/unreachable, so a
         master that is merely syncing costs a few seconds, not the maximum.
+        An auth answer is answered by a re-registration, not by a long wait.
         """
         answers: list = []
         delay = BACKOFF_MIN_SEC

@@ -19,8 +19,10 @@ def answer_from_http(status_code: int, text: str) -> dict:
     """Map one master answer to the client's vocabulary.
 
     200 + object: the answer as is. 503: busy (the client keeps the result and
-    tries the next master). Anything else: rejected, with the route's detail
-    (a dict with reason/code, or a sentence) when there is one.
+    tries the next master). 401/403: auth - the session is gone (a master
+    restart), so the client keeps the result and registers again. Anything
+    else: rejected, with the route's detail (a dict with reason/code, or a
+    sentence) when there is one.
     """
     try:
         parsed = json.loads(text or "")
@@ -31,6 +33,12 @@ def answer_from_http(status_code: int, text: str) -> dict:
     if status_code == 503:
         return {"status": "busy", "reason": "master is busy"}
     detail = parsed.get("detail") if isinstance(parsed, dict) else None
+    if status_code in (401, 403):
+        if isinstance(detail, dict):
+            return dict(detail)
+        return {"status": "auth", "code": int(status_code),
+                "reason": str(detail or text or "HTTP "
+                              + str(status_code))[:300]}
     if isinstance(detail, dict):
         out = dict(detail)
         out.setdefault("status", "rejected")
@@ -86,14 +94,16 @@ def submit_result(post, record: dict) -> dict:
     return _ask(post, "/submit-template-result", body)
 
 
-def state_uploader(base_url: str, worker_id: str, session, logger,
+def state_uploader(base_url: str, worker_id, session, logger,
                    struct_id: str = "template", timeout: int = 1800):
     """`upload_state(path)` over the worker's own streamed upload.
 
     The state must go through the SAME path as a v30 result (a stream plus the
     session/ticket), so this binds worker.client._upload_state instead of
-    re-implementing it. `session` may be a string or a callable (the heartbeat
-    refreshes it). An empty string means the upload did not land.
+    re-implementing it. `session` and `worker_id` may be strings or callables:
+    the heartbeat refreshes the session, and every master issues its own worker
+    id, so the worker builds one uploader per master. An empty string means the
+    upload did not land.
     """
     from .client import _upload_state
 
@@ -101,7 +111,8 @@ def state_uploader(base_url: str, worker_id: str, session, logger,
 
     def upload(path: str) -> str:
         sid = session() if callable(session) else session
-        sha = _upload_state(base, str(sid), str(worker_id), str(struct_id),
+        wid = worker_id() if callable(worker_id) else worker_id
+        sha = _upload_state(base, str(sid), str(wid), str(struct_id),
                             path, logger, timeout=timeout)
         return sha if isinstance(sha, str) and len(sha) == 64 else ""
 
@@ -113,8 +124,8 @@ def upload_state(post, worker_id: str, state_path: str) -> str:
 
     The route streams the file; a real transport streams it too, so `post`
     here receives the path as the body. A refusal is an empty string: the
-    client then reports a failed run instead of submitting a result whose
-    state no master can find.
+    client then keeps the result for the next cycle instead of submitting it
+    to a master that cannot see the state.
     """
     answer = _ask(post, "/submit-state", {"worker_id": str(worker_id),
                                           "path": str(state_path)})

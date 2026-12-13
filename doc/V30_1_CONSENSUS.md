@@ -149,11 +149,14 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
   `verify_block` before publishing.
 - Worker: `worker/template_client.py` (template -> draw -> state -> result),
   a persistent outbox, and delivery to another configured master on
-  busy/unreachable without recomputation; `worker/template_http.py` (wire
-  shapes, only protocol fields leave the node) and `worker/template_runner.py`
-  (transport binding, master order, 5 s -> 300 s backoff). The transport and
-  the CP2K `compute` are injected: the live worker is unchanged until the
-  entry point binds them.
+  busy/unreachable/auth without recomputation: the record keeps the local
+  state file, and every master gets its own upload (its own ticket and
+  session), so a master that never saw the file is never asked for a verdict.
+  `worker/template_http.py` (wire shapes, only protocol fields leave the
+  node) and `worker/template_runner.py` (transport binding, master order,
+  5 s -> 300 s backoff, `ensure`/`on_auth` hooks). The entry point registers
+  with EVERY master: one session per master, and a session refused after a
+  master restart is renewed on the next cycle instead of dropping work.
 - Operations: after a long idle the block time walks toward the wall clock
   (`BLOCK_TIME_CATCH_UP_SEC = 600`, TODO 0.1) so a chain idle for days can be
   continued; the consensus bound (<= 1 day after the previous block) is
@@ -161,19 +164,20 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
   visible and stoppable (the panel scans its own `/proc`).
 - Tests: `test_v301_protocol`, `test_v301_block`, `test_v301_templates`,
   `test_v301_assembly`, `test_v301_service`, `test_v301_route`,
-  `test_v301_client`, `test_v301_stand`.
+  `test_v301_client` (25), `test_v301_runner` (13), `test_v301_http` (19),
+  `test_v301_stand`, `test_v301_novelty`, `test_v301_compute`.
 
 Known gaps, in order:
 
-1. `verify_chain` does not yet reject a chain that repeats a structure: an
-   honest master refuses to build one, but a malicious master could, and peers
-   would accept it. That is emission inflation, not a double spend - the money
-   rules (UTXO, cap, maturity, signatures) are untouched. Closing it needs a
-   fingerprint index for peers; the naive O(N^2) pass is not acceptable at
-   chain scale.
-2. The worker client's transport (HTTP to `/get-template`, `/submit-state`,
-   `/submit-template-result`) and the CP2K `compute` are not wired in the
-   live worker yet; the client is injected, so the live v30 node is unchanged.
-3. No live two-node stand has been run; `enable_templates` stays off until it
-   is.
+1. The live two-node stand is half done: an independent node syncs the chain
+   and re-verifies template blocks with its own CP2K (2024.3 against the live
+   node's 2026.2), but duplicate/quota refusals, outbox delivery across
+   masters and a sibling reorg are still offline-only (TODO 0, findings).
+2. A size-4 draw can be much more expensive than another: one exceeded
+   `DEADLINE_SEC` with conv 6.4e-6 after 45 minutes, the next finished at
+   19 s per step. The deadline is implementation, not consensus (TODO 0,
+   finding 3).
+3. A session lost to a master restart is renewed on the next cycle, but the
+   template loop still does not log a non-ok fetch answer, so a silent cycle
+   is hard to diagnose from the log alone (TODO 0, finding 2).
 

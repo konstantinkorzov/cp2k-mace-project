@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The template runner: transport binding, master order, backoff.
+"""The template runner: transport binding, master order, backoff, sessions.
 
 No network, no CP2K: posts and compute are fakes.
 
@@ -61,8 +61,14 @@ class Post:
         return self.answers.get(path, {"status": "unreachable"})
 
 
+STATE_PATH = "/tmp/stand.wfn"
+
+
 def compute(tpl_one, species, points):
-    return {"state_path": "/tmp/stand.wfn", "energy_ev": -1.0,
+    """A fake CP2K run that leaves a real state file for the upload."""
+    with open(STATE_PATH, "wb") as f:
+        f.write(b"stand-state")
+    return {"state_path": STATE_PATH, "energy_ev": -1.0,
             "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
 
 
@@ -73,19 +79,44 @@ def main():
                                     "cfg": {"element": "Cu"}},
                  "/submit-state": {"status": "ok", "sha256": "cd" * 32},
                  "/submit-template-result": {"status": "queued"}})
-    uploader = Post({"/submit-state": {"status": "ok", "sha256": "cd" * 32}})
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
-                            posts=[uploader, dead, live], compute=compute)
+                            posts=[dead, live], compute=compute)
     out = runner.cycle()
     check("a result comes back queued", out.get("status") == "queued", out)
     check("work is asked from the first live master",
           any(p == "/get-template" for p, _ in dead.calls + live.calls))
     check("the physics of the offer is remembered",
           runner.cfg.get("element") == "Cu", runner.cfg)
-    check("the state goes to the primary transport",
-          any(p == "/submit-state" for p, _ in uploader.calls))
+    check("the state is uploaded to the master that offered the work",
+          any(p == "/submit-state" for p, _ in live.calls), live.calls)
+    check("a master that cannot take the state gets no verdict asked",
+          not any(p == "/submit-template-result" for p, _ in dead.calls),
+          dead.calls)
     check("the result goes to the master that offered the work",
           any(p == "/submit-template-result" for p, _ in live.calls))
+
+    print("--- sessions ---")
+    seen = {"ensure": 0}
+
+    def ensure():
+        seen["ensure"] += 1
+
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[Post()], compute=compute, ensure=ensure)
+    runner.run(cycles=3, sleep=lambda s: None)
+    check("the runner prepares sessions before every cycle",
+          seen["ensure"] == 3, seen)
+
+    forgot = []
+    auth = Post({"/get-template": {"status": "auth", "reason": "session gone"}})
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[auth], compute=compute,
+                            masters=["http://m1:8000"],
+                            on_auth=forgot.append)
+    out = runner.cycle()
+    check("an auth answer asks for a re-registration of that master",
+          out.get("status") == "auth"
+          and forgot == ["http://m1:8000"], (out, forgot))
 
     print("--- backoff ---")
     sleeps = []

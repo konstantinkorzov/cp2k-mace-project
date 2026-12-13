@@ -10,6 +10,7 @@ trusted by the master, which re-checks the block against its own config.
 """
 
 import argparse
+import functools
 import os
 import sys
 import threading
@@ -77,13 +78,65 @@ def main() -> int:
     reg, primary = client.register_with_retry(
         masters, worker_name, reward, public_key, wallet=None,
         retry_delay=args.retry_delay)
+    lock = threading.Lock()
     sessions = {primary: {"worker_id": reg["worker_id"],
                           "session": reg["session"]}}
     worker_id = reg["worker_id"]
     logger = runner.setup_logger(
         worker_id, os.path.join(runner.PROJECT_ROOT, "logs", "workers"))
     logger.info(f"Template worker {worker_id} registered (name={worker_name})")
-    client.start_heartbeat(sessions, threading.Lock(), logger)
+
+    def session_of(master: str) -> dict:
+        """This master's worker_id/session ({} when there is none yet)."""
+        with lock:
+            return dict(sessions.get(master) or {})
+
+    def ensure_sessions() -> None:
+        """Register with every master that has no session (fresh or dropped)."""
+        with lock:
+            missing = [m for m in masters if m not in sessions]
+        for master in missing:
+            try:
+                one = client.register_once(master, worker_name, reward,
+                                           public_key, wallet=None)
+            except Exception as exc:  # noqa: BLE001 - one dead master
+                logger.warning(f"{master}: registration failed: {exc}")
+                continue
+            if not one:
+                continue
+            with lock:
+                sessions[master] = {"worker_id": one["worker_id"],
+                                    "session": one["session"]}
+            logger.info(f"Template worker {one['worker_id']} registered "
+                        f"(name={worker_name}) on {master}")
+
+    def forget_session(master: str) -> None:
+        """Drop a session the master refuses; ensure_sessions renews it."""
+        if not master:
+            return
+        with lock:
+            gone = sessions.pop(master, None)
+        if gone:
+            logger.warning(f"{master}: the session was refused - "
+                           f"re-registering on the next cycle")
+
+    def auth_params(master: str) -> dict:
+        """The credential of exactly this master (none is shared across nodes)."""
+        rec = session_of(master)
+        return {"worker_id": rec.get("worker_id") or "",
+                "session": rec.get("session") or ""}
+
+    def uploader_for(master: str):
+        """The streamed state upload bound to this master's own session."""
+        def wid() -> str:
+            return session_of(master).get("worker_id") or ""
+
+        def sid() -> str:
+            return session_of(master).get("session") or ""
+        return state_uploader(master, wid, sid, logger)
+
+    ensure_sessions()
+    client.start_heartbeat(sessions, lock, logger)
 
     box: dict = {}
 
@@ -98,16 +151,13 @@ def main() -> int:
 
     compute = compute_with_runner(runner.run_task, get_cfg, logger)
     outbox = Outbox(os.path.join(results_root, "templates", "outbox.json"))
-    upload = state_uploader(primary, worker_id,
-                            lambda: sessions[primary]["session"], logger)
-    def auth_params() -> dict:
-        return {"worker_id": worker_id,
-                "session": sessions[primary]["session"]}
-
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
-        posts=[http_post(m, params=auth_params) for m in masters],
-        compute=compute, outbox=outbox, upload_state=upload)
+        posts=[http_post(m, params=functools.partial(auth_params, m))
+               for m in masters],
+        compute=compute, outbox=outbox,
+        upload_state=[uploader_for(m) for m in masters],
+        masters=masters, ensure=ensure_sessions, on_auth=forget_session)
     box["runner"] = template_runner
     logger.info(f"Template loop: {len(masters)} master(s); outbox {outbox.path}")
     try:

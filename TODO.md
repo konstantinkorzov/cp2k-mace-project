@@ -46,27 +46,32 @@ Next, in order:
       DFT verified`), no rollback. A second worker in netB reached the
       live master over the docker bridge and computed an offered
       template. Live chain: height 4, head d3e8ba6c.
-- [ ] Live stand, part 2 (open): blocked on the findings below -
-      duplicate and quota refusals, outbox delivery across masters,
-      sibling reorg.
+- [ ] Live stand, part 2 (open): the outbox mechanism is fixed (finding 1
+      below), so the cross-master delivery can be re-run live; duplicate and
+      quota refusals and a sibling reorg are still offline-only.
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):
 
-1. Outbox delivery to another master cannot work yet: the state
-   uploader is pinned to the primary master (`state_uploader(primary,
-   ...)` in `src/worker/template_worker.py`) and a kept result carries
-   only `state_sha256`. A second master has no `.wfn` to verify, so it
-   rejects the result. Need: a ticket/upload aimed at the master that
-   will accept, and/or the local state path kept in the outbox record
-   so a retry re-uploads instead of recomputing.
+1. [x] Outbox delivery to another master (2026-12-13): the entry point
+   registers with EVERY master (one worker_id/session per master), every
+   master gets its own state upload (`state_uploader` per master), and the
+   outbox record keeps the local state path, so a kept result is uploaded
+   and delivered elsewhere without a second CP2K run. A refused session -
+   a 401 from the template routes - keeps the result, and `ensure`/`on_auth`
+   register again on the next cycle instead of dropping paid-for work.
+   Tests: `test_v301_client` 25, `test_v301_runner` 13, `test_v301_http`
+   19, `test_v301_route` 11. Live cross-master delivery is to be re-run now
+   that the mechanism exists.
 2. tpl1 went silent for 19 min after the guard cancelled the n=4 run
    (16:18-16:37 UTC); the master had been restarted at 15:39. No log
    line, no CP2K, low CPU, a live socket. A freshly started worker works
-   at once. The template loop logs neither a non-ok fetch answer nor a
-   re-registration; the heartbeat drops an invalid session, and then
-   `auth_params()` would raise on the next request. Need: log non-ok
-   answers and re-register on 400/403 like the v30 worker.
+   at once, and killing CP2K on a fresh session made it fetch a new
+   template at once - the stall is tied to the session the master had
+   lost. Re-registration now exists (`ensure`/`on_auth`, 401 from the
+   template routes), but the template loop still logs no non-ok fetch
+   answer, so a silent cycle remains hard to diagnose. Remaining: log the
+   answer of a failed fetch and re-check this scenario live.
 3. The cost of one size is draw-dependent: one stretched Cu4 draw ran
    at 62 s per step with no other CP2K on the node and was killed at
    `DEADLINE_SEC = 2700` with conv 6.4e-6 at step 35, while the next

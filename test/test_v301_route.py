@@ -60,10 +60,11 @@ class FakeService:
         return self.answer
 
 
-def wire(enabled: bool, service: FakeService, seen: dict):
+def wire(enabled: bool, service: FakeService, seen: dict, auth=None):
     template_routes.use(template_routes.TemplateContext(
         service=service, enabled=enabled,
-        auth_worker=lambda w, s: seen.update({"worker": w, "session": s}),
+        auth_worker=auth or (lambda w, s: seen.update({"worker": w,
+                                                       "session": s})),
         rate_limit=lambda kind, key, sec: seen.update({"rate": (kind, key, sec)}),
         rate_sec=1.0,
         http_error=lambda code, detail: HTTPException(status_code=code,
@@ -137,6 +138,17 @@ def main():
     check("the template offer answers with a template",
           got == "cd" * 32)
     check("the offer carries cfg", answer.get("cfg", {}).get("element") == "Cu")
+
+    def refuse(w, s):
+        raise HTTPException(status_code=403, detail="invalid session")
+
+    wire(True, service, seen, auth=refuse)
+    service.calls.clear()
+    _, err = call(body, worker_id="w1", session="old")
+    check("a refused session answers 401 with an auth status",
+          err is not None and err.status_code == 401
+          and isinstance(err.detail, dict)
+          and err.detail.get("status") == "auth" and not service.calls, err)
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
