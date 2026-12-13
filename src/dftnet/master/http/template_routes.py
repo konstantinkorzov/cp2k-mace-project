@@ -9,6 +9,8 @@ built by the task path, and an unasked-for second acceptance path would be a
 new attack surface for no gain.
 """
 
+import asyncio
+import functools
 import json
 
 from fastapi import HTTPException, Request
@@ -40,6 +42,17 @@ def use(ctx: TemplateContext) -> None:
     """Bind the routes to the master (called from main at import)."""
     global _CTX
     _CTX = ctx
+
+
+async def _in_thread(call, *args):
+    """Run one blocking service call off the event loop (CP2K is inside).
+
+    The acceptance runs CP2K for minutes; on the event loop it froze every
+    other route, so peers timed out and quarantined the node (2026-12-13).
+    The service serializes its own state with its own lock.
+    """
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, functools.partial(call, *args))
 
 
 def _disabled() -> HTTPException:
@@ -88,7 +101,7 @@ async def submit_template_result(request: Request,
         body = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise _CTX.http_error(400, "the body is not JSON")
-    out = _CTX.service.accept(body, str(worker_id))
+    out = await _in_thread(_CTX.service.accept, body, str(worker_id))
     status = out.get("status")
     if status == "queued":
         return {"status": "queued",
@@ -128,7 +141,8 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _CTX.http_error(400, "the body is not JSON")
     if not isinstance(body, dict):
         raise _CTX.http_error(400, "the body is not an object")
-    out = _CTX.service.issue(str(body.get("worker_address") or ""))
+    out = await _in_thread(_CTX.service.issue,
+                           str(body.get("worker_address") or ""))
     if out.get("status") == "ok":
         return {"status": "ok", "template": out["template"],
                 "cfg": out.get("cfg") or {}}

@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
@@ -149,6 +150,20 @@ def main():
           err is not None and err.status_code == 401
           and isinstance(err.detail, dict)
           and err.detail.get("status") == "auth" and not service.calls, err)
+
+    print("--- the acceptance runs off the event loop ---")
+    threads = []
+
+    def accept_thread(body_bytes, worker_id):
+        threads.append(threading.current_thread())
+        return {"status": "queued"}
+
+    service.accept = accept_thread
+    wire(True, service, seen)
+    asyncio.run(template_routes.submit_template_result(
+        FakeRequest(body), worker_id="w1", session="s1"))
+    check("the master's acceptance does not run on the event loop thread",
+          bool(threads) and threads[0] is not threading.main_thread(), threads)
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

@@ -14,6 +14,7 @@ Security boundaries kept here:
 
 import os
 import secrets
+import threading
 import time
 
 from ..core import log
@@ -51,6 +52,10 @@ class TemplateService:
         # slot until the result arrives or the offer expires.
         self._issued: dict[str, dict] = {}
         self._reserved: dict[int, int] = {}
+        # One lock for the offers, the reservations and the queue: the routes
+        # run issue/accept in a thread pool (the master's CP2K must not block
+        # the event loop), so two requests can now arrive at the same time.
+        self._lock = threading.RLock()
 
     def _multiplicity(self, n_atoms: int) -> int:
         """The consensus multiplicity of this size (the caller's rule)."""
@@ -60,8 +65,9 @@ class TemplateService:
 
     def reservations(self) -> dict:
         """Live reservations {n_atoms: held slots}, expired offers dropped."""
-        self._prune()
-        return dict(self._reserved)
+        with self._lock:
+            self._prune()
+            return dict(self._reserved)
 
     def task_cfg(self) -> dict:
         """Physics a worker needs to run the draw (NOT part of the hash).
@@ -104,6 +110,11 @@ class TemplateService:
             self._reserved.pop(n, None)
 
     def issue(self, worker_address: str, roll: int | None = None) -> dict:
+        """Offer a template (thread-safe entry point of `_issue`)."""
+        with self._lock:
+            return self._issue(worker_address, roll)
+
+    def _issue(self, worker_address: str, roll: int | None = None) -> dict:
         """Offer a template for a worker address (50/25/25 over open sizes).
 
         The geometry is checked (draw + novelty against the chain, the queue
@@ -179,6 +190,11 @@ class TemplateService:
                 "reason": "no new structure of this size was drawn"}
 
     def accept(self, body, worker_id: str) -> dict:
+        """Accept one result (thread-safe entry point of `_accept`)."""
+        with self._lock:
+            return self._accept(body, worker_id)
+
+    def _accept(self, body, worker_id: str) -> dict:
         """One submitted template result: shape, rules, CP2K, the queue.
 
         Returns {"status": "queued"|"rejected"|"duplicate", ...}; the body never
