@@ -39,10 +39,43 @@ Next, in order:
       registration, sessions, heartbeat, http_post, streamed state
       upload, template compute, outbox). It ran live on a fresh chain
       (1f05492, b419724).
-- [ ] Live stand: one master + template worker already run on a fresh
-      chain; still to do: a SECOND independent node/worker, duplicate and
-      quota refusals, outbox delivery across masters, sibling reorg.
+- [x] Live stand, part 1 (2026-12-13): a SECOND independent node (netB,
+      its own results dir, `MASTER_PEERS` -> the live node) synced
+      blocks 1-4 and re-verified the template blocks 2-4 with its own
+      CP2K 2024.3 against the live node's 2026.2 (`[Verify] block N:
+      DFT verified`), no rollback. A second worker in netB reached the
+      live master over the docker bridge and computed an offered
+      template. Live chain: height 4, head d3e8ba6c.
+- [ ] Live stand, part 2 (open): blocked on the findings below -
+      duplicate and quota refusals, outbox delivery across masters,
+      sibling reorg.
 - [ ] Only after that: push the branch and merge.
+
+Live stand findings (2026-12-13):
+
+1. Outbox delivery to another master cannot work yet: the state
+   uploader is pinned to the primary master (`state_uploader(primary,
+   ...)` in `src/worker/template_worker.py`) and a kept result carries
+   only `state_sha256`. A second master has no `.wfn` to verify, so it
+   rejects the result. Need: a ticket/upload aimed at the master that
+   will accept, and/or the local state path kept in the outbox record
+   so a retry re-uploads instead of recomputing.
+2. tpl1 went silent for 19 min after the guard cancelled the n=4 run
+   (16:18-16:37 UTC); the master had been restarted at 15:39. No log
+   line, no CP2K, low CPU, a live socket. A freshly started worker works
+   at once. The template loop logs neither a non-ok fetch answer nor a
+   re-registration; the heartbeat drops an invalid session, and then
+   `auth_params()` would raise on the next request. Need: log non-ok
+   answers and re-register on 400/403 like the v30 worker.
+3. The cost of one size is draw-dependent: one stretched Cu4 draw ran
+   at 62 s per step with no other CP2K on the node and was killed at
+   `DEADLINE_SEC = 2700` with conv 6.4e-6 at step 35, while the next
+   Cu4 draw runs at 19 s per step. With a second verifier on the node
+   the same run stretched to 145-246 s per step. The deadline is
+   wall-clock, so ``n=4`` (25% of the roll) can be cancelled even
+   though the same size sometimes finishes in ten minutes. Decide:
+   raise the deadline (an implementation constant, not consensus),
+   make it size/step-aware, or accept the loss.
 
 ### 0.1. Длинный простой цепи: время блока подтягивать постепенно (фикс реализации, НЕ консенсуса)
 
