@@ -229,12 +229,14 @@ function argList(argv, flag) {
 function matchesProcess(pid, kind, rec) {
     const argv = procCmdline(pid);
     if (!argv) return true;   // no /proc: PID liveness is all we have
-    const script = {
-        master: 'src/master/main.py',
-        worker: 'src/worker/worker.py',
-        mace: 'mace_pipeline/run_mace.py',
-    }[kind];
-    if (!script || !argv.join(' ').includes(script)) return false;
+    const scripts = {
+        master: ['src/master/main.py'],
+        worker: ['src/worker/worker.py', 'src/worker/template_worker.py'],
+        mace: ['mace_pipeline/run_mace.py'],
+    }[kind] || [];
+    if (!scripts.length || !scripts.some((s) => argv.join(' ').includes(s))) {
+        return false;
+    }
     if (kind === 'master' && rec.port) {
         return argValue(argv, '--port') === String(rec.port);
     }
@@ -290,6 +292,7 @@ function scanKnownProcesses() {
         const line = argv.join(' ');
         let kind = null;
         if (line.includes('src/master/main.py')) kind = 'master';
+        else if (line.includes('src/worker/template_worker.py')) kind = 'worker';
         else if (line.includes('src/worker/worker.py')) kind = 'worker';
         else if (line.includes('mace_pipeline/run_mace.py')) kind = 'mace';
         if (!kind) continue;
@@ -315,7 +318,9 @@ function scanKnownProcesses() {
         const log = guessLog(kind === 'master'
             ? ['src/master/main.py', rec.port ? `--port ${rec.port}` : '']
             : kind === 'worker'
-                ? ['src/worker/worker.py', `--name ${rec.name}`]
+                ? [line.includes('src/worker/template_worker.py')
+                    ? 'src/worker/template_worker.py'
+                    : 'src/worker/worker.py', `--name ${rec.name}`]
                 : ['mace_pipeline/run_mace.py']);
         rec.id = log ? path.basename(log.name, '.log') : `${kind}-r${pid}`;
         rec.logFile = log ? log.file : path.join(LOG_DIR, rec.id + '.log');
