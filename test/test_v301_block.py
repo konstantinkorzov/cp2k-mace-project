@@ -167,8 +167,9 @@ def base_tests(tmp: str):
     check("base = the head is accepted",
           chain.validate_header(h2, allowed_bases={h1["block_id"]}) == [])
 
-    # Window boundary, pure rule: age 10 is inside, age 11 is not.
-    ids = [f"{i:064x}" for i in range(1, 12)]
+    # Window boundary, pure rule: age W is inside, age W+1 is not.
+    window = consensus.TEMPLATE_WINDOW_BLOCKS
+    ids = [f"{i:064x}" for i in range(1, window + 2)]
     hdr = dict(h2, base=ids[0])
     hdr["block_id"] = chain.block_id_of(hdr)
     t = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
@@ -176,10 +177,10 @@ def base_tests(tmp: str):
                           worker_address=WORKER)
     hdr["template_hash"] = t["template_hash"]
     hdr["block_id"] = chain.block_id_of(hdr)
-    age_ten = set(ids[0:10])       # blocks 1..10: the base is 10 back
-    probs = chain.validate_header(hdr, allowed_bases=age_ten)
+    inside = set(ids[0:window])    # the base is exactly W blocks back
+    probs = chain.validate_header(hdr, allowed_bases=inside)
     check("base exactly at the window edge is accepted", probs == [], probs[:3])
-    probs = chain.validate_header(hdr, allowed_bases=set(ids[1:11]))
+    probs = chain.validate_header(hdr, allowed_bases=set(ids[1:window + 1]))
     check("an older base is refused by the header rule",
           rc.has_code(probs, rc.TEMPLATE_BASE), probs[:3])
 
@@ -203,12 +204,12 @@ def base_tests(tmp: str):
         refused = True
     check("write_block refuses the zero hash as a base", refused)
 
-    # 11 more v30 blocks push block 1 out of the window.
+    # W+1 more v30 blocks push block 1 out of the window.
     t = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
                           n_atoms=2, nonce=9, base_id=h1["block_id"],
                           worker_address=WORKER)
     species, points = draw.expected_template_geometry(t)
-    for _ in range(10):
+    for _ in range(window + 1):
         seq = chain.next_seq(d)
         chain.write_block(
             d, "Cu", 2, sha, rel,
@@ -239,7 +240,7 @@ def base_tests(tmp: str):
         stale_ok = True
     except ValueError:
         stale_ok = False
-    check("a base 11 blocks back is refused by write_block", not stale_ok)
+    check("a base beyond the window is refused by write_block", not stale_ok)
 
 
 def coinbase_tests(tmp: str):

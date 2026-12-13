@@ -21,7 +21,7 @@ from ..protocol.consensus import (
 from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
-from . import identity, utxo_commit
+from . import identity, novelty, utxo_commit
 from . import index as chain_index
 from . import schedule as chain_schedule
 from .paths import blocks_dir
@@ -418,6 +418,9 @@ def write_block(element_dir: str, system: str, n_atoms: int,
             z.writestr(fname, json.dumps(body, ensure_ascii=False,
                                          separators=(",", ":")))
     os.replace(tmp, path)
+    # Extend the novelty index in O(1): only this block is read. A head
+    # that left the index (a reorg) is rebuilt by the next query once.
+    novelty.note_block(element_dir, header, dft or {})
     _BLOCK_ID_CACHE.clear()
     chain_index.invalidate(element_dir)
     return path

@@ -682,7 +682,14 @@ def peer_tol_energy_ev(n_atoms: int) -> float:
 # A result is accepted only while its template's base block is at most this
 # many blocks behind the including block. The same number bounds how much
 # history a reorg can rewrite by reusing old work (see doc/V30_1_CONSENSUS.md).
-TEMPLATE_WINDOW_BLOCKS = 10
+# A result may be included while its base is an ancestor at most this many
+# blocks behind. Issuing always uses the head (age 0); the window only
+# bounds ACCEPTANCE, and it must outlast a slow computation: one CP2K run
+# on a large cluster takes many block times, and the work must not expire
+# while it is being computed. 120 blocks at the 600 s target is ~20 h; a
+# reorg that could replay older results is deeper than 120 blocks, i.e.
+# costs more work than 50% of the chain (the 51% assumption).
+TEMPLATE_WINDOW_BLOCKS = 120
 # Two structures are one result when every interatomic distance (grouped
 # by element pair) differs by at most this much; mirrors and permutations
 # are the same structure on purpose (protocol/fingerprint.py).
