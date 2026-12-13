@@ -50,8 +50,8 @@ from ..protocol.tx import (
     witness_public_key,
 )
 from . import index as chain_index
+from . import novelty, utxo_commit, utxo_trie
 from . import schedule as chain_schedule
-from . import utxo_commit, utxo_trie
 from .blobs import BlobTooBig, blob_path, blob_sha256
 from .files_views import _input_key, blocks_on_disk
 from .paths import blocks_dir, now_iso  # noqa: F401 - chain facade
@@ -695,6 +695,15 @@ def _verify_block(element_dir: str, block_path: str,
                                    "no dft.json - the block cannot be recomputed"))
     else:
         problems.extend(_dft_problems(header, dft))
+        if header_is_v301(header):
+            # The peer-side v30.1 rules: quota and novelty over the prefix.
+            prefix = novelty.prefix_state(
+                element_dir, exclude_id=str(header.get("block_id") or ""))
+            v301, _fp = novelty.block_problems(
+                header, dft, counts=prefix["counts"],
+                buckets=prefix["buckets"],
+                formula_size=novelty.formula_size(header))
+            problems.extend(_labelled(os.path.basename(block_path), v301))
 
     if utxo is None:
         # UTXO at height seq-1: without a verifiable block and everything above
@@ -811,6 +820,8 @@ def verify_chain(element_dir: str, system: str | None = None,
     chain_composition = None
     chain_diameter = None
     recent_ids: list[str] = []
+    v301_counts: dict = {}
+    v301_buckets: dict = {}
     chain_chemistry = None
     chain_charge = None
     chain_forkid = None
@@ -956,6 +967,16 @@ def verify_chain(element_dir: str, system: str | None = None,
                 # weaker than acceptance (audit 9, M1).
                 problems.extend(_labelled(b["name"],
                                           _dft_problems(header, dft, deep=deep)))
+                if is_v301:
+                    v301, mine = novelty.block_problems(
+                        header, dft, counts=v301_counts,
+                        buckets=v301_buckets,
+                        formula_size=novelty.formula_size(header))
+                    problems.extend(_labelled(b["name"], v301))
+                    n = int(header.get("n_atoms") or 0)
+                    v301_counts[n] = v301_counts.get(n, 0) + 1
+                    if mine is not None:
+                        v301_buckets.setdefault(n, []).append(mine)
 
             sha = header.get("state_sha256")
             rel = header.get("state_path")
