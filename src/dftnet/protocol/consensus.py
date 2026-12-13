@@ -386,6 +386,12 @@ def expected_n_atoms(height: int, formula_size: int = 1) -> int:
 # BLOCK_VERSION 17: block times are checked, and after the bootstrap the atom
 # count follows measured block times (the staircase above is that bootstrap).
 V17_TARGET_SEC = 600          # target block time (the main requirement)
+# Implementation, NOT consensus: after a long idle the master writes
+# created_at = min(now, prev + this) instead of jumping by days at once,
+# then walks the chain time toward the wall clock. The consensus bounds
+# (<= 1 day after the previous block, <= 2 h ahead of the clock) are
+# unchanged; the chain already allows lagging behind real time.
+BLOCK_TIME_CATCH_UP_SEC = 600
 V17_EPOCH_BLOCKS = 10         # retarget window
 V17_BOOTSTRAP_STAGES = 4      # staircase n = start, start+unit, start+2u, start+3u
 V17_MTP_WINDOW = 11           # median-time-past window

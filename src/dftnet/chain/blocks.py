@@ -8,6 +8,7 @@ import zipfile
 
 import numpy as np
 
+from ..core import log
 from ..core.elements import chemistry_for
 from ..protocol import consensus, geometry_v301
 from ..protocol import template as job_template
@@ -330,10 +331,23 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                                        n_atoms=want_n)
     # Two blocks in one second would make the block-time check ambiguous
     # (strictly later than the median-time-past): bump to prev + 1.
+    # After a long idle the real clock is days ahead of the chain; writing it
+    # at once breaks the consensus bound "<= 1 day after the previous block"
+    # and the chain cannot be continued. So the time catches up by a bounded
+    # step per block: min(now, prev + BLOCK_TIME_CATCH_UP_SEC), never <= prev.
     prev_sec, _window = chain_schedule.time_window_before(element_dir, seq - 1)
-    created = int(time.time())
+    now = int(time.time())
+    created = now
     if prev_sec is not None:
-        created = max(created, int(prev_sec) + 1)
+        prev_int = int(prev_sec)
+        created = max(prev_int + 1,
+                      min(now, prev_int + consensus.BLOCK_TIME_CATCH_UP_SEC))
+        behind = now - created
+        if behind >= consensus.BLOCK_TIME_CATCH_UP_SEC:
+            log.event(f"[Chain] block time catch-up: behind {behind} s, "
+                      f"step {consensus.BLOCK_TIME_CATCH_UP_SEC} s",
+                      event="block.time_catchup", behind=int(behind),
+                      step=int(consensus.BLOCK_TIME_CATCH_UP_SEC))
     prev_id = previous_hash(element_dir, seq)
     path = os.path.join(d, block_name(seq, system, n_atoms))
 
