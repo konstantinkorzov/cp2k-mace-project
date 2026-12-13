@@ -9,8 +9,56 @@ A transport failure is an ANSWER, not an exception: the client treats
 `unreachable` as "keep the result and try another master".
 """
 
+import json
+
 RESULT_FIELDS = ("template", "geometry", "species", "state_sha256",
                  "energy_ev", "forces_ev_ang", "e_isolated_atom")
+
+
+def answer_from_http(status_code: int, text: str) -> dict:
+    """Map one master answer to the client's vocabulary.
+
+    200 + object: the answer as is. 503: busy (the client keeps the result and
+    tries the next master). Anything else: rejected, with the route's detail
+    (a dict with reason/code, or a sentence) when there is one.
+    """
+    try:
+        parsed = json.loads(text or "")
+    except (TypeError, ValueError):
+        parsed = None
+    if status_code < 400 and isinstance(parsed, dict):
+        return parsed
+    if status_code == 503:
+        return {"status": "busy", "reason": "master is busy"}
+    detail = parsed.get("detail") if isinstance(parsed, dict) else None
+    if isinstance(detail, dict):
+        out = dict(detail)
+        out.setdefault("status", "rejected")
+        return out
+    return {"status": "rejected", "code": int(status_code),
+            "reason": str(detail or text or "HTTP " + str(status_code))[:300]}
+
+
+def http_post(base_url: str, timeout: float = 60.0):
+    """A `post(path, body)` over the plain HTTP API of one master.
+
+    The worker already talks to the master over HTTP; this is the same shape
+    for the template routes. The state upload is NOT here: it needs the
+    session/ticket plumbing and stays `worker.client._upload_state`.
+    """
+    import requests
+
+    base = str(base_url).rstrip("/")
+
+    def post(path: str, body: dict) -> dict:
+        try:
+            answer = requests.post(base + path, json=body, timeout=timeout)
+        except requests.RequestException as e:
+            return {"status": "unreachable",
+                    "reason": f"{type(e).__name__}: {e}"}
+        return answer_from_http(answer.status_code, answer.text)
+
+    return post
 
 
 def _ask(post, path: str, body: dict) -> dict:

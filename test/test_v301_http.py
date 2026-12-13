@@ -76,6 +76,22 @@ def main():
     check("a refused upload gives an empty hash",
           th.upload_state(post, "w1", "/tmp/x.wfn") == "")
 
+    print("--- HTTP answers ---")
+    check("a 200 object is the answer",
+          th.answer_from_http(200, '{"status": "ok", "template": {}}')
+          == {"status": "ok", "template": {}})
+    check("a 503 is busy", th.answer_from_http(503, '{}')["status"] == "busy")
+    check("a 400 detail dict is a rejection",
+          th.answer_from_http(
+              400, '{"detail": {"status": "rejected", "code": 4029}}')
+          == {"status": "rejected", "code": 4029})
+    check("a 400 detail sentence is a rejection",
+          th.answer_from_http(400, '{"detail": "no"}')["status"] == "rejected")
+    check("a non-JSON error is a rejection",
+          th.answer_from_http(500, "boom")["status"] == "rejected")
+    check("plain garbage on 200 is still a rejection",
+          th.answer_from_http(200, "not json")["status"] == "rejected")
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1
