@@ -233,12 +233,17 @@ def note_block(element_dir: str, header: dict, dft: dict) -> None:
     otherwise it is dropped and the next query rebuilds it once.
     """
     indexed = _load_index(element_dir)
-    if indexed is None or indexed["head_id"] != str(header.get("prev_id") or ""):
-        try:
-            os.remove(_index_path(element_dir))
-        except OSError as e:
-            log.event(f"[Novelty] stale index is not removed: {e}",
-                      event="novelty.index_remove_failed", level="warn")
+    parent = str(header.get("prev_id") or "")
+    if indexed is None:
+        return                        # no index yet: nothing to extend or drop
+    if indexed["head_id"] != parent:
+        path = _index_path(element_dir)
+        if os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError as e:
+                log.event(f"[Novelty] stale index is not removed: {e}",
+                          event="novelty.index_remove_failed", level="warn")
         return
     counts = dict(indexed["counts"])
     buckets = {n: list(v) for n, v in indexed["buckets"].items()}
