@@ -72,6 +72,10 @@ class TemplateService:
         guidance for the worker, not a trust boundary.
         """
         out = dict(consensus.CP2K_PROFILE)
+        # The v30 task cfg carries the unit conversions the output parser
+        # needs; without them a converged run fails to parse ('hartree_to_ev').
+        out["hartree_to_ev"] = consensus.HARTREE_TO_EV
+        out["hartree_bohr_to_ev_ang"] = consensus.HARTREE_BOHR_TO_EV_ANG
         for key in ("element", "potential", "charge", "multiplicity",
                     "composition", "e_isolated_atom"):
             value = self.cfg.get(key)

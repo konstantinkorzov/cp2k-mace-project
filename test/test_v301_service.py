@@ -190,6 +190,9 @@ def issue_tests():
     check("the offer carries the physics for the worker",
           out.get("cfg", {}).get("element") == "Cu"
           and "eps_scf" in out.get("cfg", {}), out.get("cfg"))
+    check("the offer carries the unit conversions",
+          out.get("cfg", {}).get("hartree_to_ev") is not None
+          and out.get("cfg", {}).get("hartree_bohr_to_ev_ang") is not None)
     body = body_for(template)
     out = svc.accept(body, "w")
     check("an accepted result frees its slot",
