@@ -33,10 +33,12 @@ Next, in order:
 - [x] Real transport and state upload: `http_post` + `answer_from_http`
       (17a2364), `state_uploader` reusing `worker.client._upload_state`
       (e1e9f4f). The live worker is still untouched.
-- [ ] Bind CP2K `compute` (run the drawn geometry to convergence ->
-      state_path, E/F, observables) and the entry-point loop
-      (registration, master list, `TemplateRunner.run()`). Only then the
-      worker can run templates.
+- [x] CP2K `compute` over `runner.run_task` (draw -> task -> state_path +
+      energy; forces stay the master's claim), 4eff201.
+- [ ] Entry-point loop for a template worker: registration and sessions
+      reused from `worker/worker.py`, master list -> `http_post`,
+      `TemplateRunner(...).run()` with the outbox. Only then the last
+      step: the isolated v30.1 stand.
 - [ ] Live two-node stand, then decide whether `enable_templates` goes on.
 - [ ] Only after that: push the branch and merge.
 
