@@ -92,6 +92,33 @@ def main():
     check("plain garbage on 200 is still a rejection",
           th.answer_from_http(200, "not json")["status"] == "rejected")
 
+    print("--- the streamed state upload ---")
+    from dftnet.worker import client as client_mod
+    seen = {}
+    original = client_mod._upload_state
+
+    def fake(base, session, worker_id, struct_id, path, logger, timeout=1800):
+        seen.update(base=base, session=session, worker=worker_id,
+                    struct=struct_id, path=path)
+        return "ef" * 32
+
+    client_mod._upload_state = fake
+    try:
+        upload = th.state_uploader("http://m:8000/", "w1",
+                                   lambda: "s2", logger="L")
+        sha = upload("/tmp/x.wfn")
+        check("the uploader returns the state hash", sha == "ef" * 32)
+        check("it reuses the worker streamed upload",
+              seen.get("base") == "http://m:8000"
+              and seen.get("session") == "s2" and seen.get("worker") == "w1"
+              and seen.get("path") == "/tmp/x.wfn")
+
+        client_mod._upload_state = lambda *a, **k: None
+        upload2 = th.state_uploader("http://m:8000", "w1", "s3", logger="L")
+        check("a failed upload is an empty string", upload2("/tmp/x.wfn") == "")
+    finally:
+        client_mod._upload_state = original
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

@@ -82,6 +82,28 @@ def submit_result(post, record: dict) -> dict:
     return _ask(post, "/submit-template-result", body)
 
 
+def state_uploader(base_url: str, worker_id: str, session, logger,
+                   struct_id: str = "template", timeout: int = 1800):
+    """`upload_state(path)` over the worker's own streamed upload.
+
+    The state must go through the SAME path as a v30 result (a stream plus the
+    session/ticket), so this binds worker.client._upload_state instead of
+    re-implementing it. `session` may be a string or a callable (the heartbeat
+    refreshes it). An empty string means the upload did not land.
+    """
+    from .client import _upload_state
+
+    base = str(base_url).rstrip("/")
+
+    def upload(path: str) -> str:
+        sid = session() if callable(session) else session
+        sha = _upload_state(base, str(sid), str(worker_id), str(struct_id),
+                            path, logger, timeout=timeout)
+        return sha if isinstance(sha, str) and len(sha) == 64 else ""
+
+    return upload
+
+
 def upload_state(post, worker_id: str, state_path: str) -> str:
     """Upload a state file and return its sha256 ("" when it did not land).
 
