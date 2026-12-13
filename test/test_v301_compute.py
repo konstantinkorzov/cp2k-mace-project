@@ -115,6 +115,22 @@ def main():
           out.get("error") == "cancelled" and seen.get("steps", 99) < 20,
           (out, seen))
 
+    def stuck_conv(task, cfg, logger, cancel=None, **kw):
+        for i in range(40):
+            logger.info(f"  | {i:4d}   {9.0e-5 + i * 1e-7:.3e}    "
+                        f"-191.9689{i:03d}    -2.9e-06")
+            if cancel is not None and cancel.is_set():
+                seen["conv_steps"] = i
+                return False, {"error": True, "message": "cancelled"}
+        seen["conv_steps"] = 40
+        return False, {"error": True, "message": "not converged"}
+
+    out = compute_with_runner(stuck_conv, {"eps_scf": 1e-6}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a conv that stops improving cancels the run",
+          out.get("error") == "cancelled"
+          and seen.get("conv_steps", 99) < 25, (out, seen))
+
     import time as _time
 
     def slow(task, cfg, logger, cancel=None, **kw):

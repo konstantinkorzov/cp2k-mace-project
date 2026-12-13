@@ -16,6 +16,7 @@ import threading
 
 _STEP_RE = re.compile(r"\|\s*(\d+)\s+([0-9.eE+-]+)\s+(-?[0-9.eE+-]+)")
 STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
+CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
 DEADLINE_SEC = 2700       # a template run that outlives this is abandoned
 
 
@@ -30,12 +31,18 @@ class _StallWatch:
     """
 
     def __init__(self, logger, cancel: threading.Event,
-                 stall_steps: int = STALL_STEPS) -> None:
+                 stall_steps: int = STALL_STEPS,
+                 conv_steps: int = CONV_STALL_STEPS,
+                 eps_scf: float = 1e-6) -> None:
         self._logger = logger
         self._cancel = cancel
         self._stall = max(3, int(stall_steps))
+        self._conv_stall = max(5, int(conv_steps))
         self._last_energy = None
         self._same = 0
+        self._last_conv = None
+        self._no_progress = 0
+        self._eps = max(float(eps_scf), 1e-12)
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -45,6 +52,27 @@ class _StallWatch:
         match = _STEP_RE.search(str(message))
         if not match:
             return
+        try:
+            conv = float(match.group(2))
+        except ValueError:
+            conv = None
+        if conv is not None:
+            # A converged run is real progress; a conv that stops improving
+            # (the live Cu4 sat at 9e-5 for 60+ steps while the energy crawled
+            # down by 3e-6 per step) is a stuck run even when nothing worsens.
+            if (self._last_conv is not None
+                    and conv > self._last_conv * 0.98
+                    and conv > 10.0 * self._eps):
+                self._no_progress += 1
+            else:
+                self._no_progress = 0
+            self._last_conv = conv
+            if self._no_progress >= self._conv_stall and not self._cancel.is_set():
+                self._logger.warning(
+                    f"SCF convergence is stuck ({self._no_progress} steps, "
+                    f"conv {conv:g}) - cancelling the run")
+                self._cancel.set()
+                return
         try:
             energy = round(float(match.group(3)), 9)
         except ValueError:
@@ -86,7 +114,11 @@ def compute_with_runner(run_task, cfg, logger, deadline_sec: float = DEADLINE_SE
         timer = threading.Timer(float(deadline_sec), cancel.set)
         timer.daemon = True
         timer.start()
-        watch = _StallWatch(logger, cancel, stall_steps)
+        try:
+            eps_scf = float(run_cfg.get("eps_scf") or 1e-6)
+        except (TypeError, ValueError):
+            eps_scf = 1e-6
+        watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf)
         try:
             ok, data = run_task(task, run_cfg, watch, cancel=cancel)
         finally:
