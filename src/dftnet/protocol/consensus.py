@@ -683,13 +683,16 @@ def peer_tol_energy_ev(n_atoms: int) -> float:
 # many blocks behind the including block. The same number bounds how much
 # history a reorg can rewrite by reusing old work (see doc/V30_1_CONSENSUS.md).
 # A result may be included while its base is an ancestor at most this many
-# blocks behind. Issuing always uses the head (age 0); the window only
-# bounds ACCEPTANCE, and it must outlast a slow computation: one CP2K run
-# on a large cluster takes many block times, and the work must not expire
-# while it is being computed. 120 blocks at the 600 s target is ~20 h; a
-# reorg that could replay older results is deeper than 120 blocks, i.e.
-# costs more work than 50% of the chain (the 51% assumption).
-TEMPLATE_WINDOW_BLOCKS = 120
+# blocks behind. This is the REORG-REUSE BOUND, and it must stay small: an
+# orphaned result may be re-included on the winning branch while its base is
+# an ancestor within the window, which re-mints its reward. With a large
+# window a reorg up to that depth preserves (and can replay) almost all old
+# work, so the work a reorg destroys shrinks and a reorg becomes cheaper -
+# exactly the property v30's seed binding gave for free. 10 blocks keeps the
+# replay short. The same number bounds how long a computation may take; a run
+# that outlives the window loses its result (the outbox retries it while it is
+# fresh) - accepted, not widened.
+TEMPLATE_WINDOW_BLOCKS = 10
 # Two structures are one result when every interatomic distance (grouped
 # by element pair) differs by at most this much; mirrors and permutations
 # are the same structure on purpose (protocol/fingerprint.py).

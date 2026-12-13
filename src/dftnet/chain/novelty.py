@@ -84,11 +84,12 @@ def _index_path(element_dir: str) -> str:
 
 def _load_index(element_dir: str) -> dict | None:
     """The saved index, or None when it is absent/broken of another schema."""
-    try:
-        with open(_index_path(element_dir), encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
+    path = _index_path(element_dir)
+    if not os.path.exists(path):
         return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
     except (OSError, ValueError) as e:
         log.event(f"[Novelty] index is unreadable, rebuilding: {e}",
                   event="novelty.index_broken", level="warn")
@@ -211,7 +212,10 @@ def prefix_state(element_dir: str, exclude_id: str | None = None) -> dict:
                     continue
                 try:
                     header, dft, _txs, _names = read_block(b["path"])
-                except Exception:  # noqa: BLE001 - another check reports it
+                except Exception as e:  # noqa: BLE001 - another check reports
+                    log.event(f"[Novelty] block {b.get('name')} is skipped: "
+                              f"{type(e).__name__}: {e}",
+                              event="novelty.prefix_skip", level="warn")
                     continue
                 if _is_template(header):
                     _add_block(header, dft, counts, buckets)
@@ -232,8 +236,9 @@ def note_block(element_dir: str, header: dict, dft: dict) -> None:
     if indexed is None or indexed["head_id"] != str(header.get("prev_id") or ""):
         try:
             os.remove(_index_path(element_dir))
-        except OSError:
-            pass
+        except OSError as e:
+            log.event(f"[Novelty] stale index is not removed: {e}",
+                      event="novelty.index_remove_failed", level="warn")
         return
     counts = dict(indexed["counts"])
     buckets = {n: list(v) for n, v in indexed["buckets"].items()}
