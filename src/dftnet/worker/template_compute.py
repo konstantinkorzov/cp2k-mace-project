@@ -98,9 +98,16 @@ def compute_with_runner(run_task, cfg, logger, deadline_sec: float = DEADLINE_SE
         path = data.get("wfn_path")
         if not path:
             return {"error": "the run produced no state file"}
+        e_iso = data.get("e_isolated_atom")
+        if e_iso is None:
+            # The first computed block must carry the per-element map. The
+            # master computes the reference at start-up and sends it with the
+            # offer; the worker echoes it and the master still compares it to
+            # its own reference values.
+            e_iso = run_cfg.get("e_isolated_atom_by_element")
         return {"state_path": path,
                 "energy_ev": data.get("energy_ev"),
-                "e_isolated_atom": data.get("e_isolated_atom"),
+                "e_isolated_atom": e_iso,
                 "scf_steps": data.get("scf_steps")}
 
     return compute

@@ -77,7 +77,8 @@ class TemplateService:
         out["hartree_to_ev"] = consensus.HARTREE_TO_EV
         out["hartree_bohr_to_ev_ang"] = consensus.HARTREE_BOHR_TO_EV_ANG
         for key in ("element", "potential", "charge", "multiplicity",
-                    "composition", "e_isolated_atom"):
+                    "composition", "e_isolated_atom",
+                    "e_isolated_atom_by_element"):
             value = self.cfg.get(key)
             if value is not None:
                 out[key] = value

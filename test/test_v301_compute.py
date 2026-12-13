@@ -62,6 +62,14 @@ def main():
           and str(seen["task"]["struct_id"]).startswith("t"))
     check("the cfg is passed to the runner", seen["cfg"]["element"] == "Cu")
 
+    compute2 = compute_with_runner(
+        lambda t, c, lg, **kw: (True, {"wfn_path": "/tmp/t.wfn",
+                                       "energy_ev": -2.5}),
+        {"element": "Cu", "e_isolated_atom_by_element": {"Cu": -1.5}}, "log")
+    out2 = compute2(template(), ["Cu", "Cu", "Cu"], [[0, 0, 0]] * 3)
+    check("the offer's E_iso map is echoed",
+          out2.get("e_isolated_atom") == {"Cu": -1.5}, out2)
+
     compute = compute_with_runner(run_task, lambda: {"element": "Zn"}, "log")
     compute(template(), ["Cu", "Cu", "Cu"], [[0, 0, 0]] * 3)
     check("a cfg getter is read per run", seen["cfg"]["element"] == "Zn")
