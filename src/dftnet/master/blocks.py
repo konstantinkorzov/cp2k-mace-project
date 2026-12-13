@@ -42,10 +42,15 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
     numbers agree.
     """
     problems = []
+    # A v30.1 template block sets its own size (floor + quota) and derives the
+    # diameter from the draw; the v17 schedule and the chain diameter are not
+    # its rules. Its own checks live in validate_header/_dft_problems.
+    template_block = "template_hash" in header
     n_block = header.get("n_atoms")
     # v17: a harder block (one atom more) is accepted - the network must not
     # reject a peer that did more work. Anything else is off the schedule.
-    if type(n_block) is not int or n_block not in (expected_n, expected_n + 1):
+    if not template_block and (
+            type(n_block) is not int or n_block not in (expected_n, expected_n + 1)):
         problems.append(rc.problem(
             rc.BLOCK_SCHEDULE,
             f"n_atoms {n_block} != schedule {expected_n} "
@@ -56,15 +61,16 @@ def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
         problems.append(rc.problem(
             rc.BLOCK_COMPOSITION,
             f"block composition {header.get('composition')} != {local_comp}"))
-    pinned_diameter = chain.chain_diameter(element_dir)
-    if pinned_diameter is None:
-        pinned_diameter = consensus.canonical_diameter_text(
-            cfg.get("atom_diameter") or 2.0)
-    if header.get("atom_diameter") != pinned_diameter:
-        problems.append(rc.problem(
-            rc.BLOCK_DIAMETER,
-            f"atom_diameter {header.get('atom_diameter')} != "
-            f"{pinned_diameter} (as in the chain/config)"))
+    if not template_block:
+        pinned_diameter = chain.chain_diameter(element_dir)
+        if pinned_diameter is None:
+            pinned_diameter = consensus.canonical_diameter_text(
+                cfg.get("atom_diameter") or 2.0)
+        if header.get("atom_diameter") != pinned_diameter:
+            problems.append(rc.problem(
+                rc.BLOCK_DIAMETER,
+                f"atom_diameter {header.get('atom_diameter')} != "
+                f"{pinned_diameter} (as in the chain/config)"))
     pinned_charge = chain.chain_header(element_dir).get("charge")
     if pinned_charge is None:
         pinned_charge = int(cfg.get("charge") or 0)
@@ -531,6 +537,10 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
         log.event(f"[Master] mempool transactions included into the block: "
                   f"{len(mem_txs)} (fee {mem_fee:g})",
                   event="block.mempool_included", count=len(mem_txs))
+    status = cfg.get("dft_status")
+    if path and status is not None:
+        head = chain_mod.list_blocks(cfg["output_dir"])[-1]
+        status.mark(head["seq"], head.get("block_id"), True, source="local")
     if info is not None:
         info["block"] = path
         info["seq"] = int(seq)
