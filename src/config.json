@@ -1,4 +1,8 @@
 {
+  "enable_templates": {
+    "value": true,
+    "help": "Accept and issue v30.1 job templates on this master (the live switch of the template path)."
+  },
   "system": {
     "value": {
       "name": "Cu",

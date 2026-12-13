@@ -88,17 +88,26 @@ def main() -> int:
     box: dict = {}
 
     def get_cfg() -> dict:
+        """Offer physics + this worker's local execution paths."""
         current = box.get("runner")
-        return dict(current.cfg) if current is not None else {}
+        raw = dict(current.cfg) if current is not None else {}
+        if not raw:
+            return {}
+        return runner._local_cfg(raw, runner.PROJECT_ROOT, results_root,
+                                 worker_cfg=worker_cfg)
 
     compute = compute_with_runner(runner.run_task, get_cfg, logger)
     outbox = Outbox(os.path.join(results_root, "templates", "outbox.json"))
     upload = state_uploader(primary, worker_id,
                             lambda: sessions[primary]["session"], logger)
+    def auth_params() -> dict:
+        return {"worker_id": worker_id,
+                "session": sessions[primary]["session"]}
+
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
-        posts=[http_post(m) for m in masters], compute=compute, outbox=outbox,
-        upload_state=upload)
+        posts=[http_post(m, params=auth_params) for m in masters],
+        compute=compute, outbox=outbox, upload_state=upload)
     box["runner"] = template_runner
     logger.info(f"Template loop: {len(masters)} master(s); outbox {outbox.path}")
     try:

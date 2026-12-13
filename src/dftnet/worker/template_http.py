@@ -39,20 +39,24 @@ def answer_from_http(status_code: int, text: str) -> dict:
             "reason": str(detail or text or "HTTP " + str(status_code))[:300]}
 
 
-def http_post(base_url: str, timeout: float = 60.0):
-    """A `post(path, body)` over the plain HTTP API of one master.
+def http_post(base_url: str, timeout: float = 60.0, params=None):
+    """A `post(path, body)` over the HTTP API of one master.
 
-    The worker already talks to the master over HTTP; this is the same shape
-    for the template routes. The state upload is NOT here: it needs the
-    session/ticket plumbing and stays `worker.client._upload_state`.
+    params carries the auth query (`worker_id`, `session`): the template
+    routes read the identity from the query, exactly like /submit-result.
+    A dict or a callable (the heartbeat refreshes the session). The state
+    upload is NOT here: it needs the ticket plumbing and stays
+    `worker.client._upload_state`.
     """
     import requests
 
     base = str(base_url).rstrip("/")
 
     def post(path: str, body: dict) -> dict:
+        query = params() if callable(params) else (params or {})
         try:
-            answer = requests.post(base + path, json=body, timeout=timeout)
+            answer = requests.post(base + path, params=query, json=body,
+                                   timeout=timeout)
         except requests.RequestException as e:
             return {"status": "unreachable",
                     "reason": f"{type(e).__name__}: {e}"}
