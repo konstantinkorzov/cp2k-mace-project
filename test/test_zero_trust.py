@@ -7036,6 +7036,9 @@ def run(argv: list[str] | None = None) -> int:
         task_routes,
         worker_routes,
     )
+    # src/config.json may carry the live v30.1 switch (enable_templates);
+    # the checks below are the v30 task path, so pin it off for this run.
+    task_routes._CTX.cfg["enable_templates"] = False
     from dftnet.master.http.app import TaskResult, TxSubmit, WorkerRegistration
     from dftnet.protocol import consensus, crypto
     from dftnet.protocol import geometry as structure_generator
