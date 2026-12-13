@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Start a v30.1 template worker (pool style: reward address + node key).
+
+The prologue is the v30 worker's own flow: node key, payout address,
+registration, sessions, heartbeat. The work loop is TemplateRunner: ask any
+master for a template, compute the draw through runner.run_task, submit the
+result; busy/unreachable keeps it in the outbox and the next cycle delivers it
+to another master. The physics (`cfg`) travels with the offer and is never
+trusted by the master, which re-checks the block against its own config.
+"""
+
+import argparse
+import os
+import sys
+import threading
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(_HERE))          # src/
+
+from dftnet.core import identity  # noqa: E402
+from dftnet.protocol import crypto  # noqa: E402
+from dftnet.worker import client, runner  # noqa: E402
+from dftnet.worker.template_client import Outbox  # noqa: E402
+from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
+from dftnet.worker.template_http import http_post, state_uploader  # noqa: E402
+from dftnet.worker.template_runner import TemplateRunner  # noqa: E402
+
+
+def main() -> int:
+    """Parse, register like the v30 worker, then run the template loop."""
+    parser = argparse.ArgumentParser(description="Start the CP2K template worker")
+    parser.add_argument("--name", default=None, help="worker label (wallet name)")
+    parser.add_argument("--reward-address", default=None,
+                        help="payable dft1... address (or WORKER_REWARD_ADDRESS)")
+    parser.add_argument("--master", action="append", default=None,
+                        help="master URL (several allowed; the first is primary)")
+    parser.add_argument("--retry-delay", type=int, default=10,
+                        help="pause between registration attempts (s)")
+    args = parser.parse_args()
+
+    worker_cfg = runner.load_worker_config(None)
+    results_root = os.path.join(
+        runner.PROJECT_ROOT,
+        str(os.environ.get("WORKER_RESULTS_DIR")
+            or worker_cfg.get("results_dir") or "results"))
+    worker_name = args.name or identity.new_worker_name()
+
+    node_seed = None
+    try:
+        from dftnet.transport import identity as node_identity
+        from dftnet.transport.client import SecureClient
+        node_seed = node_identity.load_or_create(
+            node_identity.path_for(results_root, "worker", worker_name))
+        client.CLIENT = SecureClient(
+            node_seed, os.path.join(results_root, "worker_trust.json"))
+    except Exception as e:  # noqa: BLE001 - a master answers 426 without it
+        sys.stderr.write(f"WARN transport encryption unavailable ({e})\n")
+        client.CLIENT = None
+
+    reward = (args.reward_address
+              or os.environ.get("WORKER_REWARD_ADDRESS") or "").strip()
+    if not reward or not crypto.address_is_valid(reward):
+        sys.stderr.write(
+            f"FAIL a worker needs a payable --reward-address; got {reward!r}\n")
+        return 2
+    if node_seed is None:
+        sys.stderr.write("FAIL the node identity is unavailable - cannot sign\n")
+        return 2
+    from dftnet.transport import secure as transport_secure
+    ed_seed = transport_secure.node_ed_seed(node_seed)
+    public_key = crypto.public_key_from_seed(ed_seed).hex()
+    client.PAYOUT_SIGNER = lambda msg: crypto.sign(ed_seed, msg)
+
+    masters = [str(m).rstrip("/") for m in (args.master or []) if str(m).strip()]
+    if not masters:
+        masters = ["http://127.0.0.1:8000"]
+    reg, primary = client.register_with_retry(
+        masters, worker_name, reward, public_key, wallet=None,
+        retry_delay=args.retry_delay)
+    sessions = {primary: {"worker_id": reg["worker_id"],
+                          "session": reg["session"]}}
+    worker_id = reg["worker_id"]
+    logger = runner.setup_logger(
+        worker_id, os.path.join(runner.PROJECT_ROOT, "logs", "workers"))
+    logger.info(f"Template worker {worker_id} registered (name={worker_name})")
+    client.start_heartbeat(sessions, threading.Lock(), logger)
+
+    box: dict = {}
+
+    def get_cfg() -> dict:
+        current = box.get("runner")
+        return dict(current.cfg) if current is not None else {}
+
+    compute = compute_with_runner(runner.run_task, get_cfg, logger)
+    outbox = Outbox(os.path.join(results_root, "templates", "outbox.json"))
+    upload = state_uploader(primary, worker_id,
+                            lambda: sessions[primary]["session"], logger)
+    template_runner = TemplateRunner(
+        worker_address=reward, worker_id=worker_id,
+        posts=[http_post(m) for m in masters], compute=compute, outbox=outbox,
+        upload_state=upload)
+    box["runner"] = template_runner
+    logger.info(f"Template loop: {len(masters)} master(s); outbox {outbox.path}")
+    try:
+        template_runner.run()
+    except KeyboardInterrupt:
+        logger.info("Template worker stopped by the user")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

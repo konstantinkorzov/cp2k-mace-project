@@ -69,7 +69,8 @@ def compute(tpl_one, species, points):
 def main():
     print("--- transport binding ---")
     dead = Post()
-    live = Post({"/get-template": {"status": "ok", "template": template()},
+    live = Post({"/get-template": {"status": "ok", "template": template(),
+                                    "cfg": {"element": "Cu"}},
                  "/submit-state": {"status": "ok", "sha256": "cd" * 32},
                  "/submit-template-result": {"status": "queued"}})
     uploader = Post({"/submit-state": {"status": "ok", "sha256": "cd" * 32}})
@@ -79,6 +80,8 @@ def main():
     check("a result comes back queued", out.get("status") == "queued", out)
     check("work is asked from the first live master",
           any(p == "/get-template" for p, _ in dead.calls + live.calls))
+    check("the physics of the offer is remembered",
+          runner.cfg.get("element") == "Cu", runner.cfg)
     check("the state goes to the primary transport",
           any(p == "/submit-state" for p, _ in uploader.calls))
     check("the result goes to the master that offered the work",

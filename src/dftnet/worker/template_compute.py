@@ -12,17 +12,22 @@ the isolated-atom map.
 """
 
 
-def compute_with_runner(run_task, cfg: dict, logger):
-    """Build `compute(template, species, points)` over a worker's run_task."""
+def compute_with_runner(run_task, cfg, logger):
+    """Build `compute(template, species, points)` over a worker's run_task.
+
+    cfg is the physics of the offer: a dict, or a callable returning it (the
+    runner remembers the cfg that came with the template it took).
+    """
 
     def compute(template: dict, species, points) -> dict:
+        run_cfg = cfg() if callable(cfg) else cfg
         template_hash = str(template.get("template_hash") or "")
         task = {"struct_id": f"t{template_hash[:12]}",
                 "n_atoms": int(template["n_atoms"]),
                 "dim": int(template.get("dim") or 3),
                 "geometry": points, "species": list(species),
                 "seed": None}
-        ok, data = run_task(task, cfg, logger)
+        ok, data = run_task(task, run_cfg, logger)
         data = data or {}
         if not ok or data.get("error"):
             return {"error": str(data.get("message") or "the run failed"),

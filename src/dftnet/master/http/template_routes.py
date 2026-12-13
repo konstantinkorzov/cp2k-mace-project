@@ -112,7 +112,8 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _CTX.http_error(400, "the body is not an object")
     out = _CTX.service.issue(str(body.get("worker_address") or ""))
     if out.get("status") == "ok":
-        return {"status": "ok", "template": out["template"]}
+        return {"status": "ok", "template": out["template"],
+                "cfg": out.get("cfg") or {}}
     raise _CTX.http_error(429 if out.get("code") == 1009 else 400, {
         "status": "rejected",
         "reason": out.get("reason") or "no template can be offered",

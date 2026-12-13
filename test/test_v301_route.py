@@ -125,7 +125,8 @@ def main():
     check("a body that is not JSON answers 400",
           err is not None and err.status_code == 400, err)
 
-    service.answer = {"status": "ok", "template": {"template_hash": "cd" * 32}}
+    service.answer = {"status": "ok", "template": {"template_hash": "cd" * 32},
+                      "cfg": {"element": "Cu"}}
     try:
         answer = asyncio.run(template_routes.get_template(
             FakeRequest(json.dumps({"worker_address": "dft1q"}).encode()),
@@ -135,6 +136,7 @@ def main():
         got = None
     check("the template offer answers with a template",
           got == "cd" * 32)
+    check("the offer carries cfg", answer.get("cfg", {}).get("element") == "Cu")
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

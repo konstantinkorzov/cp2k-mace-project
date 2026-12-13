@@ -187,6 +187,9 @@ def issue_tests():
     n = int(template.get("n_atoms") or 0)
     check("the offered size holds a reserved slot",
           svc.reservations().get(n) == 1, svc.reservations())
+    check("the offer carries the physics for the worker",
+          out.get("cfg", {}).get("element") == "Cu"
+          and "eps_scf" in out.get("cfg", {}), out.get("cfg"))
     body = body_for(template)
     out = svc.accept(body, "w")
     check("an accepted result frees its slot",

@@ -18,7 +18,7 @@ import time
 
 from ..core import log
 from ..core import reasons as rc
-from ..protocol import crypto
+from ..protocol import consensus, crypto
 from ..protocol import template as job
 from ..protocol.tx import SHA_RE
 from . import templates as templates_mod
@@ -62,6 +62,22 @@ class TemplateService:
         """Live reservations {n_atoms: held slots}, expired offers dropped."""
         self._prune()
         return dict(self._reserved)
+
+    def task_cfg(self) -> dict:
+        """Physics a worker needs to run the draw (NOT part of the hash).
+
+        The template carries only the offer; element, potential, charge,
+        multiplicity, the consensus grid profile and E_iso come from the chain.
+        The master re-checks the block against its own config, so this is
+        guidance for the worker, not a trust boundary.
+        """
+        out = dict(consensus.CP2K_PROFILE)
+        for key in ("element", "potential", "charge", "multiplicity",
+                    "composition", "e_isolated_atom"):
+            value = self.cfg.get(key)
+            if value is not None:
+                out[key] = value
+        return out
 
     def _prune(self) -> None:
         """Drop offers that were not answered within the TTL."""
@@ -152,7 +168,8 @@ class TemplateService:
                 "template": template, "fingerprint": mine,
                 "at": time.time()}
             self._reserved[size] = int(self._reserved.get(size, 0)) + 1
-            return {"status": "ok", "template": template}
+            return {"status": "ok", "template": template,
+                    "cfg": self.task_cfg()}
         return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
                 "reason": "no new structure of this size was drawn"}
 

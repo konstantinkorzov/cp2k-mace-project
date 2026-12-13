@@ -62,6 +62,10 @@ def main():
           and str(seen["task"]["struct_id"]).startswith("t"))
     check("the cfg is passed to the runner", seen["cfg"]["element"] == "Cu")
 
+    compute = compute_with_runner(run_task, lambda: {"element": "Zn"}, "log")
+    compute(template(), ["Cu", "Cu", "Cu"], [[0, 0, 0]] * 3)
+    check("a cfg getter is read per run", seen["cfg"]["element"] == "Zn")
+
     def failed(task, cfg, logger):
         return False, {"error": True, "message": "SCF did not converge",
                        "reason_kind": "scf"}
