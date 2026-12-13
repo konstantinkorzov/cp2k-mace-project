@@ -492,13 +492,14 @@ async function startWorker(opts = {}) {
     rec.priority = priority || null;
     rec.rewardAddress = rewardAddress;
 
-    const args = ['src/worker/worker.py', '--name', name,
+    // v30.1: the panel starts the TEMPLATE worker. The v30 task worker is no
+    // longer launched from here (the chain is built by templates).
+    const ordered = priority
+        ? [priority, ...masters.filter((m) => m !== priority)]
+        : masters;
+    const args = ['src/worker/template_worker.py', '--name', name,
         '--reward-address', rewardAddress];
-    for (const url of masters) args.push('--master', url);
-    if (priority) args.push('--priority-master', priority);
-    if (opts.verbose === true) args.push('--verbose');
-    else if (opts.verbose === false) args.push('--no-verbose');
-    rec.verbose = opts.verbose;
+    for (const url of ordered) args.push('--master', url);
 
     start(rec, 'python3', args, { WORKER_MASTERS: masters.join(',') });
     if (await diedImmediately(rec)) {

@@ -60,6 +60,10 @@ def get_task(worker_id: str, session: str | None = None):
     with _CTX.lock:
         # Knowing worker_id is not enough: the number is public, the session is not
         _CTX.auth_worker(worker_id, session)
+        if _CTX.cfg.get("enable_templates"):
+            # v30.1-only node: the chain is built by templates, and a v30 task
+            # block would be a second dataset generator on the same chain.
+            return {"status": "empty", "reason": "templates_only"}
 
         if _CTX.state.paused:
             return {"status": "paused",
