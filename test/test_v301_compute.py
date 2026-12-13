@@ -45,7 +45,7 @@ def main():
     print("--- the template compute adapter ---")
     seen = {}
 
-    def run_task(task, cfg, logger):
+    def run_task(task, cfg, logger, **kw):
         seen.update(task=task, cfg=cfg)
         return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5,
                       "e_isolated_atom": None, "scf_steps": 31}
@@ -66,7 +66,7 @@ def main():
     compute(template(), ["Cu", "Cu", "Cu"], [[0, 0, 0]] * 3)
     check("a cfg getter is read per run", seen["cfg"]["element"] == "Zn")
 
-    def failed(task, cfg, logger):
+    def failed(task, cfg, logger, **kw):
         return False, {"error": True, "message": "SCF did not converge",
                        "reason_kind": "scf"}
 
@@ -75,12 +75,50 @@ def main():
     check("a failed run reports the reason",
           out.get("error") == "SCF did not converge")
 
-    def no_state(task, cfg, logger):
+    def no_state(task, cfg, logger, **kw):
         return True, {"energy_ev": -1.0}
 
     out = compute_with_runner(no_state, {}, "log")(
         template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
     check("a run without a state is an error", "no state" in out.get("error", ""))
+
+    print("--- a stuck SCF is cancelled ---")
+    class Log:
+        def info(self, message, *args, **kwargs):
+            pass
+
+        def warning(self, message, *args, **kwargs):
+            pass
+
+    seen = {}
+
+    def plateau(task, cfg, logger, cancel=None, **kw):
+        for i in range(60):
+            logger.info(f"  | {i:4d}   1.87e-06    -191.96459021    -1.23e-09")
+            if cancel is not None and cancel.is_set():
+                seen["steps"] = i
+                return False, {"error": True, "message": "cancelled"}
+        seen["steps"] = 60
+        return False, {"error": True, "message": "not converged"}
+
+    out = compute_with_runner(plateau, {}, Log(), stall_steps=5)(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a plateau cancels the run early",
+          out.get("error") == "cancelled" and seen.get("steps", 99) < 20,
+          (out, seen))
+
+    import time as _time
+
+    def slow(task, cfg, logger, cancel=None, **kw):
+        for _ in range(100):
+            if cancel is not None and cancel.is_set():
+                return False, {"error": True, "message": "cancelled"}
+            _time.sleep(0.01)
+        return False, {"error": True, "message": "not converged"}
+
+    out = compute_with_runner(slow, {}, Log(), deadline_sec=0.05)(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("the deadline cancels a slow run", out.get("error") == "cancelled")
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

@@ -11,8 +11,63 @@ verification run), so the record sends only E and, on the first computed block,
 the isolated-atom map.
 """
 
+import re
+import threading
 
-def compute_with_runner(run_task, cfg, logger):
+_STEP_RE = re.compile(r"\|\s*(\d+)\s+([0-9.eE+-]+)\s+(-?[0-9.eE+-]+)")
+STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
+DEADLINE_SEC = 2700       # a template run that outlives this is abandoned
+
+
+class _StallWatch:
+    """Logger proxy: forwards lines and cancels a run stuck on a plateau.
+
+    The v30 runner only detects DIVERGENCE (energy getting worse). A Cu4 run
+    sat at -191.9645902 with dE ~1e-9 and conv 1.9e-6 for a hundred steps -
+    monotone, not diverging, so nothing stopped it. The proxy watches the
+    progress lines and cancels when the energy stops moving while the SCF
+    threshold is still unmet.
+    """
+
+    def __init__(self, logger, cancel: threading.Event,
+                 stall_steps: int = STALL_STEPS) -> None:
+        self._logger = logger
+        self._cancel = cancel
+        self._stall = max(3, int(stall_steps))
+        self._last_energy = None
+        self._same = 0
+
+    def __getattr__(self, name):
+        return getattr(self._logger, name)
+
+    def info(self, message, *args, **kwargs):
+        self._logger.info(message, *args, **kwargs)
+        match = _STEP_RE.search(str(message))
+        if not match:
+            return
+        try:
+            energy = round(float(match.group(3)), 9)
+        except ValueError:
+            # A garbled line is not a plateau; forget the previous energy.
+            self._last_energy = None
+            self._same = 0
+            energy = None
+        if energy is None:
+            return
+        if self._last_energy is not None and energy == self._last_energy:
+            self._same += 1
+        else:
+            self._same = 0
+        self._last_energy = energy
+        if self._same >= self._stall and not self._cancel.is_set():
+            self._logger.warning(
+                f"SCF is stuck on a plateau ({self._same} steps at "
+                f"{energy} Ha) - cancelling the run")
+            self._cancel.set()
+
+
+def compute_with_runner(run_task, cfg, logger, deadline_sec: float = DEADLINE_SEC,
+                        stall_steps: int = STALL_STEPS):
     """Build `compute(template, species, points)` over a worker's run_task.
 
     cfg is the physics of the offer: a dict, or a callable returning it (the
@@ -27,7 +82,15 @@ def compute_with_runner(run_task, cfg, logger):
                 "dim": int(template.get("dim") or 3),
                 "geometry": points, "species": list(species),
                 "seed": None}
-        ok, data = run_task(task, run_cfg, logger)
+        cancel = threading.Event()
+        timer = threading.Timer(float(deadline_sec), cancel.set)
+        timer.daemon = True
+        timer.start()
+        watch = _StallWatch(logger, cancel, stall_steps)
+        try:
+            ok, data = run_task(task, run_cfg, watch, cancel=cancel)
+        finally:
+            timer.cancel()
         data = data or {}
         if not ok or data.get("error"):
             return {"error": str(data.get("message") or "the run failed"),
