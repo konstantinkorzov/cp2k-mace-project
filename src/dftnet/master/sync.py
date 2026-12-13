@@ -384,6 +384,9 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                     if res.get("budget_exceeded"):
                         budget_exceeded = True
                         break
+                    if res.get("busy"):
+                        # A taken verify slot: soft stop, no error, no quarantine.
+                        break
                     errors.extend(res.get("errors", []))
                     break
                 # No common ancestor found within the budget: this is not another
@@ -691,6 +694,14 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
                     # slot or a budget miss must not blame the peer.
+                    if any(str(w).startswith("busy") for w in why):
+                        # Our own verify slot is taken (the lazy verifier, an
+                        # acceptance run): not the peer's fault and not a final
+                        # verdict - the next cycle retries, nobody is blamed.
+                        log.event(f"[Reorg] {peer}: the verifier is busy - "
+                                  f"the branch waits", event="sync.branch_busy",
+                                  peer=peer, seq=seq)
+                        return {"accepted": 0, "errors": [], "busy": True}
                     log.event(f"[Reorg] FAIL {peer}: block {seq} failed the deep "
                               f"check ({'; '.join(why[:2])}) - own chain untouched",
                               event="sync.branch_deep_failed", level="error",

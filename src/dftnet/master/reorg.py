@@ -71,6 +71,20 @@ def branch_schedule(cfg: dict, chain: Any, ancestor: int) -> tuple[
     return sched, window, (window[-1] if window else None)
 
 
+def next_base_window(window: list, block_id: str) -> list:
+    """The v30.1 template-base window after one more branch block.
+
+    The window is the last TEMPLATE_WINDOW_BLOCKS block ids of the BRANCH: a
+    sibling branch's block may name another branch block as its template base,
+    and the local chain cannot contain that id (2026-12-13: a fork at height
+    11 made the branch "block 12: base ... is not an ancestor within 10
+    blocks", so a template chain could never reorg across a fork).
+    """
+    if not block_id:
+        return window
+    return (window + [str(block_id)])[-consensus.TEMPLATE_WINDOW_BLOCKS:]
+
+
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                     branch: list, *, fetch_blob: Callable,
                     blobs: Any, forkid: str | None = None) -> None:
@@ -89,6 +103,13 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     # v17: times AND sizes come from the branch above the ancestor - the first
     # branch block follows the ancestor, the rest follow each other.
     sched, window, prev_time = branch_schedule(cfg, chain, ancestor)
+    # The template-base window of the BRANCH: the local prefix below the
+    # ancestor, then every branch block as it passes. Without this the base of
+    # a branch block that names a sibling block is not found in the local chain.
+    base_window = [str(b["block_id"])
+                   for b in chain.list_blocks(element_dir)[:max(0, int(ancestor))]
+                   if b.get("block_id")]
+    base_window = base_window[-consensus.TEMPLATE_WINDOW_BLOCKS:]
     try:
         for seq, data in branch:
             path = os.path.join(td, f"{seq}.zip")
@@ -115,9 +136,13 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                                    expected_n_atoms=want_n,
                                    prev_time=prev_time, time_window=window,
                                    forkid=forkid if seq > 1 else None,
-                                   require_state=False)
+                                   require_state=False,
+                                   allowed_bases=(set(base_window)
+                                                  if base_window else None))
             if not v["ok"]:
                 raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
+            base_window = next_base_window(base_window,
+                                           str(header.get("block_id") or ""))
             blob_abs = os.path.join(chain.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if fetch_blob(peer, sha, n_atoms) is None:

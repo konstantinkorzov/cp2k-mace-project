@@ -305,6 +305,17 @@ def main():
         flat_tests(os.path.join(tmp, "flat"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    print("--- the branch base window follows the branch ---")
+    from dftnet.master import reorg
+
+    window = [f"{i:02d}" * 32 for i in range(10)]
+    grown = reorg.next_base_window(window, "aa" * 32)
+    check("the window keeps ten ids and drops the oldest",
+          len(grown) == 10 and grown[-1] == "aa" * 32
+          and grown[0] == window[1], grown)
+    check("an empty block id keeps the window",
+          reorg.next_base_window(window, "") == window)
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1
