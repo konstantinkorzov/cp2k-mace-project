@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Template compute over the worker's run_task (no CP2K: the runner is faked).
+
+Run: python3 test/test_v301_compute.py
+"""
+
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.protocol import crypto, pq  # noqa: E402
+from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+def template() -> dict:
+    return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                             n_atoms=3, nonce=5, base_id="ab" * 32,
+                             worker_address=payable(0x22))
+
+
+def main():
+    print("--- the template compute adapter ---")
+    seen = {}
+
+    def run_task(task, cfg, logger):
+        seen.update(task=task, cfg=cfg)
+        return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5,
+                      "e_isolated_atom": None, "scf_steps": 31}
+
+    compute = compute_with_runner(run_task, {"element": "Cu"}, "log")
+    out = compute(template(), ["Cu", "Cu", "Cu"], [[0, 0, 0]] * 3)
+    check("a converged run gives the state and the energy",
+          out.get("state_path") == "/tmp/t.wfn"
+          and out.get("energy_ev") == -2.5, out)
+    check("the task shapes the draw, not a local guess",
+          seen["task"]["n_atoms"] == 3 and seen["task"]["dim"] == 3
+          and seen["task"]["species"] == ["Cu", "Cu", "Cu"]
+          and seen["task"]["geometry"] == [[0, 0, 0]] * 3
+          and str(seen["task"]["struct_id"]).startswith("t"))
+    check("the cfg is passed to the runner", seen["cfg"]["element"] == "Cu")
+
+    def failed(task, cfg, logger):
+        return False, {"error": True, "message": "SCF did not converge",
+                       "reason_kind": "scf"}
+
+    out = compute_with_runner(failed, {}, "log")(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a failed run reports the reason",
+          out.get("error") == "SCF did not converge")
+
+    def no_state(task, cfg, logger):
+        return True, {"energy_ev": -1.0}
+
+    out = compute_with_runner(no_state, {}, "log")(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a run without a state is an error", "no state" in out.get("error", ""))
+
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

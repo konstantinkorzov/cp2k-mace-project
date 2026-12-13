@@ -264,6 +264,7 @@ def step_offline_tests():
                           ("test_v301_novelty.py", 120),
                           ("test_v301_http.py", 120),
                           ("test_v301_runner.py", 120),
+                          ("test_v301_compute.py", 120),
                           ("test_block_time_catchup.py", 120),
                           ("test_v301_assembly.py", 120),
                           ("test_wallet_mempool.py", 60),
