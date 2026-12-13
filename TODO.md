@@ -23,10 +23,10 @@ Done:
 
 Next, in order:
 
-- [ ] `verify_chain` novelty: peers must reject a chain that repeats a
-      structure. Needs a fingerprint index (the naive O(N^2) pass is not
-      acceptable at chain scale). Until then a malicious master can inflate
-      emission - but not double spend: the money rules are untouched.
+- [x] `verify_chain` novelty: peers reject a repeated structure, and the
+      prefix lives in a persisted novelty index extended by one block
+      (chain/novelty.py; stage 4 + ef3d84a). The window stays 10: it is
+      the reorg-reuse bound (2e865d6).
 - [x] Wire shapes and the runner: `worker/template_http.py`,
       `worker/template_runner.py` (masters, backoff, injected transport and
       compute). Commits a6817fd, a9cf78b.
@@ -35,11 +35,13 @@ Next, in order:
       (e1e9f4f). The live worker is still untouched.
 - [x] CP2K `compute` over `runner.run_task` (draw -> task -> state_path +
       energy; forces stay the master's claim), 4eff201.
-- [ ] Entry-point loop for a template worker: registration and sessions
-      reused from `worker/worker.py`, master list -> `http_post`,
-      `TemplateRunner(...).run()` with the outbox. Only then the last
-      step: the isolated v30.1 stand.
-- [ ] Live two-node stand, then decide whether `enable_templates` goes on.
+- [x] Entry-point loop: `src/worker/template_worker.py` (node key,
+      registration, sessions, heartbeat, http_post, streamed state
+      upload, template compute, outbox). It ran live on a fresh chain
+      (1f05492, b419724).
+- [ ] Live stand: one master + template worker already run on a fresh
+      chain; still to do: a SECOND independent node/worker, duplicate and
+      quota refusals, outbox delivery across masters, sibling reorg.
 - [ ] Only after that: push the branch and merge.
 
 ### 0.1. Длинный простой цепи: время блока подтягивать постепенно (фикс реализации, НЕ консенсуса)
