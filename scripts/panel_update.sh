@@ -34,12 +34,17 @@ LOG="${REPO}/logs/update.log"
 TRUST="${UPDATE_ALLOWED_SIGNERS:-/etc/cp2k/allowed_signers}"
 REQUIRE="${UPDATE_REQUIRE_SIGNED:-1}"
 TAG="${UPDATE_TAG:-}"
+# Read-only git: safe.directory because the panel is root and the checkout
+# belongs to the operator. Verification writes nothing, so it runs as root -
+# ssh-keygen fails under setpriv when the image has no passwd entry for the
+# checkout's uid ("No user exists for uid 1000").
+SAFE=(git -C "$REPO" -c "safe.directory=$REPO")
 
 cd "$REPO" || exit 1
 mkdir -p "$REPO/logs"
 exec >>"$LOG" 2>&1
 
-echo "=== $(date -Is) update: HEAD $(git rev-parse --short HEAD 2>/dev/null || echo '?')" \
+echo "=== $(date -Is) update: HEAD $(${SAFE[@]} rev-parse --short HEAD 2>/dev/null || echo '?')" \
      "require-signed=$REQUIRE tag=${TAG:-<newest>}"
 
 RUNAS=()
@@ -54,14 +59,14 @@ if [ "$(id -u)" = "0" ]; then
 fi
 
 # 1a. Fetch tags: this changes no file in the tree.
-if ! "${RUNAS[@]}" git -C "$REPO" fetch --quiet --tags --prune origin; then
+if ! "${RUNAS[@]}" "${SAFE[@]}" fetch --quiet --tags --prune origin; then
     echo "FAIL git fetch --tags (network or remote?) - nothing was stopped"
     exit 1
 fi
 
 # 1b. Pick the release: an explicit tag from the panel, else the newest v*.
 if [ -z "$TAG" ]; then
-    TAG=$(git -C "$REPO" tag --list 'v*' --sort=-v:refname | head -n 1)
+    TAG=$("${SAFE[@]}" tag --list 'v*' --sort=-v:refname | head -n 1)
 fi
 if [ -z "$TAG" ]; then
     echo "FAIL no release tag v* - nothing was stopped"
@@ -75,8 +80,8 @@ if [ "$REQUIRE" = "1" ]; then
         echo "FAIL no allowed_signers at $TRUST - nothing was stopped"
         exit 1
     fi
-    if ! "${RUNAS[@]}" git -C "$REPO" \
-            -c "gpg.ssh.allowedSignersFile=$TRUST" verify-tag "$TAG"; then
+    if ! "${SAFE[@]}" -c "gpg.ssh.allowedSignersFile=$TRUST" \
+            verify-tag "$TAG"; then
         echo "FAIL $TAG is not signed by a pinned key - nothing was stopped"
         exit 1
     fi
@@ -84,7 +89,7 @@ if [ "$REQUIRE" = "1" ]; then
 fi
 
 # 1d. Never move backwards: an old signed tag is a rollback to old code.
-CUR=$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || true)
+CUR=$("${SAFE[@]}" describe --tags --abbrev=0 2>/dev/null || true)
 if [ -n "$CUR" ] && [ "$CUR" != "$TAG" ]; then
     FIRST=$(printf '%s\n%s\n' "$CUR" "$TAG" | sort -V | head -n 1)
     if [ "$FIRST" = "$TAG" ]; then
@@ -93,20 +98,31 @@ if [ -n "$CUR" ] && [ "$CUR" != "$TAG" ]; then
     fi
 fi
 
+# 1e. The tag must be ahead of HEAD. A tag that is already behind (the
+#     checkout has commits the release does not) would roll the code back even
+#     though its version string is the running one.
+AHEAD=$("${SAFE[@]}" rev-list --count "HEAD..$TAG" 2>/dev/null || echo 0)
+if [ "$AHEAD" = "0" ] \
+        && [ "$("${SAFE[@]}" rev-parse HEAD)" \
+             != "$("${SAFE[@]}" rev-parse "$TAG^{commit}")" ]; then
+    echo "FAIL $TAG is already behind HEAD - refusing a rollback"
+    exit 1
+fi
+
 # 2. Switch the tree. The tag is what was verified; a branch is used only when
 #    signatures are explicitly not required and no tag was named.
 if [ "$REQUIRE" = "1" ] || [ -n "${UPDATE_TAG:-}" ]; then
-    if ! "${RUNAS[@]}" git -C "$REPO" checkout --quiet --detach "$TAG"; then
+    if ! "${RUNAS[@]}" "${SAFE[@]}" checkout --quiet --detach "$TAG"; then
         echo "FAIL git checkout $TAG (dirty tree?) - nothing was stopped"
         exit 1
     fi
-    echo "now at $(git rev-parse --short HEAD) ($TAG)"
+    echo "now at $(${SAFE[@]} rev-parse --short HEAD) ($TAG)"
 else
-    if ! "${RUNAS[@]}" git -C "$REPO" pull --ff-only --quiet; then
+    if ! "${RUNAS[@]}" "${SAFE[@]}" pull --ff-only --quiet; then
         echo "FAIL git pull --ff-only (dirty or diverged tree) - nothing was stopped"
         exit 1
     fi
-    echo "now at $(git rev-parse --short HEAD)"
+    echo "now at $(${SAFE[@]} rev-parse --short HEAD)"
 fi
 
 # Signal the whole group of every role; the fallback covers a role that is not a

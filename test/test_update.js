@@ -191,6 +191,8 @@ async function main() {
         verifyAt > 0 && verifyAt < stopAt, [verifyAt, stopAt]);
     check('it refuses a tag older than the running one',
         script.includes('older than'), 'rollback');
+    check('it refuses a tag that is already behind HEAD',
+        script.includes('behind HEAD'), 'rollback');
     check('a failed verification exits non-zero',
         script.includes('not signed by a pinned key'), 'signature');
     check('the trust file is named and checked',

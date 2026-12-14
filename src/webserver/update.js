@@ -84,7 +84,25 @@ function defaultGit(args, timeoutMs) {
     });
 }
 
+/**
+ * Read-only git as root: `git verify-tag` starts ssh-keygen, and running it
+ * under setpriv fails when the image has no passwd entry for the checkout's
+ * uid ("No user exists for uid 1000"). Verification writes nothing.
+ */
+function defaultReadGit(args, timeoutMs) {
+    return new Promise((resolve) => {
+        execFile('git', ['-C', ROOT, '-c', `safe.directory=${ROOT}`, ...args],
+            { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+            (err, stdout, stderr) => resolve({
+                ok: !err,
+                out: String(stdout || '').trim(),
+                err: String(stderr || (err && err.message) || '').trim(),
+            }));
+    });
+}
+
 let git = defaultGit;
+let readGit = defaultReadGit;
 let spawner = (cmd, args, opts) => spawn(cmd, args, opts);
 
 function remember(value) {
@@ -115,7 +133,7 @@ async function checkSigned(value) {
         return value;
     }
     value.branch = 'tag';
-    const loc = await git(['describe', '--tags', '--abbrev=0'], 5000);
+    const loc = await readGit(['describe', '--tags', '--abbrev=0'], 5000);
     value.local = loc.ok ? loc.out : null;
     const fetched = await git(['fetch', '--quiet', '--tags', '--prune', 'origin'],
                               30000);
@@ -123,13 +141,14 @@ async function checkSigned(value) {
         value.reason = fetched.err || 'git fetch --tags failed';
         return value;
     }
-    const listed = await git(['tag', '--list', 'v*', '--sort=-v:refname'], 5000);
+    const listed = await readGit(['tag', '--list', 'v*', '--sort=-v:refname'],
+                                  5000);
     const tags = (listed.ok && listed.out ? listed.out.split('\n') : [])
         .slice(0, 5);
     let tag = null;
     for (const candidate of tags) {
         if (!candidate) continue;
-        const verified = await git(
+        const verified = await readGit(
             ['-c', 'gpg.ssh.allowedSignersFile=' + trust, 'verify-tag', candidate],
             10000);
         if (verified.ok) {
@@ -143,11 +162,11 @@ async function checkSigned(value) {
     }
     value.tag = tag;
     value.remote = tag;
-    const count = await git(['rev-list', '--count', 'HEAD..' + tag], 5000);
+    const count = await readGit(['rev-list', '--count', 'HEAD..' + tag], 5000);
     value.behind = count.ok ? (parseInt(count.out, 10) || 0) : 0;
     if (value.behind > 0) {
-        const log = await git(['log', '--format=%h %s', '-n', '8', 'HEAD..' + tag],
-                              5000);
+        const log = await readGit(['log', '--format=%h %s', '-n', '8', 'HEAD..' + tag],
+                                  5000);
         value.commits = log.ok && log.out ? log.out.split('\n') : [];
     }
     value.ok = true;
@@ -218,7 +237,10 @@ function start(tag) {
 
 /** Tests only: replace the git runner and the spawner. */
 function _inject(runner, launched) {
-    if (runner) git = runner;
+    if (runner) {
+        git = runner;
+        readGit = runner;
+    }
     if (launched) spawner = launched;
 }
 
