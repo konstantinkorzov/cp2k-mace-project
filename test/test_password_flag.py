@@ -2,7 +2,7 @@
 """The password flag is refused by the entry points.
 
 A wallet password on the command line is visible in `ps` and in
-`/proc/<pid>/cmdline`, so `master/main.py` and `worker/worker.py` refuse it and
+`/proc/<pid>/cmdline`, so `master/main.py` and `worker/template_worker.py` refuse it and
 take `MASTER_PASSWORD`/`WORKER_PASSWORD` (env) or a prompt instead. `wallet.py`
 does the same since it moved to files; `--password-stdin` and `--password-env`
 stay.

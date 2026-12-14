@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 """
-Main module (Master/Server). Manages the queue, registers workers,
-issues tasks and tracks their status.
+Main module (Master/Server) of the v30.1 template network.
 
-Zero-trust architecture (protocol v11):
-    * the geometry is built by the MASTER from seed(prev_id, nonce) and the worker
-        receives ready coordinates and atom species - the worker does not choose the
-        structure (audit 5: this is also fixed in the header);
-    * the worker computes the issued structure in CP2K to convergence and uploads
-        the state file (-RESTART.wfn) as a stream to /submit-state via a one-time ticket;
-    * the master does NOT trust worker numbers: it writes its own CP2K input (own
-        profile, basis, potential, cell, geometry), starts from the submitted
-        density and takes E/forces/gap/mag only from its own run;
-    * the certificate is SCF convergence in RESTART_VERIFY_SCF (3) steps from the
-        submitted state; otherwise the state is not stationary and the result is rejected;
-    * acceptance is strict: finite numbers (NaN/Inf - reject), forces per element,
-        diameter and composition are chain properties, coinbase is bound to block height;
-    * only verified results are written to files (XYZ + frames/*); a rejected task
-        goes back to the queue.
-
-Chain and money - src/chain.py + src/chain_index.py (SQLite index of blocks and
-UTXO), consensus - src/consensus.py, transport - src/secure*.py.
+Zero-trust architecture:
+    * a worker asks any master for a v30.1 template (size, base, nonce, payout
+        address), computes the draw in CP2K and uploads its state file as a
+        stream to /submit-state via a one-time ticket;
+    * the master does NOT trust worker numbers: it writes its own CP2K input
+        (own profile, basis, potential, cell, geometry), starts from the
+        submitted density and takes E/forces/gap/mag only from its own run;
+    * acceptance is strict: the template hash binds geometry and payout, the
+        template draw is checked, forces/energy/nonvity and quota are checked,
+        and the coinbase pays the worker's address alone;
+    * verified results are queued and assembled into template blocks; peers
+        verify the same rules on every block.
 """
 TOL_ENERGY_EV = 0.02       # telemetry only: E_worker - E_master
 
@@ -84,9 +77,7 @@ from dftnet.master import (
     rate,
     state,
     state_quota,
-    submit,
     sync,
-    taskqueue,
     template_wiring,
     tx_gossip,
     tx_pull,
@@ -100,8 +91,6 @@ from dftnet.master import (
     push as push_mod,
 )
 from dftnet.master import states as state_files
-from dftnet.master import tasks as task_policy
-from dftnet.master.context import MasterContext
 from dftnet.transport import selfinfo
 from dftnet.worker import cp2k as cp2k_runner
 
@@ -121,7 +110,6 @@ from dftnet.master.http import (
     guards,
     session_routes,
     submit_routes,
-    task_routes,
     worker_routes,
 )
 from dftnet.master.http.app import app
@@ -144,11 +132,8 @@ _BLOBS = blobs.app_blobs()
 _WORKERS = workers.app_workers(_STATE)
 
 # ---------- CONSTANTS ----------
-TASK_TIMEOUT = 3600        # fallback cap on holding a task, seconds
-
-# Worker liveness. The worker sends a heartbeat every 30 s (src/worker/worker.py),
-# including while CP2K runs. Without any sign of life for longer than
-# WORKER_LEASE_SEC its task returns to the queue immediately - no need to wait
+# Worker liveness. The worker sends a heartbeat every 30 s, including while
+# CP2K runs; a silent worker is forgotten after WORKER_FORGET_SEC.
 WORKER_LEASE_SEC = 180
 # How long before a dead worker is forgotten entirely (frees worker_id and pubkey)
 WORKER_FORGET_SEC = 1800
@@ -183,35 +168,6 @@ VERIFY_SLOTS = verification.app_slots(VERIFY_MAX_CONCURRENT)
 
 class _PeerVerifyBudget(RuntimeError):
     """Node-wide peer verification budget exhausted - the peer is not at fault."""
-
-def _task_timeout() -> int:
-    """Hard cap on holding a task: config.json -> task_timeout_sec.
-
-    This is a fallback safeguard in case the master itself missed a lost worker
-    (for example a hung watchdog thread). The normal path is WORKER_LEASE_SEC:
-    a task returns after 3 minutes of worker silence.
-    """
-    try:
-        return int(CONFIG.get("task_timeout_sec") or TASK_TIMEOUT)
-    except Exception:  # noqa: BLE001
-        return TASK_TIMEOUT
-MAX_TASK_ATTEMPTS = 5      # how many times a task returns to the queue (error/failed check)
-# Soft worker refusals are a MACHINE failure, not a geometry one: OOM/SIGKILL, no
-# CP2K, crashed process, too small timeout. They do not burn the attempt budget
-# (otherwise one weak worker blacklists a correct task for the whole network),
-# but a cap is mandatory: without it a broken worker would hold a task in the
-# queue forever by declaring any refusal "system" (audit 18, A18-H1).
-MAX_SOFT_ATTEMPTS = 20
-# Which reason_kind values exempt a task from the penalty. Everything else
-# (including an unknown tag) counts as a failure: the worker must not bend the metric.
-SOFT_REASON_KINDS = ("system",)
-
-# Tolerances of cheap geometry checks.
-# atom_diameter is a GENERATION parameter (like coordinates) and is not part of
-# acceptance: otherwise masters with different diameters would accept different
-# structures - that is a fork. The consensus minimum is physical: atoms are
-# never closer than 0.5 A in a real system (the shortest is H-H ~ 0.74 A).
-MIN_DIST_TOLERANCE = 0.9   # only for the template check at start (generation)
 
 # Common ancestor search on a fork: how many blocks/bytes/seconds the master is
 # willing to spend. Values are node policy, not consensus (peers do not see them).
@@ -309,44 +265,6 @@ def _master_password() -> str | None:
     return None
 
 
-# ---------- Task queue: the master issues only the atom count ----------
-# ---------- Size schedule by chain height ----------
-# The schedule is consensus.py's (one source of truth with chain.py): which
-# cluster size is computed at each height changes only with the protocol
-# version, and peers check the same on block acceptance (chain.validate_header).
-
-# Master run tag. Without it a restart issued n2_t00000 again,
-# and the chain could contain two blocks with the SAME struct_id
-# while they differ - the worker generates them itself - but the task id
-# must be unique, otherwise the dataset and logs cannot be parsed unambiguously).
-_RUN_TAG = f"{int(time.time()):x}{os.urandom(2).hex()}"
-# The pending queue: stage rebuild and refill (see master.taskqueue).
-_QUEUE = taskqueue.app_queue(_STATE, chain_mod, _RUN_TAG)
-_TASKS = task_policy.app_policy(  # leases, attempts, bans
-    _STATE, failed_ids_file=CONFIG["failed_ids_file"],
-    max_attempts=MAX_TASK_ATTEMPTS, max_soft=MAX_SOFT_ATTEMPTS)
-EXPIRY = task_policy.ExpiryPolicy(  # one policy: watchdog, routes, tests
-    lease_sec=WORKER_LEASE_SEC, timeout=_task_timeout,
-    failed_ids_file=CONFIG["failed_ids_file"], max_attempts=MAX_TASK_ATTEMPTS,
-    max_soft=MAX_SOFT_ATTEMPTS, trf=trf)
-
-
-def _sync_stage(reason: str = ""):
-    """Rebuilds the queue when the height moved to a new stage (size)."""
-    _QUEUE.sync_stage(CONFIG, reason)
-
-
-def _load_id_set(path):
-    ids = set()
-    if path and os.path.exists(path):
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    ids.add(line)
-    return ids
-
-
 # =====================================================================
 # ACCEPTANCE BY STATE FILE (-RESTART.wfn): the master computes everything itself
 # =====================================================================
@@ -359,8 +277,8 @@ STATE_RATE_SEC = 10.0                    # at most one state per 10 s
 # and the worker got a 413 on a valid file (audit 20, H-02). The floors are env
 # settings on NodeLimits (`LIMITS.state_floors()`), not cluster config: they
 # describe this node's disk.
-# Fresh uploads are not evicted: /submit-state and /submit-result are minutes
-# apart, and a removed file breaks honest acceptance.
+# Fresh uploads are not evicted: /submit-state and the template result are
+# minutes apart, and a removed file breaks honest acceptance.
 INCOMING_MIN_AGE_SEC = 1800
 
 
@@ -444,11 +362,8 @@ BODY_READ_TIMEOUT = 60.0     # a slow client must not hold a slot forever
 # state is a singleton there, and the route contexts receive the two functions.
 
 
-# /submit-result body: JSON only (state_sha256 + telemetry) and, for compatibility,
-# base64 of a small wfn. The limit used to be computed as base64 of the whole
-# state budget - up to 91 MiB - and that body was buffered BEFORE authentication:
-# any host with a master key from /secure/hello could send an envelope and eat
-# memory (audit 6, F3). Large states go as a stream through /submit-state.
+# Legacy inline state cap kept on VerificationContext; live states stream through
+# /submit-state.
 INLINE_STATE_MAX_BYTES = 8 * 1024 * 1024                    # max wfn inside JSON
 
 
@@ -481,13 +396,8 @@ def _catch_up_quick(force: bool = False) -> dict:
 
 
 def _after_block_write() -> None:
-    """Announce and stage rebuild - after locks are released, in the background."""
+    """Announce the new block - after locks are released, in the background."""
     def run():
-        try:
-            _sync_stage("own block")
-        except Exception as e:  # noqa: BLE001
-            log.event(f"[Master] ! stage after block: {e}",
-                      event="sync.stage_error", level="warn")
         try:
             seq = chain_mod.next_seq(CONFIG["output_dir"]) - 1
             PEER_LOOP.announce_to_peers(seq)
@@ -544,36 +454,20 @@ def _prune_mempool(reason: str = "") -> int:
 
 @app.get("/queue-status")
 def queue_status(request: Request = None):
-    """Queue summary. `active_details` - locally only.
-
-    Externally this is an address map of tasks and workers: struct_id + age
-    (audit 12, I-01).
-    """
-    local = True if request is None else guards.is_loopback(request)
+    """Template pool summary: queued results, live offers, workers."""
+    stats = TEMPLATE_SERVICE.stats() if TEMPLATE_SERVICE is not None else {}
     with _STATE.task_queue_lock:
-        out = {
-            "pending": len(_STATE.pending_tasks),
-            "active": len(_STATE.active_tasks),
-            "verifying": len(_STATE.verifying_tasks),
-            "completed": len(_STATE.completed_tasks),
-            "failed": len(_STATE.failed_tasks),
+        return {
+            "pending": int(stats.get("pending", 0)),
+            "active": int(stats.get("active", 0)),
+            "verifying": int(stats.get("verifying", 0)),
+            "completed": 0,
+            "failed": 0,
             "paused": _STATE.paused,
-            "stage": CONFIG.get("_stage_info"),
+            "stage": None,
             "workers": sorted(_STATE.registered_workers.keys()),
-            # The task returns to the queue if the worker is silent longer than this
             "worker_lease_sec": WORKER_LEASE_SEC,
         }
-        if local:
-            out["active_details"] = {
-                sid: {
-                    "worker_id": info["worker_id"],
-                    "age_sec": round(time.time() - info["time_sent"], 1),
-                    "worker_silent_sec": round(time.time() - _TASKS.worker_last_seen(info), 1),
-                    "attempts": info["task"].get("attempts", 0),
-                }
-                for sid, info in _STATE.active_tasks.items()
-            }
-        return out
 
 
 # ---------- worker session: the right to speak for worker_id ----------
@@ -599,21 +493,9 @@ def _auth_worker(worker_id: str, session: str | None) -> dict:
     raise HTTPException(status_code=403, detail=tr("invalid session"))
 
 
-def _drop_worker_locked(worker_id: str, reason: str) -> None:
-    """Unregisters the worker; its tasks return to the queue."""
-    if _WORKERS.forget(worker_id) is None:
-        return
-    _TASKS.requeue_worker(worker_id, trf("worker removed from the registry: "
-                                        "{reason}", reason=reason))
-
-
-def _evict_workers_locked(now: float) -> int:
-    """Frees room for new workers (see master.workers.evict)."""
-    busy = {info.get("worker_id") for info in _STATE.active_tasks.values()}
-    return _WORKERS.evict(now, LIMITS.max_registered_workers, WORKER_FORGET_SEC, busy,
-                          _drop_worker_locked,
-                          (tr("no connection"), tr("no key, master overloaded"),
-                           tr("idle, master overloaded")))
+def _drop_worker_locked(worker_id: str, reason: str = "") -> None:
+    """Unregisters a worker (v30.1 has no task queue to requeue)."""
+    _WORKERS.forget(worker_id)
 
 
 def _register_worker(name: str | None, pubkey_hash: str | None,
@@ -634,7 +516,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
                 max_workers=LIMITS.max_registered_workers,
                 max_per_address=LIMITS.max_workers_per_address,
                 session_max=WORKER_SESSION_MAX, forget_sec=WORKER_FORGET_SEC,
-                requeue=_TASKS.requeue_worker, drop=_drop_worker_locked,
+                requeue=None, drop=_drop_worker_locked,
                 reasons={"restarted": tr("worker restarted"),
                          "silent": tr("no connection"),
                          "keyless": tr("no key, master overloaded"),
@@ -654,10 +536,6 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
             detail=tr("master is overloaded with workers: retry later"))
 
 
-# The watchdog, the routes and the tests expire through the same pair.
-EXPIRE = functools.partial(EXPIRY.expire, _TASKS)
-
-
 def _forget_dead_workers(now: float | None = None) -> list[str]:
     """Forgets workers silent longer than WORKER_FORGET_SEC (the list is freed)."""
     now = now if now is not None else time.time()
@@ -670,11 +548,10 @@ def _forget_dead_workers(now: float | None = None) -> list[str]:
 
 
 def _watchdog_loop(interval: int = 30):
-    """Background watchdog: takes tasks from lost workers every 30 s."""
+    """Background watchdog: forgets silent workers every 30 s."""
     while True:
         time.sleep(interval)
         try:
-            EXPIRE()
             _forget_dead_workers()
         except Exception as e:  # noqa: BLE001
             log.event(f"[Master Watchdog] error: {e}", event="watchdog.error",
@@ -897,7 +774,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         requeue_orphan_txs=functools.partial(
             _MEMPOOL.requeue_orphan, cfg=CONFIG,
             max_tx=MEMPOOL_MAX_TX, max_bytes=MEMPOOL_MAX_BYTES),
-        prune_mempool=_prune_mempool, sync_stage=_sync_stage,
+        prune_mempool=_prune_mempool,
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
@@ -927,7 +804,7 @@ def sync_from_peer(peer: str) -> dict:
             p, s, h, b, verify_dft=False),
         verify_budget_error=_PeerVerifyBudget,
         local_head=LOCAL_HEAD, bad_peer=_bad_peer,
-        prune_mempool=_prune_mempool, sync_stage=_sync_stage,
+        prune_mempool=_prune_mempool,
         reorg_from_peer=reorg_from_peer,
         fork_limits=(FORK_SEARCH_MAX_DEPTH, FORK_SEARCH_MAX_BYTES,
                      FORK_SEARCH_MAX_SEC),
@@ -961,7 +838,7 @@ PUSH = push_mod.PushSync(
     cfg=CONFIG, client=_peer_client, local_head=LOCAL_HEAD,
     peer_wiring=_peer_wiring, busy=BUSY, verify_busy=verification.Busy,
     budget_error=_PeerVerifyBudget, prune_mempool=_prune_mempool,
-    sync_stage=_sync_stage, block_max_bytes=_block_max_bytes)
+    block_max_bytes=_block_max_bytes)
 
 
 # =====================================================================
@@ -980,31 +857,10 @@ def _check_admin(token: str | None = None):
     return None
 
 
-# Result and state submission live in submit_routes.py.
+# State uploads live in submit_routes.py.
 submit_routes.use(submit_routes.SubmitContext(
     cfg=CONFIG, state=_STATE, struct_id_re=STRUCT_ID_RE,
     auth_worker=_auth_worker, rate_limit=_rate_limit,
-    absorb_masters=PEER_LOOP.absorb_worker_masters,
-    master_context=lambda: MasterContext(
-        cfg=CONFIG, state=_STATE, chain=chain_mod, lock=_STATE.task_queue_lock,
-        busy=BUSY,
-        verify=verification.VerificationContext(
-            tr=tr, trf=trf, inline_max_bytes=INLINE_STATE_MAX_BYTES,
-            tol_energy_ev=TOL_ENERGY_EV, quota_ok=QUOTA.ok,
-            quota_reason=QUOTA.reason_text),
-        verify_slot=VERIFY_SLOTS.take,
-        verify_busy=verification.Busy, persist=FRAMES.write_verified,
-        requeue_or_fail=_TASKS.requeue_or_fail,
-        mark_completed=_STATE.mark_completed,
-        catch_up=_catch_up_quick, task_timeout=_task_timeout,
-        soft_kinds=SOFT_REASON_KINDS, quota_ok=QUOTA.ok,
-        quota_reason=QUOTA.reason_text,
-        ready_binding=functools.partial(
-            submit.ready_binding, cfg=CONFIG, chain=chain_mod,
-            stage_now=lambda: _QUEUE.stage_now(CONFIG), tr=tr, trf=trf),
-        http_error=lambda code, detail: HTTPException(status_code=code,
-                                                     detail=detail),
-        tr=tr, trf=trf),
     consume_ticket=TICKETS.consume, is_loopback=guards.is_loopback,
     client_ip=guards.client_ip, state_rate_sec=STATE_RATE_SEC,
     state_limits=STATE_QUOTA.limits, quota_left=STATE_QUOTA.left,
@@ -1018,23 +874,12 @@ submit_routes.use(submit_routes.SubmitContext(
     read_timeout=BODY_READ_TIMEOUT, tr=tr, trf=trf))
 
 
-# v30.1 template acceptance (off unless config.json sets enable_templates).
-template_wiring.install(CONFIG, chain_mod, _STATE, QUOTA, VERIFY_SLOTS,
-                        _BLOBS, DRAIN_MEMPOOL, _mempool_commit, tr, trf,
-                        _auth_worker, _rate_limit,
-                        (INLINE_STATE_MAX_BYTES, TOL_ENERGY_EV), block_assembly)
-
-
-# Task issuing (/get-task) lives in task_routes.py.
-task_routes.use(task_routes.TaskContext(
-    cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, busy=BUSY,
-    auth_worker=_auth_worker, expire_tasks=EXPIRE, reclaim=_TASKS.requeue_worker,
-    task_timeout=_task_timeout, queue=_QUEUE, rate_limit=_rate_limit,
-    syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(),
-    head_verified=lambda: (CONFIG.get("dft_status") is None or
-                           CONFIG["dft_status"].head_verified(
-                               chain_mod.list_blocks(CONFIG["output_dir"]))),
-    tr=tr, trf=trf))
+# v30.1 template acceptance (the only acceptance path of this master).
+TEMPLATE_SERVICE = template_wiring.install(
+    CONFIG, chain_mod, _STATE, QUOTA, VERIFY_SLOTS,
+    _BLOBS, DRAIN_MEMPOOL, _mempool_commit, tr, trf,
+    _auth_worker, _rate_limit,
+    (INLINE_STATE_MAX_BYTES, TOL_ENERGY_EV), block_assembly)
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.
@@ -1075,8 +920,7 @@ chain_routes.use(chain_routes.ChainContext(
     bytes_rate_ok=rate.bytes_ok, local_head=LOCAL_HEAD,
     read_per_min=lambda: LIMITS.chain_read_per_min, start_sync=PEER_LOOP.start_sync,
     tr=tr, trf=trf,
-    busy=BUSY, tx_shape_problem=functools.partial(
-        submit.tx_shape_problem, tr=tr, trf=trf),
+    busy=BUSY,
     tx_input_keys=_MEMPOOL.input_keys, save_mempool=_save_mempool,
     tx_per_min=lambda: LIMITS.tx_submit_per_min,
     sig_rate_ok=lambda ip, n: rate.ip_ok("sig", ip, LIMITS.sig_per_min, cost=n),
@@ -1252,9 +1096,7 @@ def _main_impl():
         loopback_hosts=guards.LOOPBACK_HOSTS, blobs=_BLOBS, state=_STATE,
         args=args, password=_master_password,
         quarantine_sweep=functools.partial(
-            block_assembly.quarantine_sweep, CONFIG, QUARANTINE_TTL_DAYS),
-        load_id_set=_load_id_set,
-        queue_lock=_STATE.task_queue_lock, sync_stage=_sync_stage)
+            block_assembly.quarantine_sweep, CONFIG, QUARANTINE_TTL_DAYS))
     # Before anything else: without encryption we do not open to the network
     # (audit, H1).
     startup.check_secure_transport(ctx)
@@ -1266,7 +1108,6 @@ def _main_impl():
     # v17: E_iso before peers are polled - block 1 carries the map (two-node run).
     CONFIG["e_isolated_atom"] = block_assembly.isolated_atom_energy(CONFIG)
     _start_background_threads()
-    startup.prepare_tasks(ctx)
 
     log.event(f"[Server] Starting the FastAPI server on http://0.0.0.0:{port} ...",
               event="server.starting", level="info")

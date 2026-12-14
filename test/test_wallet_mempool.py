@@ -20,18 +20,16 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
 
+import _v301_chain as v301  # noqa: E402
 from _maturity import relax  # noqa: E402
 
 from dftnet import chain  # noqa: E402
-from dftnet.protocol import consensus  # noqa: E402
 from dftnet.wallet import (
     remote,  # noqa: E402
     scan,  # noqa: E402
     web,  # noqa: E402
 )
 from dftnet.wallet import store as wallet_store  # noqa: E402
-
-import _v301_chain as v301  # noqa: E402
 
 PASSWORD = "wallet-mempool-12"
 FAILS = []

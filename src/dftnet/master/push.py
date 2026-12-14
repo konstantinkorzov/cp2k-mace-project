@@ -146,7 +146,7 @@ class PushSync:
     """
 
     def __init__(self, *, cfg: dict, client, local_head, peer_wiring, busy,
-                 verify_busy, budget_error, prune_mempool, sync_stage,
+                 verify_busy, budget_error, prune_mempool, sync_stage=None,
                  block_max_bytes, timeout: float = 1800.0,
                  max_state: int = 6 * 1024 * 1024) -> None:
         self.cfg = cfg
@@ -296,7 +296,8 @@ class PushSync:
             elif tip <= int(seq):
                 self._syncing_until = 0.0
         self.prune_mempool("block from a push")
-        self.sync_stage("block from a push")
+        if self.sync_stage is not None:
+            self.sync_stage("block from a push")
         return {"ok": True, "height": seq}
 
     # --------------------------------------------------------------- sender

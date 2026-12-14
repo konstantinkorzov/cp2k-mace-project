@@ -33,10 +33,9 @@ import numpy as np
 from .. import chain as chain_mod
 from ..chain import genesis as genesis_mod
 from ..core import reasons as rc
-from ..protocol import consensus
+from ..protocol import consensus, geometry_v301
 from ..worker import cp2k as cp2k_runner
-from . import acceptance, taskqueue
-from . import geometry as master_geometry
+from . import acceptance
 from . import states as state_files
 
 # Expected nao per (element, n_atoms), learned from accepted states. A mismatch
@@ -74,19 +73,12 @@ class VerificationContext:
 
     def __call__(self, cfg: dict, task: dict, payload: dict,
                  issued: dict | None = None,
-                 quota_kind: str | None = None,
-                 template: bool = False) -> dict:
-        """Verify one submission (the shape `MasterContext.verify` expects).
+                 quota_kind: str | None = None) -> dict:
+        """Verify one template result (geometry, state, CP2K, tolerances).
 
-        template=True is the v30.1 path: the size comes from the template and the
-        quota row, not from the v17 stage, so the stage equality is not applied.
-        Every other check (geometry, state, CP2K, tolerances) stays the same.
+        The size comes from the template and the quota row; there is no stage
+        equality because a v30.1 chain has no task schedule.
         """
-        # The v30 path keeps the old call shape: tests and tools replace
-        # verify_state_payload with a function that knows nothing about templates.
-        if template:
-            return verify_state_payload(cfg, task, payload, issued, quota_kind,
-                                        ctx=self, template=True)
         return verify_state_payload(cfg, task, payload, issued, quota_kind,
                                     ctx=self)
 
@@ -96,46 +88,10 @@ def decode_inline(payload: dict, max_bytes: int) -> bytes | None:
     return state_files.decode_wfn_b64(payload, max_bytes)
 
 
-def stale_reason(cfg: dict, n_atoms: int, *, trf) -> str | None:
-    """In schedule mode work of an old size is not accepted."""
-    if not taskqueue.schedule_enabled(cfg):
-        return None
-    stage = taskqueue.stage_at_height(
-        chain_mod.next_seq(cfg["output_dir"]) - 1, cfg)
-    if int(n_atoms) != int(stage["n_atoms"]):
-        return trf("stage {stage}: n={expected} - work for n={got} is no longer "
-                   "accepted",
-                   stage=stage["stage"], expected=stage["n_atoms"], got=n_atoms)
-    return None
-
-
-def same_geometry(coords: np.ndarray, species, issued: dict, *, trf) -> tuple[bool, str]:
-    """Compare the submitted geometry with the one the master issued (no CP2K).
-
-    The worker must not move atoms: it receives ready coordinates and must return
-    them unchanged. Tolerance is only for JSON rounding (~1e-6 A).
-    """
-    ref = np.asarray(issued.get("coords") or issued.get("geometry") or [],
-                     dtype=np.float64)
-    if ref.shape != coords.shape:
-        return False, trf("shape {got} != the issued {want}",
-                          got=coords.shape, want=ref.shape)
-    if not np.allclose(coords, ref, atol=master_geometry.GEOMETRY_MATCH_TOL,
-                       rtol=0.0):
-        shift = float(np.max(np.abs(coords - ref)))
-        return False, trf("atoms moved by {shift:.3g} A", shift=shift)
-    want = issued.get("species")
-    if want and species is not None:
-        if [str(s) for s in species] != [str(s) for s in want]:
-            return False, trf("different species or atom order")
-    return True, ""
-
-
 def verify_state_payload(cfg: dict, task: dict, payload: dict,
                          issued: dict | None = None,
                          quota_kind: str | None = None, *,
-                         ctx: VerificationContext,
-                         template: bool = False) -> dict:
+                         ctx: VerificationContext) -> dict:
     """Verify a submitted state; returns the verdict dict (see module docstring)."""
     tr, trf = ctx.tr, ctx.trf
     t0 = time.perf_counter()
@@ -149,33 +105,21 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         print(f"  [Master] FAIL {struct_id}: {reason}")
         return res
 
-    # Cap and stage - before geometry, numpy and CP2K: the size comes from the request.
+    # Cap - before geometry, numpy and CP2K: the size comes from the request.
     if not 1 <= n_atoms <= consensus.MAX_TASK_ATOMS:
         return _fail(trf("n_atoms {n} is outside the range 1..{max}",
                         n=n_atoms, max=consensus.MAX_TASK_ATOMS),
                     code=rc.N_ATOMS_OUT_OF_RANGE)
-    if not template:
-        stale = stale_reason(cfg, n_atoms, trf=trf)
-        if stale:
-            return _fail(stale)
 
     print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
 
     if not payload.get("geometry"):
         return _fail(tr("no geometry in the payload"))
     coords = np.asarray(payload["geometry"], dtype=np.float64)
-    ok, reason = master_geometry.check_coords(
+    ok, reason = geometry_v301.check_coords(
         coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
     if not ok:
         return _fail(f"geometry rejected: {reason}")
-
-    # The master issued the geometry itself (seed -> coordinates), so the worker
-    # must compute exactly it. The ready path has no reference to compare with.
-    if issued:
-        same, why = same_geometry(coords, payload.get("species"), issued, trf=trf)
-        if not same:
-            return _fail(trf("geometry is not the one issued in the task: {why}",
-                            why=why), code=rc.GEOMETRY_MISMATCH)
 
     cfg_species, species_why = acceptance.resolve_species(cfg, n_atoms, payload,
                                                           issued, tr, trf)

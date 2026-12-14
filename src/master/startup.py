@@ -54,9 +54,6 @@ class StartupContext:
     state: Any
     password: Callable[[], str | None]
     quarantine_sweep: Callable[[], int]
-    load_id_set: Callable[[str], set]
-    queue_lock: Any
-    sync_stage: Callable[[str], None]
     args: Any = None
 
 
@@ -298,24 +295,6 @@ def check_runtime(ctx: StartupContext) -> None:
     check_chain_chemistry(ctx)
     check_chain_charge(ctx)
     dry_run_cp2k_input(ctx)
-
-
-def prepare_tasks(ctx: StartupContext) -> None:
-    """Failed ids from disk, then the queue of the current stage."""
-    print("\n" + "=" * 60)
-    print("TASK SETUP (no structure generation by the master)")
-    print("=" * 60)
-
-    failed_ids = ctx.load_id_set(ctx.cfg["failed_ids_file"])
-    with ctx.queue_lock:
-        ctx.state.failed_tasks.update(failed_ids)
-
-    ctx.sync_stage("start")
-    stage = ctx.cfg["_stage_info"]
-    print(f"[Master] Schedule: stage {stage['stage']}, cluster n={stage['n_atoms']}, "
-          f"{stage['blocks']} blocks per stage ({stage['done']} done)")
-    with ctx.queue_lock:
-        print(f"[Server] Queue filled. Total tasks: {len(ctx.state.pending_tasks)}")
 
 
 def get_args():

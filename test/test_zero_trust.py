@@ -20,12 +20,9 @@ What is checked:
   * building the task queue from config.json.
 """
 
-import base64
 import functools
-import gzip
 import hashlib
 import json
-import logging
 import os
 import shutil
 import stat
@@ -113,11 +110,6 @@ def sq_refund(worker_id, size, ip=None):
 
 
 
-def expire_tasks(now=None):
-    """Expire the leases the way the watchdog does (master.tasks.expire)."""
-    return tasks.app_policy().expire(now, policy=main.EXPIRY)
-
-
 def accept_peer(peer, seq, head, data):
     """A peer block through the module, wired the way the master wires it."""
     return peer_blocks.accept_peer_block(
@@ -149,7 +141,7 @@ def register_worker(name, pubkey_hash=None, public_key=None, **kw):
             max_per_address=limits.max_workers_per_address,
             session_max=main.WORKER_SESSION_MAX,
             forget_sec=main.WORKER_FORGET_SEC,
-            requeue=tasks.app_policy().requeue_worker,
+            requeue=None,
             drop=main._drop_worker_locked,
             reasons={"restarted": tr("worker restarted"),
                      "silent": tr("no connection"),
@@ -486,33 +478,6 @@ def identity_tests():
     check("different names give different ids", a["pubkey_hash"] != b["pubkey_hash"])
     check("every run gives a new pair",
           identity.make_identity("alpha")["pubkey_hash"] != a["pubkey_hash"])
-
-
-def block_dft(element_dir, n_atoms=2, dim=None, nonce=0, system="Cu",
-              composition=None):
-    """dft.json whose geometry follows from (prev_id, nonce) - rule v3.
-
-    dim=None means the dimension by height (protocol v6), as the master builds it.
-    """
-    from dftnet.protocol import geometry as structure_generator
-
-    comp = composition or {system: 1}
-    seq = chain.next_seq(element_dir)
-    prev = chain.previous_hash(element_dir, seq)
-    if dim is None:
-        dim = chain.consensus.dim_for_height(seq - 1)
-    header = {"prev_id": prev, "nonce": nonce, "n_atoms": n_atoms, "dim": dim,
-              "atom_diameter": 2.0, "system": system, "composition": comp}
-    geom = chain.expected_geometry(header)
-    species = structure_generator.assign_species(
-        n_atoms, {"composition": comp},
-        seed=chain.geometry_seed(prev, nonce))
-    return {"energy_ev": -42.0,
-            "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
-            "geometry": np.asarray(geom).tolist(),
-            "species": species}
-
-
 
 
 def wallet_tests():
@@ -1788,13 +1753,13 @@ def run(argv: list[str] | None = None) -> int:
     sys.path.insert(0, SRC)
     sys.path.insert(0, os.path.join(SRC, "master"))
 
-    global main, cp2k_runner, cp2k_run, worker, structure_generator, identity, chain
-    global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes, task_routes, submit_routes
-    global crypto, consensus, wallet_store, wallet_file, wallet, money, reasons, master_geometry
-    global gossip, peerloop, peer_loop, blocks, submit, taskqueue, tasks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
+    global main, cp2k_runner, cp2k_run, identity, chain
+    global app_cfg, bad_peers, state_q, quota, quotas, limits, VERIFY, peer_http, netpolicy, reorg, sync, mempool, peers, policy, admin_routes, chain_routes, worker_routes, guards, session_routes
+    global crypto, consensus, wallet_store, wallet_file, wallet, money, reasons
+    global gossip, peerloop, peer_loop, blocks, state_files, state_quota, blobs, acceptance, frames, verification, peer_blocks, peer_budget, rate, workers, master_busy
     global startup
     global tr, trf
-    global TaskResult, TxSubmit, WorkerRegistration
+    global TxSubmit, WorkerRegistration
     import main
     import startup
 
@@ -1818,39 +1783,28 @@ def run(argv: list[str] | None = None) -> int:
         rate,
         reorg,
         state_quota,
-        submit,
         sync,
-        taskqueue,
-        tasks,
         verification,
         workers,
     )
     from dftnet.master import (
         busy as master_busy,
     )
-    from dftnet.master import geometry as master_geometry
     from dftnet.master import states as state_files
     from dftnet.master.http import (
         admin_routes,
         chain_routes,
         guards,
         session_routes,
-        submit_routes,
-        task_routes,
         worker_routes,
     )
-    # src/config.json may carry the live v30.1 switch (enable_templates);
-    # the checks below are the v30 task path, so pin it off for this run.
-    task_routes._CTX.cfg["enable_templates"] = False
-    from dftnet.master.http.app import TaskResult, TxSubmit, WorkerRegistration
+    from dftnet.master.http.app import TxSubmit, WorkerRegistration
     from dftnet.protocol import consensus, crypto
-    from dftnet.protocol import geometry as structure_generator
     from dftnet.wallet import core as wallet
     from dftnet.wallet import file as wallet_file
     from dftnet.wallet import store as wallet_store
     from dftnet.worker import cp2k as cp2k_runner
     from dftnet.worker import cp2k_run
-    from dftnet.worker import runner as worker
     from i18n import tr, trf
     app_cfg = config_load.app_config()
     # This is the production config object; its dft_status belongs to the live
@@ -2122,8 +2076,7 @@ def startup_smoke_tests():
         cfg=cfg, secure=False, bind="127.0.0.1",
         loopback_hosts=guards.LOOPBACK_HOSTS, blobs=blobs.app_blobs(),
         state=master_state, password=lambda: None,
-        quarantine_sweep=lambda: 0, load_id_set=lambda path: set(),
-        queue_lock=main._STATE.task_queue_lock, sync_stage=lambda why: None)
+        quarantine_sweep=lambda: 0)
     try:
         startup.check_chain_charge(ctx)
         startup.check_chain_chemistry(ctx)

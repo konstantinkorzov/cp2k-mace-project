@@ -107,7 +107,7 @@ start_worker() {
     if [ -n "${WORKER_REWARD_ADDRESS:-}" ]; then
         log "worker '$WORKER_NAME': reward ${WORKER_REWARD_ADDRESS} -> $masters (log: logs/worker.log)"
         WORKER_MASTERS="$masters" WORKER_RESULTS_DIR="$RESULTS_DIR" \
-            nohup python3 src/worker/worker.py \
+            nohup python3 src/worker/template_worker.py \
             --name "$WORKER_NAME" --reward-address "$WORKER_REWARD_ADDRESS" \
             "${args[@]}" >>logs/worker.log 2>&1 &
         WORKER_PID=$!
@@ -119,7 +119,7 @@ start_worker() {
     ensure_wallet "${WORKER_WALLET:-worker}" "$WORKER_PASSWORD" || return 0
     log "worker '$WORKER_NAME': wallet '${WORKER_WALLET:-worker}' (legacy) -> $masters (log: logs/worker.log)"
     WORKER_PASSWORD="$WORKER_PASSWORD" WORKER_MASTERS="$masters" \
-        WORKER_RESULTS_DIR="$RESULTS_DIR" nohup python3 src/worker/worker.py \
+        WORKER_RESULTS_DIR="$RESULTS_DIR" nohup python3 src/worker/template_worker.py \
         --name "$WORKER_NAME" --wallet "${WORKER_WALLET:-worker}" \
         "${args[@]}" >>logs/worker.log 2>&1 &
     WORKER_PID=$!

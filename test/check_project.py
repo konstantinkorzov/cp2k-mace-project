@@ -188,7 +188,7 @@ def step_project_modules():
         step("config.json is readable", "FAIL", f"{e}")
         return None, None, None
 
-    for mod in ("dftnet.worker.cp2k", "dftnet.protocol.geometry"):
+    for mod in ("dftnet.worker.cp2k", "dftnet.protocol.geometry_v301"):
         try:
             __import__(mod)
             step(f"import {mod}", "PASS")
@@ -196,7 +196,7 @@ def step_project_modules():
             step(f"import {mod}", "FAIL", f"{e}")
             return cfg, None, None
 
-    from dftnet.protocol import geometry as structure_generator
+    from dftnet.protocol import geometry_v301 as structure_generator
     from dftnet.worker import cp2k as cp2k_runner
 
     try:
@@ -404,7 +404,7 @@ def build_cfgs(cfg, cfg_cmd):
     }
 
 
-def step_element_chain(cp2k_runner, structure_generator, cfg, element, cp2k_cmd, keep=False):
+def step_element_chain(cp2k_runner, cfg, element, cp2k_cmd, keep=False):
     """Real chain: the worker computes Cu2/Fe2 -> the master accepts the state."""
     hr(f"5. REAL MINI RUN: {element}2")
     base = build_cfgs(cfg, cp2k_cmd)
@@ -419,13 +419,10 @@ def step_element_chain(cp2k_runner, structure_generator, cfg, element, cp2k_cmd,
     worker_cfg = dict(base, element=element, potential=potential, output_dir=workdir)
     master_cfg = dict(worker_cfg)
 
-    try:
-        coords = structure_generator.generate_random_cluster(2, 3, worker_cfg, seed=7, max_attempts=20)
-        print(f"  geometry: {coords.shape[0]} atoms, d = "
-              f"{float(((coords[0] - coords[1]) ** 2).sum() ** 0.5):.3f} Å")
-    except Exception as e:
-        step(f"{element}: structure generation", "FAIL", f"{e}")
-        return
+    import numpy as np
+    coords = np.array([[0.0, 0.0, 0.0], [2.4, 0.0, 0.0]], dtype=float)
+    print(f"  geometry: {coords.shape[0]} atoms, d = "
+          f"{float(((coords[0] - coords[1]) ** 2).sum() ** 0.5):.3f} Å")
 
     # --- master: isolated atom energy (once, cached) ---
     print(f"  [master] isolated atom energy of {element}...")
@@ -594,7 +591,6 @@ def main():
         elif cfg is None:
             step("real mini runs", "SKIP", "config.json was not read")
         else:
-            from dftnet.protocol import geometry as structure_generator
             from dftnet.worker import cp2k as cp2k_runner
             if args.elements:
                 elements = [e.strip() for e in args.elements.split(",") if e.strip()]
@@ -612,7 +608,7 @@ def main():
                     elements = [name]
             for el in elements:
                 try:
-                    step_element_chain(cp2k_runner, structure_generator, cfg, el, cp2k_cmd,
+                    step_element_chain(cp2k_runner, cfg, el, cp2k_cmd,
                                        keep=args.keep_files)
                 except Exception as e:
                     step(f"{el}: mini run", "FAIL", f"{type(e).__name__}: {e}")

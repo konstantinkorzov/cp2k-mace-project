@@ -15,13 +15,16 @@ import os
 import re
 import sys
 import threading
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(_HERE))          # src/
 
 from dftnet.core import identity  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
+from dftnet.wallet import store as wallet_store  # noqa: E402
 from dftnet.worker import client, runner  # noqa: E402
+from dftnet.worker import status as worker_status  # noqa: E402
 from dftnet.worker.template_client import Outbox  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
 from dftnet.worker.template_http import http_post, state_uploader  # noqa: E402
@@ -40,6 +43,9 @@ def main() -> int:
     parser.add_argument("--name", default=None, help="worker label (wallet name)")
     parser.add_argument("--reward-address", default=None,
                         help="payable dft1... address (or WORKER_REWARD_ADDRESS)")
+    parser.add_argument("--wallet", default=None,
+                        help="legacy wallet name (or WORKER_WALLET): its latest "
+                             "address is the payout address")
     parser.add_argument("--master", action="append", default=None,
                         help="master URL (several allowed; the first is primary)")
     parser.add_argument("--retry-delay", type=int, default=10,
@@ -67,6 +73,23 @@ def main() -> int:
 
     reward = (args.reward_address
               or os.environ.get("WORKER_REWARD_ADDRESS") or "").strip()
+    wallet = None
+    wallet_name = args.wallet or os.environ.get("WORKER_WALLET")
+    if not reward and wallet_name:
+        # Legacy wallet mode: the payout address is the wallet's latest key;
+        # registration proves its ownership instead of the node-key claim.
+        conn = wallet_store.open_db(os.path.join(results_root, "keys.db"))
+        password = os.environ.get("WORKER_PASSWORD")
+        if password is None and sys.stdin.isatty():
+            import getpass
+            password = getpass.getpass("Worker password: ")
+        try:
+            wallet = wallet_store.open_wallet(conn, wallet_name, password)
+        except wallet_store.WalletError as e:
+            sys.stderr.write(f"FAIL {e}\n")
+            return 2
+        key = wallet.latest_key()
+        reward = str((key or {}).get("address") or "")
     if not reward or not crypto.address_is_valid(reward):
         sys.stderr.write(
             f"FAIL a worker needs a payable --reward-address; got {reward!r}\n")
@@ -74,16 +97,20 @@ def main() -> int:
     if node_seed is None:
         sys.stderr.write("FAIL the node identity is unavailable - cannot sign\n")
         return 2
-    from dftnet.transport import secure as transport_secure
-    ed_seed = transport_secure.node_ed_seed(node_seed)
-    public_key = crypto.public_key_from_seed(ed_seed).hex()
-    client.PAYOUT_SIGNER = lambda msg: crypto.sign(ed_seed, msg)
+    if wallet is not None:
+        public_key = str((wallet.latest_key() or {}).get("public_key") or "")
+        client.PAYOUT_SIGNER = None
+    else:
+        from dftnet.transport import secure as transport_secure
+        ed_seed = transport_secure.node_ed_seed(node_seed)
+        public_key = crypto.public_key_from_seed(ed_seed).hex()
+        client.PAYOUT_SIGNER = lambda msg: crypto.sign(ed_seed, msg)
 
     masters = [str(m).rstrip("/") for m in (args.master or []) if str(m).strip()]
     if not masters:
         masters = ["http://127.0.0.1:8000"]
     reg, primary = client.register_with_retry(
-        masters, worker_name, reward, public_key, wallet=None,
+        masters, worker_name, reward, public_key, wallet=wallet,
         retry_delay=args.retry_delay)
     lock = threading.Lock()
     sessions = {primary: {"worker_id": reg["worker_id"],
@@ -92,6 +119,9 @@ def main() -> int:
     logger = runner.setup_logger(
         worker_id, os.path.join(runner.PROJECT_ROOT, "logs", "workers"))
     logger.info(f"Template worker {worker_id} registered (name={worker_name})")
+    wstatus = worker_status.WorkerStatus(runner.PROJECT_ROOT, worker_name)
+    wstatus.update(worker_id=worker_id)
+    wstatus.idle()
 
     def session_of(master: str) -> dict:
         """This master's worker_id/session ({} when there is none yet)."""
@@ -105,7 +135,7 @@ def main() -> int:
         for master in missing:
             try:
                 one = client.register_once(master, worker_name, reward,
-                                           public_key, wallet=None)
+                                           public_key, wallet=wallet)
             except Exception as exc:  # noqa: BLE001 - one dead master
                 logger.warning(f"{master}: registration failed: {exc}")
                 continue
@@ -156,7 +186,23 @@ def main() -> int:
         return runner._local_cfg(raw, runner.PROJECT_ROOT, results_root,
                                  worker_cfg=worker_cfg)
 
-    compute = compute_with_runner(runner.run_task, get_cfg, logger)
+    raw_compute = compute_with_runner(runner.run_task, get_cfg, logger)
+
+    def compute(template, species, points):
+        """Run one draw and show it on the worker card while CP2K works."""
+        cfg = get_cfg() or {}
+        template = template or {}
+        wstatus.working(
+            element=cfg.get("element"), potential=cfg.get("potential"),
+            n_atoms=int(template.get("n_atoms") or len(species)),
+            dim=int(template.get("dim") or 3),
+            struct_id=f"t{str(template.get('template_hash'))[:12]}",
+            master=", ".join(masters), started_at=time.time())
+        try:
+            return raw_compute(template, species, points)
+        finally:
+            wstatus.idle()
+
     templates_dir = os.path.join(results_root, "templates")
     outbox_path = os.path.join(templates_dir,
                                f"outbox-{_safe_name(worker_name)}.json")
@@ -184,6 +230,8 @@ def main() -> int:
         template_runner.run()
     except KeyboardInterrupt:
         logger.info("Template worker stopped by the user")
+    finally:
+        wstatus.clear()
     return 0
 
 

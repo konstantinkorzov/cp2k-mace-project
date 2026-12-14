@@ -26,20 +26,6 @@ class WorkerRegistration(BaseModel):
     payout_proven: bool = True
 
 
-class TaskResult(BaseModel):
-    """Body of /submit-result: what a worker says it computed."""
-
-    worker_id: str
-    session: str | None = None   # issued on registration with a key signature
-    struct_id: str
-    success: bool
-    data: dict | None = None
-    ready: bool = False     # result is ready, the task was issued by another master
-    # The worker is a client without a port: together with a submission it sends
-    # the live masters it knows, so the network learns about them without gossip.
-    masters: list[str] | None = None
-
-
 class TxSubmit(BaseModel):
     """Body of /tx/submit."""
 

@@ -123,14 +123,12 @@ def test_prune():
 def test_runner_binding():
     """The status object must not share a name the submit block rebinds.
 
-    runner.main assigns `status = sub_data.get("status")` for the master's
-    answer; naming the WorkerStatus object `status` too killed the worker on
-    the first accepted result ("AttributeError: 'str' object has no attribute
-    'idle'", 2026-12-10). A name check keeps the two apart without running the
-    network loop.
+    A name check keeps the WorkerStatus object apart from the master's answer
+    without running the network loop: the template worker names it `wstatus`
+    and calls idle/working/clear on it.
     """
     import ast
-    path = os.path.join(ROOT, "src", "dftnet", "worker", "runner.py")
+    path = os.path.join(ROOT, "src", "worker", "template_worker.py")
     with open(path, encoding="utf-8") as f:
         tree = ast.parse(f.read(), path)
     main_fn = next(n for n in tree.body

@@ -15,10 +15,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "mace_pipeline"))
 
-from dftnet import chain  # noqa: E402
-from dftnet.protocol import consensus, crypto  # noqa: E402
-
 import _v301_chain as v301  # noqa: E402
+
+from dftnet import chain  # noqa: E402
+from dftnet.protocol import crypto  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "mace_pipeline", "light"))
 import cache_frames  # noqa: E402

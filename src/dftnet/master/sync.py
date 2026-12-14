@@ -243,7 +243,7 @@ def catch_up_chain(*, busy, local_head, peer_heights, sync_from_peer,
 
 def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                    verify_budget_error, local_head, bad_peer, prune_mempool,
-                   sync_stage, reorg_from_peer, fork_limits, tr,
+                   sync_stage=None, reorg_from_peer, fork_limits, tr,
                    bad_cooldown: float, bad_peers=None,
                    observe_fork: Callable | None = None) -> dict:
     """One catch-up pass with an already normalised peer.
@@ -403,7 +403,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
 
     if accepted:
         prune_mempool("block from the network")
-        sync_stage("block from the network")
+        if sync_stage is not None:
+            sync_stage("block from the network")
     return {"ok": not errors, "accepted": accepted, "errors": errors,
             "budget_exceeded": budget_exceeded, "stale": stale,
             "blob_missing": blob_missing}
@@ -519,7 +520,7 @@ def head_is_stale(cfg: dict, chain: Any, stale_sec: float,
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                     chain_lock, bad_peer, local_head,
-                    requeue_orphan_txs, prune_mempool, sync_stage,
+                    requeue_orphan_txs, prune_mempool, sync_stage=None,
                     block_max_bytes: int, max_blocks: int, max_bytes: int,
                     deadline_sec: float, tr, trf, fetch_blob,
                     branch_check=None, store_block=None, charge_branch=None,
@@ -736,10 +737,10 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
         except Exception as e:  # noqa: BLE001
             log.event(f"[Reorg] ! prune: {e}", event="sync.prune_failed",
                       level="warn")
-        # The stage may have changed with the height; calling _sync_stage under
-        # CHAIN_LOCK is forbidden - it takes task_queue_lock (reverse order).
-        try:
-            sync_stage("reorg")
-        except Exception as e:  # noqa: BLE001
-            log.event(f"[Reorg] ! stage: {e}", event="sync.stage_failed",
-                      level="warn")
+        # v30.1 has no task stage to rebuild; the callback is optional.
+        if sync_stage is not None:
+            try:
+                sync_stage("reorg")
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Reorg] ! stage: {e}", event="sync.stage_failed",
+                          level="warn")

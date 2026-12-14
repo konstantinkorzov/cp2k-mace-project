@@ -87,17 +87,14 @@ def _wallet_or_refuse():
 def admin_status(token: str | None = None):
     _CTX.check_admin(token)
     with _CTX.lock:
-        active_by_worker = {info["worker_id"]: sid for sid, info in _CTX.state.active_tasks.items()}
         workers = []
         for wid, rec in sorted(_CTX.state.registered_workers.items()):
-            sid = active_by_worker.get(wid)
             workers.append({
                 "worker_id": wid,
                 "name": rec.get("name"),
                 "pubkey": (rec.get("pubkey_hash") or "")[:16],
-                "active_task": sid,
-                "age_sec": (round(time.time() - _CTX.state.active_tasks[sid]["time_sent"], 1)
-                            if sid else None),
+                "active_task": None,
+                "age_sec": None,
                 "last_seen_sec": (round(time.time() - rec["last_seen"], 1)
                                   if rec.get("last_seen") else None),
             })
@@ -109,11 +106,11 @@ def admin_status(token: str | None = None):
             # reward address (pool role) or the wallet's latest key (legacy).
             "reward_address": _reward_address_of(_CTX.cfg),
             "potential": _CTX.cfg["potential"],
-            "pending": len(_CTX.state.pending_tasks),
-            "active": len(_CTX.state.active_tasks),
-            "verifying": len(_CTX.state.verifying_tasks),
-            "completed": len(_CTX.state.completed_tasks),
-            "failed": len(_CTX.state.failed_tasks),
+            "pending": 0,
+            "active": 0,
+            "verifying": 0,
+            "completed": 0,
+            "failed": 0,
             "workers": workers,
             "config": {k: _CTX.cfg.get(k) for k in _CTX.settings},
         }

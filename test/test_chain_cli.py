@@ -21,10 +21,9 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet import chain  # noqa: E402
-from dftnet.protocol import consensus, crypto, pq  # noqa: E402
-
 import _v301_chain as v301  # noqa: E402
+
+from dftnet.protocol import crypto, pq  # noqa: E402
 
 RESULTS = []
 _SEED = bytes(range(32))

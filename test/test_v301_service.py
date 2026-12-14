@@ -289,29 +289,15 @@ def issue_tests():
 
 
 def verifier_mode_tests():
-    print("--- the verifier in template mode ---")
+    print("--- the verifier is template-only ---")
     cfg = {"output_dir": "/nonexistent", "element": "Cu"}
     ctx = ver.VerificationContext(tr=lambda s: s, trf=lambda s, **kw: s,
                                   inline_max_bytes=16, tol_energy_ev=0.02)
-    calls = []
-    original = ver.stale_reason
-
-    def stale(cfg_one, n, trf):
-        calls.append(n)
-        return "STALE"
-
-    ver.stale_reason = stale
-    try:
-        task = {"struct_id": "t", "n_atoms": 3}
-        v30 = ver.verify_state_payload(cfg, task, {}, ctx=ctx, template=False)
-        check("the v30 path still applies the stage rule",
-              v30.get("reason") == "STALE" and calls == [3], v30)
-        tpl = ver.verify_state_payload(cfg, task, {}, ctx=ctx, template=True)
-        check("the template path skips only the stage rule",
-              tpl.get("reason") == "no geometry in the payload"
-              and calls == [3], tpl)
-    finally:
-        ver.stale_reason = original
+    task = {"struct_id": "t", "n_atoms": 3}
+    out = ver.verify_state_payload(cfg, task, {}, ctx=ctx)
+    check("a result without geometry is refused before any stage check",
+          out.get("reason") == "no geometry in the payload"
+          and out.get("code") == rc.OK, out)
 
 
 if __name__ == "__main__":

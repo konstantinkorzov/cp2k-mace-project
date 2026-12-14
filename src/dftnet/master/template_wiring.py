@@ -39,8 +39,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         task = template_task(result["template"])
         try:
             with slots.take():
-                return verify_ctx(cfg, task, payload, None, "ready",
-                                  template=True)
+                return verify_ctx(cfg, task, payload, None, "ready")
         except verification.Busy as busy:
             return {"valid": False, "busy": True, "reason": str(busy)}
 

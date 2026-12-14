@@ -16,14 +16,13 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
 
+import _v301_chain as v301  # noqa: E402
 from _maturity import relax  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import consensus, crypto  # noqa: E402
 from dftnet.worker import cp2k_input  # noqa: E402
-
-import _v301_chain as v301  # noqa: E402
 
 RESULTS = []
 

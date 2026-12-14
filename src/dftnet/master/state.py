@@ -1,13 +1,8 @@
-"""Master process state: task queues, worker registries, locks, dedup caches.
+"""Master process state: worker registries, locks, dedup caches.
 
 The master owns exactly one `AppState`. `main.py` aliases its containers - the
-very same list/dict/set objects - so code and tests that used to poke module
-globals (`main.pending_tasks.clear()`, `main.registered_workers[w] = ...`)
-keep touching the live state: there is no hidden copy.
-
-Rebinding is not supported by design: a queue is replaced in place
-(`replace_pending`), a set is trimmed in place. That keeps every alias valid
-for the whole process lifetime.
+very same dict/set objects - so the routes and the workers see one registry:
+there is no hidden copy.
 """
 
 import threading
@@ -19,23 +14,11 @@ READY_PRUNE_AFTER_SEC = 7200
 READY_SEEN_MAX = 20_000
 READY_REJECTED_MAX = 2_000
 
-# Completed-task dedup: accepted struct_ids are remembered so a duplicate
-# result is not accepted twice. The set is bounded; old entries fall out.
-COMPLETED_MAX = 20_000
-
-
 class AppState:
     """Process-wide master state. Construct once, share everywhere."""
 
     def __init__(self) -> None:
-        # ---- task queues ----
-        self.pending_tasks: list = []      # unsolved structures
-        # struct_id -> {"task": dict, "time_sent": float, "worker_id": str}
-        self.active_tasks: dict = {}
-        self.verifying_tasks: set = set()  # results being verified right now
-        self.completed_tasks: set = set()  # completed struct_ids
-        self.failed_tasks: set = set()     # finally rejected struct_ids
-        self.paused = False                # task issuance is paused
+        self.paused = False                # template issuance is paused
 
         # ---- worker registries ----
         # worker_id -> {name, pubkey_hash, public_key, registered_at, last_seen}
@@ -45,12 +28,12 @@ class AppState:
         self.worker_by_identity: dict = {}
 
         # ---- locks ----
-        # RLock: a block is written under it and _sync_stage() runs inside.
+        # Worker registry and route state.
         self.task_queue_lock = threading.RLock()
         # Separate lock for CHAIN MUTATIONS: writing our block, accepting a peer
         # block, reorg. Lock order is always task_queue_lock -> chain_lock; a
-        # reorg holds only chain_lock and never takes the queue, so there is no
-        # wait cycle.
+        # reorg holds only chain_lock and never takes the registry lock, so
+        # there is no wait cycle.
         self.chain_lock = threading.RLock()
 
         # ---- ready acceptance: dedup of (prev_id, nonce) ----
@@ -58,18 +41,6 @@ class AppState:
         self.ready_seen: dict = {}         # key -> time accepted
         # key -> (time, why): a rejected frame must not be re-verified either
         self.ready_rejected: dict = {}
-
-    # ---------------- task queue ----------------
-
-    def replace_pending(self, tasks) -> None:
-        """Replace the queue content, keeping the list object (aliases stay valid)."""
-        self.pending_tasks[:] = list(tasks)
-
-    def mark_completed(self, sid: str) -> None:
-        """Remember an accepted task; the set is bounded, oldest entries fall out."""
-        self.completed_tasks.add(sid)
-        while len(self.completed_tasks) > COMPLETED_MAX:
-            self.completed_tasks.pop()
 
     # ---------------- ready dedup ----------------
 

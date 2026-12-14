@@ -29,7 +29,7 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PANEL="src/webserver/index.js"
-ROLES=("src/master/main.py" "src/worker/worker.py" "mace_pipeline/run_mace.py")
+ROLES=("src/master/main.py" "src/worker/template_worker.py" "mace_pipeline/run_mace.py")
 LOG="${REPO}/logs/update.log"
 TRUST="${UPDATE_ALLOWED_SIGNERS:-/etc/cp2k/allowed_signers}"
 REQUIRE="${UPDATE_REQUIRE_SIGNED:-1}"

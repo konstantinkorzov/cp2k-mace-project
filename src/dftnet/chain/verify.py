@@ -630,8 +630,6 @@ def _verify_block(element_dir: str, block_path: str,
     # prefix (the local one - a branch precheck passes its own context).
     seq_hint = expected_seq if type(expected_seq) is int else header.get("seq")
     comp = header.get("composition")
-    fsize = (sum(v for v in comp.values() if type(v) is int and v > 0)
-             if isinstance(comp, dict) else 1) or 1
     # A chain is one composition: refuse a mid-chain change at the single-block
     # gate too, so it cannot publish a block that verify_chain rejects later
     # (audit L-01).

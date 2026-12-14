@@ -798,3 +798,35 @@ def geometry_for_header(header: dict) -> np.ndarray:
 def species_for_header(header: dict) -> list[str]:
     """Atom species of a block: from the template seed."""
     return expected_header_species(header)
+
+
+def check_coords(coords, n_atoms: int, min_distance: float) -> tuple[bool, str]:
+    """Cheap geometry checks: shape, finiteness, no stuck atoms.
+
+    Blockwise distance minimum: an N x N x 3 matrix for n=10^4 is gigabytes,
+    while only the minimum is needed (memory O(block^2), time O(N^2)).
+    """
+    arr = np.asarray(coords, dtype=float)
+    if arr.ndim != 2 or arr.shape[1] != 3:
+        return False, f"geometry shape {arr.shape}"
+    if arr.shape[0] != int(n_atoms):
+        return False, f"atom count {arr.shape[0]} != {n_atoms}"
+    if not np.isfinite(arr).all():
+        return False, "non-finite coordinates"
+    if int(n_atoms) >= 2:
+        step = 512
+        d_min = float("inf")
+        for i0 in range(0, int(n_atoms), step):
+            a = arr[i0:i0 + step]
+            for j0 in range(i0, int(n_atoms), step):
+                b = arr[j0:j0 + step]
+                d = np.linalg.norm(a[:, None, :] - b[None, :, :], axis=-1)
+                if i0 == j0:
+                    np.fill_diagonal(d, np.inf)
+                m = float(d.min()) if d.size else float("inf")
+                if m < d_min:
+                    d_min = m
+        if d_min < float(min_distance):
+            return False, (f"atoms too close: d_min={d_min:.4f} < "
+                           f"{min_distance} Å")
+    return True, ""

@@ -7,7 +7,6 @@ Run: python3 test/test_snapshot_sync.py
 """
 
 import copy
-import hashlib
 import os
 import shutil
 import sys
@@ -16,12 +15,12 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+import _v301_chain as v301  # noqa: E402
+
 from dftnet import chain  # noqa: E402
 from dftnet.master import snapshot_sync as snap_mod  # noqa: E402
 from dftnet.master.dft_status import DftStatus  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
-
-import _v301_chain as v301  # noqa: E402
 
 TOTAL = 0
 FAILED = 0

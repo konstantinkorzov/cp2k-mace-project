@@ -201,7 +201,7 @@ async function main() {
     check('the trust file is named and checked',
         script.includes('UPDATE_ALLOWED_SIGNERS')
         && script.includes('allowed_signers'), 'trust');
-    for (const role of ['src/master/main.py', 'src/worker/worker.py',
+    for (const role of ['src/master/main.py', 'src/worker/template_worker.py',
                         'mace_pipeline/run_mace.py', 'src/webserver/index.js']) {
         check('it stops ' + role, script.includes(role), role);
     }

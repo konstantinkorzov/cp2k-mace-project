@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException, Request
 
+from dftnet import chain as chain_mod
 from dftnet.core import log
 from dftnet.core import reasons as rc
 from dftnet.master import tx_gossip
@@ -357,6 +358,56 @@ def chain_announce(a: Announce, request: Request = None):  # type: ignore[assign
     return {"ok": True, "local": local, "sync_started": started}
 
 
+def tx_shape_problem(tx: dict, *, tr, trf) -> str | None:
+    """Cheap check of the transaction SHAPE before reading the chain.
+
+    validate_tx() needs the UTXO, and building it is the most expensive part of
+    /tx/submit. Garbage (wrong type, no inputs, a string amount) is rejected
+    here, before it reaches the disk.
+    """
+    if not isinstance(tx, dict):
+        return tr("tx is not an object")
+    shape = chain_mod.tx_shape_problems(tx)
+    if shape:
+        return "; ".join(shape[:2])
+    if tx.get("type") != "transfer":
+        return tr("transaction is not a transfer")
+    inputs = tx.get("inputs")
+    if not isinstance(inputs, list) or not inputs:
+        return tr("no inputs")
+    if len(inputs) > chain_mod.MAX_INPUTS_PER_TX:
+        return trf("too many inputs ({n})", n=len(inputs))
+    for i in inputs:
+        if not isinstance(i, dict):
+            return tr("input is not an object")
+        tid = i.get("txid")
+        if not isinstance(tid, str) or not TXID_RE.fullmatch(tid):
+            return tr("input txid is not 64 hex")
+        if type(i.get("vout")) is not int or i["vout"] < 0:
+            return tr("input vout is not an integer >= 0")
+    try:
+        size = len(json.dumps(tx, separators=(",", ":")))
+    except (TypeError, ValueError):
+        return tr("tx does not serialize")
+    if size > chain_mod.MAX_TX_BYTES:
+        return trf("tx is larger than {max} bytes ({size})",
+                   max=chain_mod.MAX_TX_BYTES, size=size)
+    outputs = tx.get("outputs")
+    if not isinstance(outputs, list) or not outputs:
+        return tr("no outputs")
+    if len(outputs) > chain_mod.MAX_OUTPUTS_PER_TX:
+        return trf("too many outputs ({n})", n=len(outputs))
+    for o in outputs:
+        if not isinstance(o, dict):
+            return tr("output is not an object")
+        if type(o.get("value")) is not int:
+            return tr("output value is not an integer")
+        policy_problems = chain_mod.policy_problems(o.get("policy"))
+        if policy_problems:
+            return policy_problems[0]
+    return None
+
+
 @app.post("/tx/submit")
 def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignment]
     if request is not None and not _CTX.ip_rate_ok(
@@ -368,7 +419,7 @@ def tx_submit(req: TxSubmit, request: Request = None):  # type: ignore[assignmen
     if _CTX.busy.is_set():
         return {"status": "busy", "reason": "master is syncing"}
     tx = dict(req.tx or {})
-    shape = _CTX.tx_shape_problem(tx)
+    shape = tx_shape_problem(tx, tr=_CTX.tr, trf=_CTX.trf)
     if shape:
         return {"status": "rejected", "reason": shape,
                 "code": rc.codes_of(_CTX.chain.tx_shape_problems(tx))}

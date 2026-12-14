@@ -3,7 +3,7 @@
 /**
   * Process manager for the web panel.
  *
-  * Launches master (src/master/main.py), worker (src/worker/worker.py) and the
+  * Launches master (src/master/main.py), worker (src/worker/template_worker.py) and the
   * MACE pipeline (mace_pipeline/run_mace.py) as child processes, watching ports
   * and results directories so several masters can live in one container at the
   * same time.
@@ -231,7 +231,7 @@ function matchesProcess(pid, kind, rec) {
     if (!argv) return true;   // no /proc: PID liveness is all we have
     const scripts = {
         master: ['src/master/main.py'],
-        worker: ['src/worker/worker.py', 'src/worker/template_worker.py'],
+        worker: ['src/worker/template_worker.py'],
         mace: ['mace_pipeline/run_mace.py'],
     }[kind] || [];
     if (!scripts.length || !scripts.some((s) => argv.join(' ').includes(s))) {
@@ -293,7 +293,6 @@ function scanKnownProcesses() {
         let kind = null;
         if (line.includes('src/master/main.py')) kind = 'master';
         else if (line.includes('src/worker/template_worker.py')) kind = 'worker';
-        else if (line.includes('src/worker/worker.py')) kind = 'worker';
         else if (line.includes('mace_pipeline/run_mace.py')) kind = 'mace';
         if (!kind) continue;
         const rec = {
@@ -318,9 +317,7 @@ function scanKnownProcesses() {
         let log = guessLog(kind === 'master'
             ? ['src/master/main.py', rec.port ? `--port ${rec.port}` : '']
             : kind === 'worker'
-                ? [line.includes('src/worker/template_worker.py')
-                    ? 'src/worker/template_worker.py'
-                    : 'src/worker/worker.py', `--name ${rec.name}`]
+                ? ['src/worker/template_worker.py', `--name ${rec.name}`]
                 : ['mace_pipeline/run_mace.py']);
         // A role started by hand logs to the SHARED logs/master.log (or
         // logs/worker.log), while logs/processes/ may still hold an older

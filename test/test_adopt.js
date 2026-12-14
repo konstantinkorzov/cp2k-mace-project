@@ -11,7 +11,7 @@
  * rescans /proc on every refresh (rate-limited) and adopts them.
  *
  * The test starts a process that looks like a worker (its argv names
- * src/worker/worker.py), checks that procs.list() adopts it as external and
+ * src/worker/template_worker.py), checks that procs.list() adopts it as external and
  * that procs.stop() kills it. No project state is left behind.
  *
  *   node test/test_adopt.js
@@ -33,7 +33,7 @@ function check(name, cond, detail) {
 const NAME = 'adopted-test';
 // Executed by python3; the extra argv makes it look like a worker to /proc.
 const argv = ['-c', 'import time; time.sleep(120)',
-    'src/worker/worker.py', '--name', NAME, '--wallet', 'w'];
+    'src/worker/template_worker.py', '--name', NAME, '--reward-address', 'dft1q']; 
 
 function finish() {
     process.exitCode = failures ? 1 : 0;

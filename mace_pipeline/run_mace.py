@@ -34,7 +34,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "light"))
 
 from dftnet import chain as chain_mod  # noqa: E402
-from dftnet.protocol import geometry as chain_geometry  # noqa: E402
+from dftnet.protocol import geometry_v301 as chain_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
 import find_minimum                 # noqa: E402
 import selection                    # noqa: E402
@@ -368,8 +368,8 @@ def _random_starts(element: str, n: int, dim: int, need: int, seed: int,
     from ase import Atoms
     cfg = {"composition": {element: 1}, "atom_diameter": diameter}
     try:
-        coords = [chain_geometry.generate_random_cluster(
-            n, dim, cfg, seed=seed + 17 * n + i) for i in range(need)]
+        coords = [chain_geometry.generate_for_seed(
+            seed + 17 * n + i, n, dim, cfg) for i in range(need)]
     except Exception:  # noqa: BLE001 - old behaviour is better than no starts
         return generate_cluster(element, n, dim, need, min_d, max_d,
                                 seed + 17 * n)

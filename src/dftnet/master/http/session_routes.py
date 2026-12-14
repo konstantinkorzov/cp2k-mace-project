@@ -95,6 +95,6 @@ def heartbeat(worker_id: str, session: str | None = None):
         return {
             "status": "ok",
             "lease_sec": _CTX.lease_sec,
-            "active": [sid for sid, info in _CTX.state.active_tasks.items()
-                       if info["worker_id"] == worker_id],
+            # v30.1 templates have no master-side task leases per worker.
+            "active": [],
         }

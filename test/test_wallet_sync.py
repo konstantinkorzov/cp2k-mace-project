@@ -24,12 +24,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
 
-from dftnet import chain  # noqa: E402
-from dftnet.chain import schedule as chain_schedule  # noqa: E402
-from dftnet.protocol import consensus  # noqa: E402
-from dftnet.wallet import sync  # noqa: E402
-
 import _v301_chain as v301  # noqa: E402
+
+from dftnet import chain  # noqa: E402
+from dftnet.wallet import sync  # noqa: E402
 
 TOTAL = 0
 FAILED = 0

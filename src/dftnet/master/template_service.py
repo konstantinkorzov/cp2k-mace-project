@@ -81,6 +81,14 @@ class TemplateService:
             self._prune()
             return dict(self._reserved)
 
+    def stats(self) -> dict:
+        """Counts the panel shows: queued results, live offers, verifications."""
+        with self._lock:
+            self._prune()
+            return {"pending": len(self.queue),
+                    "active": sum(int(v) for v in self._reserved.values()),
+                    "verifying": len(self._pending)}
+
     def _queue_counts(self) -> dict:
         """Size counts of results accepted but not yet in a block.
 

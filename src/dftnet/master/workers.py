@@ -244,7 +244,9 @@ class Workers:
                 raise AddressLimit(same, max_per_address)
 
         if len(reg) >= max_workers:
-            busy = {info.get("worker_id") for info in self.state.active_tasks.values()}
+            # v30.1 has no task leases: a worker is idle when it has no live
+            # template offer, so the registry evicts by silence and key first.
+            busy: set = set()
             self.evict(now, max_workers, forget_sec, busy, drop,
                        (reasons["silent"], reasons["keyless"], reasons["idle"]))
             if len(reg) >= max_workers:
@@ -300,8 +302,8 @@ class RegistrationContext:
         max_per_address: how many workers one wallet may run here (0 - no cap).
         session_max: how many live sessions a worker keeps.
         forget_sec: silence after which a worker is forgotten.
-        requeue: `(worker_id, reason)` - return its tasks to the queue.
-        drop: `(worker_id)` - forget the worker's tasks and sessions.
+        requeue: optional `(worker_id, reason)` callback (v30.1 passes None).
+        drop: `(worker_id, reason)` - forget the worker from the registry.
         reasons: translated texts for requeue/eviction (restarted, silent, keyless, idle).
     """
 

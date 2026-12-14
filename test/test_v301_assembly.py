@@ -17,14 +17,14 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+import _v301_chain as v301  # noqa: E402
+
 from dftnet import chain  # noqa: E402
 from dftnet.master import blocks as mblocks  # noqa: E402
 from dftnet.master import states  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
-
-import _v301_chain as v301  # noqa: E402
 
 TOTAL = 0
 FAILED = 0

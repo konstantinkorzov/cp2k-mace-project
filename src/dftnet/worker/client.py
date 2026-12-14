@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The worker's side of the master protocol: sessions, submission, heartbeat.
+"""The worker's side of the master protocol: registration, state upload, heartbeat.
 
-Everything here is a network call to a master; none of it runs CP2K. The task
-loop (runner.py) decides WHAT to compute, this module decides HOW to reach a
-master: registration with proof of key, state upload, result delivery, the
-payout check and the background heartbeat.
+Everything here is a network call to a master; none of it runs CP2K. The
+template loop (template_runner.py) decides WHAT to compute, this module decides
+HOW to reach a master: registration with proof of key, state upload, the payout
+check and the background heartbeat.
 
 The client is per address: one master's worker_id/session proves nothing to
 another, so registration and heartbeat happen separately for each master.
@@ -20,7 +20,6 @@ import requests
 
 from ..protocol import crypto
 from ..protocol.tx import policy_addresses, policy_pays_alone
-from .masters import alive_masters
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
 
@@ -43,12 +42,6 @@ def _http():
 
 HEARTBEAT_SEC = 30       # how often to tell the master "I am alive" (also during a run)
 
-# A master answer that will never change by retrying the same result: the state
-# was verified and rejected, or the task head moved on. Only busy/unreachable
-# answers are worth another attempt.
-FINAL_STATUSES = frozenset({"rejected", "stale"})
-
-
 def _upload_state(base_url: str, session: str, worker_id: str,
                   struct_id: str, path: str | None, logger,
                   timeout: int = 1800) -> str | None:
@@ -56,7 +49,7 @@ def _upload_state(base_url: str, session: str, worker_id: str,
     Uploads -RESTART.wfn to the master as a STREAM (requests reads the file in chunks).
 
     The state is not put into JSON: on a cluster that is gigabytes of base64 in
-    memory on both sides. The master returns sha256, and that is passed to /submit-result.
+    memory on both sides. The master returns sha256, and that is passed in the template result.
     """
     if not path or not os.path.exists(path):
         logger.warning("no state file - nothing to upload")
@@ -273,112 +266,6 @@ def reward_warning(url: str, struct_id: str, height: object,
     return None
 
 
-def deliver_result(masters: list[str], primary: str, element: str, name: str,
-                   pubkey_hash: str, struct_id: str, data: dict, logger,
-                   attempts: int = 30, delay: int = 10,
-                   wallet=None, public_key: str | None = None,
-                   task: dict | None = None, state_path: str | None = None):
-    """
-    Looks for a master that will take a ready result (ready):
-    GET /work/height (does it support the element) -> POST /register-worker with
-    a nonce signature (worker_id + session) -> POST /submit-result ready.
-
-    The ready request carries prev_id and nonce from the task: the work is bound
-    to the chain head, and only a master with the same head can verify the frame
-    (geometry == Generate(seed(prev_id, nonce))) and put it into a block.
-    `/work/height` returns that head, so a master that has already moved on is
-    skipped before registration and before the state upload; when every
-    reachable master is past the task head, the work cannot be credited and the
-    retries stop. Registration is per master: another master's worker_id proves
-    nothing, and without a key signature nobody accepts a ready result.
-    """
-    order = [primary] + [m for m in masters if m != primary]
-    want_head = str((task or {}).get("prev_id") or "")
-    for attempt in range(1, attempts + 1):
-        up = 0
-        moved = 0
-        for url in order:
-            try:
-                r = _http().get(url + "/work/height",
-                                params={"element": element}, timeout=10)
-                if r.status_code != 200:
-                    continue
-                info = r.json()
-                if info.get("status") != "ok":
-                    logger.info(f"{url}: {info.get('status')} - skipping")
-                    continue
-                up += 1
-                head = str(info.get("head_sha256") or "")
-                if want_head and head and head != want_head:
-                    moved += 1
-                    logger.info(
-                        f"{url}: head {head[:12]}... is not the task head "
-                        f"{want_head[:12]}... - work for an old head, skipping")
-                    continue
-                reg = _register_once(url + "/register-worker", name, pubkey_hash,
-                                     public_key, wallet)
-                if not reg:
-                    logger.warning(f"{url}: registration with signature failed")
-                    continue
-                ready_data = dict(data or {})
-                ready_data.pop("wfn_path", None)
-                if state_path:
-                    # another master - its own upload: its state is its own
-                    sha = _upload_state(url, reg["session"], reg["worker_id"],
-                                        struct_id, state_path, logger)
-                    if not sha:
-                        logger.warning(f"{url}: state was not uploaded")
-                        continue
-                    ready_data["state_sha256"] = sha
-                if task:
-                    # Binding to the head: (prev_id, nonce) is exactly the work the first
-                    # master issued. Without it the new master can neither verify the frame
-                    # nor put it into a block.
-                    for field in ("prev_id", "nonce"):
-                        if task.get(field) is not None:
-                            ready_data[field] = task[field]
-                sub = _http().post(url + "/submit-result", json={
-                    "worker_id": reg["worker_id"],
-                    "session": reg["session"],
-                    "struct_id": struct_id,
-                    "success": True,
-                    "data": ready_data,
-                    "ready": True,
-                    "masters": alive_masters(masters),
-                }, timeout=180)
-                if sub.status_code != 200:
-                    logger.warning(f"{url}: HTTP {sub.status_code}")
-                    continue
-                res = sub.json()
-                status = str(res.get("status") or "")
-                if status == "accepted":
-                    paid = _check_reward_in_chain(url, res.get("height"),
-                                                  pubkey_hash, logger)
-                    note = reward_warning(url, struct_id, res.get("height"),
-                                          res.get("reward_paid"), paid)
-                    if note:
-                        logger.warning(note)
-                    return url, res
-                if status in FINAL_STATUSES:
-                    logger.warning(
-                        f"{url}: {status} {res.get('reason', '')} - the result is "
-                        f"final, not retrying")
-                    return None, res
-                logger.warning(f"{url}: {status} {res.get('reason', '')}")
-            except Exception as e:  # noqa: BLE001
-                logger.warning(f"{url}: {e}")
-        if want_head and up and moved == up:
-            logger.warning(
-                f"Every reachable master has moved past the task head "
-                f"{want_head[:12]}... - the work cannot be credited")
-            break
-        if attempt < attempts:
-            logger.info(f"All masters are busy (attempt {attempt}/{attempts}), "
-                        f"waiting {delay} s and retrying")
-            time.sleep(delay)
-    return None, None
-
-
 def session_lost(status_code: int, body) -> bool:
     """True when the master no longer knows this session.
 
@@ -434,82 +321,3 @@ def start_heartbeat(sessions: dict, lock: threading.Lock, logger,
     th = threading.Thread(target=loop, daemon=True, name="heartbeat")
     th.start()
     return th
-
-
-def _session_for(url: str, name: str, pubkey_hash: str, public_key: str,
-                 wallet, sessions: dict, lock: threading.Lock, logger):
-    """Session at a master: its own registration, one per address.
-
-    Without registration at a specific master its `/get-task` and
-    `/submit-result` answer 400/403 - one master's worker_id proves nothing to another.
-    """
-    with lock:
-        rec = sessions.get(url)
-    if rec:
-        return rec
-    try:
-        reg = _register_once(url.rstrip("/") + "/register-worker", name,
-                             pubkey_hash, public_key, wallet)
-    except Exception as e:  # noqa: BLE001
-        logger.warning(f"{url}: registration failed ({e})")
-        return None
-    if not reg:
-        logger.warning(f"{url}: registration with signature failed")
-        return None
-    rec = {"worker_id": reg["worker_id"], "session": reg["session"]}
-    with lock:
-        sessions[url] = rec
-    logger.info(f"Registered at {url}: {rec['worker_id']}")
-    return rec
-
-
-def _fetch_task(masters: list[str], name: str, pubkey_hash: str,
-                public_key: str, wallet, sessions: dict,
-                lock: threading.Lock, logger, start_index: int = 0,
-                priority: str | None = None):
-    """Polls masters in a circle until someone gives a task.
-
-    The worker is independent: it takes work from any master in the list, not
-    only the first. `priority` (the panel's paperclip) is asked FIRST and, if it
-    has no task, the circle of the others follows - a pinned master is a
-    preference, not a hard requirement: a worker must not idle because the
-    pinned node is out of work. Returns (url, rec, task, statuses) or
-    (None, None, None, statuses) - statuses are for the log.
-    """
-    statuses = []
-    if priority and priority in masters:
-        rest = [m for m in masters if m != priority]
-        n = max(1, len(rest))
-        k = int(start_index or 0) % n
-        order = [priority] + rest[k:] + rest[:k]
-    else:
-        n = max(1, len(masters))
-        k = int(start_index or 0) % n
-        order = masters[k:] + masters[:k]
-    for url in order:
-        rec = _session_for(url, name, pubkey_hash, public_key, wallet,
-                           sessions, lock, logger)
-        if rec is None:
-            statuses.append(f"{url}: no session")
-            continue
-        try:
-            r = _http().get(url + "/get-task",
-                            params={"worker_id": rec["worker_id"],
-                                    "session": rec["session"]},
-                            timeout=10)
-            if r.status_code in (400, 403):
-                with lock:
-                    sessions.pop(url, None)
-                statuses.append(f"{url}: session is invalid")
-                continue
-            r.raise_for_status()
-            data = r.json()
-        except Exception as e:  # noqa: BLE001
-            statuses.append(f"{url}: {type(e).__name__}")
-            continue
-        status = data.get("status")
-        if status == "ok" and data.get("task"):
-            return url, rec, data["task"], statuses
-        statuses.append(f"{url}: {status}")
-    return None, None, None, statuses
-

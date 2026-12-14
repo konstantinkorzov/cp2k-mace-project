@@ -1,11 +1,9 @@
-"""Result and state submission: the two paths a worker's work comes back by.
+"""State upload: the streamed path a worker's result comes back by.
 
-/submit-result carries the numbers and (for ready frames) the geometry; the route
-only authenticates and dispatches, the work itself is in dftnet.master.submit.
 /submit-state streams a state file to disk with quotas charged before the first
-byte. Both need the same session/auth/quota plumbing, which arrives through
-SubmitContext; the MasterContext for the accept path is built by main and handed
-over as a factory, so its wiring lives in one place.
+byte. The template result itself arrives on /submit-template-result; this route
+only stores the state the master later verifies. It needs the session/auth/quota
+plumbing that arrives through SubmitContext.
 """
 
 import time
@@ -16,28 +14,23 @@ from fastapi import HTTPException, Request
 from dftnet import chain as chain_mod
 from dftnet.core import log
 from dftnet.master import states as state_files
-from dftnet.master import submit as submit_mod
-from dftnet.master import taskqueue
 from dftnet.protocol import consensus
 
-from .app import TaskResult, app
+from .app import app
 
 
 class SubmitContext:
-    """What the submit routes need; wired once at start-up."""
+    """What the state upload route needs; wired once at start-up."""
 
     def __init__(self, *, cfg, state, struct_id_re, auth_worker, rate_limit,
-                 absorb_masters, master_context, consume_ticket, is_loopback,
-                 client_ip, state_rate_sec, state_limits, quota_left,
-                 quota_ok, quota_refund, incoming_sweep, incoming_trim,
-                 read_timeout, tr, trf) -> None:
+                 consume_ticket, is_loopback, client_ip, state_rate_sec,
+                 state_limits, quota_left, quota_ok, quota_refund,
+                 incoming_sweep, incoming_trim, read_timeout, tr, trf) -> None:
         self.cfg = cfg
         self.state = state
         self.struct_id_re = struct_id_re
         self.auth_worker = auth_worker
         self.rate_limit = rate_limit
-        self.absorb_masters = absorb_masters
-        self.master_context = master_context
         self.consume_ticket = consume_ticket
         self.is_loopback = is_loopback
         self.client_ip = client_ip
@@ -57,9 +50,23 @@ _CTX: Any = None
 
 
 def use(ctx: SubmitContext) -> None:
-    """Bind the routes to the master (called from main at import)."""
+    """Bind the route to the master (called from main at import)."""
     global _CTX
     _CTX = ctx
+
+
+def state_size_n(cfg: dict) -> int:
+    """The atom count the upload size limit is derived from.
+
+    v30.1 offers templates of up to three sizes above the chain floor; a state
+    can belong to any of them, so the limit uses the largest candidate of this
+    height (the quota windows still bound one worker, IP and node).
+    """
+    out_dir = cfg["output_dir"]
+    height = chain_mod.next_seq(out_dir) - 1
+    step = max(1, int(cfg.get("formula_size") or 1))
+    floor_n = chain_mod.floor_n_at(out_dir, height, step)
+    return min(int(consensus.V17_MAX_ATOMS), int(floor_n) + 2 * step)
 
 
 @app.post("/submit-state")
@@ -75,7 +82,7 @@ async def submit_state(request: Request, worker_id: str | None = None,
     the state budget for the current cluster size.
 
     Answer: {"status": "ok", "sha256": ..., "size": ...}. Then the worker sends
-    state_sha256 to /submit-result.
+    state_sha256 in its template result.
     """
     # Main path: a one-time ticket issued over the encrypted channel
     # (POST /state-ticket checks the session and issues a 120 s ticket).
@@ -107,11 +114,10 @@ async def submit_state(request: Request, worker_id: str | None = None,
                             detail=_CTX.tr("invalid struct_id"))
 
     _CTX.rate_limit("state", str(worker_id), _CTX.state_rate_sec)
-    # n is the SAME function that issues tasks: with a composite system
-    # (formula_size = 5 for Al2O3) consensus without formula_size gives n 5 times
-    # smaller, and the upload limit (~n^2) is 25 times smaller than needed (audit 19, F-03).
-    n = taskqueue.stage_at_height(
-        chain_mod.next_seq(_CTX.cfg["output_dir"]) - 1, _CTX.cfg)["n_atoms"]
+    # The state limit grows as n^2: for a composite system (formula_size = 5)
+    # the atom count must include the formula unit, otherwise an honest wfn is
+    # refused (audit 19, F-03).
+    n = state_size_n(_CTX.cfg)
     client_ip = _CTX.client_ip(request)
     # The quota remainder limits the stream BEFORE writing: otherwise a chunked upload
     # without Content-Length wrote up to 15 GiB to disk and refused afterwards
@@ -172,29 +178,3 @@ async def submit_state(request: Request, worker_id: str | None = None,
               event="state.received", worker=worker_id, task=struct_id,
               bytes=int(total))
     return {"status": "ok", "sha256": sha, "size": total}
-
-
-@app.post("/submit-result")
-def submit_result(result: TaskResult):
-    """
-    The master does not trust the result: it takes the task off the books, then
-    verifies the payload and only after that writes files.
-
-    If the master is building the chain, the work is NOT queued and NOT
-    accepted: the worker gets busy and carries the result to another master.
-
-    ready=True - the worker already computed work for another master task and
-    brought the ready result here (after /work/height).
-    """
-    sid = result.struct_id
-    w_id = result.worker_id
-    if not isinstance(sid, str) or not _CTX.struct_id_re.match(sid):
-        return {"status": "rejected", "reason": _CTX.tr("invalid struct_id")}
-    _CTX.auth_worker(w_id, result.session)
-    _CTX.rate_limit("submit", str(w_id))
-    _CTX.absorb_masters(result.masters, str(w_id))
-
-    ctx = _CTX.master_context()
-    if result.ready:
-        return submit_mod.accept_ready(ctx, result, sid, w_id)
-    return submit_mod.accept_normal(ctx, result, sid, w_id)
