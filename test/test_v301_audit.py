@@ -13,6 +13,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
 from dftnet.chain.verify import template_coinbase_problems  # noqa: E402
+from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import templates as mt  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
@@ -95,6 +96,19 @@ def main():
     check("after N attempts the item is dropped",
           outcomes[-1] == "dropped" and len(stuck) == 0, outcomes)
 
+    print("--- a broken queue file is kept, not silently overwritten ---")
+    broken = os.path.join(tmp, "broken", "queue.json")
+    os.makedirs(os.path.dirname(broken), exist_ok=True)
+    with open(broken, "w", encoding="utf-8") as f:
+        f.write("{this is not json")
+    empty = mt.ResultQueue(broken)
+    kept = [name for name in os.listdir(os.path.dirname(broken))
+            if name.startswith("queue.json.broken-")]
+    check("a corrupt queue starts empty but its file is kept",
+          len(empty) == 0 and len(kept) == 1, kept)
+    check("the live queue path is free for the next save",
+          not os.path.exists(broken))
+
     print("--- the prefix cache is bounded by the chain, not the history ---")
     heads = []
 
@@ -151,6 +165,34 @@ def main():
         {"value": reward, "policy": policy(ASSEMBLER)}]}]
     check("a coinbase that does not pay the worker is refused",
           bool(template_coinbase_problems(header, unpaid)))
+    # B-1 (audit 2026-12-14): a policy that only LISTS the worker gives it no
+    # coins. The assembler's own branch of `or` takes the reward, and a
+    # timelock freezes it until a height that will never come.
+    trapped = {"type": "or", "branches": [policy(WORKER), policy(ASSEMBLER)]}
+    takeable = [{"type": "coinbase", "outputs": [
+        {"value": reward, "policy": trapped},
+        {"value": reward, "policy": policy(ASSEMBLER)}]}]
+    probs = template_coinbase_problems(header, takeable)
+    check("an or{worker, assembler} payout is refused (B-1)",
+          rc.has_code(probs, rc.TEMPLATE_REWARD), probs[:2])
+    frozen = [{"type": "coinbase", "outputs": [
+        {"value": reward, "policy": {"type": "timelock",
+                                     "not_before": 2 ** 31,
+                                     "inner": policy(WORKER)}},
+        {"value": reward, "policy": policy(ASSEMBLER)}]}]
+    probs = template_coinbase_problems(header, frozen)
+    check("a timelock payout the worker cannot open is refused (B-1)",
+          rc.has_code(probs, rc.TEMPLATE_REWARD), probs[:2])
+    # A real payout plus a second output that only lists the worker: the
+    # worker is paid, the extra output is the assembler's own share (he may
+    # shape it as he likes), so the block stays valid - but the worker will
+    # never count that second output (see test_payout_check).
+    mixed = [{"type": "coinbase", "outputs": [
+        {"value": reward, "policy": policy(WORKER)},
+        {"value": reward, "policy": trapped}]}]
+    check("a real payout plus a trapped extra output is still legal",
+          not template_coinbase_problems(header, mixed),
+          template_coinbase_problems(header, mixed))
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

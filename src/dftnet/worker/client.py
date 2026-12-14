@@ -19,7 +19,7 @@ import time
 import requests
 
 from ..protocol import crypto
-from ..protocol.tx import policy_addresses
+from ..protocol.tx import policy_addresses, policy_pays_alone
 from .masters import alive_masters
 
 RETRY_DELAY = 5  # seconds between connection attempts to the server
@@ -192,8 +192,11 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
     would say "yes". The worker reads the block by height itself (audit 16, M-01).
     An output is canonical `{value, policy}` (a `p2pkh` with `address`, or a
     nested `timelock`/`hashlock`/`or`); the legacy `{value, address}` form is
-    still read so an old block can be checked. Returns `(int, [str])` or None
-    when the block could not be read.
+    still read so an old block can be checked. Only an output we can spend
+    ALONE (`p2pkh{us}`) counts as paid: a nested policy that merely lists our
+    address can be taken or frozen by the master (audit 2026-12-14, B-1), so
+    its address is still reported as a payee but its value is not claimed.
+    Returns `(int, [str])` or None when the block could not be read.
     """
     if not height:
         return None
@@ -218,14 +221,17 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
                 for out in tx.get("outputs") or []:
                     if not isinstance(out, dict):
                         continue
-                    if isinstance(out.get("policy"), dict):
-                        payees = policy_addresses(out["policy"])
+                    policy = out.get("policy")
+                    if isinstance(policy, dict):
+                        payees = policy_addresses(policy)
+                        ours = policy_pays_alone(policy, str(address))
                     elif isinstance(out.get("address"), str):
                         payees = {out["address"]}      # a pre-policy block
+                        ours = out["address"] == str(address)
                     else:
-                        payees = set()
+                        payees, ours = set(), False
                     seen |= {str(p) for p in payees}
-                    if str(address) in {str(p) for p in payees}:
+                    if ours:
                         try:
                             total += int(out.get("value") or 0)
                         except (TypeError, ValueError):
@@ -261,7 +267,8 @@ def reward_warning(url: str, struct_id: str, height: object,
     value, payees = paid
     if value <= 0:
         return (f"Master {url} accepted {struct_id}, but {block} has no output "
-                f"to my address - the reward was not paid (paid to: "
+                f"I can spend alone (a plain p2pkh to my address) - the "
+                f"reward was not paid (paid to: "
                 f"{', '.join(payees) or 'nobody'}).")
     return None
 

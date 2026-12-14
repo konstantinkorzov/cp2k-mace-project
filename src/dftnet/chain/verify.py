@@ -44,6 +44,7 @@ from ..protocol.tx import (
     dft_number_problems,
     invalid_outputs,
     policy_addresses,
+    policy_pays_alone,
     primary_address,
     sum_outputs,
     witness_problems,
@@ -447,6 +448,11 @@ def template_coinbase_problems(header: dict, txs: list[dict]) -> list[str]:
     The payout address is inside `template_hash`, so a block that pays someone
     else is invalid for every peer, not only for the worker who computed it.
     The rest of the emission (and the fees) is one output to the assembler.
+
+    "Paid" means a plain `p2pkh{worker}` output of REWARD: the worker must be
+    able to spend it ALONE. A policy that only lists the address is not a
+    payment - `or{worker, assembler}` lets the assembler take it, `timelock`
+    freezes it (audit 2026-12-14, B-1).
     """
     if not header_is_v301(header):
         return []
@@ -457,18 +463,20 @@ def template_coinbase_problems(header: dict, txs: list[dict]) -> list[str]:
     outs = coins[0].get("outputs")
     if not isinstance(outs, list) or not outs:
         return []      # shape is reported by tx_shape_problems
-    address = header.get("worker_address")
+    address = str(header.get("worker_address") or "")
 
     def pays_worker(out) -> bool:
         return (isinstance(out, dict)
                 and out.get("value") == consensus.REWARD_VALUE
-                and address in policy_addresses(out.get("policy")))
+                and policy_pays_alone(out.get("policy"), address))
 
     if not any(pays_worker(o) for o in outs):
         return [rc.problem(
             rc.TEMPLATE_REWARD,
-            f"coinbase: no output pays the template address "
-            f"{str(address)[:12]}... exactly {consensus.REWARD_VALUE}")]
+            f"coinbase: no plain p2pkh output pays the template address "
+            f"{str(address)[:12]}... exactly {consensus.REWARD_VALUE} "
+            f"(an or/timelock/hashlock/m-of-n output does not give the "
+            f"worker the coins)")]
     # The assembler may BE the worker (one address for both): the block then
     # carries two outputs of REWARD to that address - the reward and the
     # assembler's remainder. "Exactly one worker output" cannot be enforced on

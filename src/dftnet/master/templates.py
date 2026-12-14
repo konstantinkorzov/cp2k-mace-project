@@ -500,8 +500,30 @@ class ResultQueue:
             log.event(f"[Templates] the result queue is not saved: {e}",
                       event="template.queue_save_failed", level="error")
 
+    def _quarantine(self, reason: str) -> None:
+        """Keep a broken queue file instead of overwriting it on the next save.
+
+        The queue holds results the master already paid CP2K to verify; a
+        silent reset to empty would also let the next save destroy the only
+        copy of the file (audit 2026-12-14, M-4). Renaming keeps it for a
+        manual look and leaves the live path absent.
+        """
+        if not self.path:
+            return
+        try:
+            broken = f"{self.path}.broken-{int(time.time())}"
+            os.replace(self.path, broken)
+            log.event(f"[Templates] the result queue is {reason}; kept as "
+                      f"{os.path.basename(broken)}",
+                      event="template.queue_quarantined", level="error",
+                      path=broken)
+        except OSError as e:
+            log.event(f"[Templates] the broken result queue cannot be kept: "
+                      f"{e}", event="template.queue_quarantine_failed",
+                      level="error")
+
     def _load(self) -> None:
-        """Read a saved queue; a broken file starts empty (logged, not fatal)."""
+        """Read a saved queue; a broken file is kept aside, not overwritten."""
         path = self.path
         if not path or not os.path.exists(path):
             return
@@ -511,11 +533,13 @@ class ResultQueue:
         except (OSError, ValueError) as e:
             log.event(f"[Templates] the result queue is unreadable, starting "
                       f"empty: {e}", event="template.queue_broken", level="error")
+            self._quarantine("unreadable")
             return
         if not isinstance(payload, dict) or payload.get("schema") != self.SCHEMA:
             log.event("[Templates] the result queue has another schema, "
                       "starting empty", event="template.queue_schema",
                       level="warn")
+            self._quarantine("of another schema")
             return
         for item in payload.get("items") or []:
             if not isinstance(item, dict):

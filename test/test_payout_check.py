@@ -6,7 +6,8 @@ a nested `timelock`/`hashlock`/`or`). The check used to look only at the legacy
 flat `{value, address}` field, so a paid reward looked unpaid: on 2026-12-09 a
 worker warned "block 115 has no output to my address" while the block paid it
 25 000 000 base units. This file pins the policy form, the legacy form, the
-address of somebody else, and the diagnostics.
+address of somebody else, and the diagnostics - and that a nested policy which
+merely lists us is NOT counted as paid (audit 2026-12-14, B-1).
 
 No network: the block zip is built in memory. Run: python3 test/test_payout_check.py
 """
@@ -99,13 +100,20 @@ def main():
     check("no coins are claimed", paid == 0, paid)
     check("the payee is listed for the warning", seen == [MASTER], seen)
 
-    print("--- 4. a nested policy counts as payable to us ---")
+    print("--- 4. a nested policy does not pay us alone (B-1) ---")
     nested = {"type": "or", "branches": [
         {"type": "hashlock", "hash": "ab" * 32, "inner": p2pkh(WORKER, 0)["policy"]},
         {"type": "timelock", "not_before": 100, "inner": p2pkh(WORKER, 0)["policy"]},
     ]}
     paid, seen = run([{"value": 11, "policy": nested}])
-    check("an or/hashlock/timelock output pays us", paid == 11, paid)
+    check("an or/hashlock/timelock output is not spendable by us alone",
+          paid == 0, paid)
+    check("its address is still reported for the warning",
+          WORKER in seen, seen)
+    paid, seen = run([p2pkh(WORKER, 25_000_000),
+                      {"value": 25_000_000, "policy": nested}])
+    check("only the plain p2pkh part of a mixed coinbase counts",
+          paid == 25_000_000, paid)
 
     print("--- 5. an m-of-n key id is not an address ---")
     paid, _ = run([{"value": 5, "policy": {

@@ -75,10 +75,19 @@ app.use((err, req, res, next) => {
 require('./reqHandler.js').handle(app);
 
 // --- HTTPS (if a certificate exists) and HTTP for simple entry ---
+// Inside the container HTTPS must listen on all interfaces for a published
+// port to work, but the SELF-SIGNED sign-in form must not face the LAN by
+// default: `run.sh` publishes it on 127.0.0.1. A deployment that needs a
+// public panel sets WEBUI_HTTPS_BIND explicitly (audit 2026-12-14, H-1).
+const HTTPS_BIND = process.env.WEBUI_HTTPS_BIND || '0.0.0.0';
 if (g_constants.SSL_options) {
     const httpsServer = https.createServer(g_constants.SSL_options, app);
-    httpsServer.listen(g_constants.SSL_PORT, () => {
-        console.log(`Panel (HTTPS): https://127.0.0.1:${g_constants.SSL_PORT}`);
+    httpsServer.listen(g_constants.SSL_PORT, HTTPS_BIND, () => {
+        console.log(`Panel (HTTPS): https://${HTTPS_BIND}:${g_constants.SSL_PORT}`);
+        if (HTTPS_BIND !== '127.0.0.1' && HTTPS_BIND !== '::1') {
+            console.warn('Panel HTTPS listens on ' + HTTPS_BIND + ': publish it on ' +
+                'loopback (docker -p 127.0.0.1:8443:8443) unless remote access is intended');
+        }
     });
 } else {
     console.log('Panel (HTTPS) is not running: no certificate');

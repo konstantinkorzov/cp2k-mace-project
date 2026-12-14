@@ -923,10 +923,14 @@ Therefore:
 - abandoned uploads in `incoming/` are cleaned by age.
 
 **Panel exposure (HTTPS, self-signed certificate).** The panel listens on HTTPS 8443;
-`run.sh` publishes the port on all host interfaces (`PANEL_BIND`, default `0.0.0.0`) -
-the panel opens immediately, without extra permissions. Restricting it to the local
-machine is explicit: `PANEL_BIND=127.0.0.1 ./run.sh ...` (same for the master API,
-`MASTER_API_BIND`). HTTP 8080 is not published.
+`run.sh` publishes it on the loopback interface by default (`PANEL_BIND`, default
+`127.0.0.1`), so the sign-in form is not exposed to the LAN. Reach it through an SSH
+tunnel, or expose it deliberately with `PANEL_BIND=0.0.0.0 ./run.sh ...` (the panel
+runs as root and the certificate is self-signed). The master API is published
+separately and stays on all interfaces (`MASTER_API_BIND`, default `0.0.0.0` - peers
+must reach it). HTTP 8080 is not published. `run.sh` also sets
+`--restart unless-stopped` and caps the container log (`50m` x `5`); override the
+policy with `RESTART_POLICY=no`.
 
 - The certificate is self-signed, created at startup (`src/webserver/*.pem`, not in
   git) and issued for `localhost`, `127.0.0.1`, `CN` and everything in `WEBUI_TLS_SAN` -
@@ -1403,8 +1407,9 @@ python3 test/check_project.py --no-cp2k
 ```
 
 Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=58 WARN=0 FAIL=0`
-(on a clean `results/`: the CP2K/`.out` steps are skipped). Run the check with
+`test_secure.py` - 16/16, `check_project.py` - `PASS=80 WARN=0 FAIL=0`
+(about 700 s with CP2K; `--no-cp2k` gives `PASS=74` and skips the CP2K/`.out`
+steps). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.
 Run them **inside the container** (it has CP2K, numpy, fastapi).

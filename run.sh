@@ -50,8 +50,8 @@ usage() {
     echo "there (Wallet tab), then start the master and the worker."
     echo ""
     echo "Bind (env):"
-    echo "  PANEL_BIND          host interface for the HTTPS panel (default: 0.0.0.0)"
-    echo "                      set PANEL_BIND=127.0.0.1 to keep it local-only"
+    echo "  PANEL_BIND          host interface for the HTTPS panel (default: 127.0.0.1)"
+    echo "                      set PANEL_BIND=0.0.0.0 to expose it on the network"
     echo "  MASTER_API_BIND     host interface for master API :8000 (default: 0.0.0.0)"
     echo "  MASTER_BIND         bind address INSIDE the container (default: 0.0.0.0);"
     echo "                      127.0.0.1 makes the master loopback-only (no encryption needed)"
@@ -234,8 +234,8 @@ fi
 # 5. Start the container
 # ==========================================
 echo ">>> Starting container '$CONTAINER_NAME' in $MODE mode ($RUN_MODE)..."
-echo ">>> Ports: ${PANEL_BIND:-0.0.0.0}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
-echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} - reachable on the network (PANEL_BIND=127.0.0.1 keeps it local only)."
+echo ">>> Ports: ${PANEL_BIND:-127.0.0.1}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
+echo ">>> Panel: ${PANEL_BIND:-127.0.0.1} - local only (PANEL_BIND=0.0.0.0 exposes it on the network)."
 echo ">>> Admin password: results/webui_admin_password.txt (0600), not written to the log."
 if [[ -n "${MASTER_REWARD_ADDRESS:-}" ]]; then
     echo ">>> Master: reward ${MASTER_REWARD_ADDRESS} on host port $HOST_PORT_8000 (no wallet)."
@@ -306,13 +306,15 @@ fi
 # stays a zombie for ever - `ps` fills with defunct node/git/python3/cp2k,
 # and the panel shows a killed worker as running (a zombie cannot be
 # stopped, only reaped). Takes effect when the container is recreated.
-docker run --init $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
+docker run --init --restart "${RESTART_POLICY:-unless-stopped}" \
+    --log-opt max-size=50m --log-opt max-file=5 \
+    $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     --add-host=host.docker.internal:host-gateway \
     -e MASTER_HOST="$MASTER_HOST" \
     -e WEBUI_TLS_SAN="${WEBUI_TLS_SAN:-}" \
     -e MASTER_PORT="8000" \
     -e MASTER_BIND="${MASTER_BIND:-0.0.0.0}" \
-    -p "${PANEL_BIND:-0.0.0.0}:${HOST_PORT_8443}:8443" \
+    -p "${PANEL_BIND:-127.0.0.1}:${HOST_PORT_8443}:8443" \
     -p "${MASTER_API_BIND:-0.0.0.0}:${HOST_PORT_8000}:8000" \
     -v "$SCRIPT_DIR":/workspace \
     -w /workspace \

@@ -78,6 +78,23 @@ def policy_addresses(policy) -> set[str]:
     return set()
 
 
+def policy_pays_alone(policy, address: str) -> bool:
+    """Can `address` spend this output alone - is it exactly p2pkh{address}?
+
+    A template's worker is paid only by such an output. A policy that merely
+    LISTS the address gives the worker no coins: `or{p2pkh worker, p2pkh
+    assembler}` is spendable by the assembler's branch, `timelock{later,
+    worker}` is frozen, `hashlock{secret, worker}` is spendable only by
+    whoever knows the secret, and m-of-n needs other keys.
+    `policy_addresses` answers "is the address involved", not "does it get
+    the coins" (audit 2026-12-14, B-1).
+    """
+    return (isinstance(policy, dict)
+            and policy.get("type") == "p2pkh"
+            and isinstance(policy.get("address"), str)
+            and policy["address"] == str(address))
+
+
 def primary_address(policy) -> str:
     """Address for the column/display: p2pkh has one, the others do not."""
     if isinstance(policy, dict) and policy.get("type") == "p2pkh":

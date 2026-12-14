@@ -34,7 +34,7 @@ jobs:
       - name: Lint (ruff)
         run: ruff check src test
 
-      - name: Offline checks (898 checks + attack suite + ratchets)
+      - name: Offline checks (check_project --no-cp2k + ratchets)
         run: python test/check_project.py --no-cp2k
 
       - name: Type ratchet (mypy)
