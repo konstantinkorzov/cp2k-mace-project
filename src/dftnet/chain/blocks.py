@@ -18,7 +18,6 @@ from ..protocol.consensus import (
     COINBASE_MATURITY,
     DEFAULT_CONFIRMATIONS,
 )
-from ..protocol.geometry import expected_geometry
 from ..protocol.hashing import block_id_of, dft_sha256, tx_root_of, txid_of
 from ..protocol.tx import canonical_output
 from . import identity, novelty, utxo_commit
@@ -224,10 +223,6 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     template has no diameter, so the field is a label, not a setting).
     """
 
-    template_mode = template_hash is not None
-    if geom_version is None:
-        geom_version = (consensus.GEOM_VERSION_V301 if template_mode
-                        else consensus.GEOM_VERSION)
 
     # Chain identity: the `block_id` of block 1. Every transaction repeats it
     # as the forkid. Nothing is generated here: the hash of block 1 defines the
@@ -245,6 +240,16 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     forkid = fixed
 
     seq = next_seq(element_dir)
+    # v30.1 only: block 1 is the genesis (plain header), every later block is
+    # a template block with its geometry, base and payout address.
+    template_mode = seq > 1
+    if template_mode and (template_hash is None or base is None
+                          or worker_address is None or dim is None):
+        raise ValueError("a v30.1 block needs template_hash, base, "
+                         "worker_address and dim")
+    if geom_version is None:
+        geom_version = (consensus.GEOM_VERSION_V301 if template_mode
+                        else consensus.GEOM_VERSION)
 
 
     if composition is None:
@@ -387,18 +392,12 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         header["worker_address"] = str(worker_address)
     header["block_id"] = block_id_of(header)
 
-    # Cheap check in place: the geometry must follow from the block itself
-    # (its template draw, or for v30 from prev_id+nonce).
-    if dft is not None:
-        if template_mode and draw_points is not None:
-            expect = draw_points
-        else:
-            expect = expected_geometry(header)
+    # Cheap check in place: the geometry must be the draw of the template.
+    if dft is not None and template_mode:
+        expect = draw_points
         got = np.asarray(dft.get("geometry"), dtype=float)
         if got.shape != expect.shape or not np.allclose(got, expect, atol=1e-6, rtol=0.0):
-            raise ValueError("geometry is not the draw of its template"
-                             if template_mode
-                             else "geometry does not match seed(prev_id, nonce)")
+            raise ValueError("geometry is not the draw of its template")
 
     tmp = path + ".tmp"
     with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_DEFLATED) as z:

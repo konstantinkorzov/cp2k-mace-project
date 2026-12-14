@@ -21,13 +21,8 @@ from typing import Any, Callable
 from .. import chain as chain_mod
 from ..core import log
 from ..protocol import consensus
-from . import acceptance, frames, taskqueue
+from . import acceptance, frames
 from . import blocks as block_assembly
-
-
-def expected_n_atoms(cfg: dict, seq: int) -> int:
-    """Cluster size for height `seq` by the v17 schedule of this chain."""
-    return int(taskqueue.stage_at_height(max(0, seq - 1), cfg)["n_atoms"])
 
 
 @dataclass(frozen=True)
@@ -111,24 +106,12 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
         if not sha or not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
             return False, ["missing/invalid state_sha256"]
 
-        # The block name is built only from the CONSENSUS n_atoms for this height:
-        # a foreign n_atoms gave a second name with the same seq and broke the chain.
-        expected_n = expected_n_atoms(cfg, seq)
-        if structure_checked:
-            # The reorg precheck already verified this exact byte string with the
-            # BRANCH's UTXO, schedule, times and block-1 properties. Re-checking
-            # it here against the LOCAL chain rejected every real branch whose
-            # block 3 spends a branch block 2 (audit 2026-12-06, A-02).
-            n_atoms = int(header.get("n_atoms") or expected_n)
-        else:
+        n_atoms = int(header.get("n_atoms") or 0)
+        if not structure_checked:
             problems = block_assembly.peer_header_problems(
-                element_dir, cfg, header, seq, expected_n)
+                element_dir, cfg, header, seq)
             if problems:
                 return False, problems[:3]
-            # A harder block (expected + 1) is legal but its size is the ACTUAL
-            # one: blob limits, species list and binding energy use n, not the
-            # schedule value.
-            n_atoms = int(header.get("n_atoms") or expected_n)
 
         # Non-numeric/non-finite values - before blob download and DFT:
         # abs(nan - x) > tol is False, so NaN "matched" any recomputation.
@@ -157,7 +140,6 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 v = chain_mod.verify_block(
                     element_dir, path, expected_seq=seq, expected_prev=head,
                     parsed=(header, dft, _txs, _names),
-                    expected_n_atoms=expected_n,
                     forkid=expected_id if seq > 1 else None,
                     require_state=False,
                     genesis_id=cfg.get("genesis_id"))
@@ -269,14 +251,6 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Master] ! frame export of block {seq}: {e}",
                           event="frames.export_failed", level="warn", seq=seq)
-            if n_atoms > expected_n:
-                # v17: a peer that did one atom more than the schedule is not
-                # rejected, but its block is NOT part of the epoch measurement
-                # (consensus.Schedule skips a size other than the expected one).
-                log.event(f"[Peer] block {seq} from {peer} is harder than the "
-                          f"schedule: n={n_atoms} > {expected_n} (accepted, not "
-                          f"measured)", event="block.harder_accepted", peer=peer,
-                          seq=seq, n_atoms=n_atoms, expected_n=expected_n)
             log.event(f"[Peer] OK block {seq} from {peer}: DFT recomputation matched "
                       f"(E={res['energy_ev']:.6f} eV), block written",
                       event="peer.block_accepted", peer=peer, seq=seq,

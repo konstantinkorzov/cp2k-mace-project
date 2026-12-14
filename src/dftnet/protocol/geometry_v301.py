@@ -15,7 +15,6 @@ import numpy as np
 
 from ..core.elements import COVALENT_RADIUS, VDW_RADIUS
 from . import consensus
-from .hashing import geometry_seed
 from .template import template_seed, template_seed_from_hash, template_shape_problems
 
 # ============================================================
@@ -792,20 +791,10 @@ def draw_diameter(points) -> float:
 
 
 def geometry_for_header(header: dict) -> np.ndarray:
-    """The geometry a block must have: its template draw, or the v30 generator."""
-    from .template import header_is_v301
-    if header_is_v301(header):
-        return expected_header_geometry(header)
-    from .geometry import expected_geometry as v30_expected
-    return v30_expected(header)
+    """The geometry a block must have: the draw of its template."""
+    return expected_header_geometry(header)
 
 
 def species_for_header(header: dict) -> list[str]:
-    """Atom species of a block: from the template seed, or from v30."""
-    from .template import header_is_v301
-    if header_is_v301(header):
-        return expected_header_species(header)
-    from .geometry import assign_species as v30_species
-    return v30_species(
-        int(header["n_atoms"]), {"composition": header.get("composition")},
-        seed=geometry_seed(str(header["prev_id"]), int(header["nonce"])))
+    """Atom species of a block: from the template seed."""
+    return expected_header_species(header)

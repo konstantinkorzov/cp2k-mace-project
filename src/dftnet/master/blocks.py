@@ -27,50 +27,27 @@ from ..worker import cp2k
 from . import acceptance, states
 
 
-def peer_header_problems(element_dir: str, cfg: dict, header: dict, seq: int,
-                         expected_n: int) -> list[str]:
+def peer_header_problems(element_dir: str, cfg: dict, header: dict,
+                         seq: int) -> list[str]:
     """Node-level gates for a foreign block header, before any blob or DFT.
 
-    Chain identity must match what this node has pinned: composition, diameter,
-    charge and chemistry are chain properties, and multiplicity follows from n.
-    A foreign n_atoms used to give a second block name with the same seq and
-    broke the chain; a foreign diameter was caught only by history verification,
-    with no way to repair it (audit 6, F8).
+    Chain identity must match what this node has pinned: composition, charge
+    and chemistry are chain properties, and multiplicity follows from n. The
+    size and the diameter of a template block come from its template; its own
+    checks live in validate_header/_dft_problems.
 
     The CP2K build is NOT a gate: it is in block_id (byte reproducibility) but a
     block is verified by recomputation from its .wfn, so builds may differ if the
     numbers agree.
     """
     problems = []
-    # A v30.1 template block sets its own size (floor + quota) and derives the
-    # diameter from the draw; the v17 schedule and the chain diameter are not
-    # its rules. Its own checks live in validate_header/_dft_problems.
-    template_block = "template_hash" in header
     n_block = header.get("n_atoms")
-    # v17: a harder block (one atom more) is accepted - the network must not
-    # reject a peer that did more work. Anything else is off the schedule.
-    if not template_block and (
-            type(n_block) is not int or n_block not in (expected_n, expected_n + 1)):
-        problems.append(rc.problem(
-            rc.BLOCK_SCHEDULE,
-            f"n_atoms {n_block} != schedule {expected_n} "
-            f"(at most one atom more) for height {seq}"))
-    n_for_mult = n_block if type(n_block) is int else expected_n
+    n_for_mult = n_block if type(n_block) is int else 0
     local_comp = cfg.get("composition") or {str(cfg.get("element")): 1}
     if header.get("composition") != local_comp:
         problems.append(rc.problem(
             rc.BLOCK_COMPOSITION,
             f"block composition {header.get('composition')} != {local_comp}"))
-    if not template_block:
-        pinned_diameter = chain.chain_diameter(element_dir)
-        if pinned_diameter is None:
-            pinned_diameter = consensus.canonical_diameter_text(
-                cfg.get("atom_diameter") or 2.0)
-        if header.get("atom_diameter") != pinned_diameter:
-            problems.append(rc.problem(
-                rc.BLOCK_DIAMETER,
-                f"atom_diameter {header.get('atom_diameter')} != "
-                f"{pinned_diameter} (as in the chain/config)"))
     pinned_charge = chain.chain_header(element_dir).get("charge")
     if pinned_charge is None:
         pinned_charge = int(cfg.get("charge") or 0)

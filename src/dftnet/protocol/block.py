@@ -15,7 +15,7 @@ from . import consensus, crypto, wire  # noqa: F401 - re-exported by dftnet.chai
 from . import pq as pq_sig
 from .consensus import BLOCK_VERSION
 from .hashing import ZERO_HASH, block_id_of
-from .template import header_is_v301, template_from_header, template_shape_problems
+from .template import template_from_header, template_shape_problems
 from .tx import KEY_RE, SHA_RE
 
 STATE_PATH_RE = re.compile(r"^blobs/[0-9a-f]{64}\.wfn$")
@@ -28,9 +28,9 @@ HEADER_FIELDS = frozenset({
     "dft_sha256", "geom_version", "block_id",
 })
 
-# v30.1: a template block keeps the v30 header and adds the template hash, its
-# base block and the payout address. The block version stays 30, so old blocks
-# and their verifier are untouched; the field set tells the two forms apart.
+# v30.1: block 1 is the genesis with the plain v30 header; every computed
+# block (seq >= 2) keeps that header and adds the template hash, its base block
+# and the payout address. There is no other block form any more.
 V301_HEADER_FIELDS = frozenset({"template_hash", "base", "worker_address"})
 HEADER_FIELDS_V301 = HEADER_FIELDS | V301_HEADER_FIELDS
 
@@ -269,15 +269,6 @@ def chemistry_problems(chem, composition=None) -> list[str]:
     return problems
 
 
-def _header_diameter_value(header: dict) -> float | None:
-    """atom_diameter from the header as a number (for the dimension rule), or None."""
-    try:
-        value = float(header.get("atom_diameter"))
-    except (TypeError, ValueError):
-        return None
-    return value if value > 0 else None
-
-
 def template_header_problems(header: dict,
                              allowed_bases: set[str] | None = None) -> list[str]:
     """The v30.1 header fields: template hash, base, payout address.
@@ -318,23 +309,22 @@ def template_header_problems(header: dict,
 
 def validate_header(header: dict, *, expected_seq: int | None = None,
                     expected_system: str | None = None,
-                    expected_n_atoms: int | None = None,
                     prev_time: int | None = None,
                     time_window: list[int] | None = None,
                     now_sec: int | None = None,
                     allowed_bases: set[str] | None = None) -> list[str]:
     """Strict check of header.json v2. Returns a list of problems.
 
-    `expected_n_atoms` is the v17 schedule value for this height. When given,
-    `n_atoms` may be the expected size or one atom more ("a harder block"): the
-    network must not reject a peer that did more work, as long as the size stays
-    bounded. Without it the old strict staircase applies (tests, tools).
+    Block 1 is the genesis (the plain v30 header); every block from 2 on is a
+    v30.1 template block (v30 header + template_hash/base/worker_address), the
+    only block form the protocol has. A partially filled template set is
+    reported as missing fields.
 
-    `time_window` switches on the v17 block-time bounds: the previous block's
-    time, the last (up to) 11 times and the local clock. None means "the caller
-    has no chain context" (a values-only check).
+    `time_window` switches on the block-time bounds: the previous block's time,
+    the last (up to) 11 times and the local clock. None means "the caller has no
+    chain context" (a values-only check).
 
-    `allowed_bases` is the v30.1 chain context: the block ids of the last
+    `allowed_bases` is the chain context: the block ids of the last
     TEMPLATE_WINDOW_BLOCKS blocks. None skips the "base is an ancestor" check
     (a values-only call); the header's template hash is still verified, because
     it needs no chain.
@@ -343,10 +333,7 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if not isinstance(header, dict):
         return ["header is not an object"]
 
-    # The field set tells the two block forms apart: a v30 header, or a v30.1
-    # header (v30 + template_hash/base/worker_address). A partially filled
-    # template set is reported as missing fields, so it cannot pass as v30.
-    template_mode = header_is_v301(header)
+    template_mode = header.get("seq") != 1
     allowed_fields = HEADER_FIELDS_V301 if template_mode else HEADER_FIELDS
     keys = set(header)
     if keys != allowed_fields:
@@ -382,13 +369,6 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         problems.append(rc.problem(
             rc.BLOCK_SCHEDULE,
             f"n_atoms {n_atoms!r} is not an integer 1..{consensus.MAX_N_ATOMS}"))
-    elif expected_n_atoms is not None and not template_mode:
-        # v17: a harder block (one atom more) is accepted; anything else is not.
-        if n_atoms not in (int(expected_n_atoms), int(expected_n_atoms) + 1):
-            problems.append(rc.problem(
-                rc.BLOCK_SCHEDULE,
-                f"n_atoms {n_atoms} != schedule {expected_n_atoms} "
-                f"(at most one atom more is allowed)"))
 
     comp = header.get("composition")
     if not isinstance(comp, dict) or not comp:
@@ -413,19 +393,6 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
                     rc.BLOCK_SCHEDULE,
                     f"n_atoms {n_atoms} is not a multiple of the formula "
                     f"({total} atoms)"))
-            elif (expected_n_atoms is None and not template_mode
-                  and type(seq) is int and seq >= 1
-                  and type(n_atoms) is int
-                  and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
-                # Without a schedule context the staircase above decides. The
-                # chain-aware callers pass `expected_n_atoms` (v17), because
-                # after the bootstrap the size is a function of block times,
-                # not of height alone.
-                want = consensus.expected_n_atoms(seq - 1, total)
-                if n_atoms != want:
-                    problems.append(rc.problem(
-                        rc.BLOCK_SCHEDULE,
-                        f"n_atoms {n_atoms} != schedule {want} for height {seq}"))
 
     # System chemistry is in the header (v9), hence in block_id: the same
     # element with another basis or potential is another chain, not "the same block".
@@ -447,32 +414,12 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             rc.BLOCK_MULTIPLICITY,
             f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}"))
 
+    # The template (or, for the genesis, the system) fixes the dimension;
+    # its hash binds it, there is no height schedule any more.
     dim = header.get("dim")
-    if template_mode:
-        # The template decides the sampling mode, and its hash binds it. The
-        # v17 height rule does not apply: sizes come from templates, not from
-        # the block times.
-        if type(dim) is not int or dim not in (2, 3):
-            problems.append(rc.problem(
-                rc.BLOCK_DIM, f"dim {dim!r} is not 2 or 3"))
-    elif type(dim) is not int or dim not in consensus.DIM_CYCLE:
+    if type(dim) is not int or dim not in (2, 3):
         problems.append(rc.problem(
-            rc.BLOCK_DIM, f"dim {dim!r} is not from the schedule {consensus.DIM_CYCLE}"))
-    elif type(seq) is int and seq >= 1:
-        # v6: dimension is set by height, not by the master task counter.
-        # v12: 2D is replaced by 3D if a flat cluster of this size does not fit the
-        # cell - otherwise generation failed or atoms ended up outside the cell
-        # (audit 19, H-04).
-        fsize = (sum(v for v in comp.values()
-                     if type(v) is int and v > 0)
-                 if isinstance(comp, dict) else 1) or 1
-        want_dim = consensus.dim_for_height(seq - 1,
-                                            _header_diameter_value(header),
-                                            fsize, n_atoms=expected_n_atoms)
-        if dim != want_dim:
-            problems.append(rc.problem(
-                rc.BLOCK_DIM,
-                f"dim {dim} != schedule {want_dim} for height {seq}"))
+            rc.BLOCK_DIM, f"dim {dim!r} is not 2 or 3"))
     # Diameter is a STRING with exactly DIAMETER_DECIMALS digits: "2.560". A JSON
     # number cannot keep a trailing zero, so 2.56 / 2.560 / 2 would give different
     # block_ids for the same block.
@@ -578,8 +525,8 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
             rc.BLOCK_HEADER_FIELDS, "geom_version is not an integer"))
     else:
         # The generator is the only source of geometry: a block computed by another
-        # generation of it cannot be reproduced (audit 10, L4). A template block
-        # uses the v30.1 sampler, a v30 block the grown-cluster one.
+        # generation of it cannot be reproduced (audit 10, L4). Template blocks
+        # use the v30.1 sampler; the genesis header keeps the genesis value.
         want_gv = (consensus.GEOM_VERSION_V301 if template_mode
                    else consensus.GEOM_VERSION)
         try:

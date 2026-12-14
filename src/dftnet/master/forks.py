@@ -416,7 +416,7 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         # reading the whole local tail; reorg is bounded to this depth anyway.
         return {"ok": False, "reason": "fork is deeper than the candidate window"}
 
-    sched, window, prev_time = reorg.branch_schedule(cfg, chain, int(ancestor))
+    window, prev_time = reorg.branch_time_context(cfg, chain, int(ancestor))
     ancestor_time = prev_time
     headers: list[dict] = []
     prev = local_by_seq.get(int(ancestor)) if ancestor else ZERO_HASH
@@ -436,11 +436,9 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
             # A foreign branch must start with the block whose hash the peer
             # advertised as its identity; prev_id is ZERO_HASH there.
             return {"ok": False, "reason": "block 1 is not the announced chain"}
-        want = sched.n_at(seq - 1)
         problems = validate_header(
             header, expected_seq=seq, expected_system=cfg.get("element"),
-            expected_n_atoms=want, prev_time=prev_time, time_window=window,
-            now_sec=now_sec)
+            prev_time=prev_time, time_window=window, now_sec=now_sec)
         if problems:
             return {"ok": False, "reason": f"header {seq}: {problems[0]}",
                     "problems": problems[:3]}
@@ -451,8 +449,6 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
         if created is not None:
             prev_time = created
             window = (window + [created])[-consensus.V17_MTP_WINDOW:]
-        sched.record(created if created is not None else (prev_time or 0),
-                     int(header["n_atoms"]))
         prev = str(header["block_id"])
 
     if peer_head and str(headers[-1]["block_id"]) != str(peer_head):

@@ -53,22 +53,17 @@ def find_fork_ancestor(cfg: dict, chain: Any, peer: str, local_height: int, *,
     return None
 
 
-def branch_schedule(cfg: dict, chain: Any, ancestor: int) -> tuple[
-        consensus.Schedule, list[int], int | None]:
-    """Schedule and time context of the local prefix before a branch.
+def branch_time_context(cfg: dict, chain: Any,
+                        ancestor: int) -> tuple[list[int], int | None]:
+    """Time context of the local prefix before a branch.
 
-    The branch blocks are recorded on top of it as they are checked, so the
-    expected size of a branch block follows the BRANCH's times: after block 170
-    the same height of another history may require another n.
-
-    Returns (schedule, median-time window, previous block time).
+    Returns (median-time window, previous block time): a branch block's time
+    bounds are checked against the BRANCH's history, which starts at the
+    ancestor.
     """
     prefix = chain.block_times(cfg["output_dir"])[:max(0, int(ancestor))]
-    sched = consensus.Schedule(int(cfg.get("formula_size") or 1))
-    for created, n_atoms in prefix:
-        sched.record(created, n_atoms)
     window = [t for t, _n in prefix][-consensus.V17_MTP_WINDOW:]
-    return sched, window, (window[-1] if window else None)
+    return window, (window[-1] if window else None)
 
 
 def next_base_window(window: list, block_id: str) -> list:
@@ -100,9 +95,9 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     prev = chain.previous_hash(element_dir, start)
     td = tempfile.mkdtemp(prefix="precheck_")
     fetched: list[str] = []
-    # v17: times AND sizes come from the branch above the ancestor - the first
-    # branch block follows the ancestor, the rest follow each other.
-    sched, window, prev_time = branch_schedule(cfg, chain, ancestor)
+    # Times come from the branch above the ancestor - the first branch block
+    # follows the ancestor, the rest follow each other.
+    window, prev_time = branch_time_context(cfg, chain, ancestor)
     # The template-base window of the BRANCH: the local prefix below the
     # ancestor, then every branch block as it passes. Without this the base of
     # a branch block that names a sibling block is not found in the local chain.
@@ -119,21 +114,15 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             sha = str(header.get("state_sha256") or "")
             n_atoms = int(header.get("n_atoms") or 0)
             # n_atoms comes from a foreign header: without a gate a peer picks both
-            # the download limit and the O(n^2) geometry (audit 16, H-01). Compare
-            # with the schedule BEFORE blob and verify_block.
-            want_n = sched.n_at(seq - 1)
+            # the download limit and the O(n^2) geometry (audit 16, H-01).
             if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
                 raise RuntimeError(f"block {seq}: n_atoms {n_atoms} outside "
                                    f"1..{consensus.MAX_N_ATOMS}")
-            if n_atoms not in (want_n, want_n + 1):
-                raise RuntimeError(f"block {seq}: n_atoms {n_atoms} != schedule "
-                                   f"{want_n} (at most one atom more)")
             # The block itself first; its state costs up to max_state_bytes(n)
             # of download and disk, so a peer must not get a blob written by a
             # block that fails a hash check (audit 2026-12-05, F-01).
             v = chain.verify_block(element_dir, path, expected_seq=seq,
                                    expected_prev=prev, utxo=utxo,
-                                   expected_n_atoms=want_n,
                                    prev_time=prev_time, time_window=window,
                                    forkid=forkid if seq > 1 else None,
                                    require_state=False,
@@ -156,10 +145,6 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             if branch_time is not None:
                 prev_time = branch_time
                 window = (window + [branch_time])[-consensus.V17_MTP_WINDOW:]
-            # The branch block joins the schedule: the next one is measured
-            # against the BRANCH's history.
-            sched.record(branch_time if branch_time is not None
-                         else (prev_time or 0), n_atoms)
             # Outputs are needed by the next branch block (UTXO grows along the way).
             # The problems are NOT ignored: this is the cheap pass, and a block it
             # rejects must not reach the deep CP2K pass (audit 2026-12-05, F-02).
