@@ -108,11 +108,12 @@ fi
 REMOTE_TAG=$(git ls-remote "$REMOTE" "refs/tags/$TAG^{}" 2>/dev/null | awk '{print $1}')
 if [ -n "$REMOTE_TAG" ]; then
     if [ "$REMOTE_TAG" = "$HEAD_SHA" ]; then
-        echo "$TAG is already published at $(git rev-parse --short HEAD) - nothing to do"
-        exit 0
+        echo "$TAG is already on $REMOTE at $(git rev-parse --short HEAD) - branch refs only"
+        REUSED=2
+    else
+        echo "FAIL remote tag $TAG points to $REMOTE_TAG, HEAD is $HEAD_SHA"
+        exit 1
     fi
-    echo "FAIL remote tag $TAG points to $REMOTE_TAG, HEAD is $HEAD_SHA"
-    exit 1
 fi
 
 # 5. Create the signed tag (unless it is the reused one).
@@ -125,13 +126,26 @@ if [ "$REUSED" = "0" ]; then
     fi
 fi
 
+REFS=("HEAD:refs/heads/$BRANCH" "refs/tags/$TAG")
+# A fresh clone gets the default branch: fast-forward `main` as well when the
+# current branch is not main and the remote main is an ancestor of HEAD (a
+# diverged main is never overwritten - that is another line of work).
+if [ "$BRANCH" != "main" ]; then
+    REMOTE_MAIN=$(git rev-parse -q --verify "refs/remotes/$REMOTE/main" || true)
+    if [ -z "$REMOTE_MAIN" ] || git merge-base --is-ancestor "$REMOTE_MAIN" HEAD; then
+        REFS+=("HEAD:refs/heads/main")
+    else
+        echo "note: $REMOTE/main is not an ancestor of HEAD - main is left untouched"
+    fi
+fi
+
 if [ "$DRY" = "1" ]; then
-    echo "dry-run: would push $BRANCH and tag $TAG to $REMOTE"
+    echo "dry-run: would push ${REFS[*]} to $REMOTE"
     exit 0
 fi
 
-# 6. One atomic push: the branch and the tag arrive together or not at all.
-if ! git push --atomic "$REMOTE" "HEAD:refs/heads/$BRANCH" "refs/tags/$TAG"; then
+# 6. One atomic push: the branch, main and the tag arrive together or not at all.
+if ! git push --atomic "$REMOTE" "${REFS[@]}"; then
     echo "FAIL git push $REMOTE (credentials or network?)"
     echo "  hint: an https remote needs a token:"
     echo "    git config --global credential.helper store   # then push once with a PAT"

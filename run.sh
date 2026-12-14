@@ -50,8 +50,8 @@ usage() {
     echo "there (Wallet tab), then start the master and the worker."
     echo ""
     echo "Bind (env):"
-    echo "  PANEL_BIND          host interface for the HTTPS panel (default: 127.0.0.1)"
-    echo "                      set PANEL_BIND=0.0.0.0 to expose it on the network"
+    echo "  PANEL_BIND          host interface for the HTTPS panel (default: 0.0.0.0)"
+    echo "                      set PANEL_BIND=127.0.0.1 to keep it local-only"
     echo "  WEBUI_ALLOW_UPDATE  =1 enables the web update button (default: off;"
     echo "                      prefer updating from the operator's machine)"
     echo "  ALLOWED_SIGNERS_FILE release key allowlist on the host (default:"
@@ -239,8 +239,8 @@ fi
 # 5. Start the container
 # ==========================================
 echo ">>> Starting container '$CONTAINER_NAME' in $MODE mode ($RUN_MODE)..."
-echo ">>> Ports: ${PANEL_BIND:-127.0.0.1}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
-echo ">>> Panel: ${PANEL_BIND:-127.0.0.1} - local only (PANEL_BIND=0.0.0.0 exposes it on the network)."
+echo ">>> Ports: ${PANEL_BIND:-0.0.0.0}:$HOST_PORT_8443 -> container:8443, ${MASTER_API_BIND:-0.0.0.0}:$HOST_PORT_8000 -> container:8000"
+echo ">>> Panel: ${PANEL_BIND:-0.0.0.0} - reachable on the network (PANEL_BIND=127.0.0.1 keeps it local only)."
 echo ">>> Admin password: results/webui_admin_password.txt (0600), not written to the log."
 if [[ -n "${MASTER_REWARD_ADDRESS:-}" ]]; then
     echo ">>> Master: reward ${MASTER_REWARD_ADDRESS} on host port $HOST_PORT_8000 (no wallet)."
@@ -334,7 +334,7 @@ docker run --init --restart "${RESTART_POLICY:-unless-stopped}" \
     -e WEBUI_TLS_SAN="${WEBUI_TLS_SAN:-}" \
     -e MASTER_PORT="8000" \
     -e MASTER_BIND="${MASTER_BIND:-0.0.0.0}" \
-    -p "${PANEL_BIND:-127.0.0.1}:${HOST_PORT_8443}:8443" \
+    -p "${PANEL_BIND:-0.0.0.0}:${HOST_PORT_8443}:8443" \
     -p "${MASTER_API_BIND:-0.0.0.0}:${HOST_PORT_8000}:8000" \
     -v "$SCRIPT_DIR":/workspace \
     -w /workspace \

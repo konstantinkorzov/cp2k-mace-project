@@ -75,10 +75,10 @@ app.use((err, req, res, next) => {
 require('./reqHandler.js').handle(app);
 
 // --- HTTPS (if a certificate exists) and HTTP for simple entry ---
-// Inside the container HTTPS must listen on all interfaces for a published
-// port to work, but the SELF-SIGNED sign-in form must not face the LAN by
-// default: `run.sh` publishes it on 127.0.0.1. A deployment that needs a
-// public panel sets WEBUI_HTTPS_BIND explicitly (audit 2026-12-14, H-1).
+// Inside the container HTTPS listens on all interfaces for the published
+// port to work; `run.sh` publishes it on the host (PANEL_BIND, default
+// 0.0.0.0; PANEL_BIND=127.0.0.1 keeps it local-only). The listener takes
+// WEBUI_HTTPS_BIND and warns when it is not loopback.
 const HTTPS_BIND = process.env.WEBUI_HTTPS_BIND || '0.0.0.0';
 if (g_constants.SSL_options) {
     const httpsServer = https.createServer(g_constants.SSL_options, app);

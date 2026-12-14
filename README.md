@@ -923,12 +923,12 @@ Therefore:
 - abandoned uploads in `incoming/` are cleaned by age.
 
 **Panel exposure (HTTPS, self-signed certificate).** The panel listens on HTTPS 8443;
-`run.sh` publishes it on the loopback interface by default (`PANEL_BIND`, default
-`127.0.0.1`), so the sign-in form is not exposed to the LAN. Reach it through an SSH
-tunnel, or expose it deliberately with `PANEL_BIND=0.0.0.0 ./run.sh ...` (the panel
-runs as root and the certificate is self-signed). The master API is published
-separately and stays on all interfaces (`MASTER_API_BIND`, default `0.0.0.0` - peers
-must reach it). HTTP 8080 is not published. `run.sh` also sets
+`run.sh` publishes it on all host interfaces by default (`PANEL_BIND`, default
+`0.0.0.0`) and prints a warning: the panel runs as root and the certificate is
+self-signed. To keep it local-only (SSH tunnel), start with
+`PANEL_BIND=127.0.0.1 ./run.sh ...`. The master API is published separately
+(`MASTER_API_BIND`, default `0.0.0.0` - peers must reach it). HTTP 8080 is not
+published. `run.sh` also sets
 `--restart unless-stopped` and caps the container log (`50m` x `5`); override the
 policy with `RESTART_POLICY=no`. The panel's "a new version on GitHub" button is
 off by default: `WEBUI_ALLOW_UPDATE=1` enables it, and it then applies only a

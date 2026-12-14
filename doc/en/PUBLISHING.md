@@ -223,10 +223,13 @@ scripts/publish.sh --dry-run  # show what would be created and pushed
 make publish ARGS="v30.1.2"   # the same through make
 ```
 
-The script refuses a dirty tree, a detached HEAD, a missing SSH signing
-configuration and a branch that is behind the remote; it creates the signed
-annotated tag and makes ONE atomic push of the branch and the tag, then checks
-that the remote tag dereferences to the pushed commit. A failed push removes a
+`main` is the release branch: a plain `git clone` gets the current release
+(`publish.sh` fast-forwards `main` together with the current branch, and never
+overwrites a diverged `main`). The script refuses a dirty tree, a detached
+HEAD, a missing SSH signing configuration and a branch that is behind the
+remote; it creates the signed annotated tag and makes ONE atomic push of the
+branch, `main` and the tag, then checks that the remote tag dereferences to
+the pushed commit. A failed push removes a
 locally created tag so the command can simply be rerun. An https remote needs
 a token for the push (`git config --global credential.helper store`, then push
 once with a PAT). After a successful push the nodes see a signed tag ahead of
