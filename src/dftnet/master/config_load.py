@@ -102,6 +102,16 @@ def load(cfg, results_root: str, *, tr):
         raise SystemExit(f"{tr('system chemistry')} {comp}: {e}")
     cfg.setdefault("charge", 0)
     cfg.setdefault("multiplicity", 0)
+    # Which subspace the v30.1 templates draw from (a node setting): "auto"
+    # alternates 3D/2D by the block height and falls back to 3D when a flat
+    # cluster does not fit the cell; "3d"/"2d" pin it. Peers accept both, so
+    # this never splits the chain.
+    dim_policy = str(cfg.get("dim_policy") or "auto").strip().lower()
+    if dim_policy not in consensus.DIM_POLICIES:
+        raise SystemExit(
+            f"dim_policy {dim_policy!r} - "
+            + tr("one of") + ": " + ", ".join(consensus.DIM_POLICIES))
+    cfg["dim_policy"] = dim_policy
     cfg["potential"] = (cp2k_runner.get_potential(next(iter(comp)))
                         if len(comp) == 1 else
                         ", ".join(f"{sym}:{cp2k_runner.get_potential(sym)}"

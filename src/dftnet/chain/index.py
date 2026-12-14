@@ -267,6 +267,23 @@ def utxo_view(element_dir: str, before_seq: int | None = None) -> UtxoView:
     return UtxoView(element_dir, conn, before_seq=before_seq)
 
 
+def utxo_applied_seq(element_dir: str) -> int:
+    """How many blocks the UTXO table has replayed (0 with no usable index).
+
+    Comes from the index metadata and never triggers a sync: the startup
+    snapshot sync asks it before deciding whether a replay is even needed.
+    """
+    try:
+        with _LOCK:
+            conn = _connect(element_dir)
+            try:
+                return int(_meta(conn).get("applied_seq") or 0)
+            finally:
+                conn.close()
+    except Exception:  # noqa: BLE001 - a missing index means "replay it"
+        return 0
+
+
 def rebuild_utxo(element_dir: str) -> int:
     """Full rebuild of the UTXO table from block files."""
     blocks = list_blocks(element_dir)

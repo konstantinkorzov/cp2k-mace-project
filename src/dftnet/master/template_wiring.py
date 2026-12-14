@@ -9,6 +9,8 @@ built by the task path, and a second acceptance path nobody asked for is only
 attack surface.
 """
 
+from typing import Any
+
 from ..chain import novelty as chain_novelty
 from . import acceptance, verification
 from . import templates as templates_mod
@@ -21,29 +23,10 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             block_assembly) -> TemplateService:
     """Join the template path to this master; returns the service."""
     inline_max_bytes, tol_energy_ev = limits
+
     def rules() -> dict:
-        """The fresh v30.1 rules: sizes, base window and known structures."""
-        out_dir = cfg["output_dir"]
-        height = chain.next_seq(out_dir) - 1
-        composition = cfg.get("composition") or {}
-        formula = sum(int(v) for v in composition.values()
-                      if isinstance(v, int) and v > 0) or 1
-        blocks = chain.list_blocks(out_dir)
-        window = chain.consensus.TEMPLATE_WINDOW_BLOCKS
-        return {
-            # Template blocks only: the genesis is not a computed result, and
-            # the peers' novelty index (the consensus side of the quota) does
-            # not count it either.
-            "counts": chain_novelty.prefix_state(out_dir)["counts"],
-            "floor_n": chain.floor_n_at(out_dir, height, formula),
-            "formula_size": formula,
-            "allowed_bases": {b["block_id"] for b in blocks[-window:]},
-            "head_id": str(blocks[-1]["block_id"]) if blocks else "",
-            "composition": dict(cfg.get("composition") or {}),
-            "dim": 3,
-            "known": (templates_mod.prefix_fingerprints(out_dir)
-                      + _service.queue.fingerprints()),
-        }
+        """The fresh v30.1 rules of this node (chain view + the queue)."""
+        return rules_for(cfg, chain, _service)
 
     verify_ctx = verification.VerificationContext(
         tr=tr, trf=trf, inline_max_bytes=inline_max_bytes,
@@ -85,6 +68,41 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         auth_worker=auth_worker, rate_limit=rate_limit, rate_sec=1.0,
         http_error=_http_error, tr=tr))
     return _service
+
+
+def rules_for(cfg: dict, chain_mod: Any, service: Any) -> dict:
+    """The fresh v30.1 rules: sizes, base window, known structures, dim.
+
+    Built from the chain view on every call, so a new block or a reorg is
+    picked up by the next offer. `dim_policy`/`block_seq`/`atom_diameter` are
+    what the service turns into the template's `dim` AFTER the size is picked
+    (the 2D cell fallback depends on n).
+    """
+    out_dir = cfg["output_dir"]
+    height = chain_mod.next_seq(out_dir) - 1
+    composition = cfg.get("composition") or {}
+    formula = sum(int(v) for v in composition.values()
+                  if isinstance(v, int) and v > 0) or 1
+    blocks = chain_mod.list_blocks(out_dir)
+    window = chain_mod.consensus.TEMPLATE_WINDOW_BLOCKS
+    return {
+        # Template blocks only: the genesis is not a computed result, and
+        # the peers' novelty index (the consensus side of the quota) does
+        # not count it either.
+        "counts": chain_novelty.prefix_state(out_dir)["counts"],
+        "floor_n": chain_mod.floor_n_at(out_dir, height, formula),
+        "formula_size": formula,
+        "allowed_bases": {b["block_id"] for b in blocks[-window:]},
+        "head_id": str(blocks[-1]["block_id"]) if blocks else "",
+        "composition": dict(cfg.get("composition") or {}),
+        # The subspace is decided AFTER the size is picked (the 2D cell
+        # fallback depends on n): the service calls choose_dim with these.
+        "dim_policy": str(cfg.get("dim_policy") or "auto"),
+        "block_seq": height + 1,
+        "atom_diameter": cfg.get("atom_diameter"),
+        "known": (templates_mod.prefix_fingerprints(out_dir)
+                  + service.queue.fingerprints()),
+    }
 
 
 def _http_error(code: int, detail):

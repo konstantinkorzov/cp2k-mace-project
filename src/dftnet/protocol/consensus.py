@@ -252,6 +252,13 @@ ATOM_SCHEDULE = {
 # issued different dims at the same height - impossible to check by consensus.
 # Now dim = DIM_CYCLE[(seq-1) % 2].
 DIM_CYCLE = (3, 2)
+# Which subspace a v30.1 template is drawn from is a NODE setting, not
+# consensus: "auto" alternates by the height the block takes (the DIM_CYCLE
+# above) and falls back to 3D when a flat cluster does not fit the cell,
+# "3d"/"2d" pin it (2D still falls back). Peers accept both dimensions: `dim`
+# lives in the template and its hash, while quotas and novelty are global by
+# size, so the policy never splits a chain.
+DIM_POLICIES = ("auto", "3d", "2d")
 # Practical limit for 2D: a flat cluster of the same size needs a cube with
 # side ~sqrt(n)*d, i.e. grows as n^(1/2) versus n^(1/3) in 3D, and at large n
 # that is notably more expensive for the CP2K grid. While the 2D cell fits this

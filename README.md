@@ -1021,13 +1021,17 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
 | `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
+| `dim_policy` | `auto` (default) / `3d` / `2d`: which subspace v30.1 job templates draw from. `auto` alternates 3D/2D by the block height (the v30 `DIM_CYCLE`) and falls back to 3D when a flat cluster does not fit the CP2K cell; `2d` falls back the same way. A node setting, not consensus: peers accept both dimensions in one chain, and `dim` is inside the template hash |
+| `auto_snapshot` | at startup build the UTXO index from a peer `/utxo/snapshot` instead of replaying, but only at a block this node verified with its own CP2K; any mismatch falls back to the replay. Needs 1000+ blocks before it is worth a peer round trip |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
 > (`start_atoms`, `base_blocks`, `exponent`, `max_atoms`) and the dimension cycle are
 > **protocol constants** in `src/dftnet/protocol/consensus.py` (`ATOM_SCHEDULE`, `DIM_CYCLE`). If two
 > masters set them differently, they will mint blocks of different sizes at the same
 > height - an uncontrolled fork. Changing the rule means releasing a new protocol
-> version and starting a chain with a new genesis.
+> version and starting a chain with a new genesis. `dim_policy` does not change the
+> cycle: it only picks the subspace (3D or 2D) a v30.1 template is drawn from, and
+> both dimensions are valid in one chain.
 
 ### src/worker.json
 

@@ -1,10 +1,11 @@
 """Peer HTTP: the small, policy-free part of talking to another master.
 
-Only the block download lives here for now: a size cap is the whole point, and it
-must be impossible to forget. The signed client (X25519) stays in the master,
-because it comes from the wallet seed.
+Only the block/snapshot download lives here for now: a size cap is the whole
+point, and it must be impossible to forget. The signed client (X25519) stays in
+the master, because it comes from the wallet seed.
 """
 
+import json
 from typing import Any
 
 import requests
@@ -132,6 +133,58 @@ def fetch_header(peer: str, seq: int, *, timeout: float = 10,
         return header if isinstance(header, dict) else None
     except (requests.RequestException, ValueError):
         return None
+
+
+def fetch_snapshot(peer: str, seq: int, *, timeout: float = 60,
+                   max_bytes: int = 64 * 1024 * 1024,
+                   client: Any = None) -> dict | None:
+    """One /utxo/snapshot answer of a peer, with a hard byte cap; else None.
+
+    Streamed and capped: a large set is tens of MB, and the cap - not the peer -
+    decides the allocation. The caller verifies every leaf and the root against
+    the header of block `seq`; this only refuses the obviously insane.
+    """
+    url = f"{str(peer).rstrip('/')}/utxo/snapshot"
+    if not netpolicy.peer_url_ok(url) or not netpolicy.fetch_allowed(url):
+        return None
+    try:
+        if client is None:
+            with requests.get(url, params={"seq": int(seq)}, timeout=timeout,
+                              headers=selfinfo.port_headers() or None,
+                              stream=True, allow_redirects=False) as r:
+                return _snapshot_stream(r, max_bytes)
+        r = client.get(url, params={"seq": int(seq)}, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        raw = r.content or b""
+        return _snapshot_json(raw) if len(raw) <= int(max_bytes) else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _snapshot_stream(r, max_bytes: int) -> dict | None:
+    """Read a snapshot response in chunks, refusing anything over the cap."""
+    if r.status_code != 200:
+        return None
+    declared = r.headers.get("Content-Length")
+    if declared and declared.isdigit() and int(declared) > int(max_bytes):
+        return None
+    chunks, total = [], 0
+    for chunk in r.iter_content(1 << 20):
+        total += len(chunk)
+        if total > int(max_bytes):
+            return None
+        chunks.append(chunk)
+    return _snapshot_json(b"".join(chunks))
+
+
+def _snapshot_json(raw: bytes) -> dict | None:
+    """Parse a snapshot body; a non-object or non-JSON answer is None."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 def fetch_block(peer: str, seq: int, *, limit_bytes: int,

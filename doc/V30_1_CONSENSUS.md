@@ -140,6 +140,10 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
   reservation, accept and re-check-before-block) and
   `master/template_service.py` (body shape, session identity, verifier, queue,
   issuance with a 10-minute reservation TTL).
+- Dimension policy: `dim_policy` in config.json (`auto`/`3d`/`2d`), resolved
+  after the size is picked with the `dim2_fits_cell` fallback
+  (`master/templates.choose_dim`, `master/template_service`); the offered `dim`
+  is inside the template and its hash, and peers accept 2D and 3D in one chain.
 - Routes (behind `enable_templates`, 404 when off):
   `POST /get-template`, `POST /submit-template-result`; the node wiring is
   `master/template_wiring.py`, one call from `src/master/main.py`.
@@ -165,7 +169,8 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
 - Tests: `test_v301_protocol`, `test_v301_block`, `test_v301_templates`,
   `test_v301_assembly`, `test_v301_service`, `test_v301_route`,
   `test_v301_client` (25), `test_v301_runner` (13), `test_v301_http` (19),
-  `test_v301_stand`, `test_v301_novelty`, `test_v301_compute`.
+  `test_v301_stand`, `test_v301_novelty`, `test_v301_compute`,
+  `test_v301_dim` (24).
 
 Known gaps, in order:
 

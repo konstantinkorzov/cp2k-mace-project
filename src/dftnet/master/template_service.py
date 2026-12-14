@@ -216,7 +216,7 @@ class TemplateService:
                 system=str(self.cfg.get("element") or ""),
                 composition=dict(snapshot.get("composition")
                                  or self.cfg.get("composition") or {}),
-                dim=int(snapshot.get("dim") or 3), n_atoms=int(size),
+                dim=self._template_dim(size, snapshot), n_atoms=int(size),
                 nonce=nonce, base_id=base, worker_address=address)
             problems = templates_mod.issue_problems(
                 template, counts=snapshot.get("counts") or {},
@@ -240,6 +240,23 @@ class TemplateService:
                     "cfg": self.task_cfg()}
         return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
                 "reason": "no new structure of this size was drawn"}
+
+    def _template_dim(self, n_atoms: int, snapshot: dict) -> int:
+        """Which subspace this offer draws from.
+
+        A rules provider that names `dim_policy` (the wired master) delegates
+        to `templates.choose_dim`; one that names `dim` (tests and callers
+        pinning a subspace) keeps it. Either way `dim` is inside the template
+        and its hash, so the worker and the peers see the same geometry.
+        """
+        policy = snapshot.get("dim_policy")
+        if not policy:
+            return int(snapshot.get("dim") or 3)
+        return templates_mod.choose_dim(
+            policy=str(policy), block_seq=int(snapshot.get("block_seq") or 0),
+            n_atoms=int(n_atoms),
+            atom_diameter=snapshot.get("atom_diameter"),
+            formula_size=int(snapshot.get("formula_size") or 1))
 
     def accept(self, body, worker_id: str) -> dict:
         """Accept one result: cheap checks, CP2K, then the queue.

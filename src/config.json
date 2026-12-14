@@ -3,6 +3,14 @@
     "value": true,
     "help": "Accept and issue v30.1 job templates on this master (the live switch of the template path)."
   },
+  "auto_snapshot": {
+    "value": true,
+    "help": "At startup, build the derived UTXO index from a peer's /utxo/snapshot instead of replaying every block - but only when the snapshot's block is CP2K-verified on this node (the anchor) and every leaf and the root match its header. A shorter chain, an unverified anchor or any mismatch falls back to the replay. Local accelerator, not consensus: a snapshot never enters a block or a hash. Needs a long chain (1000+ blocks) before it is worth a peer round trip."
+  },
+  "dim_policy": {
+    "value": "auto",
+    "help": "Which subspace v30.1 job templates draw from: auto - alternate 3D/2D by the block height (the v30 DIM_CYCLE) and fall back to 3D when a flat cluster does not fit the CP2K cell; 3d - always 3D; 2d - 2D while it fits the cell, 3D beyond. A node setting, not consensus: peers accept both dimensions in one chain, and dim is inside the template hash. The task path (non-template blocks) keeps its own height schedule."
+  },
   "system": {
     "value": {
       "name": "Cu",

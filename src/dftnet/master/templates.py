@@ -105,6 +105,34 @@ def pick_size(sizes: list[int], roll: int,
     return sizes[-1]
 
 
+def choose_dim(*, policy: str, block_seq: int, n_atoms: int,
+               atom_diameter: float | None,
+               formula_size: int = 1) -> int:
+    """Which subspace a template of this size is drawn from.
+
+    A node policy, not consensus: `dim` enters the template and its hash (so
+    the worker reproduces the geometry) and peers accept 2D and 3D in one
+    chain. "auto" follows the v30 schedule by the sequence number the block
+    will take (`dim_for_height(seq - 1)`, exactly how a v30 block is checked:
+    3D at seq 1, 2D at seq 2...) and falls back to 3D when a flat cluster of
+    this size does not fit the CP2K cell; "3d" always draws 3D; "2d" draws 2D
+    while the cell allows it and falls back to 3D beyond that - a flat cluster
+    that does not fit is a cost explosion, not a policy.
+    `block_seq` is the seq the new block will take (head seq + 1).
+    """
+    text = str(policy)
+    if text == "3d":
+        return 3
+    if text not in consensus.DIM_POLICIES:
+        raise ValueError(f"dim_policy {policy!r} is not one of "
+                         f"{consensus.DIM_POLICIES}")
+    fits = consensus.dim2_fits_cell(int(n_atoms), atom_diameter)
+    if text == "2d":
+        return 2 if fits else 3
+    return consensus.dim_for_height(int(block_seq) - 1, atom_diameter,
+                                    int(formula_size or 1), int(n_atoms))
+
+
 def template_fingerprint(template: dict, charge: int = 0,
                          multiplicity: int = 1) -> dict:
     """Fingerprint of the structure a template draws (no CP2K, milliseconds)."""

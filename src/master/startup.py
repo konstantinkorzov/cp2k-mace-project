@@ -22,6 +22,7 @@ from dftnet import chain as chain_mod
 from dftnet.chain import genesis as genesis_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
+from dftnet.master import snapshot_sync
 from dftnet.protocol import crypto
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
@@ -263,8 +264,18 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
           f"garbage collection every 10 min")
     if ctx.quarantine_sweep():
         print("[Master] quarantine: old quarantined blocks removed")
+    # A derived index may be built from a peer snapshot instead of a replay,
+    # but only at a block this node verified with its own CP2K; otherwise the
+    # replay below is the path (the function logs its own verdict).
+    snap = snapshot_sync.try_at_startup(ctx.cfg)
     # The index is derived: compare COUNT/SUM of UTXO with the files (O(n), at
     # startup only). A mismatch means a rebuild, not silently wrong balances.
+    # After an installed snapshot this comparison IS the replay the snapshot
+    # just replaced - the set was checked leaf by leaf against a CP2K-verified
+    # header, and the integrity check above tied the files to that header - so
+    # it is skipped (the event chain.snapshot_applied is the record).
+    if snap.get("applied"):
+        return
     try:
         from dftnet.chain import index as chain_index_mod
         parity = chain_index_mod.assert_parity(ctx.cfg["output_dir"])
