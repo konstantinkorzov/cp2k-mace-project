@@ -35,6 +35,16 @@ function enabled() {
     return process.env.WEBUI_ALLOW_UPDATE === '1';
 }
 
+/** Are updates limited to tags signed by the pinned key? (default: yes) */
+function signedOnly() {
+    return (process.env.UPDATE_REQUIRE_SIGNED || '1') === '1';
+}
+
+/** The trust anchor: the operator's allowed_signers, mounted read-only. */
+function trustFile() {
+    return process.env.UPDATE_ALLOWED_SIGNERS || '/etc/cp2k/allowed_signers';
+}
+
 /**
  * `git` argv, run as the repository owner when the panel is root.
  *
@@ -88,14 +98,73 @@ function remember(value) {
     return value;
 }
 
+/**
+ * Signed releases: offer the newest tag that verifies against the pinned key.
+ *
+ * The tag is the unit of update: a branch can be force-pushed, a signed tag
+ * cannot be moved without the operator's private key. The check only
+ * ADVERTISES the tag; the update script verifies it again and refuses a tag
+ * older than the running one (a rollback is an attack too). Without the trust
+ * file nothing is offered - fail closed, not open.
+ */
+async function checkSigned(value) {
+    const trust = trustFile();
+    if (enabled() && !fs.existsSync(trust)) {
+        value.reason = 'signed updates need ' + trust +
+            ' (allowed_signers, see PUBLISHING.md)';
+        return value;
+    }
+    value.branch = 'tag';
+    const loc = await git(['describe', '--tags', '--abbrev=0'], 5000);
+    value.local = loc.ok ? loc.out : null;
+    const fetched = await git(['fetch', '--quiet', '--tags', '--prune', 'origin'],
+                              30000);
+    if (!fetched.ok) {
+        value.reason = fetched.err || 'git fetch --tags failed';
+        return value;
+    }
+    const listed = await git(['tag', '--list', 'v*', '--sort=-v:refname'], 5000);
+    const tags = (listed.ok && listed.out ? listed.out.split('\n') : [])
+        .slice(0, 5);
+    let tag = null;
+    for (const candidate of tags) {
+        if (!candidate) continue;
+        const verified = await git(
+            ['-c', 'gpg.ssh.allowedSignersFile=' + trust, 'verify-tag', candidate],
+            10000);
+        if (verified.ok) {
+            tag = candidate;
+            break;
+        }
+    }
+    if (!tag) {
+        value.reason = 'no signed release tag (v*) found';
+        return value;
+    }
+    value.tag = tag;
+    value.remote = tag;
+    const count = await git(['rev-list', '--count', 'HEAD..' + tag], 5000);
+    value.behind = count.ok ? (parseInt(count.out, 10) || 0) : 0;
+    if (value.behind > 0) {
+        const log = await git(['log', '--format=%h %s', '-n', '8', 'HEAD..' + tag],
+                              5000);
+        value.commits = log.ok && log.out ? log.out.split('\n') : [];
+    }
+    value.ok = true;
+    return value;
+}
+
 /** Does the branch have a newer commit on the remote? (cached, may be slow) */
 async function check(force = false) {
     if (!force && cache.value && Date.now() - cache.at < CACHE_MS) {
         return cache.value;
     }
     const value = { ok: false, behind: 0, branch: null, local: null,
-                    remote: null, commits: [], reason: '',
+                    remote: null, commits: [], reason: '', tag: null,
                     allow_run: enabled() };
+    if (signedOnly()) {
+        return remember(await checkSigned(value));
+    }
     const br = await git(['rev-parse', '--abbrev-ref', 'HEAD'], 5000);
     if (!br.ok || !br.out || br.out === 'HEAD') {
         value.reason = 'the panel does not run from a git branch';
@@ -123,8 +192,8 @@ async function check(force = false) {
     return remember(value);
 }
 
-/** Start the detached update script: pull, stop the roles and the panel, restart. */
-function start() {
+/** Start the detached update script: verify the tag, stop the roles and the panel, restart. */
+function start(tag) {
     if (!enabled()) {
         return { pid: null,
                  error: 'the web update is disabled: set WEBUI_ALLOW_UPDATE=1 ' +
@@ -132,9 +201,13 @@ function start() {
     }
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
     const fd = fs.openSync(LOG_FILE, 'a');
+    // The restarted panel keeps the same settings; the script gets the exact
+    // tag that was verified, never "whatever is newest at run time".
+    const env = Object.assign({}, process.env);
+    if (tag) env.UPDATE_TAG = String(tag);
     const child = spawner('bash', [SCRIPT], {
         cwd: ROOT,
-        env: process.env,          // the restarted panel keeps the same settings
+        env,
         detached: true,
         stdio: ['ignore', fd, fd],
     });

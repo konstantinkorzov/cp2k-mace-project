@@ -165,26 +165,36 @@ docker pull ghcr.io/konstantinkorzov/cp2k-mace:latest-gpu
 
 ## 5. Updates on a node and signed releases
 
-The panel's "a new version on GitHub" button is **off by default**. It runs a
-`git pull` and executes the new code as root, so a node maintained by hand must
-not expose that path to anyone with a panel session (production audit
-2026-12-14, H-2). Update from the operator's machine instead:
+The panel's "a new version on GitHub" button is **off by default**. Even when
+enabled (`WEBUI_ALLOW_UPDATE=1`), an update is a **signed release tag**, not a
+branch: the tag is verified against an `allowed_signers` file pinned on the
+node, and only then checked out - the new code still runs as root, so a node
+maintained by hand should keep the button off (production audit 2026-12-14,
+H-2). Manual update:
 
 ```bash
-git -C /path/to/repo fetch
-git -C /path/to/repo checkout <commit-or-tag>
+git -C /path/to/repo fetch --tags
+git -C /path/to/repo checkout <signed-tag>
 # then restart the panel / master / worker from the panel or run.sh
 ```
 
-`WEBUI_ALLOW_UPDATE=1` turns the button back on for a setup where that is
-deliberate; it does not add any verification.
+### The trust anchor
 
-### Signed releases (the full H-2 fix)
+- `run.sh` mounts `${ALLOWED_SIGNERS_FILE:-~/.config/cp2k/allowed_signers}`
+  read-only into the container as `/etc/cp2k/allowed_signers`. The file lives
+  outside the repository: a force-push or a `git pull` can never replace it.
+- One line per key: `<label> ssh-ed25519 AAAA...`. The label is free-form:
+  git 2.34 takes the principal from this file, and the pinned KEY is what is
+  trusted; keep the tagger email there for readability.
+- `UPDATE_REQUIRE_SIGNED=1` is the default. Without the file (or with a tag
+  that does not verify) the update refuses - fail closed, not open.
+
+### Signed releases
 
 1. **A release key held only by the operator.** An Ed25519 key made with
    `ssh-keygen` is enough (git 2.34+ signs tags with it). The private half
-   never goes to the node; the public half is pinned on the node in an
-   `allowed_signers` file (in the image or config, NOT fetched with the code).
+   never goes to the node; the public half is pinned on the node in the
+   `allowed_signers` file above.
 2. **Signed annotated tags.**
    ```bash
    git config gpg.format ssh
@@ -192,13 +202,14 @@ deliberate; it does not add any verification.
    git tag -s v30.1.1 -m "v30.1.1"
    git push origin v30.1.1
    ```
-3. **Verify before running new code.** An update script fetches tags, runs
-   `git -c gpg.ssh.allowedSignersFile=/etc/cp2k/allowed_signers verify-tag
-   v30.1.1`, refuses a tag that is not signed by the pinned key, refuses a tag
-   older than the running version (rollback), and only then checks out the tag
-   in detached HEAD. Never update to a branch name.
+3. **Verify before running new code.** `scripts/panel_update.sh` fetches tags,
+   verifies the target with
+   `git -c gpg.ssh.allowedSignersFile=/etc/cp2k/allowed_signers verify-tag`, and
+   refuses a tag that is not signed by a pinned key or that is older than the
+   running version (a rollback to old code is an attack too). Only then does it
+   check out the tag in detached HEAD and restart the roles. A dirty tree is a
+   refusal and nothing is stopped. `UPDATE_TAG` pins the exact tag the panel
+   verified; without it the newest `v*` tag is used.
 4. **Images too, eventually.** `ghcr.io/...:latest-cpu` is mutable: pin an
    image digest and sign it with cosign when a node pulls from a registry
    instead of building locally.
-
-Until step 3 is in place, keep `WEBUI_ALLOW_UPDATE` unset and update by hand.

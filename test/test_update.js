@@ -52,7 +52,8 @@ async function main() {
         && /disabled/.test(refused.error || ''), refused);
     check('and nothing is spawned', spawned === 0, spawned);
 
-    console.log('--- 1. a stale branch is behind ---');
+    console.log('--- 1. a stale branch is behind (legacy mode) ---');
+    process.env.UPDATE_REQUIRE_SIGNED = '0';
     let calls = [];
     update._inject(fakeGit([
         ['rev-parse --abbrev-ref HEAD', { ok: true, out: 'main', err: '' }],
@@ -77,7 +78,54 @@ async function main() {
     check('enabled() follows the env', update.enabled() === true);
     delete process.env.WEBUI_ALLOW_UPDATE;
 
+    console.log('--- 1b. signed tags: only a verified tag is offered ---');
+    process.env.UPDATE_REQUIRE_SIGNED = '1';
+    const os = require('os');
+    const trust = path.join(os.tmpdir(), 'allowed_signers_test');
+    fs.writeFileSync(trust, 'tester@example.com ssh-ed25519 AAAA\n');
+    process.env.UPDATE_ALLOWED_SIGNERS = trust;
+    update._inject(fakeGit([
+        ['describe --tags --abbrev=0', { ok: true, out: 'v30.1.0', err: '' }],
+        ['fetch --quiet --tags', { ok: true, out: '', err: '' }],
+        ['tag --list', { ok: true, out: 'v30.1.2\nv30.1.1\nv30.1.0', err: '' }],
+        ['verify-tag v30.1.2', { ok: true, out: '', err: '' }],
+        ['rev-list --count HEAD..v30.1.2', { ok: true, out: '2', err: '' }],
+        ['log --format', { ok: true, out: 'bbb fix it\nccc add it', err: '' }],
+    ], []));
+    st = await update.check(true);
+    check('a signed tag is offered', st.ok === true && st.tag === 'v30.1.2', st);
+    check('the distance to the tag is shown', st.behind === 2, st.behind);
+    check('the current release is read from a tag', st.local === 'v30.1.0', st.local);
+
+    update._inject(fakeGit([
+        ['describe --tags --abbrev=0', { ok: true, out: 'v30.1.0', err: '' }],
+        ['fetch --quiet --tags', { ok: true, out: '', err: '' }],
+        ['tag --list', { ok: true, out: 'v30.1.2\nv30.1.1\nv30.1.0', err: '' }],
+        ['verify-tag', { ok: false, out: '', err: 'No principal matched.' }],
+    ], []));
+    st = await update.check(true);
+    check('a tag that does not verify is not offered',
+        st.ok === false && st.behind === 0 && /signed release tag/.test(st.reason), st);
+
+    process.env.UPDATE_ALLOWED_SIGNERS = '/nonexistent/allowed_signers';
+    process.env.WEBUI_ALLOW_UPDATE = '1';
+    update._inject(fakeGit([], []));
+    st = await update.check(true);
+    check('without the trust file signed updates fail closed',
+        st.ok === false && /allowed_signers/.test(st.reason), st);
+    delete process.env.WEBUI_ALLOW_UPDATE;
+    process.env.UPDATE_ALLOWED_SIGNERS = trust;
+    process.env.UPDATE_REQUIRE_SIGNED = '0';
+
     console.log('--- 2. the answer is cached, force refreshes it ---');
+    update._inject(fakeGit([
+        ['rev-parse --abbrev-ref HEAD', { ok: true, out: 'main', err: '' }],
+        ['rev-parse --short HEAD', { ok: true, out: 'aaaa111', err: '' }],
+        ['fetch', { ok: true, out: '', err: '' }],
+        ['rev-parse --short origin/main', { ok: true, out: 'bbbb222', err: '' }],
+        ['rev-list --count HEAD..origin/main', { ok: true, out: '3', err: '' }],
+        ['log --format', { ok: true, out: 'bbbb222 fix it\ncccc333 add it', err: '' }],
+    ], calls));
     calls.length = 0;                    // the injected runner pushes here
     await update.check(true);            // refill the cache
     const before = calls.length;
@@ -121,22 +169,38 @@ async function main() {
         && launched.opts.env && launched.opts.env.PATH, launched && launched.opts.env);
     check('the child is unref\'d (the panel may die)', launched && launched.unref);
     check('the pid is returned', started.pid === 4242, started);
+    update.start('v30.1.2');
+    check('the verified tag is passed to the script',
+        launched.opts.env.UPDATE_TAG === 'v30.1.2',
+        launched.opts.env.UPDATE_TAG);
     delete process.env.WEBUI_ALLOW_UPDATE;
 
-    console.log('--- 5. the script: pull first, then stop, then start ---');
+    console.log('--- 5. the script: verify first, then stop, then start ---');
     const script = fs.readFileSync(SCRIPT, 'utf8');
     const mode = fs.statSync(SCRIPT).mode;
     check('the script is executable', (mode & 0o111) !== 0, mode.toString(8));
-    const pullAt = script.indexOf('pull --ff-only');
+    const verifyAt = script.indexOf('verify-tag');
+    const checkoutAt = script.indexOf('checkout --quiet --detach');
     const stopAt = script.indexOf('stop_group');
-    check('it pulls before it stops anything', pullAt > 0 && pullAt < stopAt,
-        [pullAt, stopAt]);
+    check('it fetches tags', script.includes('fetch --quiet --tags'), 'fetch');
+    check('it verifies the tag before it checks out',
+        verifyAt > 0 && verifyAt < checkoutAt, [verifyAt, checkoutAt]);
+    check('it checks out the tag, not a branch',
+        checkoutAt > 0 && script.includes('--detach'), checkoutAt);
+    check('verification runs before anything is stopped',
+        verifyAt > 0 && verifyAt < stopAt, [verifyAt, stopAt]);
+    check('it refuses a tag older than the running one',
+        script.includes('older than'), 'rollback');
+    check('a failed verification exits non-zero',
+        script.includes('not signed by a pinned key'), 'signature');
+    check('the trust file is named and checked',
+        script.includes('UPDATE_ALLOWED_SIGNERS')
+        && script.includes('allowed_signers'), 'trust');
     for (const role of ['src/master/main.py', 'src/worker/worker.py',
                         'mace_pipeline/run_mace.py', 'src/webserver/index.js']) {
         check('it stops ' + role, script.includes(role), role);
     }
     check('it starts the panel again', /setsid node "\$PANEL"/.test(script));
-    check('a failed pull exits non-zero', /exit 1/.test(script));
 
     console.log(failed ? '\nRESULT: FAIL ' + failed : '\nRESULT: PASS');
     process.exit(failed ? 1 : 0);

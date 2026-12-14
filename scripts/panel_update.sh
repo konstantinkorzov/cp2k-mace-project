@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
-# Pull the new code and restart the panel - started DETACHED by the panel's
-# "New version" button.
+# Switch the checkout to a SIGNED release tag and restart the panel - started
+# DETACHED by the panel's "New version" button.
 #
 # Why a separate script: the panel is one of the processes that must die (its
 # code changed), so it cannot do this itself. The order below is deliberate:
 #
-#   1. the code first - a dirty or diverged tree is a refusal and NOTHING is
-#      stopped: a failed update must leave a working panel and working roles;
-#   2. every role (masters, workers, MACE), by process GROUP: the panel starts
+#   1. fetch tags and CHECK the tag: it must be signed by a key pinned in
+#      allowed_signers, and it must not be older than the running one. This
+#      happens BEFORE any new code can run and BEFORE anything is stopped;
+#   2. switch the checkout to the tag (detached HEAD). A dirty tree is a
+#      refusal and NOTHING is stopped: a failed update must leave a working
+#      panel and working roles;
+#   3. every role (masters, workers, MACE), by process GROUP: the panel starts
 #      them detached, so pgid == pid, and CP2K children go with their group;
-#   3. the panel itself, then a fresh one with the same environment.
+#   4. the panel itself, then a fresh one with the same environment.
+#
+# With UPDATE_REQUIRE_SIGNED=1 (the default) the script verifies even when it
+# is started by hand. UPDATE_TAG picks an explicit tag; without it the newest
+# `v*` tag is used. UPDATE_ALLOWED_SIGNERS is the trust file - it is mounted
+# read-only from the host and never comes from the repository.
 #
 # The panel runs as root in the container while the repository belongs to the
-# operator: the pull is done AS THE OWNER (setpriv), otherwise every new file
-# would become root-owned and the operator could not edit it.
+# operator: git runs AS THE OWNER (setpriv), otherwise every new file would
+# become root-owned and the operator could not edit it.
 #
 # Log: logs/update.log (the panel's log is logs/panel.log).
 set -uo pipefail
@@ -22,12 +31,16 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 PANEL="src/webserver/index.js"
 ROLES=("src/master/main.py" "src/worker/worker.py" "mace_pipeline/run_mace.py")
 LOG="${REPO}/logs/update.log"
+TRUST="${UPDATE_ALLOWED_SIGNERS:-/etc/cp2k/allowed_signers}"
+REQUIRE="${UPDATE_REQUIRE_SIGNED:-1}"
+TAG="${UPDATE_TAG:-}"
 
 cd "$REPO" || exit 1
 mkdir -p "$REPO/logs"
 exec >>"$LOG" 2>&1
 
-echo "=== $(date -Is) update: HEAD $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
+echo "=== $(date -Is) update: HEAD $(git rev-parse --short HEAD 2>/dev/null || echo '?')" \
+     "require-signed=$REQUIRE tag=${TAG:-<newest>}"
 
 RUNAS=()
 if [ "$(id -u)" = "0" ]; then
@@ -36,15 +49,65 @@ if [ "$(id -u)" = "0" ]; then
     if [ -n "$OWNER_UID" ] && [ "$OWNER_UID" != "0" ] \
             && command -v setpriv >/dev/null 2>&1; then
         RUNAS=(setpriv --reuid="$OWNER_UID" --regid="$OWNER_GID" --clear-groups)
-        echo "pull as uid $OWNER_UID (the repository owner)"
+        echo "git as uid $OWNER_UID (the repository owner)"
     fi
 fi
 
-if ! "${RUNAS[@]}" git -C "$REPO" pull --ff-only --quiet; then
-    echo "FAIL git pull --ff-only (dirty or diverged tree) - nothing was stopped"
+# 1a. Fetch tags: this changes no file in the tree.
+if ! "${RUNAS[@]}" git -C "$REPO" fetch --quiet --tags --prune origin; then
+    echo "FAIL git fetch --tags (network or remote?) - nothing was stopped"
     exit 1
 fi
-echo "now at $(git rev-parse --short HEAD)"
+
+# 1b. Pick the release: an explicit tag from the panel, else the newest v*.
+if [ -z "$TAG" ]; then
+    TAG=$(git -C "$REPO" tag --list 'v*' --sort=-v:refname | head -n 1)
+fi
+if [ -z "$TAG" ]; then
+    echo "FAIL no release tag v* - nothing was stopped"
+    exit 1
+fi
+echo "target tag: $TAG"
+
+# 1c. Verify the signature BEFORE any new code can run.
+if [ "$REQUIRE" = "1" ]; then
+    if [ ! -f "$TRUST" ]; then
+        echo "FAIL no allowed_signers at $TRUST - nothing was stopped"
+        exit 1
+    fi
+    if ! "${RUNAS[@]}" git -C "$REPO" \
+            -c "gpg.ssh.allowedSignersFile=$TRUST" verify-tag "$TAG"; then
+        echo "FAIL $TAG is not signed by a pinned key - nothing was stopped"
+        exit 1
+    fi
+    echo "signature OK: $TAG"
+fi
+
+# 1d. Never move backwards: an old signed tag is a rollback to old code.
+CUR=$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || true)
+if [ -n "$CUR" ] && [ "$CUR" != "$TAG" ]; then
+    FIRST=$(printf '%s\n%s\n' "$CUR" "$TAG" | sort -V | head -n 1)
+    if [ "$FIRST" = "$TAG" ]; then
+        echo "FAIL $TAG is older than $CUR - refusing a rollback"
+        exit 1
+    fi
+fi
+
+# 2. Switch the tree. The tag is what was verified; a branch is used only when
+#    signatures are explicitly not required and no tag was named.
+if [ "$REQUIRE" = "1" ] || [ -n "${UPDATE_TAG:-}" ]; then
+    if ! "${RUNAS[@]}" git -C "$REPO" checkout --quiet --detach "$TAG"; then
+        echo "FAIL git checkout $TAG (dirty tree?) - nothing was stopped"
+        exit 1
+    fi
+    echo "now at $(git rev-parse --short HEAD) ($TAG)"
+else
+    if ! "${RUNAS[@]}" git -C "$REPO" pull --ff-only --quiet; then
+        echo "FAIL git pull --ff-only (dirty or diverged tree) - nothing was stopped"
+        exit 1
+    fi
+    echo "now at $(git rev-parse --short HEAD)"
+fi
 
 # Signal the whole group of every role; the fallback covers a role that is not a
 # group leader (started by hand from a shell).

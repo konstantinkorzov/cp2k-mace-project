@@ -54,6 +54,9 @@ usage() {
     echo "                      set PANEL_BIND=0.0.0.0 to expose it on the network"
     echo "  WEBUI_ALLOW_UPDATE  =1 enables the web update button (default: off;"
     echo "                      prefer updating from the operator's machine)"
+    echo "  ALLOWED_SIGNERS_FILE release key allowlist on the host (default:"
+    echo "                      ~/.config/cp2k/allowed_signers); mounted read-only"
+    echo "  UPDATE_REQUIRE_SIGNED 1 - updates go only to a signed tag (default: 1)"
     echo "  MASTER_API_BIND     host interface for master API :8000 (default: 0.0.0.0)"
     echo "  MASTER_BIND         bind address INSIDE the container (default: 0.0.0.0);"
     echo "                      127.0.0.1 makes the master loopback-only (no encryption needed)"
@@ -309,10 +312,24 @@ fi
 # stays a zombie for ever - `ps` fills with defunct node/git/python3/cp2k,
 # and the panel shows a killed worker as running (a zombie cannot be
 # stopped, only reaped). Takes effect when the container is recreated.
+# The release trust anchor: a signed tag is applied only when its key is
+# pinned here. It lives OUTSIDE the repository and is mounted read-only, so a
+# force-push or a `git pull` can never replace it.
+TRUST_FILE="${ALLOWED_SIGNERS_FILE:-$HOME/.config/cp2k/allowed_signers}"
+TRUST_MOUNT=()
+if [[ -f "$TRUST_FILE" ]]; then
+    TRUST_MOUNT=(-v "$TRUST_FILE:/etc/cp2k/allowed_signers:ro")
+else
+    echo ">>> No release trust file at $TRUST_FILE: signed updates will refuse."
+fi
+
 docker run --init --restart "${RESTART_POLICY:-unless-stopped}" \
     --log-opt max-size=50m --log-opt max-file=5 \
     $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     --add-host=host.docker.internal:host-gateway \
+    "${TRUST_MOUNT[@]}" \
+    -e UPDATE_REQUIRE_SIGNED="${UPDATE_REQUIRE_SIGNED:-1}" \
+    -e UPDATE_ALLOWED_SIGNERS=/etc/cp2k/allowed_signers \
     -e MASTER_HOST="$MASTER_HOST" \
     -e WEBUI_TLS_SAN="${WEBUI_TLS_SAN:-}" \
     -e MASTER_PORT="8000" \

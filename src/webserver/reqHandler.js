@@ -909,7 +909,7 @@ async function onUpdateRun(req, res) {
         if (!state.behind) {
             return bad(res, 409, state.reason || 'no update available');
         }
-        const launched = update.start();
+        const launched = update.start(state.tag || null);
         res.json({ ok: true, started: true, pid: launched.pid,
                    commits: state.behind });
     } catch (e) {
