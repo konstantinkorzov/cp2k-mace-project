@@ -85,6 +85,17 @@ function main() {
     check('an address unseen for a month is forgotten',
         Object.keys(book.evict(oldOne, (book.MAX_AGE_SEC + 10) * 1000)).length === 0);
 
+    console.log('--- 4b. a manual address is remembered and kept ---');
+    const manualBook = book.remember(
+        { 'http://old:8000': { last_seen: 900, height: 3, source: 'master peer' } },
+        'http://manual:8000', 'manual', 1000 * 1000);
+    check('the manual address is stored with its source',
+          manualBook['http://manual:8000'].source === 'manual'
+          && manualBook['http://manual:8000'].last_seen === 1000,
+          manualBook['http://manual:8000']);
+    check('the old address is not lost',
+          Boolean(manualBook['http://old:8000']), manualBook);
+
     console.log('--- 5. the operator can forget one ---');
     const one = { 'http://a:8000': { last_seen: 1, height: 1, source: '' },
                   'http://b:8000': { last_seen: 1, height: 1, source: '' } };

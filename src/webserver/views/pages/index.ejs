@@ -1430,14 +1430,18 @@ setInterval(() => {
   if (activeTab === 'master' && !$('#forks-box').hidden) refreshForks(true);
 }, 5000);
 
-$('#w-add-manual').addEventListener('click', () => {
+$('#w-add-manual').addEventListener('click', async () => {
   const url = normalizePeerUrl($('#w-manual').value);
   if (!url) return;
-  if (!network.some((n) => n.url === url)) {
-    network.push({ url, ok: true, height: null, source: t('manual'), manual: true });
+  const r = await api('/api/network/add', { url });
+  if (!r.ok) {
+    $('#w-msg').innerHTML = '<span class="err">'
+      + esc(r.error || t('could not save the address')) + '</span>';
+    return;
   }
   $('#w-manual').value = '';
-  renderNetwork();
+  $('#w-msg').textContent = '';
+  await refreshNetwork();
 });
 
 $('#btn-worker-start').addEventListener('click', async () => {

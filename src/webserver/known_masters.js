@@ -80,6 +80,19 @@ function evict(book, now = Date.now()) {
     return Object.fromEntries(fresh.slice(0, MAX));
 }
 
+/** Remember an address the operator typed (Worker tab -> Add manually). */
+function remember(book, url, source = 'manual', now = Date.now()) {
+    const next = Object.assign({}, book || {});
+    if (!url) return next;
+    const prev = next[url] || {};
+    next[url] = {
+        last_seen: Math.floor(now / 1000),
+        height: prev.height == null ? null : prev.height,
+        source: String(source || prev.source || 'manual'),
+    };
+    return evict(next, now);
+}
+
 /** Remove one address (the operator's cross on a remembered row). */
 function forget(book, url) {
     const next = Object.assign({}, book || {});
@@ -87,4 +100,4 @@ function forget(book, url) {
     return next;
 }
 
-module.exports = { load, save, merge, evict, forget, MAX, MAX_AGE_SEC, FILE };
+module.exports = { load, save, merge, evict, remember, forget, MAX, MAX_AGE_SEC, FILE };

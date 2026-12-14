@@ -535,5 +535,7 @@
   "last element": "последний элемент",
   "no status yet": "статус ещё не получен",
   "Template run deadline, s": "Дедлайн шаблонного расчёта, с",
-  "How long one template run (SCF + the local 3-step check) may take on this worker. After 5 SCF steps the worker extrapolates the convergence rate and cancels early when the run cannot finish before this deadline. Local policy, not consensus.": "Сколько может длиться один шаблонный расчёт (SCF + локальная 3-шаговая проверка) на этом воркере. После 5 шагов SCF воркер экстраполирует скорость сходимости и отменяет расчёт заранее, если тот не укладывается в этот дедлайн. Локальная политика, не консенсус."
+  "How long one template run (SCF + the local 3-step check) may take on this worker. After 5 SCF steps the worker extrapolates the convergence rate and cancels early when the run cannot finish before this deadline. Local policy, not consensus.": "Сколько может длиться один шаблонный расчёт (SCF + локальная 3-шаговая проверка) на этом воркере. После 5 шагов SCF воркер экстраполирует скорость сходимости и отменяет расчёт заранее, если тот не укладывается в этот дедлайн. Локальная политика, не консенсус.",
+  "could not save the address": "не удалось сохранить адрес",
+  "a master address like host:port is required": "нужен адрес мастера вида host:port"
 }

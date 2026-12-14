@@ -115,6 +115,7 @@ exports.handle = function (app) {
 
     // master network
     app.get('/api/network', onNetwork);
+    app.post('/api/network/add', onNetworkAdd);
     app.post('/api/network/forget', onNetworkForget);
     app.get('/api/forks', onForks);
     app.post('/api/master/peers', onMasterPeers);
@@ -420,6 +421,41 @@ async function onNetwork(req, res) {
     }
 }
 
+
+function normalMasterUrl(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = 'http://' + s;
+    let u;
+    try { u = new URL(s); } catch (e) { return ''; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+    if (!u.hostname || u.username || u.password) return '';
+    return `${u.protocol}//${u.host}`;
+}
+
+// The Worker tab's manual address used to live only in the page JS: it never
+// reached panel_masters.json, the local master or the worker (a running worker
+// was started with the old --master list). Save it in the address book and
+// propose it to the local masters now; /api/network keeps it visible and the
+// worker learns it via the master's /get_masters on its next refresh.
+async function onNetworkAdd(req, res) {
+    try {
+        const url = normalMasterUrl((req.body || {}).url);
+        if (!url) {
+            return bad(res, 400, 'a master address like host:port is required');
+        }
+        knownMasters.save(knownMasters.remember(knownMasters.load(), url, 'manual'));
+        const pushed = [];
+        for (const rec of procs.list().filter((r) => r.kind === 'master' && r.alive)) {
+            const r = await postJson(`http://127.0.0.1:${rec.port}/admin/peers`,
+                                     { url }, 'POST');
+            pushed.push({ port: rec.port, status: r.status });
+        }
+        res.json({ ok: true, url, pushed });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
 
 async function onNetworkForget(req, res) {
     try {
