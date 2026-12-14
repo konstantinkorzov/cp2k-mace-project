@@ -130,6 +130,27 @@ def main():
     check("a conv that stops improving cancels the run",
           out.get("error") == "cancelled"
           and seen.get("conv_steps", 99) < 25, (out, seen))
+    check("a stalled SCF is reported as scf, not a system error",
+          out.get("reason_kind") == "scf", out)
+
+    def slow_descent(task, cfg, logger, cancel=None, **kw):
+        # Cu3, 2026-12-14: OT SD phase - conv grows while energy falls fast.
+        energy = -143.9642
+        for i in range(1, 41):
+            conv = 5.60e-4 + i * 8.0e-6
+            energy -= 7.0e-5
+            logger.info(f"  | {i:4d}   {conv:.3e}    {energy:.8f}    -7.00e-05")
+            if cancel is not None and cancel.is_set():
+                seen["descent_stop"] = i
+                return False, {"error": True, "message": "cancelled"}
+        seen["descent_stop"] = 41
+        return False, {"error": True, "message": "not converged"}
+
+    out = compute_with_runner(slow_descent, {"eps_scf": 1e-6}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("steady energy descent is not cancelled while conv wobbles",
+          out.get("error") == "not converged"
+          and seen.get("descent_stop") == 41, (out, seen))
 
     import time as _time
 

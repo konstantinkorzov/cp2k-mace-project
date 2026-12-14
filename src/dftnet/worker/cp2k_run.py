@@ -274,6 +274,8 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     if cancel.wait(1.0):
                         if kill_info is not None:
                             kill_info["cancelled"] = True
+                            kill_info["cancel_reason"] = str(
+                                getattr(cancel, "reason", "") or "cancel")
                         _kill_and_reap(proc)
                         return
             threading.Thread(target=_watch_cancel, daemon=True,
@@ -371,6 +373,12 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
             return (True, rc)
 
         if rc < 0:
+            if kill_info and kill_info.get("cancelled"):
+                why = kill_info.get("cancel_reason") or "cancel"
+                _emit(cfg, f"    ! CP2K was stopped by the worker ({why}), "
+                           f"not a system error.")
+                _emit(cfg, f"    ! Full log saved to: {out_file}")
+                return (False, rc)
             _emit(cfg, f"    ! CP2K was killed by signal {-rc} (system error, likely OOM).")
             _emit(cfg, "    ! The structure will NOT be marked as failed.")
             for l in last_lines:
@@ -426,7 +434,9 @@ def run_cp2k_with_live_log(inp_file, out_file, timeout, workdir, cfg: dict,
     cancel_kw = {"cancel": cancel} if cancel is not None else {}
     is_error, rc = _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg,
                                   kill_info, **cancel_kw)
-    if rc != 0 and _elpa_failed(out_file):
+    stopped = bool((kill_info or {}).get("cancelled")
+                   or (kill_info or {}).get("diverged"))
+    if rc != 0 and not stopped and _elpa_failed(out_file):
         alt = _with_diag_library(inp_file, "SCALAPACK")
         if alt:
             _emit(cfg, "    ! ELPA failed in this build; retrying with SCALAPACK")

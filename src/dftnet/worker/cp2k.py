@@ -290,6 +290,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             "is_cp2k_error": is_cp2k_error,
             "timeout": timed_out,
             "cancelled": bool(kill.get("cancelled")),
+            "cancel_reason": str(kill.get("cancel_reason") or ""),
             "diverged": bool(kill.get("diverged")),
             "elapsed": elapsed,
         }

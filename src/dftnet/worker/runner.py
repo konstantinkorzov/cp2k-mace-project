@@ -344,6 +344,22 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "error": True, "reason_kind": "system",
                 "message": f"{type(ex).__name__}: {ex}"}
         spent = time.time() - started
+        if out.get("cancelled"):
+            why = str(out.get("cancel_reason") or "")
+            if why in ("scf_stall", "scf_plateau"):
+                msg = ("SCF convergence stalled: the run was cancelled "
+                       "by the worker's SCF guard")
+                kind = "scf"
+            elif why == "deadline":
+                msg = "cancelled: the run deadline expired"
+                kind = "system"
+            else:
+                msg = "cancelled: the master head moved"
+                kind = "system"
+            logger.warning(f"Run {struct_id} cancelled: {msg}")
+            return out, spent, {
+                "error": True, "cancelled": True, "reason_kind": kind,
+                "rc": out.get("rc"), "message": msg}
         if out.get("error"):
             kind = _failure_kind(out)
             logger.error(f"Run {struct_id} failed: rc={out.get('rc')}, "
@@ -352,10 +368,6 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "error": True, "reason_kind": kind, "rc": out.get("rc"),
                 "timeout": bool(out.get("timeout")),
                 "message": f"CP2K error (rc={out.get('rc')})"}
-        if out.get("cancelled"):
-            return out, spent, {
-                "error": True, "cancelled": True, "reason_kind": "system",
-                "message": "cancelled: the master head moved"}
         if not out.get("scf_converged", False):
             msg = (f"SCF did not converge ({out.get('scf_steps')} steps)"
                    if out.get("scf_steps") else "SCF did not converge")
