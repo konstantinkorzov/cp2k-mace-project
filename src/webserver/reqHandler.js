@@ -139,6 +139,10 @@ exports.handle = function (app) {
 
 function onMain(req, res) {
     // lang/T/i18n come from the i18n middleware (cookie `lang`, English default).
+    // The page carries its JS inline; without no-store a tab opened before an
+    // update keeps the old script (fields from worker.json render with the
+    // fallback label and no help). Always revalidate the panel page.
+    res.setHeader('Cache-Control', 'no-store');
     res.render('pages/index');
 }
 
