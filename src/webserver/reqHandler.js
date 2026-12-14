@@ -156,6 +156,7 @@ async function masterInfo(rec) {
         reachable: Boolean(height || queue),
         height: height ? height.height : null,
         head: height ? height.head_sha256 : null,
+        protocol: (height && height.protocol) || (status && status.protocol) || null,
         pending: queue ? queue.pending : null,
         active: queue ? queue.active : null,
         verifying: queue ? queue.verifying : null,

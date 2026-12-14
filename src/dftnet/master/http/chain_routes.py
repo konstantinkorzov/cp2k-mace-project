@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 from dftnet.core import log
 from dftnet.core import reasons as rc
 from dftnet.master import tx_gossip
+from dftnet.protocol import consensus
 
 from .app import Announce, TxSubmit, app
 
@@ -148,6 +149,7 @@ def chain_height(request: Request = None):  # type: ignore[assignment]
     # merges the mempools of masters of ITS chain, so it needs the identity, not
     # only the element (audit 6e0b05f, M-01).
     return {"element": _CTX.cfg["element"], "height": h, "head_sha256": sha,
+            "protocol": consensus.PROTOCOL_VERSION,
             # From the chain, not from the config: a master that bootstrapped
             # from a peer serves the identity of THAT chain.
             "forkid": _CTX.chain.forkid(_CTX.cfg["output_dir"])}

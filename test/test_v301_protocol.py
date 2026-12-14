@@ -54,6 +54,8 @@ def valid_template(**changes):
 
 def template_tests():
     print("--- the job template ---")
+    check("the protocol version is v30.1",
+          consensus.PROTOCOL_VERSION == "v30.1", consensus.PROTOCOL_VERSION)
     t = valid_template()
     check("a valid template has no problems",
           tpl.template_shape_problems(t) == [],

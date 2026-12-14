@@ -79,6 +79,10 @@ import re
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
 BLOCK_VERSION = 30
+# The protocol as a whole: the v30 block format plus the template rules
+# (mandatory template fields from block 2 on, the v30.1 sampler, geom_version 7).
+# Shown by the panel and served by /chain/height so two nodes can compare.
+PROTOCOL_VERSION = "v30.1"
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not

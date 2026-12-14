@@ -223,6 +223,8 @@
   "master:": "мастер:",
   "started outside the panel": "запущен вне панели",
   "height": "высота",
+  "protocol": "протокол",
+  "protocol:": "протокол:",
   "queue": "очередь",
   "active": "в работе",
   "can be stopped only from the terminal": "остановить можно только из терминала",

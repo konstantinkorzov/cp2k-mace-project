@@ -201,6 +201,7 @@
     <span id="st-masters"><%= T("masters:") %> -</span>
     <span id="st-workers"><%= T("workers:") %> -</span>
     <span id="st-height"><%= T("height:") %> -</span>
+    <span id="st-proto"><%= T("protocol:") %> -</span>
   </div>
   <div class="auth">
     <span class="lang">
@@ -709,6 +710,9 @@ async function refreshOverview() {
   $('#st-masters').textContent = t('masters: ') + aliveMasters;
   $('#st-workers').textContent = t('workers: ') + aliveWorkers;
   $('#st-height').textContent = t('height: ') + topHeight;
+  const proto = (data.masters.map((m) => m.info && m.info.protocol).find(Boolean))
+    || ((data.external || []).map((e) => e.protocol).find(Boolean)) || null;
+  $('#st-proto').textContent = t('protocol: ') + (proto || '-');
 
   if (activeTab === 'master') refreshVerified();
   renderMasters(masters, data.masters, external);
@@ -861,6 +865,7 @@ function renderMasters(all, alive, external) {
       </div>
       <div class="kv">
         <span>${t('element')} <code>${esc(e.element)}</code></span>
+        <span>${t('protocol')} <code>${esc(e.protocol || '?')}</code></span>
         <span>${t('height')} <code>${numText(e.height)}</code></span>
         <span>${t('queue')} <code>${numText(e.pending)}</code></span>
         <span>${t('active')} <code>${numText(e.active)}</code></span>
@@ -892,7 +897,8 @@ function renderMasters(all, alive, external) {
         <div class="kv">
           <span>${t('port')} <code>${p.port || '-'}</code></span>
           <span>${t('folder')} <code>${esc((p.dir || '').replace(overview.root + '/', ''))}</code></span>
-          ${info ? `<span>${t('height')} <code>${numText(info.height)}</code></span>
+          ${info ? `<span>${t('protocol')} <code>${esc(info.protocol || '?')}</code></span>
+          <span>${t('height')} <code>${numText(info.height)}</code></span>
           <span>${t('queue')} <code>${numText(info.pending)}</code></span>
           <span>${t('active')} <code>${numText(info.active)}</code></span>
           <span>${t('workers')} <code>${numText(info.workers)}</code></span>

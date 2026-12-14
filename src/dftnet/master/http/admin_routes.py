@@ -103,6 +103,7 @@ def admin_status(token: str | None = None):
             })
         return {
             "paused": _CTX.state.paused,
+            "protocol": consensus.PROTOCOL_VERSION,
             "element": _CTX.cfg["element"],
             # Where THIS master's share of the emission goes: the configured
             # reward address (pool role) or the wallet's latest key (legacy).
