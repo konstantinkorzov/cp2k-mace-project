@@ -199,6 +199,32 @@ def main():
     check("the template_deadline_sec from the worker config is honoured",
           out.get("state_path") == "/tmp/t.wfn", (out, seen))
 
+    def fit_then_slow(task, cfg, logger, cancel=None, **kw):
+        for i in range(1, 21):
+            if i <= 5:
+                conv = 1.0e-2 * (0.2 ** (i - 1))
+                dt = 10.0
+            else:
+                conv = 1.6e-5 * (0.99 ** (i - 5))
+                dt = 50.0
+            energy = -100.0 - i * 1.0e-4
+            logger.info(f"  | {i:4d}   {conv:.3e}    {energy:.8f}    -1.00e-04   {dt:.1f}")
+            if cancel is not None and cancel.is_set():
+                seen["cadence_stop"] = i
+                seen["cadence_reason"] = getattr(cancel, "reason", "")
+                return False, {"error": True, "message": "cancelled"}
+        seen["cadence_stop"] = 99
+        return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5}
+
+    seen = {}
+    out = compute_with_runner(
+        fit_then_slow, {"eps_scf": 1e-6, "template_deadline_sec": 300}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("the speed is recalculated every five steps, not on every step",
+          seen.get("cadence_stop") == 10
+          and seen.get("cadence_reason") == "estimate"
+          and out.get("error") == "cancelled", (out, seen))
+
     seen = {}
     out = compute_with_runner(
         too_slow, {"eps_scf": 1e-6, "template_deadline_sec": 100}, Log(),

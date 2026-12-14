@@ -32,10 +32,11 @@ the master requeues the task instead of rejecting the upload.
 
 Local stopping policy: `cp2k.template_deadline_sec` in `worker.json` (default
 2700 s; env `WORKER_TEMPLATE_DEADLINE` wins; editable in the panel Worker tab)
-bounds one template run, including the local 3-step check. After 5 SCF steps
-the worker extrapolates the average log-decay of the convergence measure to
-`eps_scf`; if the projected finish (remaining SCF steps plus the 3 check steps)
-exceeds the deadline, it cancels early (`reason=estimate`) instead of spending
-the remaining time on a run that cannot be submitted. A non-falling average is
-left to the stall/plateau guard, since the OT SD phase can wobble before DIIS
+bounds one template run, including the local 3-step check. Every 5 SCF steps
+(5, 10, 15, ...) the worker re-extrapolates the average log-decay of the
+convergence measure from the first step to the current one to `eps_scf`; if the
+projected finish (remaining SCF steps plus the 3 check steps) exceeds the
+deadline, it cancels early (`reason=estimate`) instead of spending the
+remaining time on a run that cannot be submitted. A non-falling average is left
+to the stall/plateau guard, since the OT SD phase can wobble before DIIS
 resumes.

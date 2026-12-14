@@ -61,7 +61,6 @@ class _StallWatch:
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
-        self._projected_logged = False
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -149,41 +148,39 @@ class _StallWatch:
     def _check_projection(self, conv: float) -> None:
         """Cancel a run that cannot converge before the worker's deadline.
 
-        After ESTIMATE_AFTER_STEPS SCF steps the average log-decay of the
-        convergence measure is extrapolated to eps_scf. The projected finish
-        includes the local 3-step check, which costs about three SCF steps.
-        A run that is projected to miss the deadline is stopped early: the
-        remaining time cannot produce a result. A non-falling average is left
-        to the stall/plateau guard (OT SD can wobble before DIIS resumes).
+        Every ESTIMATE_AFTER_STEPS SCF steps (5, 10, 15, ...) the average
+        log-decay of the convergence measure from the first step to the
+        current one is extrapolated to eps_scf. The projected finish includes
+        the local 3-step check, which costs about three SCF steps. A run that
+        is projected to miss the deadline is stopped early: the remaining time
+        cannot produce a result. A non-falling average is left to the
+        stall/plateau guard (OT SD can wobble before DIIS resumes).
         """
         n = self._steps_seen
-        if n < self._estimate_after or self._first_conv is None:
+        if n < self._estimate_after or n % self._estimate_after != 0:
             return
-        if conv <= self._eps or conv <= 0 or self._first_conv <= 0:
+        if self._first_conv is None or conv <= self._eps or conv <= 0 \
+                or self._first_conv <= 0:
             return
         if self._total_step_time <= 0 or self._deadline <= 0:
             return
         rate = (math.log(conv) - math.log(self._first_conv)) / (n - 1)
         avg_step = self._total_step_time / n
         if rate >= 0:
-            if n == self._estimate_after and not self._projected_logged:
-                self._projected_logged = True
-                self._logger.info(
-                    f"SCF projection after {n} steps: conv {conv:.2e}, "
-                    f"average rate is not negative - no ETA yet")
+            self._logger.info(
+                f"SCF projection after {n} steps: conv {conv:.2e}, "
+                f"average rate is not negative - no ETA yet")
             return
         remaining = math.log(self._eps / conv) / rate
         if remaining < 0:
             remaining = 0.0
         projected = self._total_step_time + (
             remaining + SCF_POST_CHECK_STEPS) * avg_step
-        if n == self._estimate_after and not self._projected_logged:
-            self._projected_logged = True
-            self._logger.info(
-                f"SCF projection after {n} steps: conv {conv:.2e} -> "
-                f"{self._eps:.1e} in ~{remaining:.0f} more steps, "
-                f"estimated {projected:.0f} s of the "
-                f"{self._deadline:.0f} s deadline")
+        self._logger.info(
+            f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
+            f"{conv:.2e}, ~{remaining:.0f} more steps, "
+            f"estimated {projected:.0f} s of the "
+            f"{self._deadline:.0f} s deadline")
         if projected > self._deadline:
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
