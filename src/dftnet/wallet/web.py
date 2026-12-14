@@ -24,10 +24,10 @@ import requests
 from .. import chain
 from ..core import money
 from ..core.paths import project_root
-from . import settings as wallet_settings
-from . import sync as chain_sync
 from . import file as wallet_file
+from . import settings as wallet_settings
 from . import store as wallet_store
+from . import sync as chain_sync
 from .core import _element
 from .remote import _masters_info, _mempool, _mempool_rows, locked_utxos
 from .scan import (

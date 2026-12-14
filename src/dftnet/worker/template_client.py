@@ -20,12 +20,23 @@ import json
 import os
 
 from ..core import log
+from ..core import reasons as rc
 from ..protocol import geometry_v301
 from ..protocol import template as job
 
 SETTLED = ("queued", "duplicate")
 # Answers that keep the result: another cycle (and another master) may take it.
 KEEP = ("unreachable", "busy", "auth")
+# Refusals that another master may not share: a lagging chain does not know the
+# base, a size is closed on this node, the uploaded state was trimmed there.
+# The paid result is kept and the next master is asked.
+RETRY_REJECT = (rc.TEMPLATE_BASE, rc.QUOTA, rc.BLOCK_STATE)
+# A proved-invalid result: every master would refuse it for the same reason.
+FINAL_REJECT = (rc.TEMPLATE_SHAPE, rc.TEMPLATE_HASH, rc.TEMPLATE_PAYOUT,
+                rc.TEMPLATE_REWARD, rc.TEMPLATE_DUPLICATE,
+                rc.GEOMETRY_MISMATCH, rc.NOT_CONVERGED, rc.DFT_NUMBER,
+                rc.DFT_ENERGY, rc.DFT_SPECIES, rc.DFT_BINDING,
+                rc.DFT_DIAMETER, rc.BLOCK_GEOMETRY, rc.BLOCK_PROFILE)
 
 
 class Outbox:
@@ -128,6 +139,9 @@ class TemplateClient:
         self.submit = _as_list(submit)
         self.outbox = outbox if outbox is not None else Outbox()
         self.masters = [str(m).rstrip("/") for m in (masters or [])]
+        # (master, template_hash) -> state sha: the master keeps the file on
+        # disk, so a busy/unreachable retry must not push it again.
+        self._uploads: dict[tuple[str, str], str] = {}
 
     def deliver(self) -> dict:
         """Try every kept result once; returns the last answer."""
@@ -155,6 +169,12 @@ class TemplateClient:
         problems = job.template_shape_problems(template)
         if problems:
             return {"status": "bad_template", "problems": problems}
+        # A template is unsigned: a master may hand out one that pays someone
+        # else, and the block would pay THAT address (the payout is inside the
+        # hash). A worker must not burn CP2K on work it cannot be paid for.
+        if str(template.get("worker_address") or "") != self.worker_address:
+            return {"status": "bad_template",
+                    "problems": ["the template pays another address"]}
         species, points = geometry_v301.expected_template_geometry(template)
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")
@@ -213,13 +233,22 @@ class TemplateClient:
         path = record.get("state_path")
         upload = self._upload_for(index)
         if path and upload is not None:
+            key = (self._master(index),
+                   str((record.get("template") or {}).get("template_hash")
+                       or ""))
+            cached = self._uploads.get(key)
+            if isinstance(cached, str) and len(cached) == 64:
+                return cached
             try:
                 sha = upload(str(path))
             except (OSError, TimeoutError, RuntimeError) as e:
                 log.event(f"[Worker] the state is not uploaded: {e}",
                           event="template.state_upload_failed", level="warn")
                 return ""
-            return sha if isinstance(sha, str) and len(sha) == 64 else ""
+            if isinstance(sha, str) and len(sha) == 64:
+                self._uploads[key] = sha
+                return sha
+            return ""
         sha = record.get("state_sha256")
         return sha if isinstance(sha, str) and len(sha) == 64 else ""
 
@@ -258,6 +287,16 @@ class TemplateClient:
                           outcome=status, master=master)
                 return answer
             if status in KEEP:
+                last = answer
+                continue
+            # Any refusal may mean the master lost the state file (trimmed):
+            # the next attempt to that master uploads it again.
+            self._uploads.pop((master, template_hash), None)
+            code = answer.get("code")
+            if code not in FINAL_REJECT:
+                # This master refuses (a lagging chain, a closed size, a trimmed
+                # upload) but another one may not: keep the paid result and ask
+                # the next master. Only a proved-invalid result is dropped.
                 last = answer
                 continue
             # Rejected for good (stale base, duplicate structure, a bad run):

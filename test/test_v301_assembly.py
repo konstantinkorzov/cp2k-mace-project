@@ -18,7 +18,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet import chain  # noqa: E402
-from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import blocks as mblocks  # noqa: E402
 from dftnet.master import states  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402

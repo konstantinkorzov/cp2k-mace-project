@@ -22,12 +22,14 @@ sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
 
 from _maturity import relax  # noqa: E402
 
-from dftnet import chain                      # noqa: E402
-from dftnet.protocol import consensus         # noqa: E402
-from dftnet.wallet import remote              # noqa: E402
-from dftnet.wallet import scan                # noqa: E402
+from dftnet import chain  # noqa: E402
+from dftnet.protocol import consensus  # noqa: E402
+from dftnet.wallet import (
+    remote,  # noqa: E402
+    scan,  # noqa: E402
+    web,  # noqa: E402
+)
 from dftnet.wallet import store as wallet_store  # noqa: E402
-from dftnet.wallet import web                 # noqa: E402
 
 PASSWORD = "wallet-mempool-12"
 FAILS = []

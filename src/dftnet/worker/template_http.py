@@ -30,8 +30,16 @@ def answer_from_http(status_code: int, text: str) -> dict:
         parsed = None
     if status_code < 400 and isinstance(parsed, dict):
         return parsed
-    if status_code == 503:
-        return {"status": "busy", "reason": "master is busy"}
+    if status_code < 400:
+        # A 200 that is not a JSON object is a protocol failure, not a verdict:
+        # keep the result and try another master.
+        return {"status": "unreachable",
+                "reason": "the master answered no JSON object"}
+    if status_code in (429, 503):
+        # 429 is this node's rate limit, 503 its busy verifier: both are
+        # temporary and another master may take the result now.
+        return {"status": "busy", "code": int(status_code),
+                "reason": "master is busy"}
     detail = parsed.get("detail") if isinstance(parsed, dict) else None
     if status_code in (401, 403):
         if isinstance(detail, dict):

@@ -45,12 +45,13 @@ def payable(seed_byte: int) -> str:
 
 
 WORKER = payable(0x22)
+OTHER = payable(0x33)
 
 
-def make(nonce: int = 101) -> dict:
+def make(nonce: int = 101, address: str = WORKER) -> dict:
     return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
                              n_atoms=4, nonce=nonce, base_id=BASE,
-                             worker_address=WORKER)
+                             worker_address=address)
 
 
 class Harness:
@@ -134,6 +135,12 @@ def run(tmp):
     check("a bad template is refused before CP2K",
           out.get("status") == "bad_template" and not h.computed)
 
+    foreign = make(address=OTHER)
+    h = Harness(foreign, state_path=state)
+    out = h.client().run_once()
+    check("a template that pays another address is refused before CP2K",
+          out.get("status") == "bad_template" and not h.computed, out)
+
     h = Harness(template, answer={"status": "busy", "reason": "syncing"},
                 state_path=state)
     box = Outbox(os.path.join(tmp, "outbox.json"))
@@ -146,8 +153,8 @@ def run(tmp):
     check("the next cycle delivers it without a new CP2K run",
           out.get("status") == "queued" and len(h.computed) == 1
           and len(box) == 0 and h.fetched == 1, (out, len(h.computed)))
-    check("it uploaded the state again before the retry",
-          len(h.uploaded) == 2, h.uploaded)
+    check("the retry does not upload the same state twice",
+          len(h.uploaded) == 1, h.uploaded)
 
     h = Harness(template, state_path=state)
     box = Outbox(os.path.join(tmp, "outbox2.json"))
@@ -162,11 +169,19 @@ def run(tmp):
     check("the restarted outbox still knows the local state",
           again.items()[0].get("state_path") == state)
 
-    h = Harness(template, answer={"status": "rejected", "reason": "stale base",
-                                  "code": 4031}, state_path=state)
+    h = Harness(template, answer={"status": "rejected", "reason": "bad shape",
+                                  "code": 4029}, state_path=state)
     out = h.client().run_once()
-    check("a refusal for good is not kept",
+    check("a proved-invalid result is not kept",
           out.get("status") == "rejected" and len(h.client().outbox) == 0)
+
+    h = Harness(template, answer={"status": "rejected", "code": 4031,
+                                  "reason": "base is not an ancestor"},
+                state_path=state)
+    client = h.client()
+    out = client.run_once()
+    check("a base refusal keeps the paid result",
+          out.get("status") == "rejected" and len(client.outbox) == 1, out)
 
     h = Harness(template, answer={"status": "duplicate", "code": 4034},
                 state_path=state)
@@ -236,6 +251,24 @@ def run(tmp):
     check("a master whose upload did not land is skipped",
           out.get("status") == "queued" and calls_upload == ["bad"]
           and len(h.submitted) == 1, (out, calls_upload, h.submitted))
+
+    asked = []
+
+    def lagging(record):
+        asked.append("lagging")
+        return {"status": "rejected", "code": 4031,
+                "reason": "base is not an ancestor within 10 blocks"}
+
+    h = Harness(template, answer={"status": "queued"}, state_path=state)
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state,
+                            submit=[lagging, h.submit],
+                            masters=["http://a", "http://b"])
+    out = client.run_once()
+    check("a lagging master is skipped for the next",
+          out.get("status") == "queued" and asked == ["lagging"]
+          and len(client.outbox) == 0, (out, asked))
 
     h = Harness(template, answer={"status": "queued"}, state_path=state)
     client = TemplateClient(worker_address=WORKER, fetch=h.fetch,

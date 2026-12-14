@@ -35,7 +35,13 @@ class TemplateService:
     path (or None).
     """
 
-    TTL_SEC = 600
+    # Longer than the worker's deadline (DEADLINE_SEC = 2700): a run that is
+    # allowed to finish must not outlive the reservation it is accepted
+    # against. The slot frees at expiry, not before.
+    TTL_SEC = 3600
+    # A verification runs minutes inside the lock: an offer or a second submit
+    # waits this long, then gets "busy" instead of hanging for the whole run.
+    LOCK_WAIT_SEC = 0.5
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
@@ -68,6 +74,20 @@ class TemplateService:
         with self._lock:
             self._prune()
             return dict(self._reserved)
+
+    def _queue_counts(self) -> dict:
+        """Size counts of results accepted but not yet in a block.
+
+        A queued result holds its slot until its block is written; the chain
+        does not show it yet, so without this the offer and the acceptance
+        would hand out one quota slot twice.
+        """
+        out: dict[int, int] = {}
+        for item in self.queue.items():
+            n = int((item.get("template") or {}).get("n_atoms") or 0)
+            if n > 0:
+                out[n] = out.get(n, 0) + 1
+        return out
 
     def task_cfg(self) -> dict:
         """Physics a worker needs to run the draw (NOT part of the hash).
@@ -110,9 +130,14 @@ class TemplateService:
             self._reserved.pop(n, None)
 
     def issue(self, worker_address: str, roll: int | None = None) -> dict:
-        """Offer a template (thread-safe entry point of `_issue`)."""
-        with self._lock:
+        """Offer a template; busy when a CP2K run holds the service."""
+        if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
+            return {"status": "busy",
+                    "reason": "the master is verifying another result"}
+        try:
             return self._issue(worker_address, roll)
+        finally:
+            self._lock.release()
 
     def _issue(self, worker_address: str, roll: int | None = None) -> dict:
         """Offer a template for a worker address (50/25/25 over open sizes).
@@ -138,8 +163,12 @@ class TemplateService:
                           f"{type(e).__name__}: {e}",
                           event="template.pump_failed", level="error")
         snapshot = self.rules() or {}
-        counts = templates_mod.counts_with_reserved(
-            snapshot.get("counts") or {}, self._reserved)
+        chain_counts = {int(k): int(v)
+                        for k, v in (snapshot.get("counts") or {}).items()}
+        for n, held in self._queue_counts().items():
+            chain_counts[n] = chain_counts.get(n, 0) + held
+        counts = templates_mod.counts_with_reserved(chain_counts,
+                                                    self._reserved)
         formula = int(snapshot.get("formula_size") or 1)
         sizes = templates_mod.open_sizes(
             int(snapshot.get("floor_n") or 2), counts, formula)
@@ -190,9 +219,14 @@ class TemplateService:
                 "reason": "no new structure of this size was drawn"}
 
     def accept(self, body, worker_id: str) -> dict:
-        """Accept one result (thread-safe entry point of `_accept`)."""
-        with self._lock:
+        """Accept one result; busy when a CP2K run holds the service."""
+        if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
+            return {"status": "busy",
+                    "reason": "the master is verifying another result"}
+        try:
             return self._accept(body, worker_id)
+        finally:
+            self._lock.release()
 
     def _accept(self, body, worker_id: str) -> dict:
         """One submitted template result: shape, rules, CP2K, the queue.
@@ -222,6 +256,10 @@ class TemplateService:
                     "reason": "geometry and species must be lists",
                     "code": rc.TEMPLATE_SHAPE}
         snapshot = self.rules() or {}
+        counts = {int(k): int(v)
+                  for k, v in (snapshot.get("counts") or {}).items()}
+        for n, held in self._queue_counts().items():
+            counts[n] = counts.get(n, 0) + held
         result = {"template": template, "geometry": geometry, "species": species,
                   "state_sha256": state, "worker_id": str(worker_id),
                   "energy_ev": body.get("energy_ev"),
@@ -230,7 +268,7 @@ class TemplateService:
                   # (v30 rule kept): the verifier must see it.
                   "e_isolated_atom": body.get("e_isolated_atom")}
         out = templates_mod.accept_result(
-            result, counts=snapshot.get("counts") or {},
+            result, counts=counts,
             floor_n=int(snapshot.get("floor_n") or 2),
             formula_size=int(snapshot.get("formula_size") or 1),
             allowed_bases=set(snapshot.get("allowed_bases") or ()),

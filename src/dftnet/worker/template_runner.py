@@ -39,8 +39,10 @@ class TemplateRunner:
 
         upload_state may be one callable or a list aligned with posts (each
         master stores states itself). Without it the runner derives one upload
-        per post over the same transport. ensure() runs before every cycle and
-        on_auth(master) after an auth answer; both are optional.
+        per post over the same transport - that is the legacy JSON shape of
+        /submit-state and is meant for fake transports; the live entry point
+        always passes the streamed uploaders. ensure() runs before every cycle
+        and on_auth(master) after an auth answer; both are optional.
         """
         self.worker_id = str(worker_id)
         self.posts = list(posts) if not callable(posts) else [posts]

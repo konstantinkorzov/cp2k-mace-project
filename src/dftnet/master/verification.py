@@ -195,7 +195,9 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
                                       payload.get("state_sha256")),
             max_bytes=max_bytes, workdir=workdir, tr=tr, trf=trf)
         if state_why:
-            return _fail(state_why)
+            # A code, so the worker knows the master lost the state (it can
+            # re-upload) instead of treating the result as invalid.
+            return _fail(state_why, code=rc.BLOCK_STATE)
         if wfn_path is None:        # state_file() returns the pair or a refusal
             return _fail(tr("no state file"))
 

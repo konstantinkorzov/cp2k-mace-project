@@ -1162,8 +1162,9 @@ def audit_20261209():
     import threading
     import zipfile
 
-    from dftnet.chain import files_views, utxo_commit
-    from dftnet.master import lazy_verify, push as push_mod
+    from dftnet.chain import files_views
+    from dftnet.master import lazy_verify
+    from dftnet.master import push as push_mod
 
     tmp = tempfile.mkdtemp(prefix="audit_1209_")
     element = "Cu"

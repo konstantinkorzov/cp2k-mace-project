@@ -12,7 +12,6 @@ the defaults below.
 
 import json
 import os
-
 from typing import Any
 
 from ..core.paths import project_root

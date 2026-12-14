@@ -464,12 +464,20 @@ def template_coinbase_problems(header: dict, txs: list[dict]) -> list[str]:
                 and out.get("value") == consensus.REWARD_VALUE
                 and address in policy_addresses(out.get("policy")))
 
-    if not any(pays_worker(o) for o in outs):
+    workers = [o for o in outs if pays_worker(o)]
+    if not workers:
         return [rc.problem(
             rc.TEMPLATE_REWARD,
             f"coinbase: no output pays the template address "
             f"{str(address)[:12]}... exactly {consensus.REWARD_VALUE}")]
-    rest = [o for o in outs if not pays_worker(o)]
+    if len(workers) > 1:
+        # Two REWARD outputs to the worker are 2x25M = the whole subsidy, so
+        # the emission cap does not notice: the rule is exactly ONE payment.
+        return [rc.problem(
+            rc.TEMPLATE_REWARD,
+            f"coinbase: exactly one output must pay the template address, "
+            f"found {len(workers)}")]
+    rest = [o for o in outs if o is not workers[0]]
     if len(rest) > 1:
         return [rc.problem(
             rc.TEMPLATE_REWARD,

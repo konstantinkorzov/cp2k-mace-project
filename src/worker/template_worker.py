@@ -12,6 +12,7 @@ trusted by the master, which re-checks the block against its own config.
 import argparse
 import functools
 import os
+import re
 import sys
 import threading
 
@@ -25,6 +26,12 @@ from dftnet.worker.template_client import Outbox  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
 from dftnet.worker.template_http import http_post, state_uploader  # noqa: E402
 from dftnet.worker.template_runner import TemplateRunner  # noqa: E402
+
+
+def _safe_name(name: str) -> str:
+    """A file-name-safe worker label (the outbox is per worker)."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "_", str(name or ""))[:40]
+    return cleaned or "worker"
 
 
 def main() -> int:
@@ -150,7 +157,20 @@ def main() -> int:
                                  worker_cfg=worker_cfg)
 
     compute = compute_with_runner(runner.run_task, get_cfg, logger)
-    outbox = Outbox(os.path.join(results_root, "templates", "outbox.json"))
+    templates_dir = os.path.join(results_root, "templates")
+    outbox_path = os.path.join(templates_dir,
+                               f"outbox-{_safe_name(worker_name)}.json")
+    legacy = os.path.join(templates_dir, "outbox.json")
+    if not os.path.exists(outbox_path) and os.path.exists(legacy):
+        # One outbox per worker: two workers on one node must not overwrite
+        # each other's kept results. The single file of older runs moves to
+        # the first worker that starts.
+        try:
+            os.replace(legacy, outbox_path)
+            logger.info(f"the legacy outbox moved to {outbox_path}")
+        except OSError as exc:
+            logger.warning(f"the legacy outbox is not moved: {exc}")
+    outbox = Outbox(outbox_path)
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
         posts=[http_post(m, params=functools.partial(auth_params, m))

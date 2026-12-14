@@ -140,6 +140,16 @@ def main():
           got == "cd" * 32)
     check("the offer carries cfg", answer.get("cfg", {}).get("element") == "Cu")
 
+    service.answer = {"status": "busy", "reason": "verifying another result"}
+    try:
+        asyncio.run(template_routes.get_template(
+            FakeRequest(json.dumps({"worker_address": "dft1q"}).encode()),
+            worker_id="w1"))
+        busy_code = None
+    except HTTPException as exc:
+        busy_code = exc.status_code
+    check("a busy service answers 503, not 400", busy_code == 503, busy_code)
+
     def refuse(w, s):
         raise HTTPException(status_code=403, detail="invalid session")
 

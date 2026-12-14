@@ -28,9 +28,9 @@ import requests
 from .. import chain
 from ..core import money
 from ..core.paths import project_root
-from . import settings as wallet_settings
 from ..protocol import crypto
 from . import file as wallet_file
+from . import settings as wallet_settings
 from . import store as wallet_store
 from .scan import _scan  # noqa: F401 - the CLI/test surface keeps wallet._scan
 from .views import (  # noqa: F401 - re-exported for the CLI dispatcher and tests

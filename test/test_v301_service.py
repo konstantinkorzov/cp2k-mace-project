@@ -10,6 +10,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
@@ -87,12 +89,38 @@ def service(*, verify, assemble, rules=None, queue=None):
     return svc, holder
 
 
+def lock_tests():
+    """A running CP2K must not hang the offer path for its whole duration."""
+    print("--- the service lock ---")
+    started = threading.Event()
+
+    def slow(one):
+        started.set()
+        time.sleep(1.2)
+        return {"valid": True}
+
+    svc, _h = service(verify=slow, assemble=lambda item: "block-1")
+    th = threading.Thread(target=lambda: svc.accept(body_for(make()), "w"),
+                          daemon=True)
+    th.start()
+    started.wait(2)
+    t0 = time.perf_counter()
+    offer = svc.issue(WORKER)
+    waited = time.perf_counter() - t0
+    th.join()
+    check("a running CP2K answers 'busy' to /get-template instead of hanging",
+          offer.get("status") == "busy" and waited < 1.0, (offer, waited))
+    check("the service is free again after the run",
+          svc.issue(WORKER).get("status") in ("ok", "rejected"))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="v301_service_")
     try:
         run(tmp)
         issue_tests()
         verifier_mode_tests()
+        lock_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

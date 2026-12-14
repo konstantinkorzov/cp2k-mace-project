@@ -27,7 +27,10 @@ from ..protocol.tx import SHA_RE
 # policy, not consensus. Counts are per mille of a deterministic roll.
 SIZE_POLICY_WEIGHTS = (50, 25, 25)
 
-_PREFIX_CACHE: dict[tuple, list] = {}
+# element_dir -> (head id, head mtime, block count, fingerprints). One entry per
+# chain: a fork or an append replaces it, so the cache cannot grow with the
+# history (the old key-per-head kept a full list for every block ever seen).
+_PREFIX_CACHE: dict[str, tuple] = {}
 
 
 def counts_with_reserved(counts: dict | None,
@@ -227,16 +230,16 @@ def prefix_fingerprints(element_dir: str) -> list[dict]:
     if not blocks:
         return []
     last = blocks[-1]
-    key = None
     try:
         st = os.stat(last["path"])
     except OSError:
         st = None
+    head_id = str(last["block_id"])
     if st is not None:
-        key = (element_dir, str(last["block_id"]), st.st_mtime_ns, len(blocks))
-        cached = _PREFIX_CACHE.get(key)
-        if cached is not None:
-            return cached
+        cached = _PREFIX_CACHE.get(element_dir)
+        if (cached is not None and cached[0] == head_id
+                and cached[1] == st.st_mtime_ns and cached[2] == len(blocks)):
+            return cached[3]
     out: list[dict] = []
     for b in blocks:
         try:
@@ -253,8 +256,9 @@ def prefix_fingerprints(element_dir: str) -> list[dict]:
         out.append(fingerprint.fingerprint_of(
             geometry, species, header.get("charge", 0),
             header.get("multiplicity", 1)))
-    if key is not None:
-        _PREFIX_CACHE[key] = out
+    if st is not None:
+        _PREFIX_CACHE[element_dir] = (head_id, st.st_mtime_ns, len(blocks),
+                                      out)
     return out
 
 
@@ -421,6 +425,10 @@ class ResultQueue:
     def __len__(self) -> int:
         return len(self._items)
 
+    def items(self) -> list[dict]:
+        """Queued results in arrival order (a read-only view)."""
+        return list(self._items.values())
+
     def _save(self) -> None:
         """Write the queue atomically; a failed write must not stop the master."""
         path = self.path
@@ -465,8 +473,14 @@ class ResultQueue:
                 continue
             if key in self._items:
                 continue
+            verdict = item.get("verdict")
+            if not isinstance(verdict, dict):
+                verdict = None
+            # The verdict is the master's own CP2K run: without it a restart
+            # would drop every accepted result (work paid for, no block).
             self._items[key] = {"template": template,
                                 "result": item.get("result"),
+                                "verdict": verdict,
                                 "fingerprint": fp}
             self._fingerprints.append(fp)
 

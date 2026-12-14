@@ -96,8 +96,11 @@ def main():
           th.answer_from_http(400, '{"detail": "no"}')["status"] == "rejected")
     check("a non-JSON error is a rejection",
           th.answer_from_http(500, "boom")["status"] == "rejected")
-    check("plain garbage on 200 is still a rejection",
-          th.answer_from_http(200, "not json")["status"] == "rejected")
+    check("a 200 that is not JSON is unreachable, not a rejection",
+          th.answer_from_http(200, "not json")["status"] == "unreachable")
+    check("a 429 is busy (temporary), not a rejection",
+          th.answer_from_http(429, '{"detail": "slow down"}')["status"]
+          == "busy")
 
     print("--- the streamed state upload ---")
     from dftnet.worker import client as client_mod

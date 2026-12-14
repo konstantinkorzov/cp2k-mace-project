@@ -17,11 +17,12 @@ import types
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "src", "master"), ROOT]
 
+from startup import configure_payout  # noqa: E402
+
 from dftnet.master import workers  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.protocol import pq as pq_sig  # noqa: E402
 from dftnet.worker import client as worker_client  # noqa: E402
-from startup import configure_payout  # noqa: E402
 
 TOTAL = 0
 FAILED = 0

@@ -256,6 +256,7 @@ def step_offline_tests():
     for name, timeout in (("test_zero_trust.py", 600),
                           ("test_v301_protocol.py", 120),
                           ("test_v301_block.py", 120),
+                          ("test_v301_audit.py", 120),
                           ("test_v301_templates.py", 120),
                           ("test_v301_service.py", 120),
                           ("test_v301_route.py", 120),

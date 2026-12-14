@@ -1365,7 +1365,8 @@ def wallet_tests():
         # The mempool view used to crash on output owners: the index held a
         # list, while the check expected a set ("unhashable type: list"). The
         # index is now a typed OutputRef, so this cannot drift again.
-        from dftnet.wallet import remote as wallet_remote, scan as wallet_scan
+        from dftnet.wallet import remote as wallet_remote
+        from dftnet.wallet import scan as wallet_scan
         owner = "ab" * 32
         mem_tx = {"type": "transfer",
                   "inputs": [{"txid": "cd" * 32, "vout": 0}],

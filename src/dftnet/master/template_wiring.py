@@ -9,6 +9,7 @@ built by the task path, and a second acceptance path nobody asked for is only
 attack surface.
 """
 
+from ..chain import novelty as chain_novelty
 from . import acceptance, verification
 from . import templates as templates_mod
 from .http import template_routes
@@ -30,7 +31,10 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         blocks = chain.list_blocks(out_dir)
         window = chain.consensus.TEMPLATE_WINDOW_BLOCKS
         return {
-            "counts": chain.size_counts(out_dir, height),
+            # Template blocks only: the genesis is not a computed result, and
+            # the peers' novelty index (the consensus side of the quota) does
+            # not count it either.
+            "counts": chain_novelty.prefix_state(out_dir)["counts"],
             "floor_n": chain.floor_n_at(out_dir, height, formula),
             "formula_size": formula,
             "allowed_bases": {b["block_id"] for b in blocks[-window:]},

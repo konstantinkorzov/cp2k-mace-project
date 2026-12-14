@@ -16,7 +16,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.worker.cp2k_run import (  # noqa: E402
-    SCF_CONFIRM_STEPS, SCF_GROWTH_FACTOR, SCF_STALL_WINDOW, scf_diverged)
+    SCF_CONFIRM_STEPS,
+    SCF_GROWTH_FACTOR,
+    SCF_STALL_WINDOW,
+    scf_diverged,
+)
 
 TOTAL = 0
 FAILED = 0
