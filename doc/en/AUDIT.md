@@ -60,10 +60,11 @@ masters behind NAT, and fork choice by CP2K-verified work instead of a claimed
 | `test_types.py` (mypy) | PASS (55 <= 55) |
 | `check_project.py --no-cp2k` | PASS=36 (clean results/; CP2K/`.out` steps SKIP) |
 
-Known open: automatic snapshot adoption (needs a trust anchor; installing one
-is an explicit operator command), and optimistic/TrueBit challenges
-(`TODO.md` §9.3). The first external audit of v30 was performed on 2026-12-08
-(below); all its findings are fixed.
+Known open at that time: automatic snapshot adoption (landed 2026-12-14,
+TODO §9.2) and optimistic/TrueBit challenges, which the owner parked and
+removed from the plan (design notes stay in `doc/en/CHALLENGE.md`). The
+first external audit of v30 was performed on 2026-12-08 (below); all its
+findings are fixed.
 
 ## External audit 2026-12-08 (HEAD `b691640`)
 

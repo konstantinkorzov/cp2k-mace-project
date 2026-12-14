@@ -1,7 +1,8 @@
 # Challenge and slashing (design draft, 2026-12-14)
 
-Status: **design, not implemented.** This document answers the questions in
-`TODO.md` §9.3 and proposes a concrete shape for the consensus change. Nothing
+Status: **parked design, not in the plan.** The owner removed
+challenge/slashing from the plan on 2026-12-14; this note keeps the analysis
+for later. It proposes a concrete shape for the consensus change. Nothing
 here changes a block, a hash or a chain until it is reviewed, versioned and
 tested on a stand. It must not be mixed with the `v30.1` merge.
 

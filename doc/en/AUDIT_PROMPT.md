@@ -1,5 +1,8 @@
 # Independent audit assignment: a decentralised DFT calculation network (zero-trust)
 
+> This is a **protocol security** audit. For production readiness use
+> `doc/en/PRODUCTION_AUDIT_PROMPT.md`.
+
 > Copy this file into the auditor as is. It is self-contained: context, threat
 > model, what to check, how to report findings and what counts as "done".
 
