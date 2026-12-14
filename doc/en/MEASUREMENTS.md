@@ -13,7 +13,7 @@ unless stated otherwise. `mpi_ranks`/`omp_threads` are local node settings
 
 The constants live in `src/dftnet/worker/cp2k.py -> CP2K_PARAMS`. They are deliberately absent
 from `config.json`: these are "hardware" settings that must match on the master and the
-worker, otherwise the certificate would compare different tasks.
+worker, otherwise the certificate would compare different templates.
 
 | Parameter | Value | Why not less |
 |---|---|---|

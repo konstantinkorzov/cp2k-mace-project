@@ -692,7 +692,7 @@ def peer_tol_energy_ev(n_atoms: int) -> float:
 # ---------- v30.1 templates: size quotas ----------
 # A result is accepted only while its template's base block is at most this
 # many blocks behind the including block. The same number bounds how much
-# history a reorg can rewrite by reusing old work (see doc/V30_1_CONSENSUS.md).
+# history a reorg can rewrite by reusing old work (see doc/en/CONSENSUS.md).
 # A result may be included while its base is an ancestor at most this many
 # blocks behind. This is the REORG-REUSE BOUND, and it must stay small: an
 # orphaned result may be re-included on the winning branch while its base is

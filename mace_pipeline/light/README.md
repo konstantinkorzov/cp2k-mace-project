@@ -22,7 +22,8 @@ What it checks:
 - `prev_id` chain and `block_id` (canonical wire hash);
 - `dft_sha256` of `dft.json` and `tx_root` of the transactions;
 - finite numbers in `dft.json`;
-- geometry and species re-derived from `seed(prev_id, nonce)`.
+- template hash, geometry and species re-derived from the block header
+  (`template_hash` -> template seed -> draw).
 
 **Trust level: hash.** These checks prove integrity and that the geometry is
 the one the chain dictates. They do **not** prove that E/F came from CP2K: a

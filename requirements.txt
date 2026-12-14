@@ -6,7 +6,7 @@
 #
 # A dependency change is a protocol decision when it can move numbers: numpy and
 # any numerics below feed geometry hashing and energy comparison. Record such a
-# bump in doc/en/PROTOCOL_CHANGELOG.md.
+# bump in doc/en/FORMAT.md.
 #
 # Worker-only heavy packages (torch, mace-torch, ase) are in
 # requirements-worker.txt: the master neither imports nor needs them, and the

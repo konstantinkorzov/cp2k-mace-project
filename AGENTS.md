@@ -11,13 +11,13 @@ from the submitted state and only then writes files and pays.
    `src/master/main.py`, no one-line wrapper functions. `make ratchet` fails on
    growth; aliases and wrappers may only go down (`test/architecture_baseline.json`).
 2. **Tests use the module that owns the behaviour**, not `main`. Entry-point
-   names in tests (`main.X`) are a legacy surface that is shrinking; add new
+   names in tests (`main.X`) are a compatibility surface that is shrinking; add new
    tests against `dftnet.*` or the route module directly.
 3. **Reason codes, not text.** Refusals carry `code` from `dftnet/core/reasons.py`
    (1xxx acceptance, 2xxx mempool, 3xxx network/reorg, 4xxx block/history).
    Tests assert the code; the message is translated and may change.
 4. **Modules never read CONFIG or environment.** Limits, paths and callbacks are
-   passed on every call (see `master/policy.py`, `MasterContext`, `SyncContext`).
+   passed on every call (see `master/policy.py` and the route contexts).
    Entry modules may read config; `dftnet/*` may not.
 5. **Money is integer only.** No floats in amounts, fees or consensus values.
 6. **Docs are bilingual**: `doc/en/<name>.md` + `doc/ru/<name>.md`, index in
@@ -67,7 +67,7 @@ against it, so do not assume the host interpreter is the same.
 | Binary format, hashing, ids, transactions, block header | `dftnet/protocol/*` |
 | Chain files, verification, index, UTXO | `dftnet/chain/*` |
 | UTXO commitment (`utxo_root`), trie, snapshots, proofs | `dftnet/chain/{utxo_trie,utxo_commit}.py` |
-| Master state, mempool, blobs, tasks, acceptance | `dftnet/master/*` |
+| Master state, mempool, blobs, templates, acceptance | `dftnet/master/*` |
 | State-file verification (master rerun, verdict) | `dftnet/master/verification.py` (`VerificationContext`) |
 | Worker CP2K run, parsing, uploads | `dftnet/worker/*` |
 | Wallet keys, transfers, panel adapter | `dftnet/wallet/*` |
@@ -75,7 +75,7 @@ against it, so do not assume the host interpreter is the same.
 | Logging: one line per event, NDJSON switch | `dftnet/core/log.py` |
 | Dependency pins: master/checks, worker, tools; hashed locks | `requirements.txt`/`requirements.lock`, `requirements-worker.txt`, `requirements-dev.txt`/`requirements-dev.lock` |
 | Image build, torch pin, base image digest | `Dockerfile` |
-| HTTP routes | `dftnet/master/http/{admin,chain,worker,session,task,submit}_routes.py` |
+| HTTP routes | `dftnet/master/http/{admin,chain,worker,session,submit,template}_routes.py` |
 | Middleware guards | `dftnet/master/http/guards.py` |
 | Wiring, bootstrap, CLI | `src/master/main.py` (shrinking) |
 | Startup gates and report (charge, chemistry, build, wallet, chain) | `src/master/startup.py` |
@@ -84,8 +84,7 @@ Full map: `doc/en/ARCHITECTURE.md`. Trust boundaries and attack surfaces:
 `doc/en/THREAT_MODEL.md` (every rule there has a test; a finding without a
 regression check is considered open). How to audit: `doc/en/AUDIT_PROMPT.md`
 (report in Russian). Changing a hash, a header field or a consensus number is a
-protocol fork: bump the constant and record what it breaks in
-`doc/en/PROTOCOL_CHANGELOG.md`.
+protocol change: update the current constants and format docs in the same commit.
 
 ## Workflow for one change
 

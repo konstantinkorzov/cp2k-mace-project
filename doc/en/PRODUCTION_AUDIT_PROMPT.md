@@ -1,6 +1,7 @@
-# Independent production-readiness audit brief (v30.1, 2026-12-14)
+# Independent production-readiness audit brief
 
-This file is a ready prompt. Hand it to an auditor (human or agent) as is.
+This file is a ready prompt. Hand it to an auditor (human or agent) as is. The
+report must be in Russian.
 
 ## 0. Role
 
@@ -10,31 +11,29 @@ defensible answer: **can this ship, what blocks it, and what must be done**.
 Vulnerabilities are part of the answer, not the whole of it: operations, data,
 upgrades, observability and process count too.
 
-The audit is read-only with respect to the repository and the live chain. The
-report is in Russian (the owner's language). Every finding must carry evidence:
-file:line plus a reproducing command or script.
+The audit is read-only with respect to the repository and the live chain. Every
+finding must carry evidence: file:line plus a reproducing command or script.
 
 ## 1. Project state on this date (verify it yourself; numbers drift)
 
-- Repository: `/home/papa/cp2k-mace-project-zerotrust` (git), branch `v30.1`,
-  `HEAD 8980925` when this brief was written, **60+ commits not pushed**
-  (base `origin/main = 0527be9`); verify the numbers yourself.
-  The tree should be clean; if it is not, say in the report what you audited.
+- Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
+  HEAD and whether the tree is clean. If it is not clean, say what you audited.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
-  the same directory), Python 3.12.16, CP2K 2024.3.
+  the same directory), Python 3.12, CP2K 2024.3.
 - Live container: `cp2k-mace-cpu`, CP2K 2026.2, master on port 8000, panel
-  8443. Live chain on 2026-12-14: 18 blocks (`results/Cu/blocks`), the template
-  path is on (`enable_templates: true`), `dim_policy: auto`,
-  `auto_snapshot: true`.
-- What is done: v30.1 (a worker's result survives a new block), the live
-  two-node stand (delivery to another master, duplicate refusal, reorg across a
-  fork), the 2026-12-14 external audit almost fully closed (S2-1..S4-15),
-  S4-11 (2D/3D policy) and 9.2 (snapshot at a verified block).
-  Challenge/slashing is design only and **out of the plan**.
-- Baseline checks: `check_project` with CP2K - PASS=80, FAIL=0 (~700 s);
-  `--no-cp2k` - 73 PASS and one known `test_pidstate.js` flake under load (it
-  passes in isolation); `ruff check src test` - clean; `mypy src` - 64 errors
-  (ratchet: do not grow).
+  8443. Live chain in `results/Cu`; if the chain directory is from another
+  genesis, record the fact (a chain with another genesis is another network and
+  must be archived before starting a fresh one).
+- What exists: a template-based zero-trust network (genesis block 1 + template
+  blocks), a master that re-runs CP2K from the submitted state, a template worker
+  with a persistent outbox and cross-master delivery, a UTXO chain with a
+  Patricia UTXO commitment, encrypted transport, a web panel with signed-tag
+  updates, and a MACE pipeline fed by accepted frames. Challenge/slashing is a
+  parked design and out of the plan.
+- Baseline checks: `check_project` with CP2K - PASS=79, FAIL=0; `--no-cp2k` -
+  PASS=73, FAIL=0; `test_zero_trust` 551 checks; `attack_suite` 23;
+  `test_secure` 16; `ruff check src test` clean; `mypy src` 64 errors, ratchet
+  for `src/dftnet` 54 <= 55.
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
 
@@ -46,205 +45,177 @@ CP2K. In production all of this must hold at once:
 
 1. **Money and consensus are safe** - no stolen payout, no forged block, no
    bypassed DFT check, no cheap request that takes the network down.
-2. **Data survives** - chain, UTXO indexes, wallets, queues and state files
-   survive a crash, a restart, a reorg and disk corruption.
+2. **Data survives** - chain, UTXO indexes, wallets, template queues and state
+   files survive a crash, a restart, a reorg and disk corruption.
 3. **Operations are real** - clear start/stop/rotate/upgrade, logs, metrics,
    alerts, backups, restore, disk limits.
-4. **Compatibility is managed** - protocol and data format versions,
-   migrations, mixed-version nodes, no downgrade into an incompatible state.
-5. **The process is sound** - CI on the exact commit, pinned dependencies, no
-   secrets in the repo, docs match the code, licenses are in order.
+4. **Compatibility is managed** - header/hash changes are protocol changes, a
+   chain with another genesis is not continued, updates apply only signed tags.
+5. **The operator knows what is running** - panel state, process adoption,
+   health of the master and workers, no hidden secrets in files or logs.
 
 ## 3. Rules of engagement
 
-- Do not change the repository. Your scripts and copies live only in the
-  container (`/tmp`).
-- The live chain (`results/`) is read-only. Do not start a second master, do
-  not `reset`, do not delete blocks, do not touch the live `src/config.json`.
-- Do not switch `BLOCK_VERSION` or change consensus constants, even "for a
-  minute": use temp directories inside `/tmp` for experiments.
-- Do not push anything. The branch is not pushed; `git push` is forbidden.
-- If a check needs CP2K, use `cp2k-mace-cpu-312` only.
-- Do not reopen findings closed by earlier audits without a new reason: see
-  "What is already checked and holds".
+- Do not modify the repository or the live chain; temporary scripts live in
+  `/tmp` inside the test container.
+- No destructive attacks on the live master without the owner's permission;
+  quota/traffic tests run against a local fixture master.
+- Every claim is proved by code or a run; a test that cannot fail is not proof.
+- Record the exact command and output for every finding.
 
-## 4. Invariants that must hold (these are not findings)
+## 4. Invariants that must hold (not findings; violations are)
 
-Verify that they really hold; breaking one is a finding.
+1. Worker reward is a plain `p2pkh` output of exactly `REWARD_VALUE` to the
+   template's `worker_address`; the remainder goes to the assembler.
+2. The master takes E/forces/gap/mag/observables only from its own CP2K run from
+   the submitted state; SCF converges within 3 steps.
+3. Geometry and species are the template draw; `template_hash` binds system,
+   composition, dim, n_atoms, nonce, base and payout; `base` is within 10 blocks.
+4. Novelty and size quotas are checked on the chain prefix, queue and offers in
+   flight before CP2K; duplicates never pay.
+5. One work unit is paid once; state/blob is written exactly as verified.
+6. UTXO is integer, `forkid` binds every transaction to the chain, coinbase
+   maturity is 30 blocks, `utxo_root` matches the set after every block.
+7. Fork choice uses CP2K-verified work; a reorg needs precheck and a deep pass.
+8. Admin API is loopback or token-authenticated; transport off loopback is
+   encrypted; `/submit-state` is ticket/loopback only.
+9. No unbounded memory/disk/CPU on request: body, block, blob, state, archive,
+   reorg, fork search, CP2K deadline and queue caches are bounded.
+10. Upgrades apply only a signed tag; verification happens before roles stop; a
+    failed update leaves the node running.
 
-1. The payout address comes from the template hash; any field edit changes the
-   hash and `block_id`.
-2. The master does not trust the worker: a block is written only with a
-   `dft.json` the master computed itself from `state_sha256`; tolerances and
-   `E_iso` are the existing ones.
-3. `worker_id` comes from the session; the request body cannot name another.
-4. The template base window is 10 blocks; it must not be widened (the reorg
-   reuse bound).
-5. `dim` is part of the template and its hash; the node's `dim_policy`
-   (auto/3d/2d) is not consensus, peers accept 2 and 3 in one chain.
-6. A snapshot is applied automatically only at a block this node already
-   verified with its own CP2K and only when leaves and root match the header.
-7. Coinbase: the worker gets REWARD in at least one output, the rest is one
-   output, emission is capped. A double payment to one address is legal (worker
-   and assembler may be one address) - the owner's decision, not a finding.
-8. `DEADLINE_SEC = 2700` and "accept the losses" are the owner's decisions.
-9. One master per node (the panel and the API refuse a second one).
-10. Logs are events through the shared sink, reason codes instead of text
-    comparison.
+## 5. Audit areas and checklist
 
-## 5. Audit areas and checklists
+### 5.1 Consensus and money
 
-### 5.1. Consensus and money
-- The full template path: issue -> accept -> queue -> assemble -> `verify_block`
-  -> `verify_chain`. Hunt for rule bypasses: substituted `base`,
-  `worker_address`, `n`, `dim`, `nonce`; double payout; emission over the cap;
-  spending before maturity.
-- Quotas and novelty: global by `n`, the master's counts equal the peers', a
-  duplicate cannot be pushed through two masters/branches.
-- Format: `header_commit`, `block_id`, canonical ordering, `STATE`/`dft`
-  hashes, parser robustness against garbage and huge numbers.
-- Transactions: signatures (Ed25519 + ML-DSA), policy, HTLC/timelock, fees,
-  sizes, per-block/per-tx limits.
+- Template hash/payout/base binding, base window, novelty fingerprint and size
+  quota `min(80, round(10*s^1.5))`, floor/queue/reservation accounting.
+- Coinbase: exact `p2pkh` worker reward, one coinbase, emission cap, fees,
+  maturity; `or`/`timelock` cannot hide or freeze the reward.
+- Transactions: hybrid Ed25519+ML-DSA-65, integer values, double spend, txid
+  commitment, forkid, policies (`m_of_n`, `timelock`, `hashlock`, one `or` per
+  path), HTLC claim/refund race.
+- Fork choice/reorg: verified work only, branch precheck, deep pass, blob before
+  rollback, index rebuild after rollback.
+- UTXO commitment: trie roots, proofs, snapshots, `--trust`, forged/foreign root.
 
-### 5.2. DFT acceptance (the trust core)
-- Can a worker make the master accept foreign/stale physics, substitute the
-  state, reuse a `.wfn`, bypass the deadline or the force tolerance?
-- What happens on SCF divergence, a missing `.wfn`, a broken state blob, a
-  state re-upload, a CP2K version change between nodes.
-- Can the master issue work that can never become a block (quota/novelty
-  checked before issuing).
-- Match the documented tolerances with the code; confirm "the master never
-  relaxes" is actually true.
+### 5.2 DFT acceptance (the trust core)
 
-### 5.3. Network, transport, isolation
-- Worker and master authentication, hello signing, node key not derived from
-  the wallet seed.
-- SSRF/redirect/forbidden addresses in peering, state and blob download; admin
-  paths unreachable from peers; request/byte limits on every heavy route.
-- Storm resistance: registration, signatures, `chain_read`, `/utxo/*`, state
-  upload; what burns CPU before a signature is checked.
-- Reorg: a branch without CP2K must not win; depth and frequency are bounded;
-  a peer cannot excuse a lie with "busy".
+- State upload size/quota before first byte; state hash pinned to the verified
+  file; no inline base64 bypass.
+- CP2K verdict: SCF 3 steps, restart read (no ATOMIC GUESS fallback), nao/columns/
+  nspin, open-shell occupied columns, canonical WFN consistency.
+- Tinted E/forces/observables, NaN/Inf, foreign species/geometry, `n_atoms` cap,
+  isolated-atom map only in the first computed block.
+- Verification slots: a slow CP2K must not block `/get-template`, offers, queue
+  commits or the event loop; busy/unreachable/timeout must not lose paid work.
+- Restart/crash: accepted queue survives a master restart (verdict preserved or
+  re-verified); corrupted queue file is preserved, not silently emptied.
+- Worker outbox: transient refusals keep work and try the next master; per-master
+  state upload cached; missing local state reported; final invalid result dropped.
 
-### 5.4. Data and integrity
-- Atomic writes: wallet, `dft_status`, template queue, config, index; what
-  happens if the process dies mid-write.
-- Index: recovery after deletion/corruption (SQLite), UTXO set compared with
-  the files, snapshots and their installation, no silent loss of outputs.
-- Blobs and `.wfn`: GC, `mark_used`, "no state file" at startup, the lazy
-  verifier; what breaks if a blob of an accepted block is deleted.
-- Backup/restore: what is enough to copy (chain + `wallets/` +
-  `results/templates/queue.json`?), how to restore on a clean machine. Test it
-  practically on a copy of the directory.
+### 5.3 Network, transport, isolation
 
-### 5.5. Keys, wallet, panel
-- Key and wallet files: permissions, atomicity, password (Argon2id), what
-  reaches the logs, backup, rotation, a lost password.
-- Panel: authentication, default password, cookie/CSRF, root privileges,
-  process spawning, log exposure, network exposure, what is visible signed out.
-- Secrets in the repository and its history (keys, passwords, `results/`,
-  `.env`), `.gitignore`/`.dockerignore`, what lands in the image.
+- TOFU, signed `/secure/hello`, X25519+ChaCha20-Poly1305 envelope AAD/replay,
+  node key separate from wallet keys; fail-closed without cryptography off
+  loopback.
+- Peer URLs/SSRF/`netpolicy`, own-address refusal, signed hello, sync/push/reorg
+  budgets, lazy verifier rollback, watermark/priority of verified work.
+- Registration: one-time nonce, per-IP window, session credential, heartbeat,
+  silent-worker eviction, multiple workers per wallet by node key.
+- `/get-template`, `/submit-template-result`, `/submit-state`, `/heartbeat`
+  auth/session/ticket; `/tx/*` body/rate/signature limits; pull amplification.
+- Admin: loopback/token, proxy headers ignored, `?token=` forbidden; panel
+  session/CSRF/XSS, static scope, `PANEL_BIND`/TLS, signed-only updates.
 
-### 5.6. Operations
-- Start/stop/rotate the master and worker, one master per node, panel behaviour
-  with foreign processes.
-- Logs: levels, NDJSON, events with codes, rotation, disk growth, what must
-  never be logged (secrets, too many addresses).
-- Metrics/alerts: what exists (panel, `/api/*`), what on-call is missing; how
-  to notice "the network is stalled", "workers get no tasks", "the master is
-  behind", "the disk is filling".
-- Upgrades: how a release is made, format compatibility
-  (`BLOCK_VERSION`/`TX_VERSION`/`GEOM_VERSION`), migrations, rollback, what to
-  do with the chain on an incompatible bump; the instruction must match the
-  code.
-- Resources: index and cache memory, state sizes (up to 0.6 GB per state), CP2K
-  concurrency, behaviour at 10k+ blocks and `n=2000`.
+### 5.4 Data and integrity
 
-### 5.7. Process, dependencies, documentation
-- CI (`.github/workflows/ci.yml`): what it actually checks, does it cover the
-  branch (it is unpushed, so CI never ran on it - say so), `pip-audit`, hash
-  locks, pinned CP2K/base image.
-- Tests: flaky ones (`test_pidstate.js` under load), coverage gaps (golden
-  vectors for template/geometry, "restart -> assembly", "CP2K under the lock",
-  "4031 from the first master, the second accepts" - check whether closed).
-- Documentation vs code: README/README_RU, QUICKSTART, FORMAT, WHITEPAPER,
-  V30_1_CONSENSUS, AGENTS.md; claimed numbers (PASS, mypy, sizes, limits) must
-  match reality.
-- Licenses and third parties (CP2K, MACE, Python packages), notices,
-  commercial-use restrictions.
+- Atomic writes and durability (`fsync`), block zip guards, zip bombs, blob GC
+  and missing blob demotion, index parity/rebuild, corrupted `index.db`.
+- Snapshot installation only on verified head or `--trust`; proof and cache
+  bounds; template prefix cache bounded per chain.
+- Template queue persistence, state incoming trim vs fresh uploads, backup/restore
+  drill: copy chain + blobs + wallets + queue + status + config to a clean dir
+  and verify the chain; restore a wallet and spend.
+- Reorg rollback removes orphan transactions from frames and returns valid txs to
+  the mempool; no unverified frame remains in the dataset.
 
-## 6. What is already checked and holds (do not reopen without a reason)
+### 5.5 Keys, wallet, panel
 
-- Signatures, UTXO, maturity, policy - closed by earlier audits (2026-12-03,
-  12-04, 12-08, 12-14); `check_project` + `attack_suite` green.
-- Template path: payout from the hash, `worker_id` from the session, the master
-  recomputes with CP2K, window 10, peer-side novelty, duplicate refusal,
-  delivery to another master without recomputation, reorg across a fork.
-- 2D policy: `dim` inside the template and its hash, `dim2_fits_cell`
-  fallback, peers accept 2 and 3 (`test_v301_dim`).
-- Auto snapshot: only at a locally verified block, leaves/root checked against
-  the header, otherwise replay (`test_snapshot_sync`).
-- Known and accepted limits: one master per node; `DEADLINE_SEC` 2700; the
-  quota refusal was never seen live; the panel sees only its own processes;
-  `mypy` 64 is the baseline.
+- Argon2id + ChaCha20-Poly1305, AAD address binding, wrong password, tampered
+  seed/file, password change, wallet backup/restore, rename/delete; no secrets in
+  git/logs/process args.
+- Reward-address mode needs no wallet; wallet keys are never transport keys.
+- Panel password policy, session cookie, CSRF, login rate limit, static files and
+  report page path confinement; update script runs as repo owner, verifies tag
+  before stopping roles, restarts detached.
 
-If a finding overlaps this list, show what changed.
+### 5.6 Operations
+
+- Start/stop/rotation/upgrade/rollback runbook; one master per node; container
+  restart policy, log rotation, disk limits; health/metrics/alerts (chain stalled,
+  master behind peers, queue depth, free disk, block age).
+- Live chain audit: all headers/UTXO verify, dft status consistency, blobs in use,
+  peers, no duplicate structures, panel sees adopted processes; old genesis chain
+  archived safely (not deleted) before a fresh chain starts.
+
+### 5.7 Process, dependencies, documentation
+
+- CI on the production CP2K image (pinned digest), cross-build acceptance check,
+  `pip-audit` over hashed locks, mypy ratchet scope, docs vs code (FORMAT,
+  WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART) and claimed numbers.
+- Panel update trust anchor: public key file outside the repo? (documented
+  exception: `allowed_signers` in repo is read from the already-fetched tree
+  before checkout); force-push/old-tag attack analysis.
+
+## 6. What is already checked and holds
+
+Template payout binding, master CP2K rerun, hybrid signatures, UTXO commitment
+and snapshots, template draw/novelty/quotas, signed updates, encrypted transport,
+wallet encryption, MACE dataset derivation from verified blocks. Do not reopen
+without a concrete counterexample; if a claim is false, show the command.
 
 ## 7. Severity and the release criterion
 
-- **Blocker** - loss/theft of money, consensus forgery, loss of the chain/keys,
-  remote code execution, secret leak. Release forbidden.
-- **High** - invariant bypass, node crash from a cheap action, silent loss of
-  paid work, inability to recover after a failure.
-- **Medium** - bounded DoS, degradation, wrong limits, gaps in observability or
-  operations.
-- **Low** - cosmetics, documentation, minor mismatches.
-- **Info** - remarks and ideas.
+- **Blocker** - money theft/free emission, bypass of DFT verification, remote
+  code execution, chain forgery, irreversible data loss.
+- **High** - a realistic network-wide denial of service, secret/key compromise,
+  silent loss of paid work or wrong recovery path.
+- **Medium** - data/operational gaps with a workaround; **Low** - hygiene;
+  **Info** - docs/tests/process.
 
-Shipping is possible when: no Blocker, every High fixed or accepted in writing
-by the owner, a green `check_project` on the exact commit, a restore drill
-done, a runbook exists and the rollback path is known.
+Release is **Go** only when there are no Blocker/High findings, every Medium has
+an owner and a plan, and the baseline checks are green on the release commit.
 
 ## 8. Evidence requirements
 
-For every finding: file:line, scenario, the **command or script** that
-reproduces the behaviour in `cp2k-mace-cpu-312` (the repository is not
-modified), expected and actual. Scripts go into one attachment (e.g.
-`audit_prod_repro.py`), run:
-`docker cp ... cp2k-mace-cpu-312:/tmp/ && docker exec ... python3 /tmp/...`.
+- file:line and an executable repro for every Blocker/High.
+- For availability: the exact request/load and observed resource/time.
+- For data: the directory state before/after and the command that restores it.
+- For docs: quote the sentence and the code that contradicts it.
 
-If it cannot be reproduced (needs a stand or time), mark it "theoretical" and
-describe what is needed to check it.
+## 9. Report format (Russian)
 
-## 9. Report format
+```
+ID | Severity | Area | Where | Scenario | Fact | Expected | Repro | Fix
+```
 
-1. **Verdict**: Go / No-Go and one sentence why.
-2. **Summary**: a table "area -> Blocker/High/Medium/Low" and what was checked.
-3. **Findings** by severity: id, severity, area, file:line, scenario, repro,
-   expected/actual, impact, minimal fix, effort.
-4. **What is checked and holds** (a short list with commands).
-5. **Missing for production** (metrics, alerts, backups, runbook, CI on the
-   commit, release checklist, ...) with priority.
-6. **Pre-release plan**: steps, who/what, order.
-7. **Residual risks** accepted deliberately.
+Sections: verdict (Go/No-Go), summary table, findings, what was verified and
+held, what was not checked and why, release checklist and three first fixes.
 
 ## 10. Acceptance checklist (Go / No-Go)
 
-- [ ] No Blocker; High fixed or accepted in writing by the owner.
-- [ ] `check_project` (with CP2K) and `--no-cp2k` green on the exact commit.
-- [ ] CI ran on this commit (the branch is pushed, or a local run with the
-      same steps).
-- [ ] Dependencies pinned by hash, `pip-audit` clean, no secrets in git.
-- [ ] Restore from backup tested practically.
-- [ ] A tested runbook: start, stop, rotate, upgrade, rollback.
-- [ ] The action on an incompatible version bump is clear (new chain/genesis).
-- [ ] Logs and alerts let on-call work without the developer.
-- [ ] Accepted limits are documented (one master per node, deadline, loss on
-      timeout, quotas).
+- [ ] No Blocker/High open.
+- [ ] `check_project` (CP2K) green on the release commit; `attack_suite` green.
+- [ ] Backup/restore drill passed on a copy; wallet restore and spend passed.
+- [ ] Live node starts from a clean chain, panel sees master/worker, a template
+  result reaches a block and pays the worker address.
+- [ ] Signed release tag published; panel update path verified.
+- [ ] Metrics/health/alerts and runbook exist; disk/log limits set.
+- [ ] Known accepted risks recorded in docs.
 
 ## 11. Tone and boundaries
 
-Be direct: "this is a blocker", "this is an accepted risk", "I am not sure
-here, and this is why". Do not invent findings for count and do not soften
-real ones. The audit does not include: changing code, pushing, restarting the
-live node, cutting a release.
+Be direct and evidence-driven. Do not report style preferences as risks. Do not
+attack third-party hosts. Do not include secrets or private keys in the report.
+If something could not be checked, say so explicitly rather than guessing.

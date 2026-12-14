@@ -9,7 +9,7 @@ what must not be broken. Russian version: [ru/ARCHITECTURE.md](../ru/ARCHITECTUR
 core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- entry points
 ```
 
-Checked by `test/test_imports.py` (no cycles, no legacy top-level imports). The
+Checked by `test/test_imports.py` (no cycles, no top-level facades). The
 FastAPI edge lives inside the master layer as `dftnet/master/http/`: the package
 can be imported without `src/master` on `sys.path`, and that directory is the
 only place importing `fastapi`.
@@ -22,7 +22,6 @@ only place importing `fastapi`.
 | Consensus constants, stages, dimensions, state size | `dftnet/protocol/consensus.py` |
 | Block header rules | `dftnet/protocol/block.py` |
 | Transactions, policies, fees, HTLC | `dftnet/protocol/tx.py` |
-| Geometry from seed | `dftnet/protocol/geometry.py` |
 | Ed25519, hybrid addresses, key ids | `dftnet/protocol/crypto.py` |
 | Block zip, guarded reads, sizes | `dftnet/chain/store.py` |
 | Block write, rollback, balances | `dftnet/chain/blocks.py` |
@@ -54,7 +53,7 @@ only place importing `fastapi`.
 | Template drawing (geometry, species) | `dftnet/protocol/geometry_v301.py` |
 | Uploaded state files | `dftnet/master/states.py` |
 | Block assembly and write | `dftnet/master/blocks.py` |
-| Acceptance rules (multiplicity, ready keys) | `dftnet/master/acceptance.py` |
+| Acceptance helpers (multiplicity, species, verdict) | `dftnet/master/acceptance.py` |
 | State-file verification: master rerun, geometry binding, nao, verdict | `dftnet/master/verification.py` |
 | HTTP routes, wiring | `src/master/main.py` (shrinking) |
 | Startup gates and report (charge, chemistry, build, wallet, chain) | `src/master/startup.py` (`StartupContext`) |
@@ -106,15 +105,15 @@ only place importing `fastapi`.
 One line per event, from `dftnet/core/log.py`:
 
 ```
-log.event("[Master] OK ready result ...", event="submit.accept",
-          worker=w_id, task=sid)
+log.event("[Master] template result queued ...", event="template.result",
+          worker=w_id, template=template_hash)
 ```
 
 The default output is a human-readable sentence. `CP2K_LOG_JSON=1`
 turns every line into one NDJSON object (`ts`, `level`, `event`, `code`, the
 fields, `msg`), so a long run can be grepped and counted instead of read;
 `CP2K_LOG_LEVEL=warn` drops the info lines. Event names are stable dotted
-identifiers (`submit.accept`, `reorg.switched`, `task.issued`, `mempool.trimmed`):
+identifiers (`template.result`, `block.written`, `reorg.switched`, `mempool.trimmed`):
 a search is a query, not a guess. The sink never raises - a broken field degrades
 to `str()`, and a failing stream is ignored.
 
@@ -127,10 +126,9 @@ keeps running on a guess. Two real bugs came from exactly this: a swallowed
 `NameError` disabled the per-IP registration limit, and a missing `getattr` broke
 `sync.reorg_locked`.
 
-Migration is incremental: the modules that decide (submit, blocks, sync, tasks,
-mempool, blobs, frames, policy, the routes) are done; CLI report output
-(`wallet`, `master-cli`, `worker` banners) stays `print()` on purpose - it is UI,
-not an event.
+The modules that decide (templates, blocks, sync, mempool, blobs, frames, policy
+and the routes) log events; CLI report output (`wallet`, `master-cli`, worker
+banners) stays `print()` on purpose - it is UI, not an event.
 
 ## Architecture ratchet
 

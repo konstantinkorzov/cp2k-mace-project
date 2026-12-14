@@ -64,12 +64,23 @@ txid       = sha256( "cp2k-tx-v1\0"    + Wire(tx without txid, pq, witness,
 dft_sha256 = sha256( "cp2k-dft-v2\0"   + Wire(dft.json) )
 tx_root    = Merkle(txid)               # leaves H(0x00‖txid), nodes H(0x01‖L‖R)
 utxo_root  = Trie(UTXO key/value)    # Patricia trie over the unspent set
+template_hash = sha256( "cp2k-template-v1\0" + Wire(template body) )
+template_seed = int( sha256( "cp2k-template-seed-v1\0" + template_hash bytes ) )
 ```
+
+The template block (every block after the genesis) is described by its header:
+besides the common fields it carries `template_hash`, `base` and
+`worker_address`. `template_from_header(header)` rebuilds the canonical template
+body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
+`worker_address`) and its `template_hash` must equal the header field. The draw
+is `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)` with
+the species from the composition; coordinates are canonicalised to 1e-3 A. A
+base is valid while it is one of the last `TEMPLATE_WINDOW_BLOCKS` (10) blocks.
 
 The transaction body carries `version` and `forkid` (the
 `block_id` of block 1, 64 hex), and a coinbase also carries `height`. Both
 `version` and `forkid` are part of `txid` and of the signature. The genesis
-coinbase carries no `forkid` (block 1 cannot know its own hash).
+has no transactions; its `block_id` is the chain identity.
 
 An element name is not an identity: every chain of Cu has it, so a transfer
 signed on one Cu chain would be valid on another one (same body, same `txid`,
@@ -141,7 +152,7 @@ An implementation by another team is compatible if these vectors match.
 
 ## Why 10⁻⁹ and not 10⁻³
 
-Milli-units are enough for coordinates (`GEOM_VERSION = 4` canonicalises them
+Milli-units are enough for coordinates (`GEOM_VERSION_V301 = 7` canonicalises them
 to 1e-3 Å), but forces are of order `10⁻³` eV/Å and the gap is `10⁻²` eV: at a
 10⁻³ scale the values `0.0004` and `0.0006` would both become `0`, while the
 force tolerance is `0.02` eV/Å. Nano-units keep every significant digit (an
@@ -178,7 +189,7 @@ Sizes: one hybrid address spent costs ~5.2 KB on the wire; a transaction may
 carry at most 8 such addresses, which stays inside the 512 KiB limit of one
 tx-*.json.
 
-## UTXO commitment and snapshots (v30)
+## UTXO commitment and snapshots
 
 The header carries `utxo_root`: the root of a binary Patricia trie over the
 unspent set AFTER the block. A key and a value are
@@ -242,23 +253,26 @@ Automatic adoption is deliberately not implemented.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 30, `TX_VERSION` = 8, `GEOM_VERSION` = 5. The version is part of every hash, so blocks written under
-another version do not validate. The history of the changes is in
-[PROTOCOL_CHANGELOG.md](PROTOCOL_CHANGELOG.md).
+Current wire constants: `BLOCK_VERSION` = 30, `TX_VERSION` = 8,
+`GEOM_VERSION` = 5 (genesis), `GEOM_VERSION_V301` = 7 (template blocks),
+`TEMPLATE_VERSION` = 1. A version is part of every hash, so blocks written
+under another version do not validate.
 
-- `GEOM_VERSION = 5`: as 4 (a cluster is grown from the seed with covalent radii
-  and species-aware hosts; a same-species atom with no partner yet is placed at
-  a van der Waals distance), plus jittered bond lengths for homonuclear clusters - the first bond by
-  ±3 %, the two bonds to two bonded hosts by 3-7 % relative to the host-host
-  distance. A homonuclear trimer is therefore always scalene: the exact
-  equilateral Cu3 was Jahn-Teller degenerate (alpha gap -0.034 eV) and took
-  100-200 OT steps. Coordinates are canonicalised to 10⁻³ Å by truncation.
+- Block 1 is the consensus genesis: plain header, fixed `GENESIS_NONCE`/
+  `GENESIS_TIME`, no DFT, no state file and no coinbase; its `geom_version` is 5.
+- Every block from seq 2 is a template block: the header adds `template_hash`,
+  `base`, `worker_address`; `geom_version` is 7. The cluster is grown from the
+  template seed with covalent radii and species-aware hosts; bond lengths of
+  homonuclear clusters are jittered (first bond ±3 %, two bonds to two bonded
+  hosts 3-7 % from the host-host distance) so a homonuclear trimer is always
+  scalene. Coordinates are canonicalised to 10⁻³ Å by truncation; the header
+  `atom_diameter` is derived from the draw (`draw_diameter`).
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,
   `dftd3_type: "DFTD3(BJ)"`, `dftd3_reference: "PBE"` and
   `dftd3_r_cutoff: 15.0`. The `dftd3.dat` parameter file must be in
-  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of v29.
+  `CP2K_DATA_DIR`; a node that cannot run this profile is not a peer of the network.
 - A new JSON field automatically enters the hash: `Wire` walks the whole
   object, so a field cannot be forgotten in the schema. That is why the header
   is checked for unknown fields.
@@ -311,15 +325,15 @@ size (state size, geometry, `nao`, forces) uses the block's own `n`; `dim` stays
 a function of height, so a `+1` block at a 2D height may simply not fit its cell.
 Blocks with `n != expected` do not enter the epoch measurement.
 
-### 4. Isolated atom energy in block 1
+### 4. Isolated atom energy in the first computed block
 
-Block 1 carries `e_isolated_atom: {element: eV}` in `dft.json` - one CP2K run
-per element of the composition (Cu, Fe; Al and O for Al2O3). The first task is
-composite: the master sends the element list with the geometry, the worker
-runs each isolated atom and submits the map, the master compares it with its
-own start-up runs within the energy tolerance before writing the block. Later
-blocks take `E_binding` from block 1, so the value lives in the chain, not in a
-node-local cache. The map must match the composition, and
+The first computed block (seq 2) carries `e_isolated_atom: {element: eV}` in
+`dft.json` - one reference value per element of the composition (Cu, Fe; Al
+and O for Al2O3). The master computes the references at start-up and sends
+the map with the template physics; the worker echoes it with its result and
+the master compares it with its own references within the energy tolerance
+before writing the block. Later blocks take `E_binding` from the first
+computed block, so the value lives in the chain, not in a node-local cache. The map must match the composition, and
 `e_binding_per_atom_ev` must follow from it and `energy_ev` - both are checked
 without CP2K.
 
@@ -331,8 +345,8 @@ entry is a startup error, not a parity guess.
 ## Chain identity
 
 A chain of Cu and another chain of Cu are two different chains. The element name
-is not an identity: two independent chains of one element would produce the same
-`txid` for their genesis coinbases and accept each other's signed transfers.
+is not an identity: two independent chains of one element would otherwise
+accept each other's signed transfers.
 
 ### 1. The identity of a chain
 
@@ -353,9 +367,8 @@ neither defends the chain nor earns a reorg), see ARCHITECTURE.md (fork choice).
 
 Every body carries the identity as `forkid` (64 hex), so it is part of `txid`
 and of the signature. Every transaction of a block must carry that block's id;
-a missing or foreign id makes the block invalid. The genesis coinbase is the
-one exception: it cannot know the hash, so it carries none; every other
-coinbase is unsigned and `write_block` fills its id in.
+a missing or foreign id makes the block invalid. The genesis has no transactions; every
+coinbase is unsigned and `write_block` fills its `forkid` in.
 
 ### 3. Domains
 
@@ -397,7 +410,7 @@ locked.
 
 ## The isolated-atom reference state
 
-Block 1's `e_isolated_atom` is the neutral atom in its ground state. The
+The first computed block's `e_isolated_atom` is the neutral atom in its ground state. The
 multiplicity is the tabulated 2S+1 (`core/elements.py`), not the parity of
 the valence electron count, and the run's charge is 0 whatever the chain's
 charge is. An electron-parity guess is wrong: an even count gets a closed shell

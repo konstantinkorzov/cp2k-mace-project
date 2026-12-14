@@ -1,11 +1,11 @@
 # src/worker - independent worker
 
-Entry point: `python3 src/worker/worker.py --name worker1 --reward-address dft1...
---master http://HOST:8000` (several `--master` allowed). The worker needs only a
-payable address: it opens no wallet and asks no password. The registration
-proves its NODE key (the transport identity), not the address key - exactly like
-a mining pool that pays the address it is given. The legacy `--wallet` path
-(with `WORKER_PASSWORD`) still proves ownership of the address.
+Entry point: `python3 src/worker/template_worker.py --name worker1
+--reward-address dft1... --master http://HOST:8000` (several `--master`
+allowed). The worker needs only a payable address: it opens no wallet and asks
+no password. The registration proves its NODE key (the transport identity), not
+the address key. A wallet mode (`--wallet` with `WORKER_PASSWORD`) proves
+ownership of the payout address.
 
 Worker-local settings live in `src/worker.json` (`--config` for another file):
 CP2K command, MPI/OMP, print level, SCF limit, timeouts, data directory and
@@ -13,16 +13,14 @@ the results directory. The worker NEVER reads the master's `config.json`, and
 the master never reads `worker.json`; env (`CP2K_CMD`, `WORKER_*`) wins over
 the file.
 
-- `worker.py` - polls masters in a circle, computes the issued geometry, submits
-  the state and the result. It is the only side that distrusts the master: the
-  numbers are recomputed by the master anyway.
-- `worker_stub.py` - a stub that "submits a deliberately wrong result", used to
-  test acceptance.
+- `template_worker.py` - asks masters for a template, computes the draw, uploads
+  the state and submits the result; a persistent outbox lets it deliver the same
+  result to another master without recomputation. The master still recomputes
+  the numbers from the state.
 
-The worker neither creates nor changes the geometry: it comes in the task (the
-`prev_id`/`nonce` pair), and `cp2k_runner` lives in the `src/` root and is
-shared with the master - otherwise the numbers would not reproduce on
-acceptance.
+The worker neither creates nor changes the geometry: it is the draw of the
+template seed, and the shared `cp2k`/`cp2k_verify` modules reproduce it on the
+master.
 
 Before uploading, the worker repeats the master's 3-step stationarity check
 locally (`cp2k_verify.verify_state_from_wfn`); on failure it continues the SCF

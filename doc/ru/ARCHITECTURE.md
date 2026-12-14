@@ -9,8 +9,7 @@
 core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- точки входа
 ```
 
-Проверяется `test/test_imports.py` (нет циклов, нет импортов старых
-верхнеуровневых модулей). FastAPI-край живёт внутри мастер-слоя —
+Проверяется `test/test_imports.py` (нет циклов, нет фасадов верхнего уровня). FastAPI-край живёт внутри мастер-слоя —
 `dftnet/master/http/`: пакет импортируется без `src/master` в `sys.path`, и
 только этот каталог импортирует `fastapi`.
 
@@ -22,7 +21,6 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Константы консенсуса, стадии, размеры, размер state | `dftnet/protocol/consensus.py` |
 | Правила заголовка блока | `dftnet/protocol/block.py` |
 | Транзакции, политики, комиссии, HTLC | `dftnet/protocol/tx.py` |
-| Геометрия по seed | `dftnet/protocol/geometry.py` |
 | Ed25519, гибридные адреса, id ключей | `dftnet/protocol/crypto.py` |
 | Zip блоков, защищённое чтение, лимиты | `dftnet/chain/store.py` |
 | Запись блока, откат, балансы | `dftnet/chain/blocks.py` |
@@ -54,7 +52,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Рисование шаблона (геометрия, виды) | `dftnet/protocol/geometry_v301.py` |
 | Загруженные state-файлы | `dftnet/master/states.py` |
 | Сборка и запись блока | `dftnet/master/blocks.py` |
-| Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |
+| Помощники приёмки (мультиплетность, виды, вердикт) | `dftnet/master/acceptance.py` |
 | Проверка state-файла: пересчёт мастером, привязка геометрии, nao, вердикт | `dftnet/master/verification.py` |
 | HTTP-роуты, сборка | `src/master/main.py` (сокращается) |
 | Стартовые проверки и отчёт (заряд, химия, сборка, кошелёк, цепь) | `src/master/startup.py` (`StartupContext`) |
@@ -105,15 +103,15 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 Одна строка — одно событие, из `dftnet/core/log.py`:
 
 ```
-log.event("[Master] OK ready result ...", event="submit.accept",
-          worker=w_id, task=sid)
+log.event("[Master] template result queued ...", event="template.result",
+          worker=w_id, template=template_hash)
 ```
 
 По умолчанию печатается человекочитаемая фраза.
 `CP2K_LOG_JSON=1` превращает каждую строку в один NDJSON-объект (`ts`, `level`,
 `event`, `code`, поля, `msg`), так что длинный прогон грепают и считают, а не
 читают; `CP2K_LOG_LEVEL=warn` убирает info-строки. Имена событий — стабильные
-точечные идентификаторы (`submit.accept`, `reorg.switched`, `task.issued`,
+точечные идентификаторы (`template.result`, `block.written`, `reorg.switched`,
 `mempool.trimmed`): поиск по логу — запрос, а не догадка. Лог не бросает
 исключений: сбойное поле деградирует в `str()`, сбойный поток игнорируется.
 
@@ -126,10 +124,9 @@ log.event("[Master] OK ready result ...", event="submit.accept",
 именно отсюда: проглоченный `NameError` отключал лимит регистраций на IP, а
 пропавший `getattr` ломал `sync.reorg_locked`.
 
-Миграция идёт по частям: решающие модули (submit, blocks, sync, tasks, mempool,
-blobs, frames, policy, роуты) переведены; отчётный вывод CLI (`wallet`,
-`master-cli`, баннеры `worker`) остаётся `print()` сознательно — это UI, а не
-событие.
+Решающие модули (templates, blocks, sync, mempool, blobs, frames, policy и роуты)
+пишут события; отчётный вывод CLI (`wallet`, `master-cli`, баннеры `worker`)
+остаётся `print()` сознательно — это UI, а не событие.
 
 ## Ratchet архитектуры
 

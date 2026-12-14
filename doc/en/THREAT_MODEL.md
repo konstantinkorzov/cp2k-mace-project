@@ -19,7 +19,7 @@ Russian version: [ru/THREAT_MODEL.md](../ru/THREAT_MODEL.md).
 
 | Boundary | Who is on the other side | What we assume |
 |---|---|---|
-| worker -> master (`/get-task`, `/submit-*`) | untrusted client with a key | it lies about numbers, replays, uploads garbage, withdraws and re-sends |
+| worker -> master (`/get-template`, `/submit-template-result`, `/submit-state`) | untrusted client with a key | it lies about numbers, replays, uploads garbage, withdraws and re-sends |
 | peer -> master (`/chain/*`, `/chain/announce`) | untrusted node | it announces a longer chain, serves broken blocks, redirects, sends zip bombs |
 | master -> peer (outbound sync, gossip) | untrusted node address | an address from gossip points at cloud metadata, localhost services, admin API |
 | panel/CLI -> master (`/admin/*`) | operator, sometimes over a LAN | the token can leak; a loopback proxy must not be treated as local |
@@ -39,7 +39,7 @@ The code is only as trustworthy as what `pip` puts into the image and into CI.
    drift between two builds of one commit; `test/test_locks.py` keeps the
    locks and the pins in agreement. Bump deliberately: change the pin, `make test`, `make audit-deps`,
    and if the package can move numbers (numpy, MACE, torch) record it in
-   `doc/en/PROTOCOL_CHANGELOG.md`.
+   `doc/en/CONSENSUS.md`.
 2. **torch is pinned in the Dockerfile** (`TORCH_VERSION`), not in a requirements
    file: its CUDA wheel comes from `download.pytorch.org`, and swapping the build
    changes the arithmetic behind every energy in the ledger.
@@ -63,15 +63,17 @@ Each invariant has an owner module and a check; a violation is a finding.
 
 1. **Numbers come from the master.** E/forces/gap/mag/props are taken from the
    master's own CP2K run from the submitted state; the worker's numbers are
-   telemetry (log only). Owner: `master.acceptance`, `master.submit`.
+   telemetry (log only). Owner: `master.acceptance`, `master.verification`.
 2. **Geometry is issued, not chosen.** The master builds coordinates from
-   `seed(prev_id, nonce)`; the worker must return them unchanged (tolerance 1e-6).
-   Owner: `master.geometry`, `acceptance.recompute_mismatch`.
+   the template draw (`template_hash` -> seed -> geometry/species); the worker must
+   return them unchanged (tolerance 1e-6). Owner: `protocol.geometry_v301`,
+   `master.templates`, `chain.verify`.
 3. **A block is written before a frame, and a blob is "used" only by an accepted
    block.** Otherwise free disk without history, or public file sharing.
-   Owner: `master.blocks`, `master.blobs`, `master.submit`.
-4. **One work unit is paid once.** Dedup by `(prev_id, nonce)` and by `struct_id`
-   happens before geometry generation. Owner: `state.ready_*`, `master.acceptance`.
+   Owner: `master.blocks`, `master.blobs`.
+4. **One work unit is paid once.** Dedup by template hash and by the structure
+   fingerprint happens before CP2K. Owner: `master.templates`, `master.result_accept_problems`,
+   `protocol.fingerprint`.
 5. **Every acceptance attempt is charged** (worker, IP, node windows, new-key
    pool), and the charge happens after cheap checks but before CP2K.
    Owner: `master.quotas`, `master.state_quota`, `master.policy`.
@@ -102,17 +104,17 @@ Each invariant has an owner module and a check; a violation is a finding.
 
 | Surface | Threats | Mitigation | Test / ID |
 |---|---|---|---|
-| `/submit-result` | lying numbers, geometry drift, replay, cheap replacement | master rerun, issued geometry, dedup before generation | `attack_suite`, `test_zero_trust` (ready/lease groups), T-1..T-8 |
-| `/submit-state` | chunked body without length, oversized state, quota burn | quota charged before first byte, `.part` + sha rename | `attack_suite` (quota, size), T-9 |
+| `/submit-template-result` | lying numbers, geometry/template drift, replay, cheap replacement | master rerun from the state, template hash and draw check, base window, novelty before CP2K | `attack_suite`, `test_v301_service`, `test_v301_templates`, T-1..T-8 |
+| `/submit-state` | chunked body without length, oversized state, quota burn | quota charged before first byte, `.part` + sha rename, state size from the largest open template | `test_v301_route`, `test_v301_assembly`, T-9 |
 | gossip with our own address | a peer returns our own address (public, LAN, loopback); the node pings and syncs with itself, wasting a peer slot and a wake | the candidate is refused by the transport key of the signed `/secure/hello`, not by the URL; a one-time sweep removes it from peers.json / the worker's list | `test_self_address`, `test_peer_exchange` |
 | `/tx/submit`, `/tx/mempool`, `/tx/by-id`, mempool, tx sync | free fees, mempool flooding, replacement below fee, a peer injecting through gossip or pull | shape check, UTXO view, replacement/eviction rules; a gossiped or pulled tx is revalidated by the same route, dedup by txid (no loops), fan-out/queue/timeout caps, retry only for busy/429; a pulled body must hash to the id we asked for; pull cycle capped (8 peers, 64 bodies, refused ids remembered); `MASTER_TX_GOSSIP=0` / `MASTER_TX_PULL=0` disable | `mempool_policy` group, `test_tx_gossip`, `test_tx_pull`, T-10 |
 | peer block | broken zip, zip bomb, foreign chemistry, tinted dft.json | guards before blob/DFT, recompute, all observables compared | `audit17/19`, `peer_budget`, T-11..T-14 |
-| catch-up / `/chain/push` | forged block written without hashes/transactions, a 1-byte POST pausing tasks, a structural lie freezing task issuing | `verify_block` on the structural path, CP2K deferred only; pause set after acceptance, bounded; push state is a private temp file published only after acceptance; a PROVEN unverifiable block rolls the unverified tail back to the last CP2K-verified head; a newborn chain (<= 64 blocks) or a stale one (no block for 6 h, peer longer by more than the window) is rolled back to join a longer chain only after the peer proved a structural prefix (1 / 8 blocks) | `audit_20261208` (C-1, H-1), `audit_20261209` (H-02, H-03) |
+| catch-up / `/chain/push` | forged block written without hashes/transactions, a 1-byte POST pausing template offers, a structural lie freezing template issuing | `verify_block` on the structural path, CP2K deferred only; pause set after acceptance, bounded; push state is a private temp file published only after acceptance; a PROVEN unverifiable block rolls the unverified tail back to the last CP2K-verified head; a newborn chain (<= 64 blocks) or a stale one (no block for 6 h, peer longer by more than the window) is rolled back to join a longer chain only after the peer proved a structural prefix (1 / 8 blocks) | `audit_20261208` (C-1, H-1), `audit_20261209` (H-02, H-03) |
 | branch claims (`/chain/header`, announce) | fake heavy branch with a claimed `n³`, equal-height churn | ranking by verified work only, deep pass before apply, ties first-seen | `forks` group (9.1), T-15 |
 | `/utxo/snapshot`, `/utxo/proof` | forged set, tampered leaf/root/path, response amplification, installing an unverified snapshot | root rebuilt against the header, server self-check, the INDEX is the fast path (files only as fallback), proof entry taken from the set the root accepts, 60 s cache + actual serialized byte budget, install only with a verified head or `--trust` | `utxo_commit` group, `audit_20261208` (H-2), `audit_20261209` (H-01, M-01, L-01) |
 | `/chain/announce`, reorg | reorg spam, endless fork search, rollback without data | single-flight sync, bounded search, precheck before rollback | `reorg`, `sync`, T-15, T-16 |
 | gossip / `/admin/peers` | SSRF to metadata or localhost, admin path | `netpolicy.url_allowed`, signed `/secure/hello` | `audit10 M6`, `audit15`, T-17 |
-| `/register-*` | free worker_ids, Sybil keys, registration flood, one address filling the registry, a claimed payout address | nonce signature (the node key, or the address key in the legacy wallet mode), per-IP window, new-key quotas; a pool-style claim may name any payable address - the reward goes there, so a wrong address costs the worker, not the master; a live worker is (address, node key from the envelope), so one address may run several workers but not more than `max_workers_per_address` | `registration_guard`, `worker_registry`, T-18 |
+| `/register-*` | free worker_ids, Sybil keys, registration flood, one address filling the registry, a claimed payout address | nonce signature (the node key, or the address key in wallet mode), per-IP window, new-key quotas; a pool-style claim may name any payable address - the reward goes there, so a wrong address costs the worker, not the master; a live worker is (address, node key from the envelope), so one address may run several workers but not more than `max_workers_per_address` | `registration_guard`, `worker_registry`, T-18 |
 | `/admin/*` | remote config change, pause, key exfiltration | loopback or `X-Admin-Token`, header only | `guards`, `test_zero_trust` (F9), T-19 |
 | transport | plaintext on 0.0.0.0, replay across chains, a wallet change posing as node substitution | refusal to start without encryption, AAD binds method/path/from/to/ts, `forkid` in txid/signature; the node key is separate from wallets, so TOFU pins the node, not a wallet | `test_secure`, `node_identity`, T-20 |
 | dependencies, image build | hijacked or unpinned package, silent rebuild, CVE in a transitive dep | exact pins, digest-pinned base image, `pip-audit` gate | `make audit-deps`, CI `Dependency audit` |

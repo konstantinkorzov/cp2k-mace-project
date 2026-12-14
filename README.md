@@ -136,7 +136,7 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
    `peers` lists other masters, an **automatic chain sync** starts right after the
    server is up:
    the master downloads and verifies the blocks it does not have. While it runs,
-   the master issues no tasks and answers a submitted result with "busy": the
+   the master offers no templates and answers a submitted result with "busy": the
    work is not lost (the worker retries or carries it to another master), but
    it is credited only after the sync. On a clean machine with no peers there
    is nothing to sync - the chain starts with the first accepted calculation.
@@ -147,10 +147,10 @@ Stop/restart only the panel: `./panel.sh stop`, `./panel.sh start`,
 
 6. **Worker** tab -> "Start the worker": the panel passes every known master address and the worker pings them itself. If the master is
    still synchronising, the worker loses nothing: it retries and gets "busy",
-   but tasks start only on a ready master - wait for yours or point the worker
+   but templates start only on a ready master - wait for yours or point the worker
    at an already synced one.
 
-7. From there it runs by itself: the worker takes a task from the master (the
+7. From there it runs by itself: the worker takes a template from the master (the
    substance and the number of atoms are set by that master's chain - on a fresh
    Cu chain it is a two-atom cluster, but that is not a rule), computes it and
    sends the density file back; the master verifies it with its own CP2K in 3 SCF
@@ -195,7 +195,7 @@ One page, four tabs; everything is done with the mouse, no Linux knowledge neede
 | Tab | What it does |
 |---|---|
 | **Master** | Start/stop; `Element` (copper - Cu - by default); `Port` - empty means auto (a free one from 8000), or explicit; the results directory is chosen by the code (`results`); **one master at a time** - while it runs, Element, Port and Settings are locked; stop the master to change them; **asks for a reward address (`dft1...`) on start** and passes it to the master (`--reward-address`); no wallet and no password; queue, chain height, peers (add/remove), the **reward address** this master pays itself to, "Settings" (`src/config.json`); **block verification strip** - the share of the chain this node has checked with CP2K, drawn in block order: one cell per slice, so a verified tip fills the last cell and an unchecked stretch stays empty. |
-| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); the master list (panel + peers) with a **paperclip**: the pinned master is asked for work first and the others only when it has no task - by default the pin sits on the master at `127.0.0.1` (the worker usually runs next to it); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. The card shows the worker's reward address and **the element (system) it is computing right now** with the task id - the worker writes it in its own status file (`logs/workers/status/<pid>.json`), since a worker has no port to ask; while it waits for work the card says so and keeps the last element. |
+| **Worker** | Start/stop; the name is a process label; **asks for a reward address on start** and passes it to the worker (`--reward-address`); the master list (panel + peers) with a **paperclip**: the pinned master is asked for a template first and the others only when it has none - by default the pin sits on the master at `127.0.0.1` (the worker usually runs next to it); "verbose CP2K log" checkbox (this run only); live SCF log and CP2K log. The card shows the worker's reward address and **the element (system) it is computing right now** with the template id - the worker writes it in its own status file (`logs/workers/status/<pid>.json`), since a worker has no port to ask; while it waits for work the card says so and keeps the last element. |
 | **MACE** | Runs `mace_pipeline/run_mace.py` and shows its log. |
 | **Wallet** | A wallet is a separate entity for holding and spending coins; **the master and the worker do not use it** (they need only a reward address). **The panel creates nothing by itself:** the list is empty by default and a wallet appears via the "Create" button (name + password). The name identifies it, the password unlocks it; **the password may be shared by several wallets**. **"System (element)"** is a separate chain, like a separate metal: Cu and Fe have their own coins, UTXO and height; coins of one chain are not spent in another. Click a tx for details; send to **all known masters**; **"+ address"**. An address (or its copy icon) goes to the clipboard with a toast. **The wallet does not need the master on its own host:** it asks every master it knows (`peers` from `src/config.json`, the panel's address book, and the addresses any reachable master reports through the public `/peers` and `/get_masters`), merges their mempools - bodies are fetched by id (`/tx/by-id`, `full=1` is loopback-only) and cached in `results/.wallet/mempool.json` - and broadcasts a transfer to all of them. The chain itself is kept fresh in `results/.wallet/chain/<system>`: local blocks are hardlinked in, the tail is fetched from a reachable master, so balances and UTXO do not depend on the local master either. |
 
@@ -215,7 +215,7 @@ pulls **before** it stops anything: a dirty or diverged tree is a refusal and th
 node keeps running. The pull is done as the repository owner (`setpriv`), so new
 files are not left root-owned. Log: `logs/update.log`.
 
-The button itself is part of the panel code: a panel older than this commit has
+The button itself is part of the panel code: a build without this feature has
 none, and the check only fills the header of a running build. So the FIRST
 update is always manual on every host - `git pull && ./panel.sh restart` (the
 panel's `logs/panel.log` then shows `[update] local ... remote ... behind N`, or
@@ -268,12 +268,12 @@ flowchart LR
     B --> D["MACE dataset"]
 ```
 
-In short: the **master** builds the task geometry - only from `seed` - and hands the
-worker ready coordinates. The worker computes exactly that structure to convergence,
-but sends a density file (`-RESTART.wfn`) instead of numbers. The master first
-**cheaply compares the geometry with the issued one** (no DFT), then runs its own CP2K
-from that density and requires the SCF to converge within 3 steps - only then the state
-is stationary, and E/forces/gap/dipole are taken from the master's run.
+In short: the **master** issues a template whose hash determines the structure; the
+worker checks the template hash and payout, computes the draw to convergence and
+sends a density file (`-RESTART.wfn`) instead of numbers. The master checks the
+template hash, base window and draw (no DFT), then runs its own CP2K from that density
+and the template geometry and requires the SCF to converge within 3 steps - only then
+the state is stationary, and E/forces/gap/dipole are taken from the master's run.
 Before uploading, the worker repeats that 3-step check locally: if the state is
 not stationary, it continues the SCF **from the same state** with `eps_scf/10`
 and `max_scf` doubled (one retry), and only then submits. A run that reaches
@@ -288,7 +288,7 @@ Details: [whitepaper](doc/en/WHITEPAPER.md).
 ## Parameter reference
 
 Everything that can be configured: launch arguments, `config.json`, environment
-variables, CLI and API. If you only change the element and the number of tasks,
+variables, CLI and API. If you only change the element and the size policy,
 `config.json` or the panel is enough.
 
 ### run.sh
@@ -307,8 +307,9 @@ variables, CLI and API. If you only change the element and the number of tasks,
 
 With `-d` the container starts the panel and every role that has a **reward
 address**: `MASTER_REWARD_ADDRESS` and `WORKER_REWARD_ADDRESS` (no wallet, no
-password). The old wallet path is kept for compatibility:
-`MASTER_WALLET`/`MASTER_PASSWORD` and `WORKER_WALLET`/`WORKER_PASSWORD`.
+password). A role may instead use a wallet through
+`MASTER_WALLET`/`MASTER_PASSWORD` and `WORKER_WALLET`/`WORKER_PASSWORD`;
+its latest key address becomes the payout address.
 The panel's Node dependencies are baked into the image, so no `npm install` or
 network is needed at start. `WORKER_MASTERS` defaults to
 `http://127.0.0.1:8000` inside the container; on a separate worker server use
@@ -331,8 +332,8 @@ python3 src/master/main.py --port 8000 --reward-address dft1... \
 |---|---|---|
 | `--port` | `port` from `config.json`, else 8000 | HTTP API port |
 | `--reward-address` / `MASTER_REWARD_ADDRESS` | - | **default mode**: a dft1... address that receives the master's coinbase share; no wallet is opened, no password is asked |
-| `--wallet` / `MASTER_WALLET` (legacy) | - | old way: a wallet name; its latest address becomes the reward address |
-| `MASTER_PASSWORD` | console prompt | wallet password - legacy mode only |
+| `--wallet` / `MASTER_WALLET` | - | optional wallet mode: a wallet name; its latest address becomes the reward address |
+| `MASTER_PASSWORD` | console prompt | wallet password - wallet mode only |
 | `--peer URL` (repeatable) / `MASTER_PEERS` | empty | other masters to sync with |
 | `--results-dir` / `MASTER_RESULTS_DIR` | `results` | chain, wallets and logs directory |
 | `--wallet-dir` | `<results>/wallets` | wallet files; a second master started from the CLI in another directory points it at the first one's store, so both use the same wallets (the panel itself runs one master at a time) |
@@ -374,8 +375,8 @@ python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
 |---|---|---|
 | `--name` | generated | process label for logs and the panel |
 | `--reward-address` / `WORKER_REWARD_ADDRESS` | - | **default mode**: the dft1... address the block reward goes to; no wallet |
-| `--wallet` / `WORKER_WALLET` (legacy) | - | old way: a wallet with the address keys; registration proved ownership |
-| `WORKER_PASSWORD` | console prompt | wallet password - legacy mode only |
+| `--wallet` / `WORKER_WALLET` | - | optional wallet mode: a wallet with the address keys; registration proves ownership of the address |
+| `WORKER_PASSWORD` | console prompt | wallet password - wallet mode only |
 | `--master URL` (repeatable) / `WORKER_MASTERS` | `http://<server>:<port>` | masters; the first one is primary |
 | `--server` / `MASTER_HOST`, `--port` / `MASTER_PORT` | `host.docker.internal`, `8000` | primary master address when `--master` is not given |
 | `--verbose` / `--no-verbose` | as passed by the master | print SCF steps for this worker run |
@@ -383,10 +384,11 @@ python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
 The worker **does not listen on a port**: it is a client. Once a minute it asks the
 masters for the addresses of other masters (a fallback for a busy primary).
 
-**What the worker takes from the master and what is its own.** The physics of the task
-comes from the master: element, potential, composition, charge, multiplicity and the
-whole CP2K profile (`cutoff`, `rel_cutoff`, `eps_scf`, `eps_default`, `max_scf`, cell,
-solver) arrive in the task, and the worker computes with exactly those numbers -
+**What the worker takes from the master and what is its own.** The physics of the
+template comes from the master: element, potential, composition, charge,
+multiplicity and the whole CP2K profile (`cutoff`, `rel_cutoff`, `eps_scf`,
+`eps_default`, `max_scf`, cell, solver) arrive with the template, and the worker
+computes with exactly those numbers -
 otherwise the submitted density would not be stationary on the master's grid and the
 SCF would not converge within `RESTART_VERIFY_SCF` steps. The worker owns the
 execution: `cp2k_cmd` (`CP2K_CMD`), the timeout and the SCF step limit
@@ -398,93 +400,72 @@ profile), but they let a slowly converging system finish.
 
 Profile values are not pasted into the `.inp` as text: numbers are parsed and printed
 again, keywords are checked against `[A-Za-z0-9_]`. A line like `400\n&END MGRID ...`
-sent by a master becomes a task error, not an extra CP2K section. Atom species are
-checked against the potential catalogue, and a mismatch with `n_atoms` is a task error
-(otherwise a different system would be computed: one element for all atoms).
+sent by a master becomes a template error, not an extra CP2K section. Atom species
+are checked against the potential catalogue, and a mismatch with `n_atoms` is
+refused by the worker (otherwise a different system would be computed).
 
 **The worker uses ANY master from the list.** `--master` (repeated) or
-`WORKER_MASTERS` is not "primary + fallback" but a pool: the worker takes a task from
-anyone who offers one (`_fetch_task` cycles through the list, each master has its own
-`worker_id`/`session`). If the master rejects the computed work - busy syncing,
-unreachable, the task was withdrawn, or no block was assembled (`noblock`) - the
-worker automatically carries the result to another master from the list
-(`deliver_result`, the ready path bound to `prev_id/nonce`). A heartbeat goes to every
-master it has a session with.
+`WORKER_MASTERS` is a pool: the worker asks masters in order for a template and
+each master has its own `worker_id`/`session`. A finished result goes into a
+persistent local outbox; if the answering master is busy, unreachable or
+refuses it for a transient chain reason, the worker offers the same result to
+the next master without recomputing CP2K. The state file stays local and is
+uploaded per master (each master has its own ticket and session), so a master
+that never saw the file is never asked for a verdict. A heartbeat goes to every
+master the worker has a session with.
 
-**Heartbeat and task return.** The worker sends `GET /heartbeat` every 30 s, including
-while CP2K runs. The master considers the worker lost after
-`WORKER_LEASE_SEC = 180` s of silence and immediately returns its task to the queue;
-`task_timeout_sec` is a hard safeguard. After 30 minutes of silence the
-worker record is removed entirely. If the master is restarted, the worker gets `400`
-from `/get-template` and registers again automatically.
+**Heartbeat and worker record.** The worker sends `GET /heartbeat` every 30 s,
+including while CP2K runs. Silent worker records are the first evicted when the
+registry is full; after 30 minutes of silence the record is removed entirely
+(`WORKER_FORGET_SEC = 1800`). If a master restarted and refused the session, the
+worker gets `auth` on the next request and registers again automatically.
 
 **Worker registration with key proof.** The master issues a one-time nonce
-(`GET /register-challenge`); the worker signs `cp2k-mace-register:<nonce>` with its key
-and sends the signature. Without it registration fails (`403`); the old
-`GET /register-worker` is closed (`410`).
+(`GET /register-challenge`); the worker signs `cp2k-mace-register:<nonce>` with
+its key and sends the signature. Without it registration fails (`403`).
 
 **Worker session.** Registration returns `session` - the only credential:
-`worker_id` is public (`/queue-status`, blocks), so `/get-template`, `/heartbeat` and
-`/submit-template-result` answer `403` without it. Only `sha256(session)` is kept in the master
-memory. A worker may hold up to `WORKER_SESSION_MAX = 4` live sessions - one per master
-it takes work from (for example when it carries a `ready` result to another master).
+`worker_id` is public (`/queue-status`, blocks), so `/get-template`, `/heartbeat`
+and `/submit-template-result` answer `403` without it. Only `sha256(session)` is
+kept in the master memory. A worker may hold up to `WORKER_SESSION_MAX = 4`
+live sessions - one per master it talks to.
 
-**Registration limits.** A cap of `MAX_REGISTERED_WORKERS = 200` records (silent ones
-are evicted first, then the oldest keyless ones; their tasks return to the queue) and
-`REG_LIMIT_PER_IP = 60` registration requests per minute per IP. Registration is the
-right to DFT runs paid by the master, so it cannot be filled for free.
+**Registration limits.** A cap of `MAX_REGISTERED_WORKERS = 200` records and
+`REG_LIMIT_PER_IP = 60` registration requests per minute per IP. Registration is
+the right to receive templates and DFT work from the master, so it cannot be
+filled for free.
 
-**Several workers on one wallet.** A live worker is identified by the payout address
-*and* the node key its encrypted envelope proves, so one wallet may run several workers
-(a many-core machine, a small cluster): each gets its own `worker_id`, session and task,
-while every reward still goes to that one address. A restart of one worker keeps its node
-key and reconnects to its own record (its dead task returns to the queue) instead of
-taking a second slot. The worker name *is* the node identity (`node/worker-<name>.json`);
-the panel assigns and reuses a stable name, and a CLI run wants an explicit `--name` -
-with a random name every start is a new worker. The number of workers per wallet is capped by
-`max_workers_per_address = 8` (`0` - no cap); `max_registered_workers` still bounds the
-whole node.
+**Several workers on one wallet.** A live worker is identified by the payout
+address *and* the node key its encrypted envelope proves, so one wallet may run
+several workers (a many-core machine, a small cluster): each gets its own
+`worker_id`, session and template, while every reward still goes to that one
+address. A restart of one worker keeps its node key and reconnects to its own
+record instead of taking a second slot. The worker name *is* the node identity
+(`node/worker-<name>.json`); the panel assigns and reuses a stable name, and a
+CLI run wants an explicit `--name` - with a random name every start is a new
+worker. The number of workers per wallet is capped by `max_workers_per_address = 8`
+(`0` - no cap); `max_registered_workers` still bounds the whole node.
 
 **`GET /work/height`** - a public status (element and chain height); it does not
-register the worker. Delivering a ready result to another master starts with a signed
-registration there.
+register a worker.
 
-**Tasks and seed.** `struct_id` contains the master run tag (`n2_t00000_<tag>`), so a
-restart never produces two blocks with the same task id. The geometry seed is
-`H(prev_id || nonce)`: it is defined by the chain head and goes into the block
-(`nonce`, `prev_id`), so the frame is reproducible and a head change
-invalidates tasks issued before it (the master answers `stale head` and returns the task).
-The queue is rebuilt with a surplus: extra tasks are a buffer against worker loss and
-are dropped when the size changes.
+**Templates and the draw.** A master hands out a job template: system,
+composition, `dim`, `n_atoms`, `nonce`, `base_id`, `worker_address` and
+`template_hash`. The template is unsigned; anyone may issue one and anyone may
+submit its result. The geometry is the draw of the template seed, so the worker
+does not choose or change the structure. A result is valid while its base is an
+ancestor of the including block and `seq(block) - seq(base) <= 10`
+(`TEMPLATE_WINDOW_BLOCKS`). The worker checks the template shape, hash and payout
+address before spending CP2K; a template that pays another address is refused as
+`bad_template`.
 
-**Who builds the geometry and when it is checked.** The master builds coordinates and
-atom species itself and puts them into the task. The worker computes exactly that.
-
-Geometry is only a function of `seed = H(prev_id || nonce)` and the system parameters
-(composition, diameter): no templates, no external structures. The submitted geometry
-is compared with the issued one (tolerance 1e-6 A, no CP2K) - substitution is caught
-before DFT. The block carries `geometry_policy: seed`, `geometry_verified: true`.
-
-**The ready path - work brought to another master.** A worker that computed a task may
-hand the ready result to any master in the network if its own master could not take it
-(busy syncing, restarted, task withdrawn). The request carries `prev_id` and `nonce`
-from the issued task, so the receiving master checks the frame by exactly the same
-rules as its own block: `prev_id` == its head, `n_atoms` by schedule,
-`geometry` == `Generate(seed(prev_id, nonce))`, `species` by composition, and
-E/forces/gap from its own run on the submitted wfn. If all matches, the block is
-written on its head and the reward goes to the address proven by the session. To the
-network such a block is indistinguishable from a normal one: there are no new consensus
-rules.
-
-Ready acceptance costs the master one CP2K run, so it is limited:
-`READY_QUOTA_PER_HOUR = 12` per worker and no repeated verification of the same
-`(prev_id, nonce)`. If the master accepts a new block during the run and its head
-moves, no block on the old head is assembled: the master answers `stale` and the frame
-does not enter the dataset. The worker checks the head via `/work/height` before
-registration and before the state upload, so masters on another head are skipped. The
-result is carried to a master whose `prev_id` still matches the issued task; there the
-frame is verified and goes into a block. When no master has that head, the retries
-stop.
+**Acceptance by any master.** A template result carries the template, geometry,
+species and `state_sha256`; any master may accept it without a local assignment. The
+master checks the template hash and payout, the base window, the draw, the size
+quota and novelty (fingerprint), then runs CP2K from the submitted state and
+takes E/forces/gap/mag only from its own run. Accepted results are queued and
+assembled into the next block; the coinbase pays the template's `worker_address`
+exactly `REWARD_VALUE` and the rest to the assembler.
 
 **Element catalogue - `src/elements.json`.** One file for everything: symbol, name,
 atom diameter (metallic bond length), GTH pseudopotential, valence and the **element
@@ -610,11 +591,12 @@ chain_index.rebuild('results/Cu')"`), and with a broken `index.db` the block lis
 assembled from files. The independent `utxo_set_files()` counts UTXO from files only, so
 an index error is visible.
 
-**Acceptance quotas.** A ready result from another master is a full CP2K run at the
-receiving node's expense, so the quota is threefold: `READY_QUOTA_PER_HOUR = 12` per
-worker, `READY_QUOTA_TOTAL_PER_HOUR = 60` per node and
-`READY_QUOTA_PER_IP_PER_HOUR = 24` per IP. Recreating the key (`worker_id`) does not
-help: the IP is remembered at registration.
+**Acceptance quotas.** A template result is a full CP2K run at the master's
+expense, so acceptance is quota-limited: `READY_QUOTA_PER_HOUR = 12` per worker,
+`READY_QUOTA_TOTAL_PER_HOUR = 60` per node and `READY_QUOTA_PER_IP_PER_HOUR = 24`
+per IP (the config keys keep the `READY_` prefix; the rule is the template
+acceptance quota). Recreating the key (`worker_id`) does not help: the IP is
+remembered at registration.
 
 Gossip: `MASTER_PEER_PING_INTERVAL` (60 s), `MASTER_PEER_ALIVE_SEC` (180),
 `MASTER_PEER_DEAD_AFTER` (3), `MASTER_PEER_MIN_ALIVE` (3),
@@ -675,7 +657,7 @@ A master that has blocks also **pushes** them to every peer that reports a lower
 height (`POST /chain/push`, inside the same encrypted envelope). The receiver
 checks the block like a pulled one (schema, `tx_root`, `utxo_root`, `dft_sha256`,
 geometry, transactions and UTXO) and applies it only if it extends its head; the
-CP2K result is checked by the lazy verifier, and the head gate holds tasks until
+CP2K result is checked by the lazy verifier, and the head gate holds template offers until
 then. The sender never writes on the peer.
 
 - The block travels with its state (`block.zip` + `state.wfn` in one zip): the
@@ -707,7 +689,7 @@ geometry from the seed, transactions, signatures and UTXO. No CP2K per block;
 the status lives in `results/<system>/dft_status.json` and is local policy, not
 consensus. UTXO is replayed from transactions, not taken from a random master.
 
-Before issuing tasks the master requires a **verified head**: a background lazy
+Before offering templates the master requires a **verified head**: a background lazy
 verifier fetches the head `.wfn`, runs the normal CP2K acceptance, then verifies
 history (recent blocks and random heights) with retry/rollback. It is a **pool,
 not a queue**: `cluster.limits.verify_max_concurrent` blocks are recomputed at
@@ -745,7 +727,7 @@ older than `resync_stale_sec` (6 h by default; `0` disables) and a peer of the
 same genesis is longer by more than the 64-block window, the node rejoins
 automatically: the peer proves a structural prefix (8 blocks), the old chain goes
 to `orphan/`, its transactions return to the mempool, and the node catches up the
-way a first sync does (structural blocks now, CP2K lazily - task issuing stays
+way a first sync does (structural blocks now, CP2K lazily - template issuing stays
 gated until the head is verified). A LIVE chain is never abandoned this way: it
 needs the ordinary reorg, which is paid for with verified work.
 
@@ -910,8 +892,7 @@ Therefore:
 
 - the worker uploads the file with a separate request `POST /submit-state`
   (`application/octet-stream`); the master writes it to disk in chunks and hashes it on
-  the fly; `/submit-template-result` carries only `state_sha256` (legacy inline base64 is
-  small states);
+  the fly; `/submit-template-result` carries only `state_sha256`;
 - the limit is not a constant but `consensus.max_state_bytes(n)` (~8*(32n)^2 bytes, at
   least 64 MB): it does not bother small clusters and rejects a large request before it
   eats memory;
@@ -988,14 +969,14 @@ bodies per cycle, 5 s timeout, 512 KB per body, one cycle at a time, a txid this
 refused is not asked for again for 10 min, a ping starts at most one pull every 5 s.
 Period `MASTER_TX_PULL_INTERVAL` (20 s); disable with `MASTER_TX_PULL=0`.
 
-**Request body limit.** JSON requests - 8 MB, `/submit-template-result` - 4 MB (the route's own cap; the old 12 MB inline path is gone)
-small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
-8/12 MB respectively. Exceeding gives `413` before JSON parsing; the body is buffered
+**Request body limit.** JSON requests - 8 MB, `/submit-template-result` - 4 MB
+(the route's own cap; the state is streamed via `/submit-state`), the transport
+envelope - 8/12 MB respectively. Exceeding gives `413`; the body is buffered
 only for paths that really read it.
 
-**Master rate limit.** Task issuance and result acceptance - at most once per 5 seconds
+**Master rate limit.** Template offers and result acceptance - at most once per 5 seconds
 per worker (`RATE_LIMIT_SEC`), otherwise `429` with `Retry-After`. An honest worker does
-not notice: a task takes minutes.
+not notice: a template run takes minutes.
 
 **CP2K build is a reproducibility label, not a gate.** The `Dockerfile` sets
 `CP2K_BUILD` (`image@sha256:...`); the string goes into every `header.json`
@@ -1029,8 +1010,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 | `peers` | addresses of other masters: `host:port` (`http://` is added) or a full URL |
 | `verbose_cp2k` | print SCF steps to the log (the worker may override with `--verbose/--no-verbose` or the checkbox) |
 | `cp2k_timeout_sec` | timeout of one CP2K run, seconds (default 1 h; enough for a dimer, raise it for tens of atoms) |
-| `task_timeout_sec` | hard bound on holding a task (2 h) - a safeguard; normally a task returns 3 minutes after the heartbeat is lost |
-| `dim_policy` | `auto` (default) / `3d` / `2d`: which subspace v30.1 job templates draw from. `auto` alternates 3D/2D by the block height (the v30 `DIM_CYCLE`) and falls back to 3D when a flat cluster does not fit the CP2K cell; `2d` falls back the same way. A node setting, not consensus: peers accept both dimensions in one chain, and `dim` is inside the template hash |
+| `dim_policy` | `auto` (default) / `3d` / `2d`: which subspace templates draw from. `auto` alternates 3D/2D by the block height and falls back to 3D when a flat cluster does not fit the CP2K cell; `2d` falls back the same way. A node setting, not consensus: peers accept both dimensions in one chain, and `dim` is inside the template hash |
 | `auto_snapshot` | at startup build the UTXO index from a peer `/utxo/snapshot` instead of replaying, but only at a block this node verified with its own CP2K; any mismatch falls back to the replay. Needs 1000+ blocks before it is worth a peer round trip |
 
 > WARNING: **what config.json does not and must not contain.** The size schedule
@@ -1039,7 +1019,7 @@ The master's file (the worker has its own, `src/worker.json`), format
 > masters set them differently, they will mint blocks of different sizes at the same
 > height - an uncontrolled fork. Changing the rule means releasing a new protocol
 > version and starting a chain with a new genesis. `dim_policy` does not change the
-> cycle: it only picks the subspace (3D or 2D) a v30.1 template is drawn from, and
+> cycle: it only picks the subspace (3D or 2D) a template is drawn from, and
 > both dimensions are valid in one chain.
 
 ### src/worker.json
@@ -1084,10 +1064,10 @@ Wallet tab; everything else can be typed by hand.
 |---|---|---|
 | `MASTER_REWARD_ADDRESS` | master, run.sh, panel | dft1... address for the master's block share; no wallet |
 | `WORKER_REWARD_ADDRESS` | worker, run.sh, panel | dft1... address for the worker's block reward; no wallet |
-| `MASTER_WALLET` | master (legacy), run.sh | master wallet name (default `master`) |
-| `MASTER_PASSWORD` | master (legacy), panel | master wallet password |
-| `WORKER_WALLET` | worker (legacy), run.sh | wallet name (same as `--wallet`); run.sh can create it |
-| `WORKER_PASSWORD` | worker (legacy) | worker wallet password |
+| `MASTER_WALLET` | master (wallet mode), run.sh | master wallet name (default `master`) |
+| `MASTER_PASSWORD` | master (wallet mode), panel | master wallet password |
+| `WORKER_WALLET` | worker (wallet mode), run.sh | wallet name (same as `--wallet`); run.sh can create it |
+| `WORKER_PASSWORD` | worker (wallet mode) | worker wallet password |
 | `WORKER_NAME` | worker, run.sh | process label (default `worker1`) |
 | `WORKER_RESULTS_DIR` | worker | results root override (its wallet store), default `results_dir` |
 | `WORKER_MASTERS` | worker | comma-separated master list |
@@ -1312,7 +1292,7 @@ If the port is closed, tunnel it over SSH: `ssh -L 8000:127.0.0.1:8000 user@serv
 then `--master http://127.0.0.1:8000`.
 
 If the server lists other masters in `peers`, it syncs the chain first after the
-start (the height grows, no tasks are issued). Workers may be started right away:
+start (the height grows, no templates are offered). Workers may be started right away:
 they retry the request and get work once the height stops moving.
 
 ### Background and stopping
@@ -1341,8 +1321,7 @@ structure per size), `*_best_minima.xyz` (those structures in one file - what
 the page shows) and `structures.html`.
 
 **Dataset, search and the report.** Training keeps each size's own ground state
-(`multiplicity: "per_size"`: Cu2/Cu4 singlet, Cu3/Cu5 doublet - the old "auto"
-kept only the global majority and dropped whole sizes). The search covers the
+(`multiplicity: "per_size"`: Cu2/Cu4 singlet, Cu3/Cu5 doublet). The search covers the
 chain's sizes plus `search.extra_sizes` above them (default 3); those are marked
 **экстраполяция**. Starts are the chain's own clusters plus bonded random ones
 (the chain's generator - uniform points fall apart, and BFGS then stops at step

@@ -1,0 +1,126 @@
+# Consensus: template work on the chain
+
+The protocol has one block form: a deterministic **genesis** (block 1) and
+**template blocks** (every block from seq 2). A result computed by a worker is
+not lost when another block appears: its geometry and payout are bound to an
+unsigned job template, and the template names a recent base block. A result may
+be included in any later block while that base is fresh.
+
+## Block
+
+One result per block. The header carries the common fields: `seq`, `system`,
+`composition`, `chemistry`, `charge`, `multiplicity`, `n_atoms`, `dim`,
+`cp2k_version`, `cp2k_build`, `cp2k_params`, `tx_root`, `utxo_root`,
+`created_at`, `state_sha256`, `state_path`, `nonce`, `dft_sha256`,
+`geom_version`, `prev_id`, `version` and `block_id`. A template block adds:
+
+- `template_hash` - hash of the template body;
+- `base` - a block id of this chain within the last `TEMPLATE_WINDOW_BLOCKS = 10`;
+- `worker_address` - payable address that receives the fixed worker reward.
+
+The template is not a separate zip member: `template_from_header` rebuilds it
+from the header fields and `template_hash_of` must match `template_hash`.
+Editing any header field breaks the hash; every peer detects it without extra
+data.
+
+`atom_diameter` is not a generation setting: geometry uses covalent radii and
+the template seed; the header value is derived from the drawn structure
+(`draw_diameter`, 2 x the farthest atom from the centroid). `geom_version` is
+`GEOM_VERSION_V301 = 7` for template blocks; the genesis uses
+`GEOM_VERSION = 5`.
+
+## Template (unsigned, anyone may issue one)
+
+Canonical JSON fields:
+
+    version, system, composition, dim, n_atoms, nonce, base_id,
+    worker_address, template_hash
+
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`.
+- `seed = int(sha256("cp2k-template-seed-v1\0" + template_hash bytes))`.
+- `base_id` is a block id of this chain: the block the work is ordered against
+  (the head at issue time is the normal choice).
+- `worker_address` receives the fixed worker reward.
+- There is no signature: anyone may issue a template and anyone may submit the
+  result it produced. Address, base and draw parameters are part of the hash and
+  therefore of the geometry seed.
+
+The worker checks template shape, hash and payout address before spending CP2K.
+A result is valid while its base is an ancestor of the including block and
+`seq(block) - seq(base) <= 10`.
+
+## Reward and coinbase
+
+Fixed by consensus: `REWARD_VALUE = 25 000 000` to `worker_address`, the rest of
+`COINBASE_VALUE` (50 000 000) plus actual fees to the assembler. The block has
+one coinbase: one output of exactly `REWARD_VALUE` as plain `p2pkh` to the
+template's `worker_address` and one output with the remainder to the assembler.
+Peers check the worker output, the policy form and both values.
+
+## Acceptance (any master)
+
+A result is the template, geometry, species, telemetry, `e_isolated_atom` map
+for the first computed block and `state_sha256`. Any master may accept it
+without a task record:
+
+1. template shape/hash and payout address;
+2. `base` is an ancestor, age <= 10 blocks;
+3. geometry and species are the draw of the template seed;
+4. `n_atoms` and `dim` are valid; `n >= floor`; the size quota is open;
+5. the fingerprint (geometry/species composition, charge, multiplicity, sorted
+   distances by element pair, `NOVELTY_DELTA_ANG = 0.1`) is new in the chain
+   prefix, the queue and offers in flight;
+6. CP2K from the submitted state converges within 3 steps; E/forces and the
+   observables pass the tolerances;
+7. the coinbase pays the template address exactly `REWARD_VALUE` and the
+   remainder to the assembler.
+
+Accepted results are queued until a block can be written and re-checked against
+the fresh chain before assembly. The worker client carries a result to another
+master on busy/unreachable/auth/transient refusal without recomputation: the
+outbox keeps the local state file, and every master receives its own upload
+(ticket and session).
+
+## Size floor and quotas
+
+The growth engine is the adaptive atom-count schedule: `ATOM_SCHEDULE`
+(start = 2, base = 10, exponent 1.5, max = 2000), target block time 600 s,
+epoch 10 blocks, one-atom step, 15 % margin; a decrease needs two slow epochs.
+
+`floor = first_open_size(counts, start = scheduled_n, step = formula_size)`:
+the schedule sets the minimum by cadence; quotas keep the floor from falling back
+to a closed size and lift it when small sizes are exhausted.
+
+Quota row: `s = (n - n0) / step + 1`, `n0 = max(2, formula_size)`:
+
+    q(s) = min(80, round(10 * s^1.5))
+
+Cu: n=2 -> 10, n=3 -> 28, n=4 -> 52, n=5 -> 80, n>=6 -> 80; compounds use the
+same row in formula units (Al2O3: n=5 -> 10, 10 -> 28, 15 -> 52, 20 -> 80). A
+size is closed when `count(n) >= q(s)`; it never reopens.
+
+The 50/25/25 choice among the first three open sizes (floor, +1, +2) is master
+policy, not consensus.
+
+## 2D and 3D
+
+`dim` is part of the template and the header and is a sampling mode, not a
+separate structure space. Quotas and novelty are global by `n`; `dim_policy` in
+`config.json` (`auto`/`3d`/`2d`) only selects which subspace to draw from, with
+a fallback to 3D when a flat cluster does not fit the CP2K cell.
+
+## Duplicates
+
+The fingerprint is the consensus definition of "the same structure":
+composition, charge, multiplicity, n and sorted interatomic distances per element
+pair, with tolerance `NOVELTY_DELTA_ANG = 0.1 Å`. Every result must be new
+against the chain prefix. Duplicates are rejected at acceptance (before CP2K
+where possible), at block assembly, and when a peer validates a block.
+
+## Chain identity
+
+The chain identity (`forkid`) is `block_id` of the genesis block. The genesis is
+built deterministically from the node config (system, composition, chemistry,
+charge, multiplicity, atom diameter); a different config or element gives another
+genesis, hence another network. A chain is not continued from a chain with
+another genesis: a peer with a different genesis is ignored as a foreign chain.

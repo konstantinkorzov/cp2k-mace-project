@@ -4,7 +4,7 @@ Status: **parked design, not in the plan.** The owner removed
 challenge/slashing from the plan on 2026-12-14; this note keeps the analysis
 for later. It proposes a concrete shape for the consensus change. Nothing
 here changes a block, a hash or a chain until it is reviewed, versioned and
-tested on a stand. It must not be mixed with the `v30.1` merge.
+tested on a stand.
 
 ## Why
 
@@ -34,8 +34,8 @@ before the target reward becomes spendable (`COINBASE_MATURITY = 30`).
 
 ## Terms
 
-- **result block**: a block carrying a computed result (a v30.1 template block,
-  or a v31 receipts block). Non-result blocks (genesis) cannot be challenged.
+- **result block**: a block carrying a computed result (a template block).
+  Non-result blocks (genesis) cannot be challenged.
 - **target**: `(block_id, seq)` of the challenged block.
 - **bond**: coins the challenger locks with the challenge; the loser's bond pays
   the winner (and the node that resolves it).
@@ -119,7 +119,7 @@ block, not a heavier competing branch.
 
 Consequences to spell out in the implementation:
 
-- The target's coinbase is void; its transactions (in a v31 receipts block)
+- The target's coinbase is void; its transactions
   return to the mempool unconfirmed.
 - Results from other masters are not affected: only the guilty block is rolled
   back, its siblings are re-assembled from their own queues.
@@ -189,16 +189,14 @@ applies. No change to maturity is needed.
    result)?
 4. Do we need a minimal challenge depth (e.g. only the last `CHALLENGE_WINDOW`
    blocks), or is the maturity rule enough?
-5. Interaction with the v31 receipts branch: a receipt per result needs a
-   per-receipt freeze, not a per-block one - decide before merging the
-   branches.
+5. A per-result receipts design would need a per-result freeze instead of a
+   per-block one - decide before adding it.
 
 ## Suggested order
 
 1. "Unproven reward is burned at maturity" - small, no new tx type, closes the
    cheapest attack (a block whose state never appears).
-2. `challenge`/`resolve` as above on the v30.1 template path, on a stand.
-3. The same for v31 receipts, one freeze per receipt.
+2. `challenge`/`resolve` as above on the template path, on a stand.
 
 Until step 2 is live, the network keeps the current probabilistic safety: every
 peer re-runs the physics it cares about, and the reward does not move for 30

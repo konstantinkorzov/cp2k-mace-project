@@ -22,13 +22,14 @@ discrepancy is a bug.
 | Architecture map (where to change what) | [en/ARCHITECTURE.md](en/ARCHITECTURE.md) | [ru/ARCHITECTURE.md](ru/ARCHITECTURE.md) | **done** (one page for humans and AI agents) |
 | Threat model (assets, boundaries, attack surface -> test) | [en/THREAT_MODEL.md](en/THREAT_MODEL.md) | [ru/THREAT_MODEL.md](ru/THREAT_MODEL.md) | **done** |
 | Protocol format | [en/FORMAT.md](en/FORMAT.md) | [ru/FORMAT.md](ru/FORMAT.md) | **done** |
-| Protocol changelog (what each version breaks) | [en/PROTOCOL_CHANGELOG.md](en/PROTOCOL_CHANGELOG.md) | [ru/PROTOCOL_CHANGELOG.md](ru/PROTOCOL_CHANGELOG.md) | **done** |
+| Consensus rules (templates, rewards, quotas) | [en/CONSENSUS.md](en/CONSENSUS.md) | [ru/CONSENSUS.md](ru/CONSENSUS.md) | **done** |
 | README | [README.md](../README.md) | [README_RU.md](../README_RU.md) | **done** (root of the repo) |
 | Measurements | [en/MEASUREMENTS.md](en/MEASUREMENTS.md) | [ru/MEASUREMENTS.md](ru/MEASUREMENTS.md) | **done** |
 | Publishing | [en/PUBLISHING.md](en/PUBLISHING.md) | [ru/PUBLISHING.md](ru/PUBLISHING.md) | **done** |
 | Whitepaper | [en/WHITEPAPER.md](en/WHITEPAPER.md) | [ru/WHITEPAPER.md](ru/WHITEPAPER.md) | **done** |
 | Audit prompt | [en/AUDIT_PROMPT.md](en/AUDIT_PROMPT.md) | [ru/AUDIT_PROMPT.md](ru/AUDIT_PROMPT.md) | **done** (report must be in Russian) |
-| Audit log (history) | [en/AUDIT.md](en/AUDIT.md) | [ru/AUDIT.md](ru/AUDIT.md) | **done** (en summary, ru full history) |
+| Production audit prompt | [en/PRODUCTION_AUDIT_PROMPT.md](en/PRODUCTION_AUDIT_PROMPT.md) | [ru/PRODUCTION_AUDIT_PROMPT.md](ru/PRODUCTION_AUDIT_PROMPT.md) | **done** |
+| Security audit status | [en/AUDIT.md](en/AUDIT.md) | [ru/AUDIT.md](ru/AUDIT.md) | **done** (current posture and repro) |
 | Source code (`src/**`) | — | — | **done**: English, ASCII except `Å`/`μB` |
 | Web panel (`ejs`/`js`) | — | — | **done**: English default, `EN \| RU` switch, `lang` cookie |
 | Tests (`test/**`) | — | — | **done**: English labels; `reason_code` instead of text matching |

@@ -140,12 +140,12 @@ Proceed". User `admin`, password from 3.1.
    wallet name and no password are asked. The first start takes **a few
    minutes** (isolated-atom energy and a dry CP2K run); wait for `The server is
    ready to accept registrations` in the card's log. The card then shows the
-   height and the queue.
+   height and the template pool.
 3. **Workers** tab -> "Start the worker" -> the dialog asks for the worker's
    reward address (the same one is fine; then all coins go to it). A second
    worker can be started the same way - even with the same address: each one gets
-   its own slot and task, and both are paid to that address.
-5. Watch the work: the master card (height, queue, active), the Workers tab, and
+   its own slot and template, and both are paid to that address.
+5. Watch the work: the master card (height, template pool, live offers), the Workers tab, and
    the **Log** button on any card. An accepted result grows the height; the coins
    become available on the Wallet tab after `confirmations` blocks (`src/wallet.json`,
    5 by default).
@@ -228,12 +228,12 @@ The first start takes **a few minutes**; the master, in order:
    connect;
 5. if `peers` lists other masters, **synchronises the chain automatically**:
    downloads and verifies the blocks it does not have. The height in the master
-   card grows, no tasks are issued, and a submitted result is answered with
+   card grows, no templates are offered, and a submitted result gets a transient refusal
    "busy": the work is not lost (the worker retries or carries it to another
    master), but it is credited only after the sync. The sync is over when the
    height stops moving.
 
-Where to look: the master card (height, queue), its log, or from a console -
+Where to look: the master card (height, template pool), its log, or from a console -
 `python3 src/master/master-cli.py status`.
 
 ## 6. The worker address
@@ -254,14 +254,15 @@ the registration is retried until the master is up.
 
 ## 8. The first result
 
-The worker gets a task from one of the masters in its list: the substance and the
+The worker gets a template from one of the masters in its list: the substance and the
 number of atoms are set by that master's chain. On a freshly started Cu chain it is
 a two-atom cluster, but that is not a rule - the master may compute another
 substance, and the chain may already be grown.
 
-The worker computes the issued geometry and sends the density file to the master.
-The master verifies it with **its own** CP2K: the SCF must converge within 3 steps,
-otherwise the task returns to the queue. An accepted result becomes a block.
+The worker computes the geometry of the template draw and sends the density file
+to the master. The master verifies it with **its own** CP2K: the SCF must converge
+within 3 steps, otherwise the result is refused and the worker asks for a new
+template. An accepted result becomes a block.
 
 - in `logs/master.log`: `1. state read: nao=...` -> `2. SCF converged in N steps`
   -> `3. E = ... eV (computed by the master)` -> `OK worker ... verification passed`;
@@ -282,8 +283,8 @@ python3 src/worker/template_worker.py \
     --name worker1 --reward-address dft1... --master http://127.0.0.1:8000
 ```
 
-`dft1...` is your address (63 characters). No wallet is needed to start; the
-legacy `--wallet`/`MASTER_PASSWORD` path still works for an existing setup.
+`dft1...` is your address (63 characters). No wallet is needed to start; a wallet
+mode (`--wallet`/`MASTER_PASSWORD` or `--wallet`/`WORKER_PASSWORD`) is also supported.
 
 The worker may also be started first: it retries the registration until the
 master is up, and waits with "busy" while the master syncs the chain.
@@ -297,7 +298,7 @@ master is up, and waits with "busy" while the master syncs the chain.
 | In the start dialog: "the master exited right after the start ... FAIL reward address ..." | the address failed validation (a typo or the checksum); the dialog stays open - fix the address |
 | "wallet password is shorter than 12 characters" | that is the wallet for spending (Wallet tab), not a role: a new wallet password needs 12+ characters |
 | The master is silent for minutes | that is the first start: `E_iso` + a dry CP2K run; watch the master log |
-| The worker logs `No work: busy` | the master is syncing the chain: wait or point the worker at another (already synced) master |
+| The worker logs `no template: busy` | the master is syncing or verifying: wait or point the worker at another (already synced) master |
 | `port is already allocated` | `./run.sh --port2 8002` (API) or `--port 8445` (panel) |
 | The panel does not open | `./panel.sh status`; start/restart it with `./panel.sh start` / `./panel.sh restart` - see step 3 |
 
@@ -308,7 +309,7 @@ master is up, and waits with "busy" while the master syncs the chain.
   [run scenarios](../../README.md#run-scenarios) (several workers, a remote master,
   background), [troubleshooting](../../README.md#troubleshooting).
 - [whitepaper](WHITEPAPER.md) - why the chain exists, how a calculation is verified.
-- [FORMAT](FORMAT.md) - block, transaction, hashes; [AUDIT](AUDIT.md) - audit history.
+- [FORMAT](FORMAT.md) - block, transaction, hashes; [CONSENSUS](CONSENSUS.md) - templates and rewards; [AUDIT](AUDIT.md) - current security posture.
 - A second master and peers: [run scenarios](../../README.md#run-scenarios) in the README.
 - Slowly converging systems: `cp2k.cp2k_timeout_sec` / `cp2k.max_scf` in `src/worker.json` and
   `WORKER_CP2K_TIMEOUT` / `WORKER_MAX_SCF` - see the

@@ -202,8 +202,8 @@ git -C /path/to/repo checkout <подписанный-тег>
    ```bash
    git config gpg.format ssh
    git config user.signingkey ~/.ssh/release_ed25519.pub
-   git tag -s v30.1.1 -m "v30.1.1"
-   git push origin v30.1.1
+   git tag -s v1.0.1 -m "v1.0.1"
+   git push origin v1.0.1
    ```
 3. **Проверка до запуска нового кода.** `scripts/panel_update.sh` тянет теги,
    проверяет цель через
@@ -220,10 +220,10 @@ git -C /path/to/repo checkout <подписанный-тег>
 ### Публикация релиза одной командой
 
 ```bash
-scripts/publish.sh            # следующий патч после новейшего v* (v30.1.0 -> v30.1.1)
-scripts/publish.sh v30.1.2    # явный тег (префикс v не обязателен)
+scripts/publish.sh            # следующий патч после новейшего v* (v1.0.0 -> v1.0.1)
+scripts/publish.sh v1.0.2     # явный тег (префикс v не обязателен)
 scripts/publish.sh --dry-run  # показать, что будет создано и отправлено
-make publish ARGS="v30.1.2"   # то же через make
+make publish ARGS="v1.0.2"   # то же через make
 ```
 
 `main` — релизная ветка: обычный `git clone` получает текущий релиз

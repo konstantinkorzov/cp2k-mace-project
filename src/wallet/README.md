@@ -24,7 +24,6 @@
   call; command-line flags override the file.
 - `money.py` - money as integers: parsing and display of "1 DFT = 1 000 000 base units".
 
-One wallet per node, shared by all chains (Cu, Fe, ...); the address is
-therefore one. That is exactly why the transaction body carries the chain name
-(`chain`) - otherwise one signed transfer would be valid on any chain with the
-same UTXO (audit 19, C-01).
+One wallet store per node, shared by all chains (Cu, Fe, ...). The transaction
+body carries the chain identity (`forkid` = block 1's `block_id`) so a signed
+transfer is valid only on its own chain.
