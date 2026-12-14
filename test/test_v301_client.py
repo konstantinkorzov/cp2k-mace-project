@@ -17,6 +17,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
+from dftnet.core import log as core_log  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
@@ -297,6 +298,25 @@ def run(tmp):
     out = client.run_once()
     check("a busy master is skipped when asking for work",
           out.get("status") == "queued" and h.fetched == 1)
+
+    print("--- a refused fetch is visible in the log ---")
+    events = []
+    original = core_log.event
+
+    def capture(message, **fields):
+        events.append((message, fields))
+
+    core_log.event = capture
+    try:
+        h = Harness(template, state_path=state)
+        h.fetch = lambda addr: {"status": "busy", "reason": "syncing"}
+        out = h.client().run_once()
+    finally:
+        core_log.event = original
+    check("no template is logged with its status and reason",
+          out.get("status") == "busy"
+          and any(f.get("event") == "template.fetch_refused"
+                  for _m, f in events), events)
 
     print("--- a lost session is noticed from the heartbeat ---")
     from dftnet.worker import client as worker_client

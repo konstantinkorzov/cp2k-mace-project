@@ -72,6 +72,7 @@ Next, in order:
       as a peer lie). The quota refusal stays the only stand item never seen
       live: at height 10 the floor moved to 3 with n=2 at 9/10, and the
       first size's quota (10) equals the epoch length (10 blocks).
+      **Решено владельцем 2026-12-14: принять как факт, живьём не гонять.**
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):
@@ -91,8 +92,9 @@ Live stand findings (2026-12-13):
    session, so after a master restart it kept a stale session forever and
    every state upload failed with 400. `session_lost()` now reads the body;
    the heartbeat drops the session and `ensure_sessions` registers again.
-   Seen live: the kept result was delivered right after the fix. Remaining:
-   log a non-ok fetch answer, so a silent cycle is diagnosable.
+   Seen live: the kept result was delivered right after the fix.
+   [x] A non-ok fetch answer is logged now (`template.fetch_refused` with the
+   status, reason and code), so a silent cycle is diagnosable.
 3. The cost of one size is draw-dependent: one stretched Cu4 draw ran
    at 62 s per step with no other CP2K on the node and was killed at
    `DEADLINE_SEC = 2700` with conv 6.4e-6 at step 35, while the next
@@ -102,6 +104,8 @@ Live stand findings (2026-12-13):
    though the same size sometimes finishes in ten minutes. Decide:
    raise the deadline (an implementation constant, not consensus),
    make it size/step-aware, or accept the loss.
+   **Решено владельцем 2026-12-14: принять потери, `DEADLINE_SEC` не
+   менять.**
 4. [x] Fixed (9e1b159): the template routes read the body with `await` and
    then ran the service (CP2K, minutes) on the event loop, so every other
    route froze - peers timed out and quarantined the node for 300 s. The

@@ -159,6 +159,17 @@ class TemplateClient:
             return self.deliver()
         answer = self._ask(self.fetch, self.worker_address)
         if answer.get("status") != "ok":
+            # A silent cycle is undiagnosable: say why no template came back.
+            # busy/unreachable are normal (the loop backs off), anything else
+            # is a refusal worth reading.
+            status = str(answer.get("status"))
+            log.event(f"[Worker] no template: {status}: "
+                      f"{answer.get('reason') or 'no reason'}",
+                      event="template.fetch_refused",
+                      level="info" if status in ("busy", "unreachable")
+                      else "warn",
+                      status=status, code=answer.get("code"),
+                      master=answer.get("master"))
             return answer
         template = answer.get("template")
         if not isinstance(template, dict):
