@@ -464,20 +464,19 @@ def template_coinbase_problems(header: dict, txs: list[dict]) -> list[str]:
                 and out.get("value") == consensus.REWARD_VALUE
                 and address in policy_addresses(out.get("policy")))
 
-    workers = [o for o in outs if pays_worker(o)]
-    if not workers:
+    if not any(pays_worker(o) for o in outs):
         return [rc.problem(
             rc.TEMPLATE_REWARD,
             f"coinbase: no output pays the template address "
             f"{str(address)[:12]}... exactly {consensus.REWARD_VALUE}")]
-    if len(workers) > 1:
-        # Two REWARD outputs to the worker are 2x25M = the whole subsidy, so
-        # the emission cap does not notice: the rule is exactly ONE payment.
-        return [rc.problem(
-            rc.TEMPLATE_REWARD,
-            f"coinbase: exactly one output must pay the template address, "
-            f"found {len(workers)}")]
-    rest = [o for o in outs if o is not workers[0]]
+    # The assembler may BE the worker (one address for both): the block then
+    # carries two outputs of REWARD to that address - the reward and the
+    # assembler's remainder. "Exactly one worker output" cannot be enforced on
+    # chain (an output carries no role) and is not needed: two such outputs are
+    # the reward plus the assembler's own share, while the emission cap bounds
+    # the total. The strict rule was reverted after the live chain (worker ==
+    # assembler) refused to load (audit 2026-12-14, S4-10).
+    rest = [o for o in outs if not pays_worker(o)]
     if len(rest) > 1:
         return [rc.problem(
             rc.TEMPLATE_REWARD,

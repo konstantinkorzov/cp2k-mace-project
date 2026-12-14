@@ -125,7 +125,7 @@ def main():
     check("one cache entry per chain, not one per head",
           len(mt._PREFIX_CACHE) == 1, len(mt._PREFIX_CACHE))
 
-    print("--- the coinbase pays the worker exactly once ---")
+    print("--- the coinbase pays the worker ---")
     reward = consensus.REWARD_VALUE
 
     def policy(address):
@@ -134,11 +134,12 @@ def main():
     header = {"template_hash": "cd" * 32, "base": BASE,
               "worker_address": WORKER, "n_atoms": 4, "dim": 3,
               "system": "Cu", "composition": {"Cu": 1}, "nonce": 1}
-    two = [{"type": "coinbase", "outputs": [
+    self_paid = [{"type": "coinbase", "outputs": [
         {"value": reward, "policy": policy(WORKER)},
         {"value": reward, "policy": policy(WORKER)}]}]
-    check("two REWARD outputs to the worker are refused",
-          bool(template_coinbase_problems(header, two)))
+    check("a self-assembling worker may be paid twice (reward + remainder)",
+          not template_coinbase_problems(header, self_paid),
+          template_coinbase_problems(header, self_paid))
     one = [{"type": "coinbase", "outputs": [
         {"value": reward, "policy": policy(WORKER)},
         {"value": chain.subsidy_for(4) - reward,
@@ -146,6 +147,10 @@ def main():
     check("one payment plus one remainder is accepted",
           not template_coinbase_problems(header, one),
           template_coinbase_problems(header, one))
+    unpaid = [{"type": "coinbase", "outputs": [
+        {"value": reward, "policy": policy(ASSEMBLER)}]}]
+    check("a coinbase that does not pay the worker is refused",
+          bool(template_coinbase_problems(header, unpaid)))
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
