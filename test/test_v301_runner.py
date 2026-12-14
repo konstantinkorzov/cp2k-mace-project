@@ -6,6 +6,7 @@ No network, no CP2K: posts and compute are fakes.
 Run: python3 test/test_v301_runner.py
 """
 
+import functools
 import os
 import sys
 
@@ -14,6 +15,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker import template_http as wire  # noqa: E402
 from dftnet.worker.template_runner import (  # noqa: E402
     BACKOFF_MAX_SEC,
     BACKOFF_MIN_SEC,
@@ -72,6 +74,11 @@ def compute(tpl_one, species, points):
             "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
 
 
+def uploads(*posts):
+    """One legacy-JSON uploader per fake transport (tests only)."""
+    return [functools.partial(wire.upload_state, p, "w1") for p in posts]
+
+
 def main():
     print("--- transport binding ---")
     dead = Post()
@@ -80,7 +87,8 @@ def main():
                  "/submit-state": {"status": "ok", "sha256": "cd" * 32},
                  "/submit-template-result": {"status": "queued"}})
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
-                            posts=[dead, live], compute=compute)
+                            posts=[dead, live], compute=compute,
+                            upload_state=uploads(dead, live))
     out = runner.cycle()
     check("a result comes back queued", out.get("status") == "queued", out)
     check("work is asked from the first live master",
@@ -101,8 +109,10 @@ def main():
     def ensure():
         seen["ensure"] += 1
 
+    alone = Post()
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
-                            posts=[Post()], compute=compute, ensure=ensure)
+                            posts=[alone], compute=compute, ensure=ensure,
+                            upload_state=uploads(alone))
     runner.run(cycles=3, sleep=lambda s: None)
     check("the runner prepares sessions before every cycle",
           seen["ensure"] == 3, seen)
@@ -112,7 +122,7 @@ def main():
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
                             posts=[auth], compute=compute,
                             masters=["http://m1:8000"],
-                            on_auth=forgot.append)
+                            on_auth=forgot.append, upload_state=uploads(auth))
     out = runner.cycle()
     check("an auth answer asks for a re-registration of that master",
           out.get("status") == "auth"
@@ -120,8 +130,10 @@ def main():
 
     print("--- backoff ---")
     sleeps = []
+    p1, p2 = Post(), Post()
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
-                            posts=[Post(), Post()], compute=compute)
+                            posts=[p1, p2], compute=compute,
+                            upload_state=uploads(p1, p2))
     answers = runner.run(cycles=3, sleep=sleeps.append)
     check("every answer is unreachable",
           all(a.get("status") == "unreachable" for a in answers))
@@ -132,7 +144,8 @@ def main():
 
     sleeps = []
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
-                            posts=[live], compute=compute)
+                            posts=[live], compute=compute,
+                            upload_state=uploads(live))
     runner.run(cycles=2, sleep=sleeps.append)
     check("a taken result does not back off", sleeps == [], sleeps)
 
@@ -143,6 +156,14 @@ def main():
     except ValueError:
         refused = True
     check("no masters is refused", refused)
+
+    try:
+        TemplateRunner(worker_address=WORKER, worker_id="w1", posts=[live],
+                       compute=compute)
+        missing = False
+    except ValueError:
+        missing = True
+    check("a runner without upload_state is refused", missing)
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

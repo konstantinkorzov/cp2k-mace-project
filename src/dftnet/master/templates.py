@@ -14,6 +14,7 @@ chain view, the verifier and the profile are passed on every call.
 
 import json
 import os
+import time
 
 from .. import chain as chain_mod
 from ..core import log
@@ -26,6 +27,12 @@ from ..protocol.tx import SHA_RE
 # How often the first open size is offered against the next two: the master
 # policy, not consensus. Counts are per mille of a deterministic roll.
 SIZE_POLICY_WEIGHTS = (50, 25, 25)
+
+# A queued result whose block writer keeps failing must not be re-fed to the
+# assembler on every offer: after this many attempts (or this long) it is
+# dropped with an event, so issue()/pump() stay fast and the cause is visible.
+MAX_ASSEMBLY_ATTEMPTS = 5
+ASSEMBLY_FAILURE_TTL_SEC = 1800
 
 # element_dir -> (head id, head mtime, block count, fingerprints). One entry per
 # chain: a fork or an append replaces it, so the cache cannot grow with the
@@ -389,12 +396,31 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
             continue
         path = assemble(item)
         if not path:
-            # A writer failure is transient (the chain is locked, the reward
-            # address is not set yet): the verified result goes back to the
-            # queue instead of being lost after a paid CP2K run.
+            # A writer failure is usually transient (the chain is locked, the
+            # reward address is not set yet): the verified result goes back to
+            # the queue instead of being lost after a paid CP2K run. But a
+            # permanent cause must not feed the assembler forever: after
+            # MAX_ASSEMBLY_ATTEMPTS (or the TTL) the item is dropped with an
+            # event, so every offer does not re-run the whole queue.
+            attempts = int(item.get("attempts") or 0) + 1
+            failed_at = float(item.get("failed_at") or time.time())
+            if (attempts >= MAX_ASSEMBLY_ATTEMPTS
+                    or time.time() - failed_at > ASSEMBLY_FAILURE_TTL_SEC):
+                log.event(f"[Templates] {template_hash[:12]}... is dropped: "
+                          f"the block writer failed {attempts} time(s)",
+                          event="template.queue_dropped", level="error",
+                          attempts=attempts)
+                results.append({"template_hash": template_hash,
+                                "status": "dropped",
+                                "problems": [rc.problem(
+                                    rc.BLOCK_CHECK,
+                                    f"queue item: the block writer failed "
+                                    f"{attempts} time(s)")]})
+                continue
             queue.add(item.get("template") or {}, item.get("result") or {},
                       item.get("fingerprint") or {},
-                      item.get("verdict"))
+                      item.get("verdict"), attempts=attempts,
+                      failed_at=failed_at)
             results.append({"template_hash": template_hash,
                             "status": "failed"})
             continue
@@ -478,10 +504,13 @@ class ResultQueue:
                 verdict = None
             # The verdict is the master's own CP2K run: without it a restart
             # would drop every accepted result (work paid for, no block).
-            self._items[key] = {"template": template,
-                                "result": item.get("result"),
-                                "verdict": verdict,
-                                "fingerprint": fp}
+            self._items[key] = {
+                "template": template,
+                "result": item.get("result"),
+                "verdict": verdict,
+                "fingerprint": fp,
+                "attempts": int(item.get("attempts") or 0),
+                "failed_at": item.get("failed_at")}
             self._fingerprints.append(fp)
 
     def fingerprints(self, except_hash: str | None = None) -> list[dict]:
@@ -499,15 +528,22 @@ class ResultQueue:
                 if f is not skip["fingerprint"]]
 
     def add(self, template: dict, result: dict, fp: dict,
-            verdict: dict | None = None) -> bool:
-        """Queue one accepted result with its CP2K verdict; False on a duplicate."""
+            verdict: dict | None = None, *, attempts: int = 0,
+            failed_at: float | None = None) -> bool:
+        """Queue one accepted result with its CP2K verdict; False on a duplicate.
+
+        `attempts`/`failed_at` carry the block-writer failure count across a
+        retry, so one stuck item is dropped after a bounded number of tries.
+        """
         key = str(template.get("template_hash") or "")
         if not key or key in self._items:
             return False
         if not fingerprint.is_novel(fp, self._fingerprints):
             return False
         self._items[key] = {"template": template, "result": result,
-                            "verdict": verdict, "fingerprint": fp}
+                            "verdict": verdict, "fingerprint": fp,
+                            "attempts": int(attempts or 0),
+                            "failed_at": failed_at}
         self._fingerprints.append(fp)
         self._save()
         return True

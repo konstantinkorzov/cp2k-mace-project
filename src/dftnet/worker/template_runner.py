@@ -37,12 +37,12 @@ class TemplateRunner:
                  masters=None, ensure=None, on_auth=None) -> None:
         """posts: one callable or a list; uploads: one per master or derived.
 
-        upload_state may be one callable or a list aligned with posts (each
-        master stores states itself). Without it the runner derives one upload
-        per post over the same transport - that is the legacy JSON shape of
-        /submit-state and is meant for fake transports; the live entry point
-        always passes the streamed uploaders. ensure() runs before every cycle
-        and on_auth(master) after an auth answer; both are optional.
+        upload_state is required: one callable or a list aligned with posts
+        (each master stores states itself). The live entry point passes the
+        streamed uploaders; the legacy JSON shape of /submit-state is not a
+        real upload, so the runner refuses a missing uploader instead of
+        failing silently. ensure() runs before every cycle and
+        on_auth(master) after an auth answer; both are optional.
         """
         self.worker_id = str(worker_id)
         self.posts = list(posts) if not callable(posts) else [posts]
@@ -56,10 +56,11 @@ class TemplateRunner:
                    for post in self.posts]
         uploads = upload_state
         if uploads is None:
-            uploads = [functools.partial(wire.upload_state, post,
-                                         self.worker_id)
-                       for post in self.posts]
-        elif callable(uploads):
+            raise ValueError(
+                "upload_state is required: the live entry point passes the "
+                "streamed uploaders (the legacy JSON path of /submit-state "
+                "is not a real upload)")
+        if callable(uploads):
             uploads = [uploads]
         self.client = TemplateClient(
             worker_address=worker_address, fetch=fetches, compute=compute,

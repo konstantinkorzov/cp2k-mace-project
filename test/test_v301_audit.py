@@ -74,6 +74,27 @@ def main():
     check("a reloaded queue still carries its CP2K verdict",
           bool(out) and out[0].get("status") == "written", out)
 
+    print("--- a stuck queue item is dropped, not retried for ever ---")
+    stuck = mt.ResultQueue()
+    t2 = make(nonce=92)
+    species2, points2 = draw.expected_template_geometry(t2)
+    fp2 = mt.template_fingerprint(t2, 0, 1)
+    stuck.add(t2, {"template": t2, "geometry": points2.tolist(),
+                   "species": species2, "state_sha256": "cd" * 32}, fp2,
+              {"valid": True, "state_sha256": "cd" * 32})
+    outcomes = []
+    for _ in range(mt.MAX_ASSEMBLY_ATTEMPTS):
+        out = mt.assemble_ready(
+            stuck, counts_fn=lambda: {}, floor_n=2, formula_size=1,
+            allowed_bases_fn=lambda: {BASE}, known_fn=lambda: [], charge=0,
+            multiplicity=1, multiplicity_fn=lambda n: 1,
+            assemble=lambda item: None)
+        outcomes.append(out[0].get("status"))
+    check("the first failed assembly keeps the result",
+          outcomes[0] == "failed", outcomes)
+    check("after N attempts the item is dropped",
+          outcomes[-1] == "dropped" and len(stuck) == 0, outcomes)
+
     print("--- the prefix cache is bounded by the chain, not the history ---")
     heads = []
 
