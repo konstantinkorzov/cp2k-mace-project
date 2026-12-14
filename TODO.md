@@ -233,19 +233,18 @@ it`); на свободной машине `check_project` - PASS=78 FAIL=0. Н�
   ограничивает лог контейнера (`50m` x `5`).
 - L-1: цифры в README/RU (PASS=80 / `--no-cp2k` 74) и комментарий CI.
 
-- H-2, часть 1 (2026-12-14): веб-обновление выключено по умолчанию
-  (`WEBUI_ALLOW_UPDATE=1` включает, кнопка скрыта без флага, `POST
-  /api/update/run` отвечает 403); обновление — вручную с машины оператора.
-- H-2, часть 2 (2026-12-14): обновление идёт на **подписанный тег**, а не на
-  ветку. `update.check` предлагает только `v*`, прошедший `verify-tag`
-  против `allowed_signers` (без файла — fail closed), `panel_update.sh`
-  дополнительно проверяет тег и отказ от отката (тег старше текущего), только
-  потом `checkout --detach` и рестарт; `run.sh` монтирует
-  `${ALLOWED_SIGNERS_FILE:-~/.config/cp2k/allowed_signers}` read-only в
-  `/etc/cp2k/allowed_signers`, `UPDATE_REQUIRE_SIGNED=1` по умолчанию.
+- H-2 (2026-12-14): обновление идёт на **подписанный тег**, а не на ветку.
+  `update.check` предлагает только `v*`, прошедший `verify-tag` против
+  `allowed_signers` (без файла — fail closed), `panel_update.sh` проверяет тег
+  и отказ от отката (тег старше текущего и тег позади HEAD), только потом
+  `checkout --detach` и рестарт. Кнопка снова включена по умолчанию (решение
+  владельца: свежий clone + `./run.sh --cpu -d` без лишних команд), но
+  применяются только подписанные теги; `WEBUI_ALLOW_UPDATE=0` выключает.
+  Файл доверия `allowed_signers` лежит в репозитории (публичный ключ), `run.sh`
+  монтирует его read-only в `/etc/cp2k/allowed_signers`; приоритет:
+  `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, файл репозитория.
   Тест: `test_update.js` (подпись, неподписанный тег, отсутствие trust-файла,
-  передача `UPDATE_TAG`). Осталось операционное: положить реальный ключ в
-  `~/.config/cp2k/allowed_signers` на узле.
+  передача `UPDATE_TAG`, включено по умолчанию).
 
 Открыто по аудиту:
 M-1 (`/health`, `/metrics`, алерты), M-2 (runbook + BACKUP/восстановление),

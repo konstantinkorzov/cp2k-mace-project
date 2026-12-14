@@ -52,10 +52,11 @@ usage() {
     echo "Bind (env):"
     echo "  PANEL_BIND          host interface for the HTTPS panel (default: 0.0.0.0)"
     echo "                      set PANEL_BIND=127.0.0.1 to keep it local-only"
-    echo "  WEBUI_ALLOW_UPDATE  =1 enables the web update button (default: off;"
-    echo "                      prefer updating from the operator's machine)"
-    echo "  ALLOWED_SIGNERS_FILE release key allowlist on the host (default:"
-    echo "                      ~/.config/cp2k/allowed_signers); mounted read-only"
+    echo "  WEBUI_ALLOW_UPDATE  =0 disables the web update button (default: on;"
+    echo "                      signed tags only)"
+    echo "  ALLOWED_SIGNERS_FILE release key allowlist (default:"
+    echo "                      ~/.config/cp2k/allowed_signers, else the repo's"
+    echo "                      allowed_signers); mounted read-only"
     echo "  UPDATE_REQUIRE_SIGNED 1 - updates go only to a signed tag (default: 1)"
     echo "  MASTER_API_BIND     host interface for master API :8000 (default: 0.0.0.0)"
     echo "  MASTER_BIND         bind address INSIDE the container (default: 0.0.0.0);"
@@ -313,14 +314,22 @@ fi
 # and the panel shows a killed worker as running (a zombie cannot be
 # stopped, only reaped). Takes effect when the container is recreated.
 # The release trust anchor: a signed tag is applied only when its key is
-# pinned here. It lives OUTSIDE the repository and is mounted read-only, so a
-# force-push or a `git pull` can never replace it.
-TRUST_FILE="${ALLOWED_SIGNERS_FILE:-$HOME/.config/cp2k/allowed_signers}"
+# pinned in this file. Order: an explicit ALLOWED_SIGNERS_FILE, the operator's
+# file in ~/.config/cp2k, else the key shipped in the repository (bootstrap: a
+# fresh clone works with no extra commands). Mounted read-only.
+TRUST_FILE=""
+if [[ -n "${ALLOWED_SIGNERS_FILE:-}" ]]; then
+    TRUST_FILE="$ALLOWED_SIGNERS_FILE"
+elif [[ -f "$HOME/.config/cp2k/allowed_signers" ]]; then
+    TRUST_FILE="$HOME/.config/cp2k/allowed_signers"
+elif [[ -f "$SCRIPT_DIR/allowed_signers" ]]; then
+    TRUST_FILE="$SCRIPT_DIR/allowed_signers"
+fi
 TRUST_MOUNT=()
-if [[ -f "$TRUST_FILE" ]]; then
+if [[ -n "$TRUST_FILE" && -f "$TRUST_FILE" ]]; then
     TRUST_MOUNT=(-v "$TRUST_FILE:/etc/cp2k/allowed_signers:ro")
 else
-    echo ">>> No release trust file at $TRUST_FILE: signed updates will refuse."
+    echo ">>> No release trust file: signed updates will refuse."
 fi
 
 docker run --init --restart "${RESTART_POLICY:-unless-stopped}" \

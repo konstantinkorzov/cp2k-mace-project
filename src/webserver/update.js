@@ -27,12 +27,13 @@ let cache = { at: 0, value: null };
 /**
  * Is the web update button allowed on this node?
  *
- * OFF unless WEBUI_ALLOW_UPDATE=1. The update pulls code and runs it as root;
- * a node that is updated by hand must not expose that path to anyone who has
- * a panel session (audit 2026-12-14, H-2).
+ * ON by default: the update only applies a release tag signed by the operator's
+ * key (verified against allowed_signers), so the panel session alone cannot
+ * push arbitrary code (audit 2026-12-14, H-2). WEBUI_ALLOW_UPDATE=0 disables
+ * the button for a hand-maintained node.
  */
 function enabled() {
-    return process.env.WEBUI_ALLOW_UPDATE === '1';
+    return process.env.WEBUI_ALLOW_UPDATE !== '0';
 }
 
 /** Are updates limited to tags signed by the pinned key? (default: yes) */
@@ -215,8 +216,8 @@ async function check(force = false) {
 function start(tag) {
     if (!enabled()) {
         return { pid: null,
-                 error: 'the web update is disabled: set WEBUI_ALLOW_UPDATE=1 ' +
-                        'to allow it (a manual update is preferred)' };
+                 error: 'the web update is disabled (WEBUI_ALLOW_UPDATE=0): ' +
+                        'update by hand or drop the variable' };
     }
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
     const fd = fs.openSync(LOG_FILE, 'a');

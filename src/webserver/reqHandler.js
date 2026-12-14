@@ -897,8 +897,8 @@ async function onUpdateRun(req, res) {
         // root, so a panel session alone must not be able to start it
         // (audit 2026-12-14, H-2).
         if (!update.enabled()) {
-            return bad(res, 403, 'the web update is disabled: set ' +
-                'WEBUI_ALLOW_UPDATE=1 to allow it (a manual update is preferred)');
+            return bad(res, 403, 'the web update is disabled ' +
+                '(WEBUI_ALLOW_UPDATE=0): update by hand or drop the variable');
         }
         // A stray POST must not stop the whole node: the panel sends this only
         // from the confirmation dialog.

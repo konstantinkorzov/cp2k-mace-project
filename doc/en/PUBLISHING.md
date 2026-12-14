@@ -165,12 +165,12 @@ docker pull ghcr.io/konstantinkorzov/cp2k-mace:latest-gpu
 
 ## 5. Updates on a node and signed releases
 
-The panel's "a new version on GitHub" button is **off by default**. Even when
-enabled (`WEBUI_ALLOW_UPDATE=1`), an update is a **signed release tag**, not a
-branch: the tag is verified against an `allowed_signers` file pinned on the
-node, and only then checked out - the new code still runs as root, so a node
-maintained by hand should keep the button off (production audit 2026-12-14,
-H-2). Manual update:
+The panel's "a new version on GitHub" button is **on by default** and applies
+only a **signed release tag**, not a branch: the tag is verified against the
+`allowed_signers` key pinned on the node, and only then checked out, so a panel
+session alone cannot push arbitrary code (production audit 2026-12-14, H-2).
+`WEBUI_ALLOW_UPDATE=0` disables the button for a hand-maintained node. Manual
+update:
 
 ```bash
 git -C /path/to/repo fetch --tags
@@ -180,14 +180,18 @@ git -C /path/to/repo checkout <signed-tag>
 
 ### The trust anchor
 
-- `run.sh` mounts `${ALLOWED_SIGNERS_FILE:-~/.config/cp2k/allowed_signers}`
-  read-only into the container as `/etc/cp2k/allowed_signers`. The file lives
-  outside the repository: a force-push or a `git pull` can never replace it.
+- `run.sh` mounts the trust file read-only as `/etc/cp2k/allowed_signers`.
+  The order is: `ALLOWED_SIGNERS_FILE`, then
+  `~/.config/cp2k/allowed_signers` on the host, then the `allowed_signers`
+  shipped in the repository - so a fresh clone needs no extra commands. The
+  repository copy is a bootstrap: verification reads it from the ALREADY
+  checked-out tree before the switch, so a force-push cannot swap the anchor
+  in time; the private key never leaves the operator.
 - One line per key: `<label> ssh-ed25519 AAAA...`. The label is free-form:
   git 2.34 takes the principal from this file, and the pinned KEY is what is
   trusted; keep the tagger email there for readability.
-- `UPDATE_REQUIRE_SIGNED=1` is the default. Without the file (or with a tag
-  that does not verify) the update refuses - fail closed, not open.
+- `UPDATE_REQUIRE_SIGNED=1` is the default. Without a trust file (or with a
+  tag that does not verify) the update refuses - fail closed, not open.
 
 ### Signed releases
 
@@ -233,4 +237,4 @@ the pushed commit. A failed push removes a
 locally created tag so the command can simply be rerun. An https remote needs
 a token for the push (`git config --global credential.helper store`, then push
 once with a PAT). After a successful push the nodes see a signed tag ahead of
-them and the panel (with `WEBUI_ALLOW_UPDATE=1`) offers it.
+them and the panel offers it.

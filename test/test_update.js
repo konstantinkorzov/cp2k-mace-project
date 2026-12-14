@@ -42,15 +42,18 @@ function fakeGit(answers, calls) {
 }
 
 async function main() {
-    console.log('--- 0. the web update is off unless asked for ---');
+    console.log('--- 0. the web update is on by default, =0 disables it ---');
     delete process.env.WEBUI_ALLOW_UPDATE;
-    check('the update is disabled by default', update.enabled() === false);
+    check('the update is enabled by default', update.enabled() === true);
+    process.env.WEBUI_ALLOW_UPDATE = '0';
+    check('WEBUI_ALLOW_UPDATE=0 disables it', update.enabled() === false);
     let spawned = 0;
     update._inject(null, () => { spawned += 1; return { pid: 1, unref() {} }; });
     const refused = update.start();
     check('the launcher refuses while disabled', refused.pid === null
         && /disabled/.test(refused.error || ''), refused);
     check('and nothing is spawned', spawned === 0, spawned);
+    delete process.env.WEBUI_ALLOW_UPDATE;
 
     console.log('--- 1. a stale branch is behind (legacy mode) ---');
     process.env.UPDATE_REQUIRE_SIGNED = '0';
@@ -70,13 +73,13 @@ async function main() {
     check('three commits behind', st.behind === 3, st.behind);
     check('the commit subjects are shown', st.commits.length === 2, st.commits);
     check('the answer is ok', st.ok === true);
-    check('the answer says the run is not allowed', st.allow_run === false, st);
-    process.env.WEBUI_ALLOW_UPDATE = '1';
+    check('the answer says the run is allowed by default', st.allow_run === true, st);
+    process.env.WEBUI_ALLOW_UPDATE = '0';
     await update.check(true);
-    check('the answer allows the run once enabled',
-        (await update.check()).allow_run === true);
-    check('enabled() follows the env', update.enabled() === true);
+    check('WEBUI_ALLOW_UPDATE=0 hides the run',
+        (await update.check()).allow_run === false);
     delete process.env.WEBUI_ALLOW_UPDATE;
+    check('enabled() is true without the variable', update.enabled() === true);
 
     console.log('--- 1b. signed tags: only a verified tag is offered ---');
     process.env.UPDATE_REQUIRE_SIGNED = '1';

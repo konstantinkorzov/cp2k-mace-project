@@ -931,10 +931,10 @@ self-signed. To keep it local-only (SSH tunnel), start with
 published. `run.sh` also sets
 `--restart unless-stopped` and caps the container log (`50m` x `5`); override the
 policy with `RESTART_POLICY=no`. The panel's "a new version on GitHub" button is
-off by default: `WEBUI_ALLOW_UPDATE=1` enables it, and it then applies only a
-**signed release tag** verified against `~/.config/cp2k/allowed_signers`
-(`UPDATE_REQUIRE_SIGNED=1`, mounted read-only by `run.sh`); a node maintained
-by hand should update from the operator's machine instead (see
+on by default and applies only a **signed release tag** verified against
+`allowed_signers` (shipped in the repository, or overridable in
+`~/.config/cp2k/allowed_signers`; `run.sh` mounts it read-only). A fresh clone
+needs no extra commands; `WEBUI_ALLOW_UPDATE=0` disables the button (see
 `doc/en/PUBLISHING.md`, signed releases).
 
 - The certificate is self-signed, created at startup (`src/webserver/*.pem`, not in

@@ -734,8 +734,9 @@ async function checkUpdate() {
   const btn = $('#btn-update');
   if (!btn) return;
   const data = await api('/api/update/check');
-  // The server also refuses the run unless WEBUI_ALLOW_UPDATE=1; hiding the
-  // button keeps the panel from advertising an action it cannot start.
+  // The server also refuses the run when the update is disabled
+  // (WEBUI_ALLOW_UPDATE=0); hiding the button keeps the panel from
+  // advertising an action it cannot start.
   if (!data || !data.ok || !data.behind || data.allow_run === false) {
     btn.hidden = true;
     return;
