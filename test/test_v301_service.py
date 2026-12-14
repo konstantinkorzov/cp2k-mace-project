@@ -90,7 +90,7 @@ def service(*, verify, assemble, rules=None, queue=None):
 
 
 def lock_tests():
-    """A running CP2K must not hang the offer path for its whole duration."""
+    """A running CP2K must not hold the lock that offers and submits need."""
     print("--- the service lock ---")
     started = threading.Event()
 
@@ -100,18 +100,46 @@ def lock_tests():
         return {"valid": True}
 
     svc, _h = service(verify=slow, assemble=lambda item: "block-1")
-    th = threading.Thread(target=lambda: svc.accept(body_for(make()), "w"),
-                          daemon=True)
+    body = body_for(make())
+    th = threading.Thread(target=lambda: svc.accept(body, "w"), daemon=True)
     th.start()
     started.wait(2)
     t0 = time.perf_counter()
     offer = svc.issue(WORKER)
     waited = time.perf_counter() - t0
+    t1 = time.perf_counter()
+    again = svc.accept(body, "w")
+    waited2 = time.perf_counter() - t1
     th.join()
-    check("a running CP2K answers 'busy' to /get-template instead of hanging",
-          offer.get("status") == "busy" and waited < 1.0, (offer, waited))
+    check("a running CP2K does not block /get-template",
+          offer.get("status") in ("ok", "rejected") and waited < 0.2,
+          (offer, waited))
+    check("the same result while it verifies answers 'busy' at once",
+          again.get("status") == "busy" and waited2 < 0.2,
+          (again, waited2))
     check("the service is free again after the run",
           svc.issue(WORKER).get("status") in ("ok", "rejected"))
+
+
+def pending_tests():
+    """A failed verdict must release the pending slot, not block a retry."""
+    print("--- a pending acceptance is released ---")
+    calls = {"n": 0}
+
+    def flaky(one):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return {"valid": False, "reason": "no", "code": rc.NOT_CONVERGED}
+        return {"valid": True}
+
+    svc, _h = service(verify=flaky, assemble=lambda item: "block-1")
+    body = body_for(make(nonce=93))
+    first = svc.accept(body, "w")
+    second = svc.accept(body, "w")
+    check("a failed verdict is not queued",
+          first.get("status") == "rejected", first)
+    check("the pending entry is released after a failure",
+          second.get("status") == "queued", second)
 
 
 def main():
@@ -121,6 +149,7 @@ def main():
         issue_tests()
         verifier_mode_tests()
         lock_tests()
+        pending_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
