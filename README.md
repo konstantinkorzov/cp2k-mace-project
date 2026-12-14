@@ -1413,7 +1413,7 @@ python3 test/check_project.py --no-cp2k
 
 Expected: `test_zero_trust.py` - 551/551, `attack_suite.py` - 23/23,
 `test_secure.py` - 16/16, `check_project.py --no-cp2k` - `PASS=73 WARN=0 FAIL=0`
-(the full run adds the real CP2K mini-run steps). Run the check with
+(full run with CP2K: `PASS=79 WARN=0 FAIL=0`, ~185 s in the test container). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.
 Run them **inside the container** (it has CP2K, numpy, fastapi).

@@ -1417,7 +1417,7 @@ python3 test/check_project.py --no-cp2k
 
 Ожидаемое: `test_zero_trust.py` — 551/551, `attack_suite.py` — 23/23,
 `test_secure.py` — 16/16, `check_project.py --no-cp2k` — `PASS=73 WARN=0 FAIL=0`
-(полный прогон добавляет шаги реального CP2K mini-run).
+(полный прогон с CP2K: `PASS=79 WARN=0 FAIL=0`, ~185 с в тестовом контейнере).
 Запускайте проверку с
 системой **Cu** по умолчанию в `src/config.json`: оффлайн-набор строит медные
 фикстуры, и на другом элементе `test_zero_trust.py` падает по построению.
