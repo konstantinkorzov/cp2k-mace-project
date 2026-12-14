@@ -142,11 +142,38 @@ def pending_tests():
           second.get("status") == "queued", second)
 
 
+def offer_limit_tests():
+    """One worker cannot reserve every open size; its old offers are replaced."""
+    print("--- live offers are bounded per worker ---")
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "block-1")
+    outcomes = [svc.issue(WORKER, worker_id="attacker")
+                for _ in range(TemplateService.MAX_OFFERS_PER_WORKER + 40)]
+    active = svc.stats()["active"]
+    check("one worker's live offers are capped",
+          0 < active <= TemplateService.MAX_OFFERS_PER_WORKER
+          and any(o.get("status") == "ok" for o in outcomes),
+          (active, [o.get("status") for o in outcomes[-3:]]))
+    honest = svc.issue(WORKER, worker_id="honest")
+    check("another worker still gets a template",
+          honest.get("status") == "ok", honest)
+
+    svc, _h = service(verify=lambda one: {"valid": False, "reason": "no",
+                                          "code": rc.NOT_CONVERGED},
+                      assemble=lambda item: "block-x")
+    offered = svc.issue(WORKER, worker_id="w1")["template"]
+    check("an offer reserves its slot", svc.reservations() != {})
+    out = svc.accept(body_for(offered), "w1")
+    check("a proven rejection frees the offer's slot",
+          out.get("status") == "rejected" and svc.reservations() == {}, out)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="v301_service_")
     try:
         run(tmp)
         issue_tests()
+        offer_limit_tests()
         verifier_mode_tests()
         lock_tests()
         pending_tests()

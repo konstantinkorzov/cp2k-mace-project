@@ -56,8 +56,9 @@ class FakeService:
         self.calls.append((body, worker_id))
         return self.answer
 
-    def issue(self, worker_address):
-        self.calls.append(({"worker_address": worker_address}, None))
+    def issue(self, worker_address, roll=None, worker_id=None):
+        self.calls.append(({"worker_address": worker_address,
+                            "worker_id": worker_id}, None))
         return self.answer
 
 
@@ -174,6 +175,62 @@ def main():
         FakeRequest(body), worker_id="w1", session="s1"))
     check("the master's acceptance does not run on the event loop thread",
           bool(threads) and threads[0] is not threading.main_thread(), threads)
+
+    print("--- request bodies are capped while streaming ---")
+    from dftnet.master.http import guards
+    from dftnet.master.http.body_limit import BodyTooLarge, read_body_limited
+    check("template routes are in the body guard",
+          guards.needs_body_guard("/submit-template-result")
+          and guards.needs_body_guard("/get-template"))
+    check("the template body limit is 4 MiB",
+          guards.body_limit_bytes("/submit-template-result")
+          == template_routes.MAX_BODY_BYTES
+          and guards.body_limit_bytes("/get-template")
+          == template_routes.MAX_BODY_BYTES)
+
+    class StreamReq:
+        headers = {}
+        _body = None
+
+        def __init__(self, chunks):
+            self.chunks = chunks
+            self.consumed = 0
+
+        def stream(self):
+            async def gen():
+                for chunk in self.chunks:
+                    self.consumed += len(chunk)
+                    yield chunk
+            return gen()
+
+        async def body(self):
+            raise AssertionError("stream must be used")
+
+    limit = 1024
+    req = StreamReq([b"x" * 512, b"y" * 512, b"z" * 512])
+    try:
+        asyncio.run(read_body_limited(req, limit, 5.0))
+        too_big = False
+    except BodyTooLarge:
+        too_big = True
+    check("read_body_limited stops at the first chunk past the limit",
+          too_big and req.consumed <= limit + 512, req.consumed)
+
+    # A huge streaming body is refused by the route without buffering it all.
+    service.accept = lambda body, worker_id: {"status": "queued"}
+    wire(True, service, seen)
+    chunks = [b"x" * (512 * 1024) for _ in range(16)]
+    req = StreamReq(chunks)
+    err = None
+    try:
+        asyncio.run(template_routes.submit_template_result(
+            req, worker_id="w1", session="s1"))
+    except HTTPException as exc:
+        err = exc
+    check("an oversized result body is rejected while streaming",
+          err is not None and err.status_code == 413
+          and req.consumed <= template_routes.MAX_BODY_BYTES + 512 * 1024,
+          (err, req.consumed))
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

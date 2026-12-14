@@ -20,6 +20,7 @@ from dftnet.master import tx_gossip
 from dftnet.protocol import consensus
 
 from .app import Announce, TxSubmit, app
+from .body_limit import BodyTimeout, BodyTooLarge, read_body_limited
 
 TXID_RE = re.compile(r"[0-9a-f]{64}")
 
@@ -329,13 +330,16 @@ async def chain_push(seq: int = 0, height: int = 0,
         return {"ok": True, "height": local, "duplicate": True}
     if seq != local + 1:
         return {"ok": False, "height": local, "reason": "not the next block"}
-    body = await request.body()
-    if not body:
-        raise HTTPException(status_code=400, detail="empty push")
     cap = int(_CTX.block_max_bytes() if _CTX.block_max_bytes
               else 8 * 1024 * 1024)
-    if len(body) > cap:
+    try:
+        body = await read_body_limited(request, cap, 60.0)
+    except BodyTimeout:
+        raise HTTPException(status_code=408, detail="push body read timeout")
+    except BodyTooLarge:
         raise HTTPException(status_code=413, detail="push body too large")
+    if not body:
+        raise HTTPException(status_code=400, detail="empty push")
     if _CTX.push_block is None:
         raise HTTPException(status_code=503, detail="push is not configured")
     from starlette.concurrency import run_in_threadpool

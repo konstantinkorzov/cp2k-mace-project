@@ -852,11 +852,6 @@ ADMIN_SETTINGS = {
 }
 
 
-def _check_admin(token: str | None = None):
-    """Compatibility: access is already limited by the middleware (localhost only)."""
-    return None
-
-
 # State uploads live in submit_routes.py.
 submit_routes.use(submit_routes.SubmitContext(
     cfg=CONFIG, state=_STATE, struct_id_re=STRUCT_ID_RE,
@@ -935,7 +930,7 @@ chain_routes.use(chain_routes.ChainContext(
 # The /admin/* routes live in admin_routes.py; they work on these very objects.
 admin_routes.use(admin_routes.AdminContext(
     cfg=CONFIG, state=_STATE, lock=_STATE.task_queue_lock, settings=ADMIN_SETTINGS,
-    check_admin=_check_admin, chain=chain_mod, local_head=LOCAL_HEAD,
+    chain=chain_mod, local_head=LOCAL_HEAD,
     persist_peers=_persist_peers,
     persist_config=functools.partial(config_load.persist_value,
                                      CONFIG_PATH, tr=tr),

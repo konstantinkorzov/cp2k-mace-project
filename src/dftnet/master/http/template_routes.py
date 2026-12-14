@@ -16,8 +16,9 @@ import json
 from fastapi import HTTPException, Request
 
 from .app import app
+from .body_limit import TEMPLATE_BODY_MAX_BYTES, BodyTimeout, BodyTooLarge, read_body_limited
 
-MAX_BODY_BYTES = 4 * 1024 * 1024
+MAX_BODY_BYTES = TEMPLATE_BODY_MAX_BYTES
 
 
 class TemplateContext:
@@ -94,8 +95,11 @@ async def submit_template_result(request: Request,
         raise _disabled()
     _auth_or_401(worker_id, session)
     _CTX.rate_limit("template", str(worker_id), _CTX.rate_sec)
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    try:
+        raw = await read_body_limited(request, MAX_BODY_BYTES, 60.0)
+    except BodyTimeout:
+        raise _CTX.http_error(408, "body read timeout")
+    except BodyTooLarge:
         raise _CTX.http_error(413, "the result is larger than the limit")
     try:
         body = json.loads(raw.decode("utf-8"))
@@ -132,8 +136,11 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _disabled()
     _auth_or_401(worker_id, session)
     _CTX.rate_limit("template-get", str(worker_id), _CTX.rate_sec)
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
+    try:
+        raw = await read_body_limited(request, MAX_BODY_BYTES, 60.0)
+    except BodyTimeout:
+        raise _CTX.http_error(408, "body read timeout")
+    except BodyTooLarge:
         raise _CTX.http_error(413, "the request is larger than the limit")
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -141,8 +148,9 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _CTX.http_error(400, "the body is not JSON")
     if not isinstance(body, dict):
         raise _CTX.http_error(400, "the body is not an object")
-    out = await _in_thread(_CTX.service.issue,
-                           str(body.get("worker_address") or ""))
+    out = await _in_thread(
+        _CTX.service.issue, str(body.get("worker_address") or ""),
+        None, str(worker_id or ""))
     if out.get("status") == "ok":
         return {"status": "ok", "template": out["template"],
                 "cfg": out.get("cfg") or {}}

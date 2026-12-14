@@ -278,7 +278,7 @@ masters: the same finished result can be submitted to another master without a
 second computation.
 
 Transport encryption is mandatory off loopback: requests are sealed with
-X25519 + ChaCha20-Poly1305 with a replay guard; `/secure/hello` publishes the
+X25519 + HKDF-SHA256 + AES-256-GCM with a replay guard; `/secure/hello` publishes the
 node key and self-signature. `/submit-state` is the only streamed binary path;
 it is authorised by a one-time ticket or loopback and never exposes a session.
 

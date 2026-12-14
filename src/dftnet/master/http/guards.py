@@ -5,13 +5,12 @@ policy in main and arrive through GuardContext; the list of routes that need a
 buffered body sits here, next to the guard that uses it.
 """
 
-import asyncio
 import hmac
 import os
-import time
 from typing import Any
 
 from .app import app
+from .body_limit import TEMPLATE_BODY_MAX_BYTES, BodyTimeout, BodyTooLarge, read_body_limited
 
 ADMIN_LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -31,6 +30,7 @@ def admin_allowed(host: str, token: str | None = None) -> bool:
     return hmac.compare_digest(str(token), secret)
 
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
+                    "/submit-template-result", "/get-template",
                     "/tx/submit", "/chain/announce", "/admin")
 
 # Body limits per route: the guard uses these before any parsing. The inline
@@ -46,6 +46,8 @@ def body_limit_bytes(path: str | None = None) -> int:
     tail = str(path or "").rstrip("/")
     if tail.endswith("/submit-result"):
         return SUBMIT_RESULT_MAX_BYTES
+    if tail.endswith("/submit-template-result") or tail.endswith("/get-template"):
+        return TEMPLATE_BODY_MAX_BYTES
     if tail.endswith("/tx/submit"):
         return TX_SUBMIT_MAX_BYTES
     return JSON_BODY_MAX_BYTES
@@ -113,71 +115,50 @@ async def _body_guard(request, call_next):
         # Rate limit BEFORE reading and parsing the body: otherwise 8 MB of JSON
         # were parsed into memory before the handler bucket fired
         # (audit 11, F-03).
+        from fastapi.responses import JSONResponse
         tail = (request.url.path or "").rstrip("/")
-        if tail.endswith("/submit-result"):
-            # A body up to 12 MB is buffered BEFORE decryption and authentication:
-            # limit the rate per IP and the number of concurrent bodies (audit 14, M-03).
+        limit = _CTX.body_limit(request.url.path)
+        if tail.endswith("/submit-result") \
+                or tail.endswith("/submit-template-result"):
+            # Result bodies are bounded BEFORE reading: rate-limit per IP and
+            # limit the number of concurrent bodies (audit 14, M-03).
             ip = _CTX.client_ip(request)
-            # dry_run=False: the token is charged here (audit 19, H-03). The body
-            # is still parsed before authentication, so the request cost
-            # must be accounted before reading, not after.
             if not _CTX.ip_rate_ok("submit-body", ip, _CTX.tx_per_min()):
-                from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": _CTX.tr("too many results")},
                                     status_code=429)
             if not _CTX.body_slots.acquire(blocking=False):
-                from fastapi.responses import JSONResponse
                 return JSONResponse({"detail": _CTX.tr("too many bodies being processed")},
                                     status_code=503)
             try:
-                body = bytearray()
-                limit = _CTX.body_limit(request.url.path)
-                agen = request.stream()
-                deadline = time.monotonic() + _CTX.read_timeout
-                while True:
-                    try:
-                        chunk = await asyncio.wait_for(
-                            agen.__anext__(),
-                            timeout=max(1.0, deadline - time.monotonic()))
-                    except StopAsyncIteration:
-                        break
-                    except asyncio.TimeoutError:
-                        return JSONResponse(
-                            {"detail": _CTX.tr("body read timeout")},
-                            status_code=408)
-                    body.extend(chunk)
-                    if len(body) > limit:
-                        return JSONResponse(
-                            {"detail": _CTX.tr("request body is larger than the limit")},
-                            status_code=413)
-                request._body = bytes(body)
+                request._body = await read_body_limited(
+                    request, limit, _CTX.read_timeout)
+            except BodyTimeout:
+                return JSONResponse({"detail": _CTX.tr("body read timeout")},
+                                    status_code=408)
+            except BodyTooLarge:
+                return JSONResponse(
+                    {"detail": _CTX.tr("request body is larger than the limit")},
+                    status_code=413)
             finally:
                 _CTX.body_slots.release()
             return await call_next(request)
         if tail.endswith("/tx/submit"):
             ip = _CTX.client_ip(request)
             if not _CTX.ip_rate_ok("tx", ip, _CTX.tx_per_min(), dry_run=True):
-                from fastapi.responses import JSONResponse
                 return JSONResponse(
                     {"detail": _CTX.trf("too many transactions: at most {n} per "
                                    "minute from one IP", n=_CTX.tx_per_min())},
                     status_code=429)
-        limit = _CTX.body_limit(request.url.path)
-        declared = request.headers.get("content-length")
-        from fastapi.responses import JSONResponse
-        if declared and declared.isdigit() and int(declared) > limit:
+        try:
+            request._body = await read_body_limited(
+                request, limit, _CTX.read_timeout)
+        except BodyTimeout:
+            return JSONResponse({"detail": _CTX.tr("body read timeout")},
+                                status_code=408)
+        except BodyTooLarge:
             return JSONResponse({"detail": _CTX.trf("request body is larger than "
                                               "{limit} bytes", limit=limit)},
                                 status_code=413)
-        body = bytearray()
-        async for chunk in request.stream():
-            body.extend(chunk)
-            if len(body) > limit:
-                return JSONResponse({"detail": _CTX.trf("request body is larger "
-                                                  "than {limit} bytes",
-                                                  limit=limit)},
-                                    status_code=413)
-        request._body = bytes(body)
     return await call_next(request)
 
 

@@ -30,7 +30,7 @@
   подписанному тегу и MACE-пайплайн по принятым кадрам. Challenge/slashing —
   отложенный дизайн, вне плана.
 - Базовые проверки: `check_project` с CP2K — PASS=79, FAIL=0; `--no-cp2k` —
-  PASS=73, FAIL=0; `test_zero_trust` 551; `attack_suite` 23; `test_secure` 16;
+  PASS=73, FAIL=0; `test_zero_trust` 551; `attack_suite` 23; `test_secure` 17;
   `ruff check src test` чисто; `mypy src` 64 ошибки, ratchet для `src/dftnet`
   54 <= 55.
 - Команда для запусков:
@@ -120,7 +120,7 @@
 
 ### 5.3 Сеть, транспорт, изоляция
 
-- TOFU, подписанный `/secure/hello`, X25519+ChaCha20-Poly1305, AAD/replay, ключ
+- TOFU, подписанный `/secure/hello`, X25519+HKDF-SHA256+AES-256-GCM, AAD/replay, ключ
   узла отдельно от ключей кошелька; fail-closed без криптографии вне loopback.
 - URL пиров/SSRF/`netpolicy`, отказ своему адресу, подписанный hello, бюджеты
   sync/push/reorg, откат lazy verifier, приоритет проверенной работы.

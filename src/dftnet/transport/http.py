@@ -59,8 +59,8 @@ def _convert_bytes_ok(client: str, size: int) -> bool:
 
 
 SECURE_REQUIRED_PREFIXES = (
-    "/register-challenge", "/register-worker", "/get-task", "/heartbeat",
-    "/submit-result", "/state-ticket", "/work/height", "/chain/push",
+    "/register-challenge", "/register-worker", "/get-template", "/heartbeat",
+    "/submit-template-result", "/state-ticket", "/work/height", "/chain/push",
 )
 # Routes where a one-time ticket works instead of an envelope (see above).
 # Kept here so the decision is visible in one place, not only in the code.
@@ -128,7 +128,7 @@ class SecureASGIMiddleware:
         if declared and declared.isdigit() and int(declared) > cap:
             return await _reply(send, 413, {"detail": "envelope too large"})
         # Count IP bytes BEFORE decryption: otherwise cheap flooding with 8 MB
-        # envelopes burned ChaCha/Poly1305 CPU with no limit at all.
+        # envelopes burned AES-GCM CPU with no limit at all.
         size = int(declared) if declared and declared.isdigit() else cap
         if not _convert_bytes_ok(client, size):
             return await _reply(send, 429,
@@ -234,9 +234,10 @@ async def _read_body(receive, max_bytes: int = 8 * 1024 * 1024,
             raise ValueError("body read timeout")
         if msg["type"] != "http.request":
             break
-        body += msg.get("body", b"")
-        if len(body) > max_bytes:
+        chunk = msg.get("body", b"")
+        if len(body) + len(chunk) > max_bytes:
             raise ValueError("body exceeds the limit")
+        body += chunk
         if not msg.get("more_body"):
             break
     return body

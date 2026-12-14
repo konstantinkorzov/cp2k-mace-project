@@ -29,7 +29,6 @@ class AdminContext:
     state: Any
     lock: Any
     settings: dict
-    check_admin: Callable
     chain: Any
     local_head: Callable
     persist_peers: Callable
@@ -84,8 +83,7 @@ def _wallet_or_refuse():
 
 
 @app.get("/admin/status")
-def admin_status(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_status():
     with _CTX.lock:
         workers = []
         for wid, rec in sorted(_CTX.state.registered_workers.items()):
@@ -117,14 +115,12 @@ def admin_status(token: str | None = None):
 
 
 @app.get("/admin/config")
-def admin_config_list(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_config_list():
     return {k: {"value": _CTX.cfg.get(k), "type": t.__name__} for k, t in _CTX.settings.items()}
 
 
 @app.post("/admin/config")
-def admin_config_set(update: ConfigUpdate, token: str | None = None):
-    _CTX.check_admin(token)
+def admin_config_set(update: ConfigUpdate):
     key = update.key
     if key not in _CTX.settings:
         raise HTTPException(status_code=400,
@@ -159,8 +155,7 @@ def admin_config_set(update: ConfigUpdate, token: str | None = None):
 
 
 @app.post("/admin/pause")
-def admin_pause(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_pause():
     _CTX.state.paused = True
     log.event("[Master] task issuance paused (master-cli pause)",
               event="admin.paused")
@@ -168,8 +163,7 @@ def admin_pause(token: str | None = None):
 
 
 @app.post("/admin/resume")
-def admin_resume(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_resume():
     _CTX.state.paused = False
     log.event("[Master] task issuance resumed (master-cli resume)",
               event="admin.resumed")
@@ -177,8 +171,7 @@ def admin_resume(token: str | None = None):
 
 
 @app.get("/admin/chain")
-def admin_chain(verify: bool = False, token: str | None = None):
-    _CTX.check_admin(token)
+def admin_chain(verify: bool = False):
     element = _CTX.cfg["element"]
     blocks = _CTX.chain.list_blocks(_CTX.cfg["output_dir"])
     result = {
@@ -197,7 +190,7 @@ def admin_chain(verify: bool = False, token: str | None = None):
 
 
 @app.get("/admin/verified")
-def admin_verified(cells: int = 160, token: str | None = None):
+def admin_verified(cells: int = 160):
     """How much of THIS chain the node's own CP2K has verified (panel strip).
 
     The answer is in chain order: one cell per slice of the chain, filled by
@@ -205,7 +198,6 @@ def admin_verified(cells: int = 160, token: str | None = None):
     cell and a gap in the middle stays a gap. Genesis counts as verified (it is
     a fixed hash rule), so a fully checked chain reads 100%.
     """
-    _CTX.check_admin(token)
     blocks = _CTX.chain.list_blocks(_CTX.cfg["output_dir"])
     status = _CTX.cfg.get("dft_status")
     flags = status.flags(blocks) if status is not None else [True] * len(blocks)
@@ -215,14 +207,12 @@ def admin_verified(cells: int = 160, token: str | None = None):
 
 
 @app.get("/admin/peers")
-def admin_peers(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_peers():
     return {"peers": list(_CTX.cfg.get("peers") or []), "height": _CTX.local_head()[0]}
 
 
 @app.post("/admin/peers")
-def admin_peer_add(req: PeerAdd, token: str | None = None):
-    _CTX.check_admin(token)
+def admin_peer_add(req: PeerAdd):
     url = _CTX.normalize_peer(req.url)
     if not url:
         raise HTTPException(status_code=400, detail=_CTX.tr("empty url"))
@@ -261,8 +251,7 @@ def admin_peer_add(req: PeerAdd, token: str | None = None):
 
 
 @app.delete("/admin/peers")
-def admin_peer_del(url: str, token: str | None = None):
-    _CTX.check_admin(token)
+def admin_peer_del(url: str):
     target = _CTX.normalize_peer(url)
     peers = [p for p in (_CTX.cfg.get("peers") or [])
              if _CTX.normalize_peer(p) != target]
@@ -273,14 +262,12 @@ def admin_peer_del(url: str, token: str | None = None):
 
 
 @app.post("/admin/sync")
-def admin_sync(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_sync():
     return {"catch_up": _CTX.catch_up()}
 
 
 @app.get("/admin/keys")
-def admin_keys(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_keys():
     wallet = _wallet_or_refuse()
     keys = wallet.keys()
     current = wallet.latest_key()
@@ -289,8 +276,7 @@ def admin_keys(token: str | None = None):
 
 
 @app.post("/admin/keys/new")
-def admin_keys_new(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_keys_new():
     key = _wallet_or_refuse().add_key()
     log.event(f"[Master] new key #{key['id']}: {key['address']}",
               event="admin.key_created", key_id=key["id"])
@@ -298,8 +284,7 @@ def admin_keys_new(token: str | None = None):
 
 
 @app.post("/admin/passwd")
-def admin_passwd(req: PasswordChange, token: str | None = None):
-    _CTX.check_admin(token)
+def admin_passwd(req: PasswordChange):
     try:
         _wallet_or_refuse().change_password(req.old, req.new)
     except wallet_store.WalletError as e:
@@ -309,8 +294,7 @@ def admin_passwd(req: PasswordChange, token: str | None = None):
 
 
 @app.get("/admin/balances")
-def admin_balances(token: str | None = None):
-    _CTX.check_admin(token)
+def admin_balances():
     wallet = _CTX.cfg.get("wallet")
     if wallet is not None:
         master_addresses = wallet.addresses()

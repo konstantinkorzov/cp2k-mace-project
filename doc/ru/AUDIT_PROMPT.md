@@ -65,9 +65,9 @@
 - **Выбор ветки:** побеждает ветка с большей CP2K-проверенной работой; реорг
   требует precheck ветки и глубокого CP2K-прохода; окно шаблонов ограничивает
   переиспользование.
-- **Сеть:** шифрованный транспорт вне loopback (X25519 + ChaCha20-Poly1305,
-  защита от повторов), подписанный `/secure/hello`, ключ узла отдельно от ключей
-  кошелька; push/pull мемпула; синхронизация и push блоков; ленивая CP2K-проверка
+- **Сеть:** шифрованный транспорт вне loopback (X25519 + HKDF-SHA256 +
+  AES-256-GCM, защита от повторов), подписанный `/secure/hello`, ключ узла
+  отдельно от ключей кошелька; push/pull мемпула; синхронизация и push блоков; ленивая CP2K-проверка
   блоков.
 - **Воркер и состояние:** `/get-template`, `/submit-state` (потоковый бинарный
   путь с одноразовым тикетом или loopback), `/submit-template-result`; локальный
@@ -179,7 +179,7 @@
 
 ### 5.4 Сеть, транспорт, admin
 
-- TOFU и подписанный `/secure/hello`; X25519/ChaCha20-Poly1305, AAD (from/to/
+- TOFU и подписанный `/secure/hello`; X25519/HKDF-SHA256/AES-256-GCM, AAD (from/to/
   method/path/ts), повтор nonce/ts, подмена шифртекста, смена ключа; ключ узла
   не ключ кошелька.
 - `/get-template` и `/submit-template-result` требуют валидную сессию; тело не
@@ -264,7 +264,7 @@ python3 test/test_logs.py
 python3 test/test_types.py
 ```
 
-Ожидается: `test_zero_trust` 551, `attack_suite` 23, `test_secure` 16,
+Ожидается: `test_zero_trust` 551, `attack_suite` 23, `test_secure` 17,
 `check_project --no-cp2k` PASS=73, полный с CP2K PASS=79, ruff чисто, mypy не
 выше ratchet. Находка про правило требует нового репро; если правило уже
 проверяется, покажите исполняемый контрпример.

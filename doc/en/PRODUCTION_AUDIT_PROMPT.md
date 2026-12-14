@@ -32,7 +32,7 @@ finding must carry evidence: file:line plus a reproducing command or script.
   parked design and out of the plan.
 - Baseline checks: `check_project` with CP2K - PASS=79, FAIL=0; `--no-cp2k` -
   PASS=73, FAIL=0; `test_zero_trust` 551 checks; `attack_suite` 23;
-  `test_secure` 16; `ruff check src test` clean; `mypy src` 64 errors, ratchet
+  `test_secure` 17; `ruff check src test` clean; `mypy src` 64 errors, ratchet
   for `src/dftnet` 54 <= 55.
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
@@ -116,7 +116,7 @@ CP2K. In production all of this must hold at once:
 
 ### 5.3 Network, transport, isolation
 
-- TOFU, signed `/secure/hello`, X25519+ChaCha20-Poly1305 envelope AAD/replay,
+- TOFU, signed `/secure/hello`, X25519+HKDF-SHA256+AES-256-GCM envelope AAD/replay,
   node key separate from wallet keys; fail-closed without cryptography off
   loopback.
 - Peer URLs/SSRF/`netpolicy`, own-address refusal, signed hello, sync/push/reorg

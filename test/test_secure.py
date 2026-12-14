@@ -121,6 +121,12 @@ def main():
     check("key change is caught",
           secure.TrustStore(trust).pin("http://m1:8000", pub_b.hex()) is not None)
 
+    from dftnet.transport import http as transport_http
+    required = transport_http.SECURE_REQUIRED_PREFIXES
+    check("template worker routes require encryption off loopback",
+          "/get-template" in required
+          and "/submit-template-result" in required, required)
+
     ok = sum(1 for _n, passed in RESULTS if passed)
     print(f"\nTOTAL: {ok}/{len(RESULTS)}")
     return 0 if ok == len(RESULTS) else 1

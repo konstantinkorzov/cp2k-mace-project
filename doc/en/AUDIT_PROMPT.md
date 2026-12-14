@@ -63,8 +63,9 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `utxo_root` (Patricia trie, snapshots and proofs).
 - **Fork choice:** more CP2K-verified work wins; a reorg needs a branch precheck
   and a deep CP2K pass; the template window bounds reuse.
-- **Network:** encrypted transport off loopback (X25519 + ChaCha20-Poly1305,
-  replay guard), signed `/secure/hello`, node key separate from wallet keys;
+- **Network:** encrypted transport off loopback (X25519 + HKDF-SHA256 +
+  AES-256-GCM, replay guard), signed `/secure/hello`, node key separate from
+  wallet keys;
   mempool tx push/pull; peer sync and push; lazy CP2K verification of blocks.
 - **Worker and state:** `/get-template`, `/submit-state` (streamed binary with
   one-time ticket or loopback), `/submit-template-result`; local outbox per worker;
@@ -171,7 +172,7 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 
 ### 5.4 Network, transport, admin
 
-- TOFU and signed `/secure/hello`; X25519/ChaCha20-Poly1305 envelope AAD
+- TOFU and signed `/secure/hello`; X25519/HKDF-SHA256/AES-256-GCM envelope AAD
   (from/to/method/path/ts), replay of nonce/ts, ciphertext substitution, key
   change; node key is not a wallet key.
 - `/get-template` and `/submit-template-result` require a valid session; body
@@ -253,7 +254,7 @@ python3 test/test_types.py
 ```
 
 Current expected: `test_zero_trust` 551 checks, `attack_suite` 23,
-`test_secure` 16, `check_project --no-cp2k` PASS=73, full with CP2K PASS=79,
+`test_secure` 17, `check_project --no-cp2k` PASS=73, full with CP2K PASS=79,
 ruff clean, mypy not above the ratchet. A finding about a rule needs a new
 repro; if the rule is already checked, show the executable counterexample.
 

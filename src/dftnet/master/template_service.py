@@ -45,6 +45,9 @@ class TemplateService:
     # A pending acceptance older than this is dropped (its CP2K run died): it
     # must not hold its size slot for ever.
     PENDING_TTL_SEC = 3600
+    # One worker may hold only a few live offers; a new offer evicts its own
+    # oldest one, so a single worker cannot reserve every open size for an hour.
+    MAX_OFFERS_PER_WORKER = 4
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
@@ -156,17 +159,19 @@ class TemplateService:
         else:
             self._reserved.pop(n, None)
 
-    def issue(self, worker_address: str, roll: int | None = None) -> dict:
+    def issue(self, worker_address: str, roll: int | None = None,
+              worker_id: str | None = None) -> dict:
         """Offer a template; busy when a CP2K run holds the service."""
         if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
             return {"status": "busy",
                     "reason": "the master is verifying another result"}
         try:
-            return self._issue(worker_address, roll)
+            return self._issue(worker_address, roll, worker_id)
         finally:
             self._lock.release()
 
-    def _issue(self, worker_address: str, roll: int | None = None) -> dict:
+    def _issue(self, worker_address: str, roll: int | None = None,
+               worker_id: str | None = None) -> dict:
         """Offer a template for a worker address (50/25/25 over open sizes).
 
         The geometry is checked (draw + novelty against the chain, the queue
@@ -179,6 +184,28 @@ class TemplateService:
             return {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
                     "reason": "worker_address is not a payable address"}
         self._prune()
+        # Bound the live offers of one worker/address. The oldest own offers
+        # are replaced by this new one; the freed slot is excluded from the
+        # quota view used to choose the size, and released only when the new
+        # offer is actually created.
+        owner = str(worker_id or address)
+        owner_offers = sorted(
+            (float(item.get("at") or 0.0), key)
+            for key, item in self._issued.items()
+            if str(item.get("owner") or "") == owner)
+        evict: list[str] = []
+        if len(owner_offers) >= self.MAX_OFFERS_PER_WORKER:
+            need = len(owner_offers) - self.MAX_OFFERS_PER_WORKER + 1
+            evict = [key for _at, key in owner_offers[:need]]
+        reserved_view = dict(self._reserved)
+        for key in evict:
+            item = self._issued.get(key) or {}
+            n = int((item.get("template") or {}).get("n_atoms") or 0)
+            left = int(reserved_view.get(n, 0)) - 1
+            if left > 0:
+                reserved_view[n] = left
+            else:
+                reserved_view.pop(n, None)
         # A result kept from an earlier cycle (restart, a failed assembly) is
         # written before new work is handed out: verified work must not wait
         # for another submission to become a block.
@@ -197,7 +224,7 @@ class TemplateService:
         for n, held in self._pending_counts().items():
             chain_counts[n] = chain_counts.get(n, 0) + held
         counts = templates_mod.counts_with_reserved(chain_counts,
-                                                    self._reserved)
+                                                    reserved_view)
         formula = int(snapshot.get("formula_size") or 1)
         sizes = templates_mod.open_sizes(
             int(snapshot.get("floor_n") or 2), counts, formula)
@@ -210,7 +237,8 @@ class TemplateService:
             return {"status": "rejected", "code": rc.QUOTA,
                     "reason": "every open size is at its quota"}
         known = list(snapshot.get("known") or ())
-        known.extend(item["fingerprint"] for item in self._issued.values())
+        known.extend(item["fingerprint"] for key, item in self._issued.items()
+                     if key not in evict)
         known.extend(item["fingerprint"] for item in self._pending.values()
                      if item.get("fingerprint"))
         base = str(snapshot.get("head_id") or "")
@@ -229,7 +257,7 @@ class TemplateService:
             problems = templates_mod.issue_problems(
                 template, counts=snapshot.get("counts") or {},
                 floor_n=int(snapshot.get("floor_n") or 2),
-                reserved=self._reserved, formula_size=formula,
+                reserved=reserved_view, formula_size=formula,
                 allowed_bases=set(snapshot.get("allowed_bases") or ()),
                 known=known, charge=self.charge, multiplicity=multip)
             if problems:
@@ -240,9 +268,11 @@ class TemplateService:
                         "reason": str(problems[0])}
             mine = templates_mod.template_fingerprint(
                 template, self.charge, multip)
+            for key in evict:
+                self._release(key)
             self._issued[str(template["template_hash"])] = {
                 "template": template, "fingerprint": mine,
-                "at": time.time()}
+                "owner": owner, "at": time.time()}
             self._reserved[size] = int(self._reserved.get(size, 0)) + 1
             return {"status": "ok", "template": template,
                     "cfg": self.task_cfg()}
@@ -385,12 +415,15 @@ class TemplateService:
                         "reason": str(verdict.get("reason")
                                       or "master is busy")}
             if not verdict.get("valid"):
+                # A proven refusal ends this offer: free its size slot.
+                self._release(key)
                 reason = str(verdict.get("reason") or "verification failed")
                 code = verdict.get("code") or rc.INVALID_PAYLOAD
                 return {"status": "rejected",
                         "problems": [rc.problem(code, reason)], "code": code}
             if not self.queue.add(plan["template"], plan["result"],
                                   plan["fingerprint"], verdict):
+                self._release(key)
                 return {"status": "duplicate", "code": rc.TEMPLATE_DUPLICATE,
                         "template_hash": key}
             self._release(key)

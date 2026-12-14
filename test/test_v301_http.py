@@ -76,6 +76,37 @@ def main():
     check("a refused upload gives an empty hash",
           th.upload_state(post, "w1", "/tmp/x.wfn") == "")
 
+    print("--- the live transport is used when configured ---")
+    from dftnet.worker import client as worker_client
+
+    class EncResp:
+        status_code = 200
+        text = '{"status": "ok", "template": {"a": 1}}'
+
+    class EncHttp:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, params=None, json=None, timeout=None):
+            self.calls.append((url, params, json, timeout))
+            return EncResp()
+
+    enc = EncHttp()
+    old_client = worker_client.CLIENT
+    worker_client.CLIENT = enc
+    try:
+        live = th.http_post("http://m:8000/", timeout=7,
+                            params={"worker_id": "w1", "session": "s1"})
+        out = live("/get-template", {"worker_address": "dft1q"})
+    finally:
+        worker_client.CLIENT = old_client
+    check("http_post sends through the encrypted client when configured",
+          out.get("status") == "ok" and enc.calls
+          and enc.calls[0] == ("http://m:8000/get-template",
+                               {"worker_id": "w1", "session": "s1"},
+                               {"worker_address": "dft1q"}, 7),
+          enc.calls)
+
     print("--- HTTP answers ---")
     check("a 200 object is the answer",
           th.answer_from_http(200, '{"status": "ok", "template": {}}')

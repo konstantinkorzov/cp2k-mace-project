@@ -59,8 +59,10 @@ def http_post(base_url: str, timeout: float = 60.0, params=None):
     """A `post(path, body)` over the HTTP API of one master.
 
     params carries the auth query (`worker_id`, `session`): the template
-    routes read the identity from the query, exactly like /submit-result.
-    A dict or a callable (the heartbeat refreshes the session). The state
+    routes read the identity from the query. A dict or a callable (the
+    heartbeat refreshes the session). When the worker has an encrypted
+    transport (`client.CLIENT`), requests go through it: off loopback the
+    template routes require an envelope just like registration. The state
     upload is NOT here: it needs the ticket plumbing and stays
     `worker.client._upload_state`.
     """
@@ -71,9 +73,11 @@ def http_post(base_url: str, timeout: float = 60.0, params=None):
     def post(path: str, body: dict) -> dict:
         query = params() if callable(params) else (params or {})
         try:
-            answer = requests.post(base + path, params=query, json=body,
-                                   timeout=timeout)
-        except requests.RequestException as e:
+            from . import client as worker_client
+            answer = worker_client._http().post(
+                base + path, params=query, json=body, timeout=timeout)
+        except (requests.RequestException, OSError, TimeoutError,
+                RuntimeError, ValueError) as e:
             return {"status": "unreachable",
                     "reason": f"{type(e).__name__}: {e}"}
         return answer_from_http(answer.status_code, answer.text)
