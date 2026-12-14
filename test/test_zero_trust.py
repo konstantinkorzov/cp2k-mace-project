@@ -2704,6 +2704,905 @@ def wallet_dir_tests():
         wallet_store.open_wallets, wallet_store.open_wallet = real_open, real_wallet
 
 
+
+def _v301_chain(tmp, *, worker, assembler, n=2, nonce=11, txs=None,
+                coinbase_outputs=None, name="Cu", composition=None):
+    """Genesis + one template block (v30.1 fixtures for feature tests)."""
+    import _v301_chain as v301
+    d = os.path.join(tmp, name)
+    os.makedirs(d, exist_ok=True)
+    if not chain.list_blocks(d):
+        v301.write_genesis(d, name=name, composition=composition)
+    blocks = chain.list_blocks(d)
+    v301.append_block(d, worker=worker, assembler=assembler, name=name,
+                      composition=composition, n=n, nonce=nonce,
+                      base_id=str(blocks[-1]["block_id"]), txs=txs,
+                      coinbase_outputs=coinbase_outputs)
+    return chain.read_header(chain.list_blocks(d)[-1]["path"])
+
+
+def _paid_transfer(d, wallet, policy, *, fee=None, height=None):
+    """Spend the latest template coinbase into one output with `policy`."""
+    fee = chain.DEFAULT_FEE if fee is None else int(fee)
+    blocks = chain.list_blocks(d)
+    cb = chain.read_block(blocks[-1]["path"])[2][0]
+    out = cb["outputs"][0]
+    tx = chain.make_transfer(
+        [{"txid": chain.txid_of(cb), "vout": 0}],
+        [{"value": int(out["value"]) - fee, "policy": policy}],
+        forkid=chain.forkid(d))
+    chain.sign_transaction(tx, wallet, chain.utxo_set(d),
+                           height=int(height or (len(blocks) + 1)))
+    tx["txid"] = chain.txid_of(tx)
+    return tx
+
+
+def utxo_commit_tests():
+    print("\n--- 62. UTXO commitment: trie root, snapshots, proofs (v30.1) ---")
+    import copy
+    import zipfile
+
+    from dftnet.core import reasons as rc9
+
+    def _entry(i, value):
+        return {"value": value, "address": "d" * 10,
+                "addresses": ["d" * 10],
+                "policy": {"type": "p2pkh", "address": "d" * 10},
+                "height": i, "coinbase": True}
+
+    def _ref(items):
+        out = {}
+        for text, entry in items.items():
+            tid, vout = text.rsplit(":", 1)
+            out[(tid, int(vout))] = entry
+        return out
+
+    trie = chain.utxo_trie.Trie.from_items({})
+    current = {}
+    for i in range(24):
+        key = f"{i:064x}:0"
+        current[key] = _entry(i, 10 + i)
+        trie = trie.set_entry(key, current[key])
+    check("utxo: an incremental root equals a fresh rebuild",
+          trie.root_hash() == chain.utxo_trie.Trie.from_items(
+              _ref(current)).root_hash())
+    for i in range(0, 24, 3):
+        trie = trie.remove_key(f"{i:064x}:0")
+        current.pop(f"{i:064x}:0")
+    check("utxo: a deletion keeps the incremental root canonical",
+          trie.root_hash() == chain.utxo_trie.Trie.from_items(
+              _ref(current)).root_hash())
+    ok_paths = True
+    for key, entry in current.items():
+        prf = trie.proof(key)
+        if not prf or not chain.utxo_trie.verify_path(
+                key, entry, prf["path"], trie.root_hash()):
+            ok_paths = False
+            break
+    check("utxo: every trie proof rebuilds the root", ok_paths)
+
+    tmp = tempfile.mkdtemp(prefix="utxo_commit_")
+    try:
+        seed = bytes(range(32))
+        addr = v2_addr(seed)
+        h2 = _v301_chain(tmp, worker=addr, assembler=addr, nonce=1)
+        d = os.path.join(tmp, "Cu")
+        h1 = chain.read_header(chain.list_blocks(d)[0]["path"])
+        after = chain.utxo_set(d, before_seq=3)
+        check("utxo: the header carries a 64-hex root",
+              isinstance(h2.get("utxo_root"), str)
+              and len(h2["utxo_root"]) == 64, h2.get("utxo_root"))
+        check("utxo: the root is the set after the block",
+              chain.root_of(after) == h2["utxo_root"],
+              (chain.root_of(after), h2["utxo_root"]))
+        check("utxo: the root is computed in the canonical (txid, vout) order",
+              chain.root_of(dict(reversed(list(after.items()))))
+              == h2["utxo_root"])
+        check("utxo: the genesis carries a comment root too",
+              h1.get("utxo_root") is not None)
+
+        snap = chain.snapshot(d, 2)
+        check("utxo: a snapshot of a height is served",
+              snap.get("ok") and snap.get("count") == len(after), snap)
+        verdict = chain.verify_snapshot(snap, expect_root=h2["utxo_root"])
+        check("utxo: a snapshot verifies against the header root",
+              verdict.get("ok"), verdict)
+        forged = copy.deepcopy(snap)
+        forged["entries"][0]["value"] += 1
+        check("utxo: a changed leaf breaks the snapshot",
+              not chain.verify_snapshot(forged,
+                                        expect_root=h2["utxo_root"])["ok"])
+        check("utxo: a foreign expected root is refused",
+              not chain.verify_snapshot(snap, expect_root="0" * 64)["ok"])
+
+        key = snap["entries"][0]["key"]
+        prf = chain.proof(d, 2, key)
+        check("utxo: an inclusion proof is served",
+              prf.get("ok") and prf.get("key") == key, prf.get("reason"))
+        check("utxo: the proof verifies against the root",
+              chain.verify_proof(prf["key"], prf["entry"],
+                                 prf["path"], prf["utxo_root"]))
+        check("utxo: the proof does not verify for another leaf",
+              not chain.verify_proof(prf["key"],
+                                     dict(prf["entry"], value=1),
+                                     prf["path"],
+                                     prf["utxo_root"]))
+
+        probs = chain.validate_header({"version": chain.BLOCK_VERSION,
+                                       "seq": 1, "utxo_root": "zz"})
+        check("utxo: a non-hex root is a schema problem",
+              rc9.has_code(probs, rc9.BLOCK_UTXO_ROOT), probs[:2])
+
+        src = chain.list_blocks(d)[-1]["path"]
+        bad = os.path.join(d, "tampered.zip")
+        with zipfile.ZipFile(src) as zin, \
+                zipfile.ZipFile(bad, "w", zipfile.ZIP_DEFLATED) as zout:
+            for name in zin.namelist():
+                data = zin.read(name)
+                if name == "header.json":
+                    header = json.loads(data)
+                    header["utxo_root"] = "0" * 64
+                    header["block_id"] = chain.block_id_of(header)
+                    data = json.dumps(header).encode("utf-8")
+                zout.writestr(name, data)
+        v = chain.verify_block(d, bad, expected_seq=2, require_state=False)
+        check("utxo: a block whose root is not its set is rejected",
+              not v["ok"] and rc9.has_code(v["problems"],
+                                           rc9.BLOCK_UTXO_ROOT),
+              v["problems"][:2])
+
+        fresh = chain.snapshot(d, 2)
+        installed = chain.apply_snapshot(d, fresh, allow_unverified=True)
+        check("utxo: a verified snapshot is installed",
+              installed.get("ok")
+              and installed.get("installed") == len(after), installed)
+        check("utxo: the installed set is the chain's own set",
+              chain.utxo_set(d, before_seq=3) == after)
+        forged_doc = copy.deepcopy(fresh)
+        forged_doc["entries"][0]["value"] += 1
+        check("utxo: a forged snapshot is not installed",
+              not chain.apply_snapshot(d, forged_doc,
+                                       allow_unverified=True)["ok"])
+
+        class _Unverified:
+            def is_verified(self, seq, block_id):
+                return False
+
+        check("utxo: an unverified head needs the trust flag",
+              not chain.apply_snapshot(d, fresh, status=_Unverified())["ok"])
+        check("utxo: the trust flag overrides the gate",
+              chain.apply_snapshot(d, fresh, status=_Unverified(),
+                                   allow_unverified=True)["ok"])
+
+        source = {("a" * 64, 0): {
+            "value": 10, "address": addr, "addresses": [addr],
+            "policy": {"type": "p2pkh", "address": addr},
+            "height": 1, "coinbase": True}}
+        spent = {("a" * 64, 0): dict(source[("a" * 64, 0)])}
+        chain.apply_txs(spent, [{
+            "type": "transfer", "txid": "b" * 64,
+            "inputs": [{"txid": "a" * 64, "vout": 0}],
+            "outputs": [{"value": 4,
+                         "policy": {"type": "p2pkh", "address": addr}}]}], 2)
+        check("utxo: a spent output leaves the set, the change stays",
+              ("a" * 64, 0) not in spent and len(spent) == 1, spent)
+        check("utxo: root_after does not touch the caller's set",
+              len(source) == 1
+              and chain.root_after(source, [], 9) == chain.root_of(source))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def chain_index_tests():
+    print("\n--- 45. D4a: block index (SQLite) ---")
+    from dftnet.chain import index as chain_index
+
+    tmp = tempfile.mkdtemp(prefix="index_")
+    try:
+        import _v301_chain as v301
+
+        def add_block(seq, nonce, n_atoms=2, nxt=None):
+            if seq == 1:
+                v301.write_genesis(tmp)
+                return chain.list_blocks(tmp)[0]["path"]
+            last = chain.list_blocks(tmp)[-1]
+            v301.append_block(tmp, worker=bech("a"), assembler=bech("a"),
+                              base_id=str(last["block_id"]), n=n_atoms,
+                              nonce=nonce)
+            return chain.list_blocks(tmp)[-1]["path"]
+
+        check("D4a: an empty chain gives an empty list",
+              chain.list_blocks(tmp) == [])
+
+        p1 = add_block(1, 11)
+        b1 = chain.read_block(p1)[0]
+        p2 = add_block(2, 12, nxt=b1["block_id"])
+
+        idx = chain.list_blocks(tmp)
+        files = chain_index._from_files(tmp)
+        check("D4a: the index sees the blocks", [b["seq"] for b in idx] == [1, 2],
+              [b["seq"] for b in idx])
+        check("D4a: the index matches reading the files",
+              [(b["seq"], b["block_id"], b["sha256"], b["n_atoms"]) for b in idx]
+              == [(b["seq"], b["block_id"], b["sha256"], b["n_atoms"]) for b in files])
+        check("D4a: index.db is created in the system directory",
+              os.path.exists(chain_index.db_path(tmp)))
+
+        os.remove(p2)
+        check("D4a: a removed block leaves the index",
+              [b["seq"] for b in chain.list_blocks(tmp)] == [1])
+
+        p2b = add_block(2, 13, nxt=b1["block_id"])
+        b2b = chain.read_block(p2b)[0]
+        check("D4a: a rewritten block is reindexed",
+              chain.list_blocks(tmp)[-1]["block_id"] == b2b["block_id"],
+              b2b["block_id"])
+
+        with open(chain_index.db_path(tmp), "wb") as f:
+            f.write(b"garbage" * 100)
+        got = chain.list_blocks(tmp)
+        check("D4a: a broken index does not break reading (fallback path)",
+              [b["seq"] for b in got] == [1, 2], [b["seq"] for b in got])
+        check("D4a: rebuild builds the index again",
+              chain_index.rebuild(tmp) == {"blocks": 2}
+              and [b["seq"] for b in chain.list_blocks(tmp)] == [1, 2])
+        check("D4a: next_seq through the index", chain.next_seq(tmp) == 3)
+        check("D4a: previous_hash through the index",
+              chain.previous_hash(tmp, 3) == b2b["block_id"])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def chain_utxo_index_tests():
+    print("\n--- 46. D4b: UTXO from the index vs files (parity) ---")
+    from dftnet.chain import index as chain_index
+
+    tmp = tempfile.mkdtemp(prefix="utxo_idx_")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        w = wallet_store.create_wallet(conn, "funder", WALLET_PW)
+        addr = w.latest_key()["address"]
+        d = os.path.join(tmp, "Cu")
+        _v301_chain(tmp, worker=addr, assembler=addr, nonce=21)
+        cb = chain.read_block(chain.list_blocks(d)[-1]["path"])[2][0]
+        tx = _paid_transfer(d, w, {"type": "p2pkh", "address": bech("b")})
+        _v301_chain(tmp, worker=addr, assembler=addr, nonce=22, txs=[tx])
+
+        idx = chain.utxo_set(d)
+        files = chain.utxo_set_files(d)
+        check("D4b: the UTXO index matches the recomputation from files",
+              idx == files, (len(idx), len(files)))
+        check("D4b: the spent input is gone, new outputs exist",
+              (chain.txid_of(cb), 0) not in idx
+              and (tx["txid"], 0) in idx)
+
+        before = chain.utxo_set(d, before_seq=3)
+        before_files = chain.utxo_set_files(d, before_seq=3)
+        check("D4b: before_seq gives the state before the block",
+              before == before_files and (chain.txid_of(cb), 0) in before)
+
+        p3path = chain.list_blocks(d)[-1]["path"]
+        os.remove(p3path)
+        idx2 = chain.utxo_set(d)
+        check("D4b: after a rollback the index matches the files",
+              idx2 == chain.utxo_set_files(d)
+              and (chain.txid_of(cb), 0) in idx2)
+
+        with chain.utxo_view(d) as view:
+            key = (chain.txid_of(cb), 0)
+            check("D4b: the view returns an output by key",
+                  key in view and view[key]["value"] == int(cb["outputs"][0]["value"]))
+            child = view.child()
+            child.pop(key)
+            check("D4b: changes in the child are not visible to the parent",
+                  key in view)
+            view.pop(key)
+            check("D4b: pop in the view itself hides the output", key not in view)
+        check("D4b: the index was not affected by pop in views",
+              (chain.txid_of(cb), 0) in chain.utxo_set(d))
+
+        agg = chain_index.balances_by_address(d)
+        manual: dict[str, int] = {}
+        for info in chain.utxo_set_files(d).values():
+            for owner in (info.get("addresses") or [info.get("address")]):
+                manual[owner] = manual.get(owner, 0) + int(info["value"])
+        check("D4b: the SQL balance aggregate matches the manual one",
+              agg == manual, agg)
+
+        chain_index.rebuild(d)
+        check("D4b: after rebuilding the index UTXO is the same",
+              chain.utxo_set(d) == chain.utxo_set_files(d))
+
+        import sqlite3
+        con = sqlite3.connect(chain_index.db_path(d))
+        con.execute("DELETE FROM blocks")
+        con.commit()
+        con.close()
+        check("L3: utxo_set_files does not depend on the blocks table",
+              len(chain.utxo_set_files(d)) == 2, len(chain.utxo_set_files(d)))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def htlc_tests():
+    print("\n--- 57. HTLC: hashlock + or (atomic swap, v30.1) ---")
+    tmp = tempfile.mkdtemp(prefix="htlc_")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        seller = wallet_store.create_wallet(conn, "seller", WALLET_PW)
+        buyer = wallet_store.create_wallet(conn, "buyer", WALLET_PW)
+        s_addr = seller.latest_key()["address"]
+        b_addr = buyer.latest_key()["address"]
+
+        secret = os.urandom(32).hex()
+        digest = chain.htlc_hash(bytes.fromhex(secret))
+        refund_height = 10
+        htlc = {"type": "or", "branches": [
+            {"type": "hashlock", "hash": digest,
+             "inner": {"type": "p2pkh", "address": b_addr}},
+            {"type": "timelock", "not_before": refund_height,
+             "inner": {"type": "p2pkh", "address": s_addr}},
+        ]}
+        check("HTLC: the or/hashlock/timelock policy is valid",
+              not chain.policy_problems(htlc), chain.policy_problems(htlc))
+        check("HTLC: or without branches is rejected",
+              bool(chain.policy_problems({"type": "or", "branches": []})))
+        check("HTLC: a hashlock with a broken hash is rejected",
+              bool(chain.policy_problems(
+                  {"type": "hashlock", "hash": "zz",
+                   "inner": {"type": "p2pkh", "address": b_addr}})))
+        check("HTLC: too many branches are rejected",
+              bool(chain.policy_problems(
+                  {"type": "or", "branches": [htlc["branches"][0]] * 5})))
+
+        d = os.path.join(tmp, "Cu")
+        treasury = bech("z")
+        _v301_chain(tmp, worker=b_addr, assembler=treasury, nonce=9)
+        tx = _paid_transfer(d, buyer, htlc)
+        _v301_chain(tmp, worker=treasury, assembler=treasury, nonce=10,
+                     txs=[tx])
+
+        u = chain.utxo_set(d)
+        key = (tx["txid"], 0)
+        check("HTLC: the utxo belongs to both addresses",
+              set(u[key]["addresses"]) == {s_addr, b_addr}, u[key]["addresses"])
+
+        secrets = {digest: secret}
+        claim = chain.build_wallet_transfer(
+            buyer, d, "", 1000, height=5, confirmations=0,
+            to_policy={"type": "p2pkh", "address": b_addr}, secrets=secrets)
+        check("HTLC: the buyer assembles a claim by secret", claim is not None)
+        if claim is not None:
+            inp = claim["inputs"][0]
+            check("HTLC: the claim chose branch 0 and attached the preimage",
+                  inp.get("branch") == 0 and inp.get("preimage") == secret,
+                  (inp.get("branch"), bool(inp.get("preimage"))))
+            ok_c, pr_c = chain.validate_tx(claim, d, height=5, confirmations=0)
+            check("HTLC: the claim is valid", ok_c, pr_c[:2])
+
+            wrong = json.loads(json.dumps(claim))
+            wrong["inputs"][0]["preimage"] = os.urandom(32).hex()
+            ok_w, pr_w = chain.validate_tx(wrong, d, height=5, confirmations=0)
+            check("HTLC: a foreign preimage is rejected",
+                  not ok_w and any("hash" in p for p in pr_w), pr_w[:2])
+
+            no_pre = json.loads(json.dumps(claim))
+            no_pre["inputs"][0].pop("preimage")
+            ok_n, pr_n = chain.validate_tx(no_pre, d, height=5, confirmations=0)
+            check("HTLC: a claim without a preimage is rejected", not ok_n, pr_n[:2])
+
+            forced = chain.build_wallet_transfer(
+                buyer, d, "", 1000, height=5, confirmations=0,
+                secrets=secrets, include=[key])
+            check("HTLC: --spend spends exactly the HTLC output",
+                  forced is not None
+                  and [(i["txid"], int(i["vout"])) for i in forced["inputs"]]
+                  == [key], forced and [(i["txid"], i["vout"])
+                                       for i in forced["inputs"]])
+            check("HTLC: --spend on an unknown UTXO is not assembled",
+                  chain.build_wallet_transfer(
+                      buyer, d, "", 1000, height=5, confirmations=0,
+                      secrets=secrets, include=[("ab" * 32, 0)]) is None)
+
+        check("HTLC: before the timelock the refund is unavailable",
+              not chain.available_utxos(d, {s_addr}, confirmations=0, height=5))
+        refund = chain.build_wallet_transfer(
+            seller, d, "", 1000, height=refund_height, confirmations=0,
+            to_policy={"type": "p2pkh", "address": s_addr})
+        check("HTLC: the refund after the timelock is assembled", refund is not None)
+        if refund is not None:
+            check("HTLC: the refund goes through branch 1 without a preimage",
+                  refund["inputs"][0].get("branch") == 1
+                  and "preimage" not in refund["inputs"][0],
+                  refund["inputs"][0].get("branch"))
+            ok_r, pr_r = chain.validate_tx(refund, d, height=refund_height,
+                                           confirmations=0)
+            check("HTLC: the refund is valid", ok_r, pr_r[:2])
+
+        check("HTLC: without the secret the hashlock branch cannot be spent",
+              not chain.build_wallet_transfer(
+                  buyer, d, "", 1000, height=5, confirmations=0))
+
+        bad_tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
+                                     [{"value": 1000, "address": b_addr}],
+                                     forkid=chain.forkid(d))
+        chain.sign_transaction(bad_tx, buyer,
+                               chain.utxo_set(d), height=5, secrets=secrets)
+        bad_tx["txid"] = chain.txid_of(bad_tx)
+        bad_tx["inputs"][0]["branch"] = 7
+        ok_b, pr_b = chain.validate_tx(bad_tx, d, height=5, confirmations=0)
+        check("HTLC: a branch out of range is rejected",
+              not ok_b and any("branch" in p for p in pr_b), pr_b[:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def policy_tests():
+    print("\n--- 55. Transactions v2: policy, multisig, timelock (v30.1) ---")
+    tmp = tempfile.mkdtemp(prefix="policy_")
+    try:
+        conn = wallet_store.open_db(os.path.join(tmp, "keys.db"))
+        wallet = wallet_store.create_wallet(conn, "p3", WALLET_PW)
+        wallet.add_key()
+        wallet.add_key()
+        keys = wallet.keys()
+        pubs = [k["public_key"] for k in keys]
+        owners = [k["address"] for k in keys]
+
+        check("policy: p2pkh is valid",
+              not chain.policy_problems({"type": "p2pkh", "address": bech("a")}))
+        check("policy: 2-of-3 is valid",
+              not chain.policy_problems({"type": "m_of_n", "m": 2, "keys": pubs}))
+        check("policy: m > n is rejected",
+              bool(chain.policy_problems({"type": "m_of_n", "m": 4, "keys": pubs})))
+        check("policy: an unknown type is rejected",
+              bool(chain.policy_problems({"type": "script", "code": "x"})))
+        check("policy: an extra field is rejected",
+              bool(chain.policy_problems({"type": "p2pkh", "address": bech("a"),
+                                          "memo": "x"})))
+        check("policy: a timelock with a wrong height is rejected",
+              bool(chain.policy_problems({"type": "timelock", "not_before": -1,
+                                          "inner": {"type": "p2pkh",
+                                                    "address": bech("a")}})))
+
+        def make_chain(name, policy):
+            sub = os.path.join(tmp, name)
+            os.makedirs(sub, exist_ok=True)
+            d = os.path.join(sub, "Cu")
+            _v301_chain(sub, worker=owners[0], assembler=bech("z"),
+                        nonce=5, name="Cu")
+            tx = _paid_transfer(d, wallet, policy)
+            treasury = bech("z")
+            _v301_chain(sub, worker=treasury, assembler=treasury,
+                        nonce=6, name="Cu", txs=[tx])
+            return d, tx
+
+        ms = {"type": "m_of_n", "m": 2, "keys": pubs}
+        d, mstx = make_chain("Ms", ms)
+        utxo = chain.utxo_set(d)
+        key = (mstx["txid"], 0)
+        info = utxo[key]
+        owners_v1 = [crypto.key_id_from_public(bytes.fromhex(p)) for p in pubs]
+        check("UTXO: multisig owners are all three addresses",
+              set(info.get("addresses") or []) == set(owners_v1),
+              info.get("addresses"))
+        check("balances: multisig is visible by each address",
+              all(chain.balances(d).get(a, {}).get("total")
+                  == int(mstx["outputs"][0]["value"]) for a in owners_v1))
+
+        tx = chain.make_transfer([{"txid": key[0], "vout": 0}],
+                                 [{"value": 1000, "address": owners[0]}],
+                                 forkid=chain.forkid(d))
+        chain.sign_transaction(tx, wallet, utxo)
+        tx["txid"] = chain.txid_of(tx)
+        check("2-of-3: the wallet assembled 2 signatures",
+              len(tx["inputs"][0].get("witness") or []) == 2,
+              len(tx["inputs"][0].get("witness") or []))
+        ok, probs = chain.validate_tx(tx, d, height=4, confirmations=0)
+        check("2-of-3: 2 signatures pass", ok, probs[:2])
+
+        one = json.loads(json.dumps(tx))
+        one["inputs"][0]["witness"] = one["inputs"][0]["witness"][:1]
+        one["txid"] = chain.txid_of(one)
+        ok1, probs1 = chain.validate_tx(one, d, height=4, confirmations=0)
+        check("2-of-3: one signature is not enough",
+              not ok1 and reasons.has_code(probs1, reasons.TX_SIGNATURE_COUNT),
+              probs1[:2])
+
+        dup = json.loads(json.dumps(tx))
+        w = dup["inputs"][0]["witness"]
+        w[1] = dict(w[0])
+        dup["txid"] = chain.txid_of(dup)
+        okd, probsd = chain.validate_tx(dup, d, height=4, confirmations=0)
+        check("2-of-3: a repeated key does not count as a second signature",
+              not okd, probsd[:2])
+
+        tx_new = chain.build_wallet_transfer(
+            wallet, d, "", 1000, confirmations=0,
+            to_policy={"type": "p2pkh", "address": owners[1]})
+        check("the wallet spends the 2-of-3 output and creates a payment",
+              tx_new is not None)
+        if tx_new is not None:
+            ok_new, pr_new = chain.validate_tx(tx_new, d, height=4,
+                                               confirmations=0)
+            check("a payment from multisig passes verification", ok_new, pr_new[:2])
+
+        tl = {"type": "timelock", "not_before": 5,
+              "inner": {"type": "p2pkh", "address": owners[0]}}
+        d2, tltx = make_chain("Tl", tl)
+        k2 = (tltx["txid"], 0)
+        check("timelock: the output is not available before the height",
+              not chain.available_utxos(d2, {owners[0]}, confirmations=0, height=3))
+
+        tx2 = chain.make_transfer([{"txid": k2[0], "vout": 0}],
+                                  [{"value": 1000, "address": owners[0]}],
+                                  forkid=chain.forkid(d2))
+        chain.sign_transaction(tx2, wallet, chain.utxo_set(d2))
+        tx2["txid"] = chain.txid_of(tx2)
+        early, why = chain.validate_tx(tx2, d2, height=3, confirmations=0)
+        check("timelock: spending before the height is rejected",
+              not early and any("timelock" in p for p in why), why[:2])
+        late, why2 = chain.validate_tx(tx2, d2, height=5, confirmations=0)
+        check("timelock: spending at the height is allowed", late, why2[:2])
+
+        old = json.loads(json.dumps(tx))
+        old["version"] = 1
+        old["txid"] = chain.txid_of(old)
+        check("tx: version 1 is rejected",
+              bool(chain.tx_shape_problems(old)),
+              chain.tx_shape_problems(old)[:2])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def join_tests():
+    print("\n--- 61. The most-work chain wins; nothing is configured ---")
+    from dftnet.master import peer_http, sync
+
+    tmp = tempfile.mkdtemp(prefix="join_")
+    try:
+        info = {"element": "Cu", "height": 3, "head_sha256": "c" * 64,
+                "forkid": "a" * 64}
+
+        class _Resp:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return info
+
+        class _Bad:
+            def mark(self, peer, cooldown):
+                return None
+
+        old_get = peer_http.get
+        peer_http.get = lambda url, client=None: _Resp()
+        calls: dict = {}
+        try:
+            def run(cfg, local=(0, None), observe=None, reorg=None):
+                calls.clear()
+
+                def _reorg(peer, ancestor, remote):
+                    calls["reorg"] = (int(ancestor), int(remote))
+                    return {"accepted": 2, "errors": []}
+
+                def _observe(peer, remote, head, **kw):
+                    calls["observe"] = kw.get("expected_forkid")
+                    return observe or {"ok": True, "better": False,
+                                       "ancestor": 0, "work": 1,
+                                       "local_work": 1}
+
+                return sync.sync_from_peer(
+                    "http://peer", cfg=cfg, client=lambda: None,
+                    fetch_block=lambda p, s: None,
+                    accept_block=lambda *a: (False, ["no data"]),
+                    verify_budget_error=RuntimeError,
+                    local_head=lambda: local,
+                    bad_peer=lambda *a: None,
+                    prune_mempool=lambda: None,
+                    sync_stage=lambda *a, **k: None,
+                    reorg_from_peer=reorg or _reorg,
+                    fork_limits=(8, 1 << 20, 1.0),
+                    tr=lambda text, **k: text, bad_cooldown=1.0,
+                    bad_peers=_Bad(),
+                    observe_fork=_observe if observe is not None else None)
+
+            real_dir = os.path.join(tmp, "Cu")
+            import _v301_chain as v301
+            addr = v2_addr(b"\x11" * 32)
+            h1, _cfg = v301.write_genesis(real_dir)
+            v301.append_block(real_dir, worker=addr, assembler=addr,
+                              base_id=str(h1["block_id"]), n=2, nonce=7)
+            identity = chain.forkid(real_dir)
+            empty_dir = os.path.join(tmp, "empty")
+            os.makedirs(empty_dir, exist_ok=True)
+
+            fresh = {"element": "Cu", "output_dir": empty_dir,
+                     "genesis_id": "f" * 64}
+            res = run(fresh)
+            check("join: an empty chain accepts only the consensus genesis",
+                  bool(res.get("ignored")) and "reorg" not in calls,
+                  res.get("errors"))
+
+            family = {"element": "Cu", "output_dir": real_dir}
+            res = run(family, local=(1, identity),
+                      observe={"ok": True, "better": False, "ancestor": 0,
+                               "work": 1, "local_work": 2})
+            check("join: a foreign genesis is kept out",
+                  bool(res.get("ignored")) and "reorg" not in calls,
+                  res.get("errors"))
+            check("join: a foreign genesis is not even ranked by work",
+                  calls.get("observe") is None, calls.get("observe"))
+
+            res = run(family, local=(1, identity),
+                      observe={"ok": True, "better": True, "ancestor": 0,
+                               "work": 7, "local_work": 2})
+            check("join: a heavier foreign genesis is still ignored",
+                  bool(res.get("ignored")) and "reorg" not in calls,
+                  (res.get("accepted"), calls.get("reorg")))
+
+            res = run({"element": "Cu", "output_dir": empty_dir,
+                       "genesis_id": "f" * 64},
+                      observe={"ok": True, "better": True, "ancestor": 0,
+                               "work": 9, "local_work": 1})
+            check("join: a config cannot pin the chain any more",
+                  bool(res.get("ignored")), res.get("errors"))
+        finally:
+            peer_http.get = old_get
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def wave_c_tests():
+    print("\n--- 54. Wave C: block cache, wallet, verification marker ---")
+    tmp = tempfile.mkdtemp(prefix="wavec_")
+    try:
+        seed = os.urandom(32)
+        addr = v2_addr(seed)
+        d = os.path.join(tmp, "Cu")
+
+        import _v301_chain as v301
+        h1, _cfg = v301.write_genesis(d)
+        p1 = chain.list_blocks(d)[0]["path"]
+        v301.append_block(d, worker=addr, assembler=addr,
+                          base_id=str(h1["block_id"]), n=2, nonce=32)
+        b1 = chain.read_header(p1)
+
+        check("H-02: previous_hash returns block_id of block 1",
+              chain.previous_hash(d, 2) == b1["block_id"])
+
+        from dftnet.wallet import core as wallet
+        tip1, head1, amap1, vals1, entries1, _w1 = wallet._scan(d)
+        tip2, head2, amap2, _v2, entries2, _w2 = wallet._scan(d)
+        check("M-06: a repeated wallet scan comes from the cache",
+              tip1 == tip2 == 2 and head1 == head2
+              and amap2 is amap1 and entries2 is entries1)
+        check("M-06: the scan knows block outputs",
+              len(amap1) >= 2 and len(vals1) >= 2, (len(amap1), len(vals1)))
+
+        chk = chain.verify_chain(d, "Cu")
+        check("M-08: the chain is verified and the marker is written",
+              chk["ok"] and chain.marker_matches(d, "Cu"), chk["problems"][:2])
+        fast = chain.verify_chain(d, "Cu", deep=False)
+        check("M-08: the fast marker check passes", fast["ok"],
+              fast["problems"][:2])
+        with open(p1, "r+b") as f:
+            f.seek(40)
+            f.write(b"XX")
+        check("M-08: a changed block resets the marker",
+              not chain.marker_matches(d, "Cu"))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+
+def mempool_policy_tests():
+    print("\n--- 30. Mempool: fee eviction and block selection (v30.1) ---")
+    tmp = tempfile.mkdtemp(prefix="mempool_")
+    old_dir = app_cfg.get("output_dir")
+    old_max = main.MEMPOOL_MAX_TX
+    old_block = chain.MAX_TXS_PER_BLOCK
+    try:
+        import _v301_chain as v301
+        d = os.path.join(tmp, "Cu")
+        h, _cfg = v301.write_genesis(d)
+        app_cfg["output_dir"] = d
+        master_state.MEMPOOL.clear()
+        main.MEMPOOL_MAX_TX = 3
+
+        seed = os.urandom(32)
+        pub = crypto.public_key_from_seed(seed)
+        addr = v2_addr(seed)
+        treasury = bech("z")
+
+        coinbases = []
+        for i in range(6):
+            h = v301.append_block(d, worker=addr, assembler=treasury,
+                                  base_id=str(h["block_id"]), n=2,
+                                  nonce=100 + i)
+            cb = chain.read_block(chain.list_blocks(d)[-1]["path"])[2][0]
+            coinbases.append(cb)
+
+        def make_tx(cb, fee):
+            out = int(cb["outputs"][0]["value"]) - fee
+            tx = chain.make_transfer(
+                [{"txid": chain.txid_of(cb), "vout": 0}],
+                [{"value": out, "address": addr}],
+                forkid=chain.forkid(d))
+            tid = chain.txid_of(tx)
+            for i in tx["inputs"]:
+                i["public_key"] = pub.hex()
+                i["signature"] = crypto.sign(seed, bytes.fromhex(tid)).hex()
+            tx["pq"] = [pq_entry(seed, tid)]
+            tx["txid"] = chain.txid_of(tx)
+            return tx
+
+        def submit(tx):
+            return chain_routes.tx_submit(TxSubmit(tx=tx))
+
+        t100 = make_tx(coinbases[0], 100_000)
+        t200 = make_tx(coinbases[1], 200_000)
+        t300 = make_tx(coinbases[2], 300_000)
+        from dftnet.master import tx_gossip
+        gossiped = []
+        real_publish = tx_gossip.publish
+        tx_gossip.publish = lambda cfg, tx: gossiped.append(tx.get("txid")) or True
+        try:
+            check("a cheap tx is accepted", submit(t100).get("status") == "accepted")
+            check("an accepted tx is announced to the peers",
+                  t100["txid"] in gossiped, gossiped)
+            announced = len(gossiped)
+            check("resubmitting a known tx is accepted",
+                  submit(t100).get("status") == "accepted")
+            check("a known tx is not re-announced",
+                  len(gossiped) == announced, gossiped)
+            check("a medium tx is accepted", submit(t200).get("status") == "accepted")
+            check("an expensive tx is accepted", submit(t300).get("status") == "accepted")
+        finally:
+            tx_gossip.publish = real_publish
+
+        too_cheap = submit(make_tx(coinbases[3], 50_000))
+        check("a full mempool does not take a tx below the minimum fee",
+              too_cheap.get("status") == "rejected"
+              and too_cheap.get("code") == reasons.MEMPOOL_FULL, str(too_cheap))
+
+        t400 = make_tx(coinbases[3], 400_000)
+        check("an expensive tx evicts a cheap one",
+              submit(t400).get("status") == "accepted")
+        check("the cheap (100k) tx is evicted",
+              t100["txid"] not in master_state.MEMPOOL
+              and len(master_state.MEMPOOL) == 3,
+              f"in the mempool {len(master_state.MEMPOOL)}")
+
+        low_replace = make_tx(coinbases[2], 250_000)
+        r = submit(low_replace)
+        check("a conflict cheaper than the existing one is rejected",
+              r.get("status") == "rejected"
+              and r.get("code") == reasons.REPLACE_TOO_CHEAP, str(r))
+        high_replace = make_tx(coinbases[2], 350_000)
+        check("a conflict more expensive than the existing one replaces it",
+              submit(high_replace).get("status") == "accepted"
+              and t300["txid"] not in master_state.MEMPOOL)
+
+        chain.MAX_TXS_PER_BLOCK = 1
+        utxo = chain.utxo_set(d)
+        included, fee = mempool.for_block(mempool.app_mempool(), app_cfg)(utxo, 8, 1)
+        check("the most expensive tx entered the block", len(included) == 1
+              and included[0]["txid"] == t400["txid"],
+              f"included {len(included)}")
+        check("D1: block selection does not remove tx from the mempool",
+              len(master_state.MEMPOOL) == 3,
+              f"remaining {len(master_state.MEMPOOL)}")
+        main._mempool_commit(included)
+        check("the rest stayed in the mempool for the next block",
+              len(master_state.MEMPOOL) == 2,
+              f"remaining {len(master_state.MEMPOOL)}")
+        check("the block fee is computed", fee == 400_000, fee)
+
+        seen = {}
+        real_validate = chain_routes._CTX.chain.validate_tx
+
+        def spy(tx, chain_dir, height=None, confirmations=5, utxo=None):
+            seen["confirmations"] = confirmations
+            return False, ["stop after the call"]
+
+        chain_routes._CTX.chain.validate_tx = spy
+        try:
+            submit(make_tx(coinbases[0], 10_000))
+        finally:
+            chain_routes._CTX.chain.validate_tx = real_validate
+        check("the master validates with consensus confirmations (0)",
+              seen.get("confirmations") == 0, seen)
+    finally:
+        chain.MAX_TXS_PER_BLOCK = old_block
+        main.MEMPOOL_MAX_TX = old_max
+        master_state.MEMPOOL.clear()
+        if old_dir is not None:
+            app_cfg["output_dir"] = old_dir
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def e_iso_block1_tests():
+    print("\n--- 63. E_iso: per-element map and the first computed block ---")
+    cfg = {"composition": {"Al": 2, "O": 3},
+           "e_isolated_atom_by_element": {"Al": -1.0, "O": -2.0},
+           "e_isolated_atom": -1.6, "formula_size": 5}
+    got, why = acceptance.check_isolated_atoms(
+        cfg, {"Al": -1.0005, "O": -2.0005}, tol=0.01)
+    check("E_iso: a map within tolerance is accepted",
+          got is not None and why is None, why)
+    check("E_iso: the mean is composition-weighted",
+          abs(acceptance.mean_iso({"Al": -1.0, "O": -2.0}, {"Al": 2, "O": 3})
+              + 1.6) < 1e-9)
+    _, why = acceptance.check_isolated_atoms(cfg, {"Al": -1.0}, tol=0.01)
+    check("E_iso: a map without an element is refused", why is not None, why)
+    _, why = acceptance.check_isolated_atoms(cfg, {"Al": -1.0, "O": -2.5}, tol=0.01)
+    check("E_iso: a value outside tolerance is refused", why is not None, why)
+    _, why = acceptance.check_isolated_atoms(
+        {"composition": {"Al": 2}, "e_isolated_atom_by_element": {}},
+        {"Al": -1.0}, tol=0.01)
+    check("E_iso: without a master reference the map is refused",
+          why is not None, why)
+
+    from dftnet.protocol import geometry_v301 as draw
+    from dftnet.protocol import template as job_template
+    n = 2
+    worker = v2_addr(b"\x11" * 32)
+    template = job_template.make_template(
+        system="Cu", composition={"Cu": 1}, dim=3, n_atoms=n, nonce=0,
+        base_id="ab" * 32, worker_address=worker)
+    species, points = draw.expected_template_geometry(template)
+    dft = {"geometry": points.tolist(),
+           "forces_ev_ang": [[0.0, 0.0, 0.0]] * n,
+           "species": species,
+           "energy_ev": -10.0,
+           "e_isolated_atom": {"Cu": -1.0},
+           "e_isolated_atom_ev": -1.0,
+           "e_binding_per_atom_ev": (-1.0 * n + 10.0) / n}
+    header = {"seq": 2, "n_atoms": n, "system": "Cu",
+              "composition": {"Cu": 1}, "dim": 3,
+              "nonce": template["nonce"], "base": template["base_id"],
+              "worker_address": worker,
+              "template_hash": template["template_hash"],
+              "prev_id": chain.ZERO_HASH,
+              "dft_sha256": chain.dft_sha256(dft)}
+    probs = chain._dft_problems(header, dft, deep=False)
+    check("E_iso: the map in the first computed block (seq 2) passes",
+          not probs, probs[:2])
+    probs = chain._dft_problems(dict(header, seq=3), dft, deep=False)
+    check("E_iso: the map outside the first computed block is refused",
+          any("first computed block" in p for p in probs), probs[:2])
+    wrong = dict(dft, e_isolated_atom={"O": -1.0})
+    probs = chain._dft_problems(
+        dict(header, dft_sha256=chain.dft_sha256(wrong)), wrong, deep=False)
+    check("E_iso: a map that misses an element is refused",
+          any("composition" in p for p in probs), probs[:2])
+    bad = dict(dft, e_binding_per_atom_ev=0.0)
+    probs = chain._dft_problems(
+        dict(header, dft_sha256=chain.dft_sha256(bad)), bad, deep=False)
+    check("E_iso: E_binding must follow from the map and E",
+          any("e_binding" in p for p in probs), probs[:2])
+
+    # worker side: the composite task runs one isolated atom per element
+    from dftnet.worker import runner as runner_mod
+    calls = []
+    old_iso = cp2k_runner.calculate_isolated_atom_energy
+    cp2k_runner.calculate_isolated_atom_energy = (
+        lambda piece: calls.append(piece["element"]) or -1.5)
+    wdir = tempfile.mkdtemp(prefix="iso_w_")
+    try:
+        m, prob = runner_mod.compute_isolated_atoms(
+            [{"element": "Al", "potential": "x"},
+             {"element": "O", "potential": "y"}],
+            {"output_dir": wdir}, __import__("logging").getLogger("e_iso_test"))
+    finally:
+        cp2k_runner.calculate_isolated_atom_energy = old_iso
+        shutil.rmtree(wdir, ignore_errors=True)
+    check("E_iso: the composite task runs every element",
+          prob is None and m == {"Al": -1.5, "O": -1.5}
+          and calls == ["Al", "O"], (m, prob, calls))
+
+
 TEST_GROUPS = (
     pq_tests,
     master_state_tests,
@@ -2736,6 +3635,15 @@ TEST_GROUPS = (
     forks_tests,
     node_identity_tests,
     wallet_dir_tests,
+    utxo_commit_tests,
+    chain_index_tests,
+    chain_utxo_index_tests,
+    htlc_tests,
+    policy_tests,
+    join_tests,
+    wave_c_tests,
+    mempool_policy_tests,
+    e_iso_block1_tests,
 )
 
 
