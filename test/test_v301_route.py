@@ -62,7 +62,8 @@ class FakeService:
         return self.answer
 
 
-def wire(enabled: bool, service: FakeService, seen: dict, auth=None):
+def wire(enabled: bool, service: FakeService, seen: dict, auth=None,
+         absorb=None):
     template_routes.use(template_routes.TemplateContext(
         service=service, enabled=enabled,
         auth_worker=auth or (lambda w, s: seen.update({"worker": w,
@@ -71,7 +72,7 @@ def wire(enabled: bool, service: FakeService, seen: dict, auth=None):
         rate_sec=1.0,
         http_error=lambda code, detail: HTTPException(status_code=code,
                                                       detail=detail),
-        tr=lambda s: s))
+        tr=lambda s: s, absorb_masters=absorb))
 
 
 def call(raw: bytes, **kw):
@@ -105,6 +106,19 @@ def main():
           and seen.get("worker") == "w1" and seen.get("session") == "s1")
     check("the rate limiter is keyed by the worker",
           seen.get("rate") == ("template", "w1", 1.0))
+
+    absorbed = []
+    wire(True, service, seen,
+         absorb=lambda urls, wid: absorbed.append((urls, wid)))
+    gossip_body = json.dumps({"template": {"template_hash": "ab" * 32},
+                              "geometry": [[0, 0, 0]], "species": ["Cu"],
+                              "state_sha256": "cd" * 32,
+                              "masters": ["http://m2:8000"]}).encode("utf-8")
+    answer, err = call(gossip_body, worker_id="w9", session="s1")
+    check("the route hands the worker's masters to the gossip book",
+          err is None and absorbed == [(["http://m2:8000"], "w9")],
+          (err, absorbed))
+    wire(True, service, seen)
 
     service.answer = {"status": "duplicate", "code": 4034}
     answer, err = call(body, worker_id="w1")

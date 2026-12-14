@@ -100,9 +100,17 @@ def fetch_template(post, worker_address: str) -> dict:
     return _ask(post, "/get-template", {"worker_address": str(worker_address)})
 
 
-def submit_result(post, record: dict) -> dict:
-    """Submit one finished result (only the fields the protocol knows)."""
+def submit_result(post, record: dict, masters=None) -> dict:
+    """Submit one finished result (only the fields the protocol knows).
+
+    masters, when given, is an iterable or a callable returning the live
+    master addresses this worker knows. They travel as the gossip field so
+    the answerer can keep them as candidates for its peer loop.
+    """
     body = {key: record.get(key) for key in RESULT_FIELDS}
+    if masters is not None:
+        live = masters() if callable(masters) else masters
+        body["masters"] = [str(m) for m in (live or [])]
     return _ask(post, "/submit-template-result", body)
 
 

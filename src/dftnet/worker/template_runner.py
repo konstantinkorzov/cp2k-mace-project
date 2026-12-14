@@ -21,6 +21,7 @@ those callables.
 import functools
 import time
 
+from . import masters as worker_masters
 from . import template_http as wire
 from .template_client import Outbox, TemplateClient
 
@@ -34,7 +35,7 @@ class TemplateRunner:
 
     def __init__(self, *, worker_address: str, worker_id: str, posts,
                  compute, upload_state=None, outbox: Outbox | None = None,
-                 masters=None, ensure=None, on_auth=None) -> None:
+                 masters=None, ensure=None, on_auth=None, refresh=None) -> None:
         """posts: one callable or a list; uploads: one per master or derived.
 
         upload_state is required: one callable or a list aligned with posts
@@ -50,10 +51,11 @@ class TemplateRunner:
             raise ValueError("at least one master transport is required")
         self.ensure = ensure
         self.on_auth = on_auth
+        self.refresh = refresh
+        self._last_refresh = 0.0
         self.cfg: dict = {}
         fetches = [self._fetcher(post) for post in self.posts]
-        submits = [functools.partial(wire.submit_result, post)
-                   for post in self.posts]
+        submits = self._submits()
         uploads = upload_state
         if uploads is None:
             raise ValueError(
@@ -67,6 +69,13 @@ class TemplateRunner:
             upload_state=list(uploads), submit=submits, outbox=outbox,
             masters=masters)
 
+    def _submits(self):
+        """submit callables carrying this worker's live masters as gossip."""
+        return [functools.partial(
+            wire.submit_result, post,
+            masters=lambda: worker_masters.alive_masters(self.client.masters))
+                for post in self.posts]
+
     def _fetcher(self, post):
         """fetch(worker_address) that remembers the physics of the offer."""
         def fetch(worker_address):
@@ -77,8 +86,25 @@ class TemplateRunner:
             return answer
         return fetch
 
+    def reconfigure(self, *, masters, posts, upload_state) -> None:
+        """Adopt discovered/reordered masters without losing the outbox."""
+        self.posts = list(posts) if not callable(posts) else [posts]
+        if not self.posts:
+            raise ValueError("at least one master transport is required")
+        uploads = upload_state
+        if callable(uploads):
+            uploads = [uploads]
+        fetches = [self._fetcher(post) for post in self.posts]
+        self.client.set_targets(fetch=fetches, submit=self._submits(),
+                                upload_state=list(uploads), masters=masters)
+
     def cycle(self) -> dict:
-        """One step: (re)register if needed, deliver kept work, else compute."""
+        """One step: refresh masters, (re)register, deliver kept work, else compute."""
+        if self.refresh is not None:
+            now = time.time()
+            if now - self._last_refresh >= worker_masters.PEER_REFRESH_SEC:
+                self._last_refresh = now
+                self.refresh()
         if self.ensure is not None:
             self.ensure()
         answer = self.client.run_once()

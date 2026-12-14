@@ -25,7 +25,7 @@ class TemplateContext:
     """What the template routes need; wired once at start-up."""
 
     def __init__(self, *, service, enabled: bool, auth_worker, rate_limit,
-                 rate_sec: float, http_error, tr) -> None:
+                 rate_sec: float, http_error, tr, absorb_masters=None) -> None:
         """Bind the route to this master (service, auth and translations)."""
         self.service = service
         self.enabled = bool(enabled)
@@ -34,6 +34,7 @@ class TemplateContext:
         self.rate_sec = float(rate_sec)
         self.http_error = http_error
         self.tr = tr
+        self.absorb_masters = absorb_masters
 
 
 _CTX: TemplateContext | None = None
@@ -105,6 +106,8 @@ async def submit_template_result(request: Request,
         body = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise _CTX.http_error(400, "the body is not JSON")
+    if isinstance(body, dict) and _CTX.absorb_masters is not None:
+        _CTX.absorb_masters(body.get("masters"), str(worker_id))
     out = await _in_thread(_CTX.service.accept, body, str(worker_id))
     status = out.get("status")
     if status == "queued":

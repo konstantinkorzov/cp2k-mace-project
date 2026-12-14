@@ -143,6 +143,13 @@ class TemplateClient:
         # disk, so a busy/unreachable retry must not push it again.
         self._uploads: dict[tuple[str, str], str] = {}
 
+    def set_targets(self, *, fetch, submit, upload_state, masters) -> None:
+        """Replace the transports and master order after peer discovery."""
+        self.fetch = _as_list(fetch)
+        self.submit = _as_list(submit)
+        self.uploads = _as_list(upload_state)
+        self.masters = [str(m).rstrip("/") for m in (masters or [])]
+
     def deliver(self) -> dict:
         """Try every kept result once; returns the last answer."""
         last: dict = {"status": "empty"} if not len(self.outbox) else {}

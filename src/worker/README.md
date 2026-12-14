@@ -16,7 +16,11 @@ the file.
 - `template_worker.py` - asks masters for a template, computes the draw, uploads
   the state and submits the result; a persistent outbox lets it deliver the same
   result to another master without recomputation. The master still recomputes
-  the numbers from the state.
+  the numbers from the state. Every `PEER_REFRESH_SEC` the worker pings its
+  masters, learns new ones via `get_masters` (or `/peers` on older nodes), and
+  includes the live addresses in the `masters` field of
+  `/submit-template-result`; the master stores them as candidates and its
+  gossip loop verifies each with a signed hello.
 
 The worker neither creates nor changes the geometry: it is the draw of the
 template seed, and the shared `cp2k`/`cp2k_verify` modules reproduce it on the

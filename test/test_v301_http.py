@@ -60,6 +60,17 @@ def main():
           "worker_id" not in body and "verdict" not in body
           and set(body) == set(th.RESULT_FIELDS))
 
+    post = Post({"/submit-template-result": {"status": "queued"}})
+    out = th.submit_result(post, record, masters=lambda: ["http://m1:8000"])
+    _, body = post.calls[0]
+    check("submit carries the worker's live masters (gossip)",
+          out.get("status") == "queued"
+          and body.get("masters") == ["http://m1:8000"], body)
+    post = Post({"/submit-template-result": {"status": "queued"}})
+    th.submit_result(post, record, masters=[])
+    check("an empty gossip list is sent when requested",
+          post.calls[0][1].get("masters") == [], post.calls[0][1])
+
     post = Post({"/submit-template-result": OSError("no route")})
     out = th.submit_result(post, record)
     check("a transport error is an unreachable answer",

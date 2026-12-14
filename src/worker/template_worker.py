@@ -24,6 +24,7 @@ from dftnet.core import identity  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
 from dftnet.worker import client, runner  # noqa: E402
+from dftnet.worker import masters as worker_masters  # noqa: E402
 from dftnet.worker import status as worker_status  # noqa: E402
 from dftnet.worker.template_client import Outbox  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
@@ -227,6 +228,21 @@ def main() -> int:
         compute=compute, outbox=outbox,
         upload_state=[uploader_for(m) for m in masters],
         masters=masters, ensure=ensure_sessions, on_auth=forget_session)
+
+    def refresh_masters_now() -> None:
+        """Ping masters, learn new ones (get_masters/peers), adopt the list."""
+        before = list(masters)
+        worker_masters.refresh_masters(masters, logger, client._http())
+        if masters != before:
+            template_runner.reconfigure(
+                masters=masters,
+                posts=[http_post(m, params=functools.partial(auth_params, m))
+                       for m in masters],
+                upload_state=[uploader_for(m) for m in masters])
+            logger.info(f"Masters after discovery: {len(masters)}: "
+                        + ", ".join(masters))
+
+    template_runner.refresh = refresh_masters_now
     box["runner"] = template_runner
     logger.info(f"Template loop: {len(masters)} master(s); outbox {outbox.path}")
     try:

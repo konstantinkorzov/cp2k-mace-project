@@ -18,7 +18,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master import peerloop  # noqa: E402
+from dftnet.master import gossip, peerloop  # noqa: E402
 from dftnet.transport import secure, seen, selfinfo  # noqa: E402
 from dftnet.transport.http import SecureASGIMiddleware  # noqa: E402
 
@@ -141,6 +141,18 @@ def main():
         seen.note(f"10.0.{i // 250}.{i % 250 + 1}", 8000 + i)
     check("the book stays bounded", seen.size() <= seen.MAX_SEEN, seen.size())
     seen.reset()
+
+    print("--- 1b. a master stores masters reported by a worker ---")
+    with tempfile.TemporaryDirectory() as root:
+        loop, _ = make_loop(root, FakeClient())
+        loop.absorb_worker_masters(["http://127.0.0.1:18020",
+                                    "http://127.0.0.1:18020/"], "w1")
+        stored = gossip.load(root)
+        check("worker-reported masters become candidates",
+              stored == ["http://127.0.0.1:18020"], stored)
+        loop.absorb_worker_masters(["javascript:alert(1)"], "w1")
+        check("a forbidden address is not stored",
+              gossip.load(root) == stored, gossip.load(root))
 
     print("--- 2. a contact wakes the gossip loop ---")
     seen.note("127.0.0.1", 18001)

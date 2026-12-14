@@ -9,12 +9,14 @@ Run: python3 test/test_v301_runner.py
 import functools
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker import masters as worker_masters  # noqa: E402
 from dftnet.worker import template_http as wire  # noqa: E402
 from dftnet.worker.template_runner import (  # noqa: E402
     BACKOFF_MAX_SEC,
@@ -127,6 +129,57 @@ def main():
     check("an auth answer asks for a re-registration of that master",
           out.get("status") == "auth"
           and forgot == ["http://m1:8000"], (out, forgot))
+
+    print("--- worker gossip ---")
+    worker_masters._MASTER_STATE.clear()
+    worker_masters._MASTER_STATE["http://m1:8000"] = {
+        "last_ok": time.time(), "fails": 0}
+    gossip_live = Post({"/get-template": {"status": "ok",
+                                          "template": template(222),
+                                          "cfg": {"element": "Cu"}},
+                        "/submit-state": {"status": "ok",
+                                          "sha256": "cd" * 32},
+                        "/submit-template-result": {"status": "queued"}})
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[gossip_live], masters=["http://m1:8000"],
+                            compute=compute, upload_state=uploads(gossip_live))
+    out = runner.cycle()
+    subs = [b for p, b in gossip_live.calls if p == "/submit-template-result"]
+    check("the result carries the live masters for gossip",
+          out.get("status") == "queued" and subs
+          and subs[0].get("masters") == ["http://m1:8000"], (out, subs))
+    worker_masters._MASTER_STATE.clear()
+
+    print("--- periodic master refresh ---")
+    refreshed = []
+
+    def refresh():
+        refreshed.append(time.time())
+
+    alone = Post()
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[alone], compute=compute,
+                            upload_state=uploads(alone), refresh=refresh)
+    runner.run(cycles=2, sleep=lambda s: None)
+    check("the refresh hook runs once within the peer interval",
+          len(refreshed) == 1, refreshed)
+
+    dead2 = Post()
+    live2 = Post({"/get-template": {"status": "ok", "template": template(223),
+                                    "cfg": {"element": "Cu"}},
+                  "/submit-state": {"status": "ok", "sha256": "cd" * 32},
+                  "/submit-template-result": {"status": "queued"}})
+    names = ["http://a:8000"]
+    runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                            posts=[dead2], masters=names, compute=compute,
+                            upload_state=uploads(dead2))
+    names.append("http://b:8000")
+    runner.reconfigure(masters=names, posts=[dead2, live2],
+                       upload_state=uploads(dead2, live2))
+    out = runner.cycle()
+    check("reconfigure adopts a discovered master",
+          runner.client.masters == names and len(runner.posts) == 2
+          and any(p == "/get-template" for p, _ in live2.calls), out)
 
     print("--- backoff ---")
     sleeps = []

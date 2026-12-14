@@ -20,7 +20,7 @@ from .template_service import TemplateService, make_queue, template_task
 
 def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             mempool_commit, tr, trf, auth_worker, rate_limit, limits: tuple,
-            block_assembly) -> TemplateService:
+            block_assembly, absorb_masters=None) -> TemplateService:
     """Join the template path to this master; returns the service."""
     inline_max_bytes, tol_energy_ev = limits
 
@@ -65,7 +65,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     template_routes.use(template_routes.TemplateContext(
         service=_service, enabled=bool(cfg.get("enable_templates")),
         auth_worker=auth_worker, rate_limit=rate_limit, rate_sec=1.0,
-        http_error=_http_error, tr=tr))
+        http_error=_http_error, tr=tr, absorb_masters=absorb_masters))
     return _service
 
 
