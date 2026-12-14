@@ -16,7 +16,7 @@ CPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-cpu
 GPU_IMAGE = $(REGISTRY)/$(GITHUB_USER)/$(IMAGE_NAME):$(TAG)-gpu
 
 .PHONY: build build-cpu build-gpu push push-cpu push-gpu release release-cpu release-gpu clean
-.PHONY: test test-offline test-list test-only audit audit-deps audit-deps-env lint types ratchet
+.PHONY: test test-offline test-list test-only audit audit-deps audit-deps-env lint types ratchet publish
 
 # ==========================================
 # Сборка (локально)
@@ -126,6 +126,9 @@ lock-deps:           ## пересобрать хэш-локи зависимо�
 		--python-version 3.12 -o requirements.lock && \
 		uv pip compile requirements-dev.txt --generate-hashes \
 		--python-version 3.12 -o requirements-dev.lock'
+
+publish:             ## подписать тег и запушить ветку+тег: make publish ARGS="v30.1.1" (пусто = следующий патч)
+	./scripts/publish.sh $(ARGS)
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)
 	$(RUN) 'cd /workspace && ruff check src test'

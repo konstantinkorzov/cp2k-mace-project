@@ -213,3 +213,21 @@ git -C /path/to/repo checkout <signed-tag>
 4. **Images too, eventually.** `ghcr.io/...:latest-cpu` is mutable: pin an
    image digest and sign it with cosign when a node pulls from a registry
    instead of building locally.
+
+### Publishing a release in one command
+
+```bash
+scripts/publish.sh            # next patch tag after the newest v* (v30.1.0 -> v30.1.1)
+scripts/publish.sh v30.1.2    # an explicit tag (the v prefix is optional)
+scripts/publish.sh --dry-run  # show what would be created and pushed
+make publish ARGS="v30.1.2"   # the same through make
+```
+
+The script refuses a dirty tree, a detached HEAD, a missing SSH signing
+configuration and a branch that is behind the remote; it creates the signed
+annotated tag and makes ONE atomic push of the branch and the tag, then checks
+that the remote tag dereferences to the pushed commit. A failed push removes a
+locally created tag so the command can simply be rerun. An https remote needs
+a token for the push (`git config --global credential.helper store`, then push
+once with a PAT). After a successful push the nodes see a signed tag ahead of
+them and the panel (with `WEBUI_ALLOW_UPDATE=1`) offers it.
