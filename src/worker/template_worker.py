@@ -183,8 +183,11 @@ def main() -> int:
         raw = dict(current.cfg) if current is not None else {}
         if not raw:
             return {}
+        # Re-read worker.json so a panel edit (template deadline, timeout,
+        # max_scf, ...) applies to the next template without a restart.
+        local = runner.load_worker_config(None) or worker_cfg
         return runner._local_cfg(raw, runner.PROJECT_ROOT, results_root,
-                                 worker_cfg=worker_cfg)
+                                 worker_cfg=local)
 
     raw_compute = compute_with_runner(runner.run_task, get_cfg, logger)
 
