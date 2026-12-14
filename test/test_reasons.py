@@ -96,8 +96,9 @@ def header():
     probs = chain.validate_header(dict(good, atom_diameter=2.56))
     check("BLOCK_DIAMETER: a diameter as a JSON number",
           rc.has_code(probs, rc.BLOCK_DIAMETER), rc.codes_of(probs))
-    probs = chain.validate_header(dict(good, n_atoms=3))
-    check("BLOCK_SCHEDULE: n_atoms outside the formula",
+    probs = chain.validate_header(dict(good, composition={"Al": 2, "O": 3},
+                                       n_atoms=2))
+    check("BLOCK_SCHEDULE: n_atoms is not a multiple of the formula",
           rc.has_code(probs, rc.BLOCK_SCHEDULE), rc.codes_of(probs))
     probs = chain.validate_header(dict(good, nonce="1"))
     check("BLOCK_HEADER_FIELDS: a nonce that is not an integer",

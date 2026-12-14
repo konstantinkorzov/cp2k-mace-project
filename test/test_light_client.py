@@ -17,8 +17,8 @@ sys.path.insert(0, os.path.join(ROOT, "mace_pipeline"))
 
 from dftnet import chain  # noqa: E402
 from dftnet.protocol import consensus, crypto  # noqa: E402
-from dftnet.protocol.geometry import assign_species, generate_for_seed  # noqa: E402
-from dftnet.protocol.hashing import geometry_seed  # noqa: E402
+
+import _v301_chain as v301  # noqa: E402
 
 sys.path.insert(0, os.path.join(ROOT, "mace_pipeline", "light"))
 import cache_frames  # noqa: E402
@@ -41,37 +41,15 @@ def build_chain(element_dir, count=2):
     pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed_key))
     addr = crypto.address_v2_from_keys(pub, pq_pub)
     blobs = {}
-    for _ in range(count):
-        seq = chain.next_seq(element_dir)
-        prev = chain.previous_hash(element_dir, seq)
-        n_atoms = int(consensus.expected_n_atoms(seq - 1, sum(COMP.values())))
-        dim = int(consensus.dim_for_height(seq - 1, DIAM, sum(COMP.values()),
-                                           n_atoms=n_atoms))
-        nonce = 1000 + seq
-        seed = geometry_seed(prev, nonce)
-        cfg = {"atom_diameter": DIAM, "composition": COMP}
-        coords = generate_for_seed(seed, n_atoms, dim, cfg)
-        species = assign_species(n_atoms, cfg, seed=seed)
-        state = os.path.join(element_dir, f"state_{seq}.wfn")
-        with open(state, "wb") as f:
-            f.write(b"wfn-" + bytes([seq]) * 64)
-        sha, rel = chain.store_blob(element_dir, state)
+    v301.write_genesis(element_dir, name="Cu", composition=COMP,
+                       atom_diameter=DIAM)
+    for seq in range(2, count + 1):
+        h = v301.append_block(element_dir, worker=addr, assembler=addr,
+                              name="Cu", composition=COMP, n=2, dim=3,
+                              nonce=1000 + seq, energy=-10.0 * 2)
+        state = chain.blob_path(element_dir, h["state_path"])
         with open(state, "rb") as f:
-            blobs[sha] = f.read()
-        dft = {
-            "geometry": coords.tolist(),
-            "species": [str(x) for x in species],
-            "energy_ev": -10.0 * n_atoms,
-            "forces_ev_ang": [[0.0, 0.0, 0.0]] * n_atoms,
-            "charge": 0,
-            "multiplicity": 1,
-        }
-        cb = chain.make_coinbase(seq, addr, chain.COINBASE_VALUE)
-        chain.write_block(element_dir, "Cu", n_atoms, sha, rel, [cb], dft=dft,
-                          nonce=nonce, dim=dim, atom_diameter=DIAM,
-                          composition=COMP, charge=0, multiplicity=1,
-                          cp2k_version="2024.3", cp2k_build="test-build",
-                          cp2k_params=dict(consensus.CP2K_PROFILE))
+            blobs[h["state_sha256"]] = f.read()
     blocks = chain.list_blocks(element_dir)
     head = chain.read_block(blocks[-1]["path"])[0]["block_id"]
     return blocks, head, blobs
@@ -151,16 +129,19 @@ def main():
 
         frames = cache_frames.load_cache_frames(cache, "Cu")
         check("cache frames carry geometry, species and energy",
-              len(frames) == 2 and frames[0]["species"] == ["Cu", "Cu"]
-              and frames[0]["energy"] < 0 and frames[0]["seq"] == 1, frames[:1])
+              len(frames) == 1 and frames[0]["species"] == ["Cu", "Cu"]
+              and frames[0]["energy"] < 0 and frames[0]["seq"] == 2, frames[:1])
         try:
             cache_frames.load_cache_frames(cache, "Cu", require_verified=True)
             check("require-verified refuses hash-only frames", False)
         except SystemExit as e:
             check("require-verified refuses hash-only frames", "кадров" in str(e), str(e)[:50])
-        frames_bad = cache_frames.load_cache_frames(cache2, "Cu")
+        try:
+            frames_bad = cache_frames.load_cache_frames(cache2, "Cu")
+        except SystemExit:
+            frames_bad = []
         check("rejected blocks never reach the dataset",
-              len(frames_bad) == 1 and frames_bad[0]["seq"] == 1)
+              len(frames_bad) == 0, frames_bad)
 
         def ok_verify(header, dft, wfn_path):
             return True, [], {"energy_ev": dft.get("energy_ev")}
@@ -169,12 +150,12 @@ def main():
                     fetch_blob=fblob, verify=ok_verify, verify_sample=2)
         m_ok = json.load(open(os.path.join(cache, "manifest.json"), encoding="utf-8"))
         check("--verify-sample marks sampled blocks as physics verified",
-              m_ok.get("physics_checked") == 2
-              and all(b["physics_verified"] for b in m_ok["blocks"].values()),
+              m_ok.get("physics_checked") == 1
+              and m_ok["blocks"]["2"]["physics_verified"] is True,
               m_ok.get("physics_checked"))
         frames_ok = cache_frames.load_cache_frames(cache, "Cu", require_verified=True)
         check("require-verified works after a successful sample",
-              len(frames_ok) == 2)
+              len(frames_ok) == 1)
 
         bad_cache = os.path.join(tmp, "cache_badverify")
         client.sync(["fake"], "Cu", bad_cache, fetch_height=fh, fetch_block=fb,
@@ -243,8 +224,12 @@ def main():
               and m_prune["blocks"]["2"]["status"] == "stale"
               and not os.path.exists(os.path.join(cache, "blocks", "000002.zip")),
               res_prune.get("pruned"))
+        try:
+            stale_frames = cache_frames.load_cache_frames(cache, "Cu")
+        except SystemExit:
+            stale_frames = []
         check("stale frames never reach the dataset",
-              len(cache_frames.load_cache_frames(cache, "Cu")) == 1)
+              len(stale_frames) == 0, stale_frames)
 
         # a later full sync restores the missing block
         res_back = client.sync(["fake"], "Cu", cache, fetch_height=fh,

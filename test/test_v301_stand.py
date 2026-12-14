@@ -25,6 +25,8 @@ from dftnet.master.template_service import TemplateService  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 
@@ -59,41 +61,14 @@ def blob(d: str, tag: str) -> tuple[str, str]:
 
 def block1(tmp: str) -> tuple[str, dict]:
     d = os.path.join(tmp, "Cu")
-    os.makedirs(d)
-    sha, rel = blob(d, "one")
-    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-           "system": "Cu", "composition": {"Cu": 1}}
-    path = chain.write_block(
-        d, "Cu", 2, sha, rel,
-        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                          "address": ASSEMBLER}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": chain.expected_geometry(hdr).tolist(),
-             "species": ["Cu", "Cu"]},
-        nonce=1, atom_diameter=2.56, composition={"Cu": 1})
-    return d, chain.read_block(path)[0]
+    h1, _cfg = v301.write_genesis(d, name="Cu")
+    return d, h1
 
 
 def add_v30_block(d: str) -> None:
-    sha, rel = blob(d, f"x{chain.next_seq(d)}")
-    seq = chain.next_seq(d)
-    dim = consensus.dim_for_height(seq - 1, 2.56, 1)
-    hdr = {"prev_id": chain.previous_hash(d, seq), "nonce": seq, "n_atoms": 2,
-           "dim": dim, "atom_diameter": 2.56, "system": "Cu",
-           "composition": {"Cu": 1}}
-    chain.write_block(
-        d, "Cu", 2, sha, rel,
-        [chain.make_coinbase_outputs(seq, [{"value": chain.COINBASE_VALUE,
-                                            "address": ASSEMBLER}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": chain.expected_geometry(hdr).tolist(),
-             "species": ["Cu", "Cu"]},
-        nonce=seq, dim=dim, atom_diameter=2.56, composition={"Cu": 1})
+    """One more template block from another template (moves the head)."""
+    v301.append_block(d, worker=WORKER, assembler=ASSEMBLER, n=3, dim=3,
+                      nonce=1000 + chain.next_seq(d))
 
 
 def master(tmp: str) -> tuple[str, TemplateService, dict]:

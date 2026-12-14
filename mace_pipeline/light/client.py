@@ -33,9 +33,13 @@ sys.path.insert(0, SRC)
 
 import numpy as np  # noqa: E402
 
+from dftnet.protocol import consensus  # noqa: E402
+from dftnet.protocol import genesis as genesis_rule  # noqa: E402
 from dftnet.protocol.block import validate_header  # noqa: E402
-from dftnet.protocol.consensus import Schedule, V17_TARGET_SEC  # noqa: E402
-from dftnet.protocol.geometry import assign_species, expected_geometry  # noqa: E402
+from dftnet.protocol.consensus import V17_TARGET_SEC  # noqa: E402
+from dftnet.protocol.geometry_v301 import (  # noqa: E402
+    draw_diameter, geometry_for_header, species_for_header,
+)
 from dftnet.protocol.hashing import (  # noqa: E402
     ZERO_HASH, block_id_of, dft_sha256, geometry_seed, tx_root_of,
 )
@@ -104,16 +108,15 @@ def _iso_sec(text) -> int | None:
 
 
 def verify_block(header: dict, dft: dict, txs: list[dict], *,
-                 expected_seq: int, expected_prev: str, element: str,
-                 expected_n_atoms: int | None = None) -> list[str]:
+                 expected_seq: int, expected_prev: str,
+                 element: str) -> list[str]:
     """Hash-level checks: nothing here needs CP2K.
 
-    `expected_n_atoms` comes from the v17 schedule built over the verified
-    prefix; without it validate_header falls back to the v16 staircase and
-    rejects a legitimate post-bootstrap block (audit H-01).
+    v30.1 only: block 1 is the consensus genesis (plain header, no DFT), every
+    later block is a template block whose geometry/species follow from its
+    template hash.
     """
-    problems = list(validate_header(header, expected_seq=expected_seq,
-                                    expected_n_atoms=expected_n_atoms))
+    problems = list(validate_header(header, expected_seq=expected_seq))
     if header.get("prev_id") != expected_prev:
         problems.append(f"prev_id {str(header.get('prev_id'))[:12]}... != local "
                         f"{str(expected_prev)[:12]}...")
@@ -125,25 +128,29 @@ def verify_block(header: dict, dft: dict, txs: list[dict], *,
         problems.append("dft_sha256 does not match dft.json")
     if tx_root_of(txs) != header.get("tx_root"):
         problems.append("tx_root does not match the transactions")
+    if expected_seq == 1:
+        problems.extend(genesis_rule.problems(header, dft, txs))
+        return problems
     problems += dft_number_problems(dft)
 
     geometry = dft.get("geometry")
-    n_atoms = int(header.get("n_atoms") or 0)
     try:
-        expect = expected_geometry(header)
+        expect = geometry_for_header(header)
         got = np.asarray(geometry, dtype=float)
         if got.shape != expect.shape or not np.allclose(got, expect,
                                                         atol=GEOM_TOL, rtol=0.0):
-            problems.append("geometry does not follow from seed(prev_id, nonce)")
+            problems.append("geometry is not the draw of its template")
+        want_d = consensus.canonical_diameter_text(draw_diameter(expect))
+        got_d = consensus.canonical_diameter_text(
+            header.get("atom_diameter"))
+        if got_d != want_d:
+            problems.append(f"atom_diameter {got_d} is not the drawn one")
     except Exception as e:  # noqa: BLE001
         problems.append(f"geometry cannot be reproduced: {e}")
     try:
-        comp = header.get("composition") or {}
-        want = assign_species(n_atoms, {"composition": comp},
-                              seed=geometry_seed(
-                                  str(header["prev_id"]), int(header["nonce"])))
+        want = species_for_header(header)
         if [str(s) for s in (dft.get("species") or [])] != want:
-            problems.append("species do not follow from seed(prev_id, nonce)")
+            problems.append("species are not the template draw")
     except Exception as e:  # noqa: BLE001
         problems.append(f"species cannot be reproduced: {e}")
     return problems
@@ -318,7 +325,6 @@ def sync(sources: list, element: str, cache: str, *,
     verified = 0
     stop = False
     limit = height if max_blocks is None else min(height, int(max_blocks))
-    schedule = None
     last_time = 0
     for seq in range(1, limit + 1):
         path = os.path.join(cache, "blocks", f"{seq:06d}.zip")
@@ -341,14 +347,8 @@ def sync(sources: list, element: str, cache: str, *,
                 time.sleep(delay)
         try:
             header, dft, txs = read_zip_bytes(data)
-            if schedule is None:
-                comp = header.get("composition") or {}
-                unit = sum(v for v in comp.values()
-                           if isinstance(v, int) and not isinstance(v, bool) and v > 0)
-                schedule = Schedule(unit or 1)
             problems = verify_block(header, dft, txs, expected_seq=seq,
-                                    expected_prev=prev, element=element,
-                                    expected_n_atoms=schedule.n_at(seq - 1))
+                                    expected_prev=prev, element=element)
         except Exception as e:  # noqa: BLE001
             header, dft, problems = {}, {}, [f"unreadable: {e}"]
         if problems:
@@ -368,7 +368,6 @@ def sync(sources: list, element: str, cache: str, *,
             # The header is validated as ISO; this is a safety net for a
             # hand-made block: keep the schedule monotone instead of crashing.
             stamp = last_time + V17_TARGET_SEC
-        schedule.record(stamp, int(header.get("n_atoms") or 0))
         last_time = stamp
         prev = str(header["block_id"])
         manifest["blocks"][str(seq)] = {

@@ -24,6 +24,8 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 from dftnet import chain  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 RESULTS = []
 _SEED = bytes(range(32))
 ADDR = crypto.address_v2_from_keys(
@@ -47,24 +49,7 @@ def _run(element_dir: str) -> tuple[int, str]:
 
 def _chain(tmp: str) -> str:
     d = os.path.join(tmp, "Cu")
-    os.makedirs(d, exist_ok=True)
-    wfn = os.path.join(tmp, "s.wfn")
-    with open(wfn, "wb") as f:
-        f.write(b"x" * 1200)
-    sha, rel = chain.store_blob(d, wfn)
-    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-           "system": "Cu", "composition": {"Cu": 1}}
-    chain.write_block(
-        d, "Cu", 2, sha, rel,
-        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                          "address": ADDR}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": chain.expected_geometry(hdr).tolist(),
-             "species": ["Cu", "Cu"]},
-        nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+    v301.write_genesis(d, name="Cu")
     return d
 
 

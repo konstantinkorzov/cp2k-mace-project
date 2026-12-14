@@ -24,6 +24,8 @@ from dftnet.protocol import fingerprint as fp  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 BASE = "ab" * 32
@@ -399,29 +401,19 @@ def persistence_tests(tmp: str):
 def prefix_tests(tmp: str):
     print("--- fingerprints over the chain prefix ---")
     d = os.path.join(tmp, "Cu")
-    os.makedirs(d)
-    wfn = os.path.join(tmp, "s.wfn")
-    with open(wfn, "wb") as f:
-        f.write(b"x" * 1200)
-    sha, rel = chain.store_blob(d, wfn)
-    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-           "system": "Cu", "composition": {"Cu": 1}}
-    geometry = chain.expected_geometry(hdr)
-    path = chain.write_block(
-        d, "Cu", 2, sha, rel,
-        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                          "address": ASSEMBLER}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": geometry.tolist(), "species": ["Cu", "Cu"]},
-        nonce=1, atom_diameter=2.56, composition={"Cu": 1})
-    block1 = chain.read_block(path)[0]
+    v301.write_genesis(d, name="Cu")
+    t = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                          n_atoms=2, nonce=1,
+                          base_id=chain.list_blocks(d)[-1]["block_id"],
+                          worker_address=WORKER)
+    h2 = v301.append_block(d, worker=WORKER, assembler=ASSEMBLER,
+                           template=t, n=2, dim=3, nonce=1)
+    species, points = draw.expected_template_geometry(t)
     known = mt.prefix_fingerprints(d)
-    check("a one-block chain gives one fingerprint", len(known) == 1)
-    direct = fp.fingerprint_of(geometry.tolist(), ["Cu", "Cu"],
-                               block1["charge"], block1["multiplicity"])
+    check("a chain with one computed block gives one fingerprint",
+          len(known) == 1, known)
+    direct = fp.fingerprint_of(points.tolist(), species,
+                               h2["charge"], h2["multiplicity"])
     check("the prefix fingerprint is the block's structure",
           fp.same_structure(known[0], direct))
     again = mt.prefix_fingerprints(d)

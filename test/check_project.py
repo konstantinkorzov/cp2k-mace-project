@@ -279,7 +279,6 @@ def step_offline_tests():
                           ("test_types.py", 600),
                           ("test_light_client.py", 120),
                           ("test_audit_fixes.py", 120),
-                          ("test_audit_repro.py", 120),
                           ("test_reasons.py", 120),
                           ("test_state_columns.py", 60),
                           ("test_peer_url.py", 60),

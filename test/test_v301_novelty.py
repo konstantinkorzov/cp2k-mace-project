@@ -19,6 +19,8 @@ from dftnet.chain import novelty  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 
@@ -86,31 +88,16 @@ def rule_tests():
 def prefix_tests(tmp: str):
     print("--- the prefix view and the chain gate ---")
     d = os.path.join(tmp, "Cu")
-    os.makedirs(d)
-    wfn = os.path.join(tmp, "s.wfn")
-    with open(wfn, "wb") as f:
-        f.write(b"x" * 1200)
-    sha, rel = chain.store_blob(d, wfn)
-    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-           "system": "Cu", "composition": {"Cu": 1}}
-    path = chain.write_block(
-        d, "Cu", 2, sha, rel,
-        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                          "address": payable(0x11)}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": chain.expected_geometry(hdr).tolist(),
-             "species": ["Cu", "Cu"]},
-        nonce=1, atom_diameter=2.56, composition={"Cu": 1})
-    h1 = chain.read_block(path)[0]
+    h1, _cfg = v301.write_genesis(d, name="Cu")
+    h2 = v301.append_block(d, worker=payable(0x22),
+                           assembler=payable(0x11), n=2, dim=3, nonce=1)
     state = novelty.prefix_state(d)
-    check("a v30-only chain has no template counts", state["counts"] == {})
+    check("the template block is counted", state["counts"] == {2: 1}, state)
     check("the chain still verifies", chain.verify_chain(d)["ok"])
-    self_state = novelty.prefix_state(d, exclude_id=h1["block_id"])
-    check("excluding a block leaves the prefix empty",
+    self_state = novelty.prefix_state(d, exclude_id=h2["block_id"])
+    check("excluding the block leaves the prefix empty",
           self_state["counts"] == {} and self_state["buckets"] == {})
+    check("the genesis is not a computed result", h1["seq"] == 1)
 
 
 def main():

@@ -22,6 +22,8 @@ from dftnet.protocol import consensus, crypto, pq  # noqa: E402
 from dftnet.protocol import geometry_v301 as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 
@@ -55,24 +57,11 @@ def dummy_blob(element_dir: str, tag: str) -> tuple[str, str]:
 
 
 def start_chain(tmp: str, name: str = "Cu") -> tuple[str, dict, str, str]:
-    """Block 1 is a plain v30 block; returns (dir, header, sha, rel)."""
+    """Block 1 is the consensus genesis; returns (dir, header, sha, rel)."""
     d = os.path.join(tmp, name)
-    os.makedirs(d)
+    h1, _cfg = v301.write_genesis(d, name=name)
     sha, rel = dummy_blob(d, "one")
-    hdr = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-           "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-           "system": name, "composition": {name: 1}}
-    path = chain.write_block(
-        d, name, 2, sha, rel,
-        [chain.make_coinbase_outputs(1, [{"value": chain.COINBASE_VALUE,
-                                          "address": ASSEMBLER}])],
-        cp2k_version="audit", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
-        dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-             "geometry": chain.expected_geometry(hdr).tolist(),
-             "species": [name, name]},
-        nonce=1, atom_diameter=2.56, composition={name: 1})
-    return d, chain.read_block(path)[0], sha, rel
+    return d, h1, sha, rel
 
 
 def append_v301(d: str, base_id: str, sha: str, rel: str, *, n: int = 3,
@@ -108,13 +97,13 @@ def coinbase_tx(seq: int, outputs: list[tuple[str, int]]) -> dict:
 
 
 def block_tests(tmp: str):
-    print("--- a template block in a v30 chain ---")
+    print("--- a template block after the genesis ---")
     d, h1, sha, rel = start_chain(tmp)
     h2 = append_v301(d, h1["block_id"], sha, rel)
 
-    check("the v30 block is still valid",
+    check("the genesis header is valid",
           chain.validate_header(h1) == [], chain.validate_header(h1)[:2])
-    check("the v30 block keeps geom_version 5",
+    check("the genesis keeps geom_version 5",
           h1.get("geom_version") == consensus.GEOM_VERSION)
     check("the template block carries its three fields",
           h2.get("template_hash") and h2.get("base") == h1["block_id"]
@@ -204,39 +193,12 @@ def base_tests(tmp: str):
         refused = True
     check("write_block refuses the zero hash as a base", refused)
 
-    # W+1 more v30 blocks push block 1 out of the window.
-    t = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
-                          n_atoms=2, nonce=9, base_id=h1["block_id"],
-                          worker_address=WORKER)
-    species, points = draw.expected_template_geometry(t)
-    for _ in range(window + 1):
-        seq = chain.next_seq(d)
-        chain.write_block(
-            d, "Cu", 2, sha, rel,
-            [chain.make_coinbase_outputs(seq, [{"value": chain.COINBASE_VALUE,
-                                                "address": ASSEMBLER}])],
-            cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(
-                     {"prev_id": chain.previous_hash(d, seq), "nonce": seq,
-                      "n_atoms": 2, "dim": 3, "atom_diameter": 2.56,
-                      "system": "Cu", "composition": {"Cu": 1}}).tolist(),
-                 "species": ["Cu", "Cu"]},
-            nonce=seq, dim=3, atom_diameter=2.56, composition={"Cu": 1})
+    # W+1 more template blocks push block 1 out of the window.
+    for i in range(window + 1):
+        last_id = chain.list_blocks(d)[-1]["block_id"]
+        append_v301(d, last_id, sha, rel, nonce=50 + i)
     try:
-        chain.write_block(
-            d, "Cu", 2, sha, rel,
-            [chain.make_coinbase_outputs(chain.next_seq(d),
-                                         [{"value": chain.COINBASE_VALUE,
-                                           "address": ASSEMBLER}])],
-            cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": points.tolist(), "species": species},
-            nonce=9, dim=3, composition={"Cu": 1},
-            template_hash=t["template_hash"], base=h1["block_id"],
-            worker_address=WORKER)
+        append_v301(d, h1["block_id"], sha, rel, nonce=99)
         stale_ok = True
     except ValueError:
         stale_ok = False
@@ -268,8 +230,8 @@ def coinbase_tests(tmp: str):
     probs = chain.template_coinbase_problems(h2, split)
     check("the remainder must be one output", rc.has_code(probs, rc.TEMPLATE_REWARD),
           probs[:2])
-    v30 = chain.template_coinbase_problems(h1, split)
-    check("a v30 block keeps its old coinbase rule", v30 == [])
+    genesis = chain.template_coinbase_problems(h1, split)
+    check("the genesis has no template coinbase rule", genesis == [])
 
 
 def flat_tests(tmp: str):

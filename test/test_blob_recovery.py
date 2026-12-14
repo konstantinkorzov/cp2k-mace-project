@@ -29,6 +29,8 @@ from dftnet.master import blocks as block_assembly  # noqa: E402
 from dftnet.master import dft_status  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 
@@ -45,35 +47,16 @@ def check(name, cond, detail=""):
 
 
 def make_chain(dir_path, count=2):
-    """A real chain with stored blobs (no CP2K)."""
+    """A real chain (genesis + template blocks) with stored blobs."""
     os.makedirs(dir_path, exist_ok=True)
     address = ("dft1qf07kl36v5kngrlqt7wdx0uemj93zyseygandtuvvqwuv3s0qmv"
                "3x8jv0v8")
-    paths = {}
-    prev = chain.ZERO_HASH
-    for seq in range(1, count + 1):
-        wfn = os.path.join(dir_path, f"s{seq}.wfn")
-        with open(wfn, "wb") as f:
-            f.write(b"x" * (1200 + seq))
-        sha, rel = chain.store_blob(dir_path, wfn)
-        cb = chain.make_coinbase(seq, address, chain.COINBASE_VALUE)
-        want_n = chain_schedule.expected_n_at(dir_path, seq - 1, 1)
-        header = {"prev_id": prev, "nonce": seq, "n_atoms": 2,
-                  "dim": consensus.dim_for_height(seq - 1, 2.56, 1,
-                                                  n_atoms=want_n),
-                  "atom_diameter": 2.56, "system": "Cu",
-                  "composition": {"Cu": 1}}
-        path = chain.write_block(
-            dir_path, "Cu", 2, sha, rel, [cb],
-            cp2k_version="test", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0 - seq,
-                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(header).tolist(),
-                 "species": ["Cu", "Cu"]},
-            nonce=seq, atom_diameter=2.56, composition={"Cu": 1})
-        paths[seq] = path
-        prev = chain.read_header(path).get("block_id") or chain.ZERO_HASH
+    v301.write_genesis(dir_path, name="Cu")
+    paths = {1: chain.list_blocks(dir_path)[0]["path"]}
+    for seq in range(2, count + 1):
+        v301.append_block(dir_path, worker=address, assembler=address, n=2,
+                          dim=3, nonce=seq, energy=-1.0 - seq)
+        paths[seq] = chain.list_blocks(dir_path)[-1]["path"]
     return paths
 
 

@@ -31,6 +31,8 @@ from dftnet.wallet import (
 )
 from dftnet.wallet import store as wallet_store  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 PASSWORD = "wallet-mempool-12"
 FAILS = []
 
@@ -107,24 +109,11 @@ def main():
         # Block 1: a coinbase paying the wallet, enough for the scan and for a
         # later spend.
         element_dir = os.path.join(root, "Cu")
-        os.makedirs(element_dir, exist_ok=True)
-        wfn = os.path.join(tmp, "s.wfn")
-        with open(wfn, "wb") as f:
-            f.write(b"x" * 1200)
-        sha, rel = chain.store_blob(element_dir, wfn)
-        h = {"prev_id": chain.ZERO_HASH, "nonce": 1, "n_atoms": 2,
-             "dim": consensus.dim_for_height(0), "atom_diameter": 2.56,
-             "system": "Cu", "composition": {"Cu": 1}}
-        cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
-        chain.write_block(
-            element_dir, "Cu", 2, sha, rel, [cb],
-            cp2k_version="test", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0,
-                 "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(h).tolist(),
-                 "species": ["Cu", "Cu"]},
-            nonce=1, atom_diameter=2.56, composition={"Cu": 1})
+        v301.write_genesis(element_dir, name="Cu")
+        v301.append_block(element_dir, worker=addr, assembler=addr, n=2,
+                          dim=3, nonce=1, energy=-1.0)
+        block_path = chain.list_blocks(element_dir)[-1]["path"]
+        cb = chain.read_block(block_path)[2][0]
 
         index, warnings = scan._outputs_index(element_dir)
         ref = index.get((chain.txid_of(cb), 0))
@@ -153,7 +142,7 @@ def main():
                 if t.get("mempool")]
         check("the pending transfer is listed", len(rows) == 1, rows)
         check("the spent input is counted as sent",
-              bool(rows) and rows[0].get("sent") == chain.COINBASE_VALUE,
+              bool(rows) and rows[0].get("sent") == chain.REWARD_VALUE,
               rows[:1])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

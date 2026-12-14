@@ -20,6 +20,8 @@ from dftnet import chain  # noqa: E402
 from dftnet.chain import blocks as blocks_mod  # noqa: E402
 from dftnet.protocol import consensus  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 T0 = 1_700_000_000          # far in the past, so "ahead of now" is not triggered
@@ -36,30 +38,17 @@ def check(name, cond, detail=""):
         print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
 
 
+ADDR = "dft1qgpvudr9h5uljfnyyv5cunu5kmyz8636lq8ywxwr5xm9ccfnnzqj2mj97v9"
+
+
 def write_at(d: str, now: int, nonce: int) -> dict:
-    seq = chain.next_seq(d)
-    sha, rel = chain.store_blob(d, _blob(d, seq))
-    hdr = {"prev_id": chain.previous_hash(d, seq), "nonce": nonce,
-           "n_atoms": 2, "dim": consensus.dim_for_height(seq - 1, 2.56, 1),
-           "atom_diameter": 2.56, "system": "Cu", "composition": {"Cu": 1}}
     original = blocks_mod.time.time
     blocks_mod.time.time = lambda: now
     try:
-        path = chain.write_block(
-            d, "Cu", 2, sha, rel,
-            [chain.make_coinbase_outputs(seq, [{
-                "value": chain.COINBASE_VALUE,
-                "address": "dft1qgpvudr9h5uljfnyyv5cunu5kmyz8636lq8ywxwr5xm9ccfnnzqj2mj97v9"}])],
-            cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(hdr).tolist(),
-                 "species": ["Cu", "Cu"]},
-            nonce=nonce, dim=hdr["dim"], atom_diameter=2.56,
-            composition={"Cu": 1})
+        return v301.append_block(d, worker=ADDR, assembler=ADDR,
+                                 n=2 + int(nonce), dim=3, nonce=nonce)
     finally:
         blocks_mod.time.time = original
-    return chain.read_block(path)[0]
 
 
 def _blob(d: str, seq: int) -> str:
@@ -78,9 +67,9 @@ def main():
     tmp = tempfile.mkdtemp(prefix="catchup_")
     try:
         d = os.path.join(tmp, "Cu")
-        os.makedirs(d)
-        h1 = write_at(d, T0, nonce=1)
-        check("the first block is written at its time", created(h1) == T0)
+        h1, _cfg = v301.write_genesis(d, name="Cu")
+        T0 = created(h1)
+        check("the genesis is written at its time", created(h1) == T0)
 
         # Three days of downtime: the next block must step, not jump.
         h2 = write_at(d, T0 + 3 * DAY, nonce=2)

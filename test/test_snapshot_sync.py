@@ -21,6 +21,8 @@ from dftnet.master import snapshot_sync as snap_mod  # noqa: E402
 from dftnet.master.dft_status import DftStatus  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 
+import _v301_chain as v301  # noqa: E402
+
 TOTAL = 0
 FAILED = 0
 
@@ -43,12 +45,12 @@ def payable(seed_byte):
 
 
 def build_chain(tmp, count=3):
-    """Write coinbase-only blocks; the set is real, the physics is not needed."""
+    """Genesis + template blocks; the set is real, the physics is not needed."""
     addr = payable(0x22)
-    for seq in range(1, count + 1):
-        sha = hashlib.sha256(f"state-{seq}".encode()).hexdigest()
-        cb = chain.make_coinbase(seq, addr, 100 + seq)
-        chain.write_block(tmp, "Cu", 2, sha, f"blobs/{sha}.wfn", [cb])
+    v301.write_genesis(tmp, name="Cu")
+    for seq in range(2, count + 1):
+        v301.append_block(tmp, worker=addr, assembler=addr, n=2, dim=3,
+                          nonce=seq, energy=-1.0 - seq)
 
 
 def reset_index(tmp):
@@ -76,7 +78,7 @@ def main():
         snap2 = copy.deepcopy(chain.snapshot(tmp, 2))
         check("fixture: a snapshot of block 2 is served",
               snap2.get("ok") is True and snap2.get("seq") == 2, snap2)
-        check("fixture: the full set is known", len(baseline) == 3,
+        check("fixture: the full set is known", len(baseline) == 4,
               len(baseline))
 
         calls = []

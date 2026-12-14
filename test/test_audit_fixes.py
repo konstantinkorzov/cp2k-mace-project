@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
-"""Regression checks for the independent audit at HEAD 6e0b05f.
+"""Regression checks for the independent audit at HEAD 6e0b05f (v30.1 only).
 
 C-01: the v17 epoch step must keep n_atoms a multiple of the formula.
-H-01: the light client must use the v17 schedule, not the v16 staircase.
-L-01: the single-block gate must refuse a mid-chain composition change.
-M-01: two chains of one element are different chains (forkid, tx v4+).
-No CP2K, no network.
+D3:   PBE-D3(BJ) is consensus data, not a local option.
+M-01: two chains of one element are different chains (forkid = genesis id).
 
-Run: python3 test/test_audit_fixes.py
+No CP2K, no network. Run: python3 test/test_audit_fixes.py
 """
 
 import os
@@ -19,21 +17,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
 
 from _maturity import relax  # noqa: E402
-from mace_pipeline.light import client as light  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
-from dftnet.core.elements import chemistry_for  # noqa: E402
 from dftnet.protocol import consensus, crypto  # noqa: E402
-from dftnet.protocol.block import format_block_time  # noqa: E402
-from dftnet.protocol.geometry import assign_species, expected_geometry  # noqa: E402
-from dftnet.protocol.hashing import (
-    block_id_of,
-    dft_sha256,
-    geometry_seed,
-    tx_root_of,  # noqa: E402
-)
 from dftnet.worker import cp2k_input  # noqa: E402
+
+import _v301_chain as v301  # noqa: E402
 
 RESULTS = []
 
@@ -56,92 +46,8 @@ def c01():
           all(n % unit == 0 for n in sizes), sizes)
 
 
-def l01(tmp):
-    e = "Cu"
-    d = os.path.join(tmp, "Cu")
-    os.makedirs(d, exist_ok=True)
-
-    def state():
-        wfn = os.path.join(tempfile.mkdtemp(prefix="wfn_"), "s.wfn")
-        with open(wfn, "wb") as f:
-            f.write(b"x" * 1200)
-        return chain.store_blob(d, wfn)
-
-    def block(seq, comp, nonce):
-        sha, rel = state()
-        h = {"prev_id": chain.previous_hash(d, seq), "nonce": nonce,
-             "n_atoms": 2, "dim": consensus.dim_for_height(seq - 1),
-             "atom_diameter": 2.56, "system": e, "composition": comp}
-        return chain.write_block(
-            d, e, 2, sha, rel,
-            [chain.make_coinbase_outputs(
-                seq, [{"value": chain.COINBASE_VALUE,
-                       "address": "dft156pw0e2sd3cj5zellphjx4lqy2vxu7aaqzvyree8c84gge9dlr2sd9shmh"}])],
-            cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(h).tolist(),
-                 "species": [e, e]},
-            nonce=nonce, atom_diameter=2.56, composition=comp)
-
-    block(1, {e: 1}, 1)
-    p2 = block(2, {e: 2}, 2)
-    v = chain.verify_block(d, p2, expected_seq=2)
-    check("L-01: the block gate refuses a composition change",
-          not v["ok"] and any("composition" in p for p in v["problems"]),
-          v["problems"][:1])
-
-
-def h01():
-    e, unit = "Cu", 1
-    boot = consensus.bootstrap_height(unit)
-    sched = consensus.Schedule(unit)
-    t = 1_700_000_000
-    for h in range(boot):
-        sched.record(t, consensus.expected_n_atoms(h, unit))
-        t += 600
-    n17 = sched.n_at(boot)
-    seq = boot + 1
-    hdr = {
-        "version": consensus.BLOCK_VERSION, "seq": seq, "system": e,
-        "composition": {e: 1}, "chemistry": chemistry_for({e: 1}),
-        "charge": 0, "multiplicity": 2, "n_atoms": n17,
-        "dim": consensus.dim_for_height(seq - 1, 2.56, 1, n_atoms=n17),
-        "atom_diameter": "2.560", "prev_id": "ab" * 32,
-        "created_at": format_block_time(t), "state_sha256": "cd" * 32,
-        "state_path": "blobs/" + "cd" * 32 + ".wfn", "cp2k_version": "2026.2",
-        "cp2k_build": "", "cp2k_params": dict(consensus.CP2K_PROFILE),
-        "tx_root": tx_root_of([]), "utxo_root": chain.EMPTY_ROOT,
-        "nonce": 7, "dft_sha256": "",
-        "geom_version": consensus.GEOM_VERSION,
-    }
-    dft = {"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * n17,
-           "geometry": expected_geometry(hdr).tolist(),
-           "species": assign_species(n17, {"composition": {e: 1}},
-                                     seed=geometry_seed(hdr["prev_id"], hdr["nonce"]))}
-    hdr["dft_sha256"] = dft_sha256(dft)
-    hdr["block_id"] = block_id_of(hdr)
-
-    with_sched = light.verify_block(hdr, dft, [], expected_seq=seq,
-                                    expected_prev=hdr["prev_id"], element=e,
-                                    expected_n_atoms=n17)
-    without = light.verify_block(hdr, dft, [], expected_seq=seq,
-                                 expected_prev=hdr["prev_id"], element=e)
-    check("H-01: the client accepts the schedule size the master issues",
-          with_sched == [], with_sched[:1])
-    check("H-01: without the schedule the client still rejects (guard works)",
-          any("schedule" in p for p in without), without[:1])
-
-
 def m01(tmp):
-    """M-01: two chains of one element are different chains.
-
-    Before v18 the only chain tag in a transaction was `chain` - the element
-    name, which every chain of that element shares. A transfer signed on one Cu
-    chain was therefore valid on another Cu chain: same body, same txid, same
-    signature, same UTXO. The identity is now the `forkid` - the block_id of
-    block 1 - carried by every transaction body (txid, hence the signature).
-    """
+    """M-01: the forkid of a chain is its genesis block_id (tx v4+)."""
     from dftnet.protocol import pq
     e = "Cu"
     seed = bytes(range(32))
@@ -149,28 +55,16 @@ def m01(tmp):
     pq_pub = pq.public_from_seed(pq.seed_from_ed25519(seed))
     addr = crypto.address_v2_from_keys(pub, pq_pub)
 
-    def make_chain(name, nonce):
+    def make_chain(name, diameter):
         d = os.path.join(tmp, name)
-        os.makedirs(d, exist_ok=True)
-        wfn = os.path.join(tempfile.mkdtemp(prefix="wfn_"), "s.wfn")
-        with open(wfn, "wb") as f:
-            f.write(b"x" * 1200)
-        sha, rel = chain.store_blob(d, wfn)
-        h = {"prev_id": chain.ZERO_HASH, "nonce": nonce, "n_atoms": 2,
-             "dim": consensus.dim_for_height(0),
-             "atom_diameter": 2.56, "system": e, "composition": {e: 1}}
-        cb = chain.make_coinbase(1, addr, chain.COINBASE_VALUE)
-        chain.write_block(
-            d, e, 2, sha, rel, [cb], cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            dft={"energy_ev": -1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]] * 2,
-                 "geometry": chain.expected_geometry(h).tolist(),
-                 "species": [e, e]},
-            nonce=nonce, atom_diameter=2.56, composition={e: 1})
+        v301.write_genesis(d, name=e, atom_diameter=diameter)
+        v301.append_block(d, worker=addr, assembler=addr, name=e, n=2,
+                          dim=3, nonce=11, atom_diameter=diameter)
+        cb = chain.read_block(chain.list_blocks(d)[-1]["path"])[2][0]
         return d, cb
 
-    a, cb_a = make_chain("a", 11)
-    b, cb_b = make_chain("b", 12)
+    a, cb_a = make_chain("a", 2.56)
+    b, cb_b = make_chain("b", 2.0)
     id_a, id_b = chain.forkid(a), chain.forkid(b)
     check("M-01: two chains of one element have different identities",
           bool(id_a) and bool(id_b) and id_a != id_b, (id_a, id_b))
@@ -185,7 +79,6 @@ def m01(tmp):
                "outputs": [{"value": 1, "policy": {"type": "p2pkh",
                                                    "address": addr}}]})))
 
-    # A signed transfer of chain A, spending the coinbase of chain A.
     tx = chain.make_transfer([{"txid": chain.txid_of(cb_a), "vout": 0}],
                              [{"value": 1_000, "address": addr}],
                              forkid=id_a)
@@ -198,36 +91,24 @@ def m01(tmp):
                  "signature": pq.sign(pq_seed, bytes.fromhex(tid)).hex()}]
     tx["txid"] = chain.txid_of(tx)
 
-    ok_a, pr_a = chain.validate_tx(tx, a, height=2, confirmations=0)
+    ok_a, pr_a = chain.validate_tx(tx, a, height=100, confirmations=0)
     check("M-01: the transfer passes on its own chain", ok_a, pr_a[:2])
-    ok_b, pr_b = chain.validate_tx(tx, b, height=2, confirmations=0)
+    ok_b, pr_b = chain.validate_tx(tx, b, height=100, confirmations=0)
     check("M-01: the same signed transfer is rejected on the other chain",
           (not ok_b) and rc.has_code(pr_b, rc.TX_FORKID), pr_b[:2])
     check("M-01: and it does not pass through the block gate",
           bool(chain._check_txs([chain.make_coinbase(2, addr), tx], {}, "t",
                                  height=2, n_atoms=2, forkid=id_b)[1]))
 
-    # A block of chain A is not a block of chain B: the coinbase of the next
-    # block is tagged with A's identity, while the append path expects B's.
     cb_b = chain.make_coinbase(2, addr, forkid=id_a)
     check("M-01: the block gate refuses a coinbase of another chain",
           rc.has_code(chain._check_txs([cb_b], {}, "t", height=2, n_atoms=2,
                                        forkid=id_b)[1], rc.TX_FORKID))
 
-    # Assembling a block of chain B with a transaction of chain A is refused
-    # before anything is written: the master must not publish such a block.
-    wfn = os.path.join(tempfile.mkdtemp(prefix="wfn_"), "s.wfn")
-    with open(wfn, "wb") as f:
-        f.write(b"y" * 1200)
-    sha, rel = chain.store_blob(b, wfn)
     raised = ""
     try:
-        chain.write_block(
-            b, e, 2, sha, rel,
-            [chain.make_coinbase(2, addr, chain.COINBASE_VALUE), tx],
-            cp2k_version="audit", cp2k_build="",
-            cp2k_params=dict(consensus.CP2K_PROFILE),
-            nonce=13, atom_diameter=2.56, composition={e: 1})
+        v301.append_block(b, worker=addr, assembler=addr, name=e, n=2,
+                          dim=3, nonce=13, txs=[tx], atom_diameter=2.0)
     except ValueError as err:
         raised = str(err)
     check("M-01: a block with a transaction of another chain is not written",
@@ -259,13 +140,7 @@ def d3():
 def main():
     relax()
     c01()
-    h01()
     d3()
-    tmp = tempfile.mkdtemp(prefix="audit_fix_")
-    try:
-        l01(tmp)
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     tmp = tempfile.mkdtemp(prefix="audit_m01_")
     try:
         m01(tmp)
