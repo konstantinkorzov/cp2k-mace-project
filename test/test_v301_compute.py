@@ -152,6 +152,60 @@ def main():
           out.get("error") == "not converged"
           and seen.get("descent_stop") == 41, (out, seen))
 
+    print("--- convergence projection after five steps ---")
+    seen = {}
+
+    def fast_enough(task, cfg, logger, cancel=None, **kw):
+        for i in range(1, 11):
+            conv = 1.0e-2 * (0.3 ** (i - 1))
+            energy = -100.0 - i * 1.0e-3
+            logger.info(f"  | {i:4d}   {conv:.3e}    {energy:.8f}    -1.00e-03   10.0")
+            if cancel is not None and cancel.is_set():
+                seen["fit_stop"] = i
+                return False, {"error": True, "message": "cancelled"}
+        seen["fit_stop"] = 11
+        return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5, "scf_steps": 10}
+
+    out = compute_with_runner(
+        fast_enough, {"eps_scf": 1e-6, "template_deadline_sec": 2700}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a run that fits the deadline is not cancelled early",
+          out.get("state_path") == "/tmp/t.wfn" and seen.get("fit_stop") == 11,
+          (out, seen))
+
+    def too_slow(task, cfg, logger, cancel=None, **kw):
+        for i in range(1, 11):
+            conv = 1.0e-2 * (0.95 ** (i - 1))
+            energy = -100.0 - i * 1.0e-5
+            logger.info(f"  | {i:4d}   {conv:.3e}    {energy:.8f}    -1.00e-05   50.0")
+            if cancel is not None and cancel.is_set():
+                seen["slow_stop"] = i
+                seen["slow_reason"] = getattr(cancel, "reason", "")
+                return False, {"error": True, "message": "cancelled"}
+        seen["slow_stop"] = 99
+        return True, {"wfn_path": "/tmp/t.wfn", "energy_ev": -2.5}
+
+    out = compute_with_runner(
+        too_slow, {"eps_scf": 1e-6, "template_deadline_sec": 2700}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("a run projected past the deadline is cancelled after five steps",
+          seen.get("slow_stop") == 5 and seen.get("slow_reason") == "estimate"
+          and out.get("error") == "cancelled", (out, seen))
+
+    seen = {}
+    out = compute_with_runner(
+        too_slow, {"eps_scf": 1e-6, "template_deadline_sec": 20000}, Log())(
+        template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("the template_deadline_sec from the worker config is honoured",
+          out.get("state_path") == "/tmp/t.wfn", (out, seen))
+
+    seen = {}
+    out = compute_with_runner(
+        too_slow, {"eps_scf": 1e-6, "template_deadline_sec": 100}, Log(),
+        deadline_sec=20000)(template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
+    check("an explicit deadline argument overrides the config",
+          out.get("state_path") == "/tmp/t.wfn", (out, seen))
+
     import time as _time
 
     def slow(task, cfg, logger, cancel=None, **kw):

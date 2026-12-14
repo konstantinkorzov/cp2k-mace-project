@@ -11,13 +11,21 @@ verification run), so the record sends only E and, on the first computed block,
 the isolated-atom map.
 """
 
+import math
 import re
 import threading
+import time
 
-_STEP_RE = re.compile(r"\|\s*(\d+)\s+([0-9.eE+-]+)\s+(-?[0-9.eE+-]+)")
+# SCF progress lines: step, conv, energy and, when CP2K prints it, the time
+# spent on the step (the trailing column after the energy change).
+_STEP_RE = re.compile(
+    r"\|\s*(\d+)\s+([0-9.eE+-]+)\s+(-?[0-9.eE+-]+)"
+    r"(?:\s+-?[0-9.eE+-]+\s+([0-9.]+))?")
 STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
 CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
 ENERGY_PROGRESS_TOL = 1.0e-4  # Ha: steady descent over the window is progress
+ESTIMATE_AFTER_STEPS = 5  # extrapolate the convergence speed from this many steps
+SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
 DEADLINE_SEC = 2700       # a template run that outlives this is abandoned
 
 
@@ -34,7 +42,9 @@ class _StallWatch:
     def __init__(self, logger, cancel: threading.Event,
                  stall_steps: int = STALL_STEPS,
                  conv_steps: int = CONV_STALL_STEPS,
-                 eps_scf: float = 1e-6) -> None:
+                 eps_scf: float = 1e-6,
+                 deadline_sec: float = DEADLINE_SEC,
+                 estimate_steps: int = ESTIMATE_AFTER_STEPS) -> None:
         self._logger = logger
         self._cancel = cancel
         self._stall = max(3, int(stall_steps))
@@ -45,6 +55,13 @@ class _StallWatch:
         self._no_progress = 0
         self._energies: list[float] = []
         self._eps = max(float(eps_scf), 1e-12)
+        self._deadline = float(deadline_sec)
+        self._estimate_after = max(2, int(estimate_steps))
+        self._first_conv: float | None = None
+        self._steps_seen = 0
+        self._total_step_time = 0.0
+        self._last_line_at = time.monotonic()
+        self._projected_logged = False
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -69,7 +86,22 @@ class _StallWatch:
             conv = float(match.group(2))
         except ValueError:
             conv = None
+        step_time = None
+        if match.group(4) is not None:
+            try:
+                step_time = float(match.group(4))
+            except ValueError:
+                step_time = None
+        now = time.monotonic()
+        if step_time is None:
+            # No time column (tests, another CP2K format): wall-clock delta.
+            step_time = max(0.0, now - self._last_line_at)
         if conv is not None:
+            self._last_line_at = now
+            self._steps_seen += 1
+            self._total_step_time += max(0.0, step_time)
+            if self._first_conv is None and conv > 0:
+                self._first_conv = conv
             # A converged run is real progress; a conv that stops improving
             # (the live Cu4 sat at 9e-5 for 60+ steps while the energy crawled
             # down by 3e-6 per step) is a stuck run even when nothing worsens.
@@ -97,6 +129,9 @@ class _StallWatch:
                 self._cancel.reason = "scf_stall"
                 self._cancel.set()
                 return
+            self._check_projection(conv)
+            if self._cancel.is_set():
+                return
         if energy is None:
             return
         if self._last_energy is not None and energy == self._last_energy:
@@ -111,17 +146,78 @@ class _StallWatch:
             self._cancel.reason = "scf_plateau"
             self._cancel.set()
 
+    def _check_projection(self, conv: float) -> None:
+        """Cancel a run that cannot converge before the worker's deadline.
 
-def compute_with_runner(run_task, cfg, logger, deadline_sec: float = DEADLINE_SEC,
-                        stall_steps: int = STALL_STEPS):
+        After ESTIMATE_AFTER_STEPS SCF steps the average log-decay of the
+        convergence measure is extrapolated to eps_scf. The projected finish
+        includes the local 3-step check, which costs about three SCF steps.
+        A run that is projected to miss the deadline is stopped early: the
+        remaining time cannot produce a result. A non-falling average is left
+        to the stall/plateau guard (OT SD can wobble before DIIS resumes).
+        """
+        n = self._steps_seen
+        if n < self._estimate_after or self._first_conv is None:
+            return
+        if conv <= self._eps or conv <= 0 or self._first_conv <= 0:
+            return
+        if self._total_step_time <= 0 or self._deadline <= 0:
+            return
+        rate = (math.log(conv) - math.log(self._first_conv)) / (n - 1)
+        avg_step = self._total_step_time / n
+        if rate >= 0:
+            if n == self._estimate_after and not self._projected_logged:
+                self._projected_logged = True
+                self._logger.info(
+                    f"SCF projection after {n} steps: conv {conv:.2e}, "
+                    f"average rate is not negative - no ETA yet")
+            return
+        remaining = math.log(self._eps / conv) / rate
+        if remaining < 0:
+            remaining = 0.0
+        projected = self._total_step_time + (
+            remaining + SCF_POST_CHECK_STEPS) * avg_step
+        if n == self._estimate_after and not self._projected_logged:
+            self._projected_logged = True
+            self._logger.info(
+                f"SCF projection after {n} steps: conv {conv:.2e} -> "
+                f"{self._eps:.1e} in ~{remaining:.0f} more steps, "
+                f"estimated {projected:.0f} s of the "
+                f"{self._deadline:.0f} s deadline")
+        if projected > self._deadline:
+            self._logger.warning(
+                f"SCF is projected to miss the deadline ({projected:.0f} s > "
+                f"{self._deadline:.0f} s: conv {conv:.2e} -> "
+                f"{self._eps:.1e}, {remaining:.0f} more steps at "
+                f"{avg_step:.1f} s/step) - cancelling the run")
+            self._cancel.reason = "estimate"
+            self._cancel.set()
+
+
+def compute_with_runner(run_task, cfg, logger,
+                        deadline_sec: float | None = None,
+                        stall_steps: int = STALL_STEPS,
+                        estimate_steps: int = ESTIMATE_AFTER_STEPS):
     """Build `compute(template, species, points)` over a worker's run_task.
 
     cfg is the physics of the offer: a dict, or a callable returning it (the
     runner remembers the cfg that came with the template it took).
+    deadline_sec=None reads the worker's local template_deadline_sec (from
+    worker.json) and falls back to DEADLINE_SEC.
     """
 
     def compute(template: dict, species, points) -> dict:
         run_cfg = cfg() if callable(cfg) else cfg
+        deadline = deadline_sec
+        if deadline is None:
+            try:
+                deadline = float(run_cfg.get("template_deadline_sec")
+                                 or DEADLINE_SEC)
+            except (TypeError, ValueError):
+                deadline = float(DEADLINE_SEC)
+        if float(deadline) <= 0:
+            deadline = float(DEADLINE_SEC)
+        deadline = float(deadline)
         template_hash = str(template.get("template_hash") or "")
         task = {"struct_id": f"t{template_hash[:12]}",
                 "n_atoms": int(template["n_atoms"]),
@@ -134,14 +230,16 @@ def compute_with_runner(run_task, cfg, logger, deadline_sec: float = DEADLINE_SE
             cancel.reason = "deadline"
             cancel.set()
 
-        timer = threading.Timer(float(deadline_sec), _expire)
+        timer = threading.Timer(deadline, _expire)
         timer.daemon = True
         timer.start()
         try:
             eps_scf = float(run_cfg.get("eps_scf") or 1e-6)
         except (TypeError, ValueError):
             eps_scf = 1e-6
-        watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf)
+        watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf,
+                            deadline_sec=deadline,
+                            estimate_steps=estimate_steps)
         try:
             ok, data = run_task(task, run_cfg, watch, cancel=cancel)
         finally:

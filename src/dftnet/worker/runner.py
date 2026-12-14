@@ -180,7 +180,9 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                           ("print_level", "WORKER_PRINT_LEVEL"),
                           # stopping rules of a slow run (TODO §8)
                           ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
-                          ("max_scf", "WORKER_MAX_SCF")):
+                          ("max_scf", "WORKER_MAX_SCF"),
+                          # whole template run (SCF + local check) deadline
+                          ("template_deadline_sec", "WORKER_TEMPLATE_DEADLINE")):
         raw = os.environ.get(env_name)
         value = raw if raw not in (None, "") else cp2k.get(key)
         if value is None:
@@ -190,7 +192,8 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                 cfg[key] = str(value)
             else:
                 number = int(value)
-                if key in ("cp2k_timeout_sec", "max_scf") and number <= 0:
+                if key in ("cp2k_timeout_sec", "max_scf",
+                           "template_deadline_sec") and number <= 0:
                     raise ValueError(value)
                 cfg[key] = number
         except (TypeError, ValueError):
@@ -350,6 +353,10 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 msg = ("SCF convergence stalled: the run was cancelled "
                        "by the worker's SCF guard")
                 kind = "scf"
+            elif why == "estimate":
+                msg = ("cancelled: the SCF is projected to miss the "
+                       "worker deadline")
+                kind = "system"
             elif why == "deadline":
                 msg = "cancelled: the run deadline expired"
                 kind = "system"
