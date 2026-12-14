@@ -893,6 +893,13 @@ async function onUpdateCheck(req, res) {
 
 async function onUpdateRun(req, res) {
     try {
+        // The web update is off unless the node opted in: it runs new code as
+        // root, so a panel session alone must not be able to start it
+        // (audit 2026-12-14, H-2).
+        if (!update.enabled()) {
+            return bad(res, 403, 'the web update is disabled: set ' +
+                'WEBUI_ALLOW_UPDATE=1 to allow it (a manual update is preferred)');
+        }
         // A stray POST must not stop the whole node: the panel sends this only
         // from the confirmation dialog.
         if (!(req.body || {}).confirm) {

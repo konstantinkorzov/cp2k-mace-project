@@ -25,6 +25,17 @@ const CACHE_MS = 10 * 60 * 1000;
 let cache = { at: 0, value: null };
 
 /**
+ * Is the web update button allowed on this node?
+ *
+ * OFF unless WEBUI_ALLOW_UPDATE=1. The update pulls code and runs it as root;
+ * a node that is updated by hand must not expose that path to anyone who has
+ * a panel session (audit 2026-12-14, H-2).
+ */
+function enabled() {
+    return process.env.WEBUI_ALLOW_UPDATE === '1';
+}
+
+/**
  * `git` argv, run as the repository owner when the panel is root.
  *
  * The panel runs as root in the container while the checkout belongs to the
@@ -83,7 +94,8 @@ async function check(force = false) {
         return cache.value;
     }
     const value = { ok: false, behind: 0, branch: null, local: null,
-                    remote: null, commits: [], reason: '' };
+                    remote: null, commits: [], reason: '',
+                    allow_run: enabled() };
     const br = await git(['rev-parse', '--abbrev-ref', 'HEAD'], 5000);
     if (!br.ok || !br.out || br.out === 'HEAD') {
         value.reason = 'the panel does not run from a git branch';
@@ -113,6 +125,11 @@ async function check(force = false) {
 
 /** Start the detached update script: pull, stop the roles and the panel, restart. */
 function start() {
+    if (!enabled()) {
+        return { pid: null,
+                 error: 'the web update is disabled: set WEBUI_ALLOW_UPDATE=1 ' +
+                        'to allow it (a manual update is preferred)' };
+    }
     fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
     const fd = fs.openSync(LOG_FILE, 'a');
     const child = spawner('bash', [SCRIPT], {
@@ -132,4 +149,4 @@ function _inject(runner, launched) {
     if (launched) spawner = launched;
 }
 
-module.exports = { check, start, _inject, SCRIPT, LOG_FILE };
+module.exports = { check, start, enabled, _inject, SCRIPT, LOG_FILE };

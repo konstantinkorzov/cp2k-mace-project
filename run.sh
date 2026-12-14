@@ -52,6 +52,8 @@ usage() {
     echo "Bind (env):"
     echo "  PANEL_BIND          host interface for the HTTPS panel (default: 127.0.0.1)"
     echo "                      set PANEL_BIND=0.0.0.0 to expose it on the network"
+    echo "  WEBUI_ALLOW_UPDATE  =1 enables the web update button (default: off;"
+    echo "                      prefer updating from the operator's machine)"
     echo "  MASTER_API_BIND     host interface for master API :8000 (default: 0.0.0.0)"
     echo "  MASTER_BIND         bind address INSIDE the container (default: 0.0.0.0);"
     echo "                      127.0.0.1 makes the master loopback-only (no encryption needed)"
@@ -288,7 +290,8 @@ ENV_FILE_FLAG=""
 for var in MASTER_REWARD_ADDRESS WORKER_REWARD_ADDRESS \
            MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
            WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \
-           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF WEBUI_ADMIN_PASSWORD; do
+           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF WEBUI_ADMIN_PASSWORD \
+           WEBUI_ALLOW_UPDATE; do
     if [[ -n "${!var:-}" ]]; then
         if [[ -z "$NODE_ENV_FILE" ]]; then
             NODE_ENV_FILE="$(mktemp)"

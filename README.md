@@ -930,7 +930,10 @@ runs as root and the certificate is self-signed). The master API is published
 separately and stays on all interfaces (`MASTER_API_BIND`, default `0.0.0.0` - peers
 must reach it). HTTP 8080 is not published. `run.sh` also sets
 `--restart unless-stopped` and caps the container log (`50m` x `5`); override the
-policy with `RESTART_POLICY=no`.
+policy with `RESTART_POLICY=no`. The panel's "a new version on GitHub" button is
+off by default: `WEBUI_ALLOW_UPDATE=1` enables it, and it is still a `git pull`
+run as root, so a node maintained by hand should update from the operator's
+machine instead (see `doc/en/PUBLISHING.md`, signed releases).
 
 - The certificate is self-signed, created at startup (`src/webserver/*.pem`, not in
   git) and issued for `localhost`, `127.0.0.1`, `CN` and everything in `WEBUI_TLS_SAN` -

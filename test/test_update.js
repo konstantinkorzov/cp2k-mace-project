@@ -42,6 +42,16 @@ function fakeGit(answers, calls) {
 }
 
 async function main() {
+    console.log('--- 0. the web update is off unless asked for ---');
+    delete process.env.WEBUI_ALLOW_UPDATE;
+    check('the update is disabled by default', update.enabled() === false);
+    let spawned = 0;
+    update._inject(null, () => { spawned += 1; return { pid: 1, unref() {} }; });
+    const refused = update.start();
+    check('the launcher refuses while disabled', refused.pid === null
+        && /disabled/.test(refused.error || ''), refused);
+    check('and nothing is spawned', spawned === 0, spawned);
+
     console.log('--- 1. a stale branch is behind ---');
     let calls = [];
     update._inject(fakeGit([
@@ -59,6 +69,13 @@ async function main() {
     check('three commits behind', st.behind === 3, st.behind);
     check('the commit subjects are shown', st.commits.length === 2, st.commits);
     check('the answer is ok', st.ok === true);
+    check('the answer says the run is not allowed', st.allow_run === false, st);
+    process.env.WEBUI_ALLOW_UPDATE = '1';
+    await update.check(true);
+    check('the answer allows the run once enabled',
+        (await update.check()).allow_run === true);
+    check('enabled() follows the env', update.enabled() === true);
+    delete process.env.WEBUI_ALLOW_UPDATE;
 
     console.log('--- 2. the answer is cached, force refreshes it ---');
     calls.length = 0;                    // the injected runner pushes here
@@ -87,7 +104,8 @@ async function main() {
     check('a detached checkout has no upstream', st.ok === false
         && /git branch/.test(st.reason), st);
 
-    console.log('--- 4. the launcher is detached ---');
+    console.log('--- 4. the launcher is detached (once enabled) ---');
+    process.env.WEBUI_ALLOW_UPDATE = '1';
     let launched = null;
     update._inject(null, (cmd, args, opts) => {
         launched = { cmd, args, opts };
@@ -103,6 +121,7 @@ async function main() {
         && launched.opts.env && launched.opts.env.PATH, launched && launched.opts.env);
     check('the child is unref\'d (the panel may die)', launched && launched.unref);
     check('the pid is returned', started.pid === 4242, started);
+    delete process.env.WEBUI_ALLOW_UPDATE;
 
     console.log('--- 5. the script: pull first, then stop, then start ---');
     const script = fs.readFileSync(SCRIPT, 'utf8');
