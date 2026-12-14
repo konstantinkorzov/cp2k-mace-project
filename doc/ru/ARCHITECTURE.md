@@ -43,15 +43,15 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Приёмочный прогон (state → E/силы) и эталон E_iso | `dftnet/worker/cp2k_verify.py` |
 | Цикл структур, fail-cache, записи результата | `dftnet/worker/cp2k.py` |
 | Разбор лога CP2K: энергия, силы, SCF | `dftnet/worker/cp2k_log.py` |
-| Цикл воркера (задача → CP2K → результат) | `dftnet/worker/runner.py` |
-| Клиент воркера: регистрация, отправка, heartbeat | `dftnet/worker/client.py` |
-| Состояние мастера (очереди, реестры, локи) | `dftnet/master/state.py` (`app_state()`) |
+| Расчёт шаблона: run_task по draw | `dftnet/worker/runner.py`, `dftnet/worker/template_compute.py` |
+| Клиент шаблонов: офферы, outbox, доставка | `dftnet/worker/template_client.py`, `dftnet/worker/template_runner.py` |
+| Клиент воркера: регистрация, загрузка состояния, heartbeat | `dftnet/worker/client.py` |
+| Состояние мастера (реестры, локи) | `dftnet/master/state.py` (`app_state()`) |
 | Мемпул | `dftnet/master/mempool.py` (`app_mempool()`) |
 | Блобы и GC | `dftnet/master/blobs.py` |
 | Реестр воркеров и сессии | `dftnet/master/workers.py` |
-| Лизы задач, попытки, баны | `dftnet/master/tasks.py` |
-| Расписание стадий, записи задач | `dftnet/master/taskqueue.py` |
-| Геометрия задачи | `dftnet/master/geometry.py` |
+| Шаблоны: офферы, приёмка, очередь | `dftnet/master/templates.py`, `dftnet/master/template_service.py` |
+| Рисование шаблона (геометрия, виды) | `dftnet/protocol/geometry_v301.py` |
 | Загруженные state-файлы | `dftnet/master/states.py` |
 | Сборка и запись блока | `dftnet/master/blocks.py` |
 | Правила приёмки (мультиплетность, ready-ключи) | `dftnet/master/acceptance.py` |

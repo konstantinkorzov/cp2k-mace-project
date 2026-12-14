@@ -38,7 +38,7 @@
 3. [Веб-панель](#веб-панель)
 4. [Что происходит внутри](#что-происходит-внутри)
 5. [Справочник параметров](#справочник-параметров)
-   - [run.sh](#runsh) · [main.py](#мастер-mainpy) · [worker.py](#воркер-workerpy)
+   - [run.sh](#runsh) · [main.py](#мастер-mainpy) · [template_worker.py](#воркер-template_workerpy)
    - [src/config.json](#srcconfigjson) · [Переменные окружения](#переменные-окружения)
    - [master-cli.py](#master-clipy) · [wallet.py](#walletpy-и-webwalletpy)
    - [HTTP API мастера](#http-api-мастера) · [Порты и адреса](#порты-и-адреса)
@@ -170,7 +170,7 @@ docker exec -it cp2k-mace-cpu bash
 python3 src/master/main.py --port 8000 --reward-address dft1...
 
 # воркер (второй терминал)
-python3 src/worker/worker.py \
+python3 src/worker/template_worker.py \
     --name worker1 --reward-address dft1... --master http://127.0.0.1:8000
 ```
 
@@ -352,10 +352,10 @@ VPN; тогда `--url http://127.0.0.1:8000` и токен вообще не н
 `GET /peers` (список адресов мастеров) открыт всем — это нужно воркерам для
 gossip, секрета там нет.
 
-### Воркер: worker.py
+### Воркер: template_worker.py
 
 ```bash
-python3 src/worker/worker.py --name worker1 --reward-address dft1... \
+python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -404,7 +404,7 @@ Heartbeat идёт каждому мастеру, с которым есть с�
 пока идёт расчёт CP2K. Мастер считает воркера пропавшим, если тот молчит дольше
 `WORKER_LEASE_SEC = 180` с, и сразу возвращает его задачу в очередь;
 `task_timeout_sec` — жёсткий предохранитель. Через 30 минут молчания запись о воркере
-удаляется совсем. Если мастер перезапустили, воркер получает `400` от `/get-task`
+удаляется совсем. Если мастер перезапустили, воркер получает `400` от `/get-template`
 и регистрируется заново автоматически.
 
 **Регистрация воркера с доказательством ключа.** Мастер выдаёт одноразовый
@@ -414,7 +414,7 @@ nonce (`GET /register-challenge`), воркер подписывает `cp2k-mac
 
 **Сессия воркера.** Регистрация возвращает `session` — единственное
 удостоверение: `worker_id` публичен (`/queue-status`, блоки), поэтому
-`/get-task`, `/heartbeat` и `/submit-result` без `session` отвечают `403`.
+`/get-template`, `/heartbeat` и `/submit-template-result` без `session` отвечают `403`.
 В памяти мастера лежит только `sha256(session)`. У воркера может быть до
 `WORKER_SESSION_MAX = 4` живых сессий — по одной на мастера, у которого он
 берёт работу (например, когда уносит `ready`-результат другому мастеру).
@@ -877,7 +877,7 @@ geom_version, block_id`) с
 X25519-ключ: создаётся один раз при первом старте и лежит в `<results>/node/`
 (0600). Из кошелька он **не** выводится. Общий ключ — `X25519(свой, ключ
 пира)` → HKDF-SHA256, шифр — AES-256-GCM с nonce на сообщение. Метод, путь, query и
-тело каждого запроса уходят **внутри** конверта (`POST /get-task` с
+тело каждого запроса уходят **внутри** конверта (`POST /get-template` с
 `X-Secure: 1`), ответ — тоже конверт. AAD связывает «от кого, кому, путь,
 время», время ±120 с, повтор nonce не проходит.
 
@@ -915,7 +915,7 @@ X25519-ключ: создаётся один раз при первом стар
 
 - воркер заливает файл отдельным запросом `POST /submit-state`
   (`application/octet-stream`), мастер пишет его на диск кусками и хэширует на
-  лету; в `/submit-result` уходит только `state_sha256` (base64-путь — для
+  лету; в `/submit-template-result` уходит только `state_sha256` (base64-путь — для
   маленьких состояний);
 - лимит — не константа, а `consensus.max_state_bytes(n) ≈ 8·(32n)²` байт
   (не меньше 64 МБ): маленьким кластерам не мешает, большой запрос отбивается
@@ -997,7 +997,7 @@ tx одному мастеру, и раньше другие узнавали е
 не чаще раза в 5 с. Период `MASTER_TX_PULL_INTERVAL` (20 с), отключить —
 `MASTER_TX_PULL=0`.
 
-**Лимит тела запроса.** JSON-запросы — 8 МБ, `/submit-result` — 12 МБ
+**Лимит тела запроса.** JSON-запросы — 8 МБ, `/submit-template-result` — 4 МБ
 (base64 небольшого состояния; крупный wfn обязан идти потоком через
 `/submit-state`), конверт транспорта — 8/12 МБ соответственно. Превышение →
 `413` до разбора JSON; тело буферизуется только для путей, где оно реально
@@ -1199,10 +1199,10 @@ python3 src/wallet/wallet.py --wallet master --change-password
 
 | Метод и путь | Назначение |
 |---|---|
-| `POST /register-worker`, `GET /get-task`, `POST /submit-result` | протокол воркера (задача → результат → проверка); `session` обязателен |
+| `POST /register-worker`, `POST /get-template`, `POST /submit-template-result` | протокол template-воркера (оффер → результат → проверка); `session` обязателен |
 | `POST /submit-state` | потоковая загрузка `-RESTART.wfn` (бинарное тело), ответ — `sha256` |
 | `GET /register-worker` | закрыт (`410`): регистрация — только подписью nonce |
-| `GET /queue-status` | очередь, активные, проверяемые, воркеры |
+| `GET /queue-status` | сводка пула шаблонов: результаты в очереди, живые офферы, воркеры |
 | `GET /work/height` | публичная справка: элемент и высота цепочки (воркера не регистрирует) |
 | `POST /tx/submit` | приём подписанной транзакции в мемпул |
 | `GET /tx/mempool` | `{count, txids, txs}` — мемпул целиком |
@@ -1248,7 +1248,7 @@ cp2k-mace-project/
 │   ├── config_loader.py       # загрузка config.json
 │   ├── webadmin.py            # админ-хелпер
 │   ├── master/                # точка входа main.py
-│   ├── worker/                # точки входа worker.py, worker_stub.py
+│   ├── worker/                # точки входа template_worker.py, worker_stub.py
 │   ├── wallet/                # точки входа wallet.py, webwallet.py
 │   ├── webserver/             # веб-панель (Express + EJS), i18n
 │   ├── config.json          # настройки мастера
@@ -1324,8 +1324,8 @@ WORKER_WALLET=worker WORKER_PASSWORD=ваш-пароль-воркера \
 ```bash
 docker logs -f cp2k-mace-cpu            # лог контейнера
 docker exec -it cp2k-mace-cpu bash      # внутрь
-nohup python3 src/worker/worker.py > /workspace/results/worker_nohup.log 2>&1 &
-ps aux | grep worker.py; kill <PID>     # найти и остановить
+nohup python3 src/worker/template_worker.py > /workspace/results/worker_nohup.log 2>&1 &
+ps aux | grep template_worker.py; kill <PID>     # найти и остановить
 ```
 
 ---
@@ -1415,9 +1415,9 @@ python3 test/check_project.py          # полная проверка (моду
 python3 test/check_project.py --no-cp2k
 ```
 
-Ожидаемое: `test_zero_trust.py` — 1117/1117, `attack_suite.py` — 23/23,
-`test_secure.py` — 16/16, `check_project.py` — `PASS=80 WARN=0 FAIL=0`
-(около 700 с с CP2K; `--no-cp2k` даёт `PASS=74` и пропускает шаги CP2K/`.out`).
+Ожидаемое: `test_zero_trust.py` — 551/551, `attack_suite.py` — 23/23,
+`test_secure.py` — 16/16, `check_project.py --no-cp2k` — `PASS=73 WARN=0 FAIL=0`
+(полный прогон добавляет шаги реального CP2K mini-run).
 Запускайте проверку с
 системой **Cu** по умолчанию в `src/config.json`: оффлайн-набор строит медные
 фикстуры, и на другом элементе `test_zero_trust.py` падает по построению.

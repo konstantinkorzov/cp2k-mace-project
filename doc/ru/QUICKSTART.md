@@ -274,7 +274,7 @@ docker exec -it cp2k-mace-cpu bash
 python3 src/master/main.py --port 8000 --reward-address dft1...
 
 # воркер (второй терминал)
-python3 src/worker/worker.py \
+python3 src/worker/template_worker.py \
     --name worker1 --reward-address dft1... --master http://127.0.0.1:8000
 ```
 

@@ -17,9 +17,9 @@ One result per block, as in v30. The header keeps the v30 fields (seq, system,
 composition, chemistry, charge, multiplicity, n_atoms, dim, cp2k version/build/
 params, tx_root, utxo_root, created_at, block_id) and adds three:
 `template_hash`, `base` (the template's `base_id`) and `worker_address` (the
-template's payout). The v30 header without them stays valid under the same
-`version`; the field set tells the two forms apart, so an old chain and its
-verifier are untouched.
+template's payout). v30.1 is the only block form: the genesis (block 1) is a
+plain consensus block and every later block is a template block. The old v30
+task-block form is not accepted.
 
 The template is NOT a separate zip member: `template_from_header` rebuilds it
 from the header (system, composition, dim, n_atoms, nonce, base, worker_address)
@@ -144,13 +144,12 @@ Built on branch `v30.1` from `origin/main` (0527be9), not pushed:
   after the size is picked with the `dim2_fits_cell` fallback
   (`master/templates.choose_dim`, `master/template_service`); the offered `dim`
   is inside the template and its hash, and peers accept 2D and 3D in one chain.
-- Routes (behind `enable_templates`, 404 when off):
-  `POST /get-template`, `POST /submit-template-result`; the node wiring is
+- Routes: `POST /get-template`, `POST /submit-template-result` (gated by
+  `enable_templates`, which is on by default); the node wiring is
   `master/template_wiring.py`, one call from `src/master/main.py`.
-- Verification: `verify_state_payload(template=True)` skips only the v17
-  stage-size equality; CP2K, the state checks and the tolerances are the v30
-  ones. `write_template_block` assembles the block and runs the full
-  `verify_block` before publishing.
+- Verification: template-only (no v17 stage-size equality); CP2K, the state
+  checks and the tolerances are unchanged. `write_template_block` assembles
+  the block and runs the full `verify_block` before publishing.
 - Worker: `worker/template_client.py` (template -> draw -> state -> result),
   a persistent outbox, and delivery to another configured master on
   busy/unreachable/auth without recomputation: the record keeps the local

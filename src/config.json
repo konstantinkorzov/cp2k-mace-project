@@ -1,7 +1,7 @@
 {
   "enable_templates": {
     "value": true,
-    "help": "Accept and issue v30.1 job templates on this master (the live switch of the template path)."
+    "help": "Accept and issue v30.1 job templates on this master. The template path is the only acceptance path; this switch is kept for compatibility."
   },
   "auto_snapshot": {
     "value": true,
@@ -9,7 +9,7 @@
   },
   "dim_policy": {
     "value": "auto",
-    "help": "Which subspace v30.1 job templates draw from: auto - alternate 3D/2D by the block height (the v30 DIM_CYCLE) and fall back to 3D when a flat cluster does not fit the CP2K cell; 3d - always 3D; 2d - 2D while it fits the cell, 3D beyond. A node setting, not consensus: peers accept both dimensions in one chain, and dim is inside the template hash. The task path (non-template blocks) keeps its own height schedule."
+    "help": "Which subspace v30.1 job templates draw from: auto - alternate 3D/2D by the block height (the v30 DIM_CYCLE) and fall back to 3D when a flat cluster does not fit the CP2K cell; 3d - always 3D; 2d - 2D while it fits the cell, 3D beyond. A node setting, not consensus: peers accept both dimensions in one chain, and dim is inside the template hash. There is no task path: every non-genesis block is a template block."
   },
   "system": {
     "value": {

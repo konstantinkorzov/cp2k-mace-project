@@ -4,7 +4,9 @@
 
 Branch `v30.1` from `origin/main` (0527be9); commits are local, NOT pushed. The
 design is in `doc/V30_1_CONSENSUS.md` (including an implementation-status
-section); `enable_templates` in `src/config.json` is the switch and it is OFF.
+section); `enable_templates` is on by default and the template path is the
+only acceptance path (the v30 task path was removed on branch
+`chatbox/drop-v30-compat`).
 
 Done:
 
@@ -73,6 +75,10 @@ Next, in order:
       live: at height 10 the floor moved to 3 with n=2 at 9/10, and the
       first size's quota (10) equals the epoch length (10 blocks).
       **Решено владельцем 2026-12-14: принять как факт, живьём не гонять.**
+- [x] Drop v30 compatibility: the old task path, flat blocks, task worker
+      and task routes are deleted; tests run on v30.1 fixtures
+      (branch `chatbox/drop-v30-compat`; `test_zero_trust` 551 checks,
+      `attack_suite` 23).
 - [ ] Only after that: push the branch and merge.
 
 Live stand findings (2026-12-13):

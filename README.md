@@ -39,7 +39,7 @@ accumulated data. A web panel in the browser drives all of it.
 3. [Web panel](#web-panel)
 4. [What happens inside](#what-happens-inside)
 5. [Parameter reference](#parameter-reference)
-   - [run.sh](#runsh) · [main.py](#master-mainpy) · [worker.py](#worker-workerpy)
+   - [run.sh](#runsh) · [main.py](#master-mainpy) · [template_worker.py](#worker-template_workerpy)
    - [src/config.json](#srcconfigjson) · [Environment variables](#environment-variables)
    - [master-cli.py](#master-clipy) · [wallet.py / webwallet.py](#walletpy-and-webwalletpy)
    - [Master HTTP API](#master-http-api) · [Ports](#ports)
@@ -178,7 +178,7 @@ WALLET_PASSWORD='your-password-2' python3 src/wallet/wallet.py --create worker
 MASTER_PASSWORD='your-password-1' python3 src/master/main.py --port 8000 --wallet master
 
 # worker (second terminal)
-WORKER_PASSWORD='your-password-2' python3 src/worker/worker.py \
+WORKER_PASSWORD='your-password-2' python3 src/worker/template_worker.py \
     --name worker1 --wallet worker --master http://127.0.0.1:8000
 ```
 
@@ -363,10 +363,10 @@ then `--url http://127.0.0.1:8000` works and no token is needed at all. The publ
 `GET /peers` (master address list) is open to everyone - workers need it for gossip
 and there is no secret in it.
 
-### Worker: worker.py
+### Worker: template_worker.py
 
 ```bash
-python3 src/worker/worker.py --name worker1 --reward-address dft1... \
+python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
     --master http://127.0.0.1:8000 --master http://127.0.0.1:8001
 ```
 
@@ -416,7 +416,7 @@ while CP2K runs. The master considers the worker lost after
 `WORKER_LEASE_SEC = 180` s of silence and immediately returns its task to the queue;
 `task_timeout_sec` is a hard safeguard. After 30 minutes of silence the
 worker record is removed entirely. If the master is restarted, the worker gets `400`
-from `/get-task` and registers again automatically.
+from `/get-template` and registers again automatically.
 
 **Worker registration with key proof.** The master issues a one-time nonce
 (`GET /register-challenge`); the worker signs `cp2k-mace-register:<nonce>` with its key
@@ -424,8 +424,8 @@ and sends the signature. Without it registration fails (`403`); the old
 `GET /register-worker` is closed (`410`).
 
 **Worker session.** Registration returns `session` - the only credential:
-`worker_id` is public (`/queue-status`, blocks), so `/get-task`, `/heartbeat` and
-`/submit-result` answer `403` without it. Only `sha256(session)` is kept in the master
+`worker_id` is public (`/queue-status`, blocks), so `/get-template`, `/heartbeat` and
+`/submit-template-result` answer `403` without it. Only `sha256(session)` is kept in the master
 memory. A worker may hold up to `WORKER_SESSION_MAX = 4` live sessions - one per master
 it takes work from (for example when it carries a `ready` result to another master).
 
@@ -873,7 +873,7 @@ master and the worker agree on a key themselves. Each node has an X25519 key of 
 own: generated once on first start and kept in `<results>/node/` (0600). It is **not**
 derived from a wallet. The shared key is `X25519(own, peer key)` -> HKDF-SHA256, the cipher is
 AES-256-GCM with a per-message nonce. The method, path, query and body of every request
-travel **inside** the envelope (`POST /get-task` with `X-Secure: 1`), and so does the
+travel **inside** the envelope (`POST /get-template` with `X-Secure: 1`), and so does the
 answer. AAD binds "from, to, path, time", the time window is +-120 s, and a nonce
 replay does not pass.
 
@@ -910,7 +910,7 @@ Therefore:
 
 - the worker uploads the file with a separate request `POST /submit-state`
   (`application/octet-stream`); the master writes it to disk in chunks and hashes it on
-  the fly; `/submit-result` carries only `state_sha256` (the base64 path is for
+  the fly; `/submit-template-result` carries only `state_sha256` (legacy inline base64 is
   small states);
 - the limit is not a constant but `consensus.max_state_bytes(n)` (~8*(32n)^2 bytes, at
   least 64 MB): it does not bother small clusters and rejects a large request before it
@@ -988,7 +988,7 @@ bodies per cycle, 5 s timeout, 512 KB per body, one cycle at a time, a txid this
 refused is not asked for again for 10 min, a ping starts at most one pull every 5 s.
 Period `MASTER_TX_PULL_INTERVAL` (20 s); disable with `MASTER_TX_PULL=0`.
 
-**Request body limit.** JSON requests - 8 MB, `/submit-result` - 12 MB (base64 of a
+**Request body limit.** JSON requests - 8 MB, `/submit-template-result` - 4 MB (the route's own cap; the old 12 MB inline path is gone)
 small state; a large wfn must be streamed via `/submit-state`), the transport envelope -
 8/12 MB respectively. Exceeding gives `413` before JSON parsing; the body is buffered
 only for paths that really read it.
@@ -1191,10 +1191,10 @@ python3 src/wallet/wallet.py --wallet master --change-password
 
 | Method and path | Purpose |
 |---|---|
-| `POST /register-worker`, `GET /get-task`, `POST /submit-result` | worker protocol (task -> result -> verification); `session` is mandatory |
+| `POST /register-worker`, `POST /get-template`, `POST /submit-template-result` | template worker protocol (offer -> result -> verification); `session` is mandatory |
 | `POST /submit-state` | streaming upload of `-RESTART.wfn` (binary body), answer `sha256` |
 | `GET /register-worker` | closed (`410`): registration only with a nonce signature |
-| `GET /queue-status` | queue, active, verifying, workers |
+| `GET /queue-status` | template pool summary: queued results, live offers, workers |
 | `GET /work/height` | public status: element and chain height (does not register a worker) |
 | `POST /tx/submit` | accept a signed transaction into the mempool |
 | `GET /tx/mempool` | `{count, txids}` (bodies only with `full=1` from loopback) |
@@ -1243,7 +1243,7 @@ cp2k-mace-project/
 │   ├── config_loader.py       # config.json loader
 │   ├── webadmin.py            # admin helper
 │   ├── master/                # main.py entry point
-│   ├── worker/                # worker.py, worker_stub.py entry points
+│   ├── worker/                # template_worker.py, worker_stub.py entry points
 │   ├── wallet/                # wallet.py, webwallet.py entry points
 │   ├── webserver/             # web panel (Express + EJS), i18n
 │   ├── config.json          # master settings
@@ -1320,8 +1320,8 @@ they retry the request and get work once the height stops moving.
 ```bash
 docker logs -f cp2k-mace-cpu            # container log
 docker exec -it cp2k-mace-cpu bash      # get inside
-nohup python3 src/worker/worker.py > /workspace/results/worker_nohup.log 2>&1 &
-ps aux | grep worker.py; kill <PID>     # find and stop
+nohup python3 src/worker/template_worker.py > /workspace/results/worker_nohup.log 2>&1 &
+ps aux | grep template_worker.py; kill <PID>     # find and stop
 ```
 
 ---
@@ -1411,10 +1411,9 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 python3 test/check_project.py --no-cp2k
 ```
 
-Expected: `test_zero_trust.py` - 1117/1117, `attack_suite.py` - 23/23,
-`test_secure.py` - 16/16, `check_project.py` - `PASS=80 WARN=0 FAIL=0`
-(about 700 s with CP2K; `--no-cp2k` gives `PASS=74` and skips the CP2K/`.out`
-steps). Run the check with
+Expected: `test_zero_trust.py` - 551/551, `attack_suite.py` - 23/23,
+`test_secure.py` - 16/16, `check_project.py --no-cp2k` - `PASS=73 WARN=0 FAIL=0`
+(the full run adds the real CP2K mini-run steps). Run the check with
 the default **Cu** system in `src/config.json`: the offline suite builds Cu
 fixtures, so another element makes `test_zero_trust.py` fail by construction.
 Run them **inside the container** (it has CP2K, numpy, fastapi).

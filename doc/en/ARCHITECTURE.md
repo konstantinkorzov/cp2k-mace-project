@@ -43,15 +43,15 @@ only place importing `fastapi`.
 | Acceptance run (state → E/forces) and E_iso reference | `dftnet/worker/cp2k_verify.py` |
 | Structure loop, fail cache, result records | `dftnet/worker/cp2k.py` |
 | CP2K log/forces/SCF parsing | `dftnet/worker/cp2k_log.py` |
-| Worker loop (task → CP2K → result) | `dftnet/worker/runner.py` |
-| Worker client: registration, uploads, heartbeat | `dftnet/worker/client.py` |
-| Master state (queues, registries, locks) | `dftnet/master/state.py` (`app_state()`) |
+| Template compute: run_task over a draw | `dftnet/worker/runner.py`, `dftnet/worker/template_compute.py` |
+| Template client: offers, outbox, delivery | `dftnet/worker/template_client.py`, `dftnet/worker/template_runner.py` |
+| Worker client: registration, state upload, heartbeat | `dftnet/worker/client.py` |
+| Master state (registries, locks) | `dftnet/master/state.py` (`app_state()`) |
 | Mempool storage/policy | `dftnet/master/mempool.py` (`app_mempool()`) |
 | Blob bookkeeping and GC | `dftnet/master/blobs.py` |
 | Worker registry and sessions | `dftnet/master/workers.py` |
-| Task leases, attempts, bans | `dftnet/master/tasks.py` |
-| Stage schedule, task records | `dftnet/master/taskqueue.py` |
-| Task geometry | `dftnet/master/geometry.py` |
+| Templates: offers, acceptance, queue | `dftnet/master/templates.py`, `dftnet/master/template_service.py` |
+| Template drawing (geometry, species) | `dftnet/protocol/geometry_v301.py` |
 | Uploaded state files | `dftnet/master/states.py` |
 | Block assembly and write | `dftnet/master/blocks.py` |
 | Acceptance rules (multiplicity, ready keys) | `dftnet/master/acceptance.py` |
