@@ -139,6 +139,57 @@ def _seed_from_local(where: str, local_by_seq: dict, upto: int) -> int:
     return linked
 
 
+def _master_header(url: str, seq: int) -> dict:
+    """Block id of one height at a master; {} when it is not served."""
+    try:
+        r = requests.get(f"{str(url).rstrip('/')}/chain/header/{int(seq)}",
+                         timeout=HTTP_TIMEOUT)
+        if r.status_code != 200:
+            return {}
+        data = r.json() or {}
+        header = data.get("header") if isinstance(data, dict) else None
+        bid = str(data.get("block_id") or "") if isinstance(data, dict) else ""
+        if not bid and isinstance(header, dict):
+            bid = str(header.get("block_id") or "")
+        return {"block_id": bid} if bid else {}
+    except Exception:  # noqa: BLE001 - one header is not a verdict on the view
+        applog.event(f"wallet sync: header {seq} of {url} was not fetched",
+                     event="wallet.sync_header", level="debug", seq=int(seq))
+        return {}
+
+
+def _clean_prefix(blocks: list[dict]) -> bool:
+    """Exactly seq 1..N once each: no gap, no duplicate files from a fork."""
+    return [int(b["seq"]) for b in blocks] == list(range(1, len(blocks) + 1))
+
+
+def _prefix_matches(blocks: list[dict], source: str, target_height: int) -> bool:
+    """Is this chain the target master's chain up to its available height?"""
+    if not blocks or not _clean_prefix(blocks):
+        return False
+    check = min(len(blocks), int(target_height))
+    if check < 1:
+        return False
+    want = str(_master_header(source, check).get("block_id") or "")
+    if not want:
+        want = str(_header_of(_fetch_block(source, check)).get("block_id") or "")
+    if not want:
+        return False
+    return str(blocks[check - 1].get("block_id") or "") == want
+
+
+def _local_prefix(local_by_seq: dict, source: str,
+                  target_height: int) -> bool:
+    """May the local chain be hardlinked in as the target's prefix?"""
+    if not local_by_seq:
+        return False
+    seqs = sorted(int(s) for s in local_by_seq)
+    if seqs != list(range(1, len(seqs) + 1)):
+        return False
+    blocks = [local_by_seq[s] for s in seqs]
+    return _prefix_matches(blocks, source, target_height)
+
+
 def ensure_view(root: str, system: str, masters, *,
                 local_dir: str | None = None,
                 max_new: int = MAX_NEW_BLOCKS) -> dict:
@@ -173,21 +224,65 @@ def ensure_view(root: str, system: str, masters, *,
 
     targets.sort(key=lambda t: t[0], reverse=True)
     target_height, target_fork, source = targets[0]
-    height = max(target_height, local_height)
 
     # Another genesis in the view: the wallet follows the master's chain.
-    view_fork = _forkid_of(where) if _blocks_in(where) else None
+    view_blocks = _blocks_in(where)
+    view_fork = _forkid_of(where) if view_blocks else None
     if view_fork and target_fork and view_fork != target_fork:
         if target_height > REBUILD_MAX_BLOCKS:
             return {"ok": False, "dir": where, "height": 0, "fetched": 0,
                     "linked": 0, "reason": "the view is another chain"}
         shutil.rmtree(where, ignore_errors=True)
         os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+        view_blocks = []
+        applog.event(f"wallet sync: rebuilding the view of {system} from "
+                     f"{source} (another genesis)",
+                     event="wallet.sync_rebuild", level="warn",
+                     system=system, seq=1)
 
-    linked = _seed_from_local(where, local_by_seq, min(height, local_height))
+    # A view that is longer than the target master is NOT trusted: it may be an
+    # old fork (same genesis, height 98 while the current chain is 26). Check
+    # the shared height against the master's header and rebuild on mismatch.
+    view_ok = False
+    view_height = 0
+    if view_blocks:
+        if _prefix_matches(view_blocks, source, target_height):
+            view_ok = True
+            view_height = len(view_blocks)
+        else:
+            if target_height > REBUILD_MAX_BLOCKS:
+                return {"ok": False, "dir": where, "height": 0,
+                        "fetched": 0, "linked": 0,
+                        "reason": "the view is another chain"}
+            shutil.rmtree(where, ignore_errors=True)
+            os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+            view_blocks = []
+            applog.event(f"wallet sync: rebuilding the view of {system} from "
+                         f"{source} (stale fork)",
+                         event="wallet.sync_rebuild", level="warn",
+                         system=system, seq=min(len(view_blocks) or 1,
+                                                target_height))
+    if view_ok and view_height > target_height:
+        head = view_blocks[-1]
+        return {"ok": True, "dir": where, "height": view_height,
+                "forkid": _forkid_of(where) or target_fork, "fetched": 0,
+                "linked": 0, "source": source, "reason": ""}
+
+    height = int(target_height)
     have = _blocks_in(where)
-    head_seq = int(have[-1]["seq"]) if have else 0
+    linked = 0
+    if not have and _local_prefix(local_by_seq, source, target_height):
+        linked = _seed_from_local(where, local_by_seq,
+                                  min(local_height, target_height))
+        have = _blocks_in(where)
+    if have and not _clean_prefix(have):
+        shutil.rmtree(where, ignore_errors=True)
+        os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
+        have = []
+    head_seq = len(have)
     prev_id = str(have[-1].get("block_id")) if have else chain_mod.ZERO_HASH
+    if head_seq > height:
+        head_seq = height
 
     fetched = 0
     rebuilt = False

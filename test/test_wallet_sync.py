@@ -56,7 +56,7 @@ class Resp:
         return self._payload
 
 
-def make_chain(dir_path, blocks=3):
+def make_chain(dir_path, blocks=3, salt=0):
     """A real chain of `blocks` blocks (genesis + template blocks, no CP2K)."""
     os.makedirs(dir_path, exist_ok=True)
     address = ("dft1qf07kl36v5kngrlqt7wdx0uemj93zyseygandtuvvqwuv3s0qmv"
@@ -65,7 +65,8 @@ def make_chain(dir_path, blocks=3):
     paths = {1: chain.list_blocks(dir_path)[0]["path"]}
     for seq in range(2, blocks + 1):
         v301.append_block(dir_path, worker=address, assembler=address, n=2,
-                          dim=3, nonce=seq, energy=-1.0 - seq)
+                          dim=3, nonce=seq + salt * 100,
+                          energy=-1.0 - seq - salt)
         paths[seq] = chain.list_blocks(dir_path)[-1]["path"]
     return paths
 
@@ -78,6 +79,15 @@ def fake_get_factory(block_paths, height, element="Cu", forkid=None):
                 return Resp(404)
             return Resp(200, payload={"element": element, "height": height,
                                       "forkid": forkid})
+        m = re.search(r"/chain/header/(\d+)$", str(url))
+        if m:
+            seq = int(m.group(1))
+            path = block_paths.get(seq)
+            if path and os.path.exists(path):
+                header, _d, _t, _n = chain.read_block(path)
+                return Resp(200, payload={
+                    "header": header,
+                    "block_id": str(header.get("block_id") or "")})
         m = re.search(r"/chain/block/(\d+)$", str(url))
         if m:
             seq = int(m.group(1))
@@ -144,6 +154,43 @@ def main():
                                                      st_view.st_ino))
             check("the view is complete", report2.get("height") == 3,
                   report2.get("height"))
+
+            print("--- 2b. a stale longer fork in the view is rebuilt from the master")
+            fork_paths = make_chain(os.path.join(tmp, "fork"), 5, salt=1)
+            root3 = os.path.join(tmp, "results_stale")
+            stale_view = sync.view_dir(root3, "Cu")
+            os.makedirs(os.path.join(stale_view, "blocks"), exist_ok=True)
+            for seq, path in fork_paths.items():
+                dst = os.path.join(stale_view, "blocks",
+                                   os.path.basename(path))
+                with open(path, "rb") as src, open(dst, "wb") as out:
+                    out.write(src.read())
+            # A duplicate file from an old local seed must not survive either.
+            for seq, path in make_chain(os.path.join(tmp, "local_fork"),
+                                        5, salt=2).items():
+                if seq == 2:
+                    dst = os.path.join(stale_view, "blocks",
+                                       "000002_Cu_4.zip")
+                    with open(path, "rb") as src, open(dst, "wb") as out:
+                        out.write(src.read())
+            rebuilt = sync.ensure_view(
+                root3, "Cu", [master],
+                local_dir=os.path.join(tmp, "local_fork"))
+            check("the stale fork view is rebuilt to the master's height",
+                  rebuilt.get("ok") is True
+                  and rebuilt.get("height") == 3, rebuilt)
+            vblocks = chain.list_blocks(stale_view)
+            check("the view has no duplicate heights",
+                  len(vblocks) == 3
+                  and [b["seq"] for b in vblocks] == [1, 2, 3],
+                  [b["seq"] for b in vblocks])
+            check("the rebuilt view carries the master's blocks",
+                  all(vblocks[s - 1]["block_id"]
+                      == chain.list_blocks(remote)[s - 1]["block_id"]
+                      for s in (1, 2, 3)),
+                  [b["block_id"][:8] for b in vblocks])
+            check("the fork local chain was not seeded into the view",
+                  rebuilt.get("linked") == 0, rebuilt.get("linked"))
 
             print("--- 3. no master: the cached view stays, no view = fallback")
             sync.requests.get = fake_get_factory({}, None)
