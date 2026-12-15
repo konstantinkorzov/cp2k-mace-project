@@ -45,9 +45,10 @@ def check(name, cond, detail=""):
 class FakeWiring:
     """A peer recompute that "matches" after a short pause."""
 
-    def __init__(self, delay=0.2, busy=False):
+    def __init__(self, delay=0.2, busy=False, system=False):
         self.delay = delay
         self.busy = busy
+        self.system = system
         self.lock = threading.Lock()
         self.active = 0
         self.max_active = 0
@@ -64,6 +65,9 @@ class FakeWiring:
             self.max_active = max(self.max_active, self.active)
         try:
             time.sleep(self.delay)
+            if self.system:
+                return False, ["system: CP2K was killed by signal 9 "
+                               "(SIGKILL) during verification"]
             return True, []
         finally:
             with self.lock:
@@ -159,6 +163,42 @@ def test_busy_is_not_a_verdict():
               2 not in verifier._transient_tries, verifier._transient_tries)
 
 
+def test_system_failure_is_transient():
+    """An OOM/SIGKILL during lazy verification must not drop the chain."""
+    print("--- 3b. a killed CP2K is a system failure, not a bad block")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 4)
+        fake = FakeWiring(system=True)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        check("the system refusal is not a proven lie",
+              verifier._proven_lie(
+                  ["system: CP2K was killed by signal 9 (SIGKILL)"]) is False)
+        check("a block mismatch is still a proven lie",
+              verifier._proven_lie(["DFT check: energy differs"]) is True)
+        saved = lazy_verify.chain_mod.truncate_chain
+        truncated = []
+
+        def fake_truncate(element_dir, keep):
+            truncated.append(keep)
+            return [], []
+
+        lazy_verify.chain_mod.truncate_chain = fake_truncate
+        try:
+            verifier._verify(2, blocks)
+        finally:
+            lazy_verify.chain_mod.truncate_chain = saved
+        check("the chain tail is not rolled back on OOM",
+              truncated == [], truncated)
+        check("the block is marked unverified, not proven bad",
+              status.is_verified(2, "id2") is False, status.get(2))
+        check("it is scheduled for a retry with backoff",
+              verifier._transient_tries.get(2) == 1
+              and verifier._next_try.get(2, 0) > time.time(),
+              (verifier._transient_tries, verifier._next_try))
+        check("the block files are still on disk",
+              all(os.path.exists(b["path"]) for b in blocks))
+
+
 def test_limits():
     """0/None mean one run; a typo cannot spawn an army of threads."""
     print("--- 4. the limit is clamped")
@@ -178,6 +218,7 @@ def main():
     test_pool()
     test_sequential()
     test_busy_is_not_a_verdict()
+    test_system_failure_is_transient()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

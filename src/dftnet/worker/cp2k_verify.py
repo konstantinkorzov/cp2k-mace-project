@@ -113,10 +113,12 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
                                       env=cp2k_env(cfg))
                 rc = int(proc.returncode)
         except subprocess.TimeoutExpired:
-            return {"ok": False, "reason": f"timeout {timeout} s while verifying the state",
+            return {"ok": False, "system": True,
+                    "reason": f"timeout {timeout} s while verifying the state",
                     "submitted": submitted, "elapsed": time.time() - t0}
         except FileNotFoundError:
-            return {"ok": False, "reason": f"CP2K command '{cmd}' not found",
+            return {"ok": False, "system": True,
+                    "reason": f"CP2K command '{cmd}' not found",
                     "submitted": submitted}
         elapsed = time.time() - t0
 
@@ -137,6 +139,11 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
             "log_path": out,
             "elapsed": elapsed,
         }
+
+        if rc < 0:
+            # Killed by a signal (OOM killer and the like): the machine failed,
+            # not the block. Callers must retry, not drop the block/peer.
+            res["system"] = True
 
         if verbose:
             print(f"    | [state] log: {out}")

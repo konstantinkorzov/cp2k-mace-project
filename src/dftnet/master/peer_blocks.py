@@ -211,6 +211,12 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             except ctx.verify_busy as busy:
                 return False, [f"busy: {busy}"]
             if not res.get("ok"):
+                if res.get("system"):
+                    # A killed CP2K (OOM/SIGKILL) or a timeout is the local
+                    # machine's failure: the peer sent a valid block and the
+                    # block is not judged yet. Do not quarantine; the caller
+                    # retries with backoff.
+                    return False, [f"system: {res.get('reason')}"]
                 ctx.bad_peer(peer, f"DFT check: {res.get('reason')}")
                 return False, [f"DFT check: {res.get('reason')}"]
 

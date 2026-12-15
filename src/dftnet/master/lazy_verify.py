@@ -303,7 +303,9 @@ class LazyVerifier:
         """Is the refusal a verdict on the block, not a local/transient miss?"""
         text = " | ".join(str(w) for w in why or []).lower()
         transient = ("peer did not give blob", "busy", "budget", "timeout",
-                     "timed out", "no peer")
+                     "timed out", "no peer", "system:",
+                     "exited with code -", "killed by signal",
+                     "out of memory")
         return not any(word in text for word in transient)
 
     def _recover(self, failed_seq: int, text: str) -> bool:
