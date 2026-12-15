@@ -28,7 +28,7 @@ TEMPLATE = """&GLOBAL
   PROJECT {project}
   RUN_TYPE {run_type}
   PRINT_LEVEL {print_level}
-{diag_line}&END GLOBAL
+{diag_line}{grid_line}&END GLOBAL
 
 &FORCE_EVAL
   METHOD Quickstep
@@ -354,6 +354,9 @@ def build_vdw_block() -> str:
 """
 
 
+GRID_BACKENDS = ("CPU", "AUTO", "REFERENCE", "DGEMM", "GPU")
+
+
 def render_cp2k_input(
     project: str,
     coords,
@@ -410,6 +413,18 @@ def render_cp2k_input(
             raise ValueError(f"invalid diagonalization library: {library!r}")
         diag_line = f"  PREFERRED_DIAG_LIBRARY {library}\n"
 
+    # The GRID GPU backend is pathologically slow for forces with high angular
+    # momenta (CP2K issue #3925; Cu DZVP has f functions: ~6 min per verifier
+    # run on a GPU node vs 75 s on the CPU backend).  The developers' workaround
+    # is the CPU backend; a node with a fast FP64 card may set AUTO/GPU via
+    # CP2K_GRID_BACKEND (or cfg["grid_backend"]).  A backend choice does not
+    # change the computed numbers, only the implementation.
+    backend = str(cfg.get("grid_backend")
+                  or os.environ.get("CP2K_GRID_BACKEND") or "CPU").strip().upper()
+    if backend not in GRID_BACKENDS:
+        raise ValueError(f"invalid grid backend: {backend!r}")
+    grid_line = f"  &GRID\n    BACKEND {backend}\n  &END GRID\n"
+
     return TEMPLATE.format(
         project=project,
         run_type=run_type,
@@ -436,6 +451,7 @@ def render_cp2k_input(
         element=element,
         potential=potential,
         diag_line=diag_line,
+        grid_line=grid_line,
     )
 
 
