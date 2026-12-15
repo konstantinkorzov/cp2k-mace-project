@@ -36,7 +36,13 @@ from .cp2k_log import (
     parse_scf_status,
     read_forces,
 )
-from .cp2k_run import _emit, cp2k_argv, cp2k_env, run_cp2k_with_live_log
+from .cp2k_run import (
+    _emit,
+    cleanup_stale_mpich_shm,
+    cp2k_argv,
+    cp2k_env,
+    run_cp2k_with_live_log,
+)
 from .observables import collect_physical_props
 from .wfn import parse_wfn_header
 
@@ -103,6 +109,7 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
             f.write(text)
 
         cmd = cp2k_argv(cfg)
+        cleanup_stale_mpich_shm()
         t0 = time.time()
         try:
             with open(out, "w", encoding="utf-8") as fout:

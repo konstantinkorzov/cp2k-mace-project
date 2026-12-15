@@ -294,6 +294,7 @@ def step_offline_tests():
                           ("test_payout_check.py", 60),
                           ("test_worker_priority.py", 60),
                           ("test_worker_status.py", 60),
+                          ("test_shm_cleanup.py", 60),
                           ("test_lazy_parallel.py", 120),
                           ("test_mace_selection.py", 60),
                           ("test_self_address.py", 60),

@@ -61,6 +61,8 @@ usage() {
     echo "  MASTER_API_BIND     host interface for master API :8000 (default: 0.0.0.0)"
     echo "  MASTER_BIND         bind address INSIDE the container (default: 0.0.0.0);"
     echo "                      127.0.0.1 makes the master loopback-only (no encryption needed)"
+    echo "  SHM_SIZE            /dev/shm size for the container (default: 512m;"
+    echo "                      CP2K/MPICH shared-memory segments live there)"
     echo "  --prune             Remove dangling (<none>) images after starting container"
     echo "  -h, --help          Show this help"
     echo ""
@@ -333,6 +335,7 @@ else
 fi
 
 docker run --init --restart "${RESTART_POLICY:-unless-stopped}" \
+    --shm-size "${SHM_SIZE:-512m}" \
     --log-opt max-size=50m --log-opt max-file=5 \
     $DOCKER_FLAGS $EXTRA_FLAGS $ENV_FILE_FLAG \
     --add-host=host.docker.internal:host-gateway \

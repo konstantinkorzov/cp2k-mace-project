@@ -10,6 +10,7 @@ converged numbers do not depend on it.
 
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -114,8 +115,56 @@ def cp2k_env(cfg: dict) -> dict:
     return env
 
 
+SHM_DIR = "/dev/shm"
+_MPICH_SHM_RE = re.compile(r"^mpich_shm_([0-9a-fA-F]+)_\d+$")
+
+
+def _cp2k_pid_alive(pid: int) -> bool:
+    """True when `pid` is a live CP2K (or MPI launcher) process."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            cmd = f.read().lower()
+    except OSError:
+        return False
+    return b"cp2k" in cmd or b"mpi" in cmd
+
+
+def cleanup_stale_mpich_shm(shm_dir: str = SHM_DIR) -> int:
+    """Remove MPICH shared-memory segments whose owner process is gone.
+
+    CP2K is built against MPICH and creates about 1.1 MB in
+    /dev/shm/mpich_shm_<pid_hex>_<rank> per run. A killed process (cancel,
+    timeout, OOM, an update restart) leaves the segment behind; Docker's
+    default 64 MB /dev/shm fills after ~58 leaks, and then CP2K dies with
+    SIGBUS in MPI_Init (signal 7, logged as "likely OOM") before reading its
+    input. The name carries the PID: a segment whose process is gone (or whose
+    PID now belongs to something that is not CP2K/MPI) is stale. Live CP2K
+    segments are never touched, so several workers may share one node.
+    Returns the number of removed files.
+    """
+    removed = 0
+    try:
+        names = os.listdir(shm_dir)
+    except OSError:
+        return 0
+    for name in names:
+        m = _MPICH_SHM_RE.match(name)
+        if not m:
+            continue
+        pid = int(m.group(1), 16)
+        if _cp2k_pid_alive(pid):
+            continue
+        try:
+            os.unlink(os.path.join(shm_dir, name))
+            removed += 1
+        except OSError:
+            removed += 0  # raced with its process or another cleanup
+    return removed
+
+
 def cp2k_version(cfg: dict) -> str:
     """CP2K version (for the block header). Started once at startup."""
+    cleanup_stale_mpich_shm()
     base = str(cfg.get("cp2k_cmd") or "cp2k").split()
     if not base:
         return "unknown"
@@ -254,6 +303,10 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
     )
 
     with open(out_file, "w", encoding="utf-8", errors="replace") as fout:
+        removed = cleanup_stale_mpich_shm()
+        if removed:
+            _emit(cfg, f"    | freed /dev/shm: removed {removed} stale "
+                       f"MPICH segment(s)")
         try:
             proc = subprocess.Popen(
                 cp2k_argv(cfg) + ["-i", os.path.basename(inp_file)],
@@ -379,7 +432,15 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                            f"not a system error.")
                 _emit(cfg, f"    ! Full log saved to: {out_file}")
                 return (False, rc)
-            _emit(cfg, f"    ! CP2K was killed by signal {-rc} (system error, likely OOM).")
+            sig = -rc
+            if sig == signal.SIGBUS:
+                why = ("SIGBUS: /dev/shm is full or damaged (MPICH shared "
+                       "memory; stale segments are cleaned before the next run)")
+            elif sig == signal.SIGKILL:
+                why = "SIGKILL: system error, likely OOM"
+            else:
+                why = f"system error (signal {sig})"
+            _emit(cfg, f"    ! CP2K was killed by signal {sig} ({why}).")
             _emit(cfg, "    ! The structure will NOT be marked as failed.")
             for l in last_lines:
                 _emit(cfg, f"      > {l}")
