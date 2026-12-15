@@ -21,6 +21,11 @@ the file.
   includes the live addresses in the `masters` field of
   `/submit-template-result`; the master stores them as candidates and its
   gossip loop verifies each with a signed hello.
+- `worker-cli.py` - the worker's TOFU book (`results/worker_trust.json`):
+  `trust list`, `trust rekey --url URL [--confirm]`. A rebuilt master has a new
+  node key; the operator sees the old/new pair and confirms the re-pin. The
+  running worker reloads the file and drops a stale hello cache without a
+  restart. The panel's Worker tab exposes the same list and re-pin button.
 
 The worker neither creates nor changes the geometry: it is the draw of the
 template seed, and the shared `cp2k`/`cp2k_verify` modules reproduce it on the

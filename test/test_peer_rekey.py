@@ -96,7 +96,7 @@ def main():
     client = SecureClient(b"c" * 32, path2)
     client.trust.pin(URL, OLD_PUB)
     client.trust.pin("http://other:8000", NEW_PUB)
-    info = peer_trust.inspect(URL, client=client, hello=hello_new)
+    info = peer_trust.inspect(URL, trust=client.trust, hello=hello_new)
     check("the hello is verified", info["verified"] is True, info)
     check("the key change is seen", info["changed"] is True, info)
     check("old is the pinned key", info["old"] == OLD_PUB, info)
@@ -104,7 +104,7 @@ def main():
     check("inspect writes nothing", client.trust.get(URL) == OLD_PUB)
 
     print("--- 3. rekey without confirm changes nothing ---")
-    plan = peer_trust.rekey(URL, client=client, hello=hello_new)
+    plan = peer_trust.rekey(URL, trust=client.trust, hello=hello_new)
     check("needs confirm", plan["needs_confirm"] is True, plan)
     check("not rekeyed", plan["rekeyed"] is False and plan["ok"] is False, plan)
     check("reason is confirm_required", plan["reason"] == "confirm_required", plan)
@@ -112,7 +112,9 @@ def main():
 
     print("--- 4. rekey with confirm replaces the pin and the cache ---")
     client._peers[URL] = OLD_PUB
-    done = peer_trust.rekey(URL, client=client, confirm=True, hello=hello_new)
+    done = peer_trust.rekey(URL, trust=client.trust, confirm=True,
+                            on_rekey=client.clear_peer_cache,
+                            hello=hello_new)
     check("rekeyed", done["rekeyed"] is True and done["ok"] is True, done)
     check("reason is rekeyed", done["reason"] == "rekeyed", done)
     check("the trust store has the new key", client.trust.get(URL) == NEW_PUB)
@@ -123,14 +125,15 @@ def main():
           client.trust.get("http://other:8000") == NEW_PUB)
 
     print("--- 5. a matching key is not a change ---")
-    same = peer_trust.rekey(URL, client=client, confirm=True, hello=hello_new)
+    same = peer_trust.rekey(URL, trust=client.trust, confirm=True,
+                            hello=hello_new)
     check("unchanged is ok", same["ok"] is True, same)
     check("unchanged is not rekeyed", same["rekeyed"] is False, same)
     check("reason is unchanged", same["reason"] == "unchanged", same)
     check("the pin stays", client.trust.get(URL) == NEW_PUB)
 
     print("--- 6. an unverified hello is refused ---")
-    bad = peer_trust.rekey(URL, client=client, confirm=True,
+    bad = peer_trust.rekey(URL, trust=client.trust, confirm=True,
                            hello=lambda *_a, **_k: None)
     check("not verified", bad["ok"] is False and bad["verified"] is False, bad)
     check("reason is unverified", bad["reason"] == "unverified", bad)
@@ -140,7 +143,7 @@ def main():
     try:
         forged = dict(secure.hello_payload(NEW_SEED), x=OLD_PUB)
         peer_http.get = lambda _url, **_kw: Resp(forged)
-        info_bad = peer_trust.inspect(URL, client=client)
+        info_bad = peer_trust.inspect(URL, trust=client.trust)
         check("a forged hello signature is not trusted",
               info_bad["verified"] is False, info_bad)
     finally:
@@ -148,7 +151,7 @@ def main():
 
     print("--- 7. an address with no pin is refused ---")
     client2 = SecureClient(b"d" * 32, os.path.join(tmp, "trust3.json"))
-    unpinned = peer_trust.rekey(URL, client=client2, confirm=True,
+    unpinned = peer_trust.rekey(URL, trust=client2.trust, confirm=True,
                                 hello=hello_new)
     check("not pinned", unpinned["ok"] is False, unpinned)
     check("reason is unpinned", unpinned["reason"] == "unpinned", unpinned)

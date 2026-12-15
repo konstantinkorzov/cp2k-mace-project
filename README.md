@@ -875,6 +875,10 @@ replay does not pass.
   /admin/trust/rekey`, or the panel (add the peer and confirm the old/new key pair it
   shows). The new key is taken from a verified `/secure/hello` and replaces the pin
   only after that explicit confirmation.
+- Workers pin master keys the same way in `results/worker_trust.json`. The Worker tab
+  lists the pins and lets the operator confirm a rebuilt master's new key; the CLI is
+  `worker-cli.py trust list` / `worker-cli.py trust rekey --url URL --confirm`. A
+  running worker reloads the file and drops a stale hello cache without a restart.
 - A wallet is a separate entity: it is assigned to a role freely. The master may be
   restarted with another wallet, and a master and a worker may run on one wallet - the
   node key, and therefore the pin, does not move. `/secure/hello` publishes the node key,

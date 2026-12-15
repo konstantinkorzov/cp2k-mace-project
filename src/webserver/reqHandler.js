@@ -119,6 +119,9 @@ exports.handle = function (app) {
     app.post('/api/network/forget', onNetworkForget);
     app.get('/api/forks', onForks);
     app.post('/api/master/peers', onMasterPeers);
+    // worker trust book (worker_trust.json): pinned master node keys
+    app.get('/api/worker/trust', onWorkerTrust);
+    app.post('/api/worker/trust/rekey', onWorkerTrustRekey);
 
     // wallet
     app.post('/api/wallet/info', onWalletInfo);
@@ -522,6 +525,36 @@ async function onMasterPeers(req, res) {
         const detail = body2 && body2.detail;
         return bad(res, 502, `master answered ${text.status}: ${
             typeof detail === 'string' ? detail : text.body.slice(0, 200)}`);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+// ---------- Worker trust (TOFU master keys) ----------
+
+async function onWorkerTrust(req, res) {
+    // The worker has no port: the panel asks its CLI to read the TOFU book.
+    try {
+        const out = await runPython(
+            ['src/worker/worker-cli.py', 'trust', 'list'], {}, 15000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onWorkerTrustRekey(req, res) {
+    // Plan (confirm false) or accept (confirm true) a rebuilt master's new key
+    // in results/worker_trust.json. A running worker reloads the file.
+    try {
+        const body = req.body || {};
+        const url = normalMasterUrl(body.url);
+        if (!url) return bad(res, 400, 'master url required');
+        const args = ['src/worker/worker-cli.py', 'trust', 'rekey',
+            '--url', url];
+        if (body.confirm) args.push('--confirm');
+        const out = await runPython(args, {}, 20000);
+        res.json(out);
     } catch (e) {
         bad(res, 500, String(e));
     }

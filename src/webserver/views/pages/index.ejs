@@ -337,6 +337,16 @@
           </div>
         </div>
 
+        <h3 style="margin-top:14px"><%= T("Pinned master keys (worker trust)") %></h3>
+        <p class="muted" style="margin:2px 0 6px">
+          <%= T("Workers remember each master's node key (TOFU). When a master was rebuilt and has a new key, confirm the new key here: running workers reload worker_trust.json without a restart.") %>
+        </p>
+        <div id="w-trust-list" class="muted"><%= T("press Refresh keys") %></div>
+        <div class="actions">
+          <button class="btn secondary" id="w-trust-refresh"><%= T("Refresh keys") %></button>
+          <span class="muted" id="w-trust-msg"></span>
+        </div>
+
         <div class="checks" style="margin-top:10px">
           <label class="cfg-bool" style="display:flex; gap:8px; align-items:center">
             <input type="checkbox" id="w-verbose" checked />
@@ -505,6 +515,23 @@
       <button class="btn danger" id="up-ok"><%= T("Update now") %></button>
       <button class="btn secondary" id="up-cancel"><%= T("Cancel") %></button>
       <span id="up-msg" class="muted"></span>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="recovery-modal" hidden>
+  <div class="box" role="dialog" aria-modal="true" aria-labelledby="rec-title">
+    <h3 id="rec-title"><%= T("Recovery phrase") %></h3>
+    <div class="row" style="align-items:stretch; gap:8px">
+      <div id="wal-recovery" class="mono"
+           style="flex:1 1 auto; min-width:0; line-height:1.6; word-break:break-word; background:#f7fafc; border:1px solid #e2e8f0; border-radius:6px; padding:10px"></div>
+      <button class="icon-btn" id="recovery-copy" title="<%= T("copy the phrase") %>"
+              aria-label="<%= T("copy the phrase") %>"
+              style="align-self:flex-start; padding:8px 10px; font-size:16px" disabled>&#10697;</button>
+    </div>
+    <p class="muted"><%= T("Write these words down and keep them offline. Anyone with this phrase can spend the coins. It restores the same wallet on any server.") %></p>
+    <div class="actions">
+      <button class="btn secondary" id="recovery-close"><%= T("Close") %></button>
     </div>
   </div>
 </div>
@@ -679,7 +706,7 @@ $$('nav.tabs button').forEach((btn) => {
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
     if (activeTab === 'master') { refreshVerified(); refreshForks(true); }
-    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
+    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); refreshWorkerTrust(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
   });
@@ -1289,6 +1316,7 @@ $('#am-address').addEventListener('keydown', (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && !$('#wallet-modal').hidden) closeWalletPrompt(null);
   if (ev.key === 'Escape' && !$('#addr-modal').hidden) closeAddrPrompt(null);
+  if (ev.key === 'Escape' && $('#recovery-modal') && !$('#recovery-modal').hidden) closeRecovery();
 });
 
 /* ==================== starting the master ==================== */
@@ -1388,6 +1416,73 @@ function renderNetwork() {
     renderNetwork();
   }));
 }
+
+/* ==================== worker trust (TOFU master keys) ==================== */
+
+let workerTrust = [];
+
+async function refreshWorkerTrust() {
+  const box = $('#w-trust-list');
+  if (!box) return;
+  const data = await api('/api/worker/trust');
+  if (!data || !data.ok) {
+    box.innerHTML = '<span class="err">'
+      + esc((data && (data.error || data.reason)) || t('could not read worker trust')) + '</span>';
+    return;
+  }
+  workerTrust = data.pins || [];
+  renderWorkerTrust();
+}
+
+function renderWorkerTrust() {
+  const box = $('#w-trust-list');
+  if (!box) return;
+  if (!workerTrust.length) {
+    box.innerHTML = '<span class="muted">' + t('no pinned master keys yet') + '</span>';
+    return;
+  }
+  box.innerHTML = workerTrust.map((p) => `
+    <div class="check-row">
+      <span class="mono" style="flex:1 1 auto; min-width:0">${esc(shortUrl(p.url))}</span>
+      <code class="mono" style="font-size:10.5px" title="${esc(p.key)}">${esc(String(p.key || '').slice(0, 12))}...</code>
+      <button class="btn secondary" style="padding:4px 10px;font-size:12px"
+              data-worker-rekey="${esc(p.url)}">${t('Re-pin key')}</button>
+    </div>`).join('');
+  $$('[data-worker-rekey]', box).forEach((b) => b.addEventListener('click', async () => {
+    const url = b.dataset.workerRekey;
+    const msg = $('#w-trust-msg');
+    const plan = await api('/api/worker/trust/rekey', { url, confirm: false });
+    if (plan && plan.needs_confirm) {
+      const text = t('The node key of this master has changed. Accept the new key?')
+        + '\n\n' + t('was:') + ' ' + (plan.old || '-')
+        + '\n' + t('now:') + ' ' + (plan.new || '-');
+      if (!confirm(text)) return;
+      const done = await api('/api/worker/trust/rekey', { url, confirm: true });
+      if (!done || !done.ok) {
+        alert(t('could not re-pin the key') + ': '
+          + ((done && (done.error || done.reason)) || '?'));
+        return;
+      }
+      if (msg) msg.textContent = t('the node key is updated');
+      refreshWorkerTrust();
+      return;
+    }
+    if (!plan || !plan.ok) {
+      const why = plan && (plan.error || plan.reason);
+      if (why === 'unverified') {
+        alert(t('no master with a node key signature responds at the address'));
+      } else if (why === 'unpinned') {
+        alert(t('there is no remembered key for the address'));
+      } else {
+        alert(why || t('could not re-pin the key'));
+      }
+      return;
+    }
+    if (msg) msg.textContent = t('the node key is unchanged');
+  }));
+}
+
+$('#w-trust-refresh').addEventListener('click', refreshWorkerTrust);
 
 function masterForForks() {
   const local = network.find((n) => /127\.0\.0\.1|localhost/.test(String(n.url || '')));
@@ -1661,12 +1756,6 @@ function buildWalletTab() {
           <div id="wal-content" class="muted">${t('press Open')}</div>
         </div>
 
-        <div class="card" id="wal-recovery-card" style="display:none">
-          <h2>${t('Recovery phrase')}</h2>
-          <div id="wal-recovery" class="mono" style="line-height:1.6;word-break:break-word"></div>
-          <p class="muted">${t('Write these words down and keep them offline. Anyone with this phrase can spend the coins. It restores the same wallet on any server.')}</p>
-        </div>
-
         <div class="card" id="wal-tx-card" style="display:none">
           <h2>${t('Transaction')}</h2>
           <div id="wal-tx"></div>
@@ -1797,18 +1886,45 @@ async function importWallet() {
   openWallet();
 }
 
+let recoveryPhraseText = '';
+
 async function showRecoveryPhrase() {
-  const card = document.getElementById('wal-recovery-card');
-  const box = document.getElementById('wal-recovery');
   if (!openedWallet) return;
-  if (card) card.style.display = 'block';
+  const modal = document.getElementById('recovery-modal');
+  const box = document.getElementById('wal-recovery');
+  const copyBtn = document.getElementById('recovery-copy');
+  if (!modal || !box) return;
+  recoveryPhraseText = '';
+  box.textContent = t('reading...');
+  if (copyBtn) copyBtn.disabled = true;
+  modal.hidden = false;
   const data = await api('/api/wallet/recovery', {
     name: openedWallet.name, password: openedWallet.password,
   });
-  box.textContent = data && data.ok
-    ? data.phrase
-    : ((data && data.error) || t('master did not answer'));
+  if (data && data.ok) {
+    recoveryPhraseText = String(data.phrase || '');
+    box.textContent = recoveryPhraseText;
+    if (copyBtn) copyBtn.disabled = !recoveryPhraseText;
+  } else {
+    box.innerHTML = '<span class="err">'
+      + esc((data && data.error) || t('master did not answer')) + '</span>';
+  }
 }
+
+function closeRecovery() {
+  const modal = document.getElementById('recovery-modal');
+  const box = document.getElementById('wal-recovery');
+  if (modal) modal.hidden = true;
+  if (box) box.textContent = '';
+  recoveryPhraseText = '';
+}
+
+$('#recovery-copy').addEventListener('click', async () => {
+  if (!recoveryPhraseText) return;
+  const ok = await copyText(recoveryPhraseText);
+  toast(ok ? t('phrase copied') : t('could not copy the phrase'));
+});
+$('#recovery-close').addEventListener('click', closeRecovery);
 
 function walletStatus(data) {
   return `<span class="ok">${esc(data.wallet.name)} - ${esc(data.element)} - ${t('height')} ${numText(data.height)}</span>`

@@ -85,6 +85,10 @@ class SecureClient:
         self._peers[base] = pub
         return bytes.fromhex(pub)
 
+    def clear_peer_cache(self, base: str) -> None:
+        """Forget the in-memory hello of a peer (the next call re-reads hello)."""
+        self._peers.pop(str(base or "").rstrip("/"), None)
+
     def rekey_peer(self, base: str, pub_hex: str) -> None:
         """Replace the remembered key of a peer (the operator confirmed it).
 
@@ -93,8 +97,8 @@ class SecureClient:
         until a restart.
         """
         base = str(base or "").rstrip("/")
-        self._peers.pop(base, None)
-        self.trust.pin(base, pub_hex, allow_change=True)
+        self.clear_peer_cache(base)
+        self.trust.rekey(base, pub_hex)
 
     # ---------------------------------------------------------------- core
     def request(self, method: str, url: str, params=None, json_body=None,
@@ -116,7 +120,13 @@ class SecureClient:
                             headers={"X-Secure": "1", **selfinfo.port_headers()},
                             allow_redirects=False)
         if r.status_code != 200:
-            # A 426/403 from the master is not an envelope but an error text
+            # A 426/403 from the master is not an envelope but an error text.
+            # A sealed request fails at the middleware when the cached key is
+            # stale (the peer was rebuilt, or a pin was updated on disk): drop
+            # the cached hello so the next call re-reads /secure/hello and the
+            # reloaded trust store. Without it a running worker kept sealing to
+            # the old key long after the pin had been re-pinned.
+            self.clear_peer_cache(base)
             return SecureResponse(r.status_code, r.content)
         return self._open(base, r.json(), path, env.get("ts"))
 

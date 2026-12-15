@@ -564,5 +564,16 @@
   "the node key is unchanged": "ключ узла не изменился",
   "the node key has changed; confirm the new key": "ключ узла изменился; подтвердите новый ключ",
   "the node key is updated": "ключ узла обновлён",
-  "encrypted peer client is unavailable: the node key is not usable": "шифрованный клиент пиров недоступен: ключ узла не используется"
+  "encrypted peer client is unavailable: the node key is not usable": "шифрованный клиент пиров недоступен: ключ узла не используется",
+  "copy the phrase": "скопировать фразу",
+  "phrase copied": "фраза скопирована",
+  "could not copy the phrase": "не удалось скопировать фразу",
+  "Pinned master keys (worker trust)": "Закреплённые ключи мастеров (доверие воркера)",
+  "Workers remember each master's node key (TOFU). When a master was rebuilt and has a new key, confirm the new key here: running workers reload worker_trust.json without a restart.": "Воркеры запоминают ключ узла каждого мастера (TOFU). Если мастер был пересоздан и у него новый ключ, подтвердите новый ключ здесь: работающие воркеры перечитают worker_trust.json без перезапуска.",
+  "press Refresh keys": "нажмите «Обновить ключи»",
+  "Refresh keys": "Обновить ключи",
+  "no pinned master keys yet": "закреплённых ключей мастеров пока нет",
+  "Re-pin key": "Перепинить ключ",
+  "could not re-pin the key": "не удалось перепинить ключ",
+  "could not read worker trust": "не удалось прочитать доверие воркера"
 }

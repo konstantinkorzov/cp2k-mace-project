@@ -19,7 +19,7 @@ travel in the clear: it is not secret and already has integrity
 one-time ticket when uploading a .wfn, so it never appears in a URL.
 
 Trust in a master key is TOFU: on first contact the key is remembered (as in
-SSH), and a later change is refused until the record is removed by hand.
+SSH), and a later change is refused until the operator re-pins it explicitly.
 """
 
 import base64
@@ -27,6 +27,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from typing import Any
 
@@ -274,21 +275,56 @@ def open_request(priv: bytes, own_pub: bytes, env: dict, path: str,
 
 # --------------------------------------------------------------- trust (TOFU)
 class TrustStore:
-    """Remembered node keys: like known_hosts in SSH."""
+    """Remembered node keys: like known_hosts in SSH.
+
+    The file belongs to the operator: a running node (a worker, a master's peer
+    client) reloads it when it changes on disk, so a re-pin made by the CLI or
+    the panel takes effect without a restart.
+    """
 
     def __init__(self, path: str):
         self.path = path
+        self._lock = threading.RLock()
         self._cache: dict[str, str] = {}
+        self._sig: tuple[int, int, int] | None = None
+        self._reload()
+
+    def _signature(self) -> tuple[int, int, int] | None:
+        """The file's (mtime_ns, size, inode), or None when it does not exist."""
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            st = os.stat(self.path)
+            return (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return None
+
+    def _reload(self) -> None:
+        """Re-read the file when it changed on disk (called under the lock)."""
+        sig = self._signature()
+        if sig == self._sig:
+            return
+        self._sig = sig
+        if sig is None:
+            self._cache = {}
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             if isinstance(data, dict):
                 self._cache = {str(k): str(v) for k, v in data.items()}
         except Exception:
             self._cache = {}
 
+    def entries(self) -> dict[str, str]:
+        """A copy of every remembered host -> key (reloads the file first)."""
+        with self._lock:
+            self._reload()
+            return dict(self._cache)
+
     def get(self, host: str) -> str | None:
-        return self._cache.get(host)
+        """The pinned key of the host, or None (reloads the file first)."""
+        with self._lock:
+            self._reload()
+            return self._cache.get(host)
 
     def _save(self) -> None:
         """Write the book atomically (a crash must not truncate the pins)."""
@@ -298,26 +334,38 @@ class TrustStore:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._cache, f, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
+            self._sig = self._signature()
         except Exception:
             pass
 
     def pin(self, host: str, pub_hex: str, allow_change: bool = False) -> str | None:
         """None - ok; otherwise the refusal reason (the key changed)."""
-        old = self._cache.get(host)
-        if old and old != pub_hex and not allow_change:
-            return (f"key of {host} changed: was {old[:12]}..., "
-                    f"now {pub_hex[:12]}...; if this is expected, re-pin it "
-                    f"with the admin API (peers rekey) or remove the line "
-                    f"from {self.path}")
-        if old != pub_hex:
+        with self._lock:
+            self._reload()
+            old = self._cache.get(host)
+            if old and old != pub_hex and not allow_change:
+                return (f"key of {host} changed: was {old[:12]}..., "
+                        f"now {pub_hex[:12]}...; if this is expected, re-pin "
+                        f"it (master: peers rekey; worker: trust rekey) or "
+                        f"remove the line from {self.path}")
+            if old != pub_hex:
+                self._cache[host] = pub_hex
+                self._save()
+            return None
+
+    def rekey(self, host: str, pub_hex: str) -> None:
+        """Replace one pin with a confirmed new key (atomic, reload-safe)."""
+        with self._lock:
+            self._reload()
             self._cache[host] = pub_hex
             self._save()
-        return None
 
     def forget(self, host: str) -> bool:
         """Drop one remembered key (a deliberate re-pin). True if it existed."""
-        if host not in self._cache:
-            return False
-        del self._cache[host]
-        self._save()
-        return True
+        with self._lock:
+            self._reload()
+            if host not in self._cache:
+                return False
+            del self._cache[host]
+            self._save()
+            return True

@@ -247,7 +247,8 @@ def _rekey_peer(url: str, confirm: bool) -> dict:
         return {"ok": False, "verified": False, "changed": False,
                 "rekeyed": False, "needs_confirm": False,
                 "reason": "client_unavailable", "old": None, "new": None}
-    return peer_trust.rekey(url, client=client, confirm=confirm)
+    return peer_trust.rekey(url, trust=client.trust, confirm=confirm,
+                            on_rekey=client.clear_peer_cache)
 
 
 _REKEY_REASONS = {
