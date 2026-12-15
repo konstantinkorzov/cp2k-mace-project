@@ -575,5 +575,8 @@
   "no pinned master keys yet": "закреплённых ключей мастеров пока нет",
   "Re-pin key": "Перепинить ключ",
   "could not re-pin the key": "не удалось перепинить ключ",
-  "could not read worker trust": "не удалось прочитать доверие воркера"
+  "could not read worker trust": "не удалось прочитать доверие воркера",
+  "Pinned peer keys (master trust)": "Закреплённые ключи пиров (доверие мастера)",
+  "Peers remember each other's node key (TOFU). If a peer was rebuilt and has a new key, confirm the new key here; the master re-pins it without a restart.": "Мастер запоминает ключ узла каждого пира (TOFU). Если пир был пересоздан и у него новый ключ, подтвердите новый ключ здесь; мастер перепинит его без перезапуска.",
+  "no pinned peer keys yet": "закреплённых ключей пиров пока нет"
 }

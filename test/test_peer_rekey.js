@@ -51,6 +51,10 @@ check('a peer_key_changed 409 reaches the page as structured data',
     '409 mapping missing');
 check('the proxy keeps the master detail text on errors',
     handler.includes('typeof detail === \'string\''), 'detail text missing');
+check('the proxy lists pinned peer keys',
+    handler.includes("app.get('/api/master/trust', onMasterTrust)")
+    && handler.includes('/admin/trust`'),
+    'trust list proxy missing');
 
 console.log('--- 2. the master card offers the explicit confirmation ---');
 check('the add handler recognises the key change',
@@ -68,6 +72,31 @@ check('re-pin is sent only with confirm: true',
 check('the peer is added again after the re-pin',
     /rekeyed\.ok[\s\S]{0,120}action: 'add'/.test(page),
     'add after rekey missing');
+
+console.log('--- 2b. the master card lists pinned keys with a Re-pin button ---');
+check('the card has the pinned-keys block',
+    page.includes('Pinned peer keys (master trust)')
+    && page.includes('data-master-trust-list="${port}"'),
+    'pinned-keys block missing');
+check('the card reads /api/master/trust by port',
+    page.includes("api('/api/master/trust?port=' + encodeURIComponent(port))"),
+    'trust fetch missing');
+check('the card has a Refresh keys button',
+    page.includes('data-master-trust-refresh="${port}"'),
+    'refresh button missing');
+check('the card shows each pin with a Re-pin button',
+    page.includes('data-master-rekey="${esc(p.url)}"'),
+    're-pin button missing');
+check('re-pin confirms the old/new pair and sends confirm: true',
+    page.includes('async function onMasterRepin(port, url)')
+    && /onMasterRepin[\s\S]{0,900}confirm: true/.test(page),
+    'onMasterRepin flow missing');
+check('the Master tab refreshes pinned keys when opened',
+    page.includes('refreshMasterTrustAll();'), 'tab refresh missing');
+check('the master trust keys are escaped',
+    page.includes('title="${esc(p.key)}"'
+    ) || /Pinned peer keys[\s\S]{0,2500}title="\$\{esc\(p\.key\)\}"/.test(page),
+    'key escaping missing');
 
 console.log('--- 3. the CLI has the same path ---');
 check('the CLI posts to /admin/trust/rekey',

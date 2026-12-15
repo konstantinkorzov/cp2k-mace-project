@@ -212,6 +212,18 @@ def admin_peers():
     return {"peers": list(_CTX.cfg.get("peers") or []), "height": _CTX.local_head()[0]}
 
 
+@app.get("/admin/trust")
+def admin_trust():
+    """Pinned peer node keys (the master's TOFU book) for the panel list."""
+    get_client = getattr(_CTX, "peer_client", None)
+    client = get_client() if get_client is not None else None
+    if client is None:
+        return {"pins": [], "available": False}
+    pins = [{"url": url, "key": key}
+            for url, key in sorted(client.trust.entries().items())]
+    return {"pins": pins, "available": True}
+
+
 def _check_peer_url(raw: str) -> str:
     """A peer URL from the panel/CLI: normalized, allowed, not this master."""
     url = _CTX.normalize_peer(raw)

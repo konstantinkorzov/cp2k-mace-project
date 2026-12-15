@@ -872,9 +872,10 @@ replay does not pass.
 - The master key is pinned on first contact (TOFU, like `known_hosts`); on a change it
   is refused. When the peer was rebuilt (`results/node` recreated), the operator
   re-pins it explicitly: `master-cli.py peers rekey URL --confirm`, `POST
-  /admin/trust/rekey`, or the panel (add the peer and confirm the old/new key pair it
-  shows). The new key is taken from a verified `/secure/hello` and replaces the pin
-  only after that explicit confirmation.
+  /admin/trust/rekey`, or the panel (the master card lists the pinned peer keys
+  with a Re-pin key button and confirms the old/new pair). The new key is taken
+  from a verified `/secure/hello` and replaces the pin only after that explicit
+  confirmation.
 - Workers pin master keys the same way in `results/worker_trust.json`. The Worker tab
   lists the pins and lets the operator confirm a rebuilt master's new key; the CLI is
   `worker-cli.py trust list` / `worker-cli.py trust rekey --url URL --confirm`. A

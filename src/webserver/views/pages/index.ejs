@@ -705,7 +705,7 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
-    if (activeTab === 'master') { refreshVerified(); refreshForks(true); }
+    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); }
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); refreshWorkerTrust(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
@@ -899,6 +899,7 @@ function renderMasters(all, alive, external) {
       </div>
       ${(e.peers || []).length ? `<div class="chips" style="margin-top:6px">
         ${e.peers.map((u) => `<span class="chip">${esc(shortUrl(u))}</span>`).join('')}</div>` : ''}
+      ${masterTrustBlock(e.port)}
       <div class="actions">
         <span class="muted">${t('can be stopped only from the terminal')}</span>
       </div>
@@ -937,12 +938,21 @@ function renderMasters(all, alive, external) {
           <div><input type="text" placeholder="192.168.1.10:8000" data-peer-input="${p.port}" /></div>
           <div style="flex:0 0 auto"><button class="btn secondary" data-peer-add="${p.port}">${t('Add')}</button></div>
         </div>
+        ${masterTrustBlock(p.port)}
         <div class="actions">
           <button class="btn secondary" data-show-log="${p.id}" data-kind="master">${t('Log')}</button>
           ${p.alive ? `<button class="btn danger" data-stop="${p.id}">${t('Stop')}</button>` : ''}
         </div>
       </div>`;
   }).join('');
+
+  $$('[data-master-trust-list]', box).forEach((el) => {
+    const port = el.dataset.masterTrustList;
+    if (!masterTrust[port]) refreshMasterTrust(port);
+    else renderMasterTrust(port);
+  });
+  $$('[data-master-trust-refresh]', box).forEach((b) => b.addEventListener(
+    'click', () => refreshMasterTrust(b.dataset.masterTrustRefresh)));
 
   $$('[data-stop]', box).forEach((b) => b.addEventListener('click', async () => {
     if (!confirm(t('Stop the process?'))) return;
@@ -1415,6 +1425,99 @@ function renderNetwork() {
     if (node) { node.url = url; node.ok = true; node.height = null; }
     renderNetwork();
   }));
+}
+
+/* ==================== master trust (TOFU peer keys) ==================== */
+
+let masterTrust = {};
+
+function masterTrustBlock(port) {
+  return `
+    <h3 style="margin-top:14px">${t('Pinned peer keys (master trust)')}</h3>
+    <p class="muted" style="margin:2px 0 6px">
+      ${t("Peers remember each other's node key (TOFU). If a peer was rebuilt and has a new key, confirm the new key here; the master re-pins it without a restart.")}
+    </p>
+    <div data-master-trust-list="${port}" class="muted">${t('press Refresh keys')}</div>
+    <div class="actions">
+      <button class="btn secondary" data-master-trust-refresh="${port}">${t('Refresh keys')}</button>
+      <span class="muted" data-master-trust-msg="${port}"></span>
+    </div>`;
+}
+
+async function refreshMasterTrust(port) {
+  masterTrust[port] = { loading: true, pins: [] };
+  renderMasterTrust(port);
+  const data = await api('/api/master/trust?port=' + encodeURIComponent(port));
+  if (!data || !data.ok) {
+    masterTrust[port] = { error: (data && data.error) || t('master did not answer') };
+  } else if (data.available === false) {
+    masterTrust[port] = { pins: [] };
+  } else {
+    masterTrust[port] = { pins: data.pins || [] };
+  }
+  renderMasterTrust(port);
+}
+
+function renderMasterTrust(port) {
+  const box = $(`[data-master-trust-list="${port}"]`);
+  if (!box) return;
+  const state = masterTrust[port];
+  if (!state) {
+    box.innerHTML = '<span class="muted">' + t('press Refresh keys') + '</span>';
+    return;
+  }
+  if (state.loading) {
+    box.innerHTML = '<span class="muted">' + t('reading...') + '</span>';
+    return;
+  }
+  if (state.error) {
+    box.innerHTML = '<span class="err">' + esc(state.error) + '</span>';
+    return;
+  }
+  const pins = state.pins || [];
+  if (!pins.length) {
+    box.innerHTML = '<span class="muted">' + t('no pinned peer keys yet') + '</span>';
+    return;
+  }
+  box.innerHTML = pins.map((p) => `
+    <div class="check-row">
+      <span class="mono" style="flex:1 1 auto; min-width:0">${esc(shortUrl(p.url))}</span>
+      <code class="mono" style="font-size:10.5px" title="${esc(p.key)}">${esc(String(p.key || '').slice(0, 12))}...</code>
+      <button class="btn secondary" style="padding:4px 10px;font-size:12px"
+              data-master-rekey="${esc(p.url)}" data-port="${port}">${t('Re-pin key')}</button>
+    </div>`).join('');
+  $$('[data-master-rekey]', box).forEach((b) => b.addEventListener(
+    'click', () => onMasterRepin(b.dataset.port, b.dataset.masterRekey)));
+}
+
+function refreshMasterTrustAll() {
+  $$('[data-master-trust-list]').forEach((box) =>
+    refreshMasterTrust(box.dataset.masterTrustList));
+}
+
+async function onMasterRepin(port, url) {
+  const msg = $(`[data-master-trust-msg="${port}"]`);
+  const plan = await api('/api/master/peers', { port, action: 'rekey', url, confirm: false });
+  if (plan && plan.needs_confirm) {
+    const text = t('The node key of this master has changed. Accept the new key?')
+      + '\n\n' + t('was:') + ' ' + (plan.old || '-')
+      + '\n' + t('now:') + ' ' + (plan.new || '-');
+    if (!confirm(text)) return;
+    const done = await api('/api/master/peers', { port, action: 'rekey', url, confirm: true });
+    if (!done || !done.ok) {
+      alert(t('could not re-pin the key') + ': '
+        + ((done && done.error) || '?'));
+      return;
+    }
+    if (msg) msg.textContent = t('the node key is updated');
+    refreshMasterTrust(port);
+    return;
+  }
+  if (!plan || !plan.ok) {
+    alert((plan && plan.error) || t('could not re-pin the key'));
+    return;
+  }
+  if (msg) msg.textContent = t('the node key is unchanged');
 }
 
 /* ==================== worker trust (TOFU master keys) ==================== */

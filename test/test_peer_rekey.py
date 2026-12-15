@@ -191,6 +191,10 @@ def main():
     peer_http.is_self = lambda *_a, **_k: False
     peer_http.get = lambda _url, **_kw: Resp(secure.hello_payload(NEW_SEED))
     try:
+        listed = admin_routes.admin_trust()
+        check("GET /admin/trust lists the pinned peer key",
+              listed.get("available") is True
+              and listed.get("pins") == [{"url": URL, "key": OLD_PUB}], listed)
         err = raises_http(admin_routes.admin_peer_add, PeerAdd(url=URL))
         detail = err.detail if err else None
         check("adding a re-keyed peer is 409",
@@ -254,6 +258,9 @@ def main():
         # No peer client: a clear 503, not a crash.
         old_client_getter = ctx.peer_client
         ctx.peer_client = lambda: None
+        listed_nc = admin_routes.admin_trust()
+        check("GET /admin/trust without a client is empty",
+              listed_nc == {"pins": [], "available": False}, listed_nc)
         err_nc = raises_http(admin_routes.admin_trust_rekey,
                              PeerRekey(url=URL, confirm=True))
         check("no peer client is 503",

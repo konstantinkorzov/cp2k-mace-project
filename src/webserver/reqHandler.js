@@ -118,6 +118,7 @@ exports.handle = function (app) {
     app.post('/api/network/add', onNetworkAdd);
     app.post('/api/network/forget', onNetworkForget);
     app.get('/api/forks', onForks);
+    app.get('/api/master/trust', onMasterTrust);
     app.post('/api/master/peers', onMasterPeers);
     // worker trust book (worker_trust.json): pinned master node keys
     app.get('/api/worker/trust', onWorkerTrust);
@@ -468,6 +469,19 @@ async function onNetworkForget(req, res) {
         if (!url) return bad(res, 400, 'url required');
         knownMasters.save(knownMasters.forget(knownMasters.load(), url));
         res.json({ ok: true });
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onMasterTrust(req, res) {
+    // Pinned peer node keys (master_trust.json) for the card's Re-pin list.
+    try {
+        const port = parseInt(req.query.port, 10);
+        if (!port) return bad(res, 400, 'master port required');
+        const data = await fetchJson(`http://127.0.0.1:${port}/admin/trust`);
+        if (!data) return bad(res, 502, `master on port ${port} did not answer`);
+        res.json(Object.assign({ ok: true }, data));
     } catch (e) {
         bad(res, 500, String(e));
     }
