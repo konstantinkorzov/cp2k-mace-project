@@ -25,10 +25,12 @@ import time
 from .. import chain as chain_mod
 from ..core import log
 from . import verification
+from .dft_status import RECENT_WINDOW
 
 
 class LazyVerifier:
-    RECENT_WINDOW = 30
+    # Same window as the task gate and the reorg pre-apply check.
+    RECENT_WINDOW = RECENT_WINDOW
     # A proven unverifiable block at/above the first unverified height drops the
     # whole structural tail back to the last CP2K-verified block. At most once a
     # minute: a peer that keeps re-pushing the same lie must not turn the node

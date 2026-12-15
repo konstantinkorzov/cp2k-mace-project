@@ -17,6 +17,11 @@ import time
 
 STATUS_NAME = "dft_status.json"
 
+# The tail window that must be CP2K-verified before tasks are issued and the
+# first part the lazy verifier checks after a structural sync. The rest of the
+# history is verified at random (optimistic trust, as in v30).
+RECENT_WINDOW = 30
+
 
 def status_path(element_dir: str) -> str:
     """Where the local verification status of this chain lives."""
@@ -165,6 +170,32 @@ class DftStatus:
             return True
         b = blocks[-1]
         return self.is_verified(int(b["seq"]), b.get("block_id"))
+
+    def window_verified(self, blocks: list[dict],
+                        window: int = RECENT_WINDOW) -> bool:
+        """Are the last `window` blocks of THIS chain CP2K-verified here?
+
+        The task gate uses the tail window, not a single verified head: after a
+        structural sync one lucky block at the tip must not open the master for
+        work while the blocks a new template or transaction will build on are
+        still unverified claims. Genesis is verified by the fixed rule and
+        counts even before the lazy verifier records it.
+        """
+        if not blocks:
+            return True
+        try:
+            span = max(1, int(window))
+        except (TypeError, ValueError):
+            span = RECENT_WINDOW
+        head_seq = int(blocks[-1]["seq"])
+        floor = max(1, head_seq - span + 1)
+        for b in blocks:
+            seq = int(b["seq"])
+            if seq < floor or seq == 1:
+                continue
+            if not self.is_verified(seq, b.get("block_id")):
+                return False
+        return True
 
     def migrate(self, blocks: list[dict]) -> None:
         """First start on an old chain: it was accepted by the old code.

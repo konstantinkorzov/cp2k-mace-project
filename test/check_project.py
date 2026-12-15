@@ -285,6 +285,7 @@ def step_offline_tests():
                           ("test_push_sync.py", 60),
                           ("test_peer_exchange.py", 120),
                           ("test_newborn_sync.py", 60),
+                          ("test_reorg_window.py", 120),
                           ("test_reward_address.py", 120),
                           ("test_payout_check.py", 60),
                           ("test_worker_priority.py", 60),

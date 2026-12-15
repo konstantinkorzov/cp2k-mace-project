@@ -11,7 +11,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
-from dftnet.master.dft_status import DftStatus  # noqa: E402
+from dftnet.master.dft_status import RECENT_WINDOW, DftStatus  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -56,6 +56,38 @@ def main():
         st.mark(2, "b" * 64, True, source="http://peer:8000")
         check("a verified head opens the task gate",
               st.head_verified(blocks) is True)
+
+    print("--- the task gate requires the last 30 blocks ---")
+    check("the window is 30", RECENT_WINDOW == 30, RECENT_WINDOW)
+    with tempfile.TemporaryDirectory() as d:
+        long_blocks = [{"seq": i, "block_id": f"{i:064x}"}
+                       for i in range(1, 36)]
+        st = DftStatus(d)
+        for i in range(6, 36):       # floor = 35 - 30 + 1 = 6
+            st.mark(i, f"{i:064x}", True)
+        check("the last 30 verified blocks open the gate even when older ones are pending",
+              st.window_verified(long_blocks) is True)
+        st.mark(19, f"{19:064x}", False)
+        check("one unverified block inside the window closes the gate",
+              st.window_verified(long_blocks) is False)
+        check("the single-head check alone still sees the verified head",
+              st.head_verified(long_blocks) is True)
+        st.mark(19, f"{19:064x}", True)
+        check("the window reopens when the gap is verified",
+              st.window_verified(long_blocks) is True)
+
+    with tempfile.TemporaryDirectory() as d:
+        short = [{"seq": i, "block_id": f"{i:064x}"}
+                 for i in range(1, 11)]
+        st = DftStatus(d)
+        st.mark(1, f"{1:064x}", False)     # genesis is verified by the rule
+        for i in range(2, 11):
+            st.mark(i, f"{i:064x}", True)
+        check("a chain shorter than 30 requires every block after genesis",
+              st.window_verified(short) is True)
+        st.mark(4, f"{4:064x}", False)
+        check("a missing block inside a short chain closes the gate",
+              st.window_verified(short) is False)
 
     print(f"\n{TOTAL - FAILED}/{TOTAL} passed")
     return 1 if FAILED else 0

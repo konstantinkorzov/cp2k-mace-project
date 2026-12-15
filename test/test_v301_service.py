@@ -295,6 +295,25 @@ def issue_tests():
     check("a closed frontier offers nothing",
           svc.issue(WORKER).get("code") == rc.QUOTA)
 
+    print("--- syncing and last-30-blocks gates ---")
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    h["rules"]["syncing"] = True
+    out = svc.issue(WORKER)
+    check("a syncing master issues no template",
+          out.get("status") == "busy" and "syncing" in str(out.get("reason")),
+          out)
+    h["rules"]["syncing"] = False
+    h["rules"]["tail_verified"] = False
+    out = svc.issue(WORKER)
+    check("one verified head is not enough while the last 30 are not verified",
+          out.get("status") == "busy"
+          and "last 30" in str(out.get("reason")), out)
+    h["rules"]["tail_verified"] = True
+    out = svc.issue(WORKER)
+    check("a verified tail window issues templates again",
+          out.get("status") == "ok", out)
+
     # A result kept from an earlier cycle must be written before new work.
     svc, h = service(verify=lambda one: {"valid": True},
                      assemble=lambda item: None)

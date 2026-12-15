@@ -20,13 +20,13 @@ from .template_service import TemplateService, make_queue, template_task
 
 def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             mempool_commit, tr, trf, auth_worker, rate_limit, limits: tuple,
-            block_assembly, absorb_masters=None) -> TemplateService:
+            block_assembly, absorb_masters=None, syncing=None) -> TemplateService:
     """Join the template path to this master; returns the service."""
     inline_max_bytes, tol_energy_ev = limits
 
     def rules() -> dict:
         """The fresh v30.1 rules of this node (chain view + the queue)."""
-        return rules_for(cfg, chain, _service)
+        return rules_for(cfg, chain, _service, syncing=syncing)
 
     verify_ctx = verification.VerificationContext(
         tr=tr, trf=trf, inline_max_bytes=inline_max_bytes,
@@ -69,7 +69,8 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     return _service
 
 
-def rules_for(cfg: dict, chain_mod: Any, service: Any) -> dict:
+def rules_for(cfg: dict, chain_mod: Any, service: Any, *,
+              syncing=None) -> dict:
     """The fresh v30.1 rules: sizes, base window, known structures, dim.
 
     Built from the chain view on every call, so a new block or a reorg is
@@ -84,6 +85,7 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any) -> dict:
                   if isinstance(v, int) and v > 0) or 1
     blocks = chain_mod.list_blocks(out_dir)
     window = chain_mod.consensus.TEMPLATE_WINDOW_BLOCKS
+    status = cfg.get("dft_status")
     return {
         # Template blocks only: the genesis is not a computed result, and
         # the peers' novelty index (the consensus side of the quota) does
@@ -101,6 +103,15 @@ def rules_for(cfg: dict, chain_mod: Any, service: Any) -> dict:
         "atom_diameter": cfg.get("atom_diameter"),
         "known": (templates_mod.prefix_fingerprints(out_dir)
                   + service.queue.fingerprints()),
+        # Local policy gates (the v30 task route had them; the template route
+        # lost them with the old path):
+        # - while syncing/catching up, do not hand out work on a moving head;
+        # - after a structural sync the LAST 30 blocks must pass CP2K before
+        #   new templates are based on them. The rest of the history is
+        #   upgraded lazily at random (optimistic trust).
+        "syncing": bool(syncing()) if syncing is not None else False,
+        "tail_verified": (status is None or not blocks
+                          or status.window_verified(blocks)),
     }
 
 

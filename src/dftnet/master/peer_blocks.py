@@ -271,11 +271,13 @@ def store_peer_block(peer: str, seq: int, block_bytes: bytes, *,
                      ctx: PeerBlockContext) -> list[str]:
     """Move an ALREADY VERIFIED branch block into the chain (apply step).
 
-    The reorg deep pass called `accept_peer_block(..., write=False)` for this
-    block: the numbers are recomputed and compared, the blob is on disk. Here
-    nothing is verified again - only the file is moved under the chain lock and
-    the bookkeeping is finished (blob used, frames exported). Returns the list of
-    problems, empty on success.
+    The reorg deep pass called `accept_peer_block(..., write=False)` for the
+    tail window of the branch: the numbers are recomputed and compared, the blob
+    is on disk. Here nothing is verified again - only the file is moved under
+    the chain lock and the bookkeeping is finished (blob used, frames exported).
+    The caller (`reorg_locked`) records in dft_status which heights were really
+    CP2K-verified: older branch blocks stay unverified for random lazy checks.
+    Returns the list of problems, empty on success.
 
     The check "a block with this seq already exists" happens under the lock:
     the local chain may have grown while the branch was being verified.
@@ -298,16 +300,12 @@ def store_peer_block(peer: str, seq: int, block_bytes: bytes, *,
         if problems:
             return problems
     ctx.blobs.mark_used(header.get("state_path"))
-    if ctx.dft_status is not None:
-        # The block is in the chain now: this exact block_id was recomputed by
-        # the deep pass, so the height counts as verified from here on.
-        ctx.dft_status.mark(int(seq), header.get("block_id"), True, source=peer)
     try:
         frames.export_from_chain(cfg, chain_mod, [seq])
     except Exception as e:  # noqa: BLE001
         log.event(f"[Master] ! frame export of block {seq}: {e}",
                   event="frames.export_failed", level="warn", seq=seq)
-    log.event(f"[Reorg] block {seq} of {peer} applied (verified before the lock)",
+    log.event(f"[Reorg] block {seq} of {peer} applied",
               event="reorg.block_applied", peer=peer, seq=seq)
     return []
 

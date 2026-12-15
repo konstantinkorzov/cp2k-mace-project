@@ -689,9 +689,13 @@ geometry from the seed, transactions, signatures and UTXO. No CP2K per block;
 the status lives in `results/<system>/dft_status.json` and is local policy, not
 consensus. UTXO is replayed from transactions, not taken from a random master.
 
-Before offering templates the master requires a **verified head**: a background lazy
-verifier fetches the head `.wfn`, runs the normal CP2K acceptance, then verifies
-history (recent blocks and random heights) with retry/rollback. It is a **pool,
+Before offering templates the master requires the **last 30 blocks** to be
+CP2K-verified: a background lazy verifier checks the newest `.wfn` first, then
+the rest of the tail window (newest first), then older history at random, with
+retry/rollback. A reorg also verifies the last 30 blocks of the peer branch by
+DFT before touching the active chain; older branch blocks are applied
+structurally and verified at random afterwards (optimistic trust, as in v30).
+It is a **pool,
 not a queue**: `cluster.limits.verify_max_concurrent` blocks are recomputed at
 once (0 = auto: `min(cores/8, RAM_GB/7)` - one run on a desktop, several on a
 cluster; env `MASTER_VERIFY_CONCURRENCY` wins). The same slots gate worker
