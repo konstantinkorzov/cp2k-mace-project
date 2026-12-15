@@ -129,6 +129,12 @@ class TemplateClient:
     follows its base to another master instead of being recomputed.
     """
 
+    # A result whose base no master knows after a reorg is stale: every base
+    # refusal cycle counts, and after this many the paid result is dropped so
+    # the worker asks for a fresh template instead of retrying an orphan fork
+    # for ever.
+    BASE_RETRY_LIMIT = 12
+
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
                  submit, outbox: Outbox | None = None, masters=None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
@@ -142,6 +148,7 @@ class TemplateClient:
         # (master, template_hash) -> state sha: the master keeps the file on
         # disk, so a busy/unreachable retry must not push it again.
         self._uploads: dict[tuple[str, str], str] = {}
+        self._base_refusals: dict[str, int] = {}
 
     def set_targets(self, *, fetch, submit, upload_state, masters) -> None:
         """Replace the transports and master order after peer discovery."""
@@ -288,6 +295,7 @@ class TemplateClient:
                       level="error", path=str(path))
             return {"status": "failed", "reason": "the local state is gone"}
         last: dict = {"status": "unreachable"}
+        base_seen = False
         for index, submit in enumerate(self.submit):
             master = self._master(index)
             sha = self._uploaded(record, index)
@@ -300,6 +308,7 @@ class TemplateClient:
             answer = dict(answer, master=master)
             if status in SETTLED:
                 self.outbox.pop(template_hash)
+                self._base_refusals.pop(template_hash, None)
                 log.event(f"[Worker] template {template_hash[:12]}... is "
                           f"{status}", event="template.result_settled",
                           outcome=status, master=master)
@@ -311,6 +320,8 @@ class TemplateClient:
             # the next attempt to that master uploads it again.
             self._uploads.pop((master, template_hash), None)
             code = answer.get("code")
+            if code == rc.TEMPLATE_BASE:
+                base_seen = True
             if code not in FINAL_REJECT:
                 # This master refuses (a lagging chain, a closed size, a trimmed
                 # upload) but another one may not: keep the paid result and ask
@@ -320,10 +331,22 @@ class TemplateClient:
             # Rejected for good (stale base, duplicate structure, a bad run):
             # a retry would pay for CP2K again and could never be accepted.
             self.outbox.pop(template_hash)
+            self._base_refusals.pop(template_hash, None)
             log.event(f"[Worker] template {template_hash[:12]}... is dropped: "
                       f"{answer.get('reason')}", event="template.result_dropped",
                       level="warn", code=answer.get("code"), master=master)
             return answer
+        if base_seen:
+            tries = self._base_refusals.get(template_hash, 0) + 1
+            if tries >= self.BASE_RETRY_LIMIT:
+                self.outbox.pop(template_hash)
+                self._base_refusals.pop(template_hash, None)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"dropped: the base is unknown after {tries} cycles",
+                          event="template.result_dropped", level="warn",
+                          code=rc.TEMPLATE_BASE, reason=last.get("reason"))
+                return last
+            self._base_refusals[template_hash] = tries
         self.outbox.add(record)
         log.event(f"[Worker] template {template_hash[:12]}... is kept: "
                   f"{last.get('status')}", event="template.result_kept",

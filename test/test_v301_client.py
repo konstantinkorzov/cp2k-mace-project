@@ -183,6 +183,15 @@ def run(tmp):
     out = client.run_once()
     check("a base refusal keeps the paid result",
           out.get("status") == "rejected" and len(client.outbox) == 1, out)
+    for _ in range(client.BASE_RETRY_LIMIT - 1):
+        out = client.run_once()
+    check("a base that no master accepts is dropped after the limit",
+          len(client.outbox) == 0 and out.get("code") == 4031, out)
+    h.answer = {"status": "queued"}
+    out = client.run_once()
+    check("after dropping the stale result the worker asks for new work",
+          out.get("status") == "queued" and h.fetched == 2
+          and len(client.outbox) == 0, (out, h.fetched))
 
     h = Harness(template, answer={"status": "duplicate", "code": 4034},
                 state_path=state)
