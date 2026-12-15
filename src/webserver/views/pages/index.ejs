@@ -1596,6 +1596,23 @@ function buildWalletTab() {
             <div class="muted" id="wal-create-msg"></div>
           </details>
           <details style="margin-top:10px">
+            <summary>${t('Import a wallet')}</summary>
+            <div class="row" style="margin-top:8px">
+              <div><label>${t('Name')}</label><input type="text" id="wal-import-name" placeholder="imported" /></div>
+              <div><label>${t('Password')}</label><input type="password" id="wal-import-pass" /></div>
+            </div>
+            <div style="margin-top:8px">
+              <label>${t('Recovery phrase (12, 15, 18, 21 or 24 words)')}</label>
+              <textarea id="wal-import-phrase" rows="3" style="width:100%;box-sizing:border-box"
+                        autocomplete="off" spellcheck="false" placeholder="word1 word2 word3 ..."></textarea>
+            </div>
+            <div class="actions">
+              <button class="btn" id="wal-import">${t('Import')}</button>
+              <span class="muted" id="wal-import-msg"></span>
+            </div>
+            <p class="muted">${t('Restore a wallet on any server from its BIP39 recovery phrase. The same phrase and password give the same addresses; the phrase is never stored in clear.')}</p>
+          </details>
+          <details style="margin-top:10px">
             <summary>${t('Change the password')}</summary>
             <div class="row" style="margin-top:8px">
               <div><label>${t('New password')}</label><input type="password" id="wal-newpass" /></div>
@@ -1631,6 +1648,12 @@ function buildWalletTab() {
           <div id="wal-content" class="muted">${t('press Open')}</div>
         </div>
 
+        <div class="card" id="wal-recovery-card" style="display:none">
+          <h2>${t('Recovery phrase')}</h2>
+          <div id="wal-recovery" class="mono" style="line-height:1.6;word-break:break-word"></div>
+          <p class="muted">${t('Write these words down and keep them offline. Anyone with this phrase can spend the coins. It restores the same wallet on any server.')}</p>
+        </div>
+
         <div class="card" id="wal-tx-card" style="display:none">
           <h2>${t('Transaction')}</h2>
           <div id="wal-tx"></div>
@@ -1640,6 +1663,7 @@ function buildWalletTab() {
 
   $('#wal-open').addEventListener('click', openWallet);
   $('#wal-create').addEventListener('click', createWallet);
+  $('#wal-import').addEventListener('click', importWallet);
   $('#wal-chpass').addEventListener('click', changePassword);
   $('#wal-send').addEventListener('click', sendCoins);
   $('#wal-conf-save').addEventListener('click', saveConfirmations);
@@ -1648,6 +1672,8 @@ function buildWalletTab() {
   $('#wal-content').addEventListener('click', async (ev) => {
     const add = ev.target.closest('[data-newkey]');
     if (add) { await newAddress(); return; }
+    const rec = ev.target.closest('[data-recovery]');
+    if (rec) { await showRecoveryPhrase(); return; }
     const row = ev.target.closest('tr[data-txid]');
     if (row) showTxDetails(row.dataset.txid);
   });
@@ -1734,6 +1760,43 @@ async function createWallet() {
   openWallet();
 }
 
+async function importWallet() {
+  const name = document.getElementById('wal-import-name').value.trim();
+  const password = document.getElementById('wal-import-pass').value;
+  const phrase = document.getElementById('wal-import-phrase').value.trim();
+  const box = document.getElementById('wal-import-msg');
+  if (!name) { box.innerHTML = '<span class="err">' + t('a wallet name is required') + '</span>'; return; }
+  if (password.length < 12) { box.innerHTML = '<span class="err">' + t('password shorter than 12 characters') + '</span>'; return; }
+  if (!phrase) { box.innerHTML = '<span class="err">' + t('recovery phrase required') + '</span>'; return; }
+  box.textContent = t('importing...');
+  const r = await api('/api/wallet/import', { name, password, phrase });
+  if (!r.ok) {
+    box.innerHTML = `<span class="err">${esc(r.error || t('could not import'))}</span>`;
+    return;
+  }
+  box.innerHTML = `<span class="ok">${t('wallet "{name}" imported, address {addr}...', { name: esc(r.name), addr: esc(String(r.address).slice(0, 16)) })}</span>`;
+  document.getElementById('wal-import-name').value = '';
+  document.getElementById('wal-import-pass').value = '';
+  document.getElementById('wal-import-phrase').value = '';
+  await refreshWalletNames(['wal-name']);
+  document.getElementById('wal-name').value = r.name;
+  document.getElementById('wal-password').value = password;
+  openWallet();
+}
+
+async function showRecoveryPhrase() {
+  const card = document.getElementById('wal-recovery-card');
+  const box = document.getElementById('wal-recovery');
+  if (!openedWallet) return;
+  if (card) card.style.display = 'block';
+  const data = await api('/api/wallet/recovery', {
+    name: openedWallet.name, password: openedWallet.password,
+  });
+  box.textContent = data && data.ok
+    ? data.phrase
+    : ((data && data.error) || t('master did not answer'));
+}
+
 function walletStatus(data) {
   return `<span class="ok">${esc(data.wallet.name)} - ${esc(data.element)} - ${t('height')} ${numText(data.height)}</span>`
     + ` <span class="muted">${t('masters: ')}${(data.masters || []).length},`
@@ -1786,6 +1849,8 @@ function renderWallet(data) {
         <span class="mono muted">${esc(data.element)}</span>
         <span class="muted">${t('addresses: ')}${w.addresses.length}</span>
         <button class="btn secondary" style="margin-left:auto;padding:4px 10px;font-size:12px"
+                data-recovery="1">${t('Recovery phrase')}</button>
+        <button class="btn secondary" style="padding:4px 10px;font-size:12px"
                 data-newkey="1">+ ${t('address')}</button>
         <span class="pill ok">${t('available ')}${Money.fmt(w.totals.available, { ticker: true })}</span>
         <span class="pill warn">pending ${Money.fmt(w.totals.pending)}</span>

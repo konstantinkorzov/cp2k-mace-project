@@ -248,6 +248,10 @@ function main() {
             check('the wallet tab was built by the script',
                 good.document.getElementById('wal-content') !== null
                 && good.document.getElementById('wal-open') !== null);
+            check('the wallet tab offers phrase import and recovery',
+                good.document.getElementById('wal-import') !== null
+                && good.document.getElementById('wal-import-phrase') !== null
+                && good.document.getElementById('wal-recovery') !== null);
 
             // Sensitivity: the OLD listener form must be caught, or this test
             // cannot see the bug it exists for.

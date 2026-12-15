@@ -24,7 +24,7 @@ import os
 from ..protocol import crypto
 from ..protocol import pq as pq_sig
 from . import file as wallet_file
-from . import hd
+from . import hd, mnemonic
 from .file import WalletError, check_name, check_password  # noqa: F401
 
 # Re-exported: callers used wallet_store.MIN_PASSWORD before the files.
@@ -134,6 +134,14 @@ class Wallet:
                 "public_key": key["public_key"],
                 "pq_public_key": key["pq_public_key"],
                 "created_at": str(self.doc.get("created_at") or "")}
+
+    def recovery_phrase(self) -> str:
+        """The 24-word BIP39 recovery phrase of the HD master seed.
+
+        It is derived from the sealed master seed, not stored as plaintext; a
+        wallet imported from this phrase on any server has the same addresses.
+        """
+        return mnemonic.phrase_for_master_seed(self._seed())
 
     def add_imported_key(self, seed: bytes, *, created_at: str | None = None) -> dict:
         """Store a seed outside the HD chain; its PQ key is derived from it."""
@@ -290,6 +298,38 @@ def create_wallet(store: Store, name: str, password: str) -> Wallet:
     doc, mkey = wallet_file.create_document(name, password)
     wallet = Wallet(doc, path, mkey)
     wallet.add_key()          # the first address exists right away
+    wallet_file.save(path, doc)
+    return wallet
+
+
+def import_wallet(store: Store, name: str, password: str, phrase: str,
+                  *, addresses: int = 1) -> Wallet:
+    """Create a wallet from a BIP39 recovery phrase (portable across servers).
+
+    24 words restore the 32-byte HD master seed byte for byte; 12/15/18/21
+    words are expanded deterministically. The first `addresses` HD addresses
+    (default 1) are issued so a restored wallet is ready to use at once.
+    """
+    name = check_name(name)
+    check_password(password)
+    path = wallet_file.wallet_path(store.root, name)
+    if os.path.exists(path):
+        raise WalletError(f"wallet '{name}' already exists")
+    try:
+        master_seed = mnemonic.master_seed_from_phrase(phrase)
+    except ValueError as e:
+        raise WalletError(str(e))
+    try:
+        count = int(addresses)
+    except (TypeError, ValueError):
+        count = 0
+    if count < 1 or count > 1000:
+        raise WalletError("addresses must be an integer from 1 to 1000")
+    doc, mkey = wallet_file.create_document(name, password,
+                                             master_seed=master_seed)
+    wallet = Wallet(doc, path, mkey)
+    for _ in range(count):
+        wallet.add_key()
     wallet_file.save(path, doc)
     return wallet
 

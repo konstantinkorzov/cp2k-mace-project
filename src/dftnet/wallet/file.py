@@ -128,15 +128,22 @@ def _now() -> str:
 
 # ---------------------------------------------------------------- the document
 def create_document(name: str, password: str, *,
-                    enforce_policy: bool = True) -> tuple[dict, bytes]:
+                    enforce_policy: bool = True,
+                    master_seed: bytes | None = None) -> tuple[dict, bytes]:
     """A new wallet document and its master key (both are not yet on disk).
 
     `enforce_policy=False` is only for importing an EXISTING wallet: its
     password was set before the policy, and refusing it would lose the keys.
+    `master_seed` (32 bytes) restores a wallet from a recovery phrase; None
+    makes a fresh random seed.
     """
     name = check_name(name)
     if enforce_policy:
         check_password(password)
+    seed = (secrets.token_bytes(32) if master_seed is None
+            else bytes(master_seed))
+    if len(seed) != 32:
+        raise WalletError("master seed must be 32 bytes")
     salt = os.urandom(ARGON2_SALT_BYTES)
     params = {"algo": "argon2id", "m": ARGON2_MEMORY_KIB,
               "t": ARGON2_ITERATIONS, "p": ARGON2_LANES, "salt": salt.hex()}
@@ -149,7 +156,7 @@ def create_document(name: str, password: str, *,
         "kdf": params,
         "mkey": _seal(_kek(password, salt, params), _mkey_aad(), mkey),
         "hd": {"next_index": 0,
-               "seed": _seal(mkey, b"cp2k-wallet|hd|v2", secrets.token_bytes(32))},
+               "seed": _seal(mkey, b"cp2k-wallet|hd|v2", seed)},
         "keys": [],
     }
     return doc, mkey

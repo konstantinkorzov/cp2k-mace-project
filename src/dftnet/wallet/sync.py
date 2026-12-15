@@ -254,16 +254,16 @@ def ensure_view(root: str, system: str, masters, *,
                 return {"ok": False, "dir": where, "height": 0,
                         "fetched": 0, "linked": 0,
                         "reason": "the view is another chain"}
+            stale_height = len(view_blocks)
             shutil.rmtree(where, ignore_errors=True)
             os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
             view_blocks = []
             applog.event(f"wallet sync: rebuilding the view of {system} from "
                          f"{source} (stale fork)",
                          event="wallet.sync_rebuild", level="warn",
-                         system=system, seq=min(len(view_blocks) or 1,
+                         system=system, seq=min(stale_height or 1,
                                                 target_height))
     if view_ok and view_height > target_height:
-        head = view_blocks[-1]
         return {"ok": True, "dir": where, "height": view_height,
                 "forkid": _forkid_of(where) or target_fork, "fetched": 0,
                 "linked": 0, "source": source, "reason": ""}

@@ -125,6 +125,8 @@ exports.handle = function (app) {
     app.post('/api/wallet/chains', onWalletChains);
     app.post('/api/wallet/list', onWalletList);
     app.post('/api/wallet/create', onWalletCreate);
+    app.post('/api/wallet/import', onWalletImport);
+    app.post('/api/wallet/recovery', onWalletRecovery);
     app.post('/api/wallet/send', onWalletSend);
     app.post('/api/wallet/passwd', onWalletPasswd);
     app.post('/api/wallet/newkey', onWalletNewKey);
@@ -582,6 +584,48 @@ async function onWalletCreate(req, res) {
         if (!name) return bad(res, 400, 'wallet name required');
         if (!body.password) return bad(res, 400, 'wallet password required');
         const args = walletArgs(['src/wallet/webwallet.py', 'create'], body);
+        args.push('--name', name);
+        const out = await runPython(
+            args, { WEBUI_WALLET_PASSWORD: String(body.password) }, 30000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onWalletImport(req, res) {
+    // Restore a wallet from a BIP39 recovery phrase (12/15/18/21/24 words).
+    try {
+        const body = req.body || {};
+        const name = String(body.name || '').trim();
+        const phrase = String(body.phrase || '').trim();
+        if (!name) return bad(res, 400, 'wallet name required');
+        if (!body.password) return bad(res, 400, 'wallet password required');
+        if (!phrase) return bad(res, 400, 'recovery phrase required');
+        const args = walletArgs(['src/wallet/webwallet.py', 'import'], body);
+        args.push('--name', name);
+        const count = parseInt(body.addresses, 10);
+        if (Number.isFinite(count) && count > 0) {
+            args.push('--addresses', String(count));
+        }
+        const out = await runPython(args, {
+            WEBUI_WALLET_PASSWORD: String(body.password),
+            WEBUI_WALLET_PHRASE: phrase,
+        }, 30000);
+        res.json(out);
+    } catch (e) {
+        bad(res, 500, String(e));
+    }
+}
+
+async function onWalletRecovery(req, res) {
+    // Show the 24-word backup phrase of an opened wallet (needs its password).
+    try {
+        const body = req.body || {};
+        const name = String(body.name || '').trim();
+        if (!body.password) return bad(res, 400, 'wallet password required');
+        if (!name) return bad(res, 400, 'wallet name required');
+        const args = walletArgs(['src/wallet/webwallet.py', 'recovery'], body);
         args.push('--name', name);
         const out = await runPython(
             args, { WEBUI_WALLET_PASSWORD: String(body.password) }, 30000);

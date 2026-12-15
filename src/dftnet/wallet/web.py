@@ -59,6 +59,18 @@ def _password(args) -> str:
     return os.environ.get(env_name, "")
 
 
+def _phrase(args) -> str:
+    if getattr(args, "phrase", None):
+        return str(args.phrase)
+    env_name = getattr(args, "phrase_env", None) or "WEBUI_WALLET_PHRASE"
+    return os.environ.get(env_name, "")
+
+
+def _emit(payload: dict) -> None:
+    """One JSON answer of the CLI (the only print in this module)."""
+    print(json.dumps(payload, ensure_ascii=False))
+
+
 ELEMENT_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
 # What distinguishes a chain directory from a service one (logs/ is central):
 CHAIN_MARKERS = ("blocks", "blobs", "frames", "checkup", "mempool.json")
@@ -162,6 +174,35 @@ def create_wallet(root: str, name: str, password: str) -> dict:
     return {"ok": True, "name": wallet.name,
             "address": (wallet.latest_key() or {}).get("address"),
             "wallets": wallet_store.list_wallets(conn)}
+
+
+def import_wallet(root: str, name: str, password: str, phrase: str,
+                  addresses: int = 1) -> dict:
+    """Create a wallet from a BIP39 recovery phrase (the panel's import)."""
+    root = _root(root)
+    conn = wallet_store.open_db(os.path.join(root, "keys.db"))
+    try:
+        wallet = wallet_store.import_wallet(
+            conn, name, password, phrase, addresses=addresses)
+    except wallet_store.WalletError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "name": wallet.name,
+            "address": (wallet.latest_key() or {}).get("address"),
+            "addresses": [k["address"] for k in wallet.keys()],
+            "wallets": wallet_store.list_wallets(conn)}
+
+
+def recovery_phrase(root: str, name: str, password: str) -> dict:
+    """The 24-word BIP39 recovery phrase of an existing wallet (needs password)."""
+    root = _root(root)
+    conn = wallet_store.open_db(os.path.join(root, "keys.db"))
+    try:
+        wallet = wallet_store.open_wallet(conn, name, password)
+    except wallet_store.WalletError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "name": wallet.name,
+            "phrase": wallet.recovery_phrase(),
+            "addresses": [k["address"] for k in wallet.keys()]}
 
 
 def collect(root: str, name: str, password: str, confirmations: int,
@@ -433,13 +474,18 @@ def _parse_spend(text) -> list[tuple[str, int]] | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description="JSON wallet for the web panel")
     ap.add_argument("action",
-                    choices=["list", "create", "info", "send", "passwd",
-                             "tx", "newkey", "chains"])
+                    choices=["list", "create", "import", "recovery", "info",
+                             "send", "passwd", "tx", "newkey", "chains"])
     ap.add_argument("--name", default=None,
                     help="wallet name (required for info/send/passwd/newkey)")
     ap.add_argument("--password", default=None,
                     help="visible in ps/shell history; prefer --password-env")
     ap.add_argument("--password-env", default="WEBUI_WALLET_PASSWORD")
+    ap.add_argument("--phrase", default=None,
+                    help="BIP39 recovery phrase (prefer --phrase-env)")
+    ap.add_argument("--phrase-env", default="WEBUI_WALLET_PHRASE")
+    ap.add_argument("--addresses", type=int, default=1,
+                    help="how many HD addresses to issue on import (default 1)")
     ap.add_argument("--results-root", default=wallet_settings.results_root(),
                     help="results directory (default: results_dir from src/wallet.json)")
     ap.add_argument("--element", "--system", dest="element", default=None,
@@ -470,21 +516,39 @@ def main() -> int:
 
     if args.action == "list":
         result = list_wallets(args.results_root)
-        print(json.dumps(result, ensure_ascii=False))
+        _emit(result)
         return 0 if result.get("ok") else 1
 
     if args.action == "create":
         if not args.name:
-            print(json.dumps({"ok": False, "error": "--name is required"},
-                             ensure_ascii=False))
+            _emit({"ok": False, "error": "--name is required"})
             return 2
         result = create_wallet(args.results_root, args.name, password)
-        print(json.dumps(result, ensure_ascii=False))
+        _emit(result)
+        return 0 if result.get("ok") else 1
+
+    if args.action == "import":
+        phrase = _phrase(args)
+        if not args.name or not phrase:
+            _emit({"ok": False,
+                   "error": "--name and a recovery phrase are required"})
+            return 2
+        result = import_wallet(args.results_root, args.name, password, phrase,
+                               addresses=args.addresses)
+        _emit(result)
+        return 0 if result.get("ok") else 1
+
+    if args.action == "recovery":
+        if not args.name:
+            _emit({"ok": False, "error": "--name is required"})
+            return 2
+        result = recovery_phrase(args.results_root, args.name, password)
+        _emit(result)
         return 0 if result.get("ok") else 1
 
     if args.action == "chains":
         result = list_chains(args.results_root)
-        print(json.dumps(result, ensure_ascii=False))
+        _emit(result)
         return 0 if result.get("ok") else 1
 
     if args.action == "info":
@@ -493,8 +557,7 @@ def main() -> int:
                          masters=masters, element=args.element)
     elif args.action == "tx":
         if not args.txid:
-            print(json.dumps({"ok": False, "error": "--txid is required"},
-                             ensure_ascii=False))
+            _emit({"ok": False, "error": "--txid is required"})
             return 2
         result = tx_details(args.results_root, args.txid,
                             masters=[m for m in (args.master or []) if m],
@@ -507,18 +570,16 @@ def main() -> int:
             fee_units = (money.parse(args.fee, "--fee") if args.fee is not None
                          else chain.DEFAULT_FEE)
         except ValueError as e:
-            print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+            _emit({"ok": False, "error": str(e)})
             return 2
         policy = json.loads(args.policy) if args.policy else None
         if (not args.to and not policy) or amount_units <= 0:
-            print(json.dumps({"ok": False,
-                              "error": f"--to and --amount > 0 are required "
-                                       f"(in {money.TICKER})"},
-                             ensure_ascii=False))
+            _emit({"ok": False,
+                   "error": f"--to and --amount > 0 are required "
+                            f"(in {money.TICKER})"})
             return 2
         if fee_units < 0:
-            print(json.dumps({"ok": False, "error": "fee cannot be negative"},
-                             ensure_ascii=False))
+            _emit({"ok": False, "error": "fee cannot be negative"})
             return 2
         masters = [m for m in (args.master or [os.environ.get(
             "MASTER_URL", "http://127.0.0.1:8000")]) if m]
@@ -529,13 +590,12 @@ def main() -> int:
                       spend=_parse_spend(args.spend))
     else:
         if not args.change_to:
-            print(json.dumps({"ok": False, "error": "--change-to is required"},
-                             ensure_ascii=False))
+            _emit({"ok": False, "error": "--change-to is required"})
             return 2
         result = change_password(args.results_root, args.name, password,
                                  args.change_to)
 
-    print(json.dumps(result, ensure_ascii=False))
+    _emit(result)
     return 0 if result.get("ok") else 1
 
 
