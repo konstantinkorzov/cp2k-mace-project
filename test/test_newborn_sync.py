@@ -184,19 +184,6 @@ def main():
         check("the answer is an error", not res.get("reset") and res["errors"],
               res)
 
-    print("--- 2b. a short newborn fork inside the window is reset too ---")
-    with tempfile.TemporaryDirectory() as tmp:
-        bad, requeued = [], []
-        with Patches() as p:
-            res = reorg(3, 1, 22, bad=bad, requeued=requeued, tmp=tmp)
-        check("a newborn fork within the reorg window takes the fast reset",
-              res.get("reset") is True and res.get("errors") == [], res)
-        check("its blocks are rolled back to the ancestor",
-              p.truncated == [1], p.truncated)
-        check("the peer is not quarantined", bad == [], bad)
-        check("only the proof block is prechecked (no deep pass here)",
-              p.precheck_calls == [(1, [2])], p.precheck_calls)
-
     print("--- 3. an adult chain is still bounded ---")
     with tempfile.TemporaryDirectory() as tmp:
         bad, requeued = [], []

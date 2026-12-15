@@ -875,8 +875,7 @@ TEMPLATE_SERVICE = template_wiring.install(
     _BLOBS, DRAIN_MEMPOOL, _mempool_commit, tr, trf,
     _auth_worker, _rate_limit,
     (INLINE_STATE_MAX_BYTES, TOL_ENERGY_EV), block_assembly,
-    absorb_masters=PEER_LOOP.absorb_worker_masters,
-    syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind())
+    absorb_masters=PEER_LOOP.absorb_worker_masters)
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.

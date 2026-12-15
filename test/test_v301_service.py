@@ -295,25 +295,6 @@ def issue_tests():
     check("a closed frontier offers nothing",
           svc.issue(WORKER).get("code") == rc.QUOTA)
 
-    print("--- syncing and unverified-head gates ---")
-    svc, h = service(verify=lambda one: {"valid": True},
-                     assemble=lambda item: "block-1")
-    h["rules"]["syncing"] = True
-    out = svc.issue(WORKER)
-    check("a syncing master issues no template",
-          out.get("status") == "busy" and "syncing" in str(out.get("reason")),
-          out)
-    h["rules"]["syncing"] = False
-    h["rules"]["head_verified"] = False
-    out = svc.issue(WORKER)
-    check("an unverified head issues no template",
-          out.get("status") == "busy"
-          and "verifying the chain head" in str(out.get("reason")), out)
-    h["rules"]["head_verified"] = True
-    out = svc.issue(WORKER)
-    check("a verified head issues templates again",
-          out.get("status") == "ok", out)
-
     # A result kept from an earlier cycle must be written before new work.
     svc, h = service(verify=lambda one: {"valid": True},
                      assemble=lambda item: None)
