@@ -578,5 +578,6 @@
   "could not read worker trust": "не удалось прочитать доверие воркера",
   "Pinned peer keys (master trust)": "Закреплённые ключи пиров (доверие мастера)",
   "Peers remember each other's node key (TOFU). If a peer was rebuilt and has a new key, confirm the new key here; the master re-pins it without a restart.": "Мастер запоминает ключ узла каждого пира (TOFU). Если пир был пересоздан и у него новый ключ, подтвердите новый ключ здесь; мастер перепинит его без перезапуска.",
-  "no pinned peer keys yet": "закреплённых ключей пиров пока нет"
+  "no pinned peer keys yet": "закреплённых ключей пиров пока нет",
+  "the panel answered HTTP {code} without JSON - if the code was updated, restart the panel": "панель ответила HTTP {code} без JSON — если код только что обновлён, перезапустите панель"
 }

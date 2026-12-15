@@ -642,7 +642,17 @@ async function api(url, body) {
   };
   try {
     const r = await fetch(url, opts);
-    const data = await r.json();
+    let data;
+    try {
+      data = await r.json();
+    } catch (e) {
+      // A stale panel process after a code update: the new template is read
+      // from disk, while the old Node process has no such route and Express
+      // answers an HTML 404. Say so instead of a raw JSON.parse SyntaxError.
+      if (r.status === 401) location.href = '/login';
+      return { ok: false,
+        error: t('the panel answered HTTP {code} without JSON - if the code was updated, restart the panel', { code: r.status }) };
+    }
     if (r.status === 401) {
       // The panel's sessions live in its memory: after a panel restart (or a
       // session that simply expired) the open tab keeps drawing the last known

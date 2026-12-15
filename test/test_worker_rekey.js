@@ -117,6 +117,11 @@ check('closing clears the phrase from the DOM',
 check('Escape closes the recovery modal',
     page.includes("ev.key === 'Escape'") && page.includes('closeRecovery()'),
     'escape close missing');
+check('a non-JSON panel answer gives a readable error, not SyntaxError',
+    page.includes('without JSON - if the code was updated, restart the panel')
+    && page.includes('// A stale panel process after a code update')
+    && page.includes("if (r.status === 401) location.href = '/login';"),
+    'api error handling missing');
 
 console.log('--- 5. the inline page script still compiles ---');
 const scripts = [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)]
