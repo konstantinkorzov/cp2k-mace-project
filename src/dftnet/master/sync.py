@@ -482,6 +482,9 @@ def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
                 "errors": [trf("the branch failed precheck: {err}", err=e)],
                 "reason_code": rc.BRANCH_PRECHECK}
     removed, txs = chain_handle.truncate_chain(element_dir, int(ancestor))
+    status = cfg.get("dft_status")
+    if status is not None:
+        status.drop_above(int(ancestor))
     for b in removed:
         try:
             h, _d, _t, _n = chain_handle.read_block(b["orphan_path"])
@@ -555,15 +558,20 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
         return {"accepted": 0,
                 "errors": [tr("the branch is not longer than the local one")]}
     local_now, _ = local_head()
+    # A newborn chain (<= NEWBORN_MAX_BLOCKS) has no history to defend. Its
+    # divergence is at the bottom, so ANY heavier branch of the same genesis
+    # may replace it structurally - not only one longer than the reorg window.
+    # The reset rolls back to the common ancestor in the fast pass; the caller
+    # catches up block by block (the height is visible at once) and CP2K
+    # verifies the head first, then the rest lazily. The syncing/head_verified
+    # gates pause task issuing until the new head is CP2K-verified.
+    if 0 < NEWBORN_MAX_BLOCKS and int(local_now) <= NEWBORN_MAX_BLOCKS:
+        return _reset_to_ancestor(
+            peer, int(ancestor), int(remote), cfg=cfg,
+            local=int(local_now), block_max_bytes=block_max_bytes,
+            fetch_blob=fetch_blob, bad_peer=bad_peer,
+            requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf)
     if span > max_blocks:
-        if 0 < NEWBORN_MAX_BLOCKS and int(local_now) <= NEWBORN_MAX_BLOCKS:
-            # Our whole chain is a stub: the branch is longer only because our
-            # own blocks lost the race at the bottom. Reset and catch up.
-            return _reset_to_ancestor(
-                peer, int(ancestor), int(remote), cfg=cfg,
-                local=int(local_now), block_max_bytes=block_max_bytes,
-                fetch_blob=fetch_blob, bad_peer=bad_peer,
-                requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf)
         stale = head_is_stale(cfg, chain_handle,
                               cfg.get("resync_stale_sec", RESYNC_STALE_SEC))
         if stale and span >= RESYNC_MIN_SPAN:

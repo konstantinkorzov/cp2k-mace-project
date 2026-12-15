@@ -184,6 +184,13 @@ class TemplateService:
             return {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
                     "reason": "worker_address is not a payable address"}
         self._prune()
+        snapshot = self.rules() or {}
+        if snapshot.get("syncing"):
+            return {"status": "busy",
+                    "reason": "master is syncing with peers - no tasks are issued"}
+        if not snapshot.get("head_verified", True):
+            return {"status": "busy",
+                    "reason": "master is verifying the chain head - no tasks are issued"}
         # Bound the live offers of one worker/address. The oldest own offers
         # are replaced by this new one; the freed slot is excluded from the
         # quota view used to choose the size, and released only when the new
@@ -216,7 +223,6 @@ class TemplateService:
                 log.event(f"[Templates] the kept queue is not drained yet: "
                           f"{type(e).__name__}: {e}",
                           event="template.pump_failed", level="error")
-        snapshot = self.rules() or {}
         chain_counts = {int(k): int(v)
                         for k, v in (snapshot.get("counts") or {}).items()}
         for n, held in self._queue_counts().items():
