@@ -18,13 +18,14 @@ the status marked verified. A failure is recorded and retried with backoff;
 a head failure leaves task issuing paused until the chain is repaired/reorged.
 """
 
+import contextlib
 import random
 import threading
 import time
 
 from .. import chain as chain_mod
 from ..core import log
-from . import verification
+from . import branch_backup, verification
 from .dft_status import RECENT_WINDOW
 
 
@@ -323,13 +324,50 @@ class LazyVerifier:
         truncations of the same chain would fight over the files.
         """
         with self._recover_lock:
+            status = self.status
+            if status is None:
+                return False
+            out_dir = self.cfg.get("output_dir")
+            backup = branch_backup.load(str(out_dir)) if out_dir else None
+            if backup is not None and int(failed_seq) > int(
+                    backup.get("ancestor") or 0):
+                chain_impl = self.chain if self.chain is not None else chain_mod
+                try:
+                    wiring = self.wiring()
+                except Exception:  # noqa: BLE001
+                    wiring = None
+                lock = getattr(wiring, "chain_lock", None)
+                ctx = lock if lock is not None else contextlib.nullcontext()
+                try:
+                    with ctx:
+                        restored = branch_backup.restore(
+                            self.cfg, chain_impl, status=status)
+                except Exception as e:  # noqa: BLE001
+                    restored = {"ok": False,
+                                "reason": f"{type(e).__name__}: {e}"}
+                if restored.get("ok"):
+                    with self._state_lock:
+                        self._last_recover = time.time()
+                        self._transient_tries.clear()
+                        self._next_try.clear()
+                        self._random_tried.clear()
+                        self._blocks = None
+                    log.event(f"[Verify] block {failed_seq} is not reproducible "
+                              f"({text}): the new branch is discarded, the "
+                              f"previous verified chain is restored "
+                              f"(height {restored.get('height')})",
+                              event="verify.restored", level="error",
+                              seq=failed_seq, kept=restored.get("height"),
+                              discarded=restored.get("discarded"))
+                    return True
+                log.event(f"[Verify] could not restore the saved verified "
+                          f"branch: {restored.get('reason')}",
+                          event="verify.restore_failed", level="error",
+                          seq=failed_seq)
             now = time.time()
             with self._state_lock:
                 if now - self._last_recover < self.RECOVER_MIN_SEC:
                     return False
-            status = self.status
-            if status is None:
-                return False
             try:
                 blocks = chain_mod.list_blocks(self.cfg["output_dir"])
             except Exception as e:  # noqa: BLE001 - a verdict, not a crash

@@ -1,0 +1,213 @@
+"""Saved verified branch: keep the old chain until the new one earns trust.
+
+A long reorg switches the active chain after the last 30 blocks of the longer
+branch passed CP2K, while its older heights are still structural claims. If a
+lazy check later proves one of those claims false, the new branch is a fake:
+discard it and restore the old branch that was already fully verified here,
+without running CP2K again.
+
+The old blocks are copied to `rollback/<id>/` and their DFT records are
+snapshot in `rollback.json`. The copy is deliberately separate from `orphan/`:
+the old branch must not depend on the garbage-collection lifecycle of a
+discarded branch.
+"""
+
+import json
+import os
+import shutil
+import time
+
+from ..core import log
+
+BACKUP_FILE = "rollback.json"
+BACKUP_DIR = "rollback"
+
+
+def _path(element_dir: str) -> str:
+    """Path of the rollback manifest of one element chain."""
+    return os.path.join(str(element_dir), BACKUP_FILE)
+
+
+def _root(element_dir: str) -> str:
+    """Directory holding the copied blocks of the saved branch."""
+    return os.path.join(str(element_dir), BACKUP_DIR)
+
+
+def load(element_dir: str) -> dict | None:
+    """The saved verified branch, or None when there is none / it is broken."""
+    path = _path(element_dir)
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        log.event(f"[Backup] unreadable rollback manifest: {e}",
+                  event="backup.unreadable", level="warn")
+        return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("blocks"), list):
+        return None
+    return raw
+
+
+def save(element_dir: str, *, ancestor: int, old_height: int, peer: str,
+         removed: list[dict], status=None, reason: str = "reorg") -> dict:
+    """Keep the old branch blocks and verified status before a switch.
+
+    `removed` is what `truncate_chain` moved to orphan/: each entry has
+    `orphan_path`. Blocks are copied (not moved) so the orphan copy remains a
+    normal garbage candidate while this snapshot stays intact. The status
+    records above the ancestor are captured before the new branch overwrites
+    them, so a restore needs no CP2K re-verification of the old branch.
+    """
+    if not removed:
+        return {}
+    if load(element_dir) is not None:
+        clear(element_dir)
+    bid = (time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+           + f"_{os.getpid()}_{time.time_ns()}")
+    dest = os.path.join(_root(element_dir), bid)
+    os.makedirs(dest, exist_ok=True)
+    blocks: list[dict] = []
+    records: dict[str, dict] = {}
+    for b in removed:
+        seq = int(b["seq"])
+        src = str(b.get("orphan_path") or "")
+        name = str(b.get("name") or os.path.basename(src))
+        rel = os.path.join(BACKUP_DIR, bid, name)
+        dst = os.path.join(str(element_dir), rel)
+        path = src
+        if src and os.path.exists(src):
+            try:
+                shutil.copy2(src, dst)
+                path = rel
+            except OSError:
+                path = src
+        blocks.append({"seq": seq, "name": name,
+                       "block_id": str(b.get("block_id") or ""),
+                       "path": path})
+        if status is not None:
+            rec = status.get(seq)
+            if rec:
+                records[str(seq)] = rec
+    blocks.sort(key=lambda item: item["seq"])
+    head = blocks[-1] if blocks else {}
+    manifest = {
+        "version": 1,
+        "ancestor": int(ancestor),
+        "old_height": int(old_height),
+        "head_block_id": str(head.get("block_id") or ""),
+        "peer": str(peer),
+        "created_at": time.time(),
+        "reason": str(reason),
+        "blocks": blocks,
+        "status": records,
+    }
+    os.makedirs(os.path.dirname(_path(element_dir)), exist_ok=True)
+    tmp = _path(element_dir) + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, _path(element_dir))
+    return manifest
+
+
+def pending(cfg: dict, chain) -> bool:
+    """Is there a saved branch while the active chain still has unverified blocks?
+
+    At most one unverified long branch is allowed: while this is true another
+    long reorg would keep a second unverified history in memory and spend the
+    node's CP2K budget twice.
+    """
+    element_dir = cfg.get("output_dir")
+    if not element_dir or load(str(element_dir)) is None:
+        return False
+    status = cfg.get("dft_status")
+    if status is None:
+        return False
+    try:
+        blocks = chain.list_blocks(str(element_dir))
+    except Exception:  # noqa: BLE001 - an unreadable chain stays pending
+        return True
+    return bool(status.unverified(blocks))
+
+
+def metadata(element_dir: str) -> dict | None:
+    """Panel view of the saved branch (no full block list or statuses)."""
+    backup = load(element_dir)
+    if backup is None:
+        return None
+    records = backup.get("status") or {}
+    blocks = backup.get("blocks") or []
+    return {
+        "ancestor": int(backup.get("ancestor") or 0),
+        "old_height": int(backup.get("old_height") or 0),
+        "head_block_id": str(backup.get("head_block_id") or ""),
+        "peer": str(backup.get("peer") or ""),
+        "created_at": float(backup.get("created_at") or 0.0),
+        "reason": str(backup.get("reason") or ""),
+        "blocks": len(blocks),
+        "verified": sum(1 for rec in records.values()
+                        if isinstance(rec, dict) and rec.get("verified")),
+    }
+
+
+def clear(element_dir: str) -> None:
+    """Forget the saved branch and delete its copied blocks."""
+    try:
+        os.remove(_path(element_dir))
+    except OSError as e:
+        log.event(f"[Backup] could not remove the manifest: {e}",
+                  event="backup.clear_failed", level="debug")
+    shutil.rmtree(_root(element_dir), ignore_errors=True)
+
+
+def restore(cfg: dict, chain, *, status=None) -> dict:
+    """Discard the current branch above the ancestor and restore the old one.
+
+    Caller must hold the chain lock. The current blocks are moved to orphan/
+    (discard, not delete-on-the-spot), the copied old blocks are put back, and
+    their saved DFT records replace the new records above the ancestor.
+    """
+    element_dir = str(cfg.get("output_dir") or "")
+    backup = load(element_dir)
+    if backup is None:
+        return {"ok": False, "reason": "no saved verified branch"}
+    ancestor = int(backup.get("ancestor") or 0)
+    saved = sorted(backup.get("blocks") or [],
+                   key=lambda b: int(b.get("seq") or 0))
+    if not saved:
+        return {"ok": False, "reason": "the saved branch has no blocks"}
+    restore_list = []
+    for b in saved:
+        src = str(b.get("path") or "")
+        if not os.path.isabs(src):
+            src = os.path.join(element_dir, src)
+        if not os.path.exists(src):
+            return {"ok": False,
+                    "reason": f"saved block {b.get('seq')} is missing"}
+        restore_list.append({"seq": int(b["seq"]),
+                             "name": str(b.get("name") or ""),
+                             "orphan_path": src})
+    try:
+        removed_now, _txs = chain.truncate_chain(element_dir, ancestor)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": f"cannot discard the new branch: {e}"}
+    try:
+        chain.restore_blocks(restore_list)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": f"cannot restore blocks: {e}"}
+    status_obj = status if status is not None else cfg.get("dft_status")
+    if status_obj is not None:
+        status_obj.restore_above(ancestor, backup.get("status") or {})
+    try:
+        from . import frames
+        frames.drop_orphan(removed_now, cfg, chain)
+    except Exception as e:  # noqa: BLE001 - frames are derived, never block the restore
+        log.event(f"[Backup] failed-branch frames cleanup: {e}",
+                  event="backup.frames_failed", level="warn")
+    clear(element_dir)
+    return {"ok": True, "ancestor": ancestor,
+            "height": int(backup.get("old_height") or 0),
+            "restored": len(restore_list),
+            "discarded": len(removed_now),
+            "head_block_id": str(backup.get("head_block_id") or "")}

@@ -8,6 +8,7 @@ module owns the procedure and the master keeps the policy (deadlines, budgets).
 """
 
 import os
+import threading
 import time
 from typing import Any, Callable
 
@@ -16,8 +17,44 @@ from ..core import log
 from ..core import reasons as rc
 from ..protocol.block import parse_block_time
 from . import blobs as blobs_mod
-from . import forks, frames, peer_budget, peer_http, reorg
+from . import branch_backup, forks, frames, peer_budget, peer_http, reorg
 from .dft_status import RECENT_WINDOW
+
+# One unverified long branch at a time: a second branch kept in memory while
+# the first is being checked would spend the node's CP2K budget twice.
+_LONG_SLOT = threading.Lock()
+
+
+def _progress(cfg: dict, *, peer: str, ancestor: int, remote: int,
+              tip_block_id: str | None = None, **fields) -> dict | None:
+    """Best-effort candidate progress for the panel (never breaks a reorg)."""
+    element_dir = cfg.get("output_dir")
+    if not element_dir:
+        return None
+    try:
+        return forks.app_forks().progress(
+            str(element_dir), peer=peer, ancestor=int(ancestor),
+            tip_seq=int(remote), tip_block_id=tip_block_id, **fields)
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Fork] candidate progress: {e}",
+                  event="sync.progress_failed", level="debug")
+        return None
+
+
+def _candidate_done(cfg: dict, *, peer: str, ancestor: int, remote: int,
+                    tip_block_id: str | None = None) -> int:
+    """Forget a finished or failed candidate branch (best-effort)."""
+    element_dir = cfg.get("output_dir")
+    if not element_dir:
+        return 0
+    try:
+        return forks.app_forks().forget(
+            str(element_dir), tip_block_id=tip_block_id or None,
+            peer=peer, ancestor=int(ancestor), tip_seq=int(remote))
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Fork] candidate cleanup: {e}",
+                  event="sync.progress_failed", level="debug")
+        return 0
 
 
 def is_fork_conflict(text: str) -> bool:
@@ -114,6 +151,8 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             return {"accepted": 0, "errors": [], "stale": True}
 
     removed, txs = chain.truncate_chain(element_dir, ancestor)
+    status = cfg.get("dft_status")
+    backup: dict = {}
     if removed:
         log.event(f"[Reorg] rolled back {len(removed)} block(s) of the short branch",
                   event="reorg.rollback", blocks=len(removed), ancestor=ancestor)
@@ -126,6 +165,32 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 # delete a state that the restored block still references.
                 log.event(f"[Reorg] ! blob mark of the rolled back block: {e}",
                           event="reorg.blob_unmark_failed", level="warn")
+        if status is not None:
+            try:
+                backup = branch_backup.save(
+                    element_dir, ancestor=int(ancestor),
+                    old_height=int(local), peer=peer, removed=removed,
+                    status=status, reason="reorg")
+                log.event(f"[Reorg] old verified branch saved for rollback "
+                          f"(height {local}, {len(removed)} block(s))",
+                          event="reorg.backup_saved", peer=peer,
+                          old_height=int(local), blocks=len(removed))
+            except Exception as e:  # noqa: BLE001 - a backup failure is loud
+                log.event(f"[Reorg] ! could not save the old branch: {e}; "
+                          f"the switch is refused",
+                          event="reorg.backup_failed", level="error")
+                try:
+                    chain.restore_blocks(removed)
+                    for b in removed:
+                        h, _d, _t, _n = chain.read_block(b["path"])
+                        blobs.mark_used(h.get("state_path"))
+                except Exception as exc:  # noqa: BLE001
+                    log.event(f"[Reorg] ! cannot put the old branch back: {exc}",
+                              event="reorg.restore_failed", level="error")
+                return {"accepted": 0,
+                        "errors": [f"could not save the old branch: {e}"]}
+    elif branch_backup.load(element_dir) is not None:
+        branch_backup.clear(element_dir)
     if txs:
         requeue_orphan_txs(txs)
 
@@ -143,7 +208,6 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             problems = store_block(peer, seq, data)
             if problems:
                 raise RuntimeError(f"block {seq}: {'; '.join(problems)}")
-            status = cfg.get("dft_status")
             if status is not None:
                 verified_here = bool(branch_verified) and (
                     verified_from is None or int(seq) >= int(verified_from))
@@ -157,8 +221,10 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             accepted += 1
         # Frames of the discarded branch - only after a successful switch:
         # on rollback blocks are restored from orphan, and the frames would already be
-        # lost.
-        dropped = frames.drop_orphan(removed, cfg, chain)
+        # lost. With a rollback copy the old frames stay intact too.
+        dropped = 0
+        if not backup:
+            dropped = frames.drop_orphan(removed, cfg, chain)
         if dropped:
             log.event(f"[Reorg] removed frames of the discarded branch: {dropped}",
                       event="reorg.frames_dropped", frames=dropped)
@@ -192,6 +258,10 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 log.event(f"[Reorg] ! blob mark after restore: {exc}",
                           event="reorg.blob_restore_failed", level="warn",
                           seq=b.get("seq"))
+        if backup and status is not None:
+            status.restore_above(int(ancestor), backup.get("status") or {})
+        if backup:
+            branch_backup.clear(element_dir)
         log.event(f"[Reorg] FAIL error ({e}); restored the previous branch",
                   event="reorg.failed", level="error", peer=peer)
         return {"accepted": 0, "errors": [str(e)]}
@@ -515,18 +585,46 @@ def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
                 "reason_code": rc.BRANCH_PRECHECK}
     removed, txs = chain_handle.truncate_chain(element_dir, int(ancestor))
     status = cfg.get("dft_status")
+    backup: dict = {}
+    if removed:
+        for b in removed:
+            try:
+                h, _d, _t, _n = chain_handle.read_block(b["orphan_path"])
+                blobs_mod.app_blobs().mark_unused(h.get("state_path"))
+            except Exception as e:  # noqa: BLE001 - a stale mark only leaks disk
+                log.event(f"[Sync] ! blob mark of the abandoned block: {e}",
+                          event="sync.newborn_blob_unmark_failed", level="warn")
+        if status is not None:
+            try:
+                backup = branch_backup.save(
+                    element_dir, ancestor=int(ancestor), old_height=int(local),
+                    peer=peer, removed=removed, status=status,
+                    reason=f"reset-{why}")
+                log.event(f"[Sync] old {why} chain saved for rollback "
+                          f"(height {local}, {len(removed)} block(s))",
+                          event="reorg.backup_saved", peer=peer,
+                          old_height=int(local), blocks=len(removed))
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Sync] ! could not save the old {why} chain: {e}; "
+                          f"the reset is refused",
+                          event="reorg.backup_failed", level="error")
+                try:
+                    chain_handle.restore_blocks(removed)
+                    for b in removed:
+                        h, _d, _t, _n = chain_handle.read_block(b["path"])
+                        blobs_mod.app_blobs().mark_used(h.get("state_path"))
+                except Exception as exc:  # noqa: BLE001
+                    log.event(f"[Sync] ! cannot put the old {why} chain back: "
+                              f"{exc}", event="reorg.restore_failed",
+                              level="error")
+                return {"accepted": 0,
+                        "errors": [f"could not save the old branch: {e}"]}
     if status is not None:
         status.drop_above(int(ancestor))
-    for b in removed:
-        try:
-            h, _d, _t, _n = chain_handle.read_block(b["orphan_path"])
-            blobs_mod.app_blobs().mark_unused(h.get("state_path"))
-        except Exception as e:  # noqa: BLE001 - a stale mark only leaks disk
-            log.event(f"[Sync] ! blob mark of the abandoned block: {e}",
-                      event="sync.newborn_blob_unmark_failed", level="warn")
     if txs and requeue_orphan_txs is not None:
         requeue_orphan_txs(txs)
-    frames.drop_orphan(removed, cfg, chain_handle)
+    if not backup:
+        frames.drop_orphan(removed, cfg, chain_handle)
     log.event(f"[Sync] {peer}: {why} chain ({local} blocks) abandoned for its "
               f"chain (height {remote}) - catching up from {ancestor}",
               event=f"sync.{why}_reset", level="info", peer=peer,
@@ -601,9 +699,22 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
             cfg.get("genesis_id") or "")
     except Exception:  # noqa: BLE001
         forkid = str(cfg.get("genesis_id") or "")
+    tip_id = ""
+    try:
+        tip_data = peer_http.fetch_block(peer, int(remote),
+                                         limit_bytes=block_max_bytes)
+        if tip_data is not None:
+            tip_id = str(chain_handle.read_block_bytes(tip_data)[0]
+                         .get("block_id") or "")
+    except Exception:  # noqa: BLE001 - the loop reports the real problem
+        tip_id = ""
+    _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
+              tip_block_id=tip_id or None, status="verifying",
+              verify_done=0, verify_total=count)
     deep_deadline = (float(deep_deadline_sec)
                      if deep_deadline_sec is not None else None)
     verified: list[tuple[int, str]] = []
+    done = 0
     busy.clear()
     try:
         started = time.time()
@@ -629,10 +740,19 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                                    forkid=forkid if seq > 1 else None)
             if not ok:
                 if any(str(w).startswith("busy") for w in why):
+                    _progress(cfg, peer=peer, ancestor=int(ancestor),
+                              remote=int(remote), tip_block_id=tip_id or None,
+                              status="seen", reason="verifier is busy")
                     log.event(f"[Reorg] {peer}: the verifier is busy - "
                               f"the rejoin waits", event="sync.branch_busy",
                               peer=peer, seq=seq)
                     return {"accepted": 0, "errors": [], "busy": True}
+                reason = f"block {seq}: {'; '.join(why[:2])}"
+                _progress(cfg, peer=peer, ancestor=int(ancestor),
+                          remote=int(remote), tip_block_id=tip_id or None,
+                          status="failed", reason=reason)
+                _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                                remote=int(remote), tip_block_id=tip_id or None)
                 log.event(f"[Reorg] FAIL {peer}: tail block {seq} failed the "
                           f"deep check ({'; '.join(why[:2])}) - own chain "
                           f"untouched", event="sync.branch_deep_failed",
@@ -643,6 +763,11 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                         "reason_code": rc.BRANCH_PRECHECK}
             bid = str(header.get("block_id") or prev)
             verified.append((int(seq), bid))
+            done += 1
+            _progress(cfg, peer=peer, ancestor=int(ancestor),
+                      remote=int(remote), tip_block_id=tip_id or None,
+                      status="verifying", verify_done=done,
+                      verify_total=count)
             prev = bid
         log.event(f"[Reorg] {peer}: tail {first}..{remote} verified "
                   f"({len(verified)} block(s), {time.time() - started:.0f} s) - "
@@ -653,13 +778,46 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
     return {"ok": True, "verified_tail": verified}
 
 
-def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
-                    chain_lock, bad_peer, local_head,
-                    requeue_orphan_txs, prune_mempool, sync_stage=None,
-                    block_max_bytes: int, max_blocks: int, max_bytes: int,
-                    deadline_sec: float, tr, trf, fetch_blob,
-                    branch_check=None, store_block=None, charge_branch=None,
-                    deep_deadline_sec: float | None = None) -> dict:
+def reorg_from_peer(peer: str, ancestor: int, remote: int, **kwargs) -> dict:
+    """One reorg attempt; only ONE unverified long branch at a time.
+
+    A branch longer than RECENT_WINDOW keeps the active chain unchanged while
+    its last 30 blocks are verified. While that branch or the previously
+    switched long branch still has unverified blocks, a second long branch is
+    refused as busy instead of spending CP2K on two candidates at once.
+    """
+    cfg = kwargs.get("cfg") or {}
+    long_reorg = (int(remote) - int(ancestor)) > RECENT_WINDOW
+    acquired = False
+    if long_reorg:
+        acquired = _LONG_SLOT.acquire(blocking=False)
+        if not acquired:
+            log.event(f"[Reorg] {peer}: another unverified long branch is "
+                      f"already being verified - waited",
+                      event="reorg.long_busy", level="info", peer=peer)
+            return {"accepted": 0, "errors": [], "busy": True,
+                    "reason": "another unverified long branch is being verified"}
+    try:
+        if branch_backup.pending(cfg, chain_handle):
+            log.event(f"[Reorg] {peer}: the previous long branch is still "
+                      f"being verified - waited",
+                      event="reorg.backup_pending", level="info", peer=peer)
+            return {"accepted": 0, "errors": [], "busy": True,
+                    "reason": "the previous long branch is still being verified"}
+        return _reorg_from_peer_impl(peer, ancestor, remote, **kwargs)
+    finally:
+        if acquired:
+            _LONG_SLOT.release()
+
+
+def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
+                          chain_lock, bad_peer, local_head,
+                          requeue_orphan_txs, prune_mempool, sync_stage=None,
+                          block_max_bytes: int, max_blocks: int, max_bytes: int,
+                          deadline_sec: float, tr, trf, fetch_blob,
+                          branch_check=None, store_block=None,
+                          charge_branch=None,
+                          deep_deadline_sec: float | None = None) -> dict:
     """Switch to a peer branch in THREE passes: hashes, physics, apply.
 
     Pass 1 (fast): download the branch and check everything that is a hash or a
@@ -707,6 +865,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 local=int(local_now), block_max_bytes=block_max_bytes,
                 fetch_blob=fetch_blob, bad_peer=bad_peer,
                 requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf)
+            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                            remote=int(remote))
             res["verified_tail"] = tail.get("verified_tail") or []
             return res
         stale = head_is_stale(cfg, chain_handle,
@@ -729,6 +889,8 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 fetch_blob=fetch_blob, bad_peer=bad_peer,
                 requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf,
                 proof_blocks=RESYNC_PROOF_BLOCKS, why="stale")
+            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                            remote=int(remote))
             res["verified_tail"] = tail.get("verified_tail") or []
             return res
         bad_peer(peer, trf("branch {span} blocks > {max}",
@@ -762,6 +924,11 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # v24: the forkid of the branch is the block_id of ITS block 1 (ours when
     # the branch grows from a shared ancestor); see `branch_identity`.
     branch_id = branch_identity(chain_handle, element_dir, branch, int(ancestor))
+    try:
+        tip_id = str(chain_handle.read_block_bytes(branch[-1][1])[0]
+                     .get("block_id") or "")
+    except Exception:  # noqa: BLE001 - the panel is best-effort
+        tip_id = ""
 
     # Work gate: only VERIFIED work may defend our chain. A structural tail we
     # never recomputed is provisional - it cannot keep us on a chain we cannot
@@ -787,6 +954,12 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # when it did).
     applied_work = int(branch_work) if int(branch_work) > 0 else None
     branch_verified = applied_work is not None and branch_check is not None
+    verify_from = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
+    checked_count = int(remote) - verify_from + 1
+    _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
+              tip_block_id=tip_id or None, status="verifying",
+              verify_done=0, verify_total=checked_count,
+              work=branch_work, local_verified=local_verified)
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
     # The attempt itself is charged first (peer unit, no node units yet): the
@@ -805,6 +978,11 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                                   forkid=branch_id)
     except Exception as e:  # noqa: BLE001
         bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
+        _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
+                  tip_block_id=tip_id or None, status="failed",
+                  reason=f"precheck: {e}")
+        _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                        remote=int(remote), tip_block_id=tip_id or None)
         log.event(f"[Reorg] FAIL {peer}: branch failed precheck ({e}) - "
                   f"own chain untouched",
                   event="sync.precheck_failed", level="error", peer=peer,
@@ -818,8 +996,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # blocks are structurally valid claims that the lazy verifier checks at
     # random after the switch. The tail window is charged before the first run,
     # so a refusal costs the same as a success.
-    verify_from = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
-    checked_count = int(remote) - verify_from + 1
+    done = 0
     if branch_check is not None:
         if charge_branch is not None and not charge_branch(peer, checked_count,
                                                           peer_units=0):
@@ -863,10 +1040,20 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                         # Our own verify slot is taken (the lazy verifier, an
                         # acceptance run): not the peer's fault and not a final
                         # verdict - the next cycle retries, nobody is blamed.
+                        _progress(cfg, peer=peer, ancestor=int(ancestor),
+                                  remote=int(remote), tip_block_id=tip_id or None,
+                                  status="seen", reason="verifier is busy")
                         log.event(f"[Reorg] {peer}: the verifier is busy - "
                                   f"the branch waits", event="sync.branch_busy",
                                   peer=peer, seq=seq)
                         return {"accepted": 0, "errors": [], "busy": True}
+                    reason = f"block {seq}: {'; '.join(why[:2])}"
+                    _progress(cfg, peer=peer, ancestor=int(ancestor),
+                              remote=int(remote), tip_block_id=tip_id or None,
+                              status="failed", reason=reason)
+                    _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                                    remote=int(remote),
+                                    tip_block_id=tip_id or None)
                     log.event(f"[Reorg] FAIL {peer}: block {seq} failed the deep "
                               f"check ({'; '.join(why[:2])}) - own chain untouched",
                               event="sync.branch_deep_failed", level="error",
@@ -875,6 +1062,11 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "errors": [f"block {seq}: {'; '.join(why[:2])}"],
                             "reason_code": rc.BRANCH_PRECHECK}
                 prev = str(header.get("block_id") or prev)
+                done += 1
+                _progress(cfg, peer=peer, ancestor=int(ancestor),
+                          remote=int(remote), tip_block_id=tip_id or None,
+                          status="verifying", verify_done=done,
+                          verify_total=checked_count)
             log.event(f"[Reorg] {peer}: branch {verify_from}..{remote} verified "
                       f"({checked_count} block(s), {time.time() - started:.0f} s) - "
                       f"applying; {span - checked_count} older block(s) stay "
@@ -886,7 +1078,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
 
     try:
         with chain_lock:
-            return reorg_locked(
+            result = reorg_locked(
                 peer, ancestor, remote, element_dir, branch,
                 cfg=cfg, chain=chain_handle, blobs=blobs_mod.app_blobs(),
                 store_block=store_block, local_head=local_head,
@@ -896,6 +1088,20 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 ancestor_block_id=ancestor_block_id,
                 branch_verified=branch_verified,
                 verified_from=(verify_from if branch_check is not None else None))
+        if result.get("accepted"):
+            _progress(cfg, peer=peer, ancestor=int(ancestor),
+                      remote=int(remote), tip_block_id=tip_id or None,
+                      status="switched", verify_done=checked_count,
+                      verify_total=checked_count)
+            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                            remote=int(remote), tip_block_id=tip_id or None)
+        elif result.get("errors"):
+            _progress(cfg, peer=peer, ancestor=int(ancestor),
+                      remote=int(remote), tip_block_id=tip_id or None,
+                      status="failed", reason="; ".join(result["errors"])[:160])
+            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                            remote=int(remote), tip_block_id=tip_id or None)
+        return result
     finally:
         busy.clear()
         # The mempool came back with the branch - clean already included tx, even

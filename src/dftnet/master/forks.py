@@ -33,7 +33,7 @@ from ..core import log
 from ..protocol import consensus
 from ..protocol.block import parse_block_time, validate_header
 from ..protocol.hashing import ZERO_HASH, block_id_of
-from . import reorg
+from . import branch_backup, reorg
 
 FORK_MAX_BRANCHES = 8
 FORK_MAX_HEADERS = 64
@@ -271,6 +271,95 @@ class ForkStore:
             self._save(element_dir, data)
             return candidate
 
+    def progress(self, element_dir: str, *, peer: str, ancestor: int,
+                 tip_seq: int, tip_block_id: str | None = None,
+                 **fields) -> dict | None:
+        """Record live verification progress of one candidate.
+
+        Only one candidate may be in `verifying` at a time: a second long branch
+        would double the CP2K work for a branch that may never become active.
+        Returns None when the slot is taken by another tip (or the candidate
+        cannot be found and has no tip id).
+        """
+        now = time.time()
+        with self._lock:
+            data = self._load(element_dir)
+            branches = data["branches"]
+            tip = str(tip_block_id or "")
+            branch = branches.get(tip) if tip else None
+            if branch is None:
+                for key, cand in branches.items():
+                    if (str(cand.get("peer") or "") == str(peer)
+                            and int(cand.get("ancestor") or 0) == int(ancestor)
+                            and int(cand.get("tip_seq") or 0) == int(tip_seq)):
+                        branch = cand
+                        tip = key
+                        break
+            if str(fields.get("status") or "") == "verifying":
+                for key, cand in branches.items():
+                    if key != tip and cand.get("status") == "verifying":
+                        return None
+            if branch is None:
+                if not tip:
+                    return None
+                branch = {"peer": peer, "ancestor": int(ancestor),
+                          "tip_seq": int(tip_seq), "tip_block_id": tip,
+                          "work": int(fields.get("work") or 0),
+                          "local_work": int(fields.get("local_work") or 0),
+                          "local_verified": int(
+                              fields.get("local_verified") or 0),
+                          "provisional_work": int(
+                              fields.get("provisional_work") or 0),
+                          "headers": list(fields.get("headers") or []),
+                          "status": "seen", "first_seen": now}
+                branches[tip] = branch
+            branch["last_seen"] = now
+            branch["updated_at"] = now
+            for key in ("status", "verify_done", "verify_total", "reason",
+                        "work", "local_work", "local_verified",
+                        "provisional_work"):
+                if key not in fields or fields[key] is None:
+                    continue
+                if key in ("work", "local_work", "local_verified",
+                           "provisional_work"):
+                    branch[key] = max(int(branch.get(key) or 0),
+                                      int(fields[key] or 0))
+                else:
+                    branch[key] = fields[key]
+            self._prune(data, now)
+            self._save(element_dir, data)
+            return dict(branch)
+
+    def forget(self, element_dir: str, *, tip_block_id: str | None = None,
+               peer: str | None = None, ancestor: int | None = None,
+               tip_seq: int | None = None) -> int:
+        """Remove a candidate (a failed branch is discarded, not kept)."""
+        with self._lock:
+            data = self._load(element_dir)
+            branches = data["branches"]
+            dead = []
+            for key, cand in branches.items():
+                if tip_block_id:
+                    if key == str(tip_block_id):
+                        dead.append(key)
+                    continue
+                if peer is not None and str(cand.get("peer") or "") != str(peer):
+                    continue
+                if (ancestor is not None
+                        and int(cand.get("ancestor") or 0) != int(ancestor)):
+                    continue
+                if (tip_seq is not None
+                        and int(cand.get("tip_seq") or 0) != int(tip_seq)):
+                    continue
+                if peer is None and ancestor is None and tip_seq is None:
+                    continue
+                dead.append(key)
+            for key in dead:
+                branches.pop(key, None)
+            if dead:
+                self._save(element_dir, data)
+            return len(dead)
+
     def _prune(self, data: dict, now: float) -> None:
         """TTL, count cap, and first-seen as the tie-break."""
         branches = data["branches"]
@@ -314,7 +403,8 @@ class ForkStore:
             item = {key: branch.get(key) for key in
                     ("tip_seq", "tip_block_id", "ancestor", "peer", "work",
                      "local_work", "local_verified", "provisional_work",
-                     "first_seen", "last_seen", "status")}
+                     "first_seen", "last_seen", "status", "verify_done",
+                     "verify_total", "reason", "updated_at")}
             item["headers"] = len(branch.get("headers") or [])
             floor = branch.get("local_verified")
             if floor is None:
@@ -322,10 +412,13 @@ class ForkStore:
             item["heavier"] = int(branch.get("work") or 0) > int(floor or 0)
             branches.append(item)
         return {"ok": True, "height": int(local_height), "head": local_head,
-                "branches": branches, "limits": {
+                "branches": branches,
+                "rollback": branch_backup.metadata(element_dir),
+                "limits": {
                     "branches": FORK_MAX_BRANCHES,
                     "headers": FORK_MAX_HEADERS,
-                    "ttl_sec": FORK_TTL_SEC}}
+                    "ttl_sec": FORK_TTL_SEC,
+                    "unverified_long_branches": 1}}
 
     def reset(self, element_dir: str | None = None) -> None:
         """Forget the store (tests and a chain reset)."""

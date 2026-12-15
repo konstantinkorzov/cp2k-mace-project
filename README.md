@@ -695,6 +695,12 @@ the rest of the tail window (newest first), then older history at random, with
 retry/rollback. A reorg also verifies the last 30 blocks of the peer branch by
 DFT before touching the active chain; older branch blocks are applied
 structurally and verified at random afterwards (optimistic trust, as in v30).
+While a long reorg is being checked, the panel's **Competing branches** card shows
+the candidate, its live `verifying` status and `checked k / 30`. Only one
+unverified long branch is allowed at a time. After the last 30 blocks pass, the
+active chain switches to the longer branch and the old fully verified branch is
+saved (`rollback.json`); if a lazy check later proves the new branch false, the
+fake branch is discarded and the saved verified branch is restored at once.
 It is a **pool,
 not a queue**: `cluster.limits.verify_max_concurrent` blocks are recomputed at
 once (0 = auto: `min(cores/8, RAM_GB/7)` - one run on a desktop, several on a

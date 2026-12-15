@@ -287,13 +287,13 @@
       <div class="card">
         <h2><%= T("Competing branches") %></h2>
         <p class="muted" style="margin:2px 0 8px">
-          <%= T("Advanced diagnostics: headers of other branches. They are not chain data.") %>
+          <%= T("Other branches in memory. A longer branch is checked by CP2K (last 30 blocks) before tasks switch; the working branch stays active until then. The saved verified branch is restored if the new one fails.") %>
         </p>
         <div class="actions">
           <button class="btn secondary" id="btn-forks"><%= T("Show branches") %></button>
           <span class="muted" id="forks-msg"></span>
         </div>
-        <div id="forks-box" hidden style="margin-top:10px"></div>
+        <div id="forks-box" style="margin-top:10px"></div>
       </div>
     </div>
 
@@ -678,7 +678,7 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
-    if (activeTab === 'master') refreshVerified();
+    if (activeTab === 'master') { refreshVerified(); refreshForks(true); }
     if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
@@ -1387,19 +1387,46 @@ function renderForks(data) {
   const box = $('#forks-box');
   const head = `<div class="muted">${t('local height')}: ${numText(data.height)}</div>`;
   const rows = data.branches || [];
+  const rb = data.rollback;
+  const rollback = rb ? `
+    <div class="check-row">
+      <span class="pill ok">${t('saved verified branch')}</span>
+      <span>${t('local height')}: <code>${numText(rb.old_height)}</code></span>
+      <span>${t('ancestor')}: <code>${numText(rb.ancestor)}</code></span>
+      <span class="muted">${esc(rb.peer || '')}</span>
+      <span class="muted">${t('restored if the new branch fails')}</span>
+    </div>` : '';
   if (!rows.length) {
-    box.innerHTML = head + `<div class="muted">${t('No competing branches')}</div>`;
+    box.innerHTML = head + rollback
+      + (rb ? '' : `<div class="muted">${t('No competing branches')}</div>`);
     return;
   }
-  box.innerHTML = head + rows.map((b) => `
+  const status = (b) => {
+    if (b.status === 'verifying') return t('verifying');
+    if (b.status === 'failed') return t('failed');
+    if (b.status === 'switched') return t('switched');
+    return t('waiting for check');
+  };
+  box.innerHTML = head + rollback + rows.map((b) => {
+    const total = Number(b.verify_total || 0);
+    const done = Number(b.verify_done || 0);
+    const progress = total > 0
+      ? ` <span>${t('checked')}: <code>${numText(done)} / ${numText(total)}</code></span>`
+      : '';
+    const reason = b.reason
+      ? ` <span class="muted">${esc(String(b.reason))}</span>` : '';
+    return `
     <div class="check-row">
+      <span class="pill ${b.status === 'verifying' ? 'ok' : 'off'}">${esc(status(b))}</span>
       <span class="pill ${b.heavier ? 'ok' : 'off'}">${b.heavier ? t('heavier') : t('lighter')}</span>
       <span>${t('tip')}: <code>${numText(b.tip_seq)}</code></span>
+      ${progress}
       <span>${t('work')}: <code>${numText(b.work)}</code></span>
       <span>${t('ancestor')}: <code>${numText(b.ancestor)}</code></span>
       <span class="muted">${esc(b.peer || '')}</span>
-      <span class="muted">${t('first seen')}: ${new Date((b.first_seen || 0) * 1000).toLocaleString()}</span>
-    </div>`).join('');
+      <span class="muted">${t('first seen')}: ${new Date((b.first_seen || 0) * 1000).toLocaleString()}</span>${reason}
+    </div>`;
+  }).join('');
 }
 
 async function refreshForks(quiet) {
@@ -1424,11 +1451,12 @@ async function refreshForks(quiet) {
 
 $('#btn-forks').addEventListener('click', () => refreshForks(false));
 
-// Keep the tip/work numbers live while the table is open: the head moves when
-// a block is accepted and a competing branch can appear at any moment.
+// The card is always live on the master tab: a long reorg can appear and its
+// last-30 verification progress must be visible without pressing a button.
 setInterval(() => {
-  if (activeTab === 'master' && !$('#forks-box').hidden) refreshForks(true);
+  if (activeTab === 'master') refreshForks(true);
 }, 5000);
+if (activeTab === 'master') refreshForks(true);
 
 $('#w-add-manual').addEventListener('click', async () => {
   const url = normalizePeerUrl($('#w-manual').value);

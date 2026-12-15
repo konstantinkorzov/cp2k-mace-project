@@ -110,6 +110,29 @@ class DftStatus:
                 self._save()
         return len(keys)
 
+    def restore_above(self, seq: int, records: dict) -> int:
+        """Replace the records above `seq` with a saved snapshot.
+
+        Used when a branch is rolled back to the saved verified branch: every
+        record of the discarded branch above the common ancestor disappears and
+        the old verified/checked records come back in one save.
+        """
+        with self.lock:
+            for key in [k for k in self.blocks if int(k) > int(seq)]:
+                self.blocks.pop(key, None)
+            count = 0
+            for key, rec in (records or {}).items():
+                text = str(key)
+                if not text.isdigit() or not isinstance(rec, dict):
+                    continue
+                n = int(text)
+                if n <= int(seq):
+                    continue
+                self.blocks[str(n)] = dict(rec)
+                count += 1
+            self._save()
+            return count
+
     def get(self, seq: int) -> dict | None:
         """The record for one height (a copy; None when unknown)."""
         with self.lock:

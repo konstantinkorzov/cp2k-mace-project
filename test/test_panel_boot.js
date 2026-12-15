@@ -126,7 +126,7 @@ function boot(html, { config, hardware } = {}) {
         'document', 'window', 'localStorage', 'fetch', 'setTimeout', 'setInterval',
         'location', 'navigator', 'Money', 'VerifyBar', 'alert', 'confirm', 'prompt',
         code + '\n;window.__boot = { loadConfigForm, renderConfig, applyRunLocks,'
-        + ' renderWorkers };')(
+        + ' renderWorkers, renderForks };')(
         document, window,
         { getItem: () => null, setItem() {}, removeItem() {} }, fetchStub,
         noop, noop, location, { clipboard: null },
@@ -217,6 +217,27 @@ function main() {
         whtml = good.document.getElementById('worker-list').innerHTML;
         check('a worker without a status file still gets its card',
             /worker3/.test(whtml), whtml.slice(0, 120));
+
+        // Competing branches: the longer branch being verified and the saved
+        // verified branch are visible without opening an advanced dialog.
+        t.renderForks({
+            height: 42,
+            branches: [{ status: 'verifying', heavier: true, tip_seq: 60,
+                verify_done: 12, verify_total: 30, work: 500, ancestor: 30,
+                peer: 'http://p:8000', first_seen: 1700000000, reason: '' }],
+            rollback: { old_height: 42, ancestor: 30, peer: 'http://old:8000' }
+        });
+        const fhtml = good.document.getElementById('forks-box').innerHTML;
+        check('the competing branch shows live tail verification progress',
+            /verifying/.test(fhtml) && /12/.test(fhtml) && /30/.test(fhtml),
+            fhtml.slice(0, 200));
+        check('the saved verified branch is shown for rollback',
+            /saved verified branch/.test(fhtml) && /42/.test(fhtml),
+            fhtml.slice(0, 200));
+        t.renderForks({ height: 42, branches: [], rollback: null });
+        check('no competing branches shows the empty state',
+            /No competing branches/.test(
+                good.document.getElementById('forks-box').innerHTML));
         const load = (which) => t.loadConfigForm(which).then(() => {
             const box = good.document.getElementById('cfg-' + which);
             const fields = ((box && box.innerHTML) || '').match(/data-key=/g) || [];
