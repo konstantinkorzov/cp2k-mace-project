@@ -870,7 +870,11 @@ answer. AAD binds "from, to, path, time", the time window is +-120 s, and a nonc
 replay does not pass.
 
 - The master key is pinned on first contact (TOFU, like `known_hosts`); on a change it
-  is refused until the entry in `results/*_trust.json` is removed.
+  is refused. When the peer was rebuilt (`results/node` recreated), the operator
+  re-pins it explicitly: `master-cli.py peers rekey URL --confirm`, `POST
+  /admin/trust/rekey`, or the panel (add the peer and confirm the old/new key pair it
+  shows). The new key is taken from a verified `/secure/hello` and replaces the pin
+  only after that explicit confirmation.
 - A wallet is a separate entity: it is assigned to a role freely. The master may be
   restarted with another wallet, and a master and a worker may run on one wallet - the
   node key, and therefore the pin, does not move. `/secure/hello` publishes the node key,

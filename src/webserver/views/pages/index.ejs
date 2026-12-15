@@ -931,7 +931,20 @@ function renderMasters(all, alive, external) {
     const input = $(`[data-peer-input="${port}"]`);
     const url = normalizePeerUrl(input.value);
     if (!url) return;
-    const r = await api('/api/master/peers', { port, action: 'add', url });
+    let r = await api('/api/master/peers', { port, action: 'add', url });
+    if (!r.ok && r.code === 'peer_key_changed') {
+      // TOFU: the peer was rebuilt and has a new node key. The trust file is
+      // not edited by hand: the operator sees the old -> new key pair and
+      // confirms; only then is the new key pinned and the peer added.
+      const msg = t('The node key of this master has changed. Accept the new key?')
+        + '\n\n' + t('was:') + ' ' + (r.old || '-')
+        + '\n' + t('now:') + ' ' + (r.new || '-');
+      if (!confirm(msg)) return;
+      const rekeyed = await api('/api/master/peers',
+        { port, action: 'rekey', url, confirm: true });
+      if (!rekeyed.ok) { alert(rekeyed.error); return; }
+      r = await api('/api/master/peers', { port, action: 'add', url });
+    }
     if (!r.ok) alert(r.error); else input.value = '';
     refreshOverview();
   }));

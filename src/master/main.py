@@ -939,6 +939,7 @@ admin_routes.use(admin_routes.AdminContext(
     normalize_peer=peer_liveness.normalize,
     is_master=lambda url: peer_http.is_master(url, client=_peer_client(),
                                               secure=secure),
+    peer_client=_peer_client,
     catch_up=lambda: sync.catch_up_chain(
         busy=BUSY, local_head=LOCAL_HEAD, peer_heights=PEER_LOOP.peer_heights,
         sync_from_peer=sync_from_peer, bad_cooldown=BAD_PEER_COOLDOWN,

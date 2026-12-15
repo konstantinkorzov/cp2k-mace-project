@@ -283,6 +283,7 @@ def step_offline_tests():
                           ("test_reasons.py", 120),
                           ("test_state_columns.py", 60),
                           ("test_peer_url.py", 60),
+                          ("test_peer_rekey.py", 60),
                           ("test_push_sync.py", 60),
                           ("test_peer_exchange.py", 120),
                           ("test_newborn_sync.py", 60),
@@ -322,7 +323,8 @@ def step_offline_tests():
     node_tests = ("test_pidstate.js", "test_panel_escape.js", "test_adopt.js",
                   "test_one_master.js", "test_worker_card.js",
                   "test_mace_report.js", "test_verifybar.js",
-                  "test_update.js", "test_known_masters.js", "test_panel_boot.js")
+                  "test_update.js", "test_known_masters.js", "test_panel_boot.js",
+                  "test_peer_rekey.js")
     if not shutil.which("node"):
         for name in node_tests:
             step(name, "SKIP", "node not found")

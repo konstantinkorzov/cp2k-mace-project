@@ -555,5 +555,14 @@
   "Template run deadline, s": "Дедлайн шаблонного расчёта, с",
   "How long one template run (SCF + the local 3-step check) may take on this worker. After 5 SCF steps the worker extrapolates the convergence rate and cancels early when the run cannot finish before this deadline. Local policy, not consensus.": "Сколько может длиться один шаблонный расчёт (SCF + локальная 3-шаговая проверка) на этом воркере. После 5 шагов SCF воркер экстраполирует скорость сходимости и отменяет расчёт заранее, если тот не укладывается в этот дедлайн. Локальная политика, не консенсус.",
   "could not save the address": "не удалось сохранить адрес",
-  "a master address like host:port is required": "нужен адрес мастера вида host:port"
+  "a master address like host:port is required": "нужен адрес мастера вида host:port",
+  "The node key of this master has changed. Accept the new key?": "Ключ узла этого мастера изменился. Принять новый ключ?",
+  "was:": "был:",
+  "now:": "стал:",
+  "the node key of this master has changed; confirm the new key before adding the peer": "ключ узла этого мастера изменился; подтвердите новый ключ, чтобы добавить пир",
+  "there is no remembered key for the address": "для этого адреса нет сохранённого ключа",
+  "the node key is unchanged": "ключ узла не изменился",
+  "the node key has changed; confirm the new key": "ключ узла изменился; подтвердите новый ключ",
+  "the node key is updated": "ключ узла обновлён",
+  "encrypted peer client is unavailable: the node key is not usable": "шифрованный клиент пиров недоступен: ключ узла не используется"
 }

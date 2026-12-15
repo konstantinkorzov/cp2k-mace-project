@@ -478,6 +478,20 @@ async function onMasterPeers(req, res) {
         if (!body.url) return bad(res, 400, 'peer url required');
 
         const peer = String(body.url).trim();
+        if (body.action === 'rekey') {
+            // TOFU re-pin: an explicit confirm replaces the pinned key with the
+            // one from the peer's signed /secure/hello (the panel showed both).
+            const r = await postJson(
+                `http://127.0.0.1:${port}/admin/trust/rekey`,
+                { url: peer, confirm: Boolean(body.confirm) }, 'POST', 12000);
+            let out = null;
+            try { out = JSON.parse(r.body); } catch (e) { out = null; }
+            if (r.status === 200 && out) return res.json(out);
+            const detail = out && out.detail;
+            return bad(res, r.status || 502,
+                detail && detail.message ? detail.message
+                    : `master answered ${r.status}: ${String(r.body).slice(0, 200)}`);
+        }
         const base = `http://127.0.0.1:${port}/admin/peers`;
         // The master's DELETE reads the peer as a QUERY parameter
         // (`admin_peer_del(url: str)`): a JSON body is a 422 "query.url Field
@@ -491,7 +505,23 @@ async function onMasterPeers(req, res) {
         if (text.status === 404 && body.action === 'del') {
             return res.json({ ok: true, peers: null, note: 'peer already removed' });
         }
-        return bad(res, 502, `master answered ${text.status}: ${text.body.slice(0, 200)}`);
+        if (text.status === 409 && body2 && body2.detail
+            && body2.detail.code === 'peer_key_changed') {
+            // The master's TOFU pin refuses the address because the peer was
+            // rebuilt: hand the old/new keys to the page so the operator can
+            // confirm the new key instead of editing the trust file by hand.
+            return res.status(409).json({
+                ok: false,
+                code: 'peer_key_changed',
+                url: body2.detail.url || peer,
+                old: body2.detail.old || '',
+                new: body2.detail.new || '',
+                error: body2.detail.message || 'the peer node key has changed',
+            });
+        }
+        const detail = body2 && body2.detail;
+        return bad(res, 502, `master answered ${text.status}: ${
+            typeof detail === 'string' ? detail : text.body.slice(0, 200)}`);
     } catch (e) {
         bad(res, 500, String(e));
     }

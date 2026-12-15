@@ -290,21 +290,34 @@ class TrustStore:
     def get(self, host: str) -> str | None:
         return self._cache.get(host)
 
+    def _save(self) -> None:
+        """Write the book atomically (a crash must not truncate the pins)."""
+        try:
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._cache, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except Exception:
+            pass
+
     def pin(self, host: str, pub_hex: str, allow_change: bool = False) -> str | None:
         """None - ok; otherwise the refusal reason (the key changed)."""
         old = self._cache.get(host)
         if old and old != pub_hex and not allow_change:
             return (f"key of {host} changed: was {old[:12]}..., "
-                    f"now {pub_hex[:12]}...; if this is expected, remove the "
-                    f"line from {self.path}")
+                    f"now {pub_hex[:12]}...; if this is expected, re-pin it "
+                    f"with the admin API (peers rekey) or remove the line "
+                    f"from {self.path}")
         if old != pub_hex:
             self._cache[host] = pub_hex
-            try:
-                os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-                tmp = self.path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(self._cache, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, self.path)
-            except Exception:
-                pass
+            self._save()
         return None
+
+    def forget(self, host: str) -> bool:
+        """Drop one remembered key (a deliberate re-pin). True if it existed."""
+        if host not in self._cache:
+            return False
+        del self._cache[host]
+        self._save()
+        return True

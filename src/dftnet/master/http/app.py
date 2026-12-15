@@ -52,6 +52,13 @@ class PeerAdd(BaseModel):
     url: str
 
 
+class PeerRekey(BaseModel):
+    """Body of POST /admin/trust/rekey: forget the old pin, keep the new key."""
+
+    url: str
+    confirm: bool = False
+
+
 class PasswordChange(BaseModel):
     """Body of POST /admin/passwd."""
 

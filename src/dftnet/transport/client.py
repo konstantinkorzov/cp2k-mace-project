@@ -85,6 +85,17 @@ class SecureClient:
         self._peers[base] = pub
         return bytes.fromhex(pub)
 
+    def rekey_peer(self, base: str, pub_hex: str) -> None:
+        """Replace the remembered key of a peer (the operator confirmed it).
+
+        The in-memory hello cache goes too: peer_key() answers from it before
+        looking at the store, so a stale key would keep failing the envelope
+        until a restart.
+        """
+        base = str(base or "").rstrip("/")
+        self._peers.pop(base, None)
+        self.trust.pin(base, pub_hex, allow_change=True)
+
     # ---------------------------------------------------------------- core
     def request(self, method: str, url: str, params=None, json_body=None,
                 body: bytes | None = None, timeout: int | None = None):

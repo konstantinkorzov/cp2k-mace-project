@@ -18,7 +18,7 @@ from dftnet.protocol import consensus
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
 
-from .app import ConfigUpdate, PasswordChange, PeerAdd, app
+from .app import ConfigUpdate, PasswordChange, PeerAdd, PeerRekey, app
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class AdminContext:
     persist_config: Callable
     normalize_peer: Callable
     is_master: Callable
+    peer_client: Callable
     catch_up: Callable
     tr: Callable
     trf: Callable
@@ -211,9 +212,9 @@ def admin_peers():
     return {"peers": list(_CTX.cfg.get("peers") or []), "height": _CTX.local_head()[0]}
 
 
-@app.post("/admin/peers")
-def admin_peer_add(req: PeerAdd):
-    url = _CTX.normalize_peer(req.url)
+def _check_peer_url(raw: str) -> str:
+    """A peer URL from the panel/CLI: normalized, allowed, not this master."""
+    url = _CTX.normalize_peer(raw)
     if not url:
         raise HTTPException(status_code=400, detail=_CTX.tr("empty url"))
     from dftnet.core import netpolicy
@@ -224,8 +225,6 @@ def admin_peer_add(req: PeerAdd):
         raise HTTPException(status_code=400,
                             detail=_CTX.tr("peer address is not allowed (http(s) only, "
                                       "no link-local/metadata)"))
-    from urllib.parse import urlparse
-
     from dftnet.master import peer_http
     from dftnet.transport import secure as secure_mod
     # A loopback address needs no signature (the panel runs next to the master
@@ -236,8 +235,51 @@ def admin_peer_add(req: PeerAdd):
     if peer_http.is_self(url, secure=secure_mod):
         raise HTTPException(status_code=400,
                             detail=_CTX.tr("this is this master's own address"))
+    return url
+
+
+def _rekey_peer(url: str, confirm: bool) -> dict:
+    """Plan or apply a TOFU re-pin through the master's peer client."""
+    from dftnet.master import peer_trust
+    get_client = getattr(_CTX, "peer_client", None)
+    client = get_client() if get_client is not None else None
+    if client is None:
+        return {"ok": False, "verified": False, "changed": False,
+                "rekeyed": False, "needs_confirm": False,
+                "reason": "client_unavailable", "old": None, "new": None}
+    return peer_trust.rekey(url, client=client, confirm=confirm)
+
+
+_REKEY_REASONS = {
+    "unverified": ("no master with a node key signature responds at the address", 400),
+    "unpinned": ("there is no remembered key for the address", 400),
+    "unchanged": ("the node key is unchanged", 200),
+    "confirm_required": ("the node key has changed; confirm the new key", 200),
+    "rekeyed": ("the node key is updated", 200),
+}
+
+
+@app.post("/admin/peers")
+def admin_peer_add(req: PeerAdd):
+    url = _check_peer_url(req.url)
+    from urllib.parse import urlparse
     host = urlparse(url).hostname or ""
     if host not in ("127.0.0.1", "localhost", "::1") and not _CTX.is_master(url):
+        # The address is refused by TOFU, not dead: show the old -> new key pair
+        # so the operator can confirm the re-pin from the panel or the CLI.
+        info = _rekey_peer(url, False)
+        if info.get("verified") and info.get("changed"):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "peer_key_changed",
+                    "url": url,
+                    "old": info.get("old"),
+                    "new": info.get("new"),
+                    "message": _CTX.tr(
+                        "the node key of this master has changed; confirm the "
+                        "new key before adding the peer"),
+                })
         raise HTTPException(status_code=400,
                             detail=_CTX.tr("no master with a node key signature "
                                       "responds at the address"))
@@ -248,6 +290,41 @@ def admin_peer_add(req: PeerAdd):
         _CTX.persist_peers(peers)
     log.event(f"[Master] + peer {url}", event="admin.peer_added", peer=url)
     return {"status": "ok", "peers": peers}
+
+
+@app.post("/admin/trust/rekey")
+def admin_trust_rekey(req: PeerRekey):
+    """Re-pin a peer whose node key changed (TOFU rotation by the operator).
+
+    The new key is taken from a verified /secure/hello; nothing changes until
+    `confirm` is true, so the panel can show the old -> new pair first.
+    """
+    url = _check_peer_url(req.url)
+    info = _rekey_peer(url, bool(req.confirm))
+    reason = str(info.get("reason") or "unverified")
+    if reason == "client_unavailable":
+        raise HTTPException(
+            status_code=503,
+            detail=_CTX.tr("encrypted peer client is unavailable: "
+                           "the node key is not usable"))
+    message, status = _REKEY_REASONS.get(reason, _REKEY_REASONS["unverified"])
+    if status != 200:
+        raise HTTPException(status_code=status, detail=_CTX.tr(message))
+    if info.get("rekeyed"):
+        log.event(f"[Master] peer {url} re-pinned: {str(info['old'])[:12]}... -> "
+                  f"{str(info['new'])[:12]}...", event="admin.peer_rekeyed",
+                  peer=url)
+    return {
+        "status": "ok",
+        "ok": True,
+        "url": url,
+        "old": info.get("old"),
+        "new": info.get("new"),
+        "changed": bool(info.get("changed")),
+        "rekeyed": bool(info.get("rekeyed")),
+        "needs_confirm": bool(info.get("needs_confirm")),
+        "message": _CTX.tr(message),
+    }
 
 
 @app.delete("/admin/peers")

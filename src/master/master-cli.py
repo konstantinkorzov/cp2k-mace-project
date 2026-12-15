@@ -239,6 +239,21 @@ def cmd_peers(args):
             sys.exit(2)
         res = _request(args, "POST", "/admin/peers", json={"url": args.peer_url})
         print("OK peers:", ", ".join(res.get("peers", [])))
+    elif args.action == "rekey":
+        if not args.peer_url:
+            print("FAIL URL required: peers rekey http://host:port [--confirm]",
+                  file=sys.stderr)
+            sys.exit(2)
+        res = _request(args, "POST", "/admin/trust/rekey",
+                       json={"url": args.peer_url, "confirm": bool(args.confirm)})
+        print(f"old: {res.get('old') or '-'}")
+        print(f"new: {res.get('new') or '-'}")
+        if res.get("rekeyed"):
+            print("OK the new node key is pinned; run: peers add", args.peer_url)
+        elif res.get("needs_confirm"):
+            print("The node key changed. Re-run with --confirm to accept the new key.")
+        else:
+            print("OK", res.get("message") or "")
     else:
         if not args.peer_url:
             print("FAIL URL required: peers remove http://host:port", file=sys.stderr)
@@ -301,8 +316,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("passwd", help="change the master password").set_defaults(func=cmd_passwd)
 
     p_peers = sub.add_parser("peers", help="other masters (peers)")
-    p_peers.add_argument("action", choices=["list", "add", "remove"])
+    p_peers.add_argument("action", choices=["list", "add", "remove", "rekey"])
     p_peers.add_argument("peer_url", nargs="?", help="http://host:port")
+    p_peers.add_argument("--confirm", action="store_true",
+                         help="rekey: accept the new node key of a rebuilt peer")
     p_peers.set_defaults(func=cmd_peers)
 
     sub.add_parser("sync", help="pull blocks from peers (with DFT checks)").set_defaults(
