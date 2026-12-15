@@ -562,7 +562,8 @@ def verify_block(element_dir: str, block_path: str,
                  require_state: bool = True,
                  genesis_id: str | None = None,
                  check_utxo_root: bool = True,
-                 allowed_bases: set[str] | None = None) -> dict:
+                 allowed_bases: set[str] | None = None,
+                 novelty_prefix: dict | None = None) -> dict:
     """Wrapper: an invalid/broken block returns ok=False instead of raising.
 
     parsed=(header, dft, txs, names) - an already read block: accepting a
@@ -590,7 +591,8 @@ def verify_block(element_dir: str, block_path: str,
                              require_state=require_state,
                              genesis_id=genesis_id,
                              check_utxo_root=check_utxo_root,
-                             allowed_bases=allowed_bases)
+                             allowed_bases=allowed_bases,
+                             novelty_prefix=novelty_prefix)
     except Exception as e:  # noqa: BLE001
         return {"ok": False,
                 "problems": [f"block is not verifiable: {type(e).__name__}: {e}"],
@@ -609,7 +611,8 @@ def _verify_block(element_dir: str, block_path: str,
                   require_state: bool = True,
                   genesis_id: str | None = None,
                   check_utxo_root: bool = True,
-                  allowed_bases: set[str] | None = None) -> dict:
+                  allowed_bases: set[str] | None = None,
+                  novelty_prefix: dict | None = None) -> dict:
     """
     Checks ONE downloaded block without writing anything:
     schema/block_id, prev_id, tx_root, dft_sha, geometry reproducibility,
@@ -697,8 +700,14 @@ def _verify_block(element_dir: str, block_path: str,
         problems.extend(_dft_problems(header, dft))
         if header_is_v301(header):
             # The peer-side v30.1 rules: quota and novelty over the prefix.
-            prefix = novelty.prefix_state(
-                element_dir, exclude_id=str(header.get("block_id") or ""))
+            # A reorg precheck passes the BRANCH prefix explicitly: the local
+            # blocks above the ancestor are about to be rolled back and must
+            # not reject a branch block as a duplicate or eat its quota.
+            if novelty_prefix is not None:
+                prefix = novelty_prefix
+            else:
+                prefix = novelty.prefix_state(
+                    element_dir, exclude_id=str(header.get("block_id") or ""))
             v301, _fp = novelty.block_problems(
                 header, dft, counts=prefix["counts"],
                 buckets=prefix["buckets"],

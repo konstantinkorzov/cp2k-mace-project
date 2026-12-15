@@ -12,6 +12,7 @@ import tempfile
 import time
 from typing import Any, Callable
 
+from ..chain import novelty as chain_novelty
 from ..protocol import consensus
 from ..protocol.block import parse_block_time
 
@@ -105,6 +106,9 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                    for b in chain.list_blocks(element_dir)[:max(0, int(ancestor))]
                    if b.get("block_id")]
     base_window = base_window[-consensus.TEMPLATE_WINDOW_BLOCKS:]
+    # Novelty/quota are rules of the BRANCH prefix: local blocks at and above
+    # the first branch seq are about to be discarded and must not reject it.
+    novelty_prefix = chain_novelty.prefix_state_before(element_dir, start)
     try:
         for seq, data in branch:
             path = os.path.join(td, f"{seq}.zip")
@@ -127,11 +131,13 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                                    forkid=forkid if seq > 1 else None,
                                    require_state=False,
                                    allowed_bases=(set(base_window)
-                                                  if base_window else None))
+                                                  if base_window else None),
+                                   novelty_prefix=novelty_prefix)
             if not v["ok"]:
                 raise RuntimeError(f"block {seq}: {'; '.join(v['problems'][:2])}")
             base_window = next_base_window(base_window,
                                            str(header.get("block_id") or ""))
+            chain_novelty.prefix_add_block(novelty_prefix, header, _dft)
             blob_abs = os.path.join(chain.blobs_dir(element_dir), f"{sha}.wfn")
             if not os.path.exists(blob_abs):
                 if fetch_blob(peer, sha, n_atoms) is None:

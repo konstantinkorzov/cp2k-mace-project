@@ -226,6 +226,42 @@ def prefix_state(element_dir: str, exclude_id: str | None = None) -> dict:
     return {"counts": counts, "buckets": buckets}
 
 
+def prefix_state_before(element_dir: str, before_seq: int) -> dict:
+    """Counts and buckets of template blocks with seq < before_seq.
+
+    A reorg branch starts above its common ancestor: its prefix is the local
+    chain up to the ancestor, never the local tail the branch will replace.
+    The tail may legitimately hold a structure that the branch's earlier block
+    repeats (two forks drew similar clusters independently).
+    """
+    blocks = list_blocks(element_dir)
+    counts: dict = {}
+    buckets: dict = {}
+    for b in blocks:
+        try:
+            seq = int(b.get("seq") or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        if seq >= int(before_seq):
+            break
+        try:
+            header, dft, _txs, _names = read_block(b["path"])
+        except Exception as e:  # noqa: BLE001 - another check reports it
+            log.event(f"[Novelty] block {b.get('name')} is skipped: "
+                      f"{type(e).__name__}: {e}",
+                      event="novelty.prefix_skip", level="warn")
+            continue
+        if _is_template(header):
+            _add_block(header, dft, counts, buckets)
+    return {"counts": counts, "buckets": buckets}
+
+
+def prefix_add_block(prefix: dict, header: dict, dft: dict) -> None:
+    """Extend an in-memory prefix view with one block (branch precheck)."""
+    if _is_template(header):
+        _add_block(header, dft, prefix["counts"], prefix["buckets"])
+
+
 def note_block(element_dir: str, header: dict, dft: dict) -> None:
     """Extend the index after a block was written (O(1), no chain scan).
 
