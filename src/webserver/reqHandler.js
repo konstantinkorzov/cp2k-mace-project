@@ -479,9 +479,25 @@ async function onMasterTrust(req, res) {
     try {
         const port = parseInt(req.query.port, 10);
         if (!port) return bad(res, 400, 'master port required');
-        const data = await fetchJson(`http://127.0.0.1:${port}/admin/trust`);
-        if (!data) return bad(res, 502, `master on port ${port} did not answer`);
-        res.json(Object.assign({ ok: true }, data));
+        // postJson is a raw HTTP request with a status: fetchJson would hide
+        // the difference between a dead master and an old build without the
+        // /admin/trust route (a 404 after an update without a restart).
+        const r = await postJson(`http://127.0.0.1:${port}/admin/trust`,
+            null, 'GET', 4000);
+        if (r.status === 0) {
+            return bad(res, 502, `master on port ${port} did not answer`);
+        }
+        let data = null;
+        try { data = JSON.parse(r.body); } catch (e) { data = null; }
+        if (r.status === 200 && data) {
+            return res.json(Object.assign({ ok: true }, data));
+        }
+        if (r.status === 404) {
+            return bad(res, 502, `master on port ${port} has no /admin/trust`
+                + ' (restart the master after an update?)');
+        }
+        return bad(res, 502,
+            `master on port ${port} answered ${r.status}: ${String(r.body).slice(0, 200)}`);
     } catch (e) {
         bad(res, 500, String(e));
     }

@@ -55,6 +55,10 @@ check('the proxy lists pinned peer keys',
     handler.includes("app.get('/api/master/trust', onMasterTrust)")
     && handler.includes('/admin/trust`'),
     'trust list proxy missing');
+check('an old master without /admin/trust gets its own message',
+    handler.includes('has no /admin/trust')
+    && handler.includes('restart the master after an update?'),
+    'stale master message missing');
 
 console.log('--- 2. the master card offers the explicit confirmation ---');
 check('the add handler recognises the key change',
