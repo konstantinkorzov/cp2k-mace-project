@@ -56,15 +56,28 @@ class _StallWatch:
         self._energies: list[float] = []
         self._eps = max(float(eps_scf), 1e-12)
         self._deadline = float(deadline_sec)
+        self._phase_deadline = self._deadline
         self._estimate_after = max(2, int(estimate_steps))
         self._first_conv: float | None = None
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
         self._run_started = time.monotonic()
+        self._phase_deadline = self._deadline
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
+
+    def set_phase(self, fraction: float | None) -> None:
+        """Cap the current rung at a cumulative share of the full deadline."""
+        if fraction is None:
+            self._phase_deadline = self._deadline
+            return
+        try:
+            frac = max(0.01, min(1.0, float(fraction)))
+        except (TypeError, ValueError):
+            frac = 1.0
+        self._phase_deadline = self._deadline * frac
 
     def reset(self) -> None:
         """Start a new SCF ladder rung: same run deadline, fresh step stats."""
@@ -191,15 +204,16 @@ class _StallWatch:
         elapsed = max(max(0.0, time.monotonic() - self._run_started),
                       self._total_step_time)
         projected = elapsed + left_steps
+        limit = min(self._deadline, self._phase_deadline)
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
             f"estimated {projected:.0f} s of the "
-            f"{self._deadline:.0f} s deadline")
-        if projected > self._deadline:
+            f"{self._deadline:.0f} s deadline (phase {limit:.0f} s)")
+        if projected > limit:
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
-                f"{self._deadline:.0f} s: conv {conv:.2e} -> "
+                f"{limit:.0f} s: conv {conv:.2e} -> "
                 f"{self._eps:.1e}, {remaining:.0f} more steps at "
                 f"{avg_step:.1f} s/step, {elapsed:.0f} s already spent) - "
                 f"cancelling the run")

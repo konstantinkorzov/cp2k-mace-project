@@ -210,6 +210,8 @@ by the runner.
 | CO2 | 3 | 3 | 12.0 | -1022.694666 | 34 | 447 |
 | CH4 | 5 | 3 | 12.0 | -217.256972 | 23 | 316 |
 | NaCl | 2 | 2 | 12.0 | -1709.341643 | 7 (retry from WFN) | 951 |
+| MgO | 2 | 3 | 12.0 | -2154.438526 | 19 (retry from WFN) | 1205 |
+| Al2O3 | 5 | 3 | 12.0 | -1416.357418 | 12 (retry from WFN) | 717 |
 
 Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
 
@@ -219,13 +221,21 @@ Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
   the local 3-step check at residual 1.71e-6, then passed from the state with
   a tighter retry (`eps_scf=1e-7`, 7 steps); the master-style 3-step check on
   the final state passed.
-- `MgO n=2` similarly converged the first SCF (E = -79.17415623 Ha) and was
-  in the tighter retry when the batch stopped; `Al2O3 n=5` converged SCF at
-  step 61 (E = -52.05017552 Ha) and was in its tighter retry too. Both need
-  longer than the 600/900 s test deadlines; the production 2700 s deadline
-  has room for them.
-- `CuO n=2` (multiplicity 2 from the electron-parity rule) crawled at
-  residual ~4.8e-6 after ~60 steps; `Fe n=3` and `Fe2O3 n=5` did not converge
-  within 900 s (Fe2O3 was projected far past the deadline). This points at
-  the open-shell/multiplicity side of the SCF problem (TODO item 2), not at
-  the v8 geometry: cells and chemistry checks were clean.
+- `MgO n=2` (E = -79.17415623 Ha in the first SCF) and `Al2O3 n=5`
+  (E = -52.05017552 Ha at step 61) both needed the tighter `eps_scf=1e-7`
+  retry after the local 3-step check failed at residual 1.48-1.71e-6; with
+  2700 s they finished in 1205 s and 717 s respectively.
+- `CuO n=2` (multiplicity 2 from electron parity) is the difficult small
+  case: baseline OT DIIS reaches residual ~4.8e-6 (E = -63.9632459 Ha,
+  gap ~0.89 eV, mag 1.0) after ~60 steps and then only reaches ~6.6e-6 at
+  step 280 (2248 s); the FULL_ALL preconditioner reaches ~1.4e-5 faster but
+  also plateaus. The dimer has a degenerate pi shell, so a single-determinant
+  integer-occupation OT has a residual floor. `Fe n=3` and `Fe2O3 n=5`
+  did not fail SCF in 900 s because of physics: their baseline projections
+  were ~1060 s and ~1300 s, i.e. they need the production 2700 s deadline;
+  the first ladder attempt with a 50% baseline phase cut them at 1350 s
+  (baseline phase moved to 70%).
+- Ladder update after these probes: early `ot_diis_full` (OT DIIS +
+  `FULL_ALL`) rung and cumulative deadline phases (baseline 70%, full 92%,
+  smear 96%, CG 98-99%, polish 100%) so a stalled baseline leaves time for
+  the fallbacks.

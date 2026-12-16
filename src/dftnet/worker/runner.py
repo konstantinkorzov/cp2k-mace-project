@@ -441,6 +441,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 f"SCF ladder: step {index + 1}/{len(steps)} "
                 f"'{step.get('name')}'")
         strategy = str(step.get("name") or f"step{index + 1}")
+        set_phase = getattr(logger, "set_phase", None)
+        if callable(set_phase):
+            set_phase(step.get("phase"))
         overrides = dict(step.get("overrides") or {})
         step_base = dict(base_cfg)
         step_base.update(overrides)

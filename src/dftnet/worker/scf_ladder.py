@@ -9,13 +9,17 @@ profile in ``RESTART_VERIFY_SCF`` steps.
 
 Every rung is element-agnostic and is tried inside the same template deadline:
   * baseline        - the consensus OT DIIS from the start (byte-for-byte old path);
-  * ot_cg           - OT CG with a 3-point line search (escapes a DIIS stall);
-  * ot_cg_full      - OT CG, FULL_ALL preconditioner, 2-point line search;
+  * ot_diis_full    - OT DIIS with the FULL_ALL preconditioner (much faster on
+                      small polar/open-shell clusters such as CuO n=2);
   * smear_prepare   - diagonalization with Fermi-Dirac smearing and a damped
                       Broyden mixer: a bounded preparation of the density on
                       near-degenerate/open-shell clusters, followed by ...
+  * ot_cg / ot_cg_full - OT CG variants (3PNT / FULL_ALL 2PNT) as fallbacks;
   * consensus_polish- ... the consensus OT profile from the prepared WFN
                       (the final state must pass the consensus 3-step check).
+
+Each rung also has a cumulative `phase` share of the template deadline, so the
+baseline cannot consume the whole budget before the fallbacks get a chance.
 
 A rung is skipped if the previous run left no WFN where it requires one, or if
 the remaining deadline is too short. Every attempt writes one JSON line to
@@ -37,16 +41,27 @@ from .cp2k_input import CP2K_PARAMS
 SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
                "ot_energy_gap", "ot_linesearch")
 
+# `phase` is the cumulative share of the template deadline a rung may use:
+# the baseline cannot eat the whole budget before the fallbacks start. The
+# full deadline timer still bounds the whole run; `consensus_polish` gets 100%.
+# FULL_ALL OT is tried early: on CuO n=2 (mult 2) it reached residual 3.5e-4
+# by step 16 against 3.4e-3 for the consensus FULL_SINGLE_INVERSE (same state,
+# energy -63.96325 Ha).
 LADDER_STEPS: tuple[dict, ...] = (
-    {"name": "baseline", "overrides": {}},
+    {"name": "baseline", "overrides": {}, "phase": 0.70},
+    {"name": "ot_diis_full", "overrides": {"ot_preconditioner": "FULL_ALL"},
+     "phase": 0.92},
+    {"name": "smear_prepare", "overrides": {"scf_solver": "SMEAR"},
+     "max_scf": 80, "phase": 0.96},
     {"name": "ot_cg", "overrides": {"ot_minimizer": "CG",
-                                    "ot_linesearch": "3PNT"}},
+                                    "ot_linesearch": "3PNT"},
+     "phase": 0.98},
     {"name": "ot_cg_full", "overrides": {"ot_minimizer": "CG",
                                          "ot_preconditioner": "FULL_ALL",
-                                         "ot_linesearch": "2PNT"}},
-    {"name": "smear_prepare", "overrides": {"scf_solver": "SMEAR"},
-     "max_scf": 80},
-    {"name": "consensus_polish", "overrides": {}, "requires_wfn": True},
+                                         "ot_linesearch": "2PNT"},
+     "phase": 0.99},
+    {"name": "consensus_polish", "overrides": {}, "phase": 1.0,
+     "requires_wfn": True},
 )
 
 # Do not start another rung with less time than this left in the deadline.

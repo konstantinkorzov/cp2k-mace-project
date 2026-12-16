@@ -126,16 +126,18 @@
     the production corpus and decide whether the ladder rungs/budgets need
     tuning or whether a consensus-level profile/multiplicity change is needed.
   - [~] First CP2K v8 compound validation (2026-12-16): H2O n=3, CO2 n=3,
-    CH4 n=5 and NaCl n=2 converged with cell 12.0 A (E = -467.1548,
-    -1022.6947, -217.2570, -1709.3416 eV; 19/34/23/7 SCF steps after a tighter
-    retry for NaCl). MgO n=2 and Al2O3 n=5 converged the first SCF
-    (-79.17415623, -52.05017552 Ha) and were still in the tighter 1e-7 retry
-    at the 600/900 s test deadline (production 2700 s has room). CuO n=2
-    crawls at residual ~4.8e-6; Fe n=3 and Fe2O3 n=5 do not converge in 900 s
-    (Fe2O3 projected far past the deadline), pointing at open-shell
-    multiplicity (parity gives multiplicity 1 for Fe/Fe2O3). See
-    MEASUREMENTS section 9; larger sizes (MgO n=8, NaCl n=8, CuO n=4,
-    Al2O3/Fe2O3 n=10) and the multiplicity investigation remain.
+    CH4 n=5, NaCl n=2, MgO n=2 and Al2O3 n=5 converged with cell 12.0 A
+    (E = -467.1548, -1022.6947, -217.2570, -1709.3416, -2154.4385,
+    -1416.3574 eV; 19/34/23/7/19/12 SCF steps; NaCl, MgO and Al2O3 needed the
+    tighter 1e-7 retry after the local 3-step check). CuO n=2 (degenerate pi
+    shell of the dimer) has a residual floor ~1e-5-5e-6 at stable energy even
+    with FULL_ALL/smearing; this is not a v8 geometry problem. Fe n=3 and
+    Fe2O3 n=5 only needed the full 2700 s deadline (baseline projections
+    ~1060/1300 s); the first 50% baseline phase was too aggressive and was
+    moved to 70%. Added ladder rung `ot_diis_full` (OT DIIS + FULL_ALL) and
+    per-rung deadline phases. See MEASUREMENTS section 9; still open: CuO
+    degenerate-case strategy (symmetry breaking or smearing finalization), Fe
+    multiplicity check, and only then larger sizes and the chain decision.
   - [x] Universal chemistry for the v8 sampler (Cu/Au/Fe + Al2O3, MgO,
     NaCl, Fe2O3, CuO, molecular monomers). New `protocol/chemistry.py`:
     integer oxidation states from the formula (neutral search over common

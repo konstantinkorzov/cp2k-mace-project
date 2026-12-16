@@ -38,6 +38,10 @@ class FakeLogger:
     def __init__(self):
         self.lines = []
         self.resets = 0
+        self.phases = []
+
+    def set_phase(self, fraction):
+        self.phases.append(fraction)
 
     def info(self, message, *args, **kwargs):
         self.lines.append(("info", str(message)))
@@ -109,6 +113,16 @@ def main():
     check("the smear rung is bounded by max_scf",
           any(s["overrides"].get("scf_solver") == "SMEAR"
               and int(s.get("max_scf") or 0) > 0 for s in sl.LADDER_STEPS))
+    names = [s["name"] for s in sl.LADDER_STEPS]
+    check("FULL_ALL OT is an early rung before CG variants",
+          "ot_diis_full" in names and names.index("ot_diis_full")
+          < names.index("ot_cg")
+          and sl.LADDER_STEPS[names.index("ot_diis_full")]["overrides"].get(
+              "ot_preconditioner") == "FULL_ALL")
+    phases = [float(s.get("phase") or 1.0) for s in sl.LADDER_STEPS]
+    check("the ladder rungs have increasing deadline phases",
+          phases == sorted(phases) and phases[0] < 1.0 and phases[-1] == 1.0,
+          phases)
 
     print("--- deadline and cancellable rungs ---")
     ev = threading.Event()
@@ -139,12 +153,16 @@ def main():
     class Quiet:
         def __init__(self):
             self.warns = []
+            self.phases = []
 
         def info(self, *a, **k):
             pass
 
         def warning(self, message, *a, **k):
             self.warns.append(str(message))
+
+        def set_phase(self, fraction):
+            self.phases.append(fraction)
 
     ev4 = threading.Event()
     quiet = Quiet()
@@ -158,6 +176,35 @@ def main():
         conv *= 0.1
     check("the projection compares total time against the full deadline",
           not ev4.is_set() and not quiet.warns, quiet.warns)
+
+    ev5 = threading.Event()
+    quiet5 = Quiet()
+    w5 = _StallWatch(quiet5, ev5, eps_scf=1e-6, deadline_sec=1000.0,
+                     estimate_steps=5)
+    w5._run_started = time.monotonic() - 400.0
+    w5.set_phase(0.5)          # phase cap 500 s: ~890 s total would miss it
+    w5.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        w5.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("a rung stops at its phase share before the full deadline",
+          ev5.is_set() and getattr(ev5, "reason", "") == "estimate",
+          quiet5.warns)
+    # same trajectory with the full deadline is not cancelled (~890 < 1000)
+    ev6 = threading.Event()
+    quiet6 = Quiet()
+    w6 = _StallWatch(quiet6, ev6, eps_scf=1e-6, deadline_sec=1000.0,
+                     estimate_steps=5)
+    w6._run_started = time.monotonic() - 400.0
+    w6.set_phase(1.0)
+    w6.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        w6.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("the full phase still allows a run that fits the deadline",
+          not ev6.is_set() and not quiet6.warns, quiet6.warns)
 
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")
@@ -242,9 +289,10 @@ def main():
         check("a cancelled baseline is rescued by the next rung",
               ok and data.get("scf_converged") and len(calls) == 2,
               (ok, data, len(calls)))
-        check("the second rung uses the CG strategy",
-              calls[1]["cfg"].get("ot_minimizer") == "CG"
-              and calls[1]["cfg"].get("ot_linesearch") == "3PNT",
+        check("the second rung uses the FULL_ALL OT strategy",
+              calls[1]["cfg"].get("ot_preconditioner") == "FULL_ALL"
+              and calls[1]["cfg"].get(
+                  "ot_minimizer", ci.CP2K_PARAMS["ot_minimizer"]) == "DIIS",
               calls[1]["cfg"])
         check("a ladder rung ignores the old result cache",
               calls[1]["force"] is True, calls[1])
@@ -253,6 +301,8 @@ def main():
               and checks[0].get("ot_preconditioner") == "FULL_SINGLE_INVERSE"
               and checks[0].get("scf_solver") == "OT", checks[:1])
         check("the stall watch is reset between rungs", logger.resets == 1)
+        check("each rung gets its deadline phase",
+              logger.phases[:2] == [0.7, 0.92], logger.phases)
         lrows = [json.loads(x) for x in
                  open(rcfg["scf_stats_file"], encoding="utf-8") if x.strip()]
         check("both attempts and the final result are recorded",
@@ -260,7 +310,7 @@ def main():
                                                 "scf.result"]
               and lrows[0]["strategy"] == "baseline"
               and lrows[0]["outcome"] == "cancelled"
-              and lrows[1]["strategy"] == "ot_cg"
+              and lrows[1]["strategy"] == "ot_diis_full"
               and lrows[1]["outcome"] == "converged"
               and lrows[2]["outcome"] == "converged", lrows)
     finally:
