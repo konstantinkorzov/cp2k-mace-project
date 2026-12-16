@@ -42,7 +42,8 @@ def header_for_cfg(cfg: dict) -> dict:
     dim = int(consensus.dim_for_height(0, diameter, fsize, n_atoms=n_atoms))
     mult = consensus.multiplicity_for(
         n_atoms, n_valence=cfg.get("n_valence"), formula_size=fsize,
-        charge=cfg.get("charge"), multiplicity=cfg.get("multiplicity"))
+        charge=cfg.get("charge"), multiplicity=0, composition=comp,
+        chemistry=cfg.get("chemistry"))
     return header_for(
         system=str(cfg["element"]), composition=comp,
         chemistry=cfg.get("chemistry"), charge=int(cfg.get("charge") or 0),

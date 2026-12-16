@@ -225,7 +225,8 @@ Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
   (E = -52.05017552 Ha at step 61) both needed the tighter `eps_scf=1e-7`
   retry after the local 3-step check failed at residual 1.48-1.71e-6; with
   2700 s they finished in 1205 s and 717 s respectively.
-- `CuO n=2` (multiplicity 2 from electron parity) is the difficult small
+- `CuO n=2` (multiplicity 2: Cu2+ d9 open shell, the consensus rule and
+  electron parity agree here) is the difficult small
   case: baseline OT DIIS reaches residual ~4.8e-6 (E = -63.9632459 Ha,
   gap ~0.89 eV, mag 1.0) after ~60 steps and then only reaches ~6.6e-6 at
   step 280 (2248 s); the FULL_ALL preconditioner reaches ~1.4e-5 faster but

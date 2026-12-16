@@ -74,7 +74,10 @@ without a task record:
 2. `base` is an ancestor, age <= 10 blocks;
 3. geometry and species are the draw of the template seed;
 4. `n_atoms` and `dim` are valid; `n >= floor`; the size quota is open;
-5. the fingerprint (geometry/species composition, charge, multiplicity, sorted
+5. the multiplicity follows the deterministic open-shell rule
+   (`protocol/spin.py`: high-spin for a partially filled d shell, electron
+   parity otherwise; see FORMAT.md), and the fingerprint
+   (geometry/species composition, charge, multiplicity, sorted
    distances by element pair, `NOVELTY_DELTA_ANG = 0.1`) is new in the chain
    prefix, the queue and offers in flight;
 6. CP2K from the submitted state converges within 3 steps; E/forces and the

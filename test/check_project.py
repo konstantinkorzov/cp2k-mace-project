@@ -310,6 +310,7 @@ def step_offline_tests():
                           ("test_scf_divergence.py", 60),
                           ("test_scf_ladder.py", 120),
                           ("test_profile_v3.py", 120),
+                          ("test_multiplicity_policy.py", 120),
                           ("test_chain_cli.py", 120),
                           ("test_password_flag.py", 60),
                           ("test_locks.py", 60)):

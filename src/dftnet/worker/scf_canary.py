@@ -20,7 +20,7 @@ import os
 import sys
 import tempfile
 
-from ..core.elements import get_potential
+from ..core.elements import chemistry_for, get_potential
 from ..protocol import consensus, crypto, geometry, pq
 from ..protocol import template as tpl
 from . import runner
@@ -89,7 +89,8 @@ def case_cfg(case: dict, results_root: str, worker_cfg: dict | None = None,
                     for sym, cnt in comp.items())
     mult = consensus.multiplicity_for(
         n_atoms, n_valence=n_valence, formula_size=formula,
-        charge=0, multiplicity=0)
+        charge=0, multiplicity=0, composition=comp,
+        chemistry=chemistry_for(comp))
     task_cfg = dict(consensus.CP2K_PROFILE)
     task_cfg.update({
         "hartree_to_ev": consensus.HARTREE_TO_EV,

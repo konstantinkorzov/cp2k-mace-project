@@ -409,10 +409,46 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if type(mult) is not int or mult < 1:
         problems.append(rc.problem(rc.BLOCK_MULTIPLICITY,
                                    f"multiplicity {mult!r} is not an integer >= 1"))
-    elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
-        problems.append(rc.problem(
-            rc.BLOCK_MULTIPLICITY,
-            f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}"))
+    else:
+        # The old bound 1..n+1 was wrong for open-shell atoms: Fe3 (high spin)
+        # has 13. The physical maximum is the number of valence electrons + 1,
+        # and the consensus rule (protocol/spin.py) fixes the exact value.
+        chem = header.get("chemistry")
+        total_e = None
+        unit_valence = None
+        formula = None
+        if (isinstance(comp, dict) and comp and isinstance(chem, dict)
+                and chem and type(charge) is int and type(n_atoms) is int):
+            try:
+                formula = sum(int(c) for c in comp.values())
+                if formula <= 0 or n_atoms % formula:
+                    raise ValueError
+                unit_valence = sum(int(chem[sym]["valence"]) * int(cnt)
+                                   for sym, cnt in comp.items())
+                total_e = unit_valence * n_atoms // formula - charge
+            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+                total_e = None
+        if total_e is not None and total_e >= 0:
+            max_mult = total_e + 1
+            if not 1 <= mult <= max_mult:
+                problems.append(rc.problem(
+                    rc.BLOCK_MULTIPLICITY,
+                    f"multiplicity {mult} outside 1..{max_mult} "
+                    f"for {total_e} valence electrons"))
+            else:
+                expected = consensus.multiplicity_for(
+                    n_atoms, n_valence=unit_valence, formula_size=formula,
+                    charge=charge, multiplicity=0, composition=comp,
+                    chemistry=chem)
+                if mult != expected:
+                    problems.append(rc.problem(
+                        rc.BLOCK_MULTIPLICITY,
+                        f"multiplicity {mult} != consensus rule {expected} "
+                        f"for {comp} charge {charge} n={n_atoms}"))
+        elif type(n_atoms) is int and not 1 <= mult <= n_atoms + 1:
+            problems.append(rc.problem(
+                rc.BLOCK_MULTIPLICITY,
+                f"multiplicity {mult} outside 1..{n_atoms + 1} for n={n_atoms}"))
 
     # The template (or, for the genesis, the system) fixes the dimension;
     # its hash binds it, there is no height schedule any more.

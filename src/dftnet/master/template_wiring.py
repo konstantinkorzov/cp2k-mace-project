@@ -42,6 +42,10 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         profile = template.get("cp2k_params")
         if isinstance(profile, dict):
             verify_cfg.update(profile)
+        # The spin state is consensus data, not a config value or a template
+        # field: CP2K on the master and on the worker must use the rule.
+        verify_cfg["multiplicity"] = acceptance.effective_multiplicity(
+            int(task["n_atoms"]), cfg)
         try:
             with slots.take():
                 return verify_ctx(verify_cfg, task, payload, None, "ready")

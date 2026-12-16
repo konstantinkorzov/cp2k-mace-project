@@ -104,13 +104,32 @@ GENESIS_CP2K_VERSION = "genesis"  # the block was not produced by a local CP2K
 # therefore does not apply to the step from genesis to block 2.
 
 
-def multiplicity_for(n_atoms: int, *, n_valence, formula_size,
-                     charge, multiplicity) -> int:
-    """Multiplicity written into a block when config says 0 (parity rule).
+def multiplicity_for(n_atoms: int, *, n_valence=None, formula_size=None,
+                     charge=0, multiplicity=0, composition=None,
+                     chemistry=None) -> int:
+    """The consensus spin multiplicity 2S+1 of a cluster.
 
-    Pure and shared by acceptance and the genesis: one function, so a node
-    cannot build a genesis with another spin state than it computes with.
+    With the system data (``composition`` and the header ``chemistry`` map)
+    the deterministic open-shell rule of ``protocol/spin.py`` decides: a
+    partially filled d shell gets the high-spin coupling of the ionic
+    configurations (Fe3 13, Fe2O3 11, CuO 2), everything else the minimum
+    spin from electron parity (Cu2 1, Cu3 2, H2O/CO2/Al2O3 1). The old
+    electron-parity rule was wrong for magnetic d-metals and their oxides.
+
+    ``multiplicity`` is accepted for callers of the legacy format but is NOT
+    an override when the system data is present: a master cannot choose a
+    convenient spin state. Without composition/chemistry the historical
+    parity rule is used (legacy genesis/unit callers).
+
+    Pure and shared by acceptance, the service, the genesis and the block
+    validator: one function, so every node builds and checks the same spin.
     """
+    if composition and chemistry:
+        from . import spin
+        got = spin.open_shell_multiplicity(composition, chemistry,
+                                          n_atoms, charge)
+        if got is not None:
+            return int(got)
     mult = int(multiplicity or 0)
     if mult > 0:
         return mult

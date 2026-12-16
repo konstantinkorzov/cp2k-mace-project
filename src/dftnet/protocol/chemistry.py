@@ -89,8 +89,13 @@ def oxidation_states(composition: dict[str, int]) -> dict[str, int]:
     best_key = None
     for combo in itertools.product(*candidates):
         total = sum(counts[sym] * ox for sym, ox in zip(symbols, combo))
+        # Weight the commonness by the atom count: MnO2 is Mn+4/O-2 (one
+        # uncommon Mn state) rather than Mn+2/O-1 (two oxygen atoms in a
+        # peroxide-like state) - an unweighted index sum ties and broke the
+        # tie by tuple order.
         key = (abs(total),
-               sum(candidates[i].index(ox) for i, ox in enumerate(combo)),
+               sum(counts[sym] * candidates[i].index(ox)
+                   for i, (sym, ox) in enumerate(zip(symbols, combo))),
                combo)
         if best_key is None or key < best_key:
             best_key = key

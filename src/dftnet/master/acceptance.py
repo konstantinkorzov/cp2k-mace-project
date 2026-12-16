@@ -22,16 +22,24 @@ PREV_ID_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def effective_multiplicity(n_atoms: int, cfg: dict) -> int:
-    """Multiplicity that actually went to CP2K (one pure rule, see consensus).
+    """Multiplicity that actually goes to CP2K (one consensus rule).
 
-    If the config has 0, CP2K picks it from electron parity (1 or 2). The same
-    function builds the genesis, so the special block cannot disagree with the
-    computed ones.
+    The deterministic rule of ``protocol/spin.py``: high-spin for a partially
+    filled d shell (Fe clusters/oxides), minimum spin (electron parity)
+    otherwise. A config value for ``multiplicity`` is not an override - the
+    same rule must hold on every node, and the block header is checked
+    against it. The genesis and the template path call the same function.
     """
+    comp = cfg.get("composition") or {str(cfg.get("element")): 1}
+    chemistry = cfg.get("chemistry")
+    if not isinstance(chemistry, dict) or not chemistry:
+        from ..worker import cp2k as cp2k_runner
+        chemistry = cp2k_runner.chemistry_for(comp)
     return consensus.multiplicity_for(
         n_atoms, n_valence=cfg.get("n_valence"),
-        formula_size=cfg.get("formula_size"), charge=cfg.get("charge"),
-        multiplicity=cfg.get("multiplicity"))
+        formula_size=cfg.get("formula_size") or sum(comp.values()),
+        charge=cfg.get("charge"), multiplicity=0,
+        composition=comp, chemistry=chemistry)
 
 
 def ready_key(prev_id: str, nonce: int) -> str:

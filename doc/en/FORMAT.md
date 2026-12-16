@@ -454,3 +454,31 @@ energy is stable to ~1e-6 Ha, so the cluster criterion 1e-6 is unreachable
 there. Cluster runs keep 1e-6.
 
 The tabulated values are covered by `test/test_zero_trust.py`.
+
+## Cluster multiplicity (open-shell rule)
+
+The multiplicity of a computed cluster is consensus data: it is in the block
+header, in `block_id` and in the structure fingerprint, and every node derives
+it by the same pure rule (`protocol/spin.py`) from the composition, the
+chemistry profile (valence electrons per element), the charge and `n_atoms`:
+
+1. oxidation states come from `protocol/chemistry.py` (0 for an elemental
+   metal or an alloy); each element's valence shell configuration
+   (`elements.VALENCE_SHELLS`, outer shell first) loses or gains
+   electrons to reach that state;
+2. unpaired electrons follow Hund's rule (high-spin 3d, low-spin 4d/5d, a
+   p subshell with 1/2/3/2/1 unpaired for 1..5 electrons);
+3. if any atom has a **partially filled d shell** (1..9 d electrons) the
+   system is open-shell and the unpaired electrons couple ferromagnetically:
+   `multiplicity = 1 + sum(unpaired)` (Fe n=3 -> 13, Fe2O3 n=5 -> 11,
+   CuO n=2 -> 2, CuO n=4 -> 3, MnO2 -> 4, NiO -> 3, Cr2O3 -> 7);
+4. otherwise the minimum spin is used: 1 for an even electron count, 2 for
+   an odd one (Cu n=2/3/4 -> 1/2/1, Au n=3 -> 2, H2O/CO2/CH4/NaCl/MgO/Al2O3
+   -> 1).
+
+`2S` has the same parity as the electron count; if the model cannot describe
+an unusual composition, the parity rule is used. The config `multiplicity`
+field is not an override: a master cannot pick a convenient spin state. The
+header check rejects a multiplicity that differs from the rule or is outside
+`1..valence_electrons + 1` (the old `n_atoms + 1` bound was wrong for open
+shells). Covered by `test/test_multiplicity_policy.py`.

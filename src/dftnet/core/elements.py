@@ -41,6 +41,52 @@ ATOM_GROUND_MULTIPLICITY = {
     "Ag": 2, "Cd": 1, "I": 2, "Au": 2,
 }
 
+# Valence shell configuration of the neutral atom for the pseudopotential in
+# PSEUDOPOTENTIALS, OUTERMOST SHELL FIRST: (subshell label, electrons). The
+# sum is exactly the potential's valence (q number). The order is the
+# ionisation order: a cation loses 4s before 3d (Fe3+ = 3s2 3p6 3d5), an
+# anion gains electrons in p (O2- = 2s2 2p6). Comment: merged inner shells
+# (e.g. Na 3s/2p/2s) are kept separate so an ion removes only the outer one.
+# The open-shell multiplicity rule (protocol/spin.py) reads this table; the
+# unpaired electrons of the neutral atom must give ATOM_GROUND_MULTIPLICITY.
+VALENCE_SHELLS = {
+    "H": (("s", 1),),
+    "He": (("s", 2),),
+    "Li": (("s", 1), ("s", 2)),
+    "Be": (("s", 2), ("s", 2)),
+    "B": (("p", 1), ("s", 2)),
+    "C": (("p", 2), ("s", 2)),
+    "N": (("p", 3), ("s", 2)),
+    "O": (("p", 4), ("s", 2)),
+    "F": (("p", 5), ("s", 2)),
+    "Ne": (("p", 6), ("s", 2)),
+    "Na": (("s", 1), ("p", 6), ("s", 2)),
+    "Mg": (("s", 2), ("p", 6), ("s", 2)),
+    "Al": (("p", 1), ("s", 2)),
+    "Si": (("p", 2), ("s", 2)),
+    "P": (("p", 3), ("s", 2)),
+    "S": (("p", 4), ("s", 2)),
+    "Cl": (("p", 5), ("s", 2)),
+    "Ar": (("p", 6), ("s", 2)),
+    "K": (("s", 1), ("p", 6), ("s", 2)),
+    "Ca": (("s", 2), ("p", 6), ("s", 2)),
+    "Ti": (("s", 2), ("d", 2), ("p", 6), ("s", 2)),
+    "V": (("s", 2), ("d", 3), ("p", 6), ("s", 2)),
+    "Cr": (("s", 1), ("d", 5), ("p", 6), ("s", 2)),
+    "Mn": (("s", 2), ("d", 5), ("p", 6), ("s", 2)),
+    "Fe": (("s", 2), ("d", 6), ("p", 6), ("s", 2)),
+    "Co": (("s", 2), ("d", 7), ("p", 6), ("s", 2)),
+    "Ni": (("s", 2), ("d", 8), ("p", 6), ("s", 2)),
+    "Cu": (("s", 1), ("d", 10)),
+    "Zn": (("s", 2), ("d", 10)),
+    "Br": (("p", 5), ("s", 2)),
+    "Kr": (("p", 6), ("s", 2)),
+    "Ag": (("s", 1), ("d", 10)),
+    "Cd": (("s", 2), ("d", 10)),
+    "I": (("p", 5), ("s", 2)),
+    "Au": (("s", 1), ("d", 10)),
+}
+
 # Single-bond covalent radii (A, Cordero et al.): the bond length of a new
 # atom in a generated cluster is the sum for the pair. Van der Waals radii
 # (Bondi/Alvarez) define non-bonded clashes. Both are protocol data: the

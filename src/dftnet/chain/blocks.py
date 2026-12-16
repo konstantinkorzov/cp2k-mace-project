@@ -194,7 +194,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
                 composition: dict | None = None,
                 chemistry: dict | None = None,
                 charge: int = 0,
-                multiplicity: int = 1,
+                multiplicity: int | None = None,
                 forkid: str | None = None,
                 utxo_before=None,
                 template_hash: str | None = None,
@@ -267,6 +267,17 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         # utilities get a consistent set without extra arguments.
         chemistry = chemistry_for(composition)
     chemistry = {str(sym): dict(rec) for sym, rec in chemistry.items()}
+    if multiplicity is None:
+        # Consensus spin rule from the system data (high-spin for a partially
+        # filled d shell, parity otherwise); callers that need an explicit
+        # value pass it, but the header check still verifies the rule.
+        n_valence = sum(int(chemistry[sym]["valence"]) * int(cnt)
+                        for sym, cnt in composition.items())
+        multiplicity = consensus.multiplicity_for(
+            int(n_atoms), n_valence=n_valence,
+            formula_size=sum(composition.values()), charge=int(charge or 0),
+            multiplicity=0, composition=composition, chemistry=chemistry)
+    multiplicity = int(multiplicity)
 
     # --- v30.1: the template is the geometry, and the base is its anchor ---
     draw_points = None

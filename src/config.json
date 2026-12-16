@@ -35,7 +35,7 @@
   },
   "multiplicity": {
     "value": 0,
-    "help": "Multiplicity (2S+1); 0 - do not set, CP2K picks it from electron parity."
+    "help": "Legacy field, ignored for template blocks: the consensus rule derives multiplicity 2S+1 from the composition, chemistry, charge and n (high-spin for a partially filled d shell, electron parity otherwise)."
   },
   "port": {
     "value": 8000,

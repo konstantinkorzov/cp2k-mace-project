@@ -141,15 +141,19 @@ class TemplateService:
                 out[n] = out.get(n, 0) + 1
         return out
 
-    def task_cfg(self) -> dict:
+    def task_cfg(self, n_atoms: int | None = None) -> dict:
         """Physics a worker needs to run the draw (NOT part of the hash).
 
         The template carries only the offer; element, potential, charge,
         multiplicity, the consensus grid profile and E_iso come from the chain.
         The master re-checks the block against its own config, so this is
-        guidance for the worker, not a trust boundary.
+        guidance for the worker, not a trust boundary. When n_atoms is given,
+        `multiplicity` is the resolved consensus rule for that size, not the
+        raw config value.
         """
         out = dict(self.cp2k_profile())
+        if n_atoms is not None:
+            out["multiplicity"] = self._multiplicity(int(n_atoms))
         # The v30 task cfg carries the unit conversions the output parser
         # needs; without them a converged run fails to parse ('hartree_to_ev').
         out["hartree_to_ev"] = consensus.HARTREE_TO_EV
@@ -315,7 +319,7 @@ class TemplateService:
                 "owner": owner, "at": time.time()}
             self._reserved[size] = int(self._reserved.get(size, 0)) + 1
             return {"status": "ok", "template": template,
-                    "cfg": self.task_cfg()}
+                    "cfg": self.task_cfg(size)}
         return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
                 "reason": "no new structure of this size was drawn"}
 

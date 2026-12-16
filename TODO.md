@@ -28,10 +28,26 @@
    - [x] Tests: profile bounds/legacy compat, v3 hash/tamper, header rebuild,
      service issue/accept/block with a non-legacy profile, worker rejection and
      profile application, peer verification cfg.
-2. **Multiplicity / open-shell policy.** After the profile transport works,
-   decide a deterministic multiplicity rule for d-metals/oxides (Fe, CuO) or
-   allow it inside the validated profile without letting a master pick a
-   convenient excited state.
+2. **Multiplicity / open-shell policy.** [x] Implemented as a deterministic
+   consensus rule (`protocol/spin.py`): ionic valence configurations from
+   `elements.VALENCE_SHELLS`, oxidation states from `protocol/chemistry.py`,
+   Hund's rule (high-spin 3d, low-spin 4d/5d). A partially filled d shell
+   couples ferromagnetically: Fe n=3 -> 13, Fe2O3 n=5 -> 11, FeO -> 5,
+   CuO n=2 -> 2, CuO n=4 -> 3, MnO2 -> 4, NiO -> 3, Cr2O3 -> 7. Everything
+   else keeps the old electron-parity minimum spin (Cu2/Cu3/Cu4 = 1/2/1,
+   H2O/CO2/CH4/NaCl/MgO/Al2O3 = 1), so the live Cu chain verifies unchanged.
+   The template service sends the resolved value to the worker (`task_cfg`),
+   the master verifies CP2K with it, `write_block` derives it, and
+   `validate_header` checks it (and the electron-count bound; the old
+   `n_atoms + 1` bound was wrong for open-shell atoms). The config
+   `multiplicity` field is now legacy/ignored for template blocks; a master
+   cannot choose a convenient excited state. Test: `test/test_multiplicity_policy.py`.
+   CP2K 2024.3 smoke (120 s deadline, cp2k-mace-cpu-312): input renders
+   `MULTIPLICITY 13` / `11`; Fe2O3 n=5 projects ~527 s from the first five
+   steps (plausible within 2700 s), Fe n=3 projects ~12550 s (the SCF guard
+   cancels the rung early - the high-spin trimer needs more tuning or a
+   longer run; the CCSD(T) ground state of Fe3 is 13A'). Validation on the
+   full 2700 s deadline is still open (item 4).
 3. **Smearing finalization.** Define how a smearing-prepared density is
    converted to a consensus-valid integer-occupation WFN (or make it a
    versioned profile explicitly allowed by consensus), then re-test CuO n=2.
