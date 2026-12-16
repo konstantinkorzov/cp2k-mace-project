@@ -68,8 +68,39 @@
     3D Cu3 never a flat symmetric triangle and includes genuinely 3D shapes.
     Statistics for Cu n=2..5 (24-30 seeds): cells med 12.0-14.5 A (max 16.0),
     bond median 2.62-2.65 A, p5 2.30 / p95 3.10 A.
-  - [ ] CP2K benchmark on n=2..5 2D/3D: cell, peak memory, SCF time, no new
-    non-convergence; compare with v7 scatter and v30 grown.
+  - [x] CP2K benchmark on n=2..5 2D/3D: cell, peak memory, SCF time, no new
+    non-convergence; compare with v7 scatter and v30 grown.  **Done**
+    (CP2K 2024.3, production profile, ENERGY, 4 SCF steps from atomic, one
+    thread, default cell padding 4 A / min 12 A; 5 representative cases,
+    peak memory from the CP2K end-of-run report):
+    v8 cells 12.0-15.0 A vs v7 scatter 13.5-24.0 A (v8/v7 ratio 1.4-5.6x
+    less volume); v30 grown 12.0-13.5 A.
+    Steady SCF step: v8 6.3-13.8 s vs v7 11.7-74.0 s (v7/v8 1.86-5.97x);
+    peak memory v8 1.6-3.0 GB vs v7 2.5-10.6 GB (1.54-4.28x);
+    v30 grown 6.3-12.2 s / 1.6-2.5 GB. v8 matches v30 on n=2,3,5 compact
+    and costs 1.66x more only on the stretched 2D Cu4 (15.0 vs 12.5 A).
+    Cost is set by the cubic cell grid, not n (cell 12 A: ~6.4 s/step
+    1.6 GB for n=2/3; 15 A: ~13.8 s/step 3.0 GB; 20 A: 32.8 s/5.8 GB;
+    24 A: 74 s/10.6 GB).  Full converged v8 pad6 runs (vacuum set, includes
+    forces/cubes): 17-26 min, 43-45 steps, 2.6-5.8 GB at cell 15-19 A.
+    Residual after 4 steps is 0.004-0.012 for all three samplers: no new
+    non-convergence introduced by v8 itself.  Table: doc/en|ru/MEASUREMENTS.md
+    section 8.
+- [ ] **SCF convergence robustness (found during the vacuum check/benchmark).**
+  Production OT DIIS 0.08 + FULL_SINGLE_INVERSE converges very slowly or
+  stalls on open-shell/near-degenerate Cu clusters: Cu4 compact 3D did not
+  reach EPS_SCF 1e-6 in 60 steps (residual 9e-5, SD phase, gap negative
+  -0.33 eV) and continuing from its WFN for 7 more steps still drifted
+  ~0.26 meV/step at residual 1.7e-4; Cu3 stretched 3D plateaued ~1.3e-3 with
+  ~0.1 eV energy jitter and was stopped at step 28; existing v7 chain:
+  Cu3 7/15 converged (median 77 steps), Cu4 3/16, Cu5 0/6. Tried and did
+  not fix it: ENERGY_GAP 0.01/0.02/0.3/0.5, STEPSIZE 0.15, FULL_ALL,
+  BROYDEN, CG+2PNT, SAFER_DIIS .FALSE., SCALAPACK vs ELPA (identical
+  trajectory; ELPA warning is harmless), diagonalization+Broyden+smearing
+  (unstable energy swings). This is not v8-specific, but it blocks cheap
+  worker runs and the full converged-time benchmark; needs a separate SCF
+  strategy (e.g. smearing with a stable mixer, better preconditioner/restart
+  policy, or acceptance of an energy-based criterion) before v8 dispatch.
   - [x] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with
     the old draw); header/profile unchanged or explicitly versioned; update
     FORMAT/consensus/threat docs; all nodes update together.  **Landed**:

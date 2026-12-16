@@ -152,3 +152,43 @@ DIIS convergence limits (the v7 chain shows the same: Cu3 7/15 converged
 median 77 steps, Cu4 3/16, Cu5 0/6), not a v8 geometry effect. Memory at
 cell 15-19 A is ~2.6-5.8 GB per CP2K process; the converged pad6 runs took
 17-26 min single-thread (43-45 steps), pads 3/4/5 from WFN 25-190 s.
+
+---
+
+## 8. GEOM_VERSION 8 vs v7 scatter vs v30 grown: CP2K benchmark (2026-12-16)
+
+Setup: CP2K 2024.3, production profile (400 Ry, PBE-D3(BJ), WAVELET/NONE),
+`RUN_TYPE ENERGY`, `MAX_SCF 4` from the atomic guess, one thread, default
+cell (padding 4 A, min 12 A), default ELPA. Time is the median of SCF steps
+2-4 (steady state); memory is the CP2K end-of-run "Estimated peak process
+memory"; residual is after step 4.
+
+| case | version | cell (A) | diam (A) | step (s) | peak mem (MB) | 4-step wall (s) | residual-4 |
+|---|---|---|---|---|---|---|---|
+| 3d n=2 compact | v8 | 12.0 | 2.26 | 6.30 | 1607 | 29.7 | 0.00660 |
+| | v7 | 13.5 | 5.01 | 11.70 | 2478 | 53.7 | 0.00735 |
+| | v30 | 12.0 | 2.05 | 6.40 | 1606 | 29.5 | 0.00489 |
+| 2d n=2 stretched | v8 | 12.0 | 3.16 | 6.40 | 1606 | 29.8 | 0.0107 |
+| | v7 | 13.5 | 5.01 | 12.00 | 2478 | 55.2 | 0.00666 |
+| | v30 | 12.0 | 2.08 | 6.30 | 1607 | 30.4 | 0.0120 |
+| 2d n=3 compact | v8 | 12.0 | 2.96 | 6.50 | 1608 | 30.1 | 0.00864 |
+| | v7 | 15.5 | 7.27 | 14.20 | 2976 | 65.2 | 0.00475 |
+| | v30 | 12.0 | 2.46 | 6.50 | 1608 | 30.3 | 0.0128 |
+| 2d n=4 stretched | v8 | 15.0 | 6.85 | 13.80 | 2976 | 64.4 | 0.00744 |
+| | v7 | 20.0 | 11.50 | 32.80 | 5759 | 149.9 | 0.00572 |
+| | v30 | 12.5 | 4.07 | 8.30 | 1881 | 39.0 | 0.00819 |
+| 2d n=5 compact | v8 | 13.5 | 5.31 | 12.40 | 2481 | 55.9 | 0.00682 |
+| | v7 | 24.0 | 15.85 | 74.00 | 10609 | 334.5 | 0.00374 |
+| | v30 | 13.5 | 5.35 | 12.20 | 2481 | 59.9 | 0.00986 |
+
+v7/v8 ratios: cell volume 1.42x (n=2), 2.16x (n=3), 2.37x (n=4 stretched),
+5.62x (n=5); steady step 1.86-5.97x; peak memory 1.54-4.28x. The step cost
+is set by the cubic cell grid, not by n: cell 12 A ~6.4 s/step / 1.6 GB for
+n=2/3; 15 A ~13.8 s / 3.0 GB; 20 A 32.8 s / 5.8 GB; 24 A 74 s / 10.6 GB.
+v8 matches v30 grown on n=2,3,5 compact (same cells) and costs 1.66x more
+only on the stretched 2D Cu4 (15.0 vs 12.5 A). Full converged v8 pad6 runs
+from the vacuum set (ENERGY_FORCE, includes forces/cubes): 17-26 min, 43-45
+steps, 2.6-5.8 GB at cell 15-19 A. Residual after four steps is similar
+for all three samplers (0.004-0.012), so v8 introduces no new SCF
+non-convergence; the slow OT convergence on open-shell Cu clusters is the
+same production issue seen in the v7 chain (see TODO).
