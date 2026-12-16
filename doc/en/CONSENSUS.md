@@ -36,18 +36,23 @@ and both 7 and 8 are accepted by peers.
 Canonical JSON fields:
 
     version, system, composition, dim, n_atoms, nonce, base_id,
-    worker_address, template_hash
-    [+ geom_version for version 2 (GEOM_VERSION 8)]
+    worker_address, geom_version, cp2k_params, template_hash
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; version 1
-  (geom_version 7) has the fields above, version 2 (geom_version 8) adds
-  `geom_version: 8` to the body and the hash. A node chooses what it issues
-  with `template_geometry_version` (default 7); accepting both versions is
-  consensus, so a node running 7 verifies a v8 block and vice versa.
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; in the v30.2
+  fork there is one template format (`version: 3`): `geom_version` (7 or 8)
+  and the full `cp2k_params` profile are always in the body and the hash.
+  Old v1/v2 formats and old chains are not supported. A node chooses the
+  geometry generator and profile with `template_geometry_version` and
+  `cp2k_profile`; both 7 and 8 are accepted by peers.
 - `seed = int(sha256("cp2k-template-seed-v1\0" + template_hash bytes))`.
 - `base_id` is a block id of this chain: the block the work is ordered against
   (the head at issue time is the normal choice).
 - `worker_address` receives the fixed worker reward.
+- `cp2k_params` must pass `consensus.profile_valid`: the Hamiltonian and cell
+  rules are fixed; cutoff 400..800, rel_cutoff 50..100, eps_default <= 1e-10,
+  eps_scf <= 1e-5, box_padding 4..12, min_cell_size 12..24 and whitelisted OT
+  keys are bounded. The block header carries the exact profile; peers recompute
+  with it.
 - There is no signature: anyone may issue a template and anyone may submit the
   result it produced. Address, base and draw parameters are part of the hash and
   therefore of the geometry seed.

@@ -66,8 +66,9 @@ Each invariant has an owner module and a check; a violation is a finding.
    telemetry (log only). Owner: `master.acceptance`, `master.verification`.
 2. **Geometry is issued, not chosen.** The master builds coordinates from
    the template draw (`template_hash` -> seed -> geometry/species); the worker must
-   return them unchanged (tolerance 1e-6). The generator version is bound by
-   `geom_version` in the header and, for v8, in the version 2 template hash.
+   return them unchanged (tolerance 1e-6). The generator version and the CP2K
+   profile are bound in the template hash and the header (`geom_version`,
+   `cp2k_params`).
    Owner: `protocol.geometry` (dispatching to `geometry_v301` / `geometry_v8`),
    `master.templates`, `chain.verify`.
 3. **A block is written before a frame, and a blob is "used" only by an accepted

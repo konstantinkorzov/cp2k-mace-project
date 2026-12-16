@@ -71,13 +71,13 @@ CPU воркера и его награда.
 
 ```
 { version, system, composition, dim, n_atoms, nonce, base_id,
-  worker_address, template_hash, [geom_version в версии 2] }
+  worker_address, geom_version, cp2k_params, template_hash }
 ```
 
-`template_hash` покрывает все остальные поля. Шаблоны версии 1
-(geom_version 7) используют scatter-draw v30.1; шаблоны версии 2
-(geom_version 8) добавляют `geom_version: 8` в тело/хеш и компактный
-ограниченный draw. Генератор шаблонного блока выбирается по `geom_version`
+`template_hash` покрывает все остальные поля. В форке v30.2 один формат
+шаблона (версия 3): `geom_version` (7 или 8) и полный профиль `cp2k_params`
+всегда входят в тело и хеш; старые форматы v1/v2 не поддерживаются.
+Генератор шаблонного блока выбирается по `geom_version`
 заголовка. Геометрия — детерминированный
 draw из seed, выведенного из `template_hash`; смена адреса выплаты, base или
 любого параметра draw меняет хеш и структуру. Шаблон может выдать любой и

@@ -29,12 +29,16 @@ consensus, old blocks/chains need no support. Order of work:
    - Multiplicity stays the deterministic consensus rule (Fe3 -> 13,
      Fe2O3 -> 11); no choosing a convenient excited state.
 2. **Protocol fork from genesis (after the matrix result).**
-   - `consensus.CP2K_PROFILE["eps_scf"] = 1e-5` and `profile_valid` upper
-     bound `eps_scf <= 1e-5`; genesis changes -> new chain identity.
-   - No old block/chain support: remove legacy profile (`profile_legacy`,
-     `profile_mismatch` exact path), old v1/v2 template branches and
-     compatibility fallbacks; one path only: CP2K profile inside template
-     hash + block header, validated by `profile_valid`.
+   - [x] Core fork landed in `dc02e47` (2026-12-16): `eps_scf = 1e-5` in
+     `CP2K_PROFILE` and `profile_valid`; `PROTOCOL_VERSION = "v30.2"`; one
+     template format (v3 with profile+geom_version), old v1/v2 formats,
+     `profile_legacy`/`profile_mismatch` and old-block rebuild branches
+     removed; `write_block` requires the profile; docs/README/FORMAT/
+     PROTOCOL_CHANGELOG updated; check_project --no-cp2k PASS=88.
+   - [ ] Remaining fork work: SMEAR final solver decision from the matrix;
+     owner decision on `template_geometry_version` (recommend 8 for the new
+     chain); archive the old `results/<system>` chain and start the new
+     genesis; check `src/config.json` cp2k_profile entry/panel help; deploy.
    - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
      charge/multiplicity = consensus; numerical profile (cutoff 400..800,
      rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,
@@ -65,14 +69,13 @@ consensus, old blocks/chains need no support. Order of work:
    block header carries the exact profile.
    - [x] `consensus.profile_valid(params)`: typed whitelist + quality floor and
      cost caps: fixed functional/basis/potential/D3/cell formula, cutoff >= 400
-     (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10, eps_scf <= 1e-6,
+     (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10, eps_scf <= 1e-5,
      box_padding >= 4 (<= 12), min_cell_size >= 12 (<= 24), allowed OT
-     minimizer/preconditioner/linesearch/energy_gap; legacy exact
-     `CP2K_PROFILE` stays valid for old blocks; `profile_mismatch` stays for
-     compatibility.
-   - [x] Template v3: `cp2k_params` (and `geom_version` 7/8) inside the template
-     body and hash; `template_shape_problems` validates the profile; the header
-     rebuilds v3 by its hash so old v1/v2 blocks still verify.
+     minimizer/preconditioner/linesearch/energy_gap. (v30.2 fork: legacy
+     exact profile / `profile_mismatch` removed.)
+   - [x] Template v3 (the only format in v30.2): `cp2k_params` and `geom_version`
+     (7/8) inside the template body and hash; `template_shape_problems`
+     validates the profile; `template_from_header` rebuilds it from the header.
    - [x] Master: picks `cfg["cp2k_profile"]` (default legacy profile), issues v3
      templates, verifies results with the template profile and writes that
      exact `cp2k_params` into the block header; peers validate

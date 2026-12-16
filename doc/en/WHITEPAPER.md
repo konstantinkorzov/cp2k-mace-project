@@ -73,13 +73,14 @@ A **template** is an unsigned offer:
 
 ```
 { version, system, composition, dim, n_atoms, nonce, base_id,
-  worker_address, template_hash, [geom_version in version 2] }
+  worker_address, geom_version, cp2k_params, template_hash }
 ```
 
-`template_hash` covers all other fields. Version 1 templates (geom_version 7)
-use the v30.1 scatter draw; version 2 templates (geom_version 8) add
-`geom_version: 8` to the body/hash and use the compact bounded draw. The
-generator of a template block is selected by the header's `geom_version`. The geometry is the deterministic
+`template_hash` covers all other fields. In the v30.2 fork there is one
+template format (version 3): `geom_version` (7 or 8) and the complete
+`cp2k_params` profile are always in the body/hash; old v1/v2 formats are not
+supported. The generator of a template block is selected by the header's
+`geom_version`. The geometry is the deterministic
 draw of a seed derived from `template_hash`; changing the payout address, the
 base or any parameter of the draw changes the hash and the structure. Because
 anyone may issue a template and anyone may submit its result, the master does
