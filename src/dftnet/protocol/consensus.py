@@ -82,7 +82,7 @@ BLOCK_VERSION = 30
 # The protocol as a whole: the v30 block format plus the template rules
 # (mandatory template fields from block 2 on, the v30.1 sampler, geom_version 7).
 # Shown by the panel and served by /chain/height so two nodes can compare.
-PROTOCOL_VERSION = "v30.1"
+PROTOCOL_VERSION = "v30.2"
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not
@@ -327,7 +327,13 @@ CP2K_PROFILE = {
     "cutoff": 400,
     "rel_cutoff": 50,
     "eps_default": 1.0e-10,
-    "eps_scf": 1.0e-6,
+    # v30.2 fork: the consensus convergence floor is 1e-5 (was 1e-6). The
+    # 1e-6 floor was unreachable for an open-shell degenerate cluster (CuO
+    # n=2 plateaus at ~4-9e-6); measured energy difference between 1e-6 and
+    # 1e-5 residuals is sub-meV, far below the peer tolerance (0.02 eV). The
+    # whole chain was forked from the genesis; old 1e-6 blocks are not
+    # supported.
+    "eps_scf": 1.0e-5,
     "max_scf": 200,
     # Vacuum: 4 A per side, and a 12 A floor. A 20 A floor cost 4.6x more
     # per SCF step on a 5-atom cluster with the same numbers (v22).
@@ -389,7 +395,7 @@ PROFILE_RANGES = {
     "cutoff": (int, 400, 800, True),
     "rel_cutoff": (int, 50, 100, True),
     "eps_default": (float, 0.0, 1.0e-10, False),
-    "eps_scf": (float, 0.0, 1.0e-6, False),
+    "eps_scf": (float, 0.0, 1.0e-5, False),
     "max_scf": (int, 1, 2000, True),
     "box_padding": (float, 4.0, 12.0, True),
     "min_cell_size": (float, 12.0, 24.0, True),
@@ -403,11 +409,13 @@ PROFILE_ALLOWED = frozenset(PROFILE_REQUIRED) | frozenset(PROFILE_OPTIONAL)
 def profile_valid(params) -> list[str]:
     """Why a CP2K profile is outside the consensus envelope ([] is valid).
 
-    Legacy blocks carry exactly ``CP2K_PROFILE`` and pass (all values are on
-    the floor). New v3 blocks may raise quality or change solver path, never
-    lower the grid/tolerance or change the functional/cell rules. Types are
-    part of the canonical representation: ``400.0`` and ``400`` are different
-    headers and different block ids, so only the legacy type is accepted.
+    Every block in the v30.2 fork carries a complete CP2K profile in its
+    template hash and header. The consensus fixes the Hamiltonian and the
+    quality floor (cutoff >= 400, rel_cutoff >= 50, eps_default <= 1e-10,
+    eps_scf <= 1e-5, vacuum/cell formula, PBE-D3(BJ)); the master may raise
+    quality or change the solver path inside these bounds. Types are part of
+    the canonical representation: ``400.0`` and ``400`` are different headers
+    and different block ids.
     """
     if not isinstance(params, dict) or not params:
         return ["cp2k_params is not a non-empty object"]
@@ -446,40 +454,6 @@ def profile_valid(params) -> list[str]:
         val = params[key]
         if not isinstance(val, str) or val not in choices:
             bad.append(f"{key}: {val!r} is not one of {choices}")
-    return bad
-
-
-def profile_legacy(params) -> bool:
-    """Is this exactly the old fixed network profile?"""
-    return (isinstance(params, dict)
-            and set(params) == set(CP2K_PROFILE)
-            and all(type(params[k]) is type(CP2K_PROFILE[k])
-                    and params[k] == CP2K_PROFILE[k] for k in PROFILE_KEYS))
-
-
-def profile_mismatch(params) -> list[str]:
-    """
-    Which profile keys differ from the network (empty - the block is ours).
-
-    Both value AND type are compared: `400.0` instead of `400` is the same
-    number but different JSON bytes, hence a different `block_id` for the same
-    block. One profile - one canonical representation.
-    """
-    if not isinstance(params, dict):
-        return ["cp2k_params is not an object"]
-    bad = []
-    extra = sorted(set(params) - set(PROFILE_KEYS))
-    if extra:
-        # The header must be canonical: otherwise arbitrary keys can be dragged
-        # into block_id and produce "one computation - two block_ids"
-        # (audit 7, L2).
-        bad.append(f"extra profile keys: {', '.join(extra)}")
-    for key in PROFILE_KEYS:
-        want = CP2K_PROFILE[key]
-        if key not in params:
-            bad.append(f"{key}: missing")
-        elif type(params[key]) is not type(want) or params[key] != want:
-            bad.append(f"{key}: {params[key]!r} != {want!r}")
     return bad
 
 

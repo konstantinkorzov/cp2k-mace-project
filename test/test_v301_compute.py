@@ -119,7 +119,7 @@ def main():
 
     def stuck_conv(task, cfg, logger, cancel=None, **kw):
         for i in range(40):
-            logger.info(f"  | {i:4d}   {9.0e-5 + i * 1e-7:.3e}    "
+            logger.info(f"  | {i:4d}   {9.0e-4 + i * 1e-6:.3e}    "
                         f"-191.9689{i:03d}    -2.9e-06")
             if cancel is not None and cancel.is_set():
                 seen["conv_steps"] = i

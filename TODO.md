@@ -1,5 +1,62 @@
 # TODO
 
+## Fork plan and Fe3/Fe2O3 matrix (2026-12-16, owner decision)
+
+Owner decision: full protocol fork from the genesis, `eps_scf = 1e-5` in
+consensus, old blocks/chains need no support. Order of work:
+
+1. **Fe3/Fe2O3 validation matrix first (RUNNING 2026-12-16, cp2k-mace-cpu-312).**
+   Run Fe n=3 (mult 13) and Fe2O3 n=5 (mult 11) on the full 2700 s deadline
+   with `eps_scf=1e-5` and the current ladder (baseline OT DIIS, FULL_ALL,
+   smear_prepare/smear_finalize, CG/FULL_ALL, consensus polish); records go
+   to `/tmp/fe_matrix/<system>/scf_stats.jsonl` and `summary.json` in the
+   test container. Logs `/tmp/fe_matrix_Fe.log`, `/tmp/fe_matrix_Fe2O3.log`.
+   - Fe2O3 early projection was ~527 s, so it should fit 2700 s; confirm the
+     3-step consensus check.
+   - Fe3 early projection was ~12550 s at eps 1e-6 with the atomic guess;
+     check whether FULL_ALL/CG/smearing preparation and eps_scf=1e-5 rescue
+     it within 2700 s. If integer OT still cannot converge because of the
+     partially filled d manifold, implement a **validated SMEAR final solver**
+     in the new fork:
+     * bounded low temperature (<= 300-500 K, not the 3000 K prep value),
+       `FIXED_MAGNETIC_MOMENT = multiplicity - 1`, mixer whitelist + bounds,
+       bounded `ADDED_MOS`;
+     * the master and peers verify the WFN with the exact SMEAR profile in
+       `RESTART_VERIFY_SCF=3` steps; the WFN column check must accept
+       `n_occ + ADDED_MOS` columns for a SMEAR profile;
+     * fix the energy convention (CP2K total energy including the small
+       smearing term) in FORMAT/CONSENSUS and document it for MACE.
+   - Multiplicity stays the deterministic consensus rule (Fe3 -> 13,
+     Fe2O3 -> 11); no choosing a convenient excited state.
+2. **Protocol fork from genesis (after the matrix result).**
+   - `consensus.CP2K_PROFILE["eps_scf"] = 1e-5` and `profile_valid` upper
+     bound `eps_scf <= 1e-5`; genesis changes -> new chain identity.
+   - No old block/chain support: remove legacy profile (`profile_legacy`,
+     `profile_mismatch` exact path), old v1/v2 template branches and
+     compatibility fallbacks; one path only: CP2K profile inside template
+     hash + block header, validated by `profile_valid`.
+   - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
+     charge/multiplicity = consensus; numerical profile (cutoff 400..800,
+     rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,
+     box_padding 4..12, min_cell_size 12..24, max_scf cap, OT keys or the
+     validated SMEAR solver) chosen by the master and bound in the template;
+     worker accepts or rejects locally before CP2K (local limits, deadline),
+     never silently overrides; master verifies with the exact profile; peers
+     validate `profile_valid(header.cp2k_params)` and recompute with it.
+     Cost caps keep peer verification bounded (no cutoff 2000 / 50 A cell).
+   - Bump `PROTOCOL_VERSION` and add a `PROTOCOL_CHANGELOG` entry; archive
+     the old `results/<system>` chain; reset the chain from a new genesis;
+     update `src/config.json` (cp2k_profile), docs en/ru, panel help, tests.
+   - Decide (owner) the geometry generator for the fork: recommend
+     `template_geometry_version = 8` (compact v8 sampler) instead of 7,
+     since the old chain is dropped anyway; record the decision in config and
+     FORMAT.
+   - Tests for the fork must cover: new genesis id with eps 1e-5; old block
+     with eps 1e-6 rejected / not supported; profile hash tamper; profile
+     bounds incl. eps_scf 1e-5 accepted and 1e-4 rejected; worker local
+     reject; master verification with a non-default profile; peer check of a
+     non-default profile; SMEAR profile bounds/columns/verification if added.
+
 ## Priority plan (2026-12-16, active)
 
 1. **Flexible CP2K profile v3 (ACTIVE).** The consensus keeps the physics

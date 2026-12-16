@@ -72,22 +72,22 @@ The template block (every block after the genesis) is described by its header:
 besides the common fields it carries `template_hash`, `base` and
 `worker_address`. `template_from_header(header)` rebuilds the canonical template
 body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
-`worker_address`) and its `template_hash` must equal the header field.
-Version 2 templates (GEOM_VERSION 8) add `geom_version: 8` to the body and to
-the hash; version 1 templates (geom_version 7) keep the fields and bytes above
-unchanged. Version 3 templates carry `geom_version` (7 or 8) and the complete
-`cp2k_params` profile inside the template body and hash. `template_from_header`
-rebuilds a v3 body from the header's `cp2k_params`/`geom_version` when its hash
-matches; otherwise the old v1/v2 body is rebuilt, so old blocks still verify.
+`worker_address`, `geom_version`, `cp2k_params`) and its `template_hash` must
+equal the header field. In the v30.2 fork there is ONE template format
+(`version: 3`): `geom_version` (7 or 8) and the complete `cp2k_params` profile
+are inside the template body and hash. Old v1/v2 template formats and old
+chains are not supported.
+
 The consensus accepts any `cp2k_params` that passes `consensus.profile_valid`:
 the functional (PBE-D3(BJ)), basis/potential, cell formula and D3 data are
 fixed; cutoff >= 400 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
-eps_scf <= 1e-6, box_padding >= 4 (<= 12), min_cell_size >= 12 (<= 24), OT
-minimizer/preconditioner/linesearch/energy_gap are bounded/whitelisted. The
-master chooses `cfg["cp2k_profile"]` (default legacy profile) and issues v3
-templates; a worker may reject a profile locally before CP2K (worker.json
-limits/env); the master verifies from the WFN with the same profile and writes
-the exact header `cp2k_params`; peers recompute with that header profile. The
+eps_scf <= 1e-5 (the v30.2 fork floor; was 1e-6), box_padding >= 4 (<= 12),
+min_cell_size >= 12 (<= 24), OT minimizer/preconditioner/linesearch/energy_gap
+are bounded/whitelisted. The master chooses `cfg["cp2k_profile"]` (default
+`CP2K_PROFILE`) and issues the templates; a worker may reject a profile locally
+before CP2K (worker.json limits/env); the master verifies from the WFN with the
+same profile and writes the exact header `cp2k_params`; peers validate
+`profile_valid(header.cp2k_params)` and recompute with that header profile. The
 draw is
 `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)` with
 the species from the composition; coordinates are canonicalised to 1e-3 A. The

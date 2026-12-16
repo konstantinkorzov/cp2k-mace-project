@@ -63,18 +63,23 @@ def make(profile=PROFILE, geom_version=7, **kw):
 
 def profile_tests():
     print("--- consensus profile envelope ---")
-    check("the legacy fixed profile is valid",
+    check("the consensus floor profile is valid",
           consensus.profile_valid(dict(consensus.CP2K_PROFILE)) == []
-          and consensus.profile_legacy(dict(consensus.CP2K_PROFILE)))
+          and consensus.CP2K_PROFILE["eps_scf"] == 1e-5)
     check("a tighter/more expensive profile is valid",
           consensus.profile_valid(PROFILE) == [],
           consensus.profile_valid(PROFILE))
     bad = dict(consensus.CP2K_PROFILE, cutoff=300)
     check("cutoff below the floor is refused",
           any("cutoff" in x for x in consensus.profile_valid(bad)))
-    bad = dict(consensus.CP2K_PROFILE, eps_scf=1e-5)
-    check("looser eps_scf is refused",
+    bad = dict(consensus.CP2K_PROFILE, eps_scf=1e-4)
+    check("eps_scf above the 1e-5 fork floor is refused",
           any("eps_scf" in x for x in consensus.profile_valid(bad)))
+    check("eps_scf 1e-5 is accepted and 1e-6 (tighter) stays valid",
+          consensus.profile_valid(dict(consensus.CP2K_PROFILE,
+                                       eps_scf=1e-5)) == []
+          and consensus.profile_valid(dict(consensus.CP2K_PROFILE,
+                                           eps_scf=1e-6)) == [])
     bad = dict(consensus.CP2K_PROFILE, eps_default=1e-8)
     check("looser eps_default is refused",
           any("eps_default" in x for x in consensus.profile_valid(bad)))
@@ -108,7 +113,7 @@ def template_tests():
     print("--- template v3 ---")
     t = make()
     check("v3 carries the profile and geom_version and is valid",
-          t["version"] == tpl.TEMPLATE_VERSION_PROFILE
+          t["version"] == tpl.TEMPLATE_VERSION
           and t["cp2k_params"] == PROFILE and t["geom_version"] == 7
           and tpl.template_shape_problems(t) == [],
           tpl.template_shape_problems(t))
@@ -138,18 +143,20 @@ def template_tests():
     check("a v3 template is rebuilt from the header by its hash",
           back["version"] == 3 and back["cp2k_params"] == PROFILE
           and tpl.template_hash_of(back) == t["template_hash"])
-    old = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
-                            n_atoms=2, nonce=7, base_id=BASE,
-                            worker_address=WORKER)
+    print("--- old v1/v2 templates are not supported by the fork ---")
+    old_body = {"version": 1, "system": "Cu", "composition": {"Cu": 1},
+                "dim": 3, "n_atoms": 2, "nonce": 7, "base_id": BASE,
+                "worker_address": WORKER}
+    old_body["template_hash"] = tpl.template_hash_of(old_body)
+    check("a v1 template without geom_version/cp2k_params is refused",
+          bool(tpl.template_shape_problems(old_body)))
     header1 = {"system": "Cu", "composition": {"Cu": 1}, "dim": 3,
                "n_atoms": 2, "nonce": 7, "base": BASE,
                "worker_address": WORKER, "geom_version": 7,
-               "cp2k_params": dict(consensus.CP2K_PROFILE),
-               "template_hash": old["template_hash"]}
+               "template_hash": old_body["template_hash"]}
     back1 = tpl.template_from_header(header1)
-    check("a legacy v1 template is still rebuilt unchanged",
-          back1["version"] == 1 and "cp2k_params" not in back1
-          and tpl.template_hash_of(back1) == old["template_hash"])
+    check("a header without cp2k_params is not a valid template",
+          bool(tpl.template_shape_problems(back1)))
 
 
 def block_tests(tmp):

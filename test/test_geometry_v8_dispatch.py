@@ -90,34 +90,35 @@ def incoming_state(d: str, tag: str) -> str:
 def main():
     tmp = tempfile.mkdtemp(prefix="v8dispatch-")
     try:
-        print("--- 1. template v2 carries geom_version, v1 stays byte-compatible ---")
+        print("--- 1. one template format with geom_version 7/8 and profile ---")
         check("consensus accepts template geom versions 7 and 8",
               consensus.TEMPLATE_GEOMETRY_VERSIONS == (7, 8))
         t7 = make_template()
         t7b = make_template(7)
         t8 = make_template(8)
-        check("default template is version 1 without geom_version",
-              t7["version"] == 1 and "geom_version" not in t7)
+        check("default template is version 3 with geom_version 7",
+              t7["version"] == 3 and t7["geom_version"] == 7
+              and isinstance(t7.get("cp2k_params"), dict))
         check("explicit 7 equals the default template",
               t7 == t7b and t7["template_hash"] == t7b["template_hash"])
-        check("v8 template is version 2 with geom_version 8",
-              t8["version"] == tpl.TEMPLATE_VERSION_V8
+        check("v8 template keeps version 3 with geom_version 8",
+              t8["version"] == tpl.TEMPLATE_VERSION
               and t8["geom_version"] == 8)
-        check("v8 template fields include geom_version",
-              set(t8) == tpl.TEMPLATE_FIELDS_V8)
+        check("every template carries the full profile field set",
+              set(t8) == tpl.TEMPLATE_FIELDS)
         check("v8 template hash differs from v7", t8["template_hash"] != t7["template_hash"])
         check("both templates pass the shape check",
               tpl.template_shape_problems(t7) == []
               and tpl.template_shape_problems(t8) == [],
               (tpl.template_shape_problems(t7)[:1], tpl.template_shape_problems(t8)[:1]))
-        bad = dict(t8, geom_version=7)
+        bad = dict(t8, geom_version=9)
         bad["template_hash"] = tpl.template_hash_of(bad)
-        check("a v2 template with geom_version 7 is refused",
+        check("an unsupported geom_version is refused",
               bool(tpl.template_shape_problems(bad)))
         missing = dict(t8)
         missing.pop("geom_version")
         missing["template_hash"] = tpl.template_hash_of(missing)
-        check("a v2 template without geom_version is refused",
+        check("a template without geom_version is refused",
               bool(tpl.template_shape_problems(missing)))
         try:
             make_template(9)
@@ -132,11 +133,13 @@ def main():
                    "composition": t8["composition"], "dim": t8["dim"],
                    "n_atoms": t8["n_atoms"], "nonce": t8["nonce"],
                    "base": t8["base_id"], "worker_address": t8["worker_address"],
+                   "cp2k_params": dict(t8["cp2k_params"]),
                    "template_hash": t8["template_hash"]}
         header7 = {"geom_version": 7, "system": t7["system"],
                    "composition": t7["composition"], "dim": t7["dim"],
                    "n_atoms": t7["n_atoms"], "nonce": t7["nonce"],
                    "base": t7["base_id"], "worker_address": t7["worker_address"],
+                   "cp2k_params": dict(t7["cp2k_params"]),
                    "template_hash": t7["template_hash"]}
         check("template_from_header round-trips the v8 template",
               tpl.template_from_header(header8) == t8)

@@ -124,8 +124,8 @@ def d3():
           and profile.get("dftd3_r_cutoff") == 15.0,
           {k: v for k, v in profile.items() if k.startswith("dftd3")})
     check("v26: a different damping is a different profile",
-          bool(consensus.profile_mismatch(dict(profile, dftd3_type="DFTD3"))),
-          consensus.profile_mismatch(dict(profile, dftd3_type="DFTD3"))[:2])
+          bool(consensus.profile_valid(dict(profile, dftd3_type="DFTD3"))),
+          consensus.profile_valid(dict(profile, dftd3_type="DFTD3"))[:2])
     cfg = {"element": "Cu", "composition": {"Cu": 1}, "charge": 0,
            "multiplicity": 1, "potential": cp2k_input.get_potential("Cu"),
            "atom_diameter": 2.56}
