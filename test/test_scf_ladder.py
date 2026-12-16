@@ -133,6 +133,32 @@ def main():
     check("an external cancel is terminal",
           not sl.clear_recoverable_cancel(ev3) and ev3.is_set())
 
+    print("--- projection after a ladder reset does not double count time ---")
+    from dftnet.worker.template_compute import _StallWatch
+
+    class Quiet:
+        def __init__(self):
+            self.warns = []
+
+        def info(self, *a, **k):
+            pass
+
+        def warning(self, message, *a, **k):
+            self.warns.append(str(message))
+
+    ev4 = threading.Event()
+    quiet = Quiet()
+    watch = _StallWatch(quiet, ev4, eps_scf=1e-6, deadline_sec=1000.0,
+                        estimate_steps=5)
+    watch._run_started = time.monotonic() - 400.0
+    watch.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        watch.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.1
+    check("the projection compares total time against the full deadline",
+          not ev4.is_set() and not quiet.warns, quiet.warns)
+
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")
     stats = os.path.join(tmp, "stats.jsonl")

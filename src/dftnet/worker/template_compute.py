@@ -187,21 +187,22 @@ class _StallWatch:
         remaining = math.log(self._eps / conv) / rate
         if remaining < 0:
             remaining = 0.0
-        projected = self._total_step_time + (
-            remaining + SCF_POST_CHECK_STEPS) * avg_step
-        elapsed = max(0.0, time.monotonic() - self._run_started)
-        deadline_left = max(0.0, self._deadline - elapsed)
+        left_steps = (remaining + SCF_POST_CHECK_STEPS) * avg_step
+        elapsed = max(max(0.0, time.monotonic() - self._run_started),
+                      self._total_step_time)
+        projected = elapsed + left_steps
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
             f"estimated {projected:.0f} s of the "
-            f"{deadline_left:.0f} s deadline left")
-        if projected > deadline_left:
+            f"{self._deadline:.0f} s deadline")
+        if projected > self._deadline:
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
-                f"{deadline_left:.0f} s: conv {conv:.2e} -> "
+                f"{self._deadline:.0f} s: conv {conv:.2e} -> "
                 f"{self._eps:.1e}, {remaining:.0f} more steps at "
-                f"{avg_step:.1f} s/step) - cancelling the run")
+                f"{avg_step:.1f} s/step, {elapsed:.0f} s already spent) - "
+                f"cancelling the run")
             setattr(self._cancel, "reason", "estimate")
             self._cancel.set()
 
