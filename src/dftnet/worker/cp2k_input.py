@@ -379,17 +379,22 @@ def _scf_solver_block(cfg: dict, n_atoms: int = 1) -> str:
         # an open-shell cluster (CuO n=2 printed |spin| = 3.0 muB instead of
         # 1.0 and the total energy swung by several Ha between steps).
         mult = int(cfg.get("multiplicity") or 0)
-        fixed_mag = (f"        FIXED_MAGNETIC_MOMENT {mult - 1}\n"
-                     if mult > 0 and cfg.get("smear_fixed_moment", True)
-                     else "")
+        # -1 is CP2K's special value: keep the integer number of spin-up and
+        # spin-down electrons (from MULTIPLICITY) while the occupations inside
+        # each spin channel smear. An explicit number (mult - 1) lets the two
+        # spin counts drift fractionally and made the open-shell SCF swing.
+        fixed_mag = ("        FIXED_MAGNETIC_MOMENT -1\n"
+                     if mult > 0 else "")
         mix_method = _keyword(cfg, "mix_method").upper() or "BROYDEN_MIXING"
         if mix_method not in ("BROYDEN_MIXING", "DIRECT_P_MIXING",
-                              "PULAY_MIXING", "KERKER_MIXING", "NONE"):
+                              "PULAY_MIXING", "KERKER_MIXING"):
             raise ValueError(f"mix_method: unsupported value {mix_method!r}")
         mix_extra = ""
         if mix_method in ("BROYDEN_MIXING", "PULAY_MIXING"):
             mix_extra = (f"        BETA {beta:g}\n"
                          f"        NBROYDEN {nbroyden}\n")
+        elif mix_method == "KERKER_MIXING":
+            mix_extra = f"        BETA {beta:g}\n"
         return (
             f"      ADDED_MOS {added}\n"
             "      &DIAGONALIZATION\n"

@@ -76,11 +76,17 @@ def main():
     solver = sl.consensus_solver_cfg({
         "ot_minimizer": "CG", "ot_preconditioner": "FULL_ALL",
         "ot_linesearch": "2PNT", "scf_solver": "SMEAR", "keep": 1})
-    check("consensus_solver_cfg restores the consensus solver keys",
-          solver["ot_minimizer"] == ci.CP2K_PARAMS["ot_minimizer"]
-          and solver["ot_preconditioner"] == ci.CP2K_PARAMS["ot_preconditioner"]
-          and solver["ot_linesearch"] == ci.CP2K_PARAMS["ot_linesearch"]
-          and solver["scf_solver"] == "OT" and solver["keep"] == 1, solver)
+    check("consensus_solver_cfg keeps the exact template profile solver",
+          solver["ot_minimizer"] == "CG"
+          and solver["ot_preconditioner"] == "FULL_ALL"
+          and solver["ot_linesearch"] == "2PNT"
+          and solver["scf_solver"] == "SMEAR" and solver["keep"] == 1, solver)
+    defaults = sl.consensus_solver_cfg({"keep": 1})
+    check("missing solver keys get the consensus defaults",
+          defaults["scf_solver"] == ci.CP2K_PARAMS["scf_solver"]
+          and defaults["ot_minimizer"] == ci.CP2K_PARAMS["ot_minimizer"]
+          and defaults["ot_preconditioner"]
+          == ci.CP2K_PARAMS["ot_preconditioner"], defaults)
 
     coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
     ot_text = ci.render_cp2k_input("p", coords, base, max_scf=10)
@@ -98,12 +104,12 @@ def main():
           and "&OT" not in smear_text, smear_text[:500])
     smear_mult = ci.render_cp2k_input(
         "p", coords, dict(base, scf_solver="SMEAR", multiplicity=2), max_scf=10)
-    check("the SMear block fixes the consensus magnetic moment (mult-1)",
-          "FIXED_MAGNETIC_MOMENT 1" in smear_mult, smear_mult[:500])
+    check("the SMear block keeps integer per-spin electron counts",
+          "FIXED_MAGNETIC_MOMENT -1" in smear_mult, smear_mult[:500])
     smear_singlet = ci.render_cp2k_input(
         "p", coords, dict(base, scf_solver="SMEAR", multiplicity=1), max_scf=10)
-    check("a singlet SMear fixes magnetic moment 0",
-          "FIXED_MAGNETIC_MOMENT 0" in smear_singlet, smear_singlet[:500])
+    check("a singlet SMear also keeps integer spin counts",
+          "FIXED_MAGNETIC_MOMENT -1" in smear_singlet, smear_singlet[:500])
     smear_direct = ci.render_cp2k_input(
         "p", coords, dict(base, scf_solver="SMEAR",
                           mix_method="DIRECT_P_MIXING", mix_alpha=0.05,
@@ -113,6 +119,14 @@ def main():
           and "ALPHA 0.05" in smear_direct
           and "ELECTRONIC_TEMPERATURE 3000" in smear_direct
           and "NBROYDEN" not in smear_direct, smear_direct[:700])
+    smear_kerker = ci.render_cp2k_input(
+        "p", coords, dict(base, scf_solver="SMEAR", multiplicity=2,
+                          mix_method="KERKER_MIXING", mix_alpha=0.1,
+                          mix_beta=1.5), max_scf=10)
+    check("Kerker smearing renders BETA and the fixed moment",
+          "METHOD KERKER_MIXING" in smear_kerker
+          and "BETA 1.5" in smear_kerker
+          and "FIXED_MAGNETIC_MOMENT -1" in smear_kerker, smear_kerker[:700])
     try:
         ci.render_cp2k_input("p", coords, dict(base, scf_solver="BAD"),
                              max_scf=10)
@@ -138,6 +152,10 @@ def main():
           and smear["overrides"].get("scf_solver") == "SMEAR"
           and float(smear.get("eps_scf") or 0) > 1e-6
           and not smear.get("requires_wfn"), smear)
+    check("FULL_ALL and the final smearing OT are patient rungs",
+          sl.LADDER_STEPS[names.index("ot_diis_full")].get("patient") is True
+          and finalize.get("patient") is True,
+          (sl.LADDER_STEPS[names.index("ot_diis_full")], finalize))
     check("the smear preparation uses stable direct-P mixing and 3000 K",
           smear["overrides"].get("mix_method") == "DIRECT_P_MIXING"
           and float(smear["overrides"].get("smear_temperature") or 0) == 3000.0
@@ -237,6 +255,21 @@ def main():
         conv *= 0.8
     check("the full phase still allows a run that fits the deadline",
           not ev6.is_set() and not quiet6.warns, quiet6.warns)
+
+    ev7 = threading.Event()
+    quiet7 = Quiet()
+    w7 = _StallWatch(quiet7, ev7, eps_scf=1e-6, deadline_sec=1000.0,
+                     estimate_steps=5)
+    w7._run_started = time.monotonic() - 400.0
+    w7.set_patient(True)
+    w7.set_phase(0.5)          # phase 500 s, full deadline 1000 s
+    w7.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        w7.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("a patient rung is not killed by its phase if it fits the deadline",
+          not ev7.is_set() and not quiet7.warns, quiet7.warns)
 
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")
@@ -450,6 +483,57 @@ def main():
         check("stats record prepared then converged",
               [r["outcome"] for r in rows2 if r["event"] == "scf.attempt"]
               == ["cancelled", "cancelled", "prepared", "converged"], rows2)
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    print("--- a validated SMEAR template profile runs as one profile rung ---")
+    smear_calls = []
+    smear_checks = []
+
+    def fake_smear_profile(coords, n_atoms, dim, struct_id, cfg, **kw):
+        smear_calls.append({"cfg": dict(cfg)})
+        out = out_stub()
+        out["wfn_path"] = wfn
+        return out
+
+    def fake_smear_verify(coords, path, cfg, **kw):
+        smear_checks.append(dict(cfg))
+        return {"ok": True}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_smear_profile
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_smear_verify
+    try:
+        task3 = {"struct_id": "tsmearprof", "n_atoms": 2, "dim": 3,
+                 "geometry": [[0, 0, 0], [2.5, 0, 0]],
+                 "species": ["Cu", "Cu"], "seed": None}
+        rcfg3 = {"element": "Cu", "composition": {"Cu": 1},
+                 "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+                 "output_dir": os.path.join(tmp, "Cu"),
+                 "hartree_to_ev": 27.211, "hartree_bohr_to_ev_ang": 51.422,
+                 "cp2k_timeout_sec": 60, "verbose_cp2k": False,
+                 "scf_solver": "SMEAR", "smear_temperature": 300.0,
+                 "mix_method": "KERKER_MIXING", "mix_alpha": 0.05,
+                 "mix_beta": 1.5, "mix_nbroyden": 8, "added_mos": 16,
+                 "ot_minimizer": "DIIS", "ot_preconditioner":
+                 "FULL_SINGLE_INVERSE"}
+        os.makedirs(rcfg3["output_dir"], exist_ok=True)
+        logger3 = FakeLogger()
+        cancel3 = threading.Event()
+        cancel3.deadline_at = time.monotonic() + 100.0
+        cancel3.deadline_expired = False
+        ok, data = worker_runner.run_task(task3, rcfg3, logger3,
+                                          cancel=cancel3)
+        check("a SMEAR profile runs exactly one profile rung",
+              ok and len(smear_calls) == 1, (ok, len(smear_calls)))
+        check("the SMEAR rung keeps the profile solver keys (not OT)",
+              smear_calls[0]["cfg"].get("scf_solver") == "SMEAR"
+              and smear_calls[0]["cfg"].get("mix_method") == "KERKER_MIXING"
+              and smear_calls[0]["cfg"].get("added_mos") == 16)
+        check("the local 3-step check uses the same SMEAR profile",
+              len(smear_checks) == 1
+              and smear_checks[0].get("scf_solver") == "SMEAR"
+              and smear_checks[0].get("added_mos") == 16)
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify

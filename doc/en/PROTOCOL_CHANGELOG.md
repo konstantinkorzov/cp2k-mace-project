@@ -26,5 +26,13 @@ A clean fork: the old chain and old blocks are not supported.
 * Multiplicity: deterministic consensus rule from `protocol/spin.py` (high-spin
   for a partially filled d shell, electron parity otherwise); Fe3 -> 13,
   Fe2O3 -> 11, CuO n=2 -> 2.
-* Smearing is worker-local preparation only (`smear_prepare` ->
-  `smear_finalize` consensus OT); not a final solver yet.
+* Smearing is both: the worker-local preparation rung remains, and a
+  validated final SMEAR solver is now part of the template profile
+  (`scf_solver: SMEAR`, `smear_temperature` 0..1000 K, `mix_method`,
+  `mix_alpha`, `mix_beta`, `mix_nbroyden`, `added_mos` 1..64; fixed magnetic
+  moment keeps the integer per-spin electron counts from MULTIPLICITY).
+  The profile is hashed into the template and written to the block; the
+  master and peers verify the WFN with the exact profile in 3 steps, and the
+  WFN column check expects `n_occ + added_mos` per spin. No trusted profile
+  or master lists: any profile passing `profile_valid` is admissible; workers
+  may reject locally by their own limits.

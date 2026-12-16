@@ -340,9 +340,18 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
     ctx = scf_ladder.task_context(task, base_cfg)
     ladder_on = os.environ.get("WORKER_SCF_LADDER", "1").strip().lower() not in (
         "0", "false", "off", "no")
-    steps: tuple[dict, ...] = (
-        scf_ladder.LADDER_STEPS if ladder_on
-        else scf_ladder.LADDER_STEPS[:1])
+    profile_solver = str(base_cfg.get("scf_solver") or "OT").upper()
+    if profile_solver == "SMEAR":
+        # The template profile itself is the SMEAR solver validated by
+        # consensus; the OT fallback ladder would silently change the
+        # Hamiltonian's occupation scheme and prove nothing about this
+        # profile. Run exactly the profile (with the runner's retry from its
+        # own WFN on non-convergence) and verify it with the same profile.
+        steps: tuple[dict, ...] = (
+            {"name": "profile_smear", "overrides": {}, "phase": 1.0},)
+    else:
+        steps = (scf_ladder.LADDER_STEPS if ladder_on
+                 else scf_ladder.LADDER_STEPS[:1])
 
     def _run_once(run_cfg: dict, restart_wfn: str | None = None,
                   force: bool = False):
@@ -441,6 +450,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 f"SCF ladder: step {index + 1}/{len(steps)} "
                 f"'{step.get('name')}'")
         strategy = str(step.get("name") or f"step{index + 1}")
+        set_patient = getattr(logger, "set_patient", None)
+        if callable(set_patient):
+            set_patient(bool(step.get("patient")))
         set_phase = getattr(logger, "set_phase", None)
         if callable(set_phase):
             set_phase(step.get("phase"))
@@ -453,7 +465,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         attempt_eps = step_eps
         preparation = bool(step.get("preparation"))
         current_restart: str | None = best_wfn if index > 0 else None
-        force = bool(index > 0 or overrides)
+        force = bool(index > 0 or overrides or profile_solver == "SMEAR")
         step_res: dict | None = None
         step_problem: dict | None = None
         step_converged = False

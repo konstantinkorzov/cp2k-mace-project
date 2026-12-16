@@ -179,7 +179,11 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
 
         info = res.get("sysinfo") or {}
         nspin = info.get("nspin") or 2
-        inconsistent = acceptance.restart_consistency(head, info, nspin, trf)
+        smear_added = 0
+        if str(run_cfg.get("scf_solver") or "OT").upper() == "SMEAR":
+            smear_added = int(float(run_cfg.get("added_mos") or 0))
+        inconsistent = acceptance.restart_consistency(
+            head, info, nspin, trf, added_mos=smear_added)
         if inconsistent:
             return _fail(inconsistent)
 

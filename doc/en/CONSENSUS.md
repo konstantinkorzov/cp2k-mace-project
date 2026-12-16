@@ -51,8 +51,13 @@ Canonical JSON fields:
 - `cp2k_params` must pass `consensus.profile_valid`: the Hamiltonian and cell
   rules are fixed; cutoff 400..800, rel_cutoff 50..100, eps_default <= 1e-10,
   eps_scf <= 1e-5, box_padding 4..12, min_cell_size 12..24 and whitelisted OT
-  keys are bounded. The block header carries the exact profile; peers recompute
-  with it.
+  keys are bounded. The optional final SMEAR solver is bounded too
+  (`scf_solver: SMEAR`, temperature <= 1000 K, mixer/alpha/beta/added_mos
+  ranges; fixed magnetic moment = integer per-spin electron counts from
+  MULTIPLICITY). No list of trusted masters or profiles exists: any profile
+  satisfying this public rule is valid, the worker may reject it locally by
+  its own resources, and the master/peers verify the WFN with the exact
+  profile from the header (SMEAR WFN columns: `n_occ + added_mos` per spin).
 - There is no signature: anyone may issue a template and anyone may submit the
   result it produced. Address, base and draw parameters are part of the hash and
   therefore of the geometry seed.

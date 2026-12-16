@@ -55,7 +55,7 @@ def profile_problems(template: dict, *, limits: dict | None = None,
         return []
     params = template.get("cp2k_params")
     if not isinstance(params, dict):
-        return []          # v1/v2 template: no profile to refuse
+        return []          # malformed template: nothing this policy can add
     lim = limits if isinstance(limits, dict) else local_limits(worker_cfg)
     bad: list[str] = []
     if lim.get("max_cutoff") and params.get("cutoff", 0) > lim["max_cutoff"]:

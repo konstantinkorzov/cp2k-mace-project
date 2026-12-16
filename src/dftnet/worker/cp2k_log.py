@@ -263,7 +263,9 @@ def parse_scf_status(log_path: str) -> dict:
     if not os.path.exists(log_path):
         return out
     conv_re = re.compile(r"SCF run converged in\s+(\d+)\s+steps", re.IGNORECASE)
-    ot_row_re = re.compile(r"^\s*\d+\s+OT\s+(?:DIIS|CG|SD|BFGS)\s+(.*)$", re.IGNORECASE)
+    ot_row_re = re.compile(
+        r"^\s*\d+\s+(?:OT\s+(?:DIIS|CG|SD|BFGS)|\S+/Diag\.)\s*(.*)$",
+        re.IGNORECASE)
     float_re = re.compile(r"[-+]?\d+\.\d+(?:[Ee][-+]?\d+)?")
     with open(log_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:

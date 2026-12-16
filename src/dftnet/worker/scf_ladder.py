@@ -57,8 +57,11 @@ SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
 # energy -63.96325 Ha).
 LADDER_STEPS: tuple[dict, ...] = (
     {"name": "baseline", "overrides": {}, "phase": 0.60},
+    # FULL_ALL is the best fallback for open-shell/metal systems: it may use
+    # the rest of the FULL deadline if its own projection fits (2350 s was
+    # killed at the 85% phase cap for Fe2O3 just before convergence).
     {"name": "ot_diis_full", "overrides": {"ot_preconditioner": "FULL_ALL"},
-     "phase": 0.85},
+     "phase": 0.85, "patient": True},
     # Preparation only: direct-P mixing is the stable choice here; Broyden
     # swings the total energy by several Ha on the near-degenerate CuO dimer
     # (CP2K 2024.3, non-periodic WAVELET). 3000 K smears the near-degenerate
@@ -71,7 +74,7 @@ LADDER_STEPS: tuple[dict, ...] = (
                    "smear_temperature": 3000.0},
      "max_scf": 20, "eps_scf": 1e-4, "preparation": True, "phase": 0.90},
     {"name": "smear_finalize", "overrides": {}, "requires_wfn": True,
-     "phase": 0.97},
+     "phase": 0.97, "patient": True},
     {"name": "ot_cg", "overrides": {"ot_minimizer": "CG",
                                     "ot_linesearch": "3PNT"},
      "phase": 0.985},
@@ -93,14 +96,17 @@ _STATS_LOCK = threading.Lock()
 
 
 def consensus_solver_cfg(cfg: dict) -> dict:
-    """Copy of cfg with the consensus solver settings restored.
+    """Copy of cfg with the missing solver defaults filled in.
 
-    Used for the local 3-step precheck (and as the base of every rung): an
-    experimental rung must never become the profile the WFN is validated with.
+    The v30.2 template profile is consensus data: its solver keys (OT with a
+    non-default preconditioner, or the validated SMEAR solver) MUST be kept
+    for the local 3-step precheck. Only keys absent from the profile fall
+    back to the CP2K_PARAMS defaults, so legacy/direct callers still see the
+    consensus OT settings.
     """
     out = dict(cfg or {})
     for key in SOLVER_KEYS:
-        if key in CP2K_PARAMS:
+        if key in CP2K_PARAMS and key not in out:
             out[key] = CP2K_PARAMS[key]
     return out
 

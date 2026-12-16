@@ -389,6 +389,12 @@ PROFILE_CHOICES = {
     "ot_preconditioner": ("FULL_SINGLE_INVERSE", "FULL_ALL",
                           "FULL_KINETIC", "NONE"),
     "ot_linesearch": ("", "2PNT", "3PNT", "GOLD"),
+    # v30.2: the solver path is part of the consensus-validated profile.
+    # SMEAR is a final solver only when its full parameter set is bound into
+    # the template hash; the consensus verifies it exactly like OT.
+    "scf_solver": ("OT", "SMEAR"),
+    "mix_method": ("DIRECT_P_MIXING", "KERKER_MIXING",
+                   "BROYDEN_MIXING", "PULAY_MIXING"),
 }
 # key -> (python type, low, high, low_inclusive)
 PROFILE_RANGES = {
@@ -400,9 +406,20 @@ PROFILE_RANGES = {
     "box_padding": (float, 4.0, 12.0, True),
     "min_cell_size": (float, 12.0, 24.0, True),
     "ot_energy_gap": (float, 0.0, 1.0, True),
+    # SMEAR final solver (K): low temperature keeps the entropy term small;
+    # the magnetic moment is fixed to multiplicity - 1 by the renderer.
+    "smear_temperature": (float, 0.0, 1000.0, False),
+    "mix_alpha": (float, 0.0, 1.0, False),
+    "mix_beta": (float, 0.0, 10.0, False),
+    "mix_nbroyden": (int, 1, 64, True),
+    "added_mos": (int, 1, 64, True),
 }
 PROFILE_REQUIRED = tuple(CP2K_PROFILE)
-PROFILE_OPTIONAL = ("ot_energy_gap", "ot_linesearch")
+# Fields of the validated SMEAR solver profile (all inside the template hash).
+SMEAR_PROFILE_KEYS = ("smear_temperature", "mix_method", "mix_alpha",
+                      "mix_beta", "mix_nbroyden", "added_mos")
+PROFILE_OPTIONAL = ("ot_energy_gap", "ot_linesearch", "scf_solver",
+                    *SMEAR_PROFILE_KEYS)
 PROFILE_ALLOWED = frozenset(PROFILE_REQUIRED) | frozenset(PROFILE_OPTIONAL)
 
 
@@ -454,6 +471,25 @@ def profile_valid(params) -> list[str]:
         val = params[key]
         if not isinstance(val, str) or val not in choices:
             bad.append(f"{key}: {val!r} is not one of {choices}")
+    solver = params.get("scf_solver", "OT")
+    if solver == "SMEAR":
+        method = params.get("mix_method")
+        required = ["smear_temperature", "mix_method", "mix_alpha",
+                    "added_mos"]
+        if isinstance(method, str) and method in (
+                "KERKER_MIXING", "BROYDEN_MIXING", "PULAY_MIXING"):
+            required.append("mix_beta")
+        if isinstance(method, str) and method in (
+                "BROYDEN_MIXING", "PULAY_MIXING"):
+            required.append("mix_nbroyden")
+        for key in required:
+            if key not in params:
+                bad.append(f"{key}: required for scf_solver SMEAR")
+    elif solver == "OT":
+        stale = [k for k in SMEAR_PROFILE_KEYS if k in params]
+        if stale:
+            bad.append("smear keys without scf_solver SMEAR: "
+                       + ", ".join(stale))
     return bad
 
 

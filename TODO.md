@@ -5,29 +5,24 @@
 Owner decision: full protocol fork from the genesis, `eps_scf = 1e-5` in
 consensus, old blocks/chains need no support. Order of work:
 
-1. **Fe3/Fe2O3 validation matrix first (RUNNING 2026-12-16, cp2k-mace-cpu-312).**
-   Run Fe n=3 (mult 13) and Fe2O3 n=5 (mult 11) on the full 2700 s deadline
-   with `eps_scf=1e-5` and the current ladder (baseline OT DIIS, FULL_ALL,
-   smear_prepare/smear_finalize, CG/FULL_ALL, consensus polish); records go
-   to `/tmp/fe_matrix/<system>/scf_stats.jsonl` and `summary.json` in the
-   test container. Logs `/tmp/fe_matrix_Fe.log`, `/tmp/fe_matrix_Fe2O3.log`.
-   - Fe2O3 early projection was ~527 s, so it should fit 2700 s; confirm the
-     3-step consensus check.
-   - Fe3 early projection was ~12550 s at eps 1e-6 with the atomic guess;
-     check whether FULL_ALL/CG/smearing preparation and eps_scf=1e-5 rescue
-     it within 2700 s. If integer OT still cannot converge because of the
-     partially filled d manifold, implement a **validated SMEAR final solver**
-     in the new fork:
-     * bounded low temperature (<= 300-500 K, not the 3000 K prep value),
-       `FIXED_MAGNETIC_MOMENT = multiplicity - 1`, mixer whitelist + bounds,
-       bounded `ADDED_MOS`;
-     * the master and peers verify the WFN with the exact SMEAR profile in
-       `RESTART_VERIFY_SCF=3` steps; the WFN column check must accept
-       `n_occ + ADDED_MOS` columns for a SMEAR profile;
-     * fix the energy convention (CP2K total energy including the small
-       smearing term) in FORMAT/CONSENSUS and document it for MACE.
-   - Multiplicity stays the deterministic consensus rule (Fe3 -> 13,
-     Fe2O3 -> 11); no choosing a convenient excited state.
+1. **Fe3/Fe2O3 validation matrix (DONE 2026-12-16, cp2k-mace-cpu-312).**
+   Both Fe n=3 (mult 13) and Fe2O3 n=5 (mult 11) ran the full 2700 s with
+   `eps_scf=1e-5` and the ladder; both ended `ok=false` by deadline.
+   - Fe2O3: baseline 955 s -> conv 5.95e-4; `ot_diis_full` 967 s -> **conv
+     1.29e-4, E = -294.49894 Ha** at step 50, cancelled by the 85% phase cap
+     43 s before its projected 2338 s finish (full deadline 2700 s was not
+     used). It was close; the phase budget was the blocker.
+   - Fe3: baseline cancelled at 210 s by projection; `ot_diis_full` reached
+     conv 4.52e-4 at step 40/1278 s (E = -370.1324 Ha), cancelled at the 85%
+     phase cap; `smear_prepare` produced a density but `smear_finalize`
+     started at conv 4e-2; CG/CG_full got no time. The high-spin metal
+     trimer remains slow with integer OT.
+   - The two jobs shared 3 OMP threads each (2x slower per step than a
+     standalone 6-thread worker); owner decision: do NOT rerun 6-thread
+     matrix ("it will not converge, waste of time"), move to SMEAR.
+   - Owner decisions: the Hund multiplicity rule stays (Fe3 -> 13,
+     Fe2O3 -> 11; if CP2K disagrees with theory, worse for CP2K); no trusted
+     profile/master lists in the zero-trust design.
 2. **Protocol fork from genesis (after the matrix result).**
    - [x] Core fork landed in `dc02e47` (2026-12-16): `eps_scf = 1e-5` in
      `CP2K_PROFILE` and `profile_valid`; `PROTOCOL_VERSION = "v30.2"`; one
@@ -35,10 +30,39 @@ consensus, old blocks/chains need no support. Order of work:
      `profile_legacy`/`profile_mismatch` and old-block rebuild branches
      removed; `write_block` requires the profile; docs/README/FORMAT/
      PROTOCOL_CHANGELOG updated; check_project --no-cp2k PASS=88.
-   - [ ] Remaining fork work: SMEAR final solver decision from the matrix;
-     owner decision on `template_geometry_version` (recommend 8 for the new
-     chain); archive the old `results/<system>` chain and start the new
-     genesis; check `src/config.json` cp2k_profile entry/panel help; deploy.
+   - [x] Step 1 ladder budget fixed (2026-12-17): `patient` rungs
+     (`ot_diis_full`, `smear_finalize`) compare the convergence projection
+     with the FULL deadline instead of their phase share, so a productive
+     FULL_ALL rung is not killed at 85% while it fits 2700 s; non-patient
+     rungs (baseline/preparation/fallbacks) keep the phase cap. Tests cover
+     the patient watch (`test_scf_ladder.py`).
+   - [x] SMEAR as a validated final solver in the profile (2026-12-17):
+     `profile_valid` schema accepts `scf_solver: SMEAR` with
+     `smear_temperature` 0..1000 K, `mix_method` enum, `mix_alpha` 0..1,
+     `mix_beta` (Kerker/Broyden/Pulay), `mix_nbroyden` (Broyden/Pulay),
+     `added_mos` 1..64; OT and SMEAR key sets cannot mix; no trusted lists
+     (public rule only; any admissible profile is valid; worker local
+     rejection is local policy). Renderer emits `FIXED_MAGNETIC_MOMENT -1`
+     (CP2K keeps the integer per-spin electron counts from MULTIPLICITY).
+     Worker: exact template profile is used for the local 3-step check;
+     SMEAR profile runs one `profile_smear` rung (no OT fallback that would
+     silently change the solver); `cp2k_run` feeds diagonalisation/smearing
+     SCF lines to the stall guard. Master/peers: `restart_consistency`
+     accepts exactly `n_occ + added_mos` columns per spin for SMEAR and
+     passes `added_mos` from the header profile; verification runs the exact
+     SMEAR profile. CP2K validation: H2O n=3 SMEAR (Broyden, 300 K, 16 added
+     MOs) converged in 14 steps at eps 1e-4, WFN 40 columns = 8 + 16*2,
+     verify3 passed in 2 steps and the column check passed. Open physics
+     issue: the stretched CuO n=2 dimer does not reach eps 1e-5 with the
+     tested diagonalisation mixers (Broyden/Pulay/Kerker/direct, fixed
+     moment 1/-1/0) — residual floor ~0.008-0.01; OT+SMEAR (ROTATION/
+     ENERGIES) is not implemented in CP2K 2024.3 or 2026.2 ("OT with
+     ADDED_MOS/=0 not implemented"). Need a converging mixer/strategy or a
+     consensus convergence definition for SMEAR before CuO/Fe can pass.
+   - [ ] Remaining fork work: owner decision on `template_geometry_version`
+     (recommend 8 for the new chain); archive the old `results/<system>`
+     chain and start the new genesis; check `src/config.json` cp2k_profile
+     entry/panel help; deploy.
    - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
      charge/multiplicity = consensus; numerical profile (cutoff 400..800,
      rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,

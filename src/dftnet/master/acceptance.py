@@ -214,25 +214,36 @@ def state_file(raw: bytes | None, incoming: str | None, *, max_bytes: int,
 
 
 def restart_consistency(head: dict, info: dict, nspin: int,
-                        trf) -> str | None:
+                        trf, *, added_mos: int = 0) -> str | None:
     """The file the master read is the system the master ran.
 
     catched another element/size that slipped past the nao hint: the restart
-    header must agree with the CP2K system the master built itself.
+    header must agree with the CP2K system the master built itself. For a
+    SMEAR profile CP2K stores n_occ + ADDED_MOS columns per spin channel;
+    `added_mos` is the profile value (0 for OT, unchanged).
     """
     if info.get("nao") and head["nao"] != info["nao"]:
         return trf("file nao ({file}) != master system nao ({system})",
                    file=head["nao"], system=info["nao"])
     n_occ = info.get("n_occ")
     if n_occ:
-        expected = {n_occ}
-        if info.get("n_occ_sum"):
-            # UKS: one wfn column per spin orbital. 33 electrons -> 17 + 16 =
-            # 33 columns; nspin * n_occ (= 34) is right only for an even count
-            # and rejected every Cu3 state.
-            expected.add(int(info["n_occ_sum"]))
-        elif nspin:
-            expected.add(n_occ * nspin)
+        if added_mos:
+            # SMEAR state: CP2K stores the occupied MOs plus ADDED_MOS per
+            # spin channel; the exact count is part of the validated profile.
+            base = (int(info["n_occ_sum"]) if info.get("n_occ_sum")
+                    else int(n_occ) * int(nspin or 1))
+            spins = len(info.get("n_occ_all") or [])
+            channels = spins or int(nspin or 1)
+            expected = {base + int(added_mos) * channels}
+        else:
+            expected = {n_occ}
+            if info.get("n_occ_sum"):
+                # UKS: one wfn column per spin orbital. 33 electrons -> 17 + 16 =
+                # 33 columns; nspin * n_occ (= 34) is right only for an even count
+                # and rejected every Cu3 state.
+                expected.add(int(info["n_occ_sum"]))
+            elif nspin:
+                expected.add(n_occ * nspin)
         if head["columns"] not in expected:
             want = " or ".join(str(v) for v in sorted(expected))
             return trf("columns {columns}, expected {expected}",

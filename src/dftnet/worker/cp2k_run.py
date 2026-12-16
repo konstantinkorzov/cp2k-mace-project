@@ -301,6 +301,14 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
         r"^\s*(\d+)\s+OT\s+(\S+)\s+([\d.Ee+-]+)\s+([\d.]+)\s+"
         r"([\d.Ee+-]+)\s+(-?\d+\.\d+)\s+(-?[\d.Ee+-]+)"
     )
+    # Diagonalisation + smearing SCF table (Broy./Diag., Kerker/Diag.,
+    # P_Mix/Diag., NoMix/Diag.): step, method, alpha, time, conv, E, change.
+    # Some CP2K builds glue the alpha to the method without a space
+    # ("Kerker/Diag.0.50E-01"), hence \s* after the method.
+    scf_diag_re = re.compile(
+        r"^\s*(\d+)\s+\S+/Diag\.\s*([\d.Ee+-]+)\s+([\d.]+)\s+"
+        r"([\d.Ee+-]+)\s+(-?\d+\.\d+)\s+(-?[\d.Ee+-]+)"
+    )
 
     with open(out_file, "w", encoding="utf-8", errors="replace") as fout:
         removed = cleanup_stale_mpich_shm()
@@ -362,17 +370,27 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     last_print = time.time()
 
                 m_scf = scf_step_re.match(line)
-                if m_scf:
-                    step = int(m_scf.group(1))
-                    time_s = float(m_scf.group(4))
-                    conv = float(m_scf.group(5))
-                    energy = float(m_scf.group(6))
-                    change = float(m_scf.group(7))
+                m_diag = None if m_scf else scf_diag_re.match(line)
+                if m_scf or m_diag:
+                    if m_scf:
+                        step = int(m_scf.group(1))
+                        time_s = float(m_scf.group(4))
+                        conv = float(m_scf.group(5))
+                        energy = float(m_scf.group(6))
+                        change = float(m_scf.group(7))
+                        label = "OT"
+                    else:
+                        step = int(m_diag.group(1))
+                        time_s = float(m_diag.group(3))
+                        conv = float(m_diag.group(4))
+                        energy = float(m_diag.group(5))
+                        change = float(m_diag.group(6))
+                        label = "Diag"
                     scf_convergence_history.append(conv)
                     scf_energy_history.append(energy)
                     if show_progress:
                         if not scf_header_shown:
-                            _emit(cfg, "    | SCF (OT): step / convergence / energy")
+                            _emit(cfg, f"    | SCF ({label}): step / convergence / energy")
                             _emit(cfg, f"    | {'step':>4} {'conv':>10} {'E, Ha':>16} "
                                        f"{'dE, Ha':>10} {'t, s':>6}")
                             _emit(cfg, "    | " + "-" * 52)

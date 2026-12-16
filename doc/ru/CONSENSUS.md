@@ -35,18 +35,27 @@ seed шаблона, а значение заголовка выводится �
 Канонические поля JSON:
 
     version, system, composition, dim, n_atoms, nonce, base_id,
-    worker_address, template_hash
-    [+ geom_version для версии 2 (GEOM_VERSION 8)]
+    worker_address, geom_version, cp2k_params, template_hash
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; версия 1
-  (geom_version 7) — поля выше, версия 2 (geom_version 8) добавляет
-  `geom_version: 8` в тело и в хеш. Что выдаёт узел, задаёт
-  `template_geometry_version` (по умолчанию 7); приём обеих версий —
-  консенсус, поэтому узел на 7 проверяет v8-блок и наоборот.
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; в форке v30.2
+  один формат шаблона (`version: 3`): `geom_version` (7 или 8) и полный
+  профиль `cp2k_params` всегда входят в тело и хеш. Старые форматы v1/v2 и
+  старые цепи не поддерживаются. Что выдаёт узел, задают
+  `template_geometry_version` и `cp2k_profile`; обе версии 7 и 8 принимаются.
 - `seed = int(sha256("cp2k-template-seed-v1\0" + байты template_hash))`.
 - `base_id` — id блока этой цепи: блок, относительно которого упорядочена работа
   (голова в момент выдачи — обычный выбор).
 - `worker_address` получает фиксированную награду воркера.
+- `cp2k_params` проходит `consensus.profile_valid`: гамильтониан и правила
+  ячейки фиксированы; cutoff 400..800, rel_cutoff 50..100, eps_default
+  <= 1e-10, eps_scf <= 1e-5, box_padding 4..12, min_cell_size 12..24 и
+  OT-ключи из белого списка ограничены. Опциональный финальный SMEAR-решатель
+  ограничен так же (`scf_solver: SMEAR`, температура <= 1000 K, диапазоны
+  mixer/alpha/beta/added_mos; магнитный момент = целые числа электронов
+  каждого спина из MULTIPLICITY). Никаких списков доверенных мастеров или
+  профилей нет: допустим любой профиль, проходящий это публичное правило,
+  воркер может отвергнуть его локально, а мастер и пиры проверяют WFN ровно
+  профилем из заголовка (колонки SMEAR WFN: `n_occ + added_mos` на спин).
 - Подписи нет: любой может выдать шаблон и любой может сдать его результат.
   Адрес, base и параметры draw входят в хеш, а значит и в seed геометрии.
 

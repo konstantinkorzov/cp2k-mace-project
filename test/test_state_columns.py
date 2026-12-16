@@ -133,6 +133,20 @@ def main():
           why is not None and "33" in why and "34" not in why.split("expected")[-1],
           str(why))
 
+    print("--- SMEAR columns: occupied + ADDED_MOS per spin channel ---")
+    why = acceptance.restart_consistency(
+        {"nao": 75, "columns": 33 + 16 * 2}, info, 2, trf, added_mos=16)
+    check("SMEAR Cu3: 65 columns (33 + 16 * 2) are accepted",
+          why is None, str(why))
+    why = acceptance.restart_consistency(
+        {"nao": 75, "columns": 33}, info, 2, trf, added_mos=16)
+    check("SMEAR Cu3: the plain 33-column state is refused for SMEAR",
+          why is not None)
+    why = acceptance.restart_consistency(
+        {"nao": 50, "columns": 22 + 8 * 2}, info2, 2, trf, added_mos=8)
+    check("SMEAR Cu2: 38 columns (22 + 8 * 2) are accepted",
+          why is None, str(why))
+
     print()
     print(f"TOTAL: {TOTAL - FAILED}/{TOTAL} checks passed")
     return 1 if FAILED else 0

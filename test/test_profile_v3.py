@@ -52,6 +52,10 @@ ASSEMBLER = payable(0x11)
 PROFILE = dict(consensus.CP2K_PROFILE, cutoff=500, eps_scf=1e-7,
                ot_preconditioner="FULL_ALL", ot_linesearch="3PNT",
                ot_energy_gap=0.05)
+SMEAR_PROFILE = dict(consensus.CP2K_PROFILE, cutoff=500, eps_scf=1e-5,
+                     scf_solver="SMEAR", smear_temperature=300.0,
+                     mix_method="KERKER_MIXING", mix_alpha=0.05,
+                     mix_beta=1.5, added_mos=16)
 
 
 def make(profile=PROFILE, geom_version=7, **kw):
@@ -107,6 +111,50 @@ def profile_tests():
                                        box_padding=6.0)) == []
           and consensus.profile_valid(dict(consensus.CP2K_PROFILE,
                                            box_padding=3.0)))
+
+    print("--- validated SMEAR solver profile ---")
+    check("a complete SMEAR profile is valid",
+          consensus.profile_valid(SMEAR_PROFILE) == [],
+          consensus.profile_valid(SMEAR_PROFILE))
+    missing = dict(SMEAR_PROFILE)
+    missing.pop("smear_temperature")
+    check("SMEAR requires smear_temperature",
+          any("smear_temperature" in x
+              for x in consensus.profile_valid(missing)))
+    missing = dict(SMEAR_PROFILE)
+    missing.pop("added_mos")
+    check("SMEAR requires added_mos",
+          any("added_mos" in x for x in consensus.profile_valid(missing)))
+    missing = dict(SMEAR_PROFILE)
+    missing.pop("mix_beta")
+    check("KERKER requires mix_beta (BETA is the Kerker denominator)",
+          any("mix_beta" in x for x in consensus.profile_valid(missing)))
+    bad = dict(SMEAR_PROFILE, smear_temperature=2000.0)
+    check("smearing above the consensus temperature cap is refused",
+          any("smear_temperature" in x
+              for x in consensus.profile_valid(bad)))
+    bad = dict(SMEAR_PROFILE, added_mos=0)
+    check("added_mos below 1 is refused",
+          any("added_mos" in x for x in consensus.profile_valid(bad)))
+    bad = dict(SMEAR_PROFILE, added_mos=1000)
+    check("added_mos above the cost cap is refused",
+          any("added_mos" in x for x in consensus.profile_valid(bad)))
+    bad = dict(SMEAR_PROFILE, mix_method="NOPE")
+    check("an unknown mixer is refused",
+          any("mix_method" in x for x in consensus.profile_valid(bad)))
+    bad = dict(consensus.CP2K_PROFILE, added_mos=16)
+    check("SMEAR keys without scf_solver=SMEAR are refused",
+          any("smear keys" in x for x in consensus.profile_valid(bad)))
+    check("SMEAR profile changes the template hash",
+          make(profile=SMEAR_PROFILE)["template_hash"]
+          != make(profile=PROFILE)["template_hash"])
+    tsmear = make(profile=SMEAR_PROFILE)
+    hsmear = dict(tsmear)
+    hsmear["base"] = hsmear.pop("base_id")
+    hsmear["template_hash"] = tsmear["template_hash"]
+    check("SMEAR template round-trips through the header",
+          tpl.template_from_header(hsmear) == tsmear
+          and tpl.template_shape_problems(tsmear) == [])
 
 
 def template_tests():

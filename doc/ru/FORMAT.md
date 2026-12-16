@@ -78,7 +78,15 @@ template_seed = int( sha256( "cp2k-template-seed-v1\0" + байты template_has
 базис/потенциал, формула ячейки и D3 фиксированы; cutoff >= 400,
 rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2;
 был 1e-6), box_padding >= 4, min_cell_size >= 12, OT-параметры из белого
-списка). Мастер выбирает `cfg["cp2k_profile"]` и выдаёт шаблон; воркер может
+списка). Опциональный финальный SMEAR-решатель входит в тот же профиль:
+`scf_solver: "SMEAR"` требует `smear_temperature` (0..1000 K), `mix_method`
+(значение из enum CP2K), `mix_alpha` (0..1), `added_mos` (1..64), плюс
+`mix_beta` для Kerker/Broyden/Pulay и `mix_nbroyden` для Broyden/Pulay;
+смешивать ключи OT и SMEAR нельзя. Рендерер сохраняет целые числа
+электронов каждого спина (`FIXED_MAGNETIC_MOMENT -1`, из MULTIPLICITY), а
+мастер и пиры проверяют SMEAR-WFN ровно тем же профилем (3 шага, колонки
+WFN `n_occ + added_mos` на спин). Мастер выбирает `cfg["cp2k_profile"]` и
+выдаёт шаблон; воркер может
 локально отвергнуть профиль до CP2K, мастер проверяет WFN тем же профилем и
 пишет точный `cp2k_params` в заголовок блока, пиры проверяют
 `profile_valid(header.cp2k_params)` и пересчитывают блок с профилем из

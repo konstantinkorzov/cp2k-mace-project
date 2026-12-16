@@ -83,8 +83,16 @@ the functional (PBE-D3(BJ)), basis/potential, cell formula and D3 data are
 fixed; cutoff >= 400 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
 eps_scf <= 1e-5 (the v30.2 fork floor; was 1e-6), box_padding >= 4 (<= 12),
 min_cell_size >= 12 (<= 24), OT minimizer/preconditioner/linesearch/energy_gap
-are bounded/whitelisted. The master chooses `cfg["cp2k_profile"]` (default
-`CP2K_PROFILE`) and issues the templates; a worker may reject a profile locally
+are bounded/whitelisted. An optional final SMEAR solver is part of the same
+profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..1000 K),
+`mix_method` (one of the CP2K enum values), `mix_alpha` (0..1), `added_mos`
+(1..64), plus `mix_beta` for Kerker/Broyden/Pulay and `mix_nbroyden` for
+Broyden/Pulay; no mixed OT/SMEAR key sets. The renderer keeps the integer
+per-spin electron counts (`FIXED_MAGNETIC_MOMENT -1`, from MULTIPLICITY) and
+the master/peers verify a SMEAR WFN with exactly the same profile (3 steps,
+WFN columns `n_occ + added_mos` per spin). The master chooses
+`cfg["cp2k_profile"]` (default `CP2K_PROFILE`) and issues the templates; a
+worker may reject a profile locally
 before CP2K (worker.json limits/env); the master verifies from the WFN with the
 same profile and writes the exact header `cp2k_params`; peers validate
 `profile_valid(header.cp2k_params)` and recompute with that header profile. The

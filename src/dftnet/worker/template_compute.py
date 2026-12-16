@@ -64,6 +64,7 @@ class _StallWatch:
         self._last_line_at = time.monotonic()
         self._run_started = time.monotonic()
         self._phase_deadline = self._deadline
+        self._patient = False
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -78,6 +79,19 @@ class _StallWatch:
         except (TypeError, ValueError):
             frac = 1.0
         self._phase_deadline = self._deadline * frac
+
+    def set_patient(self, patient: bool) -> None:
+        """Let this rung run as long as it can still finish by the deadline.
+
+        A phase share is meant to reserve time for the fallback rungs. A
+        productive rung whose projected finish is before the FULL deadline
+        (the 2700 s worker budget) should not be killed at 85% while the
+        remaining 15% is too short to start a fallback usefully: the
+        Fe2O3 FULL_ALL rung was cancelled 43 s before its estimated finish.
+        Patient rungs compare the projection with the full deadline; the
+        phase cap still stops every other rung.
+        """
+        self._patient = bool(patient)
 
     def reset(self) -> None:
         """Start a new SCF ladder rung: same run deadline, fresh step stats."""
@@ -204,7 +218,8 @@ class _StallWatch:
         elapsed = max(max(0.0, time.monotonic() - self._run_started),
                       self._total_step_time)
         projected = elapsed + left_steps
-        limit = min(self._deadline, self._phase_deadline)
+        limit = (self._deadline if self._patient
+                 else min(self._deadline, self._phase_deadline))
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
@@ -241,6 +256,7 @@ def compute_with_runner(run_task, cfg, logger,
             # master's task_cfg is guidance and cannot override it.
             merged = dict(run_cfg)
             merged.update(profile)
+            merged["_cp2k_profile"] = dict(profile)
             run_cfg = merged
         deadline = deadline_sec
         if deadline is None:
