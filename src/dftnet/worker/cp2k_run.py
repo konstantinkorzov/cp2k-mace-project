@@ -337,6 +337,10 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
         start_time = time.time()
         last_print = start_time
         scf_header_shown = False
+        # The stall/projection guard reads these progress lines through the
+        # worker logger. verbose_cp2k=false must not blind it.
+        show_progress = bool(cfg.get("verbose_cp2k")
+                             or cfg.get("scf_guard_progress"))
 
         scf_convergence_history = []
         scf_energy_history: list[float] = []
@@ -366,7 +370,7 @@ def _run_cp2k_once(inp_file, out_file, timeout, workdir, cfg: dict,
                     change = float(m_scf.group(7))
                     scf_convergence_history.append(conv)
                     scf_energy_history.append(energy)
-                    if cfg.get("verbose_cp2k"):
+                    if show_progress:
                         if not scf_header_shown:
                             _emit(cfg, "    | SCF (OT): step / convergence / energy")
                             _emit(cfg, f"    | {'step':>4} {'conv':>10} {'E, Ha':>16} "

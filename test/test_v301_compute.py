@@ -61,6 +61,8 @@ def main():
           and seen["task"]["geometry"] == [[0, 0, 0]] * 3
           and str(seen["task"]["struct_id"]).startswith("t"))
     check("the cfg is passed to the runner", seen["cfg"]["element"] == "Cu")
+    check("the stall guard gets progress lines even with verbose off",
+          seen["cfg"].get("scf_guard_progress") is True)
 
     compute2 = compute_with_runner(
         lambda t, c, lg, **kw: (True, {"wfn_path": "/tmp/t.wfn",

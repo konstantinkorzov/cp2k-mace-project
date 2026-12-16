@@ -255,8 +255,11 @@ def compute_with_runner(run_task, cfg, logger,
         watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf,
                             deadline_sec=deadline,
                             estimate_steps=estimate_steps)
+        guarded = dict(run_cfg) if isinstance(run_cfg, dict) else run_cfg
+        if isinstance(guarded, dict):
+            guarded["scf_guard_progress"] = True
         try:
-            ok, data = run_task(task, run_cfg, watch, cancel=cancel)
+            ok, data = run_task(task, guarded, watch, cancel=cancel)
         finally:
             timer.cancel()
         data = data or {}
