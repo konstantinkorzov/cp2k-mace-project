@@ -27,7 +27,7 @@ import numpy as np
 
 from ..core.paths import project_root
 from . import cp2k as cp2k_runner
-from . import cp2k_verify
+from . import cp2k_verify, scf_ladder
 
 # Project root is found by a marker file (repo and sandbox layouts).
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -332,14 +332,27 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
     logger.info(f"Computing the structure issued by the master {struct_id}: n={n_atoms}, "
                 f"dim={dim}, seed={used_seed}, element {cfg['element']}")
 
-    def _run_once(restart_wfn: str | None = None):
+    base_eps = float(cfg.get("eps_scf") or 1e-6)
+    base_max_scf = int(cfg.get("max_scf") or 200)
+    base_cfg = dict(cfg)
+    verify_cfg = scf_ladder.consensus_solver_cfg(base_cfg)
+    verify_cfg["eps_scf"] = base_eps
+    ctx = scf_ladder.task_context(task, base_cfg)
+    ladder_on = os.environ.get("WORKER_SCF_LADDER", "1").strip().lower() not in (
+        "0", "false", "off", "no")
+    steps: tuple[dict, ...] = (
+        scf_ladder.LADDER_STEPS if ladder_on
+        else scf_ladder.LADDER_STEPS[:1])
+
+    def _run_once(run_cfg: dict, restart_wfn: str | None = None,
+                  force: bool = False):
         started = time.time()
         try:
             cancel_kw = {"cancel": cancel} if cancel is not None else {}
             out = cp2k_runner.run_dft_for_single_structure(
                 coords=coords, n_atoms=n_atoms, dim=dim,
-                struct_id=struct_id, cfg=cfg, save_wfn=True,
-                force_recompute=restart_wfn is not None,
+                struct_id=struct_id, cfg=run_cfg, save_wfn=True,
+                force_recompute=bool(force or restart_wfn is not None),
                 restart_wfn=restart_wfn, **cancel_kw)
         except Exception as ex:  # noqa: BLE001
             logger.exception(f"Error while running {struct_id}")
@@ -347,6 +360,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 "error": True, "reason_kind": "system",
                 "message": f"{type(ex).__name__}: {ex}"}
         spent = time.time() - started
+        state_path = (out or {}).get("wfn_path")
+        if state_path and not os.path.exists(str(state_path)):
+            state_path = None
         if out.get("cancelled"):
             why = str(out.get("cancel_reason") or "")
             if why in ("scf_stall", "scf_plateau"):
@@ -356,7 +372,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             elif why == "estimate":
                 msg = ("cancelled: the SCF is projected to miss the "
                        "worker deadline")
-                kind = "system"
+                kind = "scf"
             elif why == "deadline":
                 msg = "cancelled: the run deadline expired"
                 kind = "system"
@@ -366,77 +382,184 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             logger.warning(f"Run {struct_id} cancelled: {msg}")
             return out, spent, {
                 "error": True, "cancelled": True, "reason_kind": kind,
-                "rc": out.get("rc"), "message": msg}
+                "cancel_reason": why, "rc": out.get("rc"), "message": msg,
+                "wfn_path": state_path}
         if out.get("error"):
             kind = _failure_kind(out)
             logger.error(f"Run {struct_id} failed: rc={out.get('rc')}, "
                          f"reason {kind}")
-            return None, spent, {
+            return out, spent, {
                 "error": True, "reason_kind": kind, "rc": out.get("rc"),
                 "timeout": bool(out.get("timeout")),
-                "message": f"CP2K error (rc={out.get('rc')})"}
+                "diverged": bool(out.get("diverged")),
+                "message": f"CP2K error (rc={out.get('rc')})",
+                "wfn_path": state_path}
         if not out.get("scf_converged", False):
             msg = (f"SCF did not converge ({out.get('scf_steps')} steps)"
                    if out.get("scf_steps") else "SCF did not converge")
             logger.warning(f"Run {struct_id}: {msg}")
             return out, spent, {
                 "error": True, "reason_kind": "scf", "nonconverged": True,
-                "scf_steps": out.get("scf_steps"), "message": msg}
+                "scf_steps": out.get("scf_steps"), "message": msg,
+                "wfn_path": state_path}
         path = out.get("wfn_path")
         if not path or not os.path.exists(path):
             logger.error("CP2K did not create a state file (-RESTART.wfn)")
             return None, spent, {
                 "error": True, "reason_kind": "system",
-                "message": "CP2K did not create a state file (-RESTART.wfn)"}
+                "message": "CP2K did not create a state file (-RESTART.wfn)",
+                "wfn_path": None}
         return out, spent, None
 
-    base_eps = float(cfg.get("eps_scf") or 1e-6)
-    base_max_scf = int(cfg.get("max_scf") or 200)
-    res = None
-    wfn_path = None
+    res: dict | None = None
+    wfn_path: str | None = None
+    best_wfn: str | None = None
     elapsed = 0.0
-    for attempt in range(SCF_PRECHECK_RETRIES + 1):
-        res, spent, problem = _run_once(wfn_path if attempt else None)
-        elapsed += spent
-        if problem:
-            # A run that used up max_scf may still be continued from its state:
-            # more steps often finish the OT tail. Divergence/timeout are final.
-            if (problem.get("nonconverged") and res is not None
-                    and attempt < SCF_PRECHECK_RETRIES):
-                candidate = res.get("wfn_path")
-                if candidate and os.path.exists(candidate):
-                    wfn_path = candidate
-                    cfg["max_scf"] = base_max_scf * (2 ** (attempt + 1))
-                    logger.warning(
-                        f"Run {struct_id}: SCF did not converge in "
-                        f"{res.get('scf_steps')} steps; continuing from the state "
-                        f"with max_scf={cfg['max_scf']}")
-                    continue
-            return False, problem
-        wfn_path = res["wfn_path"]
-        try:
-            check = cp2k_verify.verify_state_from_wfn(
-                coords, wfn_path, dict(cfg, eps_scf=base_eps),
-                project=f"precheck_{struct_id}",
-                max_scf=cp2k_verify.RESTART_VERIFY_SCF, verbose=False)
-        except Exception as ex:  # noqa: BLE001
-            logger.exception(f"Local 3-step check failed to run for {struct_id}")
-            return False, {"error": True, "reason_kind": "system",
-                           "message": f"{type(ex).__name__}: {ex}"}
-        if check.get("ok"):
-            logger.info(f"Run {struct_id}: local 3-step check passed")
+    converged = False
+    final_strategy = ""
+    tried = 0
+    last_problem: dict | None = None
+
+    for index, step in enumerate(steps):
+        if index > 0:
+            left = scf_ladder.remaining_seconds(cancel)
+            if left is not None and left < scf_ladder.MIN_REMAINING_SEC:
+                logger.warning(
+                    f"SCF ladder: stopped before '{step.get('name')}': "
+                    f"only {left:.0f} s left of the deadline")
+                break
+            if step.get("requires_wfn") and not best_wfn:
+                logger.info(
+                    f"SCF ladder: skipping '{step.get('name')}' (no state)")
+                continue
+            if not scf_ladder.clear_recoverable_cancel(cancel):
+                break
+            reset = getattr(logger, "reset", None)
+            if callable(reset):
+                reset()
+            logger.warning(
+                f"SCF ladder: step {index + 1}/{len(steps)} "
+                f"'{step.get('name')}'")
+        strategy = str(step.get("name") or f"step{index + 1}")
+        overrides = dict(step.get("overrides") or {})
+        step_base = dict(base_cfg)
+        step_base.update(overrides)
+        step_max_scf = int(step.get("max_scf") or base_max_scf)
+        attempt_max_scf = step_max_scf
+        attempt_eps = base_eps
+        current_restart: str | None = best_wfn if index > 0 else None
+        force = bool(index > 0 or overrides)
+        step_res: dict | None = None
+        step_problem: dict | None = None
+        step_converged = False
+        step_started = time.time()
+        tried += 1
+        for attempt in range(SCF_PRECHECK_RETRIES + 1):
+            run_cfg = dict(step_base)
+            run_cfg["eps_scf"] = attempt_eps
+            run_cfg["max_scf"] = attempt_max_scf
+            attempt_res, spent, problem = _run_once(
+                run_cfg,
+                restart_wfn=(current_restart if attempt == 0 else wfn_path),
+                force=bool(force or attempt > 0))
+            elapsed += spent
+            step_res = attempt_res
+            candidate = (attempt_res or {}).get("wfn_path")
+            if candidate and os.path.exists(str(candidate)):
+                best_wfn = candidate
+            if problem:
+                step_problem = problem
+                if (problem.get("nonconverged") and attempt_res is not None
+                        and attempt < SCF_PRECHECK_RETRIES):
+                    cand = attempt_res.get("wfn_path")
+                    if cand and os.path.exists(str(cand)):
+                        wfn_path = cand
+                        best_wfn = cand
+                        attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
+                        logger.warning(
+                            f"Run {struct_id}: SCF did not converge in "
+                            f"{attempt_res.get('scf_steps')} steps; continuing "
+                            f"from the state with max_scf={attempt_max_scf}")
+                        continue
+                break
+            wfn_path = attempt_res["wfn_path"]
+            best_wfn = wfn_path
+            try:
+                check = cp2k_verify.verify_state_from_wfn(
+                    coords, wfn_path, dict(verify_cfg),
+                    project=f"precheck_{struct_id}",
+                    max_scf=cp2k_verify.RESTART_VERIFY_SCF, verbose=False)
+            except Exception as ex:  # noqa: BLE001
+                logger.exception(
+                    f"Local 3-step check failed to run for {struct_id}")
+                step_problem = {"error": True, "reason_kind": "system",
+                                "message": f"{type(ex).__name__}: {ex}"}
+                break
+            if check.get("ok"):
+                logger.info(f"Run {struct_id}: local 3-step check passed")
+                step_problem = None
+                step_converged = True
+                break
+            reason = str(check.get("reason") or "not stationary")
+            if attempt >= SCF_PRECHECK_RETRIES:
+                logger.error(
+                    f"Run {struct_id}: local 3-step check failed after "
+                    f"{attempt + 1} run(s): {reason}")
+                step_problem = {"error": True, "reason_kind": "scf",
+                                "precheck_failed": True,
+                                "message": f"state is not stationary: {reason}"}
+                break
+            attempt_eps = base_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
+            attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
+            logger.warning(
+                f"Run {struct_id}: local 3-step check failed ({reason}); "
+                f"continuing from the state with eps_scf="
+                f"{attempt_eps:.1e}, max_scf={attempt_max_scf}")
+        step_elapsed = time.time() - step_started
+        if step_converged:
+            outcome, record_reason, record_kind = "converged", "", ""
+        else:
+            sp = step_problem or {}
+            record_reason = str(sp.get("message") or sp.get("reason") or "")
+            record_kind = str(sp.get("reason_kind") or "")
+            if sp.get("precheck_failed"):
+                outcome = "precheck_failed"
+            elif sp.get("cancelled"):
+                outcome = "cancelled"
+            elif sp.get("nonconverged"):
+                outcome = "not_converged"
+            else:
+                outcome = "failed"
+        scf_ladder.record_attempt(
+            base_cfg, ctx, strategy=strategy, step=index,
+            ladder_size=len(steps), outcome=outcome,
+            reason=record_reason, reason_kind=record_kind,
+            scf_steps=(step_res or {}).get("scf_steps"),
+            elapsed_sec=step_elapsed, max_scf=attempt_max_scf,
+            eps_scf=attempt_eps)
+        if step_converged:
+            converged = True
+            res = step_res
+            final_strategy = strategy
+            last_problem = None
             break
-        reason = str(check.get("reason") or "not stationary")
-        if attempt >= SCF_PRECHECK_RETRIES:
-            logger.error(f"Run {struct_id}: local 3-step check failed after "
-                         f"{attempt + 1} run(s): {reason}")
-            return False, {"error": True, "reason_kind": "scf",
-                           "message": f"state is not stationary: {reason}"}
-        cfg["eps_scf"] = base_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
-        cfg["max_scf"] = base_max_scf * (2 ** (attempt + 1))
-        logger.warning(f"Run {struct_id}: local 3-step check failed ({reason}); "
-                       f"continuing from the state with eps_scf="
-                       f"{cfg['eps_scf']:.1e}, max_scf={cfg['max_scf']}")
+        last_problem = step_problem or {
+            "error": True, "reason_kind": "system", "message": "no result"}
+        if last_problem.get("reason_kind") in ("system", "task"):
+            break
+
+    if not converged:
+        scf_ladder.record_result(
+            base_cfg, ctx, outcome="failed", strategy=final_strategy,
+            attempts=tried, elapsed_sec=elapsed,
+            reason=str((last_problem or {}).get("message")
+                       or (last_problem or {}).get("reason") or ""),
+            reason_kind=str((last_problem or {}).get("reason_kind") or ""))
+        return False, last_problem
+    scf_ladder.record_result(
+        base_cfg, ctx, outcome="converged", strategy=final_strategy,
+        attempts=tried, elapsed_sec=elapsed)
+    assert res is not None and wfn_path is not None
     # The file is not read into memory: size and hash are streamed, and the
     # worker uploads the file to the master in a separate request (/submit-state).
     wfn_size = os.path.getsize(wfn_path)

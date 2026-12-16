@@ -246,21 +246,23 @@ def result_accept_problems(result: dict, *, counts: dict | None,
         problems.append(rc.problem(
             rc.BLOCK_GEOMETRY, f"result: no fingerprint: {e}"))
         return problems
-    # A structure that is already on the chain or in the queue is settled,
-    # whatever the quota says NOW: accepting it may have advanced the floor
-    # or closed its size, and a resubmission after a lost answer must get
-    # "duplicate", not "n is below the floor" (seen live on 2026-12-16: the
-    # worker retried a paid result for hours and never asked for new work).
-    if fingerprint.duplicate_of(mine, list(known or ())) is not None:
-        return [rc.problem(
-            rc.TEMPLATE_DUPLICATE,
-            f"result: n={n_atoms} is the structure already known (charge "
-            f"{int(charge)}, multiplicity {int(multiplicity)})")]
     if allowed_bases is not None and base not in allowed_bases:
         problems.append(rc.problem(
             rc.TEMPLATE_BASE,
             f"result: base {str(base)[:12]}... is not an ancestor within "
             f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
+    # A structure that is already on the chain or in the queue is settled,
+    # whatever the quota says NOW: accepting it may have advanced the floor
+    # or closed its size, and a resubmission after a lost answer must get
+    # "duplicate", not "n is below the floor" (seen live on 2026-12-16: the
+    # worker retried a paid result for hours and never asked for new work).
+    # The base window stays checked first: a stale base is a retryable
+    # condition for another master, not a proved duplicate.
+    if fingerprint.duplicate_of(mine, list(known or ())) is not None:
+        return [rc.problem(
+            rc.TEMPLATE_DUPLICATE,
+            f"result: n={n_atoms} is the structure already known (charge "
+            f"{int(charge)}, multiplicity {int(multiplicity)})")]
     if n_atoms < int(floor_n):
         problems.append(rc.problem(
             rc.QUOTA, f"result: n={n_atoms} is below the floor {floor_n}"))

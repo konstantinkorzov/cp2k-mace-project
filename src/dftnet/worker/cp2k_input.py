@@ -49,11 +49,7 @@ TEMPLATE = """&GLOBAL
       EPS_SCF {eps_scf}
       MAX_SCF {max_scf}
       {ignore_convergence}
-      &OT
-        MINIMIZER {ot_minimizer}
-        PRECONDITIONER {ot_preconditioner}
-{ot_extra}      &END OT
-    &END SCF
+{scf_solver_block}    &END SCF
     &XC
       &XC_FUNCTIONAL PBE
       &END XC_FUNCTIONAL
@@ -110,6 +106,15 @@ CP2K_PARAMS = {
     "mpi_ranks": int(consensus.EXECUTION_DEFAULTS["mpi_ranks"]),
     "ot_energy_gap": 0.0,      # 0 - do not print (CP2K default 0.08 Ha)
     "ot_linesearch": "",       # empty - do not print (for example 3POINT)
+    # Solver path for a local SCF ladder rung (not part of the block header):
+    # "OT" is the consensus profile; "SMEAR" is a temporary diagonalization +
+    # Fermi-Dirac smearing density preparation, always followed by consensus OT.
+    "scf_solver": "OT",
+    "smear_temperature": 300.0,
+    "mix_alpha": 0.2,
+    "mix_beta": 1.5,
+    "mix_nbroyden": 8,
+    "added_mos": 0,            # 0 - auto for the smearing rung (16..4*n)
     "print_mo_cubes": True,    # needed so CP2K prints the HOMO-LUMO gap
     "cleanup_cubes": True,     # delete *.cube after parsing (saves disk)
     "omp_threads": 0,          # 0 - auto (local setting, not consensus)
@@ -357,6 +362,50 @@ def build_vdw_block() -> str:
 GRID_BACKENDS = ("CPU", "AUTO", "REFERENCE", "DGEMM", "GPU")
 
 
+def _scf_solver_block(cfg: dict, n_atoms: int = 1) -> str:
+    """The solver part of &SCF: consensus OT or a smearing preparation."""
+    solver = _keyword(cfg, "scf_solver").upper() or "OT"
+    if solver == "SMEAR":
+        temp = float(_num(cfg, "smear_temperature"))
+        alpha = float(_num(cfg, "mix_alpha"))
+        beta = float(_num(cfg, "mix_beta"))
+        nbroyden = int(float(_num(cfg, "mix_nbroyden")))
+        added = int(float(_num(cfg, "added_mos") or 0))
+        if added <= 0:
+            added = max(16, 4 * max(1, int(n_atoms)))
+        return (
+            f"      ADDED_MOS {added}\n"
+            "      &DIAGONALIZATION\n"
+            "        ALGORITHM STANDARD\n"
+            "      &END DIAGONALIZATION\n"
+            "      &MIXING\n"
+            "        METHOD BROYDEN_MIXING\n"
+            f"        ALPHA {alpha:g}\n"
+            f"        BETA {beta:g}\n"
+            f"        NBROYDEN {nbroyden}\n"
+            "      &END MIXING\n"
+            "      &SMEAR ON\n"
+            "        METHOD FERMI_DIRAC\n"
+            f"        ELECTRONIC_TEMPERATURE {temp:g}\n"
+            "      &END SMEAR\n"
+        )
+    if solver != "OT":
+        raise ValueError(f"scf_solver: unsupported value {solver!r}")
+    ot_extra = ""
+    gap = float(_num(cfg, "ot_energy_gap") or 0.0)
+    if gap > 0:
+        ot_extra += f"        ENERGY_GAP {gap:g}\n"
+    linesearch = _keyword(cfg, "ot_linesearch")
+    if linesearch:
+        ot_extra += f"        LINESEARCH {linesearch}\n"
+    return (
+        "      &OT\n"
+        f"        MINIMIZER {_keyword(cfg, 'ot_minimizer')}\n"
+        f"        PRECONDITIONER {_keyword(cfg, 'ot_preconditioner')}\n"
+        f"{ot_extra}      &END OT\n"
+    )
+
+
 def render_cp2k_input(
     project: str,
     coords,
@@ -396,13 +445,7 @@ def render_cp2k_input(
     if max_scf is None:
         max_scf = int(_num(cfg, "max_scf"))
 
-    ot_extra = ""
-    gap = float(_num(cfg, "ot_energy_gap") or 0.0)
-    if gap > 0:
-        ot_extra += f"        ENERGY_GAP {gap:g}\n"
-    linesearch = _keyword(cfg, "ot_linesearch")
-    if linesearch:
-        ot_extra += f"        LINESEARCH {linesearch}\n"
+    scf_solver_block = _scf_solver_block(cfg, n_atoms=len(coords))
 
     cell_size = resolve_cell_size(coords, cfg)
     library = str(cfg.get("diag_library")
@@ -433,9 +476,7 @@ def render_cp2k_input(
         rel_cutoff=_num(cfg, "rel_cutoff"),
         eps_default=_sci(_num(cfg, "eps_default")),
         eps_scf=_sci(_num(cfg, "eps_scf")),
-        ot_minimizer=_keyword(cfg, "ot_minimizer"),
-        ot_preconditioner=_keyword(cfg, "ot_preconditioner"),
-        ot_extra=ot_extra,
+        scf_solver_block=scf_solver_block,
         max_scf=max_scf,
         ignore_convergence=ignore_kw,
         scf_guess=scf_guess,

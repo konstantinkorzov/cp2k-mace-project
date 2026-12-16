@@ -61,9 +61,22 @@ class _StallWatch:
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
+        self._run_started = time.monotonic()
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
+
+    def reset(self) -> None:
+        """Start a new SCF ladder rung: same run deadline, fresh step stats."""
+        self._last_energy = None
+        self._same = 0
+        self._last_conv = None
+        self._no_progress = 0
+        self._energies = []
+        self._first_conv = None
+        self._steps_seen = 0
+        self._total_step_time = 0.0
+        self._last_line_at = time.monotonic()
 
     def info(self, message, *args, **kwargs):
         self._logger.info(message, *args, **kwargs)
@@ -176,18 +189,20 @@ class _StallWatch:
             remaining = 0.0
         projected = self._total_step_time + (
             remaining + SCF_POST_CHECK_STEPS) * avg_step
+        elapsed = max(0.0, time.monotonic() - self._run_started)
+        deadline_left = max(0.0, self._deadline - elapsed)
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
             f"estimated {projected:.0f} s of the "
-            f"{self._deadline:.0f} s deadline")
-        if projected > self._deadline:
+            f"{deadline_left:.0f} s deadline left")
+        if projected > deadline_left:
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
-                f"{self._deadline:.0f} s: conv {conv:.2e} -> "
+                f"{deadline_left:.0f} s: conv {conv:.2e} -> "
                 f"{self._eps:.1e}, {remaining:.0f} more steps at "
                 f"{avg_step:.1f} s/step) - cancelling the run")
-            self._cancel.reason = "estimate"
+            setattr(self._cancel, "reason", "estimate")
             self._cancel.set()
 
 
@@ -222,9 +237,12 @@ def compute_with_runner(run_task, cfg, logger,
                 "geometry": points, "species": list(species),
                 "seed": None}
         cancel = threading.Event()
+        setattr(cancel, "deadline_at", time.monotonic() + deadline)
+        setattr(cancel, "deadline_expired", False)
 
         def _expire():
-            cancel.reason = "deadline"
+            setattr(cancel, "deadline_expired", True)
+            setattr(cancel, "reason", "deadline")
             cancel.set()
 
         timer = threading.Timer(deadline, _expire)

@@ -284,6 +284,7 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         if is_cp2k_error and not timed_out:
             # Divergence/internal error are deterministic for this geometry.
             _write_fail_cache(fail_json, rc)
+        state_path = os.path.join(cfg["output_dir"], f"{project}-RESTART.wfn")
         return {
             "error": True,
             "rc": rc,
@@ -292,6 +293,9 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
             "cancelled": bool(kill.get("cancelled")),
             "cancel_reason": str(kill.get("cancel_reason") or ""),
             "diverged": bool(kill.get("diverged")),
+            # A killed run may still have written a restart state; the SCF
+            # ladder may continue from it instead of starting from atoms.
+            "wfn_path": state_path if os.path.exists(state_path) else None,
             "elapsed": elapsed,
         }
 

@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Bounded-time solver ladder: find a stationary WFN for the consensus SCF.
+
+The consensus profile (``consensus.CP2K_PROFILE``: OT DIIS + FULL_SINGLE_INVERSE,
+PBE-D3(BJ), cutoff 400, eps_scf 1e-6) is unchanged and stays in the block header.
+The worker may only choose HOW it reaches a stationary state: the master (and
+the worker's own precheck) always verifies the submitted WFN with the consensus
+profile in ``RESTART_VERIFY_SCF`` steps.
+
+Every rung is element-agnostic and is tried inside the same template deadline:
+  * baseline        - the consensus OT DIIS from the start (byte-for-byte old path);
+  * ot_cg           - OT CG with a 3-point line search (escapes a DIIS stall);
+  * ot_cg_full      - OT CG, FULL_ALL preconditioner, 2-point line search;
+  * smear_prepare   - diagonalization with Fermi-Dirac smearing and a damped
+                      Broyden mixer: a bounded preparation of the density on
+                      near-degenerate/open-shell clusters, followed by ...
+  * consensus_polish- ... the consensus OT profile from the prepared WFN
+                      (the final state must pass the consensus 3-step check).
+
+A rung is skipped if the previous run left no WFN where it requires one, or if
+the remaining deadline is too short. Every attempt writes one JSON line to
+``results/scf_stats.jsonl`` (or ``WORKER_SCF_STATS_FILE``): composition, size,
+multiplicity, strategy, outcome, reason, steps and time. A failure log line
+alone was not enough to see which classes systematically fail.
+"""
+
+import json
+import os
+import threading
+import time
+
+from .cp2k_input import CP2K_PARAMS
+
+# Solver keys that a rung may override. They are numerical/path settings: the
+# Hamiltonian (PBE-D3(BJ), basis, grid, eps) is untouched and the final WFN is
+# always verified with the consensus values.
+SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
+               "ot_energy_gap", "ot_linesearch")
+
+LADDER_STEPS: tuple[dict, ...] = (
+    {"name": "baseline", "overrides": {}},
+    {"name": "ot_cg", "overrides": {"ot_minimizer": "CG",
+                                    "ot_linesearch": "3PNT"}},
+    {"name": "ot_cg_full", "overrides": {"ot_minimizer": "CG",
+                                         "ot_preconditioner": "FULL_ALL",
+                                         "ot_linesearch": "2PNT"}},
+    {"name": "smear_prepare", "overrides": {"scf_solver": "SMEAR"},
+     "max_scf": 80},
+    {"name": "consensus_polish", "overrides": {}, "requires_wfn": True},
+)
+
+# Do not start another rung with less time than this left in the deadline.
+MIN_REMAINING_SEC = 30.0
+# A non-convergence refusal that another strategy may fix.
+RECOVERABLE_CANCEL = ("scf_stall", "scf_plateau", "estimate", "diverged")
+
+STATS_ENV = "WORKER_SCF_STATS_FILE"
+_STATS_LOCK = threading.Lock()
+
+
+def consensus_solver_cfg(cfg: dict) -> dict:
+    """Copy of cfg with the consensus solver settings restored.
+
+    Used for the local 3-step precheck (and as the base of every rung): an
+    experimental rung must never become the profile the WFN is validated with.
+    """
+    out = dict(cfg or {})
+    for key in SOLVER_KEYS:
+        if key in CP2K_PARAMS:
+            out[key] = CP2K_PARAMS[key]
+    return out
+
+
+def remaining_seconds(cancel, now: float | None = None) -> float | None:
+    """Seconds left before the template deadline (None when unknown)."""
+    deadline_at = getattr(cancel, "deadline_at", None) if cancel is not None else None
+    if deadline_at is None:
+        return None
+    now = time.monotonic() if now is None else float(now)
+    return max(0.0, float(deadline_at) - now)
+
+
+def deadline_expired(cancel) -> bool:
+    if cancel is None:
+        return False
+    if getattr(cancel, "deadline_expired", False):
+        return True
+    return str(getattr(cancel, "reason", "") or "") == "deadline"
+
+
+def clear_recoverable_cancel(cancel) -> bool:
+    """Clear a solver-stop cancel so the next rung can run; False if terminal."""
+    if cancel is None or not cancel.is_set():
+        return True
+    if deadline_expired(cancel):
+        return False
+    reason = str(getattr(cancel, "reason", "") or "")
+    if reason and reason not in RECOVERABLE_CANCEL:
+        return False
+    cancel.clear()
+    setattr(cancel, "reason", "")
+    return True
+
+
+def stats_path(cfg: dict) -> str:
+    """Where the structured SCF attempts are recorded ('' - disabled)."""
+    explicit = (os.environ.get(STATS_ENV)
+                or (cfg or {}).get("scf_stats_file") or "")
+    if str(explicit).strip():
+        return str(explicit)
+    out_dir = (cfg or {}).get("output_dir")
+    if not out_dir:
+        return ""
+    return os.path.join(os.path.dirname(os.path.abspath(str(out_dir))),
+                        "scf_stats.jsonl")
+
+
+def task_context(task: dict, cfg: dict) -> dict:
+    """Small, stable fields that identify a canary/worker failure."""
+    task = task or {}
+    cfg = cfg or {}
+    comp = cfg.get("composition")
+    if not isinstance(comp, dict):
+        comp = {}
+    return {
+        "struct_id": str(task.get("struct_id") or ""),
+        "system": str(cfg.get("element") or ""),
+        "composition": {str(k): int(v) for k, v in comp.items()},
+        "n_atoms": int(task.get("n_atoms") or 0),
+        "dim": int(task.get("dim") or 3),
+        "charge": int(cfg.get("charge") or 0),
+        "multiplicity": int(cfg.get("multiplicity") or 0),
+    }
+
+
+def _append_jsonl(path: str, row: dict) -> bool:
+    if not path:
+        return False
+    line = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+    try:
+        with _STATS_LOCK:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def record_attempt(cfg: dict, context: dict, *, strategy: str, step: int,
+                   ladder_size: int, outcome: str, reason: str = "",
+                   reason_kind: str = "", scf_steps=None,
+                   elapsed_sec: float = 0.0, max_scf=None,
+                   eps_scf=None) -> bool:
+    """One JSON line per solver attempt (never raises)."""
+    row = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "event": "scf.attempt",
+        **dict(context or {}),
+        "strategy": str(strategy),
+        "step": int(step),
+        "ladder_size": int(ladder_size),
+        "outcome": str(outcome),
+        "reason": str(reason or "")[:300],
+        "reason_kind": str(reason_kind or ""),
+        "scf_steps": scf_steps,
+        "elapsed_sec": round(float(elapsed_sec or 0.0), 3),
+        "max_scf": max_scf,
+        "eps_scf": eps_scf,
+    }
+    return _append_jsonl(stats_path(cfg), row)
+
+
+def record_result(cfg: dict, context: dict, *, outcome: str,
+                  strategy: str = "", attempts: int = 0,
+                  elapsed_sec: float = 0.0, reason: str = "",
+                  reason_kind: str = "") -> bool:
+    """Final ladder verdict for one structure (one more JSON line)."""
+    row = {
+        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "event": "scf.result",
+        **dict(context or {}),
+        "outcome": str(outcome),
+        "strategy": str(strategy or ""),
+        "attempts": int(attempts),
+        "elapsed_sec": round(float(elapsed_sec or 0.0), 3),
+        "reason": str(reason or "")[:300],
+        "reason_kind": str(reason_kind or ""),
+    }
+    return _append_jsonl(stats_path(cfg), row)

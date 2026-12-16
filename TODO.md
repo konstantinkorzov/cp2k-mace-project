@@ -101,6 +101,30 @@
   worker runs and the full converged-time benchmark; needs a separate SCF
   strategy (e.g. smearing with a stable mixer, better preconditioner/restart
   policy, or acceptance of an energy-based criterion) before v8 dispatch.
+  - [x] General worker-side SCF ladder (`src/dftnet/worker/scf_ladder.py`,
+    `runner.py`, `template_compute.py`, `cp2k_input.py`): the consensus
+    `CP2K_PROFILE` is unchanged and still validates the final WFN in the local
+    3-step precheck and on the master. Inside the same template deadline the
+    worker tries element-agnostic rungs: consensus OT DIIS -> OT CG 3PNT ->
+    OT CG FULL_ALL 2PNT -> bounded diagonalization+Fermi-Dirac smearing density
+    preparation (`ADDED_MOS`, Broyden mixer, max_scf 80) -> consensus OT
+    polish. A solver stop (`estimate`, `scf_stall`, `scf_plateau`) is
+    recoverable and resets the stall watch; an expired deadline or a system
+    error stops the ladder. Each rung bypasses the geometry cache and can
+    continue from the last WFN. `WORKER_SCF_LADDER=0` disables the ladder.
+    Projection now compares against the remaining deadline, not the full one.
+  - [x] Structured SCF failure statistics: every attempt and final verdict
+    writes one JSON line to `results/scf_stats.jsonl`
+    (`WORKER_SCF_STATS_FILE` overrides): system/composition, n_atoms, dim,
+    charge, multiplicity, strategy, outcome, reason_kind, scf_steps, max_scf,
+    eps_scf, elapsed. The canary set is `src/dftnet/worker/scf_canary.py`
+    (`python3 -m dftnet.worker.scf_canary --quick --deadline 900`): Cu/Fe/Au,
+    MgO/Al2O3/Fe2O3/CuO, NaCl, H2O/CO2/CH4 with fixed seeds and no chain
+    access. Offline tests: `test/test_scf_ladder.py` (47 checks); real CP2K
+    2024.3 smoke confirmed the SMEAR input runs (ADDED_MOS required), writes a
+    WFN and the consensus OT can read it. Still open: measure the canary set on
+    the production corpus and decide whether the ladder rungs/budgets need
+    tuning or whether a consensus-level profile/multiplicity change is needed.
   - [x] Universal chemistry for the v8 sampler (Cu/Au/Fe + Al2O3, MgO,
     NaCl, Fe2O3, CuO, molecular monomers). New `protocol/chemistry.py`:
     integer oxidation states from the formula (neutral search over common

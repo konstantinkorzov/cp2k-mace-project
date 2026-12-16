@@ -308,6 +308,7 @@ def step_offline_tests():
                           ("test_wallet_name.py", 60),
                           ("test_tee.py", 60),
                           ("test_scf_divergence.py", 60),
+                          ("test_scf_ladder.py", 120),
                           ("test_chain_cli.py", 120),
                           ("test_password_flag.py", 60),
                           ("test_locks.py", 60)):

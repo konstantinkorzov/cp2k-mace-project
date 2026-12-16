@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""SCF ladder, stats and canary: offline checks (no CP2K, no network).
+
+Run: python3 test/test_scf_ladder.py
+"""
+
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.protocol import geometry  # noqa: E402
+from dftnet.worker import cp2k_input as ci  # noqa: E402
+from dftnet.worker import runner as worker_runner  # noqa: E402
+from dftnet.worker import scf_canary  # noqa: E402
+from dftnet.worker import scf_ladder as sl  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+class FakeLogger:
+    def __init__(self):
+        self.lines = []
+        self.resets = 0
+
+    def info(self, message, *args, **kwargs):
+        self.lines.append(("info", str(message)))
+
+    def warning(self, message, *args, **kwargs):
+        self.lines.append(("warning", str(message)))
+
+    def error(self, message, *args, **kwargs):
+        self.lines.append(("error", str(message)))
+
+    def exception(self, message, *args, **kwargs):
+        self.lines.append(("exception", str(message)))
+
+    def reset(self):
+        self.resets += 1
+
+
+def out_stub():
+    return {
+        "energy_ev": -2.5, "energy_hartree": -0.09,
+        "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+        "gap": 0.8, "mag": 0.0, "elapsed": 0.01, "hash": "h",
+        "cell_size": 12.0, "cached": False,
+        "scf_converged": True, "scf_steps": 7,
+    }
+
+
+def main():
+    print("--- solver profile and CP2K input rungs ---")
+    base = {"element": "Cu", "species": ["Cu", "Cu"], "output_dir": "/tmp",
+            "hartree_to_ev": 27.211}
+    solver = sl.consensus_solver_cfg({
+        "ot_minimizer": "CG", "ot_preconditioner": "FULL_ALL",
+        "ot_linesearch": "2PNT", "scf_solver": "SMEAR", "keep": 1})
+    check("consensus_solver_cfg restores the consensus solver keys",
+          solver["ot_minimizer"] == ci.CP2K_PARAMS["ot_minimizer"]
+          and solver["ot_preconditioner"] == ci.CP2K_PARAMS["ot_preconditioner"]
+          and solver["ot_linesearch"] == ci.CP2K_PARAMS["ot_linesearch"]
+          and solver["scf_solver"] == "OT" and solver["keep"] == 1, solver)
+
+    coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
+    ot_text = ci.render_cp2k_input("p", coords, base, max_scf=10)
+    check("the default OT block still has the consensus minimizer",
+          "      &OT\n" in ot_text
+          and "        MINIMIZER DIIS\n" in ot_text
+          and "        PRECONDITIONER FULL_SINGLE_INVERSE\n" in ot_text
+          and "      &END OT\n" in ot_text, ot_text[:400])
+    smear_text = ci.render_cp2k_input(
+        "p", coords, dict(base, scf_solver="SMEAR"), max_scf=10)
+    check("the SMEAR rung renders diagonalization + smearing",
+          "&DIAGONALIZATION" in smear_text and "&MIXING" in smear_text
+          and "&SMEAR ON" in smear_text
+          and "ELECTRONIC_TEMPERATURE 300" in smear_text
+          and "&OT" not in smear_text, smear_text[:500])
+    try:
+        ci.render_cp2k_input("p", coords, dict(base, scf_solver="BAD"),
+                             max_scf=10)
+        bad_ok = False
+    except ValueError:
+        bad_ok = True
+    check("an unknown solver is refused", bad_ok)
+
+    check("ladder starts with the consensus baseline",
+          sl.LADDER_STEPS[0]["name"] == "baseline"
+          and not sl.LADDER_STEPS[0]["overrides"])
+    check("ladder ends with the consensus polish",
+          sl.LADDER_STEPS[-1]["name"] == "consensus_polish"
+          and sl.LADDER_STEPS[-1].get("requires_wfn"))
+    check("the smear rung is bounded by max_scf",
+          any(s["overrides"].get("scf_solver") == "SMEAR"
+              and int(s.get("max_scf") or 0) > 0 for s in sl.LADDER_STEPS))
+
+    print("--- deadline and cancellable rungs ---")
+    ev = threading.Event()
+    ev.reason = "estimate"
+    ev.deadline_at = time.monotonic() + 10.0
+    ev.set()
+    left = sl.remaining_seconds(ev)
+    check("remaining seconds come from the deadline attribute",
+          left is not None and 0 < left <= 10.0, left)
+    check("a solver stop is recoverable",
+          sl.clear_recoverable_cancel(ev) and not ev.is_set()
+          and ev.reason == "")
+    ev2 = threading.Event()
+    ev2.reason = "deadline"
+    ev2.deadline_expired = True
+    ev2.set()
+    check("an expired deadline is terminal",
+          not sl.clear_recoverable_cancel(ev2) and ev2.is_set())
+    ev3 = threading.Event()
+    ev3.reason = "master moved"
+    ev3.set()
+    check("an external cancel is terminal",
+          not sl.clear_recoverable_cancel(ev3) and ev3.is_set())
+
+    print("--- structured failure statistics ---")
+    tmp = tempfile.mkdtemp(prefix="scf-ladder-")
+    stats = os.path.join(tmp, "stats.jsonl")
+    cfg = {"output_dir": os.path.join(tmp, "Cu")}
+    ctx = sl.task_context(
+        {"struct_id": "t123", "n_atoms": 3, "dim": 2},
+        {"element": "Cu", "composition": {"Cu": 1},
+         "charge": 0, "multiplicity": 2})
+    sl.record_attempt(cfg, ctx, strategy="baseline", step=0, ladder_size=5,
+                      outcome="cancelled", reason="projected",
+                      reason_kind="scf", scf_steps=5, elapsed_sec=12.5,
+                      max_scf=200, eps_scf=1e-6)
+    sl.record_result(cfg, ctx, outcome="failed", strategy="baseline",
+                     attempts=1, elapsed_sec=12.5, reason="projected",
+                     reason_kind="scf")
+    used = sl.stats_path(cfg)
+    check("stats default beside the results root",
+          used == os.path.join(tmp, "scf_stats.jsonl"), used)
+    rows = [json.loads(x) for x in open(used, encoding="utf-8")
+            if x.strip()]
+    check("an attempt row carries the canary fields",
+          len(rows) == 2 and rows[0]["event"] == "scf.attempt"
+          and rows[0]["system"] == "Cu" and rows[0]["n_atoms"] == 3
+          and rows[0]["dim"] == 2 and rows[0]["multiplicity"] == 2
+          and rows[0]["strategy"] == "baseline"
+          and rows[0]["outcome"] == "cancelled", rows)
+    check("a result row closes the attempt", rows[1]["event"] == "scf.result")
+    os.environ[sl.STATS_ENV] = stats
+    try:
+        cfg2 = {"output_dir": os.path.join(tmp, "x")}
+        check("the stats path can be overridden by env",
+              sl.stats_path(cfg2) == stats)
+    finally:
+        os.environ.pop(sl.STATS_ENV, None)
+
+    print("--- the runner climbs the ladder inside one deadline ---")
+    wfn = os.path.join(tmp, "state.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"wfn")
+    calls = []
+    checks = []
+    orig_run = worker_runner.cp2k_runner.run_dft_for_single_structure
+    orig_verify = worker_runner.cp2k_verify.verify_state_from_wfn
+
+    def fake_run(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls.append({"cfg": dict(cfg), "force": kw.get("force_recompute"),
+                      "restart": kw.get("restart_wfn")})
+        if len(calls) == 1:
+            cancel = kw.get("cancel")
+            if cancel is not None:
+                cancel.reason = "estimate"
+                cancel.set()
+            return {"error": True, "cancelled": True,
+                    "cancel_reason": "estimate", "rc": -1, "wfn_path": None}
+        out = out_stub()
+        out["wfn_path"] = wfn
+        return out
+
+    def fake_verify(coords, path, cfg, **kw):
+        checks.append(dict(cfg))
+        return {"ok": True}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_run
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify
+    try:
+        task = {"struct_id": "tladder", "n_atoms": 2, "dim": 3,
+                "geometry": [[0, 0, 0], [2.5, 0, 0]],
+                "species": ["Cu", "Cu"], "seed": None}
+        rcfg = {"element": "Cu", "composition": {"Cu": 1},
+                "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+                "output_dir": os.path.join(tmp, "Cu"),
+                "hartree_to_ev": 27.211, "hartree_bohr_to_ev_ang": 51.422,
+                "cp2k_timeout_sec": 60, "verbose_cp2k": False,
+                "scf_stats_file": os.path.join(tmp, "ladder.jsonl")}
+        os.makedirs(rcfg["output_dir"], exist_ok=True)
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_expired = False
+        logger = FakeLogger()
+        ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
+        check("a cancelled baseline is rescued by the next rung",
+              ok and data.get("scf_converged") and len(calls) == 2,
+              (ok, data, len(calls)))
+        check("the second rung uses the CG strategy",
+              calls[1]["cfg"].get("ot_minimizer") == "CG"
+              and calls[1]["cfg"].get("ot_linesearch") == "3PNT",
+              calls[1]["cfg"])
+        check("a ladder rung ignores the old result cache",
+              calls[1]["force"] is True, calls[1])
+        check("the local 3-step check still uses the consensus solver",
+              checks and checks[0].get("ot_minimizer") == "DIIS"
+              and checks[0].get("ot_preconditioner") == "FULL_SINGLE_INVERSE"
+              and checks[0].get("scf_solver") == "OT", checks[:1])
+        check("the stall watch is reset between rungs", logger.resets == 1)
+        lrows = [json.loads(x) for x in
+                 open(rcfg["scf_stats_file"], encoding="utf-8") if x.strip()]
+        check("both attempts and the final result are recorded",
+              [r["event"] for r in lrows] == ["scf.attempt", "scf.attempt",
+                                                "scf.result"]
+              and lrows[0]["strategy"] == "baseline"
+              and lrows[0]["outcome"] == "cancelled"
+              and lrows[1]["strategy"] == "ot_cg"
+              and lrows[1]["outcome"] == "converged"
+              and lrows[2]["outcome"] == "converged", lrows)
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    calls = []
+    checks = []
+
+    def fake_deadline(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls.append(dict(cfg))
+        cancel = kw.get("cancel")
+        if cancel is not None:
+            cancel.deadline_expired = True
+            cancel.reason = "deadline"
+            cancel.set()
+        return {"error": True, "cancelled": True,
+                "cancel_reason": "deadline", "rc": -1, "wfn_path": None}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_deadline
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify
+    try:
+        logger = FakeLogger()
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_expired = False
+        ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
+        check("an expired deadline stops the ladder",
+              not ok and len(calls) == 1, (ok, len(calls)))
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    print("--- the canary set ---")
+    check("the canary covers metals, oxides, salt and molecules",
+          len(scf_canary.CANARY_CASES) >= 10
+          and {"Cu", "Fe", "Au", "MgO", "Al2O3", "Fe2O3", "CuO",
+               "NaCl", "H2O", "CO2", "CH4"}
+          <= {c["system"] for c in scf_canary.CANARY_CASES})
+    for i, case in enumerate(scf_canary.CANARY_CASES):
+        t = scf_canary.make_case_template(case, i)
+        species, points = geometry.expected_template_geometry(t)
+        cfg = scf_canary.case_cfg(case, os.path.join(tmp, "canary"))
+        check(f"{case['system']} n={case['n_atoms']} draws deterministically",
+              len(species) == case["n_atoms"]
+              and points.shape == (case["n_atoms"], 3)
+              and cfg["formula_size"] == sum(case["composition"].values())
+              and cfg["multiplicity"] >= 1
+              and cfg["ot_minimizer"] == "DIIS"
+              and cfg.get("scf_solver", ci.CP2K_PARAMS["scf_solver"])
+              == "OT",
+              (case, len(species), points.shape, cfg.get("multiplicity")))
+        species2, points2 = geometry.expected_template_geometry(
+            scf_canary.make_case_template(case, i))
+        check(f"{case['system']} draw is repeatable",
+              species == species2 and (points == points2).all())
+
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
