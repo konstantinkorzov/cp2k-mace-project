@@ -235,6 +235,13 @@ def compute_with_runner(run_task, cfg, logger,
 
     def compute(template: dict, species, points) -> dict:
         run_cfg = cfg() if callable(cfg) else cfg
+        profile = template.get("cp2k_params") if isinstance(template, dict) else None
+        if isinstance(profile, dict) and isinstance(run_cfg, dict):
+            # v3: the profile inside the template hash is the physics; the
+            # master's task_cfg is guidance and cannot override it.
+            merged = dict(run_cfg)
+            merged.update(profile)
+            run_cfg = merged
         deadline = deadline_sec
         if deadline is None:
             try:

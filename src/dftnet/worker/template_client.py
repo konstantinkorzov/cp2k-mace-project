@@ -138,9 +138,11 @@ class TemplateClient:
     BASE_RETRY_LIMIT = 12
 
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
-                 submit, outbox: Outbox | None = None, masters=None) -> None:
+                 submit, outbox: Outbox | None = None, masters=None,
+                 profile_check=None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
+        self.profile_check = profile_check
         self.fetch = _as_list(fetch)
         self.compute = compute
         self.uploads = _as_list(upload_state)
@@ -202,6 +204,21 @@ class TemplateClient:
         if str(template.get("worker_address") or "") != self.worker_address:
             return {"status": "bad_template",
                     "problems": ["the template pays another address"]}
+        # Worker-local profile policy: consensus has already validated the
+        # profile shape (template_shape_problems), but THIS worker may refuse
+        # settings outside its own limits. The template is not changed.
+        if self.profile_check is not None:
+            try:
+                why = list(self.profile_check(template) or [])
+            except Exception as e:  # noqa: BLE001 - a broken local policy refuses
+                why = [f"local profile check failed: {type(e).__name__}: {e}"]
+            if why:
+                reason = "; ".join(str(x) for x in why)
+                log.event(f"[Worker] template "
+                          f"{str(template.get('template_hash'))[:12]}... "
+                          f"rejected locally: {reason[:200]}",
+                          event="template.rejected_local", level="warn")
+                return {"status": "rejected_local", "reason": reason}
         species, points = geometry.expected_template_geometry(template)
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")

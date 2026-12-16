@@ -489,6 +489,11 @@ def peer_recompute(cfg: dict, chain: Any, dft: dict, header: dict, *,
             element_dir, header["state_path"], os.path.join(wd, "state.wfn"),
             max_bytes=consensus.max_state_bytes(expected_n))
         run_cfg = dict(cfg)
+        # A peer recomputes the block with the profile stored in its header
+        # (the same way the forging master had to verify it).
+        profile = header.get("cp2k_params")
+        if isinstance(profile, dict):
+            run_cfg.update(profile)
         species = dft.get("species")
         if isinstance(species, list) and len(species) == expected_n:
             run_cfg["species"] = [str(s) for s in species]

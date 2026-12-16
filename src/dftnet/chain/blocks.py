@@ -288,6 +288,15 @@ def write_block(element_dir: str, system: str, n_atoms: int,
             n_atoms=int(n_atoms), nonce=int(nonce), base_id=str(base),
             worker_address=str(worker_address),
             geom_version=(int(geom_version) if template_mode else None))
+        if (made["template_hash"] != str(template_hash)
+                and isinstance(cp2k_params, dict)):
+            # v3 template: the CP2K profile is inside the template hash.
+            made = job_template.make_template(
+                system=system, composition=composition, dim=int(dim),
+                n_atoms=int(n_atoms), nonce=int(nonce), base_id=str(base),
+                worker_address=str(worker_address),
+                geom_version=(int(geom_version) if template_mode else None),
+                profile=cp2k_params)
         unusable = job_template.template_shape_problems(made)
         if unusable:
             raise ValueError(

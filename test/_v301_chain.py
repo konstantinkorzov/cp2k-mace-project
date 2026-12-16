@@ -77,7 +77,7 @@ def append_block(element_dir, *, worker, assembler, base_id=None,
         element_dir, name, int(template["n_atoms"]), sha, rel,
         [coinbase] + list(txs or []),
         cp2k_version="test", cp2k_build="",
-        cp2k_params=dict(consensus.CP2K_PROFILE),
+        cp2k_params=tpl.template_profile(template),
         dft={"energy_ev": energy,
              "forces_ev_ang": [[0.0, 0.0, 0.0]] * int(template["n_atoms"]),
              "geometry": points.tolist() if hasattr(points, "tolist")

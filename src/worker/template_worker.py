@@ -23,7 +23,11 @@ sys.path.insert(0, os.path.dirname(_HERE))          # src/
 from dftnet.core import identity  # noqa: E402
 from dftnet.protocol import crypto  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
-from dftnet.worker import client, runner  # noqa: E402
+from dftnet.worker import (  # noqa: E402
+    client,
+    profile_policy,  # noqa: E402
+    runner,
+)
 from dftnet.worker import masters as worker_masters  # noqa: E402
 from dftnet.worker import status as worker_status  # noqa: E402
 from dftnet.worker.template_client import Outbox  # noqa: E402
@@ -227,7 +231,8 @@ def main() -> int:
                for m in masters],
         compute=compute, outbox=outbox,
         upload_state=[uploader_for(m) for m in masters],
-        masters=masters, ensure=ensure_sessions, on_auth=forget_session)
+        masters=masters, ensure=ensure_sessions, on_auth=forget_session,
+        profile_check=profile_policy.make_check(worker_cfg))
 
     def refresh_masters_now() -> None:
         """Ping masters, learn new ones (get_masters/peers), adopt the list."""

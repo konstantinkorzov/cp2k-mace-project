@@ -83,6 +83,21 @@ class TemplateService:
             gv = consensus.GEOM_VERSION_V301
         return gv
 
+    def cp2k_profile(self) -> dict:
+        """The CP2K profile this master puts into its v3 templates.
+
+        `cfg["cp2k_profile"]` is a node policy (the network validates it via
+        consensus.profile_valid in every block/template). Without it the
+        legacy fixed profile is used.
+        """
+        raw = self.cfg.get("cp2k_profile")
+        if isinstance(raw, dict) and set(raw) <= {"value", "help"} \
+                and isinstance(raw.get("value"), dict):
+            raw = raw["value"]
+        if isinstance(raw, dict) and raw:
+            return dict(raw)
+        return dict(consensus.CP2K_PROFILE)
+
     def _multiplicity(self, n_atoms: int) -> int:
         """The consensus multiplicity of this size (the caller's rule)."""
         if self.multiplicity_fn is None:
@@ -134,7 +149,7 @@ class TemplateService:
         The master re-checks the block against its own config, so this is
         guidance for the worker, not a trust boundary.
         """
-        out = dict(consensus.CP2K_PROFILE)
+        out = dict(self.cp2k_profile())
         # The v30 task cfg carries the unit conversions the output parser
         # needs; without them a converged run fails to parse ('hartree_to_ev').
         out["hartree_to_ev"] = consensus.HARTREE_TO_EV
@@ -264,6 +279,12 @@ class TemplateService:
             return {"status": "rejected", "code": rc.TEMPLATE_BASE,
                     "reason": "the chain has no head to order the work against"}
         multip = self._multiplicity(size)
+        profile = self.cp2k_profile()
+        bad_profile = consensus.profile_valid(profile)
+        if bad_profile:
+            return {"status": "rejected", "code": rc.TEMPLATE_SHAPE,
+                    "reason": "cp2k profile is not valid: "
+                              + "; ".join(bad_profile[:3])}
         for _ in range(8):
             nonce = secrets.randbits(64)
             template = job.make_template(
@@ -272,7 +293,7 @@ class TemplateService:
                                  or self.cfg.get("composition") or {}),
                 dim=self._template_dim(size, snapshot), n_atoms=int(size),
                 nonce=nonce, base_id=base, worker_address=address,
-                geom_version=self.geometry_version())
+                geom_version=self.geometry_version(), profile=profile)
             problems = templates_mod.issue_problems(
                 template, counts=snapshot.get("counts") or {},
                 floor_n=int(snapshot.get("floor_n") or 2),

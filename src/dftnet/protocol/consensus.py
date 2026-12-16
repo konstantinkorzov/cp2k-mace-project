@@ -350,6 +350,94 @@ EXECUTION_DEFAULTS = {
 }
 
 
+# Flexible profile v3: the quality floor and the allowed numeric envelope.
+# The Hamiltonian stays fixed (PBE-D3(BJ), basis/potential from chemistry, the
+# cell formula); the master may tune the numerical/solver profile inside these
+# bounds. Anything cheaper is refused by every peer: this is the consensus
+# protection against "easy" blocks.
+PROFILE_FIXED = (
+    "dftd3", "dftd3_type", "dftd3_reference", "dftd3_r_cutoff",
+    "cell_padding_frac", "cell_max_factor",
+)
+PROFILE_CHOICES = {
+    "ot_minimizer": ("DIIS", "CG", "SD", "BROYDEN"),
+    "ot_preconditioner": ("FULL_SINGLE_INVERSE", "FULL_ALL",
+                          "FULL_KINETIC", "NONE"),
+    "ot_linesearch": ("", "2PNT", "3PNT", "GOLD"),
+}
+# key -> (python type, low, high, low_inclusive)
+PROFILE_RANGES = {
+    "cutoff": (int, 400, 800, True),
+    "rel_cutoff": (int, 50, 100, True),
+    "eps_default": (float, 0.0, 1.0e-10, False),
+    "eps_scf": (float, 0.0, 1.0e-6, False),
+    "max_scf": (int, 1, 2000, True),
+    "box_padding": (float, 4.0, 12.0, True),
+    "min_cell_size": (float, 12.0, 24.0, True),
+    "ot_energy_gap": (float, 0.0, 1.0, True),
+}
+PROFILE_REQUIRED = tuple(CP2K_PROFILE)
+PROFILE_OPTIONAL = ("ot_energy_gap", "ot_linesearch")
+PROFILE_ALLOWED = frozenset(PROFILE_REQUIRED) | frozenset(PROFILE_OPTIONAL)
+
+
+def profile_valid(params) -> list[str]:
+    """Why a CP2K profile is outside the consensus envelope ([] is valid).
+
+    Legacy blocks carry exactly ``CP2K_PROFILE`` and pass (all values are on
+    the floor). New v3 blocks may raise quality or change solver path, never
+    lower the grid/tolerance or change the functional/cell rules. Types are
+    part of the canonical representation: ``400.0`` and ``400`` are different
+    headers and different block ids, so only the legacy type is accepted.
+    """
+    if not isinstance(params, dict) or not params:
+        return ["cp2k_params is not a non-empty object"]
+    bad: list[str] = []
+    extra = sorted(set(params) - PROFILE_ALLOWED)
+    if extra:
+        bad.append(f"unknown profile keys: {', '.join(extra)}")
+    miss = [k for k in PROFILE_REQUIRED if k not in params]
+    if miss:
+        bad.append(f"missing profile keys: {', '.join(miss)}")
+    for key in PROFILE_FIXED:
+        want = CP2K_PROFILE[key]
+        if key in params and (type(params[key]) is not type(want)
+                              or params[key] != want):
+            bad.append(f"{key}: {params[key]!r} != fixed {want!r}")
+    for key, (kind, low, high, low_inc) in PROFILE_RANGES.items():
+        if key not in params:
+            if key in PROFILE_REQUIRED:
+                continue
+            continue
+        val = params[key]
+        want_type = kind
+        if type(val) is not want_type or isinstance(val, bool):
+            bad.append(f"{key}: {val!r} is not {kind.__name__}")
+            continue
+        if not math.isfinite(float(val)):
+            bad.append(f"{key}: not finite")
+            continue
+        too_low = val < low if low_inc else val <= low
+        if too_low or val > high:
+            lo = ">=" if low_inc else ">"
+            bad.append(f"{key}: {val!r} outside {lo} {low} and <= {high}")
+    for key, choices in PROFILE_CHOICES.items():
+        if key not in params:
+            continue
+        val = params[key]
+        if not isinstance(val, str) or val not in choices:
+            bad.append(f"{key}: {val!r} is not one of {choices}")
+    return bad
+
+
+def profile_legacy(params) -> bool:
+    """Is this exactly the old fixed network profile?"""
+    return (isinstance(params, dict)
+            and set(params) == set(CP2K_PROFILE)
+            and all(type(params[k]) is type(CP2K_PROFILE[k])
+                    and params[k] == CP2K_PROFILE[k] for k in PROFILE_KEYS))
+
+
 def profile_mismatch(params) -> list[str]:
     """
     Which profile keys differ from the network (empty - the block is ours).

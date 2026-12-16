@@ -35,7 +35,8 @@ class TemplateRunner:
 
     def __init__(self, *, worker_address: str, worker_id: str, posts,
                  compute, upload_state=None, outbox: Outbox | None = None,
-                 masters=None, ensure=None, on_auth=None, refresh=None) -> None:
+                 masters=None, ensure=None, on_auth=None, refresh=None,
+                 profile_check=None) -> None:
         """posts: one callable or a list; uploads: one per master or derived.
 
         upload_state is required: one callable or a list aligned with posts
@@ -67,7 +68,7 @@ class TemplateRunner:
         self.client = TemplateClient(
             worker_address=worker_address, fetch=fetches, compute=compute,
             upload_state=list(uploads), submit=submits, outbox=outbox,
-            masters=masters)
+            masters=masters, profile_check=profile_check)
 
     def _submits(self):
         """submit callables carrying this worker's live masters as gossip."""

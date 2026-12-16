@@ -36,10 +36,15 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     def verify(result: dict) -> dict:
         """CP2K check of a submitted template result (the master's own run)."""
         payload = dict(result)
-        task = template_task(result["template"])
+        template = result["template"]
+        task = template_task(template)
+        verify_cfg = dict(cfg)
+        profile = template.get("cp2k_params")
+        if isinstance(profile, dict):
+            verify_cfg.update(profile)
         try:
             with slots.take():
-                return verify_ctx(cfg, task, payload, None, "ready")
+                return verify_ctx(verify_cfg, task, payload, None, "ready")
         except verification.Busy as busy:
             return {"valid": False, "busy": True, "reason": str(busy)}
 

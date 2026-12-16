@@ -71,6 +71,15 @@ template_seed = int( sha256( "cp2k-template-seed-v1\0" + байты template_has
 `template_from_header(header)` заново собирает каноническое тело шаблона
 (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`), и его `template_hash` обязан совпадать с полем заголовка.
+Шаблоны версии 3 несут в теле и хеше `geom_version` (7 или 8) и полный профиль
+`cp2k_params`: консенсус принимает любой профиль, проходящий
+`consensus.profile_valid` (функционал PBE-D3(BJ), базис/потенциал, формула
+ячейки и D3 фиксированы; cutoff >= 400, rel_cutoff >= 50, eps_default <= 1e-10,
+eps_scf <= 1e-6, box_padding >= 4, min_cell_size >= 12, OT-параметры из
+белого списка). Мастер выбирает `cfg["cp2k_profile"]` и выдаёт v3-шаблон;
+воркер может локально отвергнуть профиль до CP2K, мастер проверяет WFN тем же
+профилем и пишет точный `cp2k_params` в заголовок блока, пиры пересчитывают
+блок с профилем из заголовка; старые v1/v2 блоки по-прежнему проверяются.
 Шаблоны версии 2 (GEOM_VERSION 8) добавляют в тело и в хеш `geom_version: 8`;
 шаблоны версии 1 (geom_version 7) сохраняют прежние поля и байты. Draw:
 `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)`, виды

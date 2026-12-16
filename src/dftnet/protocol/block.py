@@ -487,17 +487,12 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         problems.append(rc.problem(rc.BLOCK_PROFILE,
                                    "cp2k_params is not a non-empty object"))
     else:
-        miss = [k for k in REQUIRED_CP2K_PARAMS if k not in params]
-        if miss:
-            problems.append(rc.problem(rc.BLOCK_PROFILE,
-                                       f"cp2k_params: missing keys {miss}"))
-        else:
-            bad = consensus.profile_mismatch(params)
-            if bad:
-                problems.append(rc.problem(
-                    rc.BLOCK_PROFILE,
-                    "cp2k_params does not match the network profile: "
-                    + "; ".join(bad[:4])))
+        bad = consensus.profile_valid(params)
+        if bad:
+            problems.append(rc.problem(
+                rc.BLOCK_PROFILE,
+                "cp2k_params is not a valid network profile: "
+                + "; ".join(bad[:4])))
 
     tx_root = header.get("tx_root")
     if not isinstance(tx_root, str) or not SHA_RE.match(tx_root):

@@ -1,5 +1,48 @@
 # TODO
 
+## Priority plan (2026-12-16, active)
+
+1. **Flexible CP2K profile v3 (ACTIVE).** The consensus keeps the physics
+   floor; the master puts a complete CP2K profile into a v3 template (hash
+   bound), the worker accepts or rejects locally, the master verifies and the
+   block header carries the exact profile.
+   - [x] `consensus.profile_valid(params)`: typed whitelist + quality floor and
+     cost caps: fixed functional/basis/potential/D3/cell formula, cutoff >= 400
+     (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10, eps_scf <= 1e-6,
+     box_padding >= 4 (<= 12), min_cell_size >= 12 (<= 24), allowed OT
+     minimizer/preconditioner/linesearch/energy_gap; legacy exact
+     `CP2K_PROFILE` stays valid for old blocks; `profile_mismatch` stays for
+     compatibility.
+   - [x] Template v3: `cp2k_params` (and `geom_version` 7/8) inside the template
+     body and hash; `template_shape_problems` validates the profile; the header
+     rebuilds v3 by its hash so old v1/v2 blocks still verify.
+   - [x] Master: picks `cfg["cp2k_profile"]` (default legacy profile), issues v3
+     templates, verifies results with the template profile and writes that
+     exact `cp2k_params` into the block header; peers validate
+     `profile_valid` and recompute with the header profile.
+   - [x] Worker local rejection: reject a v3 template before CP2K when its
+     profile is outside local limits (e.g. `WORKER_MAX_CUTOFF`,
+     `WORKER_MAX_BOX_PADDING`, local `max_scf`, optional minimizer allowlist);
+     the template profile always wins over the master's `task_cfg`, and a
+     failed/deadline run is a local reject, not a protocol error.
+   - [x] Tests: profile bounds/legacy compat, v3 hash/tamper, header rebuild,
+     service issue/accept/block with a non-legacy profile, worker rejection and
+     profile application, peer verification cfg.
+2. **Multiplicity / open-shell policy.** After the profile transport works,
+   decide a deterministic multiplicity rule for d-metals/oxides (Fe, CuO) or
+   allow it inside the validated profile without letting a master pick a
+   convenient excited state.
+3. **Smearing finalization.** Define how a smearing-prepared density is
+   converted to a consensus-valid integer-occupation WFN (or make it a
+   versioned profile explicitly allowed by consensus), then re-test CuO n=2.
+4. **Finish small-system CP2K validation** (no larger sizes before small ones
+   converge): closed-shell small already converge with 2700 s (H2O, CO2, CH4,
+   NaCl, MgO, Al2O3); finish Fe3/Fe2O3 on the full deadline and resolve CuO.
+5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
+   orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
+
+## Legacy notes and completed items
+
 ## Current architecture
 
 - The master and the worker are template-only: block 1 is the consensus genesis,

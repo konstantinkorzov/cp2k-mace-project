@@ -424,6 +424,9 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
     n_atoms = int(template["n_atoms"])
     if multiplicity is None:
         multiplicity = acceptance.effective_multiplicity(n_atoms, cfg)
+    profile = (template.get("cp2k_params")
+               if isinstance(template.get("cp2k_params"), dict)
+               else consensus.CP2K_PROFILE)
     chain_composition = cfg.get("composition") or {}
     if dict(template.get("composition") or {}) != dict(chain_composition):
         fail(tr("the template composition is not the system of this chain"))
@@ -475,7 +478,7 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
             cfg["output_dir"], cfg["element"], n_atoms, state_sha, state_rel, txs,
             cp2k_version=cfg.get("cp2k_version", "unknown"),
             cp2k_build=cfg.get("cp2k_build", ""),
-            cp2k_params=dict(consensus.CP2K_PROFILE),
+            cp2k_params=dict(profile),
             dft=dft,
             nonce=int(template["nonce"]),
             dim=int(template["dim"]),

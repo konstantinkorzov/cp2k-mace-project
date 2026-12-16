@@ -24,11 +24,17 @@ TEMPLATE_VERSION = 1
 # `geom_version` (8) to the field set. The old v7 templates (version 1) keep
 # their bytes and hashes unchanged.
 TEMPLATE_VERSION_V8 = 2
+# v3 (profile templates): the CP2K profile is part of the template body and
+# hash, and `geom_version` is always present (7 or 8). The master chooses the
+# profile inside the consensus envelope; the worker may reject it locally.
+TEMPLATE_VERSION_PROFILE = 3
 TEMPLATE_FIELDS = frozenset({
     "version", "system", "composition", "dim", "n_atoms", "nonce",
     "base_id", "worker_address", "template_hash",
 })
 TEMPLATE_FIELDS_V8 = TEMPLATE_FIELDS | frozenset({"geom_version"})
+TEMPLATE_FIELDS_V3 = (TEMPLATE_FIELDS
+                      | frozenset({"geom_version", "cp2k_params"}))
 TEMPLATE_HASH_DOMAIN = b"cp2k-template-v1\x00"
 TEMPLATE_SEED_DOMAIN = b"cp2k-template-seed-v1\x00"
 
@@ -52,18 +58,22 @@ def template_hash_of(template: dict) -> str:
 
 def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
                   nonce: int, base_id: str, worker_address: str,
-                  geom_version: int | None = None) -> dict:
+                  geom_version: int | None = None,
+                  profile: dict | None = None) -> dict:
     """Build a complete template (with its hash) from its fields.
 
-    `geom_version` defaults to 7 (the v1 byte format). 8 produces a v2
-    template whose hash also binds `geom_version`; any other value is refused.
+    Without `profile` the old byte formats are kept: `geom_version` defaults
+    to 7 (v1) and 8 produces v2. With a CP2K `profile` a v3 template is built:
+    the profile and the geometry version are both inside the template hash.
     """
     gv = consensus.GEOM_VERSION_V301 if geom_version is None else int(geom_version)
     if gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
         raise ValueError(f"unsupported template geometry version {gv}")
     body = {
-        "version": (TEMPLATE_VERSION if gv == consensus.GEOM_VERSION_V301
-                    else TEMPLATE_VERSION_V8),
+        "version": (
+            TEMPLATE_VERSION_PROFILE if profile is not None else
+            (TEMPLATE_VERSION if gv == consensus.GEOM_VERSION_V301
+             else TEMPLATE_VERSION_V8)),
         "system": str(system),
         "composition": {str(k): int(v) for k, v in (composition or {}).items()},
         "dim": int(dim),
@@ -72,20 +82,33 @@ def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
         "base_id": str(base_id),
         "worker_address": str(worker_address),
     }
-    if gv == consensus.GEOM_VERSION_V8:
+    if profile is not None:
+        body["geom_version"] = int(gv)
+        body["cp2k_params"] = dict(profile)
+    elif gv == consensus.GEOM_VERSION_V8:
         body["geom_version"] = int(gv)
     body["template_hash"] = template_hash_of(body)
     return body
 
 
 def template_geometry_version(template: dict) -> int:
-    """Generator version of a template: 7 for v1 templates, 8 for v2."""
+    """Generator version of a template: 7 for v1, 8 for v2, 7/8 for v3."""
     if not isinstance(template, dict):
         return consensus.GEOM_VERSION_V301
-    if template.get("version") == TEMPLATE_VERSION_V8:
+    version = template.get("version")
+    if version in (TEMPLATE_VERSION_V8, TEMPLATE_VERSION_PROFILE):
         gv = template.get("geom_version")
         return int(gv) if type(gv) is int else 0
     return consensus.GEOM_VERSION_V301
+
+
+def template_profile(template: dict) -> dict:
+    """The CP2K profile a template carries (legacy profile for v1/v2)."""
+    if (isinstance(template, dict)
+            and template.get("version") == TEMPLATE_VERSION_PROFILE
+            and isinstance(template.get("cp2k_params"), dict)):
+        return dict(template["cp2k_params"])
+    return dict(consensus.CP2K_PROFILE)
 
 
 def template_seed_from_hash(template_hash: str) -> int:
@@ -127,7 +150,27 @@ def template_from_header(header: dict) -> dict:
     so the template is rebuilt here and `template_hash_of` binds it: no extra
     zip member, no dependency on the moving head.
     """
+    declared = header.get("template_hash")
     gv = header.get("geom_version")
+    # v3 templates bind the header's cp2k_params; the hash itself tells which
+    # byte format the block was built with (a hash cannot collide across them).
+    profile = header.get("cp2k_params")
+    if isinstance(profile, dict) and type(gv) is int:
+        v3 = {
+            "version": TEMPLATE_VERSION_PROFILE,
+            "system": header.get("system"),
+            "composition": header.get("composition"),
+            "dim": header.get("dim"),
+            "n_atoms": header.get("n_atoms"),
+            "nonce": header.get("nonce"),
+            "base_id": header.get("base"),
+            "worker_address": header.get("worker_address"),
+            "geom_version": int(gv),
+            "cp2k_params": dict(profile),
+            "template_hash": declared,
+        }
+        if isinstance(declared, str) and template_hash_of(v3) == declared:
+            return v3
     body = {
         "version": TEMPLATE_VERSION,
         "system": header.get("system"),
@@ -137,7 +180,7 @@ def template_from_header(header: dict) -> dict:
         "nonce": header.get("nonce"),
         "base_id": header.get("base"),
         "worker_address": header.get("worker_address"),
-        "template_hash": header.get("template_hash"),
+        "template_hash": declared,
     }
     if gv == consensus.GEOM_VERSION_V8:
         body["version"] = TEMPLATE_VERSION_V8
@@ -185,7 +228,9 @@ def template_shape_problems(template: dict) -> list:
     problems: list = []
     keys = set(template)
     version = template.get("version")
-    fields = TEMPLATE_FIELDS_V8 if version == TEMPLATE_VERSION_V8 else TEMPLATE_FIELDS
+    fields = (TEMPLATE_FIELDS_V3 if version == TEMPLATE_VERSION_PROFILE else
+              TEMPLATE_FIELDS_V8 if version == TEMPLATE_VERSION_V8 else
+              TEMPLATE_FIELDS)
     if keys != fields:
         missing = sorted(fields - keys)
         extra = sorted(keys - fields)
@@ -193,11 +238,13 @@ def template_shape_problems(template: dict) -> list:
             rc.TEMPLATE_SHAPE,
             f"template field set violated: missing {missing}, extra {extra}"))
         return problems
-    if version not in (TEMPLATE_VERSION, TEMPLATE_VERSION_V8):
+    if version not in (TEMPLATE_VERSION, TEMPLATE_VERSION_V8,
+                       TEMPLATE_VERSION_PROFILE):
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE,
             f"template version {version!r} is not "
-            f"{TEMPLATE_VERSION} or {TEMPLATE_VERSION_V8}"))
+            f"{TEMPLATE_VERSION}, {TEMPLATE_VERSION_V8} or "
+            f"{TEMPLATE_VERSION_PROFILE}"))
     elif version == TEMPLATE_VERSION_V8:
         gv = template.get("geom_version")
         if type(gv) is not int or gv != consensus.GEOM_VERSION_V8:
@@ -205,6 +252,16 @@ def template_shape_problems(template: dict) -> list:
                 rc.TEMPLATE_SHAPE,
                 f"template geom_version {gv!r} is not "
                 f"{consensus.GEOM_VERSION_V8}"))
+    elif version == TEMPLATE_VERSION_PROFILE:
+        gv = template.get("geom_version")
+        if type(gv) is not int or gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE,
+                f"template geom_version {gv!r} is not one of "
+                f"{consensus.TEMPLATE_GEOMETRY_VERSIONS}"))
+        for why in consensus.profile_valid(template.get("cp2k_params")):
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE, f"template cp2k_params: {why}"))
     system = template.get("system")
     if not isinstance(system, str) or not _SYSTEM_RE.match(system):
         problems.append(rc.problem(
