@@ -49,7 +49,7 @@ core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), mast
 | Блобы и GC | `dftnet/master/blobs.py` |
 | Реестр воркеров и сессии | `dftnet/master/workers.py` |
 | Шаблоны: офферы, приёмка, очередь | `dftnet/master/templates.py`, `dftnet/master/template_service.py` |
-| Рисование шаблона (геометрия, виды) | `dftnet/protocol/geometry_v301.py` |
+| Рисование шаблона (геометрия, виды; диспетчер версий) | `dftnet/protocol/geometry.py` (`geometry_v301.py`, `geometry_v8.py`) |
 | Загруженные state-файлы | `dftnet/master/states.py` |
 | Сборка и запись блока | `dftnet/master/blocks.py` |
 | Помощники приёмки (мультиплетность, виды, вердикт) | `dftnet/master/acceptance.py` |

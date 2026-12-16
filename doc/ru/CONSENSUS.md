@@ -24,9 +24,11 @@
 
 `atom_diameter` не задаёт генерацию: геометрия использует ковалентные радиусы и
 seed шаблона, а значение заголовка выводится из нарисованной структуры
-(`draw_diameter`, 2 × самый дальний атом от центроида). `geom_version` равен
-`GEOM_VERSION_V301 = 7` для шаблонных блоков; генезис использует
-`GEOM_VERSION = 5`.
+(`draw_diameter`, 2 × самый дальний атом от центроида). У шаблонных блоков
+`geom_version` равен 7 (`GEOM_VERSION_V301`, scatter-сэмплер) или 8
+(`GEOM_VERSION_V8`, компактный ограниченный сэмплер); генезис использует
+`GEOM_VERSION = 5`. Генератор выбирается по `geom_version` заголовка, и пиры
+принимают обе версии 7 и 8.
 
 ## Шаблон (неподписанный, его может выдать любой)
 
@@ -34,8 +36,13 @@ seed шаблона, а значение заголовка выводится �
 
     version, system, composition, dim, n_atoms, nonce, base_id,
     worker_address, template_hash
+    [+ geom_version для версии 2 (GEOM_VERSION 8)]
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`.
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; версия 1
+  (geom_version 7) — поля выше, версия 2 (geom_version 8) добавляет
+  `geom_version: 8` в тело и в хеш. Что выдаёт узел, задаёт
+  `template_geometry_version` (по умолчанию 7); приём обеих версий —
+  консенсус, поэтому узел на 7 проверяет v8-блок и наоборот.
 - `seed = int(sha256("cp2k-template-seed-v1\0" + байты template_hash))`.
 - `base_id` — id блока этой цепи: блок, относительно которого упорядочена работа
   (голова в момент выдачи — обычный выбор).

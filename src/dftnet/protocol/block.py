@@ -526,16 +526,18 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     else:
         # The generator is the only source of geometry: a block computed by another
         # generation of it cannot be reproduced (audit 10, L4). Template blocks
-        # use the v30.1 sampler; the genesis header keeps the genesis value.
-        want_gv = (consensus.GEOM_VERSION_V301 if template_mode
-                   else consensus.GEOM_VERSION)
-        try:
-            if gv != want_gv:
+        # use a supported template generator (7 - scatter, 8 - compact);
+        # the genesis header keeps the genesis value.
+        if template_mode:
+            if gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
                 problems.append(rc.problem(
                     rc.BLOCK_HEADER_FIELDS,
-                    f"geom_version {gv} != generator {want_gv}"))
-        except Exception:  # noqa: BLE001
-            pass
+                    f"geom_version {gv} is not a template generator "
+                    f"{list(consensus.TEMPLATE_GEOMETRY_VERSIONS)}"))
+        elif gv != consensus.GEOM_VERSION:
+            problems.append(rc.problem(
+                rc.BLOCK_HEADER_FIELDS,
+                f"geom_version {gv} != generator {consensus.GEOM_VERSION}"))
 
 
 

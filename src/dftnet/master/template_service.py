@@ -72,6 +72,17 @@ class TemplateService:
         # and the structure stays out of a concurrent draw until the verdict.
         self._pending: dict[str, dict] = {}
 
+    def geometry_version(self) -> int:
+        """Template generator this master issues: 7 (default) or 8."""
+        try:
+            gv = int(self.cfg.get("template_geometry_version")
+                     or consensus.GEOM_VERSION_V301)
+        except (TypeError, ValueError):
+            gv = consensus.GEOM_VERSION_V301
+        if gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
+            gv = consensus.GEOM_VERSION_V301
+        return gv
+
     def _multiplicity(self, n_atoms: int) -> int:
         """The consensus multiplicity of this size (the caller's rule)."""
         if self.multiplicity_fn is None:
@@ -260,7 +271,8 @@ class TemplateService:
                 composition=dict(snapshot.get("composition")
                                  or self.cfg.get("composition") or {}),
                 dim=self._template_dim(size, snapshot), n_atoms=int(size),
-                nonce=nonce, base_id=base, worker_address=address)
+                nonce=nonce, base_id=base, worker_address=address,
+                geom_version=self.geometry_version())
             problems = templates_mod.issue_problems(
                 template, counts=snapshot.get("counts") or {},
                 floor_n=int(snapshot.get("floor_n") or 2),

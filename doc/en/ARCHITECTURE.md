@@ -50,7 +50,7 @@ only place importing `fastapi`.
 | Blob bookkeeping and GC | `dftnet/master/blobs.py` |
 | Worker registry and sessions | `dftnet/master/workers.py` |
 | Templates: offers, acceptance, queue | `dftnet/master/templates.py`, `dftnet/master/template_service.py` |
-| Template drawing (geometry, species) | `dftnet/protocol/geometry_v301.py` |
+| Template drawing (geometry, species; version dispatch) | `dftnet/protocol/geometry.py` (`geometry_v301.py`, `geometry_v8.py`) |
 | Uploaded state files | `dftnet/master/states.py` |
 | Block assembly and write | `dftnet/master/blocks.py` |
 | Acceptance helpers (multiplicity, species, verdict) | `dftnet/master/acceptance.py` |

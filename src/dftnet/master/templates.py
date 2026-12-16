@@ -20,7 +20,7 @@ from .. import chain as chain_mod
 from ..core import log
 from ..core import reasons as rc
 from ..protocol import consensus, fingerprint
-from ..protocol import geometry_v301 as draw
+from ..protocol import geometry as draw
 from ..protocol import template as job
 from ..protocol.tx import SHA_RE
 

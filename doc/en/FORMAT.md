@@ -72,10 +72,15 @@ The template block (every block after the genesis) is described by its header:
 besides the common fields it carries `template_hash`, `base` and
 `worker_address`. `template_from_header(header)` rebuilds the canonical template
 body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
-`worker_address`) and its `template_hash` must equal the header field. The draw
-is `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)` with
-the species from the composition; coordinates are canonicalised to 1e-3 A. A
-base is valid while it is one of the last `TEMPLATE_WINDOW_BLOCKS` (10) blocks.
+`worker_address`) and its `template_hash` must equal the header field.
+Version 2 templates (GEOM_VERSION 8) add `geom_version: 8` to the body and to
+the hash; version 1 templates (geom_version 7) keep the fields and bytes above
+unchanged. The draw is
+`geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)` with
+the species from the composition; coordinates are canonicalised to 1e-3 A. The
+generator is selected by the header's `geom_version` (7 -> geometry_v301,
+8 -> geometry_v8). A base is valid while it is one of the last
+`TEMPLATE_WINDOW_BLOCKS` (10) blocks.
 
 The transaction body carries `version` and `forkid` (the
 `block_id` of block 1, 64 hex), and a coinbase also carries `height`. Both
@@ -254,19 +259,28 @@ Automatic adoption is deliberately not implemented.
 ## Current constants
 
 Current wire constants: `BLOCK_VERSION` = 30, `TX_VERSION` = 8,
-`GEOM_VERSION` = 5 (genesis), `GEOM_VERSION_V301` = 7 (template blocks),
-`TEMPLATE_VERSION` = 1. A version is part of every hash, so blocks written
-under another version do not validate.
+`GEOM_VERSION` = 5 (genesis), `GEOM_VERSION_V301` = 7 (v30.1 scatter template
+sampler), `GEOM_VERSION_V8` = 8 (compact bounded template sampler),
+`TEMPLATE_VERSION` = 1 (v7 templates), `TEMPLATE_VERSION_V8` = 2 (v8 templates).
+A version is part of every hash, so blocks written under another version do not
+validate.
 
 - Block 1 is the consensus genesis: plain header, fixed `GENESIS_NONCE`/
   `GENESIS_TIME`, no DFT, no state file and no coinbase; its `geom_version` is 5.
 - Every block from seq 2 is a template block: the header adds `template_hash`,
-  `base`, `worker_address`; `geom_version` is 7. The cluster is grown from the
-  template seed with covalent radii and species-aware hosts; bond lengths of
-  homonuclear clusters are jittered (first bond ±3 %, two bonds to two bonded
-  hosts 3-7 % from the host-host distance) so a homonuclear trimer is always
-  scalene. Coordinates are canonicalised to 10⁻³ Å by truncation; the header
-  `atom_diameter` is derived from the draw (`draw_diameter`).
+  `base`, `worker_address`; `geom_version` is 7 or 8 (a template block with any
+  other value is refused). 7 is the v30.1 scatter sampler (`geometry_v301`):
+  the cluster is grown from the template seed with covalent radii and
+  species-aware hosts; bond lengths of homonuclear clusters are jittered (first
+  bond ±3 %, two bonds to two bonded hosts 3-7 % from the host-host distance)
+  so a homonuclear trimer is always scalene. 8 is the compact sampler
+  (`geometry_v8`): the draw is confined to a bounded 3D ball or 2D ellipse
+  (radius ~0.6-0.7 × reference bond × n^(1/dim)), so the CP2K cell is ~12-15 Å
+  for Cu n=2..5 with the same network cell padding (the padding formula is
+  unchanged). Coordinates are canonicalised to 10⁻³ Å by truncation; the header
+  `atom_diameter` is derived from the draw (`draw_diameter`). A node issues the
+  generator set by `template_geometry_version` in config.json (default 7; a new
+  chain/fork on 8 is an owner decision).
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,

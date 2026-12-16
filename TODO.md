@@ -36,13 +36,29 @@
     GEOM_VERSION_V301 (7) for template blocks.
   - [x] Coverage test: diameter/cell, Rg, bond-length histogram, coordination
     numbers, connectedness, 2D/3D split; no collapse to one minimum family
-    (keep the Cu3 symmetric OT-crawl fix).  **Basic check** in
-    `test/test_geometry_v8.py` (36 checks); extend after the CP2K runs.
+    (keep the Cu3 symmetric OT-crawl fix).  Extended in
+    `test/test_geometry_v8.py` (47 checks): 24 seeds x 8 cases (n=2..5, 2D/3D),
+    no failures / all connected / min_pair respected, p5/p95 bond lengths,
+    >=8 coordination families, Rg spread, per-size span diversity, cell <= 17 A,
+    3D Cu3 never a flat symmetric triangle and includes genuinely 3D shapes.
+    Statistics for Cu n=2..5 (24-30 seeds): cells med 12.0-14.5 A (max 16.0),
+    bond median 2.62-2.65 A, p5 2.30 / p95 3.10 A.
   - [ ] CP2K benchmark on n=2..5 2D/3D: cell, peak memory, SCF time, no new
     non-convergence; compare with v7 scatter and v30 grown.
-  - [ ] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with
+  - [x] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with
     the old draw); header/profile unchanged or explicitly versioned; update
-    FORMAT/consensus/threat docs; all nodes update together.
+    FORMAT/consensus/threat docs; all nodes update together.  **Landed**:
+    `protocol/geometry.py` dispatches by `geom_version` to `geometry_v301` (7)
+    or `geometry_v8` (8); template version 2 (GEOM_VERSION 8) adds
+    `geom_version: 8` to the body and the template hash (version 1/v7 bytes
+    unchanged); template header validation accepts 7 and 8 (genesis stays 5);
+    master/templates, master/blocks, chain/blocks, chain/verify and the worker
+    template client all go through the dispatcher; master config key
+    `template_geometry_version` defaults to 7 (so the current v7 chain keeps
+    its draw; v8 for a new chain/fork is the owner decision); docs
+    FORMAT/CONSENSUS/THREAT_MODEL/ARCHITECTURE/WHITEPAPER updated (en+ru);
+    `test/test_geometry_v8_dispatch.py` 36 checks.  All nodes must update
+    together for v8 blocks to be accepted.
   - [ ] Chain decision: the current 30-block v7 chain stays as is; a new
     chain/fork with geometry v8 only by owner/network decision.
   - [ ] Optional later: orthorhombic cell for 2D (smaller z vacuum) after

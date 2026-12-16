@@ -10,7 +10,7 @@ import numpy as np
 
 from ..core import log
 from ..core.elements import chemistry_for
-from ..protocol import consensus, geometry_v301
+from ..protocol import consensus, geometry
 from ..protocol import template as job_template
 from ..protocol.block import SYMBOL_RE, format_block_time
 from ..protocol.consensus import (
@@ -250,6 +250,10 @@ def write_block(element_dir: str, system: str, n_atoms: int,
     if geom_version is None:
         geom_version = (consensus.GEOM_VERSION_V301 if template_mode
                         else consensus.GEOM_VERSION)
+    if template_mode and int(geom_version) not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
+        raise ValueError(
+            f"geom_version {geom_version!r} is not a template generator "
+            f"{list(consensus.TEMPLATE_GEOMETRY_VERSIONS)}")
 
 
     if composition is None:
@@ -282,7 +286,8 @@ def write_block(element_dir: str, system: str, n_atoms: int,
         made = job_template.make_template(
             system=system, composition=composition, dim=int(dim),
             n_atoms=int(n_atoms), nonce=int(nonce), base_id=str(base),
-            worker_address=str(worker_address))
+            worker_address=str(worker_address),
+            geom_version=(int(geom_version) if template_mode else None))
         unusable = job_template.template_shape_problems(made)
         if unusable:
             raise ValueError(
@@ -291,8 +296,8 @@ def write_block(element_dir: str, system: str, n_atoms: int,
             raise ValueError(
                 f"template_hash {str(template_hash)[:12]}... does not match the "
                 f"block fields ({made['template_hash'][:12]}...)")
-        draw_points = geometry_v301.expected_template_geometry(made)[1]
-        atom_diameter = geometry_v301.draw_diameter(draw_points)
+        draw_points = geometry.expected_template_geometry(made)[1]
+        atom_diameter = geometry.draw_diameter(draw_points)
 
     # Canonicalize txid BEFORE computing tx_root: otherwise the root would be
     # computed from the submitted field while the archive got the recomputed one - the block lost validity.

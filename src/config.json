@@ -11,6 +11,10 @@
     "value": "auto",
     "help": "Which subspace v30.1 job templates draw from: auto - alternate 3D/2D by the block height (the v30 DIM_CYCLE) and fall back to 3D when a flat cluster does not fit the CP2K cell; 3d - always 3D; 2d - 2D while it fits the cell, 3D beyond. A node setting, not consensus: peers accept both dimensions in one chain, and dim is inside the template hash. There is no task path: every non-genesis block is a template block."
   },
+  "template_geometry_version": {
+    "value": 7,
+    "help": "Which structure generator new v30.1 templates use: 7 - the v30.1 scatter sampler (geometry_v301, cells 19-31 A for Cu n=4-5); 8 - the compact bounded sampler (geometry_v8, cells ~12-15 A, same network cell padding). A node setting, not consensus: a block carries its own geom_version and peers verify 7 and 8. 7 is the default so the existing chain keeps its current draw; choose 8 for a new chain/fork by owner decision."
+  },
   "system": {
     "value": {
       "name": "Cu",

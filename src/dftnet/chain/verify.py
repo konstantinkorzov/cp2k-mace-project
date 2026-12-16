@@ -28,7 +28,7 @@ from ..protocol.consensus import (
     MAX_INPUTS_PER_TX,
     MAX_TXS_PER_BLOCK,
 )
-from ..protocol.geometry_v301 import draw_diameter, geometry_for_header, species_for_header
+from ..protocol.geometry import draw_diameter, geometry_for_header, species_for_header
 from ..protocol.hashing import (
     ZERO_HASH,
     dft_sha256,

@@ -22,7 +22,9 @@ from typing import Any
 from .. import chain
 from ..core import log
 from ..core import reasons as rc
-from ..protocol import consensus, geometry_v301
+from ..protocol import consensus
+from ..protocol import geometry as geometry_mod
+from ..protocol import template as job_template
 from ..worker import cp2k
 from . import acceptance, states
 
@@ -466,7 +468,7 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
         fail(tr("no geometry in the result"))
         return None
     dft["atom_diameter"] = consensus.canonical_diameter(
-        geometry_v301.draw_diameter(geometry))
+        geometry_mod.draw_diameter(geometry))
 
     try:
         path = chain_mod.write_block(
@@ -485,7 +487,8 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
             utxo_before=utxo,
             template_hash=str(template["template_hash"]),
             base=str(template["base_id"]),
-            worker_address=worker_address)
+            worker_address=worker_address,
+            geom_version=job_template.template_geometry_version(template))
     except (ValueError, KeyError) as e:
         log.event(f"[Master] FAIL template block not built: {e}",
                   event="template.block_refused", level="warn")

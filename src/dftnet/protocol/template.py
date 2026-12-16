@@ -20,10 +20,15 @@ from ..core import reasons as rc
 from . import consensus, crypto, wire
 
 TEMPLATE_VERSION = 1
+# v8 templates carry the generator version in the hash too: version 2 adds
+# `geom_version` (8) to the field set. The old v7 templates (version 1) keep
+# their bytes and hashes unchanged.
+TEMPLATE_VERSION_V8 = 2
 TEMPLATE_FIELDS = frozenset({
     "version", "system", "composition", "dim", "n_atoms", "nonce",
     "base_id", "worker_address", "template_hash",
 })
+TEMPLATE_FIELDS_V8 = TEMPLATE_FIELDS | frozenset({"geom_version"})
 TEMPLATE_HASH_DOMAIN = b"cp2k-template-v1\x00"
 TEMPLATE_SEED_DOMAIN = b"cp2k-template-seed-v1\x00"
 
@@ -46,10 +51,19 @@ def template_hash_of(template: dict) -> str:
 
 
 def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
-                  nonce: int, base_id: str, worker_address: str) -> dict:
-    """Build a complete template (with its hash) from its fields."""
+                  nonce: int, base_id: str, worker_address: str,
+                  geom_version: int | None = None) -> dict:
+    """Build a complete template (with its hash) from its fields.
+
+    `geom_version` defaults to 7 (the v1 byte format). 8 produces a v2
+    template whose hash also binds `geom_version`; any other value is refused.
+    """
+    gv = consensus.GEOM_VERSION_V301 if geom_version is None else int(geom_version)
+    if gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
+        raise ValueError(f"unsupported template geometry version {gv}")
     body = {
-        "version": TEMPLATE_VERSION,
+        "version": (TEMPLATE_VERSION if gv == consensus.GEOM_VERSION_V301
+                    else TEMPLATE_VERSION_V8),
         "system": str(system),
         "composition": {str(k): int(v) for k, v in (composition or {}).items()},
         "dim": int(dim),
@@ -58,8 +72,20 @@ def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
         "base_id": str(base_id),
         "worker_address": str(worker_address),
     }
+    if gv == consensus.GEOM_VERSION_V8:
+        body["geom_version"] = int(gv)
     body["template_hash"] = template_hash_of(body)
     return body
+
+
+def template_geometry_version(template: dict) -> int:
+    """Generator version of a template: 7 for v1 templates, 8 for v2."""
+    if not isinstance(template, dict):
+        return consensus.GEOM_VERSION_V301
+    if template.get("version") == TEMPLATE_VERSION_V8:
+        gv = template.get("geom_version")
+        return int(gv) if type(gv) is int else 0
+    return consensus.GEOM_VERSION_V301
 
 
 def template_seed_from_hash(template_hash: str) -> int:
@@ -101,7 +127,8 @@ def template_from_header(header: dict) -> dict:
     so the template is rebuilt here and `template_hash_of` binds it: no extra
     zip member, no dependency on the moving head.
     """
-    return {
+    gv = header.get("geom_version")
+    body = {
         "version": TEMPLATE_VERSION,
         "system": header.get("system"),
         "composition": header.get("composition"),
@@ -112,6 +139,10 @@ def template_from_header(header: dict) -> dict:
         "worker_address": header.get("worker_address"),
         "template_hash": header.get("template_hash"),
     }
+    if gv == consensus.GEOM_VERSION_V8:
+        body["version"] = TEMPLATE_VERSION_V8
+        body["geom_version"] = consensus.GEOM_VERSION_V8
+    return body
 
 
 def _is_int(value) -> TypeGuard[int]:
@@ -153,17 +184,27 @@ def template_shape_problems(template: dict) -> list:
         return [rc.problem(rc.TEMPLATE_SHAPE, "template: not an object")]
     problems: list = []
     keys = set(template)
-    if keys != TEMPLATE_FIELDS:
-        missing = sorted(TEMPLATE_FIELDS - keys)
-        extra = sorted(keys - TEMPLATE_FIELDS)
+    version = template.get("version")
+    fields = TEMPLATE_FIELDS_V8 if version == TEMPLATE_VERSION_V8 else TEMPLATE_FIELDS
+    if keys != fields:
+        missing = sorted(fields - keys)
+        extra = sorted(keys - fields)
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE,
             f"template field set violated: missing {missing}, extra {extra}"))
         return problems
-    if template.get("version") != TEMPLATE_VERSION:
+    if version not in (TEMPLATE_VERSION, TEMPLATE_VERSION_V8):
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE,
-            f"template version {template.get('version')!r} != {TEMPLATE_VERSION}"))
+            f"template version {version!r} is not "
+            f"{TEMPLATE_VERSION} or {TEMPLATE_VERSION_V8}"))
+    elif version == TEMPLATE_VERSION_V8:
+        gv = template.get("geom_version")
+        if type(gv) is not int or gv != consensus.GEOM_VERSION_V8:
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE,
+                f"template geom_version {gv!r} is not "
+                f"{consensus.GEOM_VERSION_V8}"))
     system = template.get("system")
     if not isinstance(system, str) or not _SYSTEM_RE.match(system):
         problems.append(rc.problem(

@@ -137,6 +137,15 @@ GEOM_VERSION_V301 = 7
 # geom_version 7 and verify with geometry_v301.
 GEOM_VERSION_V8 = 8
 
+# Template blocks that a node accepts: 7 (v30.1 scatter, geometry_v301) and
+# 8 (compact bounded sampler, geometry_v8). A block's own `geom_version` and
+# the template version select the generator, so an old v7 block verifies with
+# geometry_v301 and a new v8 block with geometry_v8. Genesis/legacy blocks
+# keep GEOM_VERSION = 5. Issuing v8 templates is a node setting
+# (`template_geometry_version` in config.json); the chain/fork decision is the
+# owner's, so the default stays 7.
+TEMPLATE_GEOMETRY_VERSIONS = (GEOM_VERSION_V301, GEOM_VERSION_V8)
+
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
 HARTREE_TO_EV = 27.211386

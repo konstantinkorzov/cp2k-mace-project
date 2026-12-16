@@ -25,9 +25,11 @@ data.
 
 `atom_diameter` is not a generation setting: geometry uses covalent radii and
 the template seed; the header value is derived from the drawn structure
-(`draw_diameter`, 2 x the farthest atom from the centroid). `geom_version` is
-`GEOM_VERSION_V301 = 7` for template blocks; the genesis uses
-`GEOM_VERSION = 5`.
+(`draw_diameter`, 2 x the farthest atom from the centroid). For template
+blocks `geom_version` is 7 (`GEOM_VERSION_V301`, scatter sampler) or 8
+(`GEOM_VERSION_V8`, compact bounded sampler); the genesis uses
+`GEOM_VERSION = 5`. The generator is selected by the header's `geom_version`,
+and both 7 and 8 are accepted by peers.
 
 ## Template (unsigned, anyone may issue one)
 
@@ -35,8 +37,13 @@ Canonical JSON fields:
 
     version, system, composition, dim, n_atoms, nonce, base_id,
     worker_address, template_hash
+    [+ geom_version for version 2 (GEOM_VERSION 8)]
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`.
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; version 1
+  (geom_version 7) has the fields above, version 2 (geom_version 8) adds
+  `geom_version: 8` to the body and the hash. A node chooses what it issues
+  with `template_geometry_version` (default 7); accepting both versions is
+  consensus, so a node running 7 verifies a v8 block and vice versa.
 - `seed = int(sha256("cp2k-template-seed-v1\0" + template_hash bytes))`.
 - `base_id` is a block id of this chain: the block the work is ordered against
   (the head at issue time is the normal choice).

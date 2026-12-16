@@ -33,7 +33,7 @@ import numpy as np
 from .. import chain as chain_mod
 from ..chain import genesis as genesis_mod
 from ..core import reasons as rc
-from ..protocol import consensus, geometry_v301
+from ..protocol import consensus, geometry
 from ..worker import cp2k as cp2k_runner
 from . import acceptance
 from . import states as state_files
@@ -116,7 +116,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     if not payload.get("geometry"):
         return _fail(tr("no geometry in the payload"))
     coords = np.asarray(payload["geometry"], dtype=np.float64)
-    ok, reason = geometry_v301.check_coords(
+    ok, reason = geometry.check_coords(
         coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
     if not ok:
         return _fail(f"geometry rejected: {reason}")

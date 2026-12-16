@@ -174,6 +174,85 @@ def main():
     check("header species match the template draw",
           g8.expected_header_species(header) == species)
 
+    print("--- 6. coverage over 24 seeds per case ---")
+    seeds_per_case = 24
+    fails = disconnected = min_pair_bad = 0
+    cn_sets = set()
+    bonds = []
+    rg_values = []
+    span_ranges = {}
+    cu3_out = []
+    cells_max = 0.0
+    bond_cutoff = 1.2 * g7.pair_length("Cu", "Cu", cfg)
+    for dim in (2, 3):
+        for n in (2, 3, 4, 5):
+            rgs, spans = [], []
+            for seed in range(seeds_per_case):
+                s = seed * 7919 + n
+                try:
+                    pts = g8.generate_for_seed(s, n, dim, cfg)
+                except Exception:  # noqa: BLE001
+                    fails += 1
+                    continue
+                if len(g8._components([list(p) for p in pts],
+                                      ["Cu"] * n, cfg)) > 1:
+                    disconnected += 1
+                for i in range(n):
+                    for j in range(i + 1, n):
+                        d = float(np.linalg.norm(pts[i] - pts[j]))
+                        if d < g7.min_pair("Cu", "Cu", cfg):
+                            min_pair_bad += 1
+                        if d <= bond_cutoff:
+                            bonds.append(d)
+                cn = tuple(sorted(
+                    sum(1 for j in range(n) if j != i
+                        and float(np.linalg.norm(pts[i] - pts[j]))
+                        <= bond_cutoff)
+                    for i in range(n)))
+                cn_sets.add(cn)
+                c = pts - pts.mean(axis=0)
+                rgs.append(float(np.sqrt((c ** 2).sum(axis=1).mean())))
+                spans.append(float(c.max(axis=0).max()
+                                   - c.min(axis=0).min()))
+                cells_max = max(cells_max, resolve_cell_size(pts, cfg))
+                if dim == 3 and n == 3:
+                    v1 = pts[1] - pts[0]
+                    v2 = pts[2] - pts[0]
+                    cu3_out.append(float(np.linalg.norm(np.cross(v1, v2))
+                                         / np.linalg.norm(v1)))
+            rg_values.extend(rgs)
+            if spans:
+                span_ranges[(dim, n)] = max(spans) - min(spans)
+    bonds.sort()
+    check("many-seed draw: no failures", fails == 0, fails)
+    check("many-seed draw: all bond graphs connected",
+          disconnected == 0, disconnected)
+    check("many-seed draw: no pair below min_pair",
+          min_pair_bad == 0, min_pair_bad)
+    check("coverage: compressed and stretched bonds (p5 < 2.4, p95 > 2.95 A)",
+          bool(bonds) and bonds[len(bonds) // 20] < 2.4
+          and bonds[len(bonds) * 19 // 20] > 2.95,
+          (bonds[:1], bonds[-1:]))
+    check("coverage: bond median near the covalent sum (2.55..2.75 A)",
+          bool(bonds) and 2.55 <= statistics.median(bonds) <= 2.75,
+          statistics.median(bonds) if bonds else None)
+    check("coverage: coordination numbers are not one family (>= 8 distinct)",
+          len(cn_sets) >= 8, len(cn_sets))
+    check("coverage: Rg spans more than two values (spread >= 0.25 A)",
+          max(rg_values) - min(rg_values) >= 0.25,
+          max(rg_values) - min(rg_values))
+    check("coverage: every size has shape diversity (span range >= 0.4 A)",
+          all(v >= 0.4 for v in span_ranges.values()), span_ranges)
+    check("coverage: all cells stay <= 17 A", cells_max <= 17.0, cells_max)
+    check("coverage: 3D Cu3 is never a flat symmetric triangle "
+          "(out-of-plane > 0.05 A)",
+          bool(cu3_out) and min(cu3_out) > 0.05,
+          min(cu3_out) if cu3_out else None)
+    check("coverage: 3D Cu3 includes genuinely 3D shapes "
+          "(out-of-plane > 1.0 A)",
+          bool(cu3_out) and max(cu3_out) > 1.0,
+          max(cu3_out) if cu3_out else None)
+
     print()
     print(f"TOTAL: {TOTAL - FAILED}/{TOTAL} checks passed")
     return 1 if FAILED else 0

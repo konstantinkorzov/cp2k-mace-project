@@ -112,6 +112,21 @@ def load(cfg, results_root: str, *, tr):
             f"dim_policy {dim_policy!r} - "
             + tr("one of") + ": " + ", ".join(consensus.DIM_POLICIES))
     cfg["dim_policy"] = dim_policy
+    # Which geometry generator this node issues in template blocks. A node
+    # setting, not consensus: both 7 (v30.1 scatter) and 8 (compact) are
+    # accepted by peers by the block's own geom_version; 7 stays the default,
+    # so an existing chain/fork to v8 is an explicit owner decision.
+    try:
+        template_gv = int(cfg.get("template_geometry_version")
+                          or consensus.GEOM_VERSION_V301)
+    except (TypeError, ValueError):
+        template_gv = -1
+    if template_gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
+        raise SystemExit(
+            f"template_geometry_version {cfg.get('template_geometry_version')!r}"
+            " - " + tr("one of") + ": "
+            + ", ".join(str(v) for v in consensus.TEMPLATE_GEOMETRY_VERSIONS))
+    cfg["template_geometry_version"] = template_gv
     cfg["potential"] = (cp2k_runner.get_potential(next(iter(comp)))
                         if len(comp) == 1 else
                         ", ".join(f"{sym}:{cp2k_runner.get_potential(sym)}"

@@ -10,7 +10,7 @@ import os
 from dftnet import chain
 from dftnet.chain import genesis as chain_genesis
 from dftnet.protocol import consensus
-from dftnet.protocol import geometry_v301 as draw
+from dftnet.protocol import geometry as draw
 from dftnet.protocol import template as tpl
 from dftnet.worker import cp2k as cp2k_runner
 
@@ -86,5 +86,6 @@ def append_block(element_dir, *, worker, assembler, base_id=None,
         nonce=int(template["nonce"]), dim=int(template["dim"]),
         atom_diameter=atom_diameter, composition=comp,
         template_hash=template["template_hash"], base=str(base_id),
-        worker_address=worker)
+        worker_address=worker,
+        geom_version=tpl.template_geometry_version(template))
     return chain.read_block(path)[0]

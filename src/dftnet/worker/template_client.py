@@ -21,7 +21,7 @@ import os
 
 from ..core import log
 from ..core import reasons as rc
-from ..protocol import geometry_v301
+from ..protocol import geometry
 from ..protocol import template as job
 
 SETTLED = ("queued", "duplicate")
@@ -200,7 +200,7 @@ class TemplateClient:
         if str(template.get("worker_address") or "") != self.worker_address:
             return {"status": "bad_template",
                     "problems": ["the template pays another address"]}
-        species, points = geometry_v301.expected_template_geometry(template)
+        species, points = geometry.expected_template_geometry(template)
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")
         if not state_path:

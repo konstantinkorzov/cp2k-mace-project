@@ -71,10 +71,14 @@ CPU воркера и его награда.
 
 ```
 { version, system, composition, dim, n_atoms, nonce, base_id,
-  worker_address, template_hash }
+  worker_address, template_hash, [geom_version в версии 2] }
 ```
 
-`template_hash` покрывает все остальные поля. Геометрия — детерминированный
+`template_hash` покрывает все остальные поля. Шаблоны версии 1
+(geom_version 7) используют scatter-draw v30.1; шаблоны версии 2
+(geom_version 8) добавляют `geom_version: 8` в тело/хеш и компактный
+ограниченный draw. Генератор шаблонного блока выбирается по `geom_version`
+заголовка. Геометрия — детерминированный
 draw из seed, выведенного из `template_hash`; смена адреса выплаты, base или
 любого параметра draw меняет хеш и структуру. Шаблон может выдать любой и
 результат может сдать любой, поэтому мастеру не нужна запись задачи: приёмка
@@ -335,8 +339,10 @@ X25519 + HKDF-SHA256 + AES-256-GCM с защитой от повторов; `/se
 | `BLOCK_VERSION` | 30 |
 | `TX_VERSION` | 8 |
 | `TEMPLATE_VERSION` | 1 |
+| `TEMPLATE_VERSION_V8` | 2 |
 | `GEOM_VERSION` (генезис) | 5 |
-| `GEOM_VERSION_V301` (шаблонные блоки) | 7 |
+| `GEOM_VERSION_V301` (шаблонные блоки, scatter) | 7 |
+| `GEOM_VERSION_V8` (шаблонные блоки, compact) | 8 |
 | `COINBASE_MATURITY` | 30 блоков |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 базовых единиц |
 | `MAX_TASK_ATOMS` | 2000 |

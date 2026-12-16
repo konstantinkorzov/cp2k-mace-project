@@ -417,3 +417,16 @@ def expected_header_species(header: dict) -> list[str]:
     return base.assign_species(
         int(header["n_atoms"]), _template_cfg(header),
         seed=template_seed_from_hash(str(header["template_hash"])))
+
+
+# Version-independent helpers shared with geometry_v301 (dispatcher facade).
+draw_diameter = base.draw_diameter
+check_coords = base.check_coords
+
+
+def geometry_for_header(header: dict) -> np.ndarray:
+    return expected_header_geometry(header)
+
+
+def species_for_header(header: dict) -> list[str]:
+    return expected_header_species(header)
