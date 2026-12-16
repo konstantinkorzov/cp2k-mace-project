@@ -118,6 +118,19 @@ def main():
                                {"worker_address": "dft1q"}, 7),
           enc.calls)
 
+    enc2 = EncHttp()
+    worker_client.CLIENT = enc2
+    try:
+        live = th.http_post("http://m:8000/", timeout=7,
+                            params={"worker_id": "w1", "session": "s1"})
+        live("/submit-template-result", {"template": {}})
+        live("/get-template", {"worker_address": "dft1q"})
+    finally:
+        worker_client.CLIENT = old_client
+    check("a result submission waits for the master verification",
+          enc2.calls and enc2.calls[0][3] == th.SUBMIT_TIMEOUT_SEC
+          and enc2.calls[0][3] > 60 and enc2.calls[1][3] == 7, enc2.calls)
+
     print("--- HTTP answers ---")
     check("a 200 object is the answer",
           th.answer_from_http(200, '{"status": "ok", "template": {}}')

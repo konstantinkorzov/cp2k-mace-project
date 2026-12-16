@@ -199,6 +199,23 @@ def run(tmp):
     check("a duplicate is settled, not retried",
           out.get("status") == "duplicate" and len(h.client().outbox) == 0)
 
+    h = Harness(template, answer={"status": "rejected", "code": 1009,
+                                  "reason": "result: n=4 is below the floor 5"},
+                state_path=state)
+    client = h.client()
+    out = client.run_once()
+    check("a floor/quota refusal keeps the paid result for a retry",
+          out.get("status") == "rejected" and len(client.outbox) == 1, out)
+    for _ in range(client.BASE_RETRY_LIMIT - 1):
+        out = client.run_once()
+    check("a result refused by every master for ever is dropped after the limit",
+          len(client.outbox) == 0 and out.get("code") == 1009, out)
+    h.answer = {"status": "queued"}
+    out = client.run_once()
+    check("after the dropped refusal the worker asks for new work",
+          out.get("status") == "queued" and h.fetched == 2
+          and len(client.outbox) == 0, (out, h.fetched))
+
     h = Harness(template, state_sha="short", state_path=state)
     client = h.client()
     out = client.run_once()

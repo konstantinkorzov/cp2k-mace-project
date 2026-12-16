@@ -177,6 +177,16 @@ def accept_tests():
     check("a closed size refuses the result",
           rc.has_code(mt.result_accept_problems(result, counts={2: 10},
                                                 floor_n=2), rc.QUOTA))
+    check("a known structure is a duplicate even when its size closed",
+          rc.codes_of(mt.result_accept_problems(
+              result, counts={2: 10}, floor_n=4, known=known))
+          == [rc.TEMPLATE_DUPLICATE],
+          mt.result_accept_problems(result, counts={2: 10}, floor_n=4,
+                                    known=known))
+    check("a known structure is a duplicate even below the floor",
+          rc.codes_of(mt.result_accept_problems(
+              result, counts={}, floor_n=4, known=known))
+          == [rc.TEMPLATE_DUPLICATE])
 
 
 def queue_tests():

@@ -55,7 +55,16 @@ def answer_from_http(status_code: int, text: str) -> dict:
             "reason": str(detail or text or "HTTP " + str(status_code))[:300]}
 
 
-def http_post(base_url: str, timeout: float = 60.0, params=None):
+# The master verifies a result with its own CP2K run (3 SCF steps) BEFORE
+# it answers /submit-template-result: for a larger cluster that takes minutes.
+# The old 60 s timeout fired mid-verification, the worker kept the result as
+# "unreachable", and the retry could meet a chain whose floor had already
+# moved (live 2026-12-16). The upload timeout is the same order of magnitude.
+SUBMIT_TIMEOUT_SEC = 1800.0
+
+
+def http_post(base_url: str, timeout: float = 60.0, params=None,
+              submit_timeout: float = SUBMIT_TIMEOUT_SEC):
     """A `post(path, body)` over the HTTP API of one master.
 
     params carries the auth query (`worker_id`, `session`): the template
@@ -65,6 +74,9 @@ def http_post(base_url: str, timeout: float = 60.0, params=None):
     template routes require an envelope just like registration. The state
     upload is NOT here: it needs the ticket plumbing and stays
     `worker.client._upload_state`.
+
+    A result submission waits `submit_timeout` (the master runs CP2K before
+    it answers), every other request keeps the short `timeout`.
     """
     import requests
 
@@ -72,10 +84,13 @@ def http_post(base_url: str, timeout: float = 60.0, params=None):
 
     def post(path: str, body: dict) -> dict:
         query = params() if callable(params) else (params or {})
+        wait = (submit_timeout
+                if str(path).rstrip("/").endswith("/submit-template-result")
+                else timeout)
         try:
             from . import client as worker_client
             answer = worker_client._http().post(
-                base + path, params=query, json=body, timeout=timeout)
+                base + path, params=query, json=body, timeout=wait)
         except (requests.RequestException, OSError, TimeoutError,
                 RuntimeError, ValueError) as e:
             return {"status": "unreachable",
