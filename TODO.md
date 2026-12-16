@@ -48,9 +48,34 @@
    cancels the rung early - the high-spin trimer needs more tuning or a
    longer run; the CCSD(T) ground state of Fe3 is 13A'). Validation on the
    full 2700 s deadline is still open (item 4).
-3. **Smearing finalization.** Define how a smearing-prepared density is
-   converted to a consensus-valid integer-occupation WFN (or make it a
-   versioned profile explicitly allowed by consensus), then re-test CuO n=2.
+3. **Smearing finalization.** [x] Conversion defined and implemented; the
+   re-test is recorded below and leaves a protocol decision.
+   - `smear_prepare` is now a PREPARATION-ONLY rung: `mix_method` direct-P
+     mixing (`DIRECT_P_MIXING`, alpha 0.05), Fermi-Dirac smearing at 3000 K,
+     `FIXED_MAGNETIC_MOMENT = multiplicity - 1`, loose `eps_scf 1e-4`,
+     `max_scf 20`. It is never prechecked with the consensus solver and never
+     submitted, even when its SCF converges (`preparation: True` in
+     `LADDER_STEPS`; stats record `outcome: "prepared"`). Its WFN has extra MO
+     columns (CuO n=2: 49 = 25 + 24 with ADDED_MOS 16) and fractional
+     occupations.
+   - `smear_finalize` (consensus OT, `requires_wfn`) follows immediately:
+     CP2K reads the smeared WFN, reports that the restart has more MOs than
+     allocated, truncates them and recalculates integer occupations, runs the
+     consensus OT profile and writes a consensus-valid WFN (17 columns for
+     CuO n=2) that must pass the local 3-step check. The final accepted state
+     is always from a non-preparation rung.
+   - CP2K 2024.3 probes on CuO n=2 (cp2k-mace-cpu-312): BROYDEN/PULAY mixing
+     at 300 K swings the total energy by several Ha; BROYDEN at 3000 K still
+     does; DIRECT_P_MIXING alpha 0.05 is smooth (E = -63.844 Ha after 15
+     steps); KERKER 3000 K moves smoothly but the 3000 K free energy is not
+     the ground-state energy (entropic term). Consensus OT from the 3000 K
+     smeared density converges to E = -63.869603 Ha with residual 8.9e-6 at
+     step 30 (slow tail above eps_scf 1e-6, the same degenerate pi-shell
+     floor as from the atomic guess). So the worker-local conversion is
+     defined, but integer-occupation OT still cannot satisfy the consensus
+     `eps_scf <= 1e-6` for this geometry; making smearing a final versioned
+     profile would need a converging low-temperature mixer and a verification
+     schema (columns/occupations check) - open decision for item 4.
 4. **Finish small-system CP2K validation** (no larger sizes before small ones
    converge): closed-shell small already converge with 2700 s (H2O, CO2, CH4,
    NaCl, MgO, Al2O3); finish Fe3/Fe2O3 on the full deadline and resolve CuO.

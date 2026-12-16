@@ -96,6 +96,23 @@ def main():
           and "&SMEAR ON" in smear_text
           and "ELECTRONIC_TEMPERATURE 300" in smear_text
           and "&OT" not in smear_text, smear_text[:500])
+    smear_mult = ci.render_cp2k_input(
+        "p", coords, dict(base, scf_solver="SMEAR", multiplicity=2), max_scf=10)
+    check("the SMear block fixes the consensus magnetic moment (mult-1)",
+          "FIXED_MAGNETIC_MOMENT 1" in smear_mult, smear_mult[:500])
+    smear_singlet = ci.render_cp2k_input(
+        "p", coords, dict(base, scf_solver="SMEAR", multiplicity=1), max_scf=10)
+    check("a singlet SMear fixes magnetic moment 0",
+          "FIXED_MAGNETIC_MOMENT 0" in smear_singlet, smear_singlet[:500])
+    smear_direct = ci.render_cp2k_input(
+        "p", coords, dict(base, scf_solver="SMEAR",
+                          mix_method="DIRECT_P_MIXING", mix_alpha=0.05,
+                          smear_temperature=3000.0), max_scf=10)
+    check("direct-P mixing renders without Broyden keys",
+          "METHOD DIRECT_P_MIXING" in smear_direct
+          and "ALPHA 0.05" in smear_direct
+          and "ELECTRONIC_TEMPERATURE 3000" in smear_direct
+          and "NBROYDEN" not in smear_direct, smear_direct[:700])
     try:
         ci.render_cp2k_input("p", coords, dict(base, scf_solver="BAD"),
                              max_scf=10)
@@ -114,6 +131,21 @@ def main():
           any(s["overrides"].get("scf_solver") == "SMEAR"
               and int(s.get("max_scf") or 0) > 0 for s in sl.LADDER_STEPS))
     names = [s["name"] for s in sl.LADDER_STEPS]
+    smear = sl.LADDER_STEPS[names.index("smear_prepare")]
+    finalize = sl.LADDER_STEPS[names.index("smear_finalize")]
+    check("the smear rung is a preparation, never a result",
+          smear.get("preparation") is True
+          and smear["overrides"].get("scf_solver") == "SMEAR"
+          and float(smear.get("eps_scf") or 0) > 1e-6
+          and not smear.get("requires_wfn"), smear)
+    check("the smear preparation uses stable direct-P mixing and 3000 K",
+          smear["overrides"].get("mix_method") == "DIRECT_P_MIXING"
+          and float(smear["overrides"].get("smear_temperature") or 0) == 3000.0
+          and float(smear["overrides"].get("mix_alpha") or 0) == 0.05, smear)
+    check("a consensus OT finalize follows the smear preparation",
+          names.index("smear_finalize") == names.index("smear_prepare") + 1
+          and not finalize["overrides"]
+          and finalize.get("requires_wfn"), finalize)
     check("FULL_ALL OT is an early rung before CG variants",
           "ot_diis_full" in names and names.index("ot_diis_full")
           < names.index("ot_cg")
@@ -302,7 +334,7 @@ def main():
               and checks[0].get("scf_solver") == "OT", checks[:1])
         check("the stall watch is reset between rungs", logger.resets == 1)
         check("each rung gets its deadline phase",
-              logger.phases[:2] == [0.7, 0.92], logger.phases)
+              logger.phases[:2] == [0.6, 0.85], logger.phases)
         lrows = [json.loads(x) for x in
                  open(rcfg["scf_stats_file"], encoding="utf-8") if x.strip()]
         check("both attempts and the final result are recorded",
@@ -340,6 +372,84 @@ def main():
         ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
         check("an expired deadline stops the ladder",
               not ok and len(calls) == 1, (ok, len(calls)))
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    print("--- a converged smearing run is still only a preparation ---")
+    calls2 = []
+    checks2 = []
+
+    def fake_smear_run(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls2.append({"cfg": dict(cfg), "restart": kw.get("restart_wfn")})
+        if len(calls2) <= 2:
+            cancel = kw.get("cancel")
+            if cancel is not None:
+                cancel.reason = "estimate"
+                cancel.set()
+            return {"error": True, "cancelled": True,
+                    "cancel_reason": "estimate", "rc": -1, "wfn_path": None}
+        out = out_stub()
+        out["wfn_path"] = wfn
+        return out
+
+    def fake_verify2(coords, path, cfg, **kw):
+        checks2.append(dict(cfg))
+        return {"ok": True}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_smear_run
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify2
+    try:
+        task2 = {"struct_id": "tsmear", "n_atoms": 2, "dim": 3,
+                 "geometry": [[0, 0, 0], [2.5, 0, 0]],
+                 "species": ["Cu", "Cu"], "seed": None}
+        stats2 = os.path.join(tmp, "smear.jsonl")
+        rcfg2 = {"element": "Cu", "composition": {"Cu": 1},
+                 "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+                 "output_dir": os.path.join(tmp, "Cu"),
+                 "hartree_to_ev": 27.211, "hartree_bohr_to_ev_ang": 51.422,
+                 "cp2k_timeout_sec": 60, "verbose_cp2k": False,
+                 "scf_stats_file": stats2}
+        os.makedirs(rcfg2["output_dir"], exist_ok=True)
+        logger2 = FakeLogger()
+        cancel2 = threading.Event()
+        cancel2.deadline_at = time.monotonic() + 100.0
+        cancel2.deadline_expired = False
+        ok, data = worker_runner.run_task(task2, rcfg2, logger2,
+                                          cancel=cancel2)
+        check("the ladder reaches the smearing preparation and finalizes it",
+              ok and len(calls2) == 4, (ok, len(calls2)))
+        prep_cfg = calls2[2]["cfg"]
+        check("smear preparation runs loose and is never prechecked",
+              prep_cfg.get("scf_solver") == "SMEAR"
+              and prep_cfg.get("mix_method") == "DIRECT_P_MIXING"
+              and float(prep_cfg.get("smear_temperature") or 0) == 3000.0
+              and prep_cfg.get("mix_alpha") == 0.05
+              and float(prep_cfg.get("max_scf") or 0) == 20
+              and float(prep_cfg.get("eps_scf") or 0) == 1e-4, prep_cfg)
+        check("a converged SMEAR WFN is not verified or submitted",
+              len(checks2) == 1 and calls2[2]["cfg"].get("scf_solver")
+              == "SMEAR", checks2)
+        fin = calls2[3]["cfg"]
+        check("the finalize rung is consensus OT from the smeared WFN",
+              fin.get("scf_solver", ci.CP2K_PARAMS["scf_solver"]) == "OT"
+              and fin.get("ot_minimizer", ci.CP2K_PARAMS["ot_minimizer"])
+              == "DIIS"
+              and fin.get("ot_preconditioner",
+                          ci.CP2K_PARAMS["ot_preconditioner"])
+              == "FULL_SINGLE_INVERSE"
+              and float(fin.get("eps_scf") or 0) == 1e-6
+              and calls2[3]["restart"] == wfn, calls2[3])
+        check("the local 3-step check runs on the consensus OT result",
+              len(checks2) == 1 and checks2[0].get("scf_solver") == "OT"
+              and checks2[0].get("ot_preconditioner") == "FULL_SINGLE_INVERSE")
+        check("the logger says the smear rung was only a preparation",
+              any("prepared a density" in m for _l, m in logger2.lines))
+        rows2 = [json.loads(x) for x in open(stats2, encoding="utf-8")
+                 if x.strip()]
+        check("stats record prepared then converged",
+              [r["outcome"] for r in rows2 if r["event"] == "scf.attempt"]
+              == ["cancelled", "cancelled", "prepared", "converged"], rows2)
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify

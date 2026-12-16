@@ -448,16 +448,19 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         step_base = dict(base_cfg)
         step_base.update(overrides)
         step_max_scf = int(step.get("max_scf") or base_max_scf)
+        step_eps = float(step.get("eps_scf") or base_eps)
         attempt_max_scf = step_max_scf
-        attempt_eps = base_eps
+        attempt_eps = step_eps
+        preparation = bool(step.get("preparation"))
         current_restart: str | None = best_wfn if index > 0 else None
         force = bool(index > 0 or overrides)
         step_res: dict | None = None
         step_problem: dict | None = None
         step_converged = False
+        step_prepared = False
         step_started = time.time()
         tried += 1
-        for attempt in range(SCF_PRECHECK_RETRIES + 1):
+        for attempt in range(1 if preparation else SCF_PRECHECK_RETRIES + 1):
             run_cfg = dict(step_base)
             run_cfg["eps_scf"] = attempt_eps
             run_cfg["max_scf"] = attempt_max_scf
@@ -472,6 +475,24 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 best_wfn = candidate
             if problem:
                 step_problem = problem
+                if preparation:
+                    # A preparation rung does not need SCF convergence: any
+                    # state it wrote is a density guess for the consensus OT
+                    # finalize rung. A terminal (deadline/system) stop is not.
+                    usable = bool(
+                        candidate and os.path.exists(str(candidate))
+                        and (problem.get("nonconverged")
+                             or (problem.get("cancelled")
+                                 and str(problem.get("cancel_reason") or "")
+                                 in scf_ladder.RECOVERABLE_CANCEL)))
+                    if usable:
+                        wfn_path = candidate
+                        best_wfn = candidate
+                        step_prepared = True
+                        step_problem = None
+                        if str(problem.get("cancel_reason") or "") == "deadline":
+                            step_problem = problem
+                    break
                 if (problem.get("nonconverged") and attempt_res is not None
                         and attempt < SCF_PRECHECK_RETRIES):
                     cand = attempt_res.get("wfn_path")
@@ -484,6 +505,21 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                             f"{attempt_res.get('scf_steps')} steps; continuing "
                             f"from the state with max_scf={attempt_max_scf}")
                         continue
+                break
+            if preparation:
+                # Preparation-only WFN: never accepted, never prechecked with
+                # the consensus solver; the next rung (smear_finalize) converts
+                # it to integer occupations in the consensus OT profile.
+                cand = (attempt_res or {}).get("wfn_path")
+                if cand and os.path.exists(str(cand)):
+                    wfn_path = cand
+                    best_wfn = cand
+                    step_prepared = True
+                    step_problem = None
+                else:
+                    step_problem = {
+                        "error": True, "reason_kind": "system",
+                        "message": "the smearing preparation produced no state file"}
                 break
             wfn_path = attempt_res["wfn_path"]
             best_wfn = wfn_path
@@ -512,7 +548,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                                 "precheck_failed": True,
                                 "message": f"state is not stationary: {reason}"}
                 break
-            attempt_eps = base_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
+            attempt_eps = step_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
             attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
             logger.warning(
                 f"Run {struct_id}: local 3-step check failed ({reason}); "
@@ -521,6 +557,8 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         step_elapsed = time.time() - step_started
         if step_converged:
             outcome, record_reason, record_kind = "converged", "", ""
+        elif step_prepared:
+            outcome, record_reason, record_kind = "prepared", "", ""
         else:
             sp = step_problem or {}
             record_reason = str(sp.get("message") or sp.get("reason") or "")
@@ -546,6 +584,18 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             final_strategy = strategy
             last_problem = None
             break
+        if step_prepared:
+            logger.info(
+                f"SCF ladder: '{strategy}' prepared a density; a consensus "
+                f"OT finalization rung is required before any result")
+            last_problem = step_problem
+            if step_problem or scf_ladder.deadline_expired(cancel):
+                if last_problem is None:
+                    last_problem = {
+                        "error": True, "reason_kind": "system",
+                        "message": "cancelled: the run deadline expired"}
+                break
+            continue
         last_problem = step_problem or {
             "error": True, "reason_kind": "system", "message": "no result"}
         if last_problem.get("reason_kind") in ("system", "task"):

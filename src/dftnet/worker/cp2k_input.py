@@ -111,6 +111,7 @@ CP2K_PARAMS = {
     # Fermi-Dirac smearing density preparation, always followed by consensus OT.
     "scf_solver": "OT",
     "smear_temperature": 300.0,
+    "mix_method": "BROYDEN_MIXING",
     "mix_alpha": 0.2,
     "mix_beta": 1.5,
     "mix_nbroyden": 8,
@@ -373,20 +374,36 @@ def _scf_solver_block(cfg: dict, n_atoms: int = 1) -> str:
         added = int(float(_num(cfg, "added_mos") or 0))
         if added <= 0:
             added = max(16, 4 * max(1, int(n_atoms)))
+        # Keep the consensus spin state while smearing: without a fixed
+        # magnetic moment Fermi-Dirac filling lets n(alpha)-n(beta) drift on
+        # an open-shell cluster (CuO n=2 printed |spin| = 3.0 muB instead of
+        # 1.0 and the total energy swung by several Ha between steps).
+        mult = int(cfg.get("multiplicity") or 0)
+        fixed_mag = (f"        FIXED_MAGNETIC_MOMENT {mult - 1}\n"
+                     if mult > 0 and cfg.get("smear_fixed_moment", True)
+                     else "")
+        mix_method = _keyword(cfg, "mix_method").upper() or "BROYDEN_MIXING"
+        if mix_method not in ("BROYDEN_MIXING", "DIRECT_P_MIXING",
+                              "PULAY_MIXING", "KERKER_MIXING", "NONE"):
+            raise ValueError(f"mix_method: unsupported value {mix_method!r}")
+        mix_extra = ""
+        if mix_method in ("BROYDEN_MIXING", "PULAY_MIXING"):
+            mix_extra = (f"        BETA {beta:g}\n"
+                         f"        NBROYDEN {nbroyden}\n")
         return (
             f"      ADDED_MOS {added}\n"
             "      &DIAGONALIZATION\n"
             "        ALGORITHM STANDARD\n"
             "      &END DIAGONALIZATION\n"
             "      &MIXING\n"
-            "        METHOD BROYDEN_MIXING\n"
+            f"        METHOD {mix_method}\n"
             f"        ALPHA {alpha:g}\n"
-            f"        BETA {beta:g}\n"
-            f"        NBROYDEN {nbroyden}\n"
+            f"{mix_extra}"
             "      &END MIXING\n"
             "      &SMEAR ON\n"
             "        METHOD FERMI_DIRAC\n"
             f"        ELECTRONIC_TEMPERATURE {temp:g}\n"
+            f"{fixed_mag}"
             "      &END SMEAR\n"
         )
     if solver != "OT":

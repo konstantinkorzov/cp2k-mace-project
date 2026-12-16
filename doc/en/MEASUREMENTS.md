@@ -240,3 +240,30 @@ Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
   `FULL_ALL`) rung and cumulative deadline phases (baseline 70%, full 92%,
   smear 96%, CG 98-99%, polish 100%) so a stalled baseline leaves time for
   the fallbacks.
+
+### 10. Smearing finalization (2026-12-16, CP2K 2024.3, CuO n=2)
+
+The SMEAR rung is preparation only: diagonalisation + Fermi-Dirac smearing
+(3000 K, `FIXED_MAGNETIC_MOMENT = multiplicity - 1`, `DIRECT_P_MIXING`
+alpha 0.05, `eps_scf 1e-4`, `max_scf 20`). Its WFN carries the occupied plus
+added MOs (CuO n=2: 49 columns = 25 + 24) and is never submitted or
+prechecked; the next rung `smear_finalize` runs the consensus OT profile from
+it. CP2K truncates the extra MO columns to the allocated occupied MOs (17),
+recalculates integer occupations and writes a 17-column WFN.
+
+Probe findings on the canary CuO n=2 geometry:
+- `BROYDEN_MIXING` and `PULAY_MIXING` at 300 K swing the total energy by up to
+  several Ha between steps (non-periodic WAVELET; fixed magnetic moment alone
+  does not cure it); `DIRECT_P_MIXING` alpha 0.05 is smooth
+  (E = -63.844 Ha after 15 steps); `KERKER_MIXING` at 3000 K is smooth and
+  reaches the Fermi-Dirac free energy -63.99 Ha (a 3000 K entropy term, not a
+  ground-state total energy).
+- Consensus OT from the 3000 K smeared density (DIIS, FULL_SINGLE_INVERSE)
+  starts at residual 2.35e-2 and reaches E = -63.869603 Ha, residual 8.9e-6
+  at step 30 (still decaying slowly, above the consensus `eps_scf = 1e-6`).
+  The atomic-guess baseline and FULL_ALL rungs hit the same ~4e-6 floor: the
+  stretched CuO doublet has a degenerate pi shell where an integer-occupation
+  single determinant is not stationary to 1e-6.
+
+Ladder after this change: baseline 60%, ot_diis_full 85%, smear_prepare 90%,
+smear_finalize 97%, ot_cg 98.5%, ot_cg_full 99.5%, consensus_polish 100%.

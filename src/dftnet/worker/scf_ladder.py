@@ -11,9 +11,17 @@ Every rung is element-agnostic and is tried inside the same template deadline:
   * baseline        - the consensus OT DIIS from the start (byte-for-byte old path);
   * ot_diis_full    - OT DIIS with the FULL_ALL preconditioner (much faster on
                       small polar/open-shell clusters such as CuO n=2);
-  * smear_prepare   - diagonalization with Fermi-Dirac smearing and a damped
-                      Broyden mixer: a bounded preparation of the density on
-                      near-degenerate/open-shell clusters, followed by ...
+  * smear_prepare   - PREPARATION ONLY: diagonalization with Fermi-Dirac
+                      smearing (temperature 3000 K, a fixed magnetic moment
+                      mult-1, direct density mixing) for a bounded number of
+                      steps. Its WFN has extra MO columns and fractional
+                      occupations, so it is NEVER submitted as a result: it is
+                      only a density guess for the next rung;
+  * smear_finalize  - consensus OT from the smeared density: CP2K truncates the
+                      extra MO columns, recalculates integer occupations and
+                      runs the consensus profile, producing a consensus-valid
+                      WFN (17 columns for CuO n=2) that must pass the local
+                      3-step check;
   * ot_cg / ot_cg_full - OT CG variants (3PNT / FULL_ALL 2PNT) as fallbacks;
   * consensus_polish- ... the consensus OT profile from the prepared WFN
                       (the final state must pass the consensus 3-step check).
@@ -48,18 +56,29 @@ SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
 # by step 16 against 3.4e-3 for the consensus FULL_SINGLE_INVERSE (same state,
 # energy -63.96325 Ha).
 LADDER_STEPS: tuple[dict, ...] = (
-    {"name": "baseline", "overrides": {}, "phase": 0.70},
+    {"name": "baseline", "overrides": {}, "phase": 0.60},
     {"name": "ot_diis_full", "overrides": {"ot_preconditioner": "FULL_ALL"},
-     "phase": 0.92},
-    {"name": "smear_prepare", "overrides": {"scf_solver": "SMEAR"},
-     "max_scf": 80, "phase": 0.96},
+     "phase": 0.85},
+    # Preparation only: direct-P mixing is the stable choice here; Broyden
+    # swings the total energy by several Ha on the near-degenerate CuO dimer
+    # (CP2K 2024.3, non-periodic WAVELET). 3000 K smears the near-degenerate
+    # shell enough to give a useful density; eps_scf is loose because the
+    # final state is verified only after smear_finalize.
+    {"name": "smear_prepare",
+     "overrides": {"scf_solver": "SMEAR",
+                   "mix_method": "DIRECT_P_MIXING",
+                   "mix_alpha": 0.05,
+                   "smear_temperature": 3000.0},
+     "max_scf": 20, "eps_scf": 1e-4, "preparation": True, "phase": 0.90},
+    {"name": "smear_finalize", "overrides": {}, "requires_wfn": True,
+     "phase": 0.97},
     {"name": "ot_cg", "overrides": {"ot_minimizer": "CG",
                                     "ot_linesearch": "3PNT"},
-     "phase": 0.98},
+     "phase": 0.985},
     {"name": "ot_cg_full", "overrides": {"ot_minimizer": "CG",
                                          "ot_preconditioner": "FULL_ALL",
                                          "ot_linesearch": "2PNT"},
-     "phase": 0.99},
+     "phase": 0.995},
     {"name": "consensus_polish", "overrides": {}, "phase": 1.0,
      "requires_wfn": True},
 )
