@@ -14,6 +14,35 @@
 
 ## Next, in order
 
+- [ ] **Compact structure sampler (GEOM_VERSION 8) - ACTIVE.** The v30.1
+  scatter sampler draws atoms in a cube scaled by
+  `BOND_RANGE[1] * longest_bond * n^(1/3) * BOX_MARGIN * SCATTER_SPREAD`:
+  for Cu this gives cells 19-31 Å at n=4-5 (4-5x the grid volume and
+  memory/time of the compact v30 grown clusters).  Physics goal: broad 2D/3D
+  coverage (stretched/compressed bonds, coordination, shapes) while keeping
+  the cell ~12-14 Å at n=2..5 with enough vacuum for the density to vanish at
+  the cell boundary.  Do NOT shrink the cell padding blindly: vacuum is a
+  physical condition of CP2K `PERIODIC NONE + WAVELET`.
+  - [ ] Vacuum convergence check with CP2K: representative compact and
+    stretched Cu2..Cu5, 2D/3D, padding 3/4/5/6 Å (plus multiplicity variants),
+    compare E/forces/gap; pick the minimal safe padding with margin.
+  - [ ] New module `dftnet/protocol/geometry_v8.py`: bounded-domain sampler
+    (3D ball R ~ 0.6-0.7 * b_pair * n^(1/3); 2D disk/ellipse
+    R ~ 0.5-0.6 * b_pair * sqrt(n)); repair neighbours without leaving the
+    domain; connected bond graph; keep 0.85..2.0 bond range and symmetry-
+    breaking jitter; deterministic from the template seed.
+  - [ ] Coverage test: diameter/cell, Rg, bond-length histogram, coordination
+    numbers, connectedness, 2D/3D split; no collapse to one minimum family
+    (keep the Cu3 symmetric OT-crawl fix).
+  - [ ] CP2K benchmark on n=2..5 2D/3D: cell, peak memory, SCF time, no new
+    non-convergence; compare with v7 scatter and v30 grown.
+  - [ ] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with
+    the old draw); header/profile unchanged or explicitly versioned; update
+    FORMAT/consensus/threat docs; all nodes update together.
+  - [ ] Chain decision: the current 30-block v7 chain stays as is; a new
+    chain/fork with geometry v8 only by owner/network decision.
+  - [ ] Optional later: orthorhombic cell for 2D (smaller z vacuum) after
+    checking CP2K wavelet support for non-cubic cells and convergence.
 - [ ] **Monitoring:** `/health` + Prometheus-compatible `/metrics` on loopback and
   alerts (chain stalled, master behind peers, queue depth, free disk, block age).
 - [ ] **Runbook and backup:** `doc/RUNBOOK.md` + `BACKUP.md`, snapshot script for
