@@ -26,14 +26,18 @@
   - [ ] Vacuum convergence check with CP2K: representative compact and
     stretched Cu2..Cu5, 2D/3D, padding 3/4/5/6 Å (plus multiplicity variants),
     compare E/forces/gap; pick the minimal safe padding with margin.
-  - [ ] New module `dftnet/protocol/geometry_v8.py`: bounded-domain sampler
+  - [x] New module `dftnet/protocol/geometry_v8.py`: bounded-domain sampler
     (3D ball R ~ 0.6-0.7 * b_pair * n^(1/3); 2D disk/ellipse
     R ~ 0.5-0.6 * b_pair * sqrt(n)); repair neighbours without leaving the
     domain; connected bond graph; keep 0.85..2.0 bond range and symmetry-
-    breaking jitter; deterministic from the template seed.
-  - [ ] Coverage test: diameter/cell, Rg, bond-length histogram, coordination
+    breaking jitter; deterministic from the template seed.  **Prototype
+    landed**: compact cells are 12-14.5 A for Cu n=2..5 2D/3D, 40 seeds per
+    case pass.  NOT dispatched: block validation still expects
+    GEOM_VERSION_V301 (7) for template blocks.
+  - [x] Coverage test: diameter/cell, Rg, bond-length histogram, coordination
     numbers, connectedness, 2D/3D split; no collapse to one minimum family
-    (keep the Cu3 symmetric OT-crawl fix).
+    (keep the Cu3 symmetric OT-crawl fix).  **Basic check** in
+    `test/test_geometry_v8.py` (36 checks); extend after the CP2K runs.
   - [ ] CP2K benchmark on n=2..5 2D/3D: cell, peak memory, SCF time, no new
     non-convergence; compare with v7 scatter and v30 grown.
   - [ ] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with

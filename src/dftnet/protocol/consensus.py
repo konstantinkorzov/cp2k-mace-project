@@ -130,6 +130,12 @@ GEOM_VERSION = 5
 # block is fresh. The sampler is protocol/geometry_v301.py; the header field
 # `geom_version` of a template block carries this number.
 GEOM_VERSION_V301 = 7
+# v30.1 compact sampler: atoms are drawn inside a bounded ball (3D) or ellipse
+# (2D) instead of the huge scatter cube, so the CP2K cell stays ~12-14 A for
+# n=2..5 while keeping stretched/compressed bonds and 2D/3D coverage.
+# The dispatch to this generator is a protocol change: old blocks keep
+# geom_version 7 and verify with geometry_v301.
+GEOM_VERSION_V8 = 8
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.
