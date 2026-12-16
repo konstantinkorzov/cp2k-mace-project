@@ -114,3 +114,41 @@ i.e. protection against garbage.
 - Cu2 at d = 3.986 A: `E = -2612.535538 eV`, gap `0.641375 eV`,
   `E_binding/atom = 0.127379 eV`;
 - a block with the full observable set: `dft.json` ~2.2 KB, zip ~2.3 KB.
+
+---
+
+## 7. GEOM_VERSION 8 compact sampler: vacuum convergence (2026-12-16)
+
+Setup: CP2K 2024.3, production profile (`cutoff 400 Ry`, `rel_cutoff 50`,
+`eps_scf 1e-6`, PBE-D3(BJ), WAVELET / `PERIODIC NONE`), one thread. The cell is
+`round_up_0.5(diameter + 2*pad)` with the 12 A floor disabled so the padding is
+exact; pad6 starts from the atomic guess and pads 3/4/5 restart from the pad6
+WFN (same geometry; CP2K accepts the WFN across cell sizes, 4-10 steps).
+
+| structure | cell pad3/4/5/6 (A) | dE vs pad6: pad3 / pad4 / pad5 (meV) | max |dF| (eV/A) pad3/4/5 | gap spread |
+|---|---|---|---|---|---|
+| Cu2 compact 3D | 8.5 / 10.5 / 12.5 / 14.5 | +1.33 / -4.80 / +1.08 | 0.08 / 0.15 / 0.06 | <= 2.4 meV |
+| Cu2 stretched 2D | 9.5 / 11.5 / 13.5 / 15.5 | +3.52 / +1.80 / +8.40 | 0.06 / 0.08 / 0.15 | <= 2.2 meV |
+| Cu3 compact 2D | 9.0 / 11.0 / 13.0 / 15.0 | +5.62 / -9.20 / -3.92 | 0.15 / 0.16 / 0.14 | <= 1.5 meV |
+| Cu4 stretched 2D | 13.0 / 15.0 / 17.0 / 19.0 | -4.58 / +1.08 / +0.61 | 0.07 / 0.09 / 0.04 | <= 1.1 meV |
+| Cu5 compact 2D | 11.5 / 13.5 / 15.5 / 17.5 | +2.65 / +9.75 / +1.72 | 0.08 / 0.09 / 0.04 | <= 2.2 meV |
+
+Pad8 reference on Cu2 compact (cell 18.5 A) gives dE(pad4 - pad8) = -0.2 meV;
+pad3/5/6 differ from pad8 by +5.9/+5.7/+4.6 meV. The spread over 3-8 A is
+non-monotonic and of the same order as the grid/collocation discretization
+floor of the 400 Ry cubic cell (~5-10 meV, ~0.1-0.17 eV/A); increasing the
+padding does not systematically improve it. Mulliken charges change by
+<= 0.001 e. At 200 Ry the Cu2 compact pad3-pad6 difference is 55.7 meV (vs
+1.3 meV at 400 Ry): the cutoff must stay at 400 Ry.
+
+Decision: keep `box_padding = 4.0` and `min_cell_size = 12.0`; the cell formula
+and CP2K profile are unchanged for v8.
+
+SCF caveat: Cu4 compact 3D (pads 6/4, MAX_SCF 60) stalled at residual
+~9e-5-2e-4 with ~0.1-0.2 meV/step drift and a negative gap (-0.33 eV);
+Cu3 stretched 3D plateaued around 1.3e-3 with ~0.1 eV energy jitter and was
+stopped at step 28; Cu5 stretched 3D was not run. These are production OT
+DIIS convergence limits (the v7 chain shows the same: Cu3 7/15 converged
+median 77 steps, Cu4 3/16, Cu5 0/6), not a v8 geometry effect. Memory at
+cell 15-19 A is ~2.6-5.8 GB per CP2K process; the converged pad6 runs took
+17-26 min single-thread (43-45 steps), pads 3/4/5 from WFN 25-190 s.
