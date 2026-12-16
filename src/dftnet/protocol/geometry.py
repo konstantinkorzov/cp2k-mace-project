@@ -80,6 +80,15 @@ def check_coords(coords, n_atoms: int, min_distance: float):
     return geometry_v301.check_coords(coords, n_atoms, min_distance)
 
 
+def can_draw(n_atoms: int, dim: int, cfg: dict, geom_version=None) -> bool:
+    """Can this composition/size/dim be drawn? (v8 probes chemistry; v7 yes)"""
+    gv = (consensus.GEOM_VERSION_V301 if geom_version is None
+          else int(geom_version))
+    if gv == consensus.GEOM_VERSION_V8:
+        return geometry_v8.can_draw(int(n_atoms), int(dim), cfg)
+    return True
+
+
 def draw_from_species(seed: int, species, dim: int = 3,
                       geom_version=None):
     gv = (consensus.GEOM_VERSION_V301 if geom_version is None

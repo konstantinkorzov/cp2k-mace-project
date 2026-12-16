@@ -313,7 +313,9 @@ class TemplateService:
             policy=str(policy), block_seq=int(snapshot.get("block_seq") or 0),
             n_atoms=int(n_atoms),
             atom_diameter=snapshot.get("atom_diameter"),
-            formula_size=int(snapshot.get("formula_size") or 1))
+            formula_size=int(snapshot.get("formula_size") or 1),
+            composition=snapshot.get("composition"),
+            geom_version=self.geometry_version())
 
     def accept(self, body, worker_id: str) -> dict:
         """Accept one result: cheap checks, CP2K, then the queue.

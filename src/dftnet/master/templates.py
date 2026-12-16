@@ -107,7 +107,9 @@ def pick_size(sizes: list[int], roll: int,
 
 def choose_dim(*, policy: str, block_seq: int, n_atoms: int,
                atom_diameter: float | None,
-               formula_size: int = 1) -> int:
+               formula_size: int = 1,
+               composition: dict | None = None,
+               geom_version: int | None = None) -> int:
     """Which subspace a template of this size is drawn from.
 
     A node policy, not consensus: `dim` enters the template and its hash (so
@@ -127,10 +129,21 @@ def choose_dim(*, policy: str, block_seq: int, n_atoms: int,
         raise ValueError(f"dim_policy {policy!r} is not one of "
                          f"{consensus.DIM_POLICIES}")
     fits = consensus.dim2_fits_cell(int(n_atoms), atom_diameter)
+    chemistry_2d = True
+    if (int(geom_version or 0) == consensus.GEOM_VERSION_V8
+            and composition and atom_diameter is not None):
+        from ..protocol import geometry_v8
+        cfg = {"composition": dict(composition),
+               "element": sorted(composition)[0],
+               "atom_diameter": atom_diameter}
+        chemistry_2d = geometry_v8.can_draw(int(n_atoms), 2, cfg)
     if text == "2d":
-        return 2 if fits else 3
-    return consensus.dim_for_height(int(block_seq) - 1, atom_diameter,
-                                    int(formula_size or 1), int(n_atoms))
+        return 2 if fits and chemistry_2d else 3
+    chosen = consensus.dim_for_height(int(block_seq) - 1, atom_diameter,
+                                      int(formula_size or 1), int(n_atoms))
+    if chosen == 2 and not chemistry_2d:
+        return 3
+    return chosen
 
 
 def template_fingerprint(template: dict, charge: int = 0,

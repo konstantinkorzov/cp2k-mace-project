@@ -101,6 +101,30 @@
   worker runs and the full converged-time benchmark; needs a separate SCF
   strategy (e.g. smearing with a stable mixer, better preconditioner/restart
   policy, or acceptance of an energy-based criterion) before v8 dispatch.
+  - [x] Universal chemistry for the v8 sampler (Cu/Au/Fe + Al2O3, MgO,
+    NaCl, Fe2O3, CuO, molecular monomers). New `protocol/chemistry.py`:
+    integer oxidation states from the formula (neutral search over common
+    states, e.g. Al+3/O-2, Mg+2/O-2, Na+1/Cl-1, Fe+3/O-2, Fe+2 in FeO,
+    Cu+1/+2, H+1/O-2, C/H in CH4), allowed bond pairs (ionic compounds only
+    opposite charges: no O-O, no Na-Na; metal-free compounds allow hetero
+    pairs and catenating C/N/S/Si/B/P; elemental and metal alloys allow all
+    pairs), required minimum coordination `min(|ox|, allowed partners)`
+    (oxygen divalent whenever >=2 cations; Al3 in Al2O3; Mg2 in MgO),
+    van der Waals separation for forbidden pairs (0.70 x vdW sum). Compounds
+    are built by valence-aware growth around allowed partners + repair/
+    connect/validity with 1.30 x covalent bond cutoff (metallic/elemental
+    draws keep the old path byte-for-byte; Cu/Au/Fe hash tests). Verified
+    10/10 seeds on Cu/Au/Fe n=2..5 2D/3D, Al2O3 n=5 3D and n=10 2D/3D,
+    MgO/NaCl n=2..8 2D/3D, Fe2O3 n=5 3D and n=10 2D/3D, CuO n=2/4, H2O and
+    CO2 monomers, CH4 3D: 0 valence violations, only allowed bonds (e.g. O-O
+    absent in oxides, Na-Na absent in NaCl), all connected; cells stay
+    12-15.5 A for n<=8 (NaCl n=8 up to 19 A) and bonds 0.9-1.3 x covalent
+    sum. Al2O3/Fe2O3 at n=5 have no valid 2D draw (K2,3 cannot fit the
+    two-cation lens without O-O contacts) and planar CH4 is refused; added
+    `geometry_v8.can_draw` and a v8-only master `choose_dim` fallback to 3D
+    (v7 unchanged). New `test/test_geometry_v8_chemistry.py` (61 checks).
+    Known limit: multi-molecule covalent clusters (e.g. (H2O)2, (CO2)2) are
+    not covalent-connected; a vdW/connected-fragment mode is a separate task.
   - [x] Protocol: `GEOM_VERSION_V8` dispatch (v7 blocks keep verifying with
     the old draw); header/profile unchanged or explicitly versioned; update
     FORMAT/consensus/threat docs; all nodes update together.  **Landed**:

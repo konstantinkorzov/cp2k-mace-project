@@ -13,6 +13,19 @@ vacuum padding - the vacuum is NOT reduced.
 
 The draw is deterministic in `(seed, n_atoms, dim, composition)`, so the
 master, every worker and every verifier reproduce the same coordinates.
+
+Chemistry (`protocol/chemistry.py`): an elemental metal cluster is drawn
+metallically (all pairs allowed, one partner needed); a compound gets integer
+oxidation states from its formula, bonds are allowed only between opposite
+charges (no O-O in an oxide, no Na-Na in NaCl) and every atom needs at least
+`min(|oxidation|, allowed partners)` bonds (oxygen is divalent whenever two
+cations exist).  Compounds are built by valence-aware growth (an atom is
+placed around allowed partners at the best legal position) and then repaired;
+metallic/elemental draws keep the original prototype path byte-for-byte.
+A composition/size/dimension with no chemically valid draw (for example
+Al2O3 at n=5 in 2D: three bridging O cannot fit the two-Al lens without O-O
+contacts) is refused by `can_draw`, and the master's dim policy falls back to
+3D for v8 instead of issuing a template no worker could draw.
 """
 
 from __future__ import annotations
@@ -22,7 +35,7 @@ import random
 
 import numpy as np
 
-from . import consensus
+from . import chemistry, consensus
 from . import geometry_v301 as base
 
 # Geometry version carried by the block header once this draw is dispatched.
@@ -36,6 +49,10 @@ DRAW_TOL_ANG = base.DRAW_TOL_ANG
 COMPACT_3D = 0.70
 COMPACT_2D = 0.62
 COMPACT_1D = 0.62
+# Compounds pack less densely inside their domain than metallic draws
+# (ionic/valent partners cannot touch same-charge atoms); the domain is
+# scaled up, never the cell padding (resolve_cell_size is unchanged).
+COMPOUND_SCALE = 1.15
 # Anisotropy of the ellipsoid/ellipse axes: one axis is the bounding radius,
 # the others are stretched between ASPECT_MIN and 1.0 for shape diversity.
 ASPECT_MIN = 0.65
@@ -43,25 +60,51 @@ ASPECT_MAX = 1.0
 SCATTER_TRIES = 256
 REPAIR_PASSES = 5
 MAX_ATTEMPTS = 12
+# Compounds have valence constraints and non-bonded clash limits, so they
+# get more repair passes and placement attempts (metal draws keep the
+# prototype's exact path and bounds).
+COMPOUND_REPAIR_PASSES = 14
+COMPOUND_MAX_ATTEMPTS = 128
+COMPOUND_GROW_TRIES = 240
 # Chemical bond cutoff, as in geometry_v301 (1.2 * covalent-radii sum).
 BOND_CUTOFF = base.BOND_CUTOFF
+# Compounds may use a slightly stretched bond (up to 1.30 x covalent sum)
+# when a planar or crowded valence network needs it; metal draws keep the
+# prototype's 1.20 cutoff.
+COMPOUND_BOND_CUTOFF = 1.30
 # Keep a tiny margin from min_pair while placing/repairing so that the final
 # canonical truncation to 1e-3 A cannot put a pair below its minimum.
 CANON_MARGIN = 0.01
+# Minimum distance of a pair that must NOT bond (same-charge ions, O-O in
+# an oxide): a fraction of the van der Waals sum, like the grown sampler's
+# clash factor.  Only compounds use it; metallic/elemental draws keep the
+# prototype's vdW-free behaviour.
+FORBIDDEN_CLASH_FACTOR = 0.70
 
 
 def domain_radius(n_atoms: int, dim: int, cfg: dict,
-                  species: list[str]) -> float:
+                  species: list[str], chem=None) -> float:
     """Radius of the compact generation domain (A)."""
-    symbols = sorted(set(str(s) for s in species)) or list(base.composition(cfg))
-    reference = max(base.pair_length(a, b, cfg)
-                    for a in symbols for b in symbols)
+    chem = chem if chem is not None else chemistry.SystemChemistry(species)
+    raw = [a for a in base.composition(cfg)]
+    symbols = sorted(set(raw) | set(chem.counts)) or raw
+    pairs = chem.reference_pairs()
+    if not pairs:
+        pairs = [(a, b) for a in symbols for b in symbols
+                 if chem.bond_allowed(a, b)]
+    if not pairs:
+        pairs = [(a, b) for a in symbols for b in symbols]
+    reference = max(base.pair_length(a, b, cfg) for a, b in pairs)
     n = max(1, int(n_atoms))
     if int(dim) == 2:
-        return COMPACT_2D * reference * math.sqrt(n)
-    if int(dim) == 1:
-        return COMPACT_1D * reference * n
-    return COMPACT_3D * reference * (n ** (1.0 / 3.0))
+        radius = COMPACT_2D * reference * math.sqrt(n)
+    elif int(dim) == 1:
+        radius = COMPACT_1D * reference * n
+    else:
+        radius = COMPACT_3D * reference * (n ** (1.0 / 3.0))
+    if not chem.metallic:
+        radius *= COMPOUND_SCALE
+    return radius
 
 
 def _distance(a, b) -> float:
@@ -104,28 +147,53 @@ def _max_pair(symbol_a: str, symbol_b: str, cfg: dict) -> float:
     return base.max_pair(symbol_a, symbol_b, cfg)
 
 
+def _bond_cutoff(symbol_a: str, symbol_b: str, cfg: dict, chem=None) -> float:
+    """Longest distance that counts as a chemical bond for this pair."""
+    factor = (COMPOUND_BOND_CUTOFF
+              if chem is not None and not chem.metallic else BOND_CUTOFF)
+    return factor * base.pair_length(symbol_a, symbol_b, cfg)
+
+
+def _pair_min(symbol_a: str, symbol_b: str, cfg: dict, chem=None) -> float:
+    """Closest legal distance of a pair: bond minimum or non-bonded clash."""
+    base_min = base.min_pair(symbol_a, symbol_b, cfg)
+    if chem is None or chem.metallic or chem.bond_allowed(symbol_a, symbol_b):
+        return base_min + CANON_MARGIN
+    clash = FORBIDDEN_CLASH_FACTOR * (
+        base._vdw_radius(symbol_a, cfg) + base._vdw_radius(symbol_b, cfg))
+    return max(base_min, clash) + CANON_MARGIN
+
+
 def _legal(candidate, points, species, symbol: str, cfg: dict,
-           index: int) -> bool:
+           index: int, chem=None) -> bool:
     """No pair too close, with the canonicalization margin."""
-    return all(_distance(candidate, other_point) >= _min_pair(
-        symbol, species[other], cfg)
+    return all(_distance(candidate, other_point) >= _pair_min(
+        symbol, species[other], cfg, chem)
         for other, other_point in enumerate(points) if other != index)
 
 
-def _required_neighbours(symbol: str) -> int:
-    return base._required_neighbours(symbol)
+def _required_neighbours(symbol: str, chem=None) -> int:
+    if chem is None:
+        return base._required_neighbours(symbol)
+    return chem.required(symbol)
 
 
-def _nearby(points, species, cfg, index: int) -> list[int]:
+def _nearby(points, species, cfg, index: int, chem=None) -> list[int]:
     symbol = species[index]
+    if chem is None or chem.metallic:
+        return [other for other, point in enumerate(points)
+                if other != index
+                and _distance(points[index], point)
+                <= _max_pair(symbol, species[other], cfg)]
     return [other for other, point in enumerate(points)
             if other != index
+            and chem.bond_allowed(symbol, species[other])
             and _distance(points[index], point)
-            <= _max_pair(symbol, species[other], cfg)]
+            <= _bond_cutoff(symbol, species[other], cfg, chem)]
 
 
 def _scatter(species: list[str], dim: int, cfg: dict, seed: int,
-             radius: float, axes: list[float]) -> list[list[float]]:
+             radius: float, axes: list[float], chem=None) -> list[list[float]]:
     """Uniform points in the ellipsoid, never closer than the pair minimum."""
     rng = random.Random(int(seed) ^ 0x8C0A9E)
     points: list[list[float]] = []
@@ -133,8 +201,8 @@ def _scatter(species: list[str], dim: int, cfg: dict, seed: int,
         placed = False
         for _ in range(SCATTER_TRIES):
             point = _sample_point(dim, radius, axes, rng)
-            if all(_distance(point, points[other]) >= _min_pair(
-                    symbol, species[other], cfg)
+            if all(_distance(point, points[other]) >= _pair_min(
+                    symbol, species[other], cfg, chem)
                    for other in range(len(points))):
                 points.append(point)
                 placed = True
@@ -146,20 +214,65 @@ def _scatter(species: list[str], dim: int, cfg: dict, seed: int,
     return points
 
 
+def _bridge_point_random(pa, pb, radius: float, dim: int,
+                         rng: random.Random):
+    """A random point at `radius` from both pa and pb (2D/3D).
+
+    Unlike the single deterministic perpendicular used by the metallic
+    prototype, this samples the circle/axis (3D) or the two sides (2D), so
+    several bridging atoms do not all land on the same spot.
+    """
+    axis = [float(pb[i]) - float(pa[i]) for i in range(dim)]
+    span = math.sqrt(sum(c * c for c in axis))
+    if span < 1e-9 or span / 2.0 > radius + 1e-12:
+        return None
+    unit = [c / span for c in axis]
+    # a basis vector not parallel to unit
+    if dim == 1:
+        return [0.5 * (float(pa[0]) + float(pb[0]))]
+    if dim == 2:
+        perp = [-unit[1], unit[0]]
+        sign = 1.0 if rng.random() < 0.5 else -1.0
+    else:
+        basis = [1.0, 0.0, 0.0] if abs(unit[0]) < 0.9 else [0.0, 1.0, 0.0]
+        dot = sum(unit[i] * basis[i] for i in range(3))
+        v1 = [basis[i] - dot * unit[i] for i in range(3)]
+        n1 = math.sqrt(sum(c * c for c in v1))
+        v1 = [c / n1 for c in v1]
+        v2 = [unit[1] * v1[2] - unit[2] * v1[1],
+              unit[2] * v1[0] - unit[0] * v1[2],
+              unit[0] * v1[1] - unit[1] * v1[0]]
+        angle = rng.uniform(0.0, 2.0 * math.pi)
+        perp = [math.cos(angle) * v1[i] + math.sin(angle) * v2[i]
+                for i in range(3)]
+        sign = 1.0
+    h = math.sqrt(max(0.0, radius * radius - (span / 2.0) ** 2))
+    mid = [0.5 * (float(pa[i]) + float(pb[i])) for i in range(dim)]
+    return [mid[i] + sign * h * perp[i] for i in range(dim)]
+
+
 def _repair_neighbours(points: list[list[float]], species: list[str],
                        cfg: dict, dim: int, radius: float,
-                       axes: list[float], seed: int) -> list[list[float]]:
+                       axes: list[float], seed: int, chem=None) -> list[list[float]]:
     """Give every atom the partners its element needs, staying in the domain."""
     rng = random.Random(int(seed) ^ 0x5E7A1)
-    for _ in range(REPAIR_PASSES):
+    compound = chem is not None and not chem.metallic
+    passes = COMPOUND_REPAIR_PASSES if compound else REPAIR_PASSES
+    for _ in range(passes):
         changed = False
         for index in range(len(points)):
             symbol = species[index]
-            need = _required_neighbours(symbol)
-            if len(_nearby(points, species, cfg, index)) >= need:
+            need = _required_neighbours(symbol, chem)
+            if len(_nearby(points, species, cfg, index, chem)) >= need:
                 continue
-            order = sorted((other for other in range(len(points))
-                            if other != index),
+            if compound:
+                others = [other for other in range(len(points))
+                          if other != index
+                          and chem.bond_allowed(symbol, species[other])]
+            else:
+                others = [other for other in range(len(points))
+                          if other != index]
+            order = sorted(others,
                            key=lambda other: _distance(points[index],
                                                        points[other]))
             moved = None
@@ -168,36 +281,99 @@ def _repair_neighbours(points: list[list[float]], species: list[str],
                 couples = sorted(((a, b) for a in near for b in near if a < b),
                                  key=lambda ab: _distance(points[ab[0]],
                                                           points[ab[1]]))
-                for first, second in couples[:4]:
+                couple_limit = 8 if compound else 4
+                for first, second in couples[:couple_limit]:
                     span = _distance(points[first], points[second])
-                    reach = min(_max_pair(symbol, species[first], cfg),
-                                _max_pair(symbol, species[second], cfg))
-                    floor = max(_min_pair(symbol, species[first], cfg),
-                                _min_pair(symbol, species[second], cfg))
-                    bridge_radius = min(0.95 * reach,
-                                        max(floor * 1.02, span / 2.0 + 0.05))
-                    candidate = base._bridge_point(points[first], points[second],
-                                                   bridge_radius, dim)
-                    if (candidate is not None
-                            and _inside(candidate, radius, axes, dim)
-                            and _legal(candidate, points, species, symbol, cfg,
-                                       index)):
+                    if compound:
+                        reach = min(
+                            _bond_cutoff(symbol, species[first], cfg, chem),
+                            _bond_cutoff(symbol, species[second], cfg, chem))
+                        floor = max(
+                            _pair_min(symbol, species[first], cfg, chem),
+                            _pair_min(symbol, species[second], cfg, chem))
+                    else:
+                        reach = min(_max_pair(symbol, species[first], cfg),
+                                    _max_pair(symbol, species[second], cfg))
+                        floor = max(_min_pair(symbol, species[first], cfg),
+                                    _min_pair(symbol, species[second], cfg))
+                    lo_r = max(floor * 1.02, span / 2.0 + 1e-3)
+                    hi_r = 0.95 * reach
+                    if lo_r > hi_r:
+                        continue
+                    bridge_radius = min(hi_r, max(lo_r, span / 2.0 + 0.05))
+                    if compound:
+                        # random points on the bridge circle/axis, varied bond
+                        # lengths in [lo_r, hi_r] so several bridges coexist
+                        tries = 24
+                        for _t in range(tries):
+                            rad = (bridge_radius if _t < tries // 2
+                                   else rng.uniform(lo_r, hi_r))
+                            candidate = _bridge_point_random(
+                                points[first], points[second], rad, dim, rng)
+                            if (candidate is not None
+                                    and _inside(candidate, radius, axes, dim)
+                                    and _legal(candidate, points, species,
+                                               symbol, cfg, index, chem)):
+                                moved = candidate
+                                break
+                    else:
+                        candidate = base._bridge_point(
+                            points[first], points[second], bridge_radius, dim)
+                        if (candidate is not None
+                                and _inside(candidate, radius, axes, dim)
+                                and _legal(candidate, points, species, symbol,
+                                           cfg, index, chem)):
+                            moved = candidate
+                    if moved is not None:
+                        break
+            if moved is None and compound and need >= 3 and len(order) >= need:
+                # a high-valence atom near the centroid of its closest hosts
+                hosts = order[:min(len(order), max(need, 4))]
+                for _t in range(48):
+                    if _t == 0:
+                        candidate = [sum(points[h][ax] for h in hosts)
+                                     / len(hosts) for ax in range(dim)]
+                    else:
+                        base_host = hosts[rng.randrange(len(hosts))]
+                        dist = rng.uniform(
+                            0.4 * _pair_min(symbol, species[base_host], cfg, chem),
+                            0.95 * _bond_cutoff(symbol, species[base_host], cfg, chem))
+                        direction = base._unit_vector(dim, rng)
+                        candidate = [points[base_host][ax]
+                                     + dist * direction[ax]
+                                     for ax in range(dim)]
+                    if (not _inside(candidate, radius, axes, dim)
+                            or not _legal(candidate, points, species, symbol,
+                                          cfg, index, chem)):
+                        continue
+                    count = sum(
+                        1 for other in others
+                        if _distance(candidate, points[other])
+                        <= _bond_cutoff(symbol, species[other], cfg, chem))
+                    if count >= need:
                         moved = candidate
                         break
             if moved is None and order:
                 host = order[0]
-                reach = _max_pair(symbol, species[host], cfg)
-                for target_factor in (0.95, 0.75, 0.55):
-                    target = max(_min_pair(symbol, species[host], cfg),
+                if compound:
+                    reach = _bond_cutoff(symbol, species[host], cfg, chem)
+                    factors = (0.96, 0.85, 0.74)
+                    attempt_limit = 48
+                else:
+                    reach = _max_pair(symbol, species[host], cfg)
+                    factors = (0.95, 0.75, 0.55)
+                    attempt_limit = 24
+                for target_factor in factors:
+                    target = max(_pair_min(symbol, species[host], cfg, chem),
                                  target_factor * reach)
-                    for _attempt in range(24):
+                    for _attempt in range(attempt_limit):
                         direction = base._unit_vector(dim, rng)
                         candidate = [points[host][axis]
                                      + target * direction[axis]
                                      for axis in range(dim)]
                         if (_inside(candidate, radius, axes, dim)
                                 and _legal(candidate, points, species, symbol,
-                                           cfg, index)):
+                                           cfg, index, chem)):
                             moved = candidate
                             break
                     if moved is not None:
@@ -210,12 +386,15 @@ def _repair_neighbours(points: list[list[float]], species: list[str],
     return points
 
 
-def _bond_edge(symbol_a: str, symbol_b: str, cfg: dict, distance: float) -> bool:
-    """Chemically bonded: within BOND_CUTOFF * covalent-radii sum."""
-    return distance <= BOND_CUTOFF * base.pair_length(symbol_a, symbol_b, cfg)
+def _bond_edge(symbol_a: str, symbol_b: str, cfg: dict, distance: float,
+               chem=None) -> bool:
+    """Chemically bonded: allowed pair within BOND_CUTOFF * covalent sum."""
+    if chem is not None and not chem.bond_allowed(symbol_a, symbol_b):
+        return False
+    return distance <= _bond_cutoff(symbol_a, symbol_b, cfg, chem)
 
 
-def _components(points, species, cfg) -> list[list[int]]:
+def _components(points, species, cfg, chem=None) -> list[list[int]]:
     seen = [False] * len(points)
     comps: list[list[int]] = []
     for start in range(len(points)):
@@ -231,7 +410,7 @@ def _components(points, species, cfg) -> list[list[int]]:
                 if seen[other] or other == cur:
                     continue
                 if _bond_edge(species[cur], species[other], cfg,
-                              _distance(points[cur], points[other])):
+                              _distance(points[cur], points[other]), chem):
                     seen[other] = True
                     stack.append(other)
         comps.append(sorted(comp))
@@ -240,11 +419,11 @@ def _components(points, species, cfg) -> list[list[int]]:
 
 def _connect(points: list[list[float]], species: list[str], cfg: dict,
              dim: int, radius: float, axes: list[float],
-             seed: int) -> bool:
+             seed: int, chem=None) -> bool:
     """Merge disconnected components by moving one atom of the smaller side."""
     rng = random.Random(int(seed) ^ 0xC0FFEE)
     for _ in range(REPAIR_PASSES * 2):
-        comps = sorted(_components(points, species, cfg),
+        comps = sorted(_components(points, species, cfg, chem),
                        key=lambda comp: (-len(comp), comp[0]))
         if len(comps) <= 1:
             return True
@@ -254,6 +433,10 @@ def _connect(points: list[list[float]], species: list[str], cfg: dict,
             best = None
             for i in comp:
                 for j in main:
+                    if (chem is not None and not chem.metallic
+                            and not chem.bond_allowed(species[i],
+                                                      species[j])):
+                        continue
                     d = _distance(points[i], points[j])
                     if best is None or d < best[0]:
                         best = (d, i, j)
@@ -261,16 +444,16 @@ def _connect(points: list[list[float]], species: list[str], cfg: dict,
                 continue
             _d, i, j = best
             sym_i, sym_j = species[i], species[j]
-            lo = _min_pair(sym_i, sym_j, cfg) * 1.02
-            hi = (BOND_CUTOFF * base.pair_length(sym_i, sym_j, cfg)
-                  * 0.95)
+            lo = _pair_min(sym_i, sym_j, cfg, chem) * 1.02
+            hi = _bond_cutoff(sym_i, sym_j, cfg, chem) * 0.95
             target = min(hi, max(lo, 0.5 * (lo + hi)))
             for _attempt in range(96):
                 direction = base._unit_vector(dim, rng)
                 candidate = [points[j][axis] + target * direction[axis]
                              for axis in range(dim)]
                 if (_inside(candidate, radius, axes, dim)
-                        and _legal(candidate, points, species, sym_i, cfg, i)):
+                        and _legal(candidate, points, species, sym_i, cfg, i,
+                                   chem)):
                     points[i] = candidate
                     moved = True
                     break
@@ -278,23 +461,160 @@ def _connect(points: list[list[float]], species: list[str], cfg: dict,
                 break
         if not moved:
             return False
-    return len(_components(points, species, cfg)) <= 1
+    return len(_components(points, species, cfg, chem)) <= 1
 
 
 def _valid_draw(points, species, cfg, dim: int, radius: float,
-                axes: list[float]) -> bool:
+                axes: list[float], chem=None) -> bool:
     """All atoms inside, no pair too close, each atom needed, one component."""
     if any(not _inside(p, radius, axes, dim) for p in points):
         return False
     for i in range(len(points)):
-        if len(_nearby(points, species, cfg, i)) < _required_neighbours(
-                species[i]):
+        if len(_nearby(points, species, cfg, i, chem)) < _required_neighbours(
+                species[i], chem):
             return False
         for j in range(i + 1, len(points)):
-            if _distance(points[i], points[j]) < _min_pair(
-                    species[i], species[j], cfg):
+            if _distance(points[i], points[j]) < _pair_min(
+                    species[i], species[j], cfg, chem):
                 return False
-    return len(_components(points, species, cfg)) <= 1
+    return len(_components(points, species, cfg, chem)) <= 1
+
+
+def _grow_compound(species: list[str], dim: int, cfg: dict, seed: int,
+                    radius: float, axes: list[float], chem):
+    """Valence-aware growth: add atoms bonded to the cluster already built.
+
+    The metallic sampler is a random scatter; for a compound that leaves too
+    many isolated ions, and local repair cannot assemble a coordinated
+    network.  Growth places one atom at a time around allowed partners,
+    choosing the legal candidate with the most chemical bonds (up to its
+    required coordination), so a stoichiometric formula reaches its valences
+    naturally.  Returns positions or None when this attempt got stuck.
+    """
+    rng = random.Random(int(seed) ^ 0x9E37)
+    n = len(species)
+    points: list = [None] * n
+    placed: list[int] = []
+    remaining = list(range(n))
+    first = remaining.pop(rng.randrange(len(remaining)))
+    points[first] = _sample_point(dim, radius * 0.45, axes, rng)
+    placed.append(first)
+    while remaining:
+        deficits: dict[int, int] = {}
+        for i in placed:
+            sym = species[i]
+            deg = sum(
+                1 for j in placed if j != i
+                and chem.bond_allowed(sym, species[j])
+                and _distance(points[i], points[j])
+                <= _bond_cutoff(sym, species[j], cfg, chem))
+            deficits[i] = max(0, chem.required(sym) - deg)
+        eligible = []
+        for idx in remaining:
+            sym = species[idx]
+            if any(chem.bond_allowed(sym, species[i]) for i in placed):
+                score = (sum(deficits[i] for i in placed
+                             if chem.bond_allowed(sym, species[i]))
+                         + chem.required(sym))
+                eligible.append((score, idx))
+        if not eligible:
+            return None
+        max_score = max(score for score, _ in eligible)
+        pool = [idx for score, idx in eligible if score == max_score]
+        idx = pool[rng.randrange(len(pool))]
+        sym = species[idx]
+        need = chem.required(sym)
+        allowed_hosts = [i for i in placed if chem.bond_allowed(sym, species[i])]
+        if not allowed_hosts:
+            return None
+        hosts = sorted(allowed_hosts, key=lambda i: -deficits.get(i, 0))
+        best = None
+        best_cnt = -1
+        for _ in range(COMPOUND_GROW_TRIES):
+            if rng.random() < 0.72 or len(hosts) < 2:
+                h = hosts[rng.randrange(min(len(hosts), 4))]
+                lo = _pair_min(sym, species[h], cfg, chem) * 1.02
+                hi = _bond_cutoff(sym, species[h], cfg, chem) * 0.97
+                if lo > hi:
+                    continue
+                rad = rng.uniform(lo, hi)
+                direction = base._unit_vector(dim, rng)
+                cand = [points[h][axis] + rad * direction[axis]
+                        for axis in range(dim)]
+            else:
+                a, b = rng.sample(hosts, 2)
+                span = _distance(points[a], points[b])
+                lo = max(_pair_min(sym, species[a], cfg, chem) * 1.02,
+                         _pair_min(sym, species[b], cfg, chem) * 1.02,
+                         span / 2.0 + 1e-3)
+                hi = min(_bond_cutoff(sym, species[a], cfg, chem) * 0.97,
+                         _bond_cutoff(sym, species[b], cfg, chem) * 0.97)
+                if lo > hi:
+                    continue
+                rad = rng.uniform(lo, hi)
+                cand = _bridge_point_random(points[a], points[b], rad, dim, rng)
+                if cand is None:
+                    continue
+            if not _inside(cand, radius, axes, dim):
+                continue
+            if any(p is not None
+                   and _distance(cand, p) < _pair_min(sym, species[o], cfg, chem)
+                   for o, p in enumerate(points) if o != idx):
+                continue
+            cnt = sum(
+                1 for o, p in enumerate(points)
+                if p is not None and o != idx
+                and chem.bond_allowed(sym, species[o])
+                and _distance(cand, p)
+                <= _bond_cutoff(sym, species[o], cfg, chem))
+            if cnt > best_cnt:
+                best_cnt = cnt
+                best = cand
+            if cnt >= need:
+                break
+        if best is None or best_cnt < 1:
+            return None
+        points[idx] = best
+        placed.append(idx)
+        remaining.remove(idx)
+    return points
+
+
+_DRAW_FEASIBLE_CACHE: dict[tuple, bool] = {}
+
+
+def can_draw(n_atoms: int, dim: int, cfg: dict,
+             probes: tuple = (0, 1, 2)) -> bool:
+    """Deterministic probe: can this composition/size/dim be drawn at all?
+
+    Used by the master's dim policy: a composition such as Al2O3 at n=5 has
+    no chemically valid flat draw (O must bridge both Al, which cannot fit in
+    a 2D lens without O-O contacts), so the master falls back to 3D instead of
+    issuing a template every worker would fail to draw.  The result is cached
+    per composition/size/dim; a composition is accepted only when all probe
+    seeds draw, so a fragile dim is never offered.
+    """
+    comp = tuple(sorted(base.composition(cfg).items()))
+    try:
+        diameter = base.atom_diameter(cfg)
+    except ValueError:
+        return False
+    key = (int(n_atoms), int(dim), comp, diameter)
+    cached = _DRAW_FEASIBLE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = True
+    for probe in probes:
+        seed = (0x9E3779B1 * (int(probe) + 1) + int(n_atoms) * 7919
+                + int(dim) * 104729)
+        try:
+            generate_for_seed(seed, int(n_atoms), int(dim), cfg)
+        except Exception:  # noqa: BLE001 - a verdict, not a crash
+            ok = False
+            break
+    if len(_DRAW_FEASIBLE_CACHE) < 4096:
+        _DRAW_FEASIBLE_CACHE[key] = ok
+    return ok
 
 
 def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarray:
@@ -306,31 +626,72 @@ def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarra
         raise ValueError("dim must be 1, 2 or 3")
     base.atom_diameter(cfg)
     species = base.assign_species(n_atoms, cfg, seed=seed)
+    chem = chemistry.SystemChemistry(species)
     last_error = None
-    for attempt in range(MAX_ATTEMPTS):
-        radius = domain_radius(n_atoms, dim, cfg, species)
-        rng = random.Random(seed ^ (attempt * 0x9E3779B1))
-        axes = _aspect_axes(dim, rng)
-        try:
-            points = _scatter(species, dim, cfg, seed + attempt * 7919,
-                              radius, axes)
-        except RuntimeError as e:
-            last_error = e
-            continue
-        points = _repair_neighbours(points, species, cfg, dim, radius, axes,
-                                    seed + attempt * 7919)
-        if not _connect(points, species, cfg, dim, radius, axes,
-                        seed + attempt * 7919):
-            last_error = RuntimeError("could not connect the cluster")
-            continue
-        if not _valid_draw(points, species, cfg, dim, radius, axes):
-            last_error = RuntimeError("draw failed its own validity check")
-            continue
+
+    def finish(points):
         if dim < 3:
             points = [list(point) + [0.0] * (3 - dim) for point in points]
         arr = np.asarray(points, dtype=np.float64)
         arr = arr - arr.mean(axis=0)
         return base.canonical_points(arr)
+
+    if chem.metallic:
+        # Metallic/elemental draws: the prototype path, byte-for-byte.
+        for attempt in range(MAX_ATTEMPTS):
+            radius = domain_radius(n_atoms, dim, cfg, species, chem)
+            rng = random.Random(seed ^ (attempt * 0x9E3779B1))
+            axes = _aspect_axes(dim, rng)
+            try:
+                points = _scatter(species, dim, cfg, seed + attempt * 7919,
+                                  radius, axes, chem)
+            except RuntimeError as e:
+                last_error = e
+                continue
+            points = _repair_neighbours(points, species, cfg, dim, radius, axes,
+                                        seed + attempt * 7919, chem)
+            if not _connect(points, species, cfg, dim, radius, axes,
+                            seed + attempt * 7919, chem):
+                last_error = RuntimeError("could not connect the cluster")
+                continue
+            if not _valid_draw(points, species, cfg, dim, radius, axes, chem):
+                last_error = RuntimeError("draw failed its own validity check")
+                continue
+            return finish(points)
+        raise RuntimeError(
+            f"could not draw compact cluster n={n_atoms}, dim={dim}: {last_error}")
+
+    for attempt in range(COMPOUND_MAX_ATTEMPTS):
+        radius = domain_radius(n_atoms, dim, cfg, species, chem)
+        rng = random.Random(seed ^ (attempt * 0x9E3779B1))
+        axes = _aspect_axes(dim, rng)
+        for strategy in ("grow", "scatter"):
+            try:
+                if strategy == "grow":
+                    points = _grow_compound(
+                        species, dim, cfg, seed + attempt * 7919,
+                        radius, axes, chem)
+                    if points is None:
+                        last_error = RuntimeError(
+                            "growth could not place every atom")
+                        continue
+                else:
+                    points = _scatter(
+                        species, dim, cfg, seed + attempt * 7919,
+                        radius, axes, chem)
+            except RuntimeError as e:
+                last_error = e
+                continue
+            points = _repair_neighbours(points, species, cfg, dim, radius, axes,
+                                        seed + attempt * 7919, chem)
+            if not _connect(points, species, cfg, dim, radius, axes,
+                            seed + attempt * 7919, chem):
+                last_error = RuntimeError("could not connect the cluster")
+                continue
+            if not _valid_draw(points, species, cfg, dim, radius, axes, chem):
+                last_error = RuntimeError("draw failed its own validity check")
+                continue
+            return finish(points)
     raise RuntimeError(
         f"could not draw compact cluster n={n_atoms}, dim={dim}: {last_error}")
 

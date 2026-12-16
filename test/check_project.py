@@ -298,6 +298,7 @@ def step_offline_tests():
                           ("test_cp2k_grid.py", 60),
                           ("test_geometry_v8.py", 60),
                           ("test_geometry_v8_dispatch.py", 120),
+                          ("test_geometry_v8_chemistry.py", 120),
                           ("test_lazy_parallel.py", 120),
                           ("test_mace_selection.py", 60),
                           ("test_self_address.py", 60),

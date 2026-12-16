@@ -277,7 +277,13 @@ validate.
   (`geometry_v8`): the draw is confined to a bounded 3D ball or 2D ellipse
   (radius ~0.6-0.7 × reference bond × n^(1/dim)), so the CP2K cell is ~12-15 Å
   for Cu n=2..5 with the same network cell padding (the padding formula is
-  unchanged). Coordinates are canonicalised to 10⁻³ Å by truncation; the header
+  unchanged). The v8 draw is valence-aware for compounds: integer oxidation
+  states come from the formula, only opposite-charge pairs may bond (no O-O in
+  an oxide, no Na-Na in NaCl), each atom needs at least its valence partners
+  (oxygen divalent whenever two cations exist) and non-bonded same-charge
+  pairs keep a van der Waals separation; the master's dim policy falls back to
+  3D when a composition has no valid 2D draw. Coordinates are canonicalised to
+  10⁻³ Å by truncation; the header
   `atom_diameter` is derived from the draw (`draw_diameter`). A node issues the
   generator set by `template_geometry_version` in config.json (default 7; a new
   chain/fork on 8 is an owner decision).
