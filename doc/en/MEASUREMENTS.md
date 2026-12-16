@@ -192,3 +192,40 @@ steps, 2.6-5.8 GB at cell 15-19 A. Residual after four steps is similar
 for all three samplers (0.004-0.012), so v8 introduces no new SCF
 non-convergence; the slow OT convergence on open-shell Cu clusters is the
 same production issue seen in the v7 chain (see TODO).
+
+---
+
+## 9. GEOM_VERSION 8: CP2K validation of compounds (2026-12-16, in progress)
+
+Setup: CP2K 2024.3, production profile (`cutoff 400 Ry`, `rel_cutoff 50`,
+`eps_scf 1e-6`, PBE-D3(BJ), WAVELET / `PERIODIC NONE`, 2 OMP threads),
+`ENERGY_FORCE`, `GEOM_VERSION 8` template draws (`geom_version: 8`), fixed
+nonce 4242, default cell (padding 4 A, min 12 A). The worker SCF ladder is
+active; `ok` means converged, passed the local 3-step check and was accepted
+by the runner.
+
+| system | n_atoms | dim | cell (A) | E (eV) | SCF steps | wall (s) |
+|---|---|---|---|---|---|---|
+| H2O | 3 | 3 | 12.0 | -467.154839 | 19 | 244 |
+| CO2 | 3 | 3 | 12.0 | -1022.694666 | 34 | 447 |
+| CH4 | 5 | 3 | 12.0 | -217.256972 | 23 | 316 |
+| NaCl | 2 | 2 | 12.0 | -1709.341643 | 7 (retry from WFN) | 951 |
+
+Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
+
+- All geometries drew correctly and had cell 12.0 A and the expected atom
+  counts/species; no atom/cell problems.
+- `NaCl n=2` converged its first SCF to `eps_scf=1e-6` in ~59 steps, failed
+  the local 3-step check at residual 1.71e-6, then passed from the state with
+  a tighter retry (`eps_scf=1e-7`, 7 steps); the master-style 3-step check on
+  the final state passed.
+- `MgO n=2` similarly converged the first SCF (E = -79.17415623 Ha) and was
+  in the tighter retry when the batch stopped; `Al2O3 n=5` converged SCF at
+  step 61 (E = -52.05017552 Ha) and was in its tighter retry too. Both need
+  longer than the 600/900 s test deadlines; the production 2700 s deadline
+  has room for them.
+- `CuO n=2` (multiplicity 2 from the electron-parity rule) crawled at
+  residual ~4.8e-6 after ~60 steps; `Fe n=3` and `Fe2O3 n=5` did not converge
+  within 900 s (Fe2O3 was projected far past the deadline). This points at
+  the open-shell/multiplicity side of the SCF problem (TODO item 2), not at
+  the v8 geometry: cells and chemistry checks were clean.

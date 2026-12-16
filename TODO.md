@@ -125,6 +125,17 @@
     WFN and the consensus OT can read it. Still open: measure the canary set on
     the production corpus and decide whether the ladder rungs/budgets need
     tuning or whether a consensus-level profile/multiplicity change is needed.
+  - [~] First CP2K v8 compound validation (2026-12-16): H2O n=3, CO2 n=3,
+    CH4 n=5 and NaCl n=2 converged with cell 12.0 A (E = -467.1548,
+    -1022.6947, -217.2570, -1709.3416 eV; 19/34/23/7 SCF steps after a tighter
+    retry for NaCl). MgO n=2 and Al2O3 n=5 converged the first SCF
+    (-79.17415623, -52.05017552 Ha) and were still in the tighter 1e-7 retry
+    at the 600/900 s test deadline (production 2700 s has room). CuO n=2
+    crawls at residual ~4.8e-6; Fe n=3 and Fe2O3 n=5 do not converge in 900 s
+    (Fe2O3 projected far past the deadline), pointing at open-shell
+    multiplicity (parity gives multiplicity 1 for Fe/Fe2O3). See
+    MEASUREMENTS section 9; larger sizes (MgO n=8, NaCl n=8, CuO n=4,
+    Al2O3/Fe2O3 n=10) and the multiplicity investigation remain.
   - [x] Universal chemistry for the v8 sampler (Cu/Au/Fe + Al2O3, MgO,
     NaCl, Fe2O3, CuO, molecular monomers). New `protocol/chemistry.py`:
     integer oxidation states from the formula (neutral search over common
