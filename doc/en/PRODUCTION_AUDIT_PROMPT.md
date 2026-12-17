@@ -14,28 +14,53 @@ upgrades, observability and process count too.
 The audit is read-only with respect to the repository and the live chain. Every
 finding must carry evidence: file:line plus a reproducing command or script.
 
-## 1. Project state on this date (verify it yourself; numbers drift)
+## 1. Project state (verify it yourself; numbers drift)
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
-- Live container: `cp2k-mace-cpu`, CP2K 2026.2, master on port 8000, panel
-  8443. Live chain in `results/Cu`; if the chain directory is from another
-  genesis, record the fact (a chain with another genesis is another network and
-  must be archived before starting a fresh one).
-- What exists: a template-based zero-trust network (genesis block 1 + template
-  blocks), a master that re-runs CP2K from the submitted state, a template worker
-  with a persistent outbox and cross-master delivery, a UTXO chain with a
-  Patricia UTXO commitment, encrypted transport, a web panel with signed-tag
-  updates, and a MACE pipeline fed by accepted frames. Challenge/slashing is a
-  parked design and out of the plan.
-- Baseline checks: `check_project` with CP2K - PASS=79, FAIL=0; `--no-cp2k` -
-  PASS=73, FAIL=0; `test_zero_trust` 551 checks; `attack_suite` 23;
-  `test_secure` 17; `ruff check src test` clean; `mypy src` 64 errors, ratchet
-  for `src/dftnet` 54 <= 55.
+- Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
+  8000, panel 8443. Live chain in `results/Cu`; if the chain directory is from
+  another genesis, record the fact (a chain with another genesis is another
+  network and must be archived before starting a fresh one).
+- What exists at the current revision (protocol `v30.2`): a template-based
+  zero-trust network (genesis block 1 with 23 header fields + template blocks
+  with 26), a master that re-runs CP2K from the submitted state with the exact
+  template profile (3 SCF restart steps for OT, 6 for SMEAR), geometry
+  generators v7 (scatter), v8 (compact bounded, default new templates) and v9
+  (fragment mode, opt-in), a validated flexible CP2K profile and SMEAR final
+  solver, a worker with a local SCF ladder and persistent outbox with
+  cross-master delivery, a UTXO chain with a Patricia UTXO commitment, encrypted
+  transport with TOFU pins and explicit re-pin, a web panel with signed-tag
+  updates (local settings merged across an update), health/metrics endpoints,
+  backup/restore scripts, a runbook, and a MACE pipeline fed by accepted frames.
+  Challenge/slashing is a parked design and out of the plan.
+- Reorg rule: only CP2K-verified work (`sum n_atoms^3`) ranks branches; the
+  deep pass checks the last 30 branch blocks first (ascending), then older
+  blocks at random; as soon as verified work strictly exceeds the active
+  chain's verified work the branch is applied early (only checked heights
+  marked verified) and verification continues in the lazy verifier (rest of
+  the tail newest-first, then random older) until every block is checked; the
+  old branch is saved in `rollback.json` and restored on a proven lie. The
+  newborn/stale reset path is separate (structural proof 1/8 blocks + last-30
+  CP2K window).
+- Worker acceptance history is persisted in `results/workers_history.json`,
+  fed by template blocks and rebuilt from chain headers if the file is missing.
+- Results with the CP2K WAVELET boundary warning (`Density non-zero on the
+  edges of the unit cell`, exit code 0) are rejected in worker/master/peer
+  paths.
+- Baseline checks (snapshot; re-run and record the real numbers):
+  `check_project` with CP2K - PASS=100, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
+  `test_zero_trust` 551 checks; `attack_suite` 23; `test_secure` 17;
+  `test_reorg_window` 92; `test_scf_ladder` 89; `test_v301_service` 39;
+  `test_branch_rollback` 26; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
+  `test/test_types.py`.
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
+  Use the default **Cu** system in `src/config.json`: the offline suite builds
+  Cu fixtures.
 
 ## 2. What "production" means here
 
@@ -45,8 +70,9 @@ CP2K. In production all of this must hold at once:
 
 1. **Money and consensus are safe** - no stolen payout, no forged block, no
    bypassed DFT check, no cheap request that takes the network down.
-2. **Data survives** - chain, UTXO indexes, wallets, template queues and state
-   files survive a crash, a restart, a reorg and disk corruption.
+2. **Data survives** - chain, UTXO indexes, wallets, template queues, worker
+   history and state files survive a crash, a restart, a reorg and disk
+   corruption.
 3. **Operations are real** - clear start/stop/rotate/upgrade, logs, metrics,
    alerts, backups, restore, disk limits.
 4. **Compatibility is managed** - header/hash changes are protocol changes, a
@@ -68,47 +94,75 @@ CP2K. In production all of this must hold at once:
 1. Worker reward is a plain `p2pkh` output of exactly `REWARD_VALUE` to the
    template's `worker_address`; the remainder goes to the assembler.
 2. The master takes E/forces/gap/mag/observables only from its own CP2K run from
-   the submitted state; SCF converges within 3 steps.
-3. Geometry and species are the template draw; `template_hash` binds system,
-   composition, dim, n_atoms, nonce, base and payout; `base` is within 10 blocks.
+   the submitted state; the SCF converges within 3 steps (OT) or 6 (SMEAR) with
+   the exact header profile, and the WAVELET boundary warning is absent.
+3. Geometry and species are the template draw for the block's `geom_version`
+   (7/8/9); `template_hash` binds system, composition, dim, n_atoms, nonce,
+   base, payout, geom_version and the full `cp2k_params`; `base` is within 10
+   blocks.
 4. Novelty and size quotas are checked on the chain prefix, queue and offers in
    flight before CP2K; duplicates never pay.
 5. One work unit is paid once; state/blob is written exactly as verified.
 6. UTXO is integer, `forkid` binds every transaction to the chain, coinbase
    maturity is 30 blocks, `utxo_root` matches the set after every block.
-7. Fork choice uses CP2K-verified work; a reorg needs precheck and a deep pass.
+7. Fork choice uses CP2K-verified work; a reorg deep pass checks tail 30 first
+   then random older, switches early only when verified work exceeds ours, marks
+   only checked heights verified, and continues verification lazily to full
+   coverage with `rollback.json` restore on a proven lie; newborn/stale reset
+   keeps its proof + tail-30 gate.
 8. Admin API is loopback or token-authenticated; transport off loopback is
-   encrypted; `/submit-state` is ticket/loopback only.
+   encrypted; `/submit-state` is ticket/loopback only; node transport keys are
+   separate from wallet keys and not derived from wallet seeds.
 9. No unbounded memory/disk/CPU on request: body, block, blob, state, archive,
    reorg, fork search, CP2K deadline and queue caches are bounded.
 10. Upgrades apply only a signed tag; verification happens before roles stop; a
-    failed update leaves the node running.
+    failed update leaves the node running; local `src/config.json`/
+    `src/worker.json` settings survive an update without losing owner or
+    canonical formatting.
 
 ## 5. Audit areas and checklist
 
 ### 5.1 Consensus and money
 
-- Template hash/payout/base binding, base window, novelty fingerprint and size
-  quota `min(80, round(10*s^1.5))`, floor/queue/reservation accounting.
+- Template hash/payout/base/geom_version/cp2k_params binding, base window,
+  novelty fingerprint and size quota `min(80, round(10*s^1.5))`, floor/queue/
+  reservation accounting, deterministic multiplicity rule.
 - Coinbase: exact `p2pkh` worker reward, one coinbase, emission cap, fees,
   maturity; `or`/`timelock` cannot hide or freeze the reward.
 - Transactions: hybrid Ed25519+ML-DSA-65, integer values, double spend, txid
   commitment, forkid, policies (`m_of_n`, `timelock`, `hashlock`, one `or` per
   path), HTLC claim/refund race.
-- Fork choice/reorg: verified work only, branch precheck, deep pass, blob before
-  rollback, index rebuild after rollback.
+- Fork choice/reorg: verified work only; tail-30 ascending then random older
+  (no prefix-from-ancestor order); early switch only on strictly greater
+  verified work; `verified_seqs` marks only checked heights; lazy verifier
+  continues tail remainder then random older to full coverage; old branch saved
+  before switch and restored on a proven lie; newborn/stale reset path proof and
+  tail-30 gate; blob before rollback, index rebuild after rollback.
+- Quotas/history: template blocks feed `workers_history.json`; missing file
+  backfilled from chain headers (`worker_address`); new-key pool cannot be reset
+  by losing the file or recreating a worker; quota refund on transient refusal.
 - UTXO commitment: trie roots, proofs, snapshots, `--trust`, forged/foreign root.
 
 ### 5.2 DFT acceptance (the trust core)
 
+- Profile validation (`profile_valid`): fixed Hamiltonian, ranges/types, OT
+  keys, SMEAR key completeness/stale keys, temperature cap 300 K, `added_mos`.
 - State upload size/quota before first byte; state hash pinned to the verified
-  file; no inline base64 bypass.
-- CP2K verdict: SCF 3 steps, restart read (no ATOMIC GUESS fallback), nao/columns/
-  nspin, open-shell occupied columns, canonical WFN consistency.
+  file; no inline base64 bypass; `max_state_bytes(n)`.
+- CP2K verdict: SCF 3 steps (OT) / 6 (SMEAR), restart read (no ATOMIC GUESS
+  fallback), nao/columns/nspin, open-shell occupied columns, SMEAR columns
+  `n_occ + added_mos`, canonical WFN consistency; SMEAR preparation WFN never
+  accepted as final.
+- WAVELET boundary warning rejection in worker, master and peer paths (CP2K
+  exit code 0 is not success); cell rule `box_padding >= 4`, `min_cell_size >= 12`.
 - Tinted E/forces/observables, NaN/Inf, foreign species/geometry, `n_atoms` cap,
-  isolated-atom map only in the first computed block.
+  isolated-atom map only in the first computed block; SMEAR energy includes
+  -T*S and reports the profile temperature.
 - Verification slots: a slow CP2K must not block `/get-template`, offers, queue
   commits or the event loop; busy/unreachable/timeout must not lose paid work.
+- Worker SCF ladder: phase deadlines, `max_scf` continuation, flat-tail vs
+  divergence, SMEAR prep never submitted, final consensus profile applied,
+  stats JSONL bounded.
 - Restart/crash: accepted queue survives a master restart (verdict preserved or
   re-verified); corrupted queue file is preserved, not silently emptied.
 - Worker outbox: transient refusals keep work and try the next master; per-master
@@ -118,7 +172,8 @@ CP2K. In production all of this must hold at once:
 
 - TOFU, signed `/secure/hello`, X25519+HKDF-SHA256+AES-256-GCM envelope AAD/replay,
   node key separate from wallet keys; fail-closed without cryptography off
-  loopback.
+  loopback; explicit re-pin paths (master-cli, worker trust, panel) verify the
+  new key before replacing the pin.
 - Peer URLs/SSRF/`netpolicy`, own-address refusal, signed hello, sync/push/reorg
   budgets, lazy verifier rollback, watermark/priority of verified work.
 - Registration: one-time nonce, per-IP window, session credential, heartbeat,
@@ -126,7 +181,8 @@ CP2K. In production all of this must hold at once:
 - `/get-template`, `/submit-template-result`, `/submit-state`, `/heartbeat`
   auth/session/ticket; `/tx/*` body/rate/signature limits; pull amplification.
 - Admin: loopback/token, proxy headers ignored, `?token=` forbidden; panel
-  session/CSRF/XSS, static scope, `PANEL_BIND`/TLS, signed-only updates.
+  session/CSRF/XSS, static scope, `PANEL_BIND`/TLS, signed-only updates, local
+  settings merge across update.
 
 ### 5.4 Data and integrity
 
@@ -134,9 +190,10 @@ CP2K. In production all of this must hold at once:
   and missing blob demotion, index parity/rebuild, corrupted `index.db`.
 - Snapshot installation only on verified head or `--trust`; proof and cache
   bounds; template prefix cache bounded per chain.
-- Template queue persistence, state incoming trim vs fresh uploads, backup/restore
-  drill: copy chain + blobs + wallets + queue + status + config to a clean dir
-  and verify the chain; restore a wallet and spend.
+- Template queue persistence, state incoming trim vs fresh uploads, worker
+  history file permissions/backfill, backup/restore drill: copy chain + blobs +
+  wallets + queue + status + config to a clean dir and verify the chain;
+  restore a wallet and spend.
 - Reorg rollback removes orphan transactions from frames and returns valid txs to
   the mempool; no unverified frame remains in the dataset.
 
@@ -146,34 +203,41 @@ CP2K. In production all of this must hold at once:
   seed/file, password change, wallet backup/restore, rename/delete; no secrets in
   git/logs/process args.
 - Reward-address mode needs no wallet; wallet keys are never transport keys.
-- Panel password policy, session cookie, CSRF, login rate limit, static files and
-  report page path confinement; update script runs as repo owner, verifies tag
-  before stopping roles, restarts detached.
+- Panel password policy (12 chars), session cookie, CSRF, login rate limit,
+  static files and report page path confinement; update script runs as repo
+  owner, verifies tag before stopping roles, merges local settings, restarts
+  detached.
 
 ### 5.6 Operations
 
 - Start/stop/rotation/upgrade/rollback runbook; one master per node; container
   restart policy, log rotation, disk limits; health/metrics/alerts (chain stalled,
-  master behind peers, queue depth, free disk, block age).
+  master behind peers, queue depth, free disk, block age); `/health` and
+  `/metrics` loopback-only.
 - Live chain audit: all headers/UTXO verify, dft status consistency, blobs in use,
   peers, no duplicate structures, panel sees adopted processes; old genesis chain
-  archived safely (not deleted) before a fresh chain starts.
+  archived safely (not deleted) before a fresh chain starts; protocol version of
+  all nodes matches (`v30.2`).
 
 ### 5.7 Process, dependencies, documentation
 
 - CI on the production CP2K image (pinned digest), cross-build acceptance check,
   `pip-audit` over hashed locks, mypy ratchet scope, docs vs code (FORMAT,
-  WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART) and claimed numbers.
-- Panel update trust anchor: public key file outside the repo? (documented
-  exception: `allowed_signers` in repo is read from the already-fetched tree
-  before checkout); force-push/old-tag attack analysis.
+  WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART, AUDIT_PROMPT) and
+  claimed numbers.
+- Panel update trust anchor: allowlist is mounted read-only from the host
+  (explicit `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, else repo
+  `allowed_signers`); analyze force-push/old-tag attacks.
 
 ## 6. What is already checked and holds
 
-Template payout binding, master CP2K rerun, hybrid signatures, UTXO commitment
-and snapshots, template draw/novelty/quotas, signed updates, encrypted transport,
-wallet encryption, MACE dataset derivation from verified blocks. Do not reopen
-without a concrete counterexample; if a claim is false, show the command.
+Template payout binding, master CP2K rerun with exact profile (3 OT / 6 SMEAR),
+hybrid signatures, UTXO commitment and snapshots, template draw/novelty/quotas,
+WAVELET boundary rejection, worker SCF ladder and SMEAR preparation, early-switch
+reorg with lazy continuation and rollback, worker history backfill, signed
+updates with local settings merge, encrypted transport, wallet encryption, MACE
+dataset derivation from verified blocks. Do not reopen without a concrete
+counterexample; if a claim is false, show the command.
 
 ## 7. Severity and the release criterion
 
@@ -206,11 +270,14 @@ held, what was not checked and why, release checklist and three first fixes.
 ## 10. Acceptance checklist (Go / No-Go)
 
 - [ ] No Blocker/High open.
-- [ ] `check_project` (CP2K) green on the release commit; `attack_suite` green.
+- [ ] `check_project` (CP2K) green on the release commit; `attack_suite` green;
+      `test_reorg_window` and `test_scf_ladder` green.
 - [ ] Backup/restore drill passed on a copy; wallet restore and spend passed.
 - [ ] Live node starts from a clean chain, panel sees master/worker, a template
-  result reaches a block and pays the worker address.
-- [ ] Signed release tag published; panel update path verified.
+      result reaches a block and pays the worker address; SCF verification
+      (3 OT / 6 SMEAR) and boundary rejection behave as documented.
+- [ ] Signed release tag published; panel update path (signature, settings
+      merge, roles restart) verified.
 - [ ] Metrics/health/alerts and runbook exist; disk/log limits set.
 - [ ] Known accepted risks recorded in docs.
 

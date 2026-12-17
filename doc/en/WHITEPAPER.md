@@ -1,6 +1,7 @@
 # CP2K-MACE: a network of verifiable DFT calculations
 
-> [README](../../README.md) · [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
+> [README](../../README.md) · [Consensus](CONSENSUS.md) · [Format](FORMAT.md) ·
+> [Audit](AUDIT.md) · [Measurements](MEASUREMENTS.md) · [Publishing](PUBLISHING.md)
 
 ## Abstract
 
@@ -8,27 +9,27 @@ CP2K-MACE is a permissionless network for quantum-chemistry (DFT) calculations
 on ordinary computers, clusters and supercomputers. Masters publish jobs as
 unsigned **templates**; independent workers compute the draw of a template in
 CP2K and submit the resulting electronic state and telemetry; the master does
-not trust the submitted numbers, re-runs CP2K from the state itself and writes
-only verified results into a UTXO blockchain. The accumulated results train a
-MACE interatomic potential.
+not trust the submitted numbers: it re-runs CP2K from the state itself and
+writes only verified results into a UTXO blockchain. The accumulated results
+train a MACE interatomic potential.
 
 The central rule is **zero trust**: a worker cannot choose the geometry or
 falsify the energy, and a master cannot take the worker's reward or skip the
-recomputation. A template binds structure, payout address and a recent base
-block into one hash; a result survives the arrival of new blocks while that
-base is fresh.
+recomputation. A template binds structure, payout address, base block and the
+numerical CP2K profile into one hash; a result survives the arrival of new
+blocks while that base is fresh.
 
 ## 1. Introduction
 
 A DFT calculation of a cluster is expensive and its result is useful only if it
 is reproducible and paid for. The network separates four roles:
 
-- **master** - keeps a chain, issues templates, verifies results, assembles
+- **master** — keeps a chain, issues templates, verifies results, assembles
   blocks, synchronises with peers and runs the admin API;
-- **worker** - pulls templates, runs CP2K, keeps finished results in a local
+- **worker** — pulls templates, runs CP2K, keeps finished results in a local
   outbox and submits them to any master;
-- **wallet** - holds Ed25519 + ML-DSA-65 keys and signs coin transfers;
-- **panel** - an operator UI over the master and local processes.
+- **wallet** — holds Ed25519 + ML-DSA-65 keys and signs coin transfers;
+- **panel** — an operator UI over the master and local processes.
 
 There is no central coordinator and no trusted oracle. Every node can verify
 the chain and every master can verify any result.
@@ -46,7 +47,7 @@ spams requests; a stranger claiming a public worker id.
 **What must hold:**
 
 1. A block is accepted only after its physics was recomputed by the accepting
-   node, and a worker is paid only for a template whose payout it owns.
+   node, and a worker is paid only for a template whose payout address it owns.
 2. A worker can compute a template without revealing private keys and can move
    its finished result between masters without recomputing CP2K.
 3. Money is integer, conserved between blocks and spendable by the owner.
@@ -77,14 +78,14 @@ A **template** is an unsigned offer:
 ```
 
 `template_hash` covers all other fields. In the v30.2 fork there is one
-template format (version 3): `geom_version` (7 or 8) and the complete
-`cp2k_params` profile are always in the body/hash; old v1/v2 formats are not
-supported. The generator of a template block is selected by the header's
-`geom_version`. The geometry is the deterministic
-draw of a seed derived from `template_hash`; changing the payout address, the
-base or any parameter of the draw changes the hash and the structure. Because
-anyone may issue a template and anyone may submit its result, the master does
-not need a task record: acceptance checks the template itself.
+template format (`version: 3`): `geom_version` (7, 8 or 9) and the complete
+`cp2k_params` profile are always in the body and the hash; old v1/v2 formats are
+not supported. The generator of a template block is selected by the header's
+`geom_version`. The geometry is the deterministic draw of a seed derived from
+`template_hash`; changing the payout address, the base, the geometry version or
+any parameter of the profile changes the hash and the structure. Because anyone
+may issue a template and anyone may submit its result, the master does not need
+a task record: acceptance checks the template itself.
 
 The worker keeps a local outbox. It uploads the state to the master it is about
 to ask and submits the result there; if that master is busy, unreachable or
@@ -97,17 +98,46 @@ the same local state file. No second CP2K run is needed.
 
 A worker submits the CP2K state file (`-RESTART.wfn`) and telemetry (energy,
 gap, magnetic moment). The master streams the file to disk, hashes it and
-runs its own CP2K from that density and the template geometry:
+runs its own CP2K from that density and the template geometry, using **the exact
+`cp2k_params` profile from the template header**:
 
-- the SCF must converge within 3 steps (`RESTART_VERIFY_SCF`; 6 for a SMEAR
-  profile, `RESTART_VERIFY_SCF_SMEAR`, because CP2K rebuilds the smeared
-  occupations on restart);
+- the consensus fixes the Hamiltonian (PBE-D3(BJ), basis/potential from the
+  chain chemistry, WAVELET/PERIODIC NONE, cell/vacuum rule, charge, multiplicity
+  rule) and a quality floor; the master may choose a numerical profile inside
+  `profile_valid` (cutoff 400..800, rel_cutoff 50..100, eps_default ≤ 1e-10,
+  eps_scf ≤ 1e-5, box_padding 4..12, min_cell_size 12..24, whitelisted OT keys,
+  or a validated final SMEAR solver with `smear_temperature` ≤ 300 K);
+- the SCF must converge within **3 steps (`RESTART_VERIFY_SCF`)** for an OT
+  profile, or **6 steps (`RESTART_VERIFY_SCF_SMEAR`)** for a SMEAR profile
+  (CP2K rebuilds the smeared occupations on restart and needs a few more steps
+  at the 300 K cap);
 - E, forces, gap, magnetic moment, dipole, charges and the other observables
   are taken only from the master's own run;
 - the state must match the system: basis size (`nao`), spin channels and the
-  number of occupied columns; a corrupt or foreign file is refused;
+  number of occupied columns (`n_occ + added_mos` per spin for SMEAR); a
+  corrupt, foreign or too-small-cell state is refused;
 - the state file written into the block is exactly the file that was verified
   (`state_sha256`).
+
+A SMEAR profile's total energy is the finite-temperature free energy at
+`smear_temperature` (it includes the electronic entropic term −T·S); the
+profile hash binds the temperature, and 300 K is the consensus cap. SMEAR is a
+validated **final** solver; the worker's local preparation rung (diagonalization
+with smearing to produce a density guess) is never submitted.
+
+The worker's own SCF ladder is local execution policy, not consensus: baseline
+OT DIIS, OT DIIS FULL_ALL, SMEAR preparation, OT CG variants and consensus
+polish, each with a share of the template deadline; the final state is always
+verified with the exact template profile. A state that still fails the local
+check is reported as an SCF failure instead of being rejected after upload. A
+run that hits `max_scf` is continued from its state with `max_scf` doubled; a
+flat SCF tail is not treated as divergence (only a growing residual is).
+
+Results whose CP2K log contains the WAVELET boundary warning (`Density non-zero
+on the edges of the unit cell: wrong results in WAVELET solver`) are rejected by
+the worker and by master/peer verification, even though CP2K exits with code 0:
+with a too-small cell the numbers are meaningless. The cell rule requires
+`box_padding ≥ 4 Å` and `min_cell_size ≥ 12 Å`.
 
 A worker cannot get paid for a number: a wrong state either fails to converge
 or produces different observables. A busy verifier does not destroy work: the
@@ -119,17 +149,28 @@ The geometry is not chosen by the worker. For a template, `template_hash`
 determines a seed and the draw:
 
 ```
-template_seed = int(sha256("cp2k-template-seed-v1\0" + template_hash_bytes))
+template_seed = int(sha256("cp2k-template-seed-v1\0" + template_hash bytes))
 geometry      = Canonical3(Generate(template_seed, n_atoms, dim, cfg))
 species       = deterministic shuffle from composition and template seed
 ```
 
-`Canonical3` truncates coordinates to 1e-3 Å. The cluster is grown from the
-seed with covalent radii and species-aware hosts; homonuclear bond lengths are
-jittered so symmetric trimers are broken (a scalene trimer avoids the
-Jahn-Teller degeneracy that made small clusters converge slowly). The header's
-`atom_diameter` is derived from the drawn structure, not configured.
+`Canonical3` truncates coordinates to 1e-3 Å and the seed includes no head
+dependency: the draw is stable while the template hash is the same. The
+generator is selected by the block's `geom_version`:
 
+- **7** (`geometry_v301`) — the v30.1 scatter sampler (cells 19–31 Å for Cu
+  n=4–5; kept accepted for old v7 blocks);
+- **8** (`geometry_v8`) — the compact bounded sampler (default for new
+  templates): atoms inside a bounded ball/ellipse, cells ~12–15 Å, covalent/
+  valence-aware chemistry, CuO n=2 bond ~1.8 Å;
+- **9** (`geometry_v9`) — fragment-mode compact sampler (opt-in: all nodes must
+  accept 9 before it is issued): independent v8 molecules at a van der Waals
+  separation for multi-unit molecules such as (H₂O)₂/(CO₂)₂; v8 elsewhere.
+
+`atom_diameter` is not a generation setting for the header check: geometry uses
+covalent radii and the template seed; the header value is derived from the drawn
+structure (`draw_diameter`, 2 × the farthest atom from the centroid, canonical
+3-decimal string). The config `system.atom_diameter` sets the draw scale.
 Peers and the master recompute the draw and the species from the header and
 refuse a block whose geometry is not the draw of its template. `template_hash`,
 `base` and `worker_address` are part of the block header and of `block_id`.
@@ -144,16 +185,16 @@ diameter) with fixed `GENESIS_NONCE` and `GENESIS_TIME`, no DFT, no state file
 and no coinbase. Its `block_id` is the chain identity (`forkid`), so two
 chains of the same element with different parameters are different networks.
 
-Every later block is a **template block**. Its header carries the common
-fields (`version`, `seq`, `system`, `composition`, `chemistry`, `charge`,
+Every later block is a **template block**. Its header carries the common fields
+(`version`, `seq`, `system`, `composition`, `chemistry`, `charge`,
 `multiplicity`, `n_atoms`, `dim`, `atom_diameter`, `prev_id`, `created_at`,
 `state_sha256`, `state_path`, `cp2k_version`, `cp2k_build`, `cp2k_params`,
-`tx_root`, `utxo_root`, `nonce`, `dft_sha256`, `geom_version`, `block_id`) and
-three template fields:
+`tx_root`, `utxo_root`, `nonce`, `dft_sha256`, `geom_version`, `block_id` — 23
+fields for the genesis) and three template fields (26 in total):
 
-- `template_hash` - hash of the template body;
-- `base` - a recent block id the work is ordered against;
-- `worker_address` - payable address that receives the worker reward.
+- `template_hash` — hash of the template body;
+- `base` — a recent block id the work is ordered against;
+- `worker_address` — payable address that receives the worker reward.
 
 A base is valid while it is an ancestor and `seq(block) - seq(base) <= 10`
 (`TEMPLATE_WINDOW_BLOCKS`). A result computed against a recent base can be
@@ -187,23 +228,41 @@ From a header alone every node can:
 1. check the header field set, `block_id`, `prev_id`, `tx_root`, `dft_sha256`
    and the schema;
 2. rebuild the template from the header and check `template_hash`;
-3. recompute species and geometry from `template_seed(template_hash)`;
+3. recompute species and geometry from `template_seed(template_hash)` using
+   the block's `geom_version`;
 4. check that the header diameter equals `draw_diameter(geometry)`;
 5. check the base window and novelty against the chain prefix and the quotas;
-6. run CP2K from the referenced state and compare the observables.
+6. run CP2K from the referenced state with the header's `cp2k_params` profile
+   and the profile's step limit (3 OT / 6 SMEAR), then compare the observables.
 
 The geometry does not depend on `prev_id`, but the block does: its header,
-template hash, base and payout address are inside `block_id`, and the next
-block links to it through `prev_id`.
+template hash, base, payout address and profile are inside `block_id`, and the
+next block links to it through `prev_id`.
 
-### 5.3 Cost of a rewrite
+### 5.3 Cost of a rewrite and fork choice
 
 Rewriting K blocks requires K new `block_id`s, K new template draws and K new
 DFT runs: the geometry of each block is a draw of its own template hash, so
 changing the header breaks it. A branch is ranked by **CP2K-verified work**
 (`sum n_atoms^3` above the common ancestor) on this node; a claimed heavier
-branch is re-verified before the chain is rolled back. Reorgs are bounded and
-keep the verified-work rule.
+branch must be re-verified before the chain is rolled back.
+
+The reorg deep pass keeps the original verification order: the **last 30 branch
+blocks are checked first (ascending)**, then older blocks at random. Only the
+work of blocks that passed CP2K here is accumulated. As soon as this verified
+work strictly exceeds the active chain's verified work above the common
+ancestor, the branch is applied early; only the verified heights are marked
+verified and the rest stay structural. Verification does **not** stop at the
+switch: the lazy verifier continues with the rest of the tail window (newest
+first) and then random older blocks until every block is checked. The old
+verified branch is saved (`rollback.json`); a proven lie in a later unchecked
+block discards the fake branch and restores the old one without re-running
+CP2K. A tie keeps the first-seen branch.
+
+A long branch that joins a newborn or stale chain is handled by a separate
+reset path: the peer must prove a structural prefix (1 block for a newborn
+chain, 8 for a stale one) and its last 30 blocks must pass CP2K before the
+reset; the reset then catches up structurally and verifies lazily.
 
 ### 5.4 Timing and size schedule
 
@@ -217,7 +276,7 @@ size-dependent check uses the block's own `n`.
 
 Quotas close a size when the number of its results reaches
 `min(80, round(10 * s^1.5))`, where `s = (n - n0) / step + 1` and
-`n0 = max(2, formula_size)`; Cu: n=2 -> 10, n=3 -> 28, n=4 -> 52, n=5 -> 80.
+`n0 = max(2, formula_size)`; Cu: n=2 → 10, n=3 → 28, n=4 → 52, n=5 → 80.
 The floor is the first open size at or above the scheduled size. Master policy
 chooses among the first three open sizes 50/25/25; the choice is not consensus.
 
@@ -227,12 +286,12 @@ chooses among the first three open sizes 50/25/25; the choice is not consensus.
 
 Coins are integer base units (no floats). A transaction spends outputs by
 `(txid, vout)` and creates `{value, policy}` outputs. Policies are `p2pkh`,
-`m_of_n` (n <= 15), `timelock`, `hashlock`, `or` (N <= 4); there is no VM and no
+`m_of_n` (n ≤ 15), `timelock`, `hashlock`, `or` (N ≤ 4); there is no VM and no
 "non-standard" output: an unknown field makes the transaction invalid. Fees
 are inputs minus outputs; the coinbase subsidy is fixed per block
-(`COINBASE_VALUE`), with `REWARD_VALUE` to the worker and the remainder plus
-fees to the assembler. Coinbase outputs mature after `COINBASE_MATURITY = 30`
-blocks.
+(`COINBASE_VALUE = 50 000 000`), with `REWARD_VALUE = 25 000 000` to the worker
+and the remainder plus fees to the assembler. Coinbase outputs mature after
+`COINBASE_MATURITY = 30` blocks.
 
 ### 6.2 Mempool
 
@@ -250,49 +309,61 @@ master accepts it without a task record:
 
 1. template shape/hash and payout address;
 2. `base` is an ancestor and within 10 blocks;
-3. geometry and species are the template draw;
+3. geometry and species are the template draw for its `geom_version`;
 4. `n_atoms` and `dim` are valid; the size quota is open;
-5. the structure fingerprint (composition, charge, multiplicity, sorted
-   interatomic distances by element pair, tolerance 0.1 Å) is new in the chain
-   prefix and in the queue/offers in flight;
-6. CP2K from the submitted state converges; E/forces and observables pass the
-   tolerances;
+5. multiplicity follows the deterministic rule (`protocol/spin.py`) and the
+   structure fingerprint (composition, charge, multiplicity, sorted interatomic
+   distances by element pair, tolerance 0.1 Å) is new in the chain prefix and in
+   the queue/offers in flight;
+6. CP2K from the submitted state converges within 3 steps (OT) or 6 (SMEAR),
+   with the exact header profile; E/forces and observables pass the tolerances
+   and the WAVELET boundary warning is absent;
 7. the coinbase pays `worker_address` exactly `REWARD_VALUE` as a plain
    `p2pkh` output, and the remainder to the assembler.
 
 Accepted results are queued until a block can be written; the queue is
 re-checked against the fresh chain before assembly. A result accepted by one
 master may be delivered to another while its base is fresh. A quota limits
-acceptance per worker, per IP and per node (new keys have a smaller pool).
+acceptance per worker, per IP and per node (new keys have a smaller pool,
+2/hour; history is persisted in `results/workers_history.json` and rebuilt from
+the chain if missing).
 
 ## 8. Network
 
 Masters synchronise blocks with each other over HTTP, accept pushes, announce
 new heights and gossip peer addresses. A peer must prove its node key with a
 signed `/secure/hello`; candidate addresses are filtered against link-local
-and metadata ranges. Forks are ranked by verified work; a rollback needs a
-branch precheck and a per-block CP2K deep pass before it is applied. Blocks are
-re-verified lazily and the unverified tail is dropped when a block is proven
-invalid.
+and metadata ranges. Forks are ranked by verified work; the reorg deep pass
+checks the last 30 branch blocks first and older blocks at random, applies the
+branch as soon as the CP2K-verified work exceeds ours, and continues
+verification in the lazy verifier up to full coverage (a proven lie restores
+the saved old branch). Blocks are re-verified lazily and the unverified tail is
+dropped when a block is proven invalid.
 
 Workers register with a one-time challenge signed by their node key (or by the
-wallet key in wallet mode), receive a session and send heartbeats every 30 s.
-`worker_id` is public; the session is the credential for `/get-template`,
+wallet key in legacy wallet mode), receive a session and send heartbeats every
+30 s. `worker_id` is public; the session is the credential for `/get-template`,
 `/heartbeat`, `/submit-template-result` and state tickets. One wallet may run
-several workers identified by their node key. A worker may talk to several
-masters: the same finished result can be submitted to another master without a
-second computation.
+several workers identified by their node key (bounded by
+`max_workers_per_address`). A worker may talk to several masters: the same
+finished result can be submitted to another master without a second
+computation.
 
 Transport encryption is mandatory off loopback: requests are sealed with
-X25519 + HKDF-SHA256 + AES-256-GCM with a replay guard; `/secure/hello` publishes the
-node key and self-signature. `/submit-state` is the only streamed binary path;
-it is authorised by a one-time ticket or loopback and never exposes a session.
+X25519 + HKDF-SHA256 + AES-256-GCM with a replay guard (AAD binds from/to,
+method, path, time); `/secure/hello` publishes the node key and self-signature.
+Keys are pinned on first contact (TOFU); a rebuilt peer key is replaced only by
+an explicit re-pin (`master-cli peers rekey`, worker trust rekey, or the panel).
+`/submit-state` is the only streamed binary path; it is authorised by a one-time
+ticket or loopback and never exposes a session. The node transport key is
+separate from wallet keys and is not derived from a wallet seed.
 
 ## 9. Security
 
 - **No trusted worker numbers:** the master recomputes physics from the state.
-- **No worker-chosen geometry:** the template hash determines the draw, species
-  and base; the worker can only refuse a bad template before spending CP2K.
+- **No worker-chosen geometry or profile:** the template hash determines the
+  draw, species, base, payout and `cp2k_params`; the worker can only refuse a
+  bad template/profile locally before spending CP2K.
 - **No stolen reward:** the payout address is inside the template hash, and the
   coinbase check requires a plain `p2pkh` to that address for the exact reward.
 - **No free work:** quotas, template reservations, size quotas and novelty
@@ -340,21 +411,26 @@ emission is a protocol change.
   the first three open sizes are a local policy choice.
 - A size draw can be much more expensive than another; the worker deadline
   cancels runs that stop making progress.
-- Reorg depth is bounded by the template window and the fork search budget.
+- Reorg depth is bounded by the window and the fork search budget; the
+  newborn/stale reset is a separate, narrower path.
 - The chain is tied to one chemistry per system: changing basis, potential or
   charge starts another chain with another genesis.
+- `v9` (fragment mode) is opt-in: it must be enabled on all nodes together
+  before any master issues it.
 
 ## Appendix A. Consensus constants
 
 | Constant | Value |
 |---|---|
+| `PROTOCOL_VERSION` | `"v30.2"` |
 | `BLOCK_VERSION` | 30 |
 | `TX_VERSION` | 8 |
-| `TEMPLATE_VERSION` | 1 |
-| `TEMPLATE_VERSION_V8` | 2 |
+| `TEMPLATE_VERSION` | 3 (one format: `geom_version` + full `cp2k_params` in the hash) |
 | `GEOM_VERSION` (genesis) | 5 |
-| `GEOM_VERSION_V301` (template blocks, scatter) | 7 |
-| `GEOM_VERSION_V8` (template blocks, compact) | 8 |
+| `GEOM_VERSION_V301` | 7 (scatter sampler, accepted) |
+| `GEOM_VERSION_V8` | 8 (compact bounded sampler, default new templates) |
+| `GEOM_VERSION_V9` | 9 (fragment-mode compact sampler, opt-in) |
+| `cp2k_profile` floor | PBE-D3(BJ); cutoff 400..800; rel_cutoff 50..100; eps_default ≤ 1e-10; eps_scf ≤ 1e-5; box_padding 4..12; min_cell_size 12..24; SMEAR temperature ≤ 300 K |
 | `COINBASE_MATURITY` | 30 blocks |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 base units |
 | `MAX_TASK_ATOMS` | 2000 |
@@ -363,3 +439,4 @@ emission is a protocol change.
 | size quota | `min(80, round(10 * s^1.5))` |
 | target block time | 600 s, epoch 10 blocks, +1 atom step, 15 % margin |
 | state verification | SCF convergence within 3 steps (OT) / 6 (SMEAR) |
+| fork choice | CP2K-verified work `sum n_atoms^3`; tail 30 first, then random older; early switch when verified work > ours |

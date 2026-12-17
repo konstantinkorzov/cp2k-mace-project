@@ -2892,7 +2892,7 @@ const WORKER_META = {
   },
   'cp2k.template_deadline_sec': {
     label: 'Template run deadline, s',
-    help: 'How long one template run (SCF + the local 3-step check) may take ' +
+    help: 'How long one template run (SCF + the local restart check: 3 steps OT / 6 SMEAR) may take ' +
       'on this worker. After 5 SCF steps the worker extrapolates the ' +
       'convergence rate and cancels early when the run cannot finish before ' +
       'this deadline. Local policy, not consensus.',
@@ -2900,7 +2900,7 @@ const WORKER_META = {
   'cp2k.max_scf': {
     label: 'Max SCF',
     help: 'SCF step limit of one production run on this worker. The master ' +
-      'verifies with 3 steps, so a bigger limit only lets a slow run finish.',
+      'verifies with 3 steps (OT) or 6 (SMEAR), so a bigger limit only lets a slow run finish.',
   },
   'cp2k.data_dir': {
     label: 'CP2K data directory',
