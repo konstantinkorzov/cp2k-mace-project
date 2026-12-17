@@ -17,6 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.core import reasons as rc  # noqa: E402
+from dftnet.master import template_wiring as wiring  # noqa: E402
 from dftnet.master import templates as mt  # noqa: E402
 from dftnet.master import verification as ver  # noqa: E402
 from dftnet.master.template_service import TemplateService  # noqa: E402
@@ -174,6 +175,7 @@ def main():
         run(tmp)
         issue_tests()
         offer_limit_tests()
+        template_history_wire_tests()
         verifier_mode_tests()
         lock_tests()
         pending_tests()
@@ -332,6 +334,44 @@ def issue_tests():
     check("a kept result is written before the next offer",
           out.get("status") == "ok" and len(h["assembled"]) == 1
           and len(svc.queue) == 0, out)
+
+
+def template_history_wire_tests():
+    print("--- accepted template results feed worker history ---")
+
+    seen = []
+
+    class BA:
+        @staticmethod
+        def write_template_block(**kw):
+            return "block-x"
+
+    class Q:
+        def ok(self, *a, **k):
+            return True
+
+        def reason_text(self, *a, **k):
+            return "quota"
+
+    class Blobs:
+        def mark_used(self, _x):
+            pass
+
+    svc = wiring.install(
+        {"element": "Cu", "output_dir": "/tmp"}, object(), object(), Q(),
+        None, Blobs(), lambda *a, **k: ([], 0), lambda *a, **k: None,
+        lambda s: s, lambda s, **k: s, lambda *a, **k: None,
+        lambda *a, **k: True, (1024, 0.02), BA,
+        note_accepted=seen.append)
+    item = {"template": {"n_atoms": 3, "composition": {"Cu": 1}},
+            "result": {"worker_id": "worker_1"}, "verdict": {}}
+    path = svc.assemble(item)
+    check("an accepted template result records the worker history",
+          path == "block-x" and seen == ["worker_1"], (path, seen))
+    BA.write_template_block = staticmethod(lambda **kw: None)
+    path = svc.assemble(item)
+    check("a refused template result does not record history",
+          path is None and seen == ["worker_1"], (path, seen))
 
 
 def verifier_mode_tests():

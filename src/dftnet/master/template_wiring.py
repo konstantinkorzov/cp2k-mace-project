@@ -27,7 +27,8 @@ def current_service() -> TemplateService | None:
 
 def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             mempool_commit, tr, trf, auth_worker, rate_limit, limits: tuple,
-            block_assembly, absorb_masters=None, syncing=None) -> TemplateService:
+            block_assembly, absorb_masters=None, syncing=None,
+            note_accepted=None) -> TemplateService:
     """Join the template path to this master; returns the service."""
     inline_max_bytes, tol_energy_ev = limits
 
@@ -64,7 +65,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     def assemble(item: dict):
         """Turn one queued template result into a block (None on refusal)."""
         template = item["template"]
-        return block_assembly.write_template_block(
+        path = block_assembly.write_template_block(
             cfg=cfg, chain_mod=chain, wallet=cfg.get("wallet"),
             template=template, payload=item.get("result") or {},
             verdict=item.get("verdict") or {}, tr=tr,
@@ -74,6 +75,12 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             master_reward=cfg.get("reward_address"),
             multiplicity=acceptance.effective_multiplicity(
                 int(template["n_atoms"]), cfg))
+        # Accepted template work is the Sybil currency too: without this call
+        # the worker stays a "new key" (2/h) forever and every valid block
+        # after the second one is refused by the acceptance quota.
+        if path and note_accepted is not None:
+            note_accepted(str((item.get("result") or {}).get("worker_id") or ""))
+        return path
 
     _service = TemplateService(
         cfg=cfg, queue=make_queue(cfg), rules=rules, verifier=verify,
