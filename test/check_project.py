@@ -318,7 +318,8 @@ def step_offline_tests():
                           ("test_health_metrics.py", 60),
                           ("test_durable.py", 60),
                           ("test_backup.py", 60),
-                          ("test_blob_ops.py", 60)):
+                          ("test_blob_ops.py", 60),
+                          ("test_update_settings.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")
@@ -338,7 +339,8 @@ def step_offline_tests():
                   "test_one_master.js", "test_worker_card.js",
                   "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_known_masters.js", "test_panel_boot.js",
-                  "test_peer_rekey.js", "test_worker_rekey.js")
+                  "test_peer_rekey.js", "test_worker_rekey.js",
+                  "test_config_text.js")
     if not shutil.which("node"):
         for name in node_tests:
             step(name, "SKIP", "node not found")

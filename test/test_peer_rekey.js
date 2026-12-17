@@ -77,7 +77,7 @@ check('the peer is added again after the re-pin',
     /rekeyed\.ok[\s\S]{0,120}action: 'add'/.test(page),
     'add after rekey missing');
 
-console.log('--- 2b. the master card lists pinned keys with a Re-pin button ---');
+console.log('--- 2b. one Refresh keys button in the master tab, no per-IP buttons ---');
 check('the card has the pinned-keys block',
     page.includes('Pinned peer keys (master trust)')
     && page.includes('data-master-trust-list="${port}"'),
@@ -85,16 +85,22 @@ check('the card has the pinned-keys block',
 check('the card reads /api/master/trust by port',
     page.includes("api('/api/master/trust?port=' + encodeURIComponent(port))"),
     'trust fetch missing');
-check('the card has a Refresh keys button',
-    page.includes('data-master-trust-refresh="${port}"'),
-    'refresh button missing');
-check('the card shows each pin with a Re-pin button',
-    page.includes('data-master-rekey="${esc(p.url)}"'),
-    're-pin button missing');
-check('re-pin confirms the old/new pair and sends confirm: true',
-    page.includes('async function onMasterRepin(port, url)')
-    && /onMasterRepin[\s\S]{0,900}confirm: true/.test(page),
-    'onMasterRepin flow missing');
+check('the per-IP Re-pin buttons are gone',
+    !page.includes('data-master-rekey=') && !page.includes('data-worker-rekey='),
+    'per-IP re-pin buttons still present');
+check('the master tab has one Refresh keys button',
+    page.includes('id="btn-refresh-keys"')
+    && page.includes('T("Refresh keys")')
+    && !page.includes('data-master-trust-refresh='),
+    'Refresh keys button missing or duplicated');
+check('Refresh keys shows a warning confirm box before changing pins',
+    /async function onRefreshKeys[\s\S]{0,1400}if \(!confirm\(warning/.test(page)
+    && page.includes('Refresh keys will ask every pinned master'),
+    'warning confirm missing');
+check('Refresh keys re-pins every master and worker key with confirm: true',
+    /onRefreshKeys[\s\S]{0,2400}action: 'rekey', url: target\.url, confirm: true/.test(page)
+    && /onRefreshKeys[\s\S]{0,3000}api\('\/api\/worker\/trust\/rekey', \{ url: target\.url, confirm: true \}/.test(page),
+    'bulk rekey calls missing');
 check('the Master tab refreshes pinned keys when opened',
     page.includes('refreshMasterTrustAll();'), 'tab refresh missing');
 check('the master trust keys are escaped',

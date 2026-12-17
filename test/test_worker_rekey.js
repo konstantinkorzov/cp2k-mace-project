@@ -54,29 +54,34 @@ check('rekey passes the url and confirm',
     && handler.includes("args.push('--confirm')"),
     'cli rekey call missing');
 
-console.log('--- 2. worker tab: pinned master keys card ---');
-check('the markup has the trust list', page.includes('id="w-trust-list"'),
-    'w-trust-list missing');
-check('the markup has the refresh button',
-    page.includes('id="w-trust-refresh"'), 'w-trust-refresh missing');
+console.log('--- 2. worker trust is shown in the master tab only ---');
+check('the worker tab has no separate trust list or refresh button',
+    !page.includes('id="w-trust-list"')
+    && !page.includes('id="w-trust-refresh"'),
+    'worker-tab trust controls still present');
+check('the master tab lists the pinned master keys (worker trust)',
+    page.includes('id="trust-worker-list"')
+    && page.includes('T("Pinned master keys (worker trust)")'),
+    'trust-worker-list missing');
 check('the page reads the worker trust',
     page.includes("api('/api/worker/trust')"), 'list call missing');
-check('the page calls the rekey endpoint with confirm',
-    page.includes("api('/api/worker/trust/rekey', { url, confirm: false })")
-    && page.includes("api('/api/worker/trust/rekey', { url, confirm: true })"),
-    'rekey calls missing');
-check('the card shows old/new keys before re-pinning',
-    page.includes("t('was:')") && page.includes("t('now:')")
-    && page.includes('plan.old') && page.includes('plan.new'),
-    'old/new display missing');
-check('the worker tab refreshes trust when opened',
-    page.includes('refreshWorkerTrust();'), 'tab activation missing');
-check('the worker card escapes keys and urls',
+check('the page re-pins worker trust only with confirm: true',
+    page.includes("api('/api/worker/trust/rekey', { url: target.url, confirm: true })")
+    && !page.includes("confirm: false })"),
+    'worker rekey call missing');
+check('the bulk Refresh keys warns before trusting new keys',
+    /onRefreshKeys[\s\S]{0,1400}confirm\(warning/.test(page)
+    && page.includes('If an address is not the node it was'),
+    'warning missing');
+check('the worker trust list refreshes when the master tab is opened',
+    /if \(activeTab === 'master'\)[^\n]*refreshWorkerTrust\(\);/.test(page),
+    'tab activation missing');
+check('the master tab escapes keys and urls',
     page.includes('${esc(shortUrl(p.url))}')
     && page.includes('title="${esc(p.key)}"'),
     'escaping missing');
-check('the card has a re-pin button',
-    page.includes('data-worker-rekey="${esc(p.url)}"'), 'button missing');
+check('there is no per-IP worker Re-pin button',
+    !page.includes('data-worker-rekey='), 'button still present');
 
 console.log('--- 3. worker-cli.py ---');
 check('the CLI has trust list',

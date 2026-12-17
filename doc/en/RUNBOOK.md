@@ -98,6 +98,10 @@ consensus constant, not a mining time).
    (signs with `~/.ssh/release_ed25519`; see `doc/en/PUBLISHING.md`).
 3. Update every node together from the panel (signature verified) or
    `scripts/panel_update.sh`; all nodes must run the same protocol version.
+   Local panel settings (`src/config.json`, `src/worker.json`) are kept across
+   the update: the script saves them, checks out the release and merges the
+   saved values over the new files (new release keys and help texts win).
+   Local edits to other tracked files still refuse the update.
 4. Restart the master/worker; the panel shows the protocol version.
 5. Cross-build check: `scripts/cross_build_check.sh [IMAGE_A] [IMAGE_B]`
    computes the tiny H2O n=3 v8 case on one CP2K build, accepts the WFN on the

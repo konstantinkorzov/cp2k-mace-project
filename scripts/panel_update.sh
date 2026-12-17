@@ -109,6 +109,54 @@ if [ "$AHEAD" = "0" ] \
     exit 1
 fi
 
+# 1f. Local settings live in tracked files (src/config.json, src/worker.json):
+#     the panel saves them in place, so any changed setting makes the tree
+#     dirty. They must not block an update: save them aside, clean the files
+#     for the checkout, and overlay the saved settings on the new release
+#     below. Any OTHER dirty tracked file (local code changes) is still a
+#     refusal, and nothing is stopped.
+SETTINGS_FILES=("src/config.json" "src/worker.json")
+SAVE_DIR=""
+FOREIGN=""
+while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    keep=0
+    for a in "${SETTINGS_FILES[@]}"; do
+        [ "$f" = "$a" ] && keep=1
+    done
+    if [ "$keep" = "1" ] && [ -f "$REPO/$f" ]; then
+        [ -z "$SAVE_DIR" ] && SAVE_DIR=$(mktemp -d)
+        mkdir -p "$SAVE_DIR/$(dirname "$f")"
+        cp -p "$REPO/$f" "$SAVE_DIR/$f"
+    else
+        FOREIGN="$FOREIGN $f"
+    fi
+done < <("${RUNAS[@]}" "${SAFE[@]}" diff --name-only 2>/dev/null || true)
+if [ -n "$FOREIGN" ]; then
+    echo "FAIL dirty tree ($FOREIGN) - commit or stash local code changes; nothing was stopped"
+    exit 1
+fi
+if [ -n "$SAVE_DIR" ]; then
+    echo "local settings saved for merge: src/config.json / src/worker.json"
+    "${RUNAS[@]}" "${SAFE[@]}" checkout -- "${SETTINGS_FILES[@]}" 2>/dev/null || true
+fi
+
+merge_saved_settings() {
+    [ -n "$SAVE_DIR" ] || return 0
+    if ! PYTHONPATH="$REPO/src" python3 "$REPO/scripts/merge_local_settings.py" \
+            --release-root "$REPO" \
+            --local-config "$SAVE_DIR/src/config.json" \
+            --local-worker "$SAVE_DIR/src/worker.json"; then
+        echo "FAIL merging local settings (saved copy: $SAVE_DIR) - nothing was stopped"
+        return 1
+    fi
+    if [ "$(id -u)" = "0" ] && [ -n "${OWNER_UID:-}" ] && [ "$OWNER_UID" != "0" ]; then
+        chown "$OWNER_UID:$OWNER_GID" \
+            "$REPO/src/config.json" "$REPO/src/worker.json" 2>/dev/null || true
+    fi
+    return 0
+}
+
 # 2. Switch the tree. The tag is what was verified; a branch is used only when
 #    signatures are explicitly not required and no tag was named.
 if [ "$REQUIRE" = "1" ] || [ -n "${UPDATE_TAG:-}" ]; then
@@ -123,6 +171,9 @@ else
         exit 1
     fi
     echo "now at $(${SAFE[@]} rev-parse --short HEAD)"
+fi
+if ! merge_saved_settings; then
+    exit 1
 fi
 
 # Signal the whole group of every role; the fallback covers a role that is not a

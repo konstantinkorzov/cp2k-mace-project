@@ -285,6 +285,19 @@
       </div>
 
       <div class="card">
+        <h2><%= T("Node keys (TOFU)") %></h2>
+        <p class="muted" style="margin:2px 0 8px">
+          <%= T("A node remembers the key of every master and peer it talks to (TOFU). If a node was rebuilt with a new key, press Refresh keys: the panel re-reads every pinned node key and pins it again. If an address is not the node it was, its key would be trusted - check the list after the refresh.") %>
+        </p>
+        <div class="muted" style="margin:4px 0 2px"><b><%= T("Pinned master keys (worker trust)") %></b></div>
+        <div id="trust-worker-list" class="muted"><%= T("press Refresh keys") %></div>
+        <div class="actions">
+          <button class="btn secondary" id="btn-refresh-keys"><%= T("Refresh keys") %></button>
+          <span class="muted" id="trust-msg"></span>
+        </div>
+      </div>
+
+      <div class="card">
         <h2><%= T("Competing branches") %></h2>
         <p class="muted" style="margin:2px 0 8px">
           <%= T("Other branches in memory. A longer branch is checked by CP2K (last 30 blocks) before tasks switch; the working branch stays active until then. The saved verified branch is restored if the new one fails.") %>
@@ -337,15 +350,6 @@
           </div>
         </div>
 
-        <h3 style="margin-top:14px"><%= T("Pinned master keys (worker trust)") %></h3>
-        <p class="muted" style="margin:2px 0 6px">
-          <%= T("Workers remember each master's node key (TOFU). When a master was rebuilt and has a new key, confirm the new key here: running workers reload worker_trust.json without a restart.") %>
-        </p>
-        <div id="w-trust-list" class="muted"><%= T("press Refresh keys") %></div>
-        <div class="actions">
-          <button class="btn secondary" id="w-trust-refresh"><%= T("Refresh keys") %></button>
-          <span class="muted" id="w-trust-msg"></span>
-        </div>
 
         <div class="checks" style="margin-top:10px">
           <label class="cfg-bool" style="display:flex; gap:8px; align-items:center">
@@ -715,8 +719,8 @@ $$('nav.tabs button').forEach((btn) => {
     activeTab = btn.dataset.tab;
     $$('nav.tabs button').forEach((b) => b.classList.toggle('active', b === btn));
     $$('section.tab').forEach((s) => s.classList.toggle('active', s.id === 'tab-' + activeTab));
-    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); }
-    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); refreshWorkerTrust(); }
+    if (activeTab === 'master') { refreshVerified(); refreshForks(true); refreshMasterTrustAll(); refreshWorkerTrust(); }
+    if (activeTab === 'worker') { refreshNetwork(); refreshCp2k(); }
     if (activeTab === 'wallet') { refreshChains(); refreshWallet(); }
     if (activeTab === 'mace') refreshMaceReport();
   });
@@ -1444,14 +1448,7 @@ let masterTrust = {};
 function masterTrustBlock(port) {
   return `
     <h3 style="margin-top:14px">${t('Pinned peer keys (master trust)')}</h3>
-    <p class="muted" style="margin:2px 0 6px">
-      ${t("Peers remember each other's node key (TOFU). If a peer was rebuilt and has a new key, confirm the new key here; the master re-pins it without a restart.")}
-    </p>
-    <div data-master-trust-list="${port}" class="muted">${t('press Refresh keys')}</div>
-    <div class="actions">
-      <button class="btn secondary" data-master-trust-refresh="${port}">${t('Refresh keys')}</button>
-      <span class="muted" data-master-trust-msg="${port}"></span>
-    </div>`;
+    <div data-master-trust-list="${port}" class="muted">${t('press Refresh keys')}</div>`;
 }
 
 async function refreshMasterTrust(port) {
@@ -1493,11 +1490,7 @@ function renderMasterTrust(port) {
     <div class="check-row">
       <span class="mono" style="flex:1 1 auto; min-width:0">${esc(shortUrl(p.url))}</span>
       <code class="mono" style="font-size:10.5px" title="${esc(p.key)}">${esc(String(p.key || '').slice(0, 12))}...</code>
-      <button class="btn secondary" style="padding:4px 10px;font-size:12px"
-              data-master-rekey="${esc(p.url)}" data-port="${port}">${t('Re-pin key')}</button>
     </div>`).join('');
-  $$('[data-master-rekey]', box).forEach((b) => b.addEventListener(
-    'click', () => onMasterRepin(b.dataset.port, b.dataset.masterRekey)));
 }
 
 function refreshMasterTrustAll() {
@@ -1505,37 +1498,12 @@ function refreshMasterTrustAll() {
     refreshMasterTrust(box.dataset.masterTrustList));
 }
 
-async function onMasterRepin(port, url) {
-  const msg = $(`[data-master-trust-msg="${port}"]`);
-  const plan = await api('/api/master/peers', { port, action: 'rekey', url, confirm: false });
-  if (plan && plan.needs_confirm) {
-    const text = t('The node key of this master has changed. Accept the new key?')
-      + '\n\n' + t('was:') + ' ' + (plan.old || '-')
-      + '\n' + t('now:') + ' ' + (plan.new || '-');
-    if (!confirm(text)) return;
-    const done = await api('/api/master/peers', { port, action: 'rekey', url, confirm: true });
-    if (!done || !done.ok) {
-      alert(t('could not re-pin the key') + ': '
-        + ((done && done.error) || '?'));
-      return;
-    }
-    if (msg) msg.textContent = t('the node key is updated');
-    refreshMasterTrust(port);
-    return;
-  }
-  if (!plan || !plan.ok) {
-    alert((plan && plan.error) || t('could not re-pin the key'));
-    return;
-  }
-  if (msg) msg.textContent = t('the node key is unchanged');
-}
-
-/* ==================== worker trust (TOFU master keys) ==================== */
+/* ==================== node keys: one Refresh keys button (master tab) ==================== */
 
 let workerTrust = [];
 
 async function refreshWorkerTrust() {
-  const box = $('#w-trust-list');
+  const box = $('#trust-worker-list');
   if (!box) return;
   const data = await api('/api/worker/trust');
   if (!data || !data.ok) {
@@ -1548,7 +1516,7 @@ async function refreshWorkerTrust() {
 }
 
 function renderWorkerTrust() {
-  const box = $('#w-trust-list');
+  const box = $('#trust-worker-list');
   if (!box) return;
   if (!workerTrust.length) {
     box.innerHTML = '<span class="muted">' + t('no pinned master keys yet') + '</span>';
@@ -1558,44 +1526,52 @@ function renderWorkerTrust() {
     <div class="check-row">
       <span class="mono" style="flex:1 1 auto; min-width:0">${esc(shortUrl(p.url))}</span>
       <code class="mono" style="font-size:10.5px" title="${esc(p.key)}">${esc(String(p.key || '').slice(0, 12))}...</code>
-      <button class="btn secondary" style="padding:4px 10px;font-size:12px"
-              data-worker-rekey="${esc(p.url)}">${t('Re-pin key')}</button>
     </div>`).join('');
-  $$('[data-worker-rekey]', box).forEach((b) => b.addEventListener('click', async () => {
-    const url = b.dataset.workerRekey;
-    const msg = $('#w-trust-msg');
-    const plan = await api('/api/worker/trust/rekey', { url, confirm: false });
-    if (plan && plan.needs_confirm) {
-      const text = t('The node key of this master has changed. Accept the new key?')
-        + '\n\n' + t('was:') + ' ' + (plan.old || '-')
-        + '\n' + t('now:') + ' ' + (plan.new || '-');
-      if (!confirm(text)) return;
-      const done = await api('/api/worker/trust/rekey', { url, confirm: true });
-      if (!done || !done.ok) {
-        alert(t('could not re-pin the key') + ': '
-          + ((done && (done.error || done.reason)) || '?'));
-        return;
-      }
-      if (msg) msg.textContent = t('the node key is updated');
-      refreshWorkerTrust();
-      return;
-    }
-    if (!plan || !plan.ok) {
-      const why = plan && (plan.error || plan.reason);
-      if (why === 'unverified') {
-        alert(t('no master with a node key signature responds at the address'));
-      } else if (why === 'unpinned') {
-        alert(t('there is no remembered key for the address'));
-      } else {
-        alert(why || t('could not re-pin the key'));
-      }
-      return;
-    }
-    if (msg) msg.textContent = t('the node key is unchanged');
-  }));
 }
 
-$('#w-trust-refresh').addEventListener('click', refreshWorkerTrust);
+async function onRefreshKeys() {
+  const msg = $('#trust-msg');
+  const targets = [];
+  for (const port of Object.keys(masterTrust)) {
+    const state = masterTrust[port] || {};
+    for (const p of (state.pins || [])) {
+      targets.push({ kind: 'master', port, url: p.url });
+    }
+  }
+  for (const p of (workerTrust || [])) {
+    targets.push({ kind: 'worker', url: p.url });
+  }
+  const warning = t('Refresh keys will ask every pinned master and peer for its node key (signed /secure/hello) and pin it again, replacing the old keys. Do this only if a node was rebuilt with a new key or you see a key mismatch. If an address is not the node it was, its new key would be trusted - check the list after the refresh.');
+  const addresses = targets.map((x) => shortUrl(x.url)).join(', ');
+  if (!confirm(warning + (addresses ? '\n\n' + t('Addresses:') + ' ' + addresses : ''))) return;
+  if (msg) msg.textContent = t('refreshing keys...');
+  let updated = 0;
+  let unchanged = 0;
+  let failed = 0;
+  for (const target of targets) {
+    let done = null;
+    if (target.kind === 'master') {
+      done = await api('/api/master/peers',
+        { port: target.port, action: 'rekey', url: target.url, confirm: true });
+    } else {
+      done = await api('/api/worker/trust/rekey', { url: target.url, confirm: true });
+    }
+    if (done && done.ok) {
+      if (done.rekeyed) updated += 1; else unchanged += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  await refreshMasterTrustAll();
+  await refreshWorkerTrust();
+  if (msg) {
+    msg.textContent = t('keys refreshed') + ': ' + t('keys updated') + ' ' + updated
+      + ', ' + t('keys unchanged') + ' ' + unchanged
+      + (failed ? ', ' + t('keys failed') + ' ' + failed : '');
+  }
+}
+
+$('#btn-refresh-keys').addEventListener('click', onRefreshKeys);
 
 function masterForForks() {
   const local = network.find((n) => /127\.0\.0\.1|localhost/.test(String(n.url || '')));

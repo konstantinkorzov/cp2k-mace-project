@@ -579,5 +579,14 @@
   "Pinned peer keys (master trust)": "Закреплённые ключи пиров (доверие мастера)",
   "Peers remember each other's node key (TOFU). If a peer was rebuilt and has a new key, confirm the new key here; the master re-pins it without a restart.": "Мастер запоминает ключ узла каждого пира (TOFU). Если пир был пересоздан и у него новый ключ, подтвердите новый ключ здесь; мастер перепинит его без перезапуска.",
   "no pinned peer keys yet": "закреплённых ключей пиров пока нет",
-  "the panel answered HTTP {code} without JSON - if the code was updated, restart the panel": "панель ответила HTTP {code} без JSON — если код только что обновлён, перезапустите панель"
+  "the panel answered HTTP {code} without JSON - if the code was updated, restart the panel": "панель ответила HTTP {code} без JSON — если код только что обновлён, перезапустите панель",
+  "Node keys (TOFU)": "Ключи узлов (TOFU)",
+  "A node remembers the key of every master and peer it talks to (TOFU). If a node was rebuilt with a new key, press Refresh keys: the panel re-reads every pinned node key and pins it again. If an address is not the node it was, its key would be trusted - check the list after the refresh.": "Узел запоминает ключ каждого мастера и пира, с которым общается (TOFU). Если узел пересоздан с новым ключом, нажмите «Обновить ключи»: панель заново прочитает ключи всех закреплённых узлов и перепинит их. Если по адресу теперь не тот узел, его ключ будет принят — проверьте список после обновления.",
+  "Refresh keys will ask every pinned master and peer for its node key (signed /secure/hello) and pin it again, replacing the old keys. Do this only if a node was rebuilt with a new key or you see a key mismatch. If an address is not the node it was, its new key would be trusted - check the list after the refresh.": "«Обновить ключи» запросит у всех закреплённых мастеров и пиров их ключ узла (подписанный /secure/hello) и перепинит его, заменив старые ключи. Делайте это только если узел пересоздан с новым ключом или вы видите несовпадение ключей. Если по адресу теперь не тот узел, его новый ключ будет принят — проверьте список после обновления.",
+  "Addresses:": "Адреса:",
+  "refreshing keys...": "обновляем ключи...",
+  "keys refreshed": "ключи обновлены",
+  "keys updated": "обновлено",
+  "keys unchanged": "без изменений",
+  "keys failed": "ошибок"
 }

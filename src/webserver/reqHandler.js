@@ -11,6 +11,7 @@ const Money = require('./static_pages/money.js');
 const procs = require('./procs');
 const maceReport = require('./mace_report');
 const update = require('./update');
+const { configJsonText } = require('./config_text');
 const knownMasters = require('./known_masters');
 
 // ==================== helpers ====================
@@ -974,7 +975,7 @@ function onSaveConfig(req, res) {
             }
         }
         const tmp = global.paths.CONFIG_PATH + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(updated, null, 2), 'utf8');
+        fs.writeFileSync(tmp, configJsonText(updated), 'utf8');
         if (owner) {
             try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
         }
@@ -1028,7 +1029,7 @@ function onSaveWorkerConfig(req, res) {
         let owner = null;
         try { owner = fs.statSync(target); } catch (e) { owner = null; }
         const tmp = target + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(updated, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(tmp, configJsonText(updated), 'utf8');
         if (owner) {
             try { fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* no permission - skip */ }
         }
