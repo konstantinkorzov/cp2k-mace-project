@@ -38,7 +38,7 @@ consensus, old blocks/chains need no support. Order of work:
      the patient watch (`test_scf_ladder.py`).
    - [x] SMEAR as a validated final solver in the profile (2026-12-17):
      `profile_valid` schema accepts `scf_solver: SMEAR` with
-     `smear_temperature` 0..1000 K, `mix_method` enum, `mix_alpha` 0..1,
+     `smear_temperature` 0..300 K, `mix_method` enum, `mix_alpha` 0..1,
      `mix_beta` (Kerker/Broyden/Pulay), `mix_nbroyden` (Broyden/Pulay),
      `added_mos` 1..64; OT and SMEAR key sets cannot mix; no trusted lists
      (public rule only; any admissible profile is valid; worker local
@@ -62,11 +62,15 @@ consensus, old blocks/chains need no support. Order of work:
      closed-shell H2O and the master default remains OT. Energy convention
      (verified: CP2K total energy with SMEAR includes the -T*S electronic
      entropic term, stretched H2 3000 K: -0.02616 Ha) is recorded in
-     FORMAT/CONSENSUS; MEASUREMENTS section 11.
-   - [ ] Remaining fork work: owner decision on `template_geometry_version`
-     (recommend 8 for the new chain); archive the old `results/<system>`
-     chain and start the new genesis; check `src/config.json` cp2k_profile
-     entry/panel help; deploy.
+     FORMAT/CONSENSUS; MEASUREMENTS section 11. Owner decisions
+     2026-12-17: `smear_temperature` cap lowered to 300 K (the entropy term
+     is part of CP2K's total energy); `template_geometry_version = 8`.
+   - [x] Owner decisions 2026-12-17: `template_geometry_version = 8` is the
+     fork default (config.json, config_load, template_service; 7 stays
+     accepted for v7 blocks) and `smear_temperature` is capped at 300 K.
+   - [ ] Remaining fork work: archive the old `results/<system>` chain and
+     start the new genesis; check `src/config.json` cp2k_profile entry/panel
+     help; deploy.
    - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
      charge/multiplicity = consensus; numerical profile (cutoff 400..800,
      rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,
@@ -79,10 +83,10 @@ consensus, old blocks/chains need no support. Order of work:
    - Bump `PROTOCOL_VERSION` and add a `PROTOCOL_CHANGELOG` entry; archive
      the old `results/<system>` chain; reset the chain from a new genesis;
      update `src/config.json` (cp2k_profile), docs en/ru, panel help, tests.
-   - Decide (owner) the geometry generator for the fork: recommend
-     `template_geometry_version = 8` (compact v8 sampler) instead of 7,
-     since the old chain is dropped anyway; record the decision in config and
-     FORMAT.
+   - [x] Geometry generator for the fork (owner decision 2026-12-17):
+     `template_geometry_version = 8` (compact v8 sampler), default in
+     config.json, config_load and template_service; 7 stays accepted for v7
+     blocks; recorded in FORMAT.
    - Tests for the fork must cover: new genesis id with eps 1e-5; old block
      with eps 1e-6 rejected / not supported; profile hash tamper; profile
      bounds incl. eps_scf 1e-5 accepted and 1e-4 rejected; worker local
@@ -350,8 +354,8 @@ consensus, old blocks/chains need no support. Order of work:
     unchanged); template header validation accepts 7 and 8 (genesis stays 5);
     master/templates, master/blocks, chain/blocks, chain/verify and the worker
     template client all go through the dispatcher; master config key
-    `template_geometry_version` defaults to 7 (so the current v7 chain keeps
-    its draw; v8 for a new chain/fork is the owner decision); docs
+    `template_geometry_version` defaults to 7 at that time (superseded by
+    the owner decision 2026-12-17: the v30.2 fork default is 8); docs
     FORMAT/CONSENSUS/THREAT_MODEL/ARCHITECTURE/WHITEPAPER updated (en+ru);
     `test/test_geometry_v8_dispatch.py` 36 checks.  All nodes must update
     together for v8 blocks to be accepted.

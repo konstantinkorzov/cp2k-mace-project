@@ -114,11 +114,11 @@ def load(cfg, results_root: str, *, tr):
     cfg["dim_policy"] = dim_policy
     # Which geometry generator this node issues in template blocks. A node
     # setting, not consensus: both 7 (v30.1 scatter) and 8 (compact) are
-    # accepted by peers by the block's own geom_version; 7 stays the default,
-    # so an existing chain/fork to v8 is an explicit owner decision.
+    # accepted by peers by the block's own geom_version; 8 is the v30.2 fork
+    # default (owner decision 2026-12-17).
     try:
         template_gv = int(cfg.get("template_geometry_version")
-                          or consensus.GEOM_VERSION_V301)
+                          or consensus.GEOM_VERSION_V8)
     except (TypeError, ValueError):
         template_gv = -1
     if template_gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:

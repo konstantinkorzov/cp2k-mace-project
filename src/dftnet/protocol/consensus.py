@@ -161,8 +161,8 @@ GEOM_VERSION_V8 = 8
 # the template version select the generator, so an old v7 block verifies with
 # geometry_v301 and a new v8 block with geometry_v8. Genesis/legacy blocks
 # keep GEOM_VERSION = 5. Issuing v8 templates is a node setting
-# (`template_geometry_version` in config.json); the chain/fork decision is the
-# owner's, so the default stays 7.
+# (`template_geometry_version` in config.json); the v30.2 fork default is 8
+# (owner decision 2026-12-17) and 7 stays accepted for v7 blocks.
 TEMPLATE_GEOMETRY_VERSIONS = (GEOM_VERSION_V301, GEOM_VERSION_V8)
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
@@ -411,7 +411,9 @@ PROFILE_RANGES = {
     # FORCE_EVAL energy for SMEAR includes the electronic entropic term -T*S
     # (verified on stretched H2 at 3000 K: -0.02616 Ha), so a SMEAR profile's
     # energy is the finite-temperature free energy at smear_temperature.
-    "smear_temperature": (float, 0.0, 1000.0, False),
+    # The cap is 300 K (owner decision 2026-12-17): kT*ln2 is ~18 meV per
+    # half-filled orbital at 300 K versus ~60 meV at 1000 K.
+    "smear_temperature": (float, 0.0, 300.0, False),
     "mix_alpha": (float, 0.0, 1.0, False),
     "mix_beta": (float, 0.0, 10.0, False),
     "mix_nbroyden": (int, 1, 64, True),

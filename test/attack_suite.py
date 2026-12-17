@@ -29,7 +29,7 @@ from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import workers  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
-from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
 from dftnet.wallet import store as wallet_store  # noqa: E402
 from dftnet.worker import cp2k as cp2k_runner  # noqa: E402
 

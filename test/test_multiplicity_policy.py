@@ -26,7 +26,7 @@ from dftnet.master import acceptance  # noqa: E402
 from dftnet.master import templates as mt  # noqa: E402
 from dftnet.master.template_service import TemplateService  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq, spin  # noqa: E402
-from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 from dftnet.worker import cp2k_input  # noqa: E402
 

@@ -84,7 +84,7 @@ fixed; cutoff >= 400 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
 eps_scf <= 1e-5 (the v30.2 fork floor; was 1e-6), box_padding >= 4 (<= 12),
 min_cell_size >= 12 (<= 24), OT minimizer/preconditioner/linesearch/energy_gap
 are bounded/whitelisted. An optional final SMEAR solver is part of the same
-profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..1000 K),
+profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..300 K),
 `mix_method` (one of the CP2K enum values), `mix_alpha` (0..1), `added_mos`
 (1..64), plus `mix_beta` for Kerker/Broyden/Pulay and `mix_nbroyden` for
 Broyden/Pulay; no mixed OT/SMEAR key sets. The renderer keeps the integer
@@ -310,8 +310,8 @@ validate.
   3D when a composition has no valid 2D draw. Coordinates are canonicalised to
   10⁻³ Å by truncation; the header
   `atom_diameter` is derived from the draw (`draw_diameter`). A node issues the
-  generator set by `template_geometry_version` in config.json (default 7; a new
-  chain/fork on 8 is an owner decision).
+  generator set by `template_geometry_version` in config.json (default 8 since
+  the v30.2 fork decision, 2026-12-17; 7 remains accepted for v7 blocks).
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,

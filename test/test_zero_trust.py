@@ -3544,7 +3544,7 @@ def e_iso_block1_tests():
     check("E_iso: without a master reference the map is refused",
           why is not None, why)
 
-    from dftnet.protocol import geometry_v301 as draw
+    from dftnet.protocol import geometry as draw
     from dftnet.protocol import template as job_template
     n = 2
     worker = v2_addr(b"\x11" * 32)

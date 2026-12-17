@@ -23,7 +23,7 @@ from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import templates as mt  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import fingerprint as fp  # noqa: E402
-from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 
 TOTAL = 0

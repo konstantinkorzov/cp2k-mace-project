@@ -21,7 +21,7 @@ import _v301_chain as v301  # noqa: E402
 from dftnet import chain  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.protocol import consensus, crypto, pq  # noqa: E402
-from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 
 TOTAL = 0

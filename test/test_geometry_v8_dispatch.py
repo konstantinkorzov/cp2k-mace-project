@@ -283,17 +283,17 @@ def main():
             check("the assembled v8 chain verifies", False)
 
         print("--- 5. service geometry version setting ---")
-        check("service defaults to 7",
+        check("service defaults to 8",
               TemplateService.geometry_version(
-                  types.SimpleNamespace(cfg={})) == 7)
-        check("service issues 8 when configured",
-              TemplateService.geometry_version(
-                  types.SimpleNamespace(
-                      cfg={"template_geometry_version": 8})) == 8)
-        check("service falls back to 7 for an unknown value",
+                  types.SimpleNamespace(cfg={})) == 8)
+        check("service issues 7 when configured",
               TemplateService.geometry_version(
                   types.SimpleNamespace(
-                      cfg={"template_geometry_version": 9})) == 7)
+                      cfg={"template_geometry_version": 7})) == 7)
+        check("service falls back to 8 for an unknown value",
+              TemplateService.geometry_version(
+                  types.SimpleNamespace(
+                      cfg={"template_geometry_version": 9})) == 8)
 
         print()
         print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} "

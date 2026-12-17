@@ -19,7 +19,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.core import log as core_log  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
-from dftnet.protocol import geometry_v301 as draw  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
 from dftnet.protocol import template as tpl  # noqa: E402
 from dftnet.worker.template_client import Outbox, TemplateClient  # noqa: E402
 

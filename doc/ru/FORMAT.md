@@ -79,7 +79,7 @@ template_seed = int( sha256( "cp2k-template-seed-v1\0" + байты template_has
 rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2;
 был 1e-6), box_padding >= 4, min_cell_size >= 12, OT-параметры из белого
 списка). Опциональный финальный SMEAR-решатель входит в тот же профиль:
-`scf_solver: "SMEAR"` требует `smear_temperature` (0..1000 K), `mix_method`
+`scf_solver: "SMEAR"` требует `smear_temperature` (0..300 K), `mix_method`
 (значение из enum CP2K), `mix_alpha` (0..1), `added_mos` (1..64), плюс
 `mix_beta` для Kerker/Broyden/Pulay и `mix_nbroyden` для Broyden/Pulay;
 смешивать ключи OT и SMEAR нельзя. Рендерер сохраняет целые числа
@@ -301,8 +301,8 @@ python3 -m dftnet.chain results/Cu --install-snapshot utxo-002500.json [--trust]
   2D-draw. Координаты канонизируются до 10⁻³ Å усечением; `atom_diameter` в
   заголовке выводится из
   draw (`draw_diameter`). Узел выдаёт генератор из
-  `template_geometry_version` в config.json (по умолчанию 7; новая
-  цепь/форк на 8 — решение владельца).
+  `template_geometry_version` в config.json (по умолчанию 8 — решение форка
+  v30.2 от 2026-12-17; 7 остаётся принимаемым для v7-блоков).
 - `cp2k_build` входит в `block_id` (метка воспроизводимости), но
   `verify_chain` не требует одной сборки: решают физические допуски.
 - Профиль CP2K — **PBE-D3(BJ)**: `cp2k_params` несёт `dftd3: true`,

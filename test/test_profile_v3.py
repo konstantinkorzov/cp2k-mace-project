@@ -129,8 +129,11 @@ def profile_tests():
     missing.pop("mix_beta")
     check("KERKER requires mix_beta (BETA is the Kerker denominator)",
           any("mix_beta" in x for x in consensus.profile_valid(missing)))
-    bad = dict(SMEAR_PROFILE, smear_temperature=2000.0)
-    check("smearing above the consensus temperature cap is refused",
+    check("smearing at the 300 K cap is accepted",
+          consensus.profile_valid(dict(SMEAR_PROFILE,
+                                       smear_temperature=300.0)) == [])
+    bad = dict(SMEAR_PROFILE, smear_temperature=301.0)
+    check("smearing above the 300 K cap is refused",
           any("smear_temperature" in x
               for x in consensus.profile_valid(bad)))
     bad = dict(SMEAR_PROFILE, added_mos=0)

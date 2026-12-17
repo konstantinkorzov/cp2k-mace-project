@@ -307,4 +307,6 @@ bonds 1.73-2.31 A (nonce 8: 1.846 A).
   (-0.84254371 Ha), i.e. it includes the -T*S term. A SMEAR block's
   `energy_ha` is therefore the finite-temperature free energy at
   `smear_temperature`, not the T=0 internal energy; the consensus bounds the
-  temperature at <= 1000 K and the profile hash records it exactly.
+  temperature at <= 300 K (owner decision 2026-12-17: kT*ln2 is ~18 meV per
+  half-filled orbital at 300 K versus ~60 meV at 1000 K) and the profile hash
+  records it exactly.

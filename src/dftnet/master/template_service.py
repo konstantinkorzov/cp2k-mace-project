@@ -73,14 +73,14 @@ class TemplateService:
         self._pending: dict[str, dict] = {}
 
     def geometry_version(self) -> int:
-        """Template generator this master issues: 7 (default) or 8."""
+        """Template generator this master issues: 8 (default) or 7."""
         try:
             gv = int(self.cfg.get("template_geometry_version")
-                     or consensus.GEOM_VERSION_V301)
+                     or consensus.GEOM_VERSION_V8)
         except (TypeError, ValueError):
-            gv = consensus.GEOM_VERSION_V301
+            gv = consensus.GEOM_VERSION_V8
         if gv not in consensus.TEMPLATE_GEOMETRY_VERSIONS:
-            gv = consensus.GEOM_VERSION_V301
+            gv = consensus.GEOM_VERSION_V8
         return gv
 
     def cp2k_profile(self) -> dict:
