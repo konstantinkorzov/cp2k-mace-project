@@ -16,8 +16,13 @@ as in Bitcoin.
 
 Only work that was verified with CP2K on this node is allowed to defend a chain
 or to justify a switch: a structural fast-sync tail is provisional, and the
-branch's own claim becomes verified only after the reorg deep pass. `n^3` from
-a header is therefore never the final word - see `branch_is_better`.
+branch's own claim pays only for the deep pass. The deep pass checks the last
+RECENT_WINDOW blocks of the branch first (ascending), then older blocks at
+random; as soon as the CP2K-verified work exceeds our verified work the branch
+is applied early, and verification continues after the switch (rest of the
+tail, then random older blocks) until every block is checked - a proven lie
+restores the saved branch. `n^3` from a header is never the final word - see
+`branch_is_better`.
 
 The store is bounded: 8 branches, 64 headers each, 24 h TTL, 1 MiB file. It is
 runtime data under results/<element>/ and never part of the chain API.
@@ -156,10 +161,12 @@ def branch_is_better(branch_work: int, local_verified: int) -> bool:
     """Does a branch carry strictly more VERIFIED work than our chain?
 
     A provisional local tail never protects the incumbent and never gives the
-    branch a right to reorg: only work that was actually recomputed counts. A
-    branch's own work becomes verified in the reorg deep pass, so the same rule
-    is used for the cheap pre-filter and for the final gate under the lock.
-    A tie keeps the incumbent (first-seen), as in Bitcoin.
+    branch a right to reorg: only work that was actually recomputed counts. The
+    cheap pre-filter uses the branch's claimed work; the reorg deep pass then
+    verifies blocks (tail window first, then random older) and applies the
+    branch as soon as the CP2K-verified work beats ours - verification keeps
+    going after the switch until every block is checked. A tie keeps the
+    incumbent (first-seen), as in Bitcoin.
     """
     return int(branch_work) > int(local_verified)
 
