@@ -140,8 +140,49 @@ def app_blobs() -> Blobs:
     return _APP_BLOBS
 
 
+def missing_used(blobs: "Blobs", blobs_dir: str) -> int:
+    """Referenced state files not on disk ("blocks without a blob").
+
+    `blobs.used` is the set of state paths the local chain references; a block
+    synced structurally (or a blob pruned on another node) leaves the path in
+    the set without the file. The lazy verifier re-downloads and re-verifies
+    such blocks; this counter is the monitoring signal for it.
+    """
+    with blobs.lock:
+        used = list(blobs.used)
+    missing = 0
+    for rel in used:
+        name = os.path.basename(str(rel))
+        if not name or not os.path.exists(os.path.join(blobs_dir, name)):
+            missing += 1
+    return missing
+
+
 def fetch_blob(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None = None, *,
                cfg: dict, max_bytes: int) -> str | None:
+    """Download a state file from `peer`, or ask another configured peer.
+
+    A peer that synced a block structurally may no longer have its state file
+    (pruned, or not replicated yet): `/chain/blob/<sha>` answers 404 ("I do
+    not have blob X") and the next configured peer is asked. Every candidate
+    still has its stream checked against the sha256, so a lying peer cannot
+    plant another state; the path or None is returned.
+    """
+    tried: list[str] = []
+    candidates = [peer, *(cfg.get("peers") or [])]
+    for candidate in candidates:
+        p = str(candidate or "").strip().rstrip("/")
+        if not p or p in tried:
+            continue
+        tried.append(p)
+        path = _fetch_from(blobs, p, sha, n_atoms, cfg=cfg, max_bytes=max_bytes)
+        if path is not None:
+            return path
+    return None
+
+
+def _fetch_from(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None, *,
+                cfg: dict, max_bytes: int) -> str | None:
     """Download a state file as a STREAM into blobs/<sha>.wfn; its path or None.
 
     The blob is never collected in memory whole: on a 500-atom cluster that is

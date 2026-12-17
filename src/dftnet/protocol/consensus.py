@@ -155,15 +155,24 @@ GEOM_VERSION_V301 = 7
 # The dispatch to this generator is a protocol change: old blocks keep
 # geom_version 7 and verify with geometry_v301.
 GEOM_VERSION_V8 = 8
+# v9: fragment-mode compact sampler (geometry_v9). For a multi-unit molecular
+# composition ((H2O)2, (CO2)2, ...) it places independent v8 molecules at a
+# van der Waals separation instead of forcing one covalent graph; a single
+# formula unit, metals and ionic compounds draw exactly as v8. The block's
+# geom_version (in the template hash) selects the generator: nodes that accept
+# 9 must update together, an old v30.1.13 node accepts only 7 and 8.
+GEOM_VERSION_V9 = 9
 
-# Template blocks that a node accepts: 7 (v30.1 scatter, geometry_v301) and
-# 8 (compact bounded sampler, geometry_v8). A block's own `geom_version` and
-# the template version select the generator, so an old v7 block verifies with
-# geometry_v301 and a new v8 block with geometry_v8. Genesis/legacy blocks
-# keep GEOM_VERSION = 5. Issuing v8 templates is a node setting
-# (`template_geometry_version` in config.json); the v30.2 fork default is 8
-# (owner decision 2026-12-17) and 7 stays accepted for v7 blocks.
-TEMPLATE_GEOMETRY_VERSIONS = (GEOM_VERSION_V301, GEOM_VERSION_V8)
+# Template blocks that a node accepts: 7 (v30.1 scatter, geometry_v301),
+# 8 (compact bounded sampler, geometry_v8) and 9 (fragment-mode compact
+# sampler, geometry_v9). A block's own `geom_version` and the template
+# version select the generator, so an old v7 block verifies with
+# geometry_v301, a v8 block with geometry_v8 and a v9 block with geometry_v9.
+# Genesis/legacy blocks keep GEOM_VERSION = 5. Issuing v8/v9 templates is a
+# node setting (`template_geometry_version` in config.json); the v30.2 fork
+# default is 8 (owner decision 2026-12-17) and 7 stays accepted for v7 blocks.
+TEMPLATE_GEOMETRY_VERSIONS = (GEOM_VERSION_V301, GEOM_VERSION_V8,
+                              GEOM_VERSION_V9)
 
 # 1 Ha in eV. Needed for the structural cross-check energy_hartree <-> energy_ev
 # in dft.json (audit 14, H-03): substituting one without the other is forgery.

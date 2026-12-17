@@ -13,7 +13,7 @@
   },
   "template_geometry_version": {
     "value": 8,
-    "help": "Which structure generator new templates use: 8 - the compact bounded sampler (geometry_v8, cells ~12-15 A, valence-aware chemistry, CuO n=2 bond ~1.8 A) - the v30.2 fork default; 7 - the v30.1 scatter sampler (geometry_v301, cells 19-31 A for Cu n=4-5, CuO n=2 stretched to 3.76 A). A node setting, not consensus: a block carries its own geom_version and peers verify 7 and 8."
+    "help": "Which structure generator new templates use: 8 - the compact bounded sampler (geometry_v8, cells ~12-15 A, valence-aware chemistry, CuO n=2 bond ~1.8 A) - the v30.2 fork default; 7 - the v30.1 scatter sampler (geometry_v301, cells 19-31 A for Cu n=4-5, CuO n=2 stretched to 3.76 A); 9 - fragment-mode compact sampler (geometry_v9: independent v8 molecules at a van der Waals separation for multi-unit molecules such as (H2O)2/(CO2)2, v8 elsewhere; opt-in - all nodes must accept 9 before issuing it). A node setting, not consensus: a block carries its own geom_version and peers verify 7, 8 and 9."
   },
   "cp2k_profile": {
     "value": {

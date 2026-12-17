@@ -90,9 +90,9 @@ def incoming_state(d: str, tag: str) -> str:
 def main():
     tmp = tempfile.mkdtemp(prefix="v8dispatch-")
     try:
-        print("--- 1. one template format with geom_version 7/8 and profile ---")
-        check("consensus accepts template geom versions 7 and 8",
-              consensus.TEMPLATE_GEOMETRY_VERSIONS == (7, 8))
+        print("--- 1. one template format with geom_version 7/8/9 and profile ---")
+        check("consensus accepts template geom versions 7, 8 and 9",
+              consensus.TEMPLATE_GEOMETRY_VERSIONS == (7, 8, 9))
         t7 = make_template()
         t7b = make_template(7)
         t8 = make_template(8)
@@ -111,7 +111,7 @@ def main():
               tpl.template_shape_problems(t7) == []
               and tpl.template_shape_problems(t8) == [],
               (tpl.template_shape_problems(t7)[:1], tpl.template_shape_problems(t8)[:1]))
-        bad = dict(t8, geom_version=9)
+        bad = dict(t8, geom_version=10)
         bad["template_hash"] = tpl.template_hash_of(bad)
         check("an unsupported geom_version is refused",
               bool(tpl.template_shape_problems(bad)))
@@ -121,7 +121,7 @@ def main():
         check("a template without geom_version is refused",
               bool(tpl.template_shape_problems(missing)))
         try:
-            make_template(9)
+            make_template(10)
             ref = False
         except ValueError:
             ref = True
@@ -216,7 +216,12 @@ def main():
         wild = dict(h2, geom_version=9)
         wild["block_id"] = chain.block_id_of(wild)
         probs = chain.validate_header(wild, allowed_bases={h1["block_id"]})
-        check("geom_version 9 is refused",
+        check("a v8 template hash under geom_version 9 is refused",
+              rc.has_code(probs, rc.TEMPLATE_HASH), probs[:3])
+        wild10 = dict(h2, geom_version=10)
+        wild10["block_id"] = chain.block_id_of(wild10)
+        probs = chain.validate_header(wild10, allowed_bases={h1["block_id"]})
+        check("an unsupported geom_version 10 is refused",
               rc.has_code(probs, rc.BLOCK_HEADER_FIELDS), probs[:3])
 
         d2 = os.path.join(tmp, "Cu2")
@@ -290,10 +295,14 @@ def main():
               TemplateService.geometry_version(
                   types.SimpleNamespace(
                       cfg={"template_geometry_version": 7})) == 7)
+        check("service issues 9 when configured",
+              TemplateService.geometry_version(
+                  types.SimpleNamespace(
+                      cfg={"template_geometry_version": 9})) == 9)
         check("service falls back to 8 for an unknown value",
               TemplateService.geometry_version(
                   types.SimpleNamespace(
-                      cfg={"template_geometry_version": 9})) == 8)
+                      cfg={"template_geometry_version": 99})) == 8)
 
         print()
         print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} "

@@ -88,6 +88,10 @@ def main() -> int:
         if password is None and sys.stdin.isatty():
             import getpass
             password = getpass.getpass("Worker password: ")
+        if password is None:
+            sys.stderr.write(
+                "FAIL worker password is required (WORKER_PASSWORD)\n")
+            return 2
         try:
             wallet = wallet_store.open_wallet(conn, wallet_name, password)
         except wallet_store.WalletError as e:

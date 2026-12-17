@@ -341,3 +341,21 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
   geometry has normal Cu-O bonds).
 - Al2O3 n=10 and Fe2O3 n=10 were not run (CuO stall above; Fe family parked
   by the owner's decision, see TODO item 3).
+
+### 13. Cross-build acceptance: CP2K 2024.3 -> 2026.2 (2026-12-17)
+
+`scripts/cross_build_check.sh` computes the H2O n=3 v8 template (dim 3,
+nonce 8) with the consensus profile on one build and runs the master 3-step
+state acceptance from its WFN on another build:
+
+- build A `cp2k-mace-cpu:py312` (CP2K 2024.3): worker path
+  `run_dft_for_single_structure`, 15 SCF steps, E = -467.913187 eV
+  (402 s on 6 OMP threads);
+- build B `cp2k-mace-cpu:cp2k2026` (CP2K 2026.2): `verify_state_from_wfn`
+  ok, 1 SCF step, E = -467.913187 eV, |dE| = 0.000000 eV (tolerance
+  0.02 eV = the peer tolerance), 129.7 s.
+
+This is the cross-build acceptance check: a WFN produced by one CP2K build is
+accepted as stationary by the other with the same energy inside the peer
+tolerance. Run it when the CP2K base image changes; the Dockerfile pins that
+base image by digest.

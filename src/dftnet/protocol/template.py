@@ -20,7 +20,7 @@ from ..core import reasons as rc
 from . import consensus, crypto, wire
 
 # v30.2 fork: ONE template format. The CP2K profile is part of the template
-# body and hash, and `geom_version` is always present (7 or 8). The old v1/v2
+# body and hash, and `geom_version` is always present (7, 8 or 9). The old v1/v2
 # formats and old chains are not supported any more.
 TEMPLATE_VERSION = 3
 TEMPLATE_FIELDS = frozenset({
@@ -81,7 +81,7 @@ def make_template(*, system: str, composition: dict, dim: int, n_atoms: int,
 
 
 def template_geometry_version(template: dict) -> int:
-    """Generator version of a template (7 or 8); 0 for a malformed one."""
+    """Generator version of a template (7, 8 or 9); 0 for a malformed one."""
     if not isinstance(template, dict):
         return 0
     gv = template.get("geom_version")

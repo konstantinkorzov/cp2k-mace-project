@@ -130,13 +130,14 @@ def choose_dim(*, policy: str, block_seq: int, n_atoms: int,
                          f"{consensus.DIM_POLICIES}")
     fits = consensus.dim2_fits_cell(int(n_atoms), atom_diameter)
     chemistry_2d = True
-    if (int(geom_version or 0) == consensus.GEOM_VERSION_V8
+    if (int(geom_version or 0) in (consensus.GEOM_VERSION_V8,
+                                   consensus.GEOM_VERSION_V9)
             and composition and atom_diameter is not None):
-        from ..protocol import geometry_v8
         cfg = {"composition": dict(composition),
                "element": sorted(composition)[0],
                "atom_diameter": atom_diameter}
-        chemistry_2d = geometry_v8.can_draw(int(n_atoms), 2, cfg)
+        chemistry_2d = draw.can_draw(int(n_atoms), 2, cfg,
+                                     geom_version=int(geom_version or 0))
     if text == "2d":
         return 2 if fits and chemistry_2d else 3
     chosen = consensus.dim_for_height(int(block_seq) - 1, atom_diameter,

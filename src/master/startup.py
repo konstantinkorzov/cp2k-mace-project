@@ -214,13 +214,20 @@ def configure_payout(ctx: StartupContext) -> None:
     wallet_dir = getattr(ctx.args, "wallet_dir", None) or ctx.cfg["wallet_dir"]
     conn = wallet_store.open_wallets(wallet_dir)
     ctx.cfg["wallet_conn"] = conn
+    password = ctx.password()
+    if password is None:
+        sys.stderr.write("[Master] FAIL no master wallet password\n")
+        sys.exit(2)
     try:
-        wallet = wallet_store.open_wallet(conn, wallet_name, ctx.password())
+        wallet = wallet_store.open_wallet(conn, wallet_name, password)
     except wallet_store.WalletError as e:
         print(f"[Master] FAIL {e}")
         sys.exit(2)
     ctx.cfg["wallet"] = wallet
     mkey = wallet.latest_key()
+    if not mkey:
+        sys.stderr.write("[Master] FAIL the wallet has no keys\n")
+        sys.exit(2)
     ctx.cfg["reward_address"] = mkey["address"]
     _say(f"[Master] Wallet \"{wallet.name}\" (legacy mode): addresses "
          f"{len(wallet.keys())}, key #{mkey['id']}: {mkey['address']}")

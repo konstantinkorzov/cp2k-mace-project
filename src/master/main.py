@@ -32,7 +32,7 @@ from fastapi import HTTPException
 try:                      # offline tests replace fastapi with a stub
     from fastapi import Request
 except Exception:         # noqa: BLE001
-    class Request:        # noqa: D101
+    class Request:        # type: ignore[no-redef]
         pass
 import warnings
 
@@ -97,7 +97,7 @@ from dftnet.worker import cp2k as cp2k_runner
 try:                     # transport encryption requires cryptography
     from dftnet.transport import secure
 except Exception as _e:  # noqa: BLE001
-    secure = None
+    secure = None  # type: ignore[assignment]
     log.event(f"[Master] ! transport encryption unavailable: {_e}",
               event="transport.unavailable", level="warn")
 import startup
@@ -454,7 +454,7 @@ def _prune_mempool(reason: str = "") -> int:
 
 
 @app.get("/queue-status")
-def queue_status(request: Request = None):
+def queue_status(request: Request = None):  # type: ignore[assignment]
     """Template pool summary: queued results, live offers, workers."""
     stats = TEMPLATE_SERVICE.stats() if TEMPLATE_SERVICE is not None else {}
     with _STATE.task_queue_lock:
@@ -821,7 +821,7 @@ def sync_from_peer(peer: str) -> dict:
 # /tx/submit route, so the same rules and the same push announcement apply.
 TX_PULL = tx_pull.Puller(
     cfg=CONFIG, mempool=_MEMPOOL, client=_peer_client,
-    submit=lambda tx: chain_routes.tx_submit(chain_routes.TxSubmit(tx=tx), None))
+    submit=lambda tx: chain_routes.tx_submit(chain_routes.TxSubmit(tx=tx), None))  # type: ignore[arg-type]
 
 
 # The periodic peer work (liveness, gossip, one catch-up thread) is
@@ -830,7 +830,7 @@ TX_PULL = tx_pull.Puller(
 PEER_LOOP = peerloop.app_loop(
     cfg=CONFIG, client=_peer_client, secure=secure, sync_one=sync_from_peer,
     bad_peer=_bad_peer, persist_peers=_persist_peers,
-    local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake(),
+    local_height=lambda: LOCAL_HEAD()[0], wake_push=lambda: PUSH.wake(),  # type: ignore[has-type]
     pull_tx=TX_PULL.kick)
 
 

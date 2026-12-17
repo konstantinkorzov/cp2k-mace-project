@@ -48,3 +48,22 @@ jobs:
 
       - name: Layer boundaries
         run: python test/test_imports.py
+
+  production-image:
+    # Build the Dockerfile (CP2K base pinned by digest) and run the full
+    # check_project with CP2K inside it. Pushes and manual runs only: the image
+    # is multi-GB and not needed for every pull request.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the production image
+        run: docker build -t cp2k-mace-ci .
+
+      - name: Full check_project (CP2K) on the production image
+        run: |
+          docker run --rm --entrypoint bash \
+            -v "$PWD:/workspace" -w /workspace \
+            cp2k-mace-ci -c "python3 test/check_project.py"

@@ -43,13 +43,13 @@
 - `GET http://127.0.0.1:<port>/health` — JSON: `protocol`, `element`, `height`,
   `head_block_id`, `head_block_age_sec`, `paused`, `peers_total`,
   `peers_healthy`, `peer_max_height`, `template {pending,active,verifying}`,
-  `disk_free_bytes`, `disk_total_bytes`, `alerts`.
+  `blocks_without_blob`, `disk_free_bytes`, `disk_total_bytes`, `alerts`.
 - `GET http://127.0.0.1:<port>/metrics` — текст Prometheus:
   `cp2k_chain_height`, `cp2k_head_block_age_seconds`, `cp2k_peers_total`,
   `cp2k_peers_healthy`, `cp2k_peer_max_height`, `cp2k_template_pending`,
   `cp2k_template_active`, `cp2k_template_verifying`, `cp2k_paused`,
-  `cp2k_disk_free_bytes`, `cp2k_disk_total_bytes`, `cp2k_alert_*` и
-  `cp2k_info{protocol,element}`.
+  `cp2k_blocks_without_blob`, `cp2k_disk_free_bytes`, `cp2k_disk_total_bytes`,
+  `cp2k_alert_*` и `cp2k_info{protocol,element}`.
 
 Алерты (gauge на имя, 1 — сработал):
 
@@ -72,6 +72,25 @@ scrape_configs:
 Новая цепь на высоте 1 не даёт `chain_stalled` (время генезиса — консенсусная
 константа, а не время добычи).
 
+### Хранение и репликация блобов
+
+- Файлы состояний лежат в `results/<system>/blobs/<sha>.wfn` (content
+  addressed, опционально gzip). Файл, на который ссылается канонический блок,
+  GC никогда не удаляет. Неиспользуемые файлы (отклонённый блок, откаченная
+  ветка) удаляются через `BLOB_PENDING_SEC` (60 с) или `BLOB_ORPHAN_SEC`
+  (1800 с); GC запускается каждые 120 с. `BLOBS_MAX_BYTES` (64 GiB) — мягкий
+  бюджет: превышение пишет `blobs.over_budget`, но используемые блобы не
+  удаляются.
+- Если блоку, синхронизированному с пира, нужен файл состояния,
+  `/chain/blob/<sha>` отвечает 404 («I do not have blob X»), и мастер
+  спрашивает следующего пира из `cfg["peers"]`; каждая загрузка сверяется с
+  sha256 из заголовка блока, поэтому лживый пир не может подсунуть другое
+  состояние.
+- `blocks_without_blob` (`cp2k_blocks_without_blob`) считает файлы состояний
+  из ссылок цепи, которых нет на диске. Такие блоки ленивый верификатор
+  ставит заново на скачивание и перепроверку CP2K; рост числа означает, что
+  пиры потеряли/почистили блобы или загрузки постоянно падают.
+
 ## 4. Обновление и откат
 
 1. Сначала бэкап (см. `BACKUP.md`): `scripts/backup.sh`.
@@ -80,7 +99,13 @@ scrape_configs:
 3. Обновить все узлы одновременно через панель (подпись проверяется) или
    `scripts/panel_update.sh`; протокол на всех узлах одной версии.
 4. Перезапустить мастера/воркер; панель показывает версию протокола.
-5. Откат: остановить процессы, восстановить прошлый архив бэкапа (и
+5. Кросс-билд проверка: `scripts/cross_build_check.sh [IMAGE_A] [IMAGE_B]`
+   считает крошечный случай H2O n=3 v8 на одной сборке CP2K, принимает WFN на
+   другой и требует |dE| <= 0.02 эВ (допуск пиров); запускать при смене
+   базового образа CP2K. В CI есть job `production-image`: собирает Dockerfile
+   (база CP2K закреплена digest) и запускает полный `check_project` с CP2K
+   внутри.
+6. Откат: остановить процессы, восстановить прошлый архив бэкапа (и
    `src/config.json`), переключить код на прошлый тег, запустить. Блоки другой
    версии протокола — другая сеть.
 

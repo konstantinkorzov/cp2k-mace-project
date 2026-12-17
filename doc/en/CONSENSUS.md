@@ -29,7 +29,7 @@ the template seed; the header value is derived from the drawn structure
 blocks `geom_version` is 7 (`GEOM_VERSION_V301`, scatter sampler) or 8
 (`GEOM_VERSION_V8`, compact bounded sampler); the genesis uses
 `GEOM_VERSION = 5`. The generator is selected by the header's `geom_version`,
-and both 7 and 8 are accepted by peers.
+and 7, 8 and 9 are accepted by peers.
 
 ## Template (unsigned, anyone may issue one)
 
@@ -39,11 +39,11 @@ Canonical JSON fields:
     worker_address, geom_version, cp2k_params, template_hash
 
 - `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; in the v30.2
-  fork there is one template format (`version: 3`): `geom_version` (7 or 8)
+  fork there is one template format (`version: 3`): `geom_version` (7, 8 or 9)
   and the full `cp2k_params` profile are always in the body and the hash.
   Old v1/v2 formats and old chains are not supported. A node chooses the
   geometry generator and profile with `template_geometry_version` and
-  `cp2k_profile`; both 7 and 8 are accepted by peers.
+  `cp2k_profile`; 7, 8 and 9 are accepted by peers (9 is opt-in).
 - `seed = int(sha256("cp2k-template-seed-v1\0" + template_hash bytes))`.
 - `base_id` is a block id of this chain: the block the work is ordered against
   (the head at issue time is the normal choice).

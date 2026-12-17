@@ -45,13 +45,13 @@ proxy that adds `X-Forwarded-For` is treated as external and gets 403):
 - `GET http://127.0.0.1:<port>/health` - JSON: `protocol`, `element`,
   `height`, `head_block_id`, `head_block_age_sec`, `paused`, `peers_total`,
   `peers_healthy`, `peer_max_height`, `template {pending,active,verifying}`,
-  `disk_free_bytes`, `disk_total_bytes`, `alerts`.
+  `blocks_without_blob`, `disk_free_bytes`, `disk_total_bytes`, `alerts`.
 - `GET http://127.0.0.1:<port>/metrics` - Prometheus text:
   `cp2k_chain_height`, `cp2k_head_block_age_seconds`, `cp2k_peers_total`,
   `cp2k_peers_healthy`, `cp2k_peer_max_height`, `cp2k_template_pending`,
   `cp2k_template_active`, `cp2k_template_verifying`, `cp2k_paused`,
-  `cp2k_disk_free_bytes`, `cp2k_disk_total_bytes`, `cp2k_alert_*` and
-  `cp2k_info{protocol,element}`.
+  `cp2k_blocks_without_blob`, `cp2k_disk_free_bytes`, `cp2k_disk_total_bytes`,
+  `cp2k_alert_*` and `cp2k_info{protocol,element}`.
 
 Alerts (a gauge per name, 1 when it fires):
 
@@ -74,6 +74,23 @@ scrape_configs:
 A fresh chain at height 1 does not fire `chain_stalled` (the genesis time is a
 consensus constant, not a mining time).
 
+### Blob retention and replication
+
+- State files live in `results/<system>/blobs/<sha>.wfn` (content addressed,
+  optionally gzip). A file referenced by a canonical block is never deleted by
+  the GC. Unreferenced files (a rejected block, a rolled-back branch) are
+  removed after `BLOB_PENDING_SEC` (60 s) or `BLOB_ORPHAN_SEC` (1800 s); the GC
+  runs every 120 s. `BLOBS_MAX_BYTES` (64 GiB) is a soft budget: exceeding it
+  logs `blobs.over_budget` but used blobs are never deleted.
+- When a block synced from a peer needs a state file, `/chain/blob/<sha>`
+  answers 404 ("I do not have blob X") and the master asks the next configured
+  peer from `cfg["peers"]`; every download is checked against the sha256 in
+  the block header, so a lying peer cannot plant a different state.
+- `blocks_without_blob` (`cp2k_blocks_without_blob`) counts referenced state
+  files that are not on disk. These blocks are re-queued by the lazy verifier
+  (re-download + CP2K re-run); a growing number means peers lost/pruned blobs
+  or downloads keep failing.
+
 ## 4. Upgrades and rollback
 
 1. Back up first (see `BACKUP.md`): `scripts/backup.sh`.
@@ -82,7 +99,13 @@ consensus constant, not a mining time).
 3. Update every node together from the panel (signature verified) or
    `scripts/panel_update.sh`; all nodes must run the same protocol version.
 4. Restart the master/worker; the panel shows the protocol version.
-5. Rollback: stop the processes, restore the previous backup archive (and
+5. Cross-build check: `scripts/cross_build_check.sh [IMAGE_A] [IMAGE_B]`
+   computes the tiny H2O n=3 v8 case on one CP2K build, accepts the WFN on the
+   other and requires |dE| <= 0.02 eV (peer tolerance); run it when a new CP2K
+   base image is introduced. CI also has a `production-image` job that builds
+   the Dockerfile (CP2K base pinned by digest) and runs the full
+   `check_project` with CP2K inside it.
+6. Rollback: stop the processes, restore the previous backup archive (and
    `src/config.json`), check out the previous tag, start again. Old blocks of
    another protocol version are a different network.
 

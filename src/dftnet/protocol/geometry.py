@@ -2,7 +2,9 @@
 """Dispatch the cluster sampler by geom_version.
 
 Template blocks carry `geom_version`: 7 is the v30.1 scatter sampler
-(geometry_v301), 8 is the compact bounded sampler (geometry_v8). Every caller
+(geometry_v301), 8 is the compact bounded sampler (geometry_v8), 9 is the
+fragment-mode compact sampler (geometry_v9: independent molecules at a vdW
+separation, v8 elsewhere). Every caller
 (master templates, chain verification, the worker client) goes through this
 module, so an old v7 block keeps its draw and a v8 block gets the compact one.
 """
@@ -11,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import consensus, geometry_v8, geometry_v301
+from . import consensus, geometry_v8, geometry_v9, geometry_v301
 from .template import template_geometry_version
 
 
@@ -25,6 +27,8 @@ def module_for(geom_version) -> Any:
         return geometry_v301
     if gv == consensus.GEOM_VERSION_V8:
         return geometry_v8
+    if gv == consensus.GEOM_VERSION_V9:
+        return geometry_v9
     raise ValueError(f"unsupported geometry version {geom_version!r}")
 
 
@@ -84,8 +88,8 @@ def can_draw(n_atoms: int, dim: int, cfg: dict, geom_version=None) -> bool:
     """Can this composition/size/dim be drawn? (v8 probes chemistry; v7 yes)"""
     gv = (consensus.GEOM_VERSION_V301 if geom_version is None
           else int(geom_version))
-    if gv == consensus.GEOM_VERSION_V8:
-        return geometry_v8.can_draw(int(n_atoms), int(dim), cfg)
+    if gv in (consensus.GEOM_VERSION_V8, consensus.GEOM_VERSION_V9):
+        return module_for(gv).can_draw(int(n_atoms), int(dim), cfg)
     return True
 
 

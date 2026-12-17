@@ -61,7 +61,7 @@ known-first-party = ["dftnet"]
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
-files = ["src/dftnet"]
+files = ["src"]
 # The HTTP layer is checked as well, but its module-level contexts are `Any` on
 # purpose: they are wired once at import and replaced by tests, so a strict type
 # would fight the wiring instead of describing it. Everything else the routes

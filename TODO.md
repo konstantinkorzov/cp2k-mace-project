@@ -218,7 +218,7 @@ consensus, old blocks/chains need no support. Order of work:
 
 ## Next, in order
 
-- [ ] **Compact structure sampler (GEOM_VERSION 8) - ACTIVE.** The v30.1
+- [x] **Compact structure sampler (GEOM_VERSION 8; v9 fragment mode) - DONE.** The v30.1
   scatter sampler draws atoms in a cube scaled by
   `BOND_RANGE[1] * longest_bond * n^(1/3) * BOX_MARGIN * SCATTER_SPREAD`:
   for Cu this gives cells 19-31 Å at n=4-5 (4-5x the grid volume and
@@ -389,18 +389,20 @@ consensus, old blocks/chains need no support. Order of work:
     12x12x9 cell, rc=1 after 4.4 s; the same geometry in 12x12x12 converged
     in 15 steps, E = -17.195493 Ha). The 2D cell stays cubic; shrinking z
     would need another Poisson solver, i.e. a consensus Hamiltonian change.
-  - [ ] vdW / connected-fragment mode for molecular clusters ((H2O)2,
-    (CO2)2): a design task, not in v8 (v8 bytes/hashes are frozen for the
-    live chain). Outline: new `geom_version 9` dispatched by `geometry.py`;
-    build several connected components with the v8 chemistry growth (or
-    monomer templates for H2O/CO2) placed at a vdW separation (0.70 x vdW
-    sum for forbidden pairs, already in `chemistry.py`) with
-    `min_dist = atom_diameter`; 2D/3D; peers add 9 to
-    `TEMPLATE_GEOMETRY_VERSIONS` (8 still accepted), the template hash
-    carries `geom_version 9`, genesis stays 5; config
-    `template_geometry_version = 9`; tests freeze per-version hashes. Needs
-    an owner decision on the protocol version/chain (can be a later geom
-    version in the same chain once every peer accepts 9).
+  - [x] vdW / connected-fragment mode (2026-12-17): `protocol/geometry_v9.py`
+    (GEOM_VERSION 9). For a metal-free molecular composition with n_atoms =
+    units * formula_size, units >= 2 ((H2O)2, (CO2)2, ...) it builds each unit
+    with the v8 molecule draw (own seed) and places the units in the compact
+    ellipsoid at a van der Waals separation (every inter-molecular pair >=
+    0.70 x vdW sum, all atoms inside the domain); a single formula unit,
+    metals and ionic compounds take the v8 path byte-for-byte at the same seed.
+    Protocol: `TEMPLATE_GEOMETRY_VERSIONS = (7, 8, 9)`, dispatcher/header/
+    template hash carry 9, `choose_dim` uses v9 can_draw; `config` default
+    stays 8, 9 is opt-in (`template_geometry_version = 9`) - old v30.1.13
+    peers accept only 7/8, so all nodes must update before issuing 9. Tests:
+    `test/test_geometry_v9.py` 34 checks (two disconnected molecules, vdW
+    separation, determinism, geometry check, fallbacks); docs FORMAT/CONSENSUS
+    en/ru.
 - [x] **Monitoring (2026-12-17):** `/health` (JSON snapshot) and `/metrics`
   (Prometheus text) in `dftnet/master/http/health_routes.py`, loopback-only
   (a proxied loopback request is external, 403). Values: chain height, head
@@ -418,8 +420,15 @@ consensus, old blocks/chains need no support. Order of work:
   drill); `scripts/backup.sh` tars `results/` + `src/config.json` +
   `src/worker.json` (skips `*.tmp`, mode 0600, writes `.sha256`); test
   `test_backup.py` (6 checks).
-- [ ] **Blob retention/replication:** policy for recent state files, exchange
-  "I do not have blob X" with peers, metric "blocks without a blob".
+- [x] **Blob retention/replication (2026-12-17):** referenced state files
+  are never GC'd; unreferenced ones are deleted after `BLOB_PENDING_SEC` (60 s)
+  / `BLOB_ORPHAN_SEC` (1800 s), `BLOBS_MAX_BYTES` (64 GiB) is a soft budget.
+  `blobs.fetch_blob` now asks the next configured peer when the block's peer
+  answers 404 ("I do not have blob X"); every download still matches the
+  sha256 from the header. `/health` and `/metrics` expose `blocks_without_blob`
+  / `cp2k_blocks_without_blob` (referenced state paths missing on disk; the
+  lazy verifier re-queues them). Doc: RUNBOOK section 3; test
+  `test_blob_ops.py` (7 checks).
 - [x] **Durability (2026-12-17):** `dftnet/core/durable.py` (`atomic_replace`
   fsyncs the temp file, `os.replace`, fsyncs the destination directory) used
   instead of bare `os.replace` in 23 write sites: blocks, genesis, dft status,
@@ -428,12 +437,21 @@ consensus, old blocks/chains need no support. Order of work:
   outbox. Test `test_durable.py` (4 checks). Still open: backup of the template
   queue on corrupt JSON (the queue quarantine already moves a broken file
   aside).
-- [ ] **CI on the production image:** run `check_project` on the pinned CP2K
-  image (digest), include a cross-build acceptance check; `pip-audit` over hashed
-  locks.
-- [ ] **Typing ratchet:** widen mypy from `src/dftnet` to the whole `src/`.
-- [ ] **Docker hygiene:** pin the image by digest; verify restart policy and log
-  rotation on the live host.
+- [x] **CI on the production image (2026-12-17):** `production-image` job in
+  `.github/workflows/ci.yml` (pushes/manual) builds the Dockerfile (CP2K base
+  pinned by digest) and runs the full `check_project` with CP2K inside;
+  `scripts/cross_build_check.sh` computes the H2O n=3 v8 case on one build and
+  runs the master 3-step acceptance on another, requiring |dE| <= 0.02 eV
+  (checked locally 2024.3 <-> 2026.2; MEASUREMENTS section 13); `pip-audit`
+  over hashed locks stays in the offline job.
+- [x] **Typing ratchet (2026-12-17):** `test/test_types.py` and
+  `[tool.mypy] files` now cover the whole `src/` (entry points included);
+  11 top-level errors fixed (None password/key guards, typed `CLIENT` /
+  `PAYOUT_SIGNER`, `Request`/`PUSH` annotations), count 51 <= 55 unchanged.
+- [ ] **Docker hygiene:** the CP2K base image is pinned by digest in the
+  Dockerfile and RUNBOOK section 2 requires `--restart unless-stopped` and log
+  rotation; verify both on the live host (the local dev containers show
+  restart=no, log=local).
 - [ ] **Challenge/slashing:** parked design in `doc/en|ru/CHALLENGE.md`; not in the
   current protocol.
 

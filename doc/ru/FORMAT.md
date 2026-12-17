@@ -72,7 +72,7 @@ template_seed = int( sha256( "cp2k-template-seed-v1\0" + байты template_has
 (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`), и его `template_hash` обязан совпадать с полем заголовка.
 В форке v30.2 один формат шаблона (`version: 3`): в теле и хеше всегда
-присутствуют `geom_version` (7 или 8) и полный профиль `cp2k_params`; старые
+присутствуют `geom_version` (7, 8 или 9) и полный профиль `cp2k_params`; старые
 форматы v1/v2 и старые цепи не поддерживаются. Консенсус принимает любой
 профиль, проходящий `consensus.profile_valid` (функционал PBE-D3(BJ),
 базис/потенциал, формула ячейки и D3 фиксированы; cutoff >= 400,
@@ -96,7 +96,8 @@ WFN `n_occ + added_mos` на спин). У SMEAR полная энергия CP2
 заголовка. Draw:
 `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)`, виды
 атомов — из состава; координаты канонизируются до 1e-3 Å. Генератор
-выбирается по `geom_version` заголовка (7 -> geometry_v301, 8 -> geometry_v8).
+выбирается по `geom_version` заголовка (7 -> geometry_v301, 8 -> geometry_v8,
+9 -> geometry_v9).
 `base` действителен, пока это один из последних `TEMPLATE_WINDOW_BLOCKS` (10)
 блоков.
 
@@ -283,8 +284,8 @@ python3 -m dftnet.chain results/Cu --install-snapshot utxo-002500.json [--trust]
   `GENESIS_NONCE`/`GENESIS_TIME`, без DFT, состояния и coinbase;
   `geom_version` = 5.
 - Каждый блок с seq 2 — шаблонный: в заголовок добавляются `template_hash`,
-  `base`, `worker_address`; `geom_version` = 7 или 8 (шаблонный блок с другим
-  значением отклоняется). 7 — scatter-сэмплер v30.1 (`geometry_v301`): кластер
+  `base`, `worker_address`; `geom_version` = 7, 8 или 9 (шаблонный блок с
+  другим значением отклоняется). 7 — scatter-сэмплер v30.1 (`geometry_v301`): кластер
   выращивается из seed шаблона по ковалентным радиусам с учётом видов; у
   гомоядерных кластеров длины связей дрожат (первая ±3 %, две связи к двум
   связанным хостам — на 3–7 % от расстояния хост–хост), поэтому гомоядерный
@@ -302,7 +303,13 @@ python3 -m dftnet.chain results/Cu --install-snapshot utxo-002500.json [--trust]
   заголовке выводится из
   draw (`draw_diameter`). Узел выдаёт генератор из
   `template_geometry_version` в config.json (по умолчанию 8 — решение форка
-  v30.2 от 2026-12-17; 7 остаётся принимаемым для v7-блоков).
+  v30.2 от 2026-12-17; 7 остаётся принимаемым для v7-блоков; 9 — opt-in).
+  9 — фрагментный компактный сэмплер (`geometry_v9`): для многоединичного
+  молекулярного состава ((H2O)2, (CO2)2, ...) строит независимые молекулы v8
+  и размещает их в компактном эллипсоиде на ван-дер-ваальсовой дистанции
+  (каждая межмолекулярная пара >= 0.70 x суммы vdW); одна формульная единица,
+  металлы и ионные соединения рисуются ровно как v8. Узел выдаёт 9 только с
+  `template_geometry_version = 9`, и все пиры должны принимать 9.
 - `cp2k_build` входит в `block_id` (метка воспроизводимости), но
   `verify_chain` не требует одной сборки: решают физические допуски.
 - Профиль CP2K — **PBE-D3(BJ)**: `cp2k_params` несёт `dftd3: true`,

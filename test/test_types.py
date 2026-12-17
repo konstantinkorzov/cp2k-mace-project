@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Type ratchet: mypy error count may only go down.
 
-Running mypy over the whole package fails on 60-70 pre-existing errors (mostly
-int(...)/float(...) on untyped dict values). Failing CI on them would mean the
+Running mypy over src/ (the dftnet package plus the entry points) still has
+pre-existing errors (mostly int(...)/float(...) on untyped dict values). Failing CI on them would mean the
 check is ignored. Instead the count is recorded in test/types_baseline.json and
 this test fails when it grows; after a typing commit lower it with --update.
 
@@ -21,10 +21,10 @@ BASE = os.path.join(ROOT, "test", "types_baseline.json")
 
 
 def count_errors() -> tuple[int, int, str]:
-    """(errors, files, last line) from mypy run over src/dftnet."""
+    """(errors, files, last line) from mypy run over src/."""
     try:
         proc = subprocess.run(
-            [sys.executable, "-m", "mypy", "src/dftnet"],
+            [sys.executable, "-m", "mypy", "src"],
             cwd=ROOT, capture_output=True, text=True, timeout=600)
     except FileNotFoundError:
         return -1, -1, "mypy is not installed: pip install mypy"

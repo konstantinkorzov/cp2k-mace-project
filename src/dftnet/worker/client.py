@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+from typing import Any, Callable
 
 import requests
 
@@ -24,14 +25,14 @@ from ..protocol.tx import policy_addresses, policy_pays_alone
 RETRY_DELAY = 5  # seconds between connection attempts to the server
 
 # Encrypted master client. None - plain requests (offline tests).
-CLIENT = None
+CLIENT: Any = None
 
 # Pool-style payout: the worker starts with a reward ADDRESS and no wallet. The
 # registration nonce is then signed with the worker's own NODE key (the same
 # identity the transport uses), and the address is only a claim: the master pays
 # it, so a wrong address costs the worker, not the master. `None` means the
 # legacy wallet path (proof that the worker holds the address keys).
-PAYOUT_SIGNER = None
+PAYOUT_SIGNER: Callable[[bytes], bytes] | None = None
 SIGN_PREFIX = b"cp2k-mace-register:"
 
 
@@ -92,7 +93,8 @@ def _register_once(reg_url: str, name: str, pubkey_hash: str, public_key: str,
     itself is public (/queue-status), tasks are not issued by it.
     Returns {"worker_id", "session", ...} or None.
     """
-    payload = {"name": name, "pubkey_hash": pubkey_hash, "public_key": public_key}
+    payload: dict[str, Any] = {"name": name, "pubkey_hash": pubkey_hash,
+                               "public_key": public_key}
     http = _http()
     if wallet is not None:
         # the one-time nonce also goes through the encrypted channel (it is the proof)

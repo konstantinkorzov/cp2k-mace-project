@@ -299,6 +299,7 @@ def step_offline_tests():
                           ("test_geometry_v8.py", 60),
                           ("test_geometry_v8_dispatch.py", 120),
                           ("test_geometry_v8_chemistry.py", 120),
+                          ("test_geometry_v9.py", 120),
                           ("test_lazy_parallel.py", 120),
                           ("test_mace_selection.py", 60),
                           ("test_self_address.py", 60),
@@ -316,7 +317,8 @@ def step_offline_tests():
                           ("test_locks.py", 60),
                           ("test_health_metrics.py", 60),
                           ("test_durable.py", 60),
-                          ("test_backup.py", 60)):
+                          ("test_backup.py", 60),
+                          ("test_blob_ops.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")

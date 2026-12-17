@@ -74,7 +74,7 @@ besides the common fields it carries `template_hash`, `base` and
 body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`, `geom_version`, `cp2k_params`) and its `template_hash` must
 equal the header field. In the v30.2 fork there is ONE template format
-(`version: 3`): `geom_version` (7 or 8) and the complete `cp2k_params` profile
+(`version: 3`): `geom_version` (7, 8 or 9) and the complete `cp2k_params` profile
 are inside the template body and hash. Old v1/v2 template formats and old
 chains are not supported.
 
@@ -103,7 +103,7 @@ draw is
 `geometry = Generate(template_seed(template_hash), n_atoms, dim, cfg)` with
 the species from the composition; coordinates are canonicalised to 1e-3 A. The
 generator is selected by the header's `geom_version` (7 -> geometry_v301,
-8 -> geometry_v8). A base is valid while it is one of the last
+8 -> geometry_v8, 9 -> geometry_v9). A base is valid while it is one of the last
 `TEMPLATE_WINDOW_BLOCKS` (10) blocks.
 
 The transaction body carries `version` and `forkid` (the
@@ -293,8 +293,8 @@ validate.
 - Block 1 is the consensus genesis: plain header, fixed `GENESIS_NONCE`/
   `GENESIS_TIME`, no DFT, no state file and no coinbase; its `geom_version` is 5.
 - Every block from seq 2 is a template block: the header adds `template_hash`,
-  `base`, `worker_address`; `geom_version` is 7 or 8 (a template block with any
-  other value is refused). 7 is the v30.1 scatter sampler (`geometry_v301`):
+  `base`, `worker_address`; `geom_version` is 7, 8 or 9 (a template block with
+  any other value is refused). 7 is the v30.1 scatter sampler (`geometry_v301`):
   the cluster is grown from the template seed with covalent radii and
   species-aware hosts; bond lengths of homonuclear clusters are jittered (first
   bond ±3 %, two bonds to two bonded hosts 3-7 % from the host-host distance)
@@ -311,7 +311,13 @@ validate.
   10⁻³ Å by truncation; the header
   `atom_diameter` is derived from the draw (`draw_diameter`). A node issues the
   generator set by `template_geometry_version` in config.json (default 8 since
-  the v30.2 fork decision, 2026-12-17; 7 remains accepted for v7 blocks).
+  the v30.2 fork decision, 2026-12-17; 7 remains accepted for v7 blocks;
+  9 is opt-in). 9 is the fragment-mode compact sampler (`geometry_v9`): for a
+  multi-unit molecular composition ((H2O)2, (CO2)2, ...) it builds independent
+  v8 molecules and places them in the compact ellipsoid at a van der Waals
+  separation (every inter-molecular pair >= 0.70 x vdW sum); a single formula
+  unit, metals and ionic compounds draw exactly as v8. A node issues 9 only
+  with `template_geometry_version = 9`, and every peer must accept 9.
 - `cp2k_build` is part of `block_id` (a reproducibility label), but
   `verify_chain` does not require a single build: physical tolerances decide.
 - The CP2K profile is **PBE-D3(BJ)**: `cp2k_params` carries `dftd3: true`,

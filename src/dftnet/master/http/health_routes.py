@@ -146,6 +146,14 @@ def snapshot() -> dict:
     except Exception:  # noqa: BLE001
         template = dict(EMPTY_QUEUE)
 
+    blocks_without_blob: int | None = None
+    try:
+        from .. import blobs as blobs_mod
+        blocks_without_blob = blobs_mod.missing_used(
+            blobs_mod.app_blobs(), ctx.chain.blobs_dir(out_dir))
+    except Exception:  # noqa: BLE001
+        blocks_without_blob = None
+
     free_bytes: int | None = None
     total_bytes: int | None = None
     try:
@@ -181,6 +189,7 @@ def snapshot() -> dict:
         "peers_healthy": peers_healthy,
         "peer_max_height": peer_max,
         "template": template,
+        "blocks_without_blob": blocks_without_blob,
         "disk_free_bytes": free_bytes,
         "disk_total_bytes": total_bytes,
         "alerts": alerts,
@@ -241,6 +250,9 @@ def metrics(request: Request) -> PlainTextResponse:
     lines += _metric("cp2k_template_verifying",
                      "Template results being verified by CP2K now.",
                      tpl_stats.get("verifying", 0))
+    lines += _metric("cp2k_blocks_without_blob",
+                     "Referenced state files missing on disk.",
+                     snap.get("blocks_without_blob"))
     lines += _metric("cp2k_disk_free_bytes", "Free bytes in the results dir.",
                      snap.get("disk_free_bytes"))
     lines += _metric("cp2k_disk_total_bytes", "Total bytes in the results dir.",
