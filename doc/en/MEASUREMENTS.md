@@ -323,7 +323,7 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
 |---|---|---|---|---|---|---|---|---|---|
 | MgO | 8 | 13.5 | 1 | ot_diis_full | 9 | -317.089246 | -1078.554737 | 0.059 | 1121.8 |
 | NaCl | 8 | 16.0 | 1 | ot_diis_full | 20 | -251.414274 | -855.166357 | 0.416 | 785.5 |
-| CuO | 4 | 12.0 | 3 | baseline (stalled) | >129 | -127.98772 (drifting) | - | - | ~700, stopped |
+| CuO | 4 | 12.0 | 3 | ot_diis_full | 31 | -127.990268 | -870.698148 | 0.261 | 1492.8 |
 
 - **MgO n=8**: baseline OT DIIS was projected to miss the 1800 s deadline and
   cancelled at 984 s; `ot_diis_full` (FULL_ALL) converged in 9 steps / 137 s
@@ -332,15 +332,16 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
 - **NaCl n=8**: baseline cancelled at 450 s; `ot_diis_full` converged in 20
   steps / 336 s, the local 3-step check passed. Energy in eV -6841.330857,
   gap 0.416 eV.
-- **CuO n=4** (mult 3, two CuO units): baseline OT DIIS stalls at a residual
-  plateau ~6.2e-5 with the energy still drifting ~8e-7 Ha/step (~130 steps,
-  ~700 s) - the same open-shell integer-OT floor as the stretched CuO n=2
-  (section 11), now on a 4-atom cluster. The run was stopped there; a full
-  2700 s ladder run (FULL_ALL / smear_finalize) was not completed. This is a
-  physics/solver item for the CuO family, not a v8 geometry artifact (the
-  geometry has normal Cu-O bonds).
-- Al2O3 n=10 and Fe2O3 n=10 were not run (CuO stall above; Fe family parked
-  by the owner's decision, see TODO item 3).
+- **CuO n=4** (mult 3, two CuO units): with the full 2700 s production
+  deadline the ladder converges. Baseline OT DIIS stalls at residual ~6-7e-5
+  with a slow energy drift (a 1800 s run was stopped there at ~700 s), is
+  cancelled by the projection at 1278.5 s, and `ot_diis_full` (FULL_ALL)
+  converges in 31 steps / 214.3 s: E = -127.990268 Ha (-3482.792592 eV,
+  -870.698148 eV/atom), gap 0.2613 eV, MagMom 2.0 uB; the local 3-step check
+  passed. Total 1492.8 s. This is the same open-shell integer-OT floor as
+  CuO n=2 (section 11), passed by the FULL_ALL rung when the deadline allows.
+- Al2O3 n=10 and Fe2O3 n=10 were not run (Fe family parked by the owner's
+  decision, see TODO item 3).
 
 ### 13. Cross-build acceptance: CP2K 2024.3 -> 2026.2 (2026-12-17)
 

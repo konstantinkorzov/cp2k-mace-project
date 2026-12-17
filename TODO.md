@@ -194,11 +194,14 @@ consensus, old blocks/chains need no support. Order of work:
    MEASUREMENTS section 12): MgO n=8 converged (baseline cancelled at 984 s;
    ot_diis_full 9 steps/137 s, E = -317.089246 Ha, gap 0.059 eV) and NaCl n=8
    converged (baseline cancelled at 450 s; ot_diis_full 20 steps/336 s,
-   E = -251.414274 Ha, gap 0.416 eV); CuO n=4 (mult 3) stalls in baseline OT
-   at residual ~6.2e-5 with a slow energy drift (stopped at ~130 steps /
-   ~700 s) - the same open-shell floor as CuO n=2; Al2O3 n=10 and Fe2O3 n=10
-   were not run. Open: CuO n>=4 solver (FULL_ALL/smear_finalize on the 2700 s
-   deadline or a mixer/gap fix).
+   E = -251.414274 Ha, gap 0.416 eV); CuO n=4 (mult 3) converged with the
+   full 2700 s deadline: baseline cancelled at 1278.5 s -> ot_diis_full 31
+   steps/214.3 s, E = -127.990268 Ha (-3482.792592 eV), gap 0.2613 eV,
+   MagMom 2.0 uB, local 3-step check passed, 1492.8 s total. (A shorter
+   1800 s run stopped in baseline at ~700 s, residual ~6.2e-5: the open-shell
+   floor is passed by FULL_ALL when the production deadline is available.)
+   Al2O3 n=10 and Fe2O3 n=10 were not run. Open: Fe family solver
+   (SMEAR/mixer) and larger sizes.
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 
