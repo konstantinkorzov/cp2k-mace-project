@@ -17,6 +17,7 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 from dftnet.protocol import geometry  # noqa: E402
 from dftnet.worker import cp2k_input as ci  # noqa: E402
 from dftnet.worker import (
+    cp2k_log,  # noqa: E402
     cp2k_verify,  # noqa: E402
     scf_canary,  # noqa: E402
 )
@@ -370,7 +371,7 @@ def main():
               and checks[0].get("scf_solver") == "OT", checks[:1])
         check("the stall watch is reset between rungs", logger.resets == 1)
         check("each rung gets its deadline phase",
-              logger.phases[:2] == [0.6, 0.85], logger.phases)
+              logger.phases[:2] == [0.45, 0.85], logger.phases)
         lrows = [json.loads(x) for x in
                  open(rcfg["scf_stats_file"], encoding="utf-8") if x.strip()]
         check("both attempts and the final result are recorded",
@@ -548,6 +549,19 @@ def main():
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    print("--- WAVELET cell-boundary warning ---")
+    warn_log = os.path.join(tmp, "boundary.out")
+    with open(warn_log, "w", encoding="utf-8") as f:
+        f.write("*** WARNING in pw/ps_wavelet_methods.F:238 :: Density non-zero on the ***\n")
+        f.write("*** edges of the unit cell: wrong results in WAVELET solver ***\n")
+    clean_log = os.path.join(tmp, "clean.out")
+    with open(clean_log, "w", encoding="utf-8") as f:
+        f.write("Efficient solution of Poisson's equation with free boundary conditions.\n")
+    check("the WAVELET boundary warning is detected",
+          cp2k_log.wavelet_boundary_warning(warn_log) is True
+          and cp2k_log.wavelet_boundary_warning(clean_log) is False
+          and cp2k_log.wavelet_boundary_warning(os.path.join(tmp, "missing")) is False)
 
     print("--- restart verification limit ---")
     check("OT keeps the 3-step restart check",

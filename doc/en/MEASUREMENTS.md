@@ -454,7 +454,58 @@ step) and therefore was not measuring the production sampler.
   check passed. This is a 900 s deadline artifact, not a v8 failure: the
   production 2700 s deadline has phase caps 1620/2295 s and patient rungs
   use the full deadline (Fe2O3 n=5 and CuO n=4 converged this way).
-- Decision: no rung or budget change for the production 2700 s deadline;
-  900 s quick is a stress view (two cases are close to the phase caps).
-  Canary quick result: 4/5 ok; the remaining known failure is Fe3.
+- Initially no rung change; later 2026-12-17 the baseline phase was
+  lowered 0.60 -> 0.45 (section 16) for the large-system closures. The quick
+  canary results above stay valid: Cu4 baseline (361 s) fits the new 405 s
+  phase, and the other cancellations happen earlier. 900 s quick is a stress
+  view (two cases are close to the phase caps). Canary quick: 4/5 ok; Fe3
+  later closed on the production 2700 s deadline (section 16).
+
+### 16. Closing Fe3 n=3, Al2O3 n=10 and Fe2O3 n=10; WAVELET boundary guard
+(2026-12-17, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP, geom v8, nonce 8, dim 3)
+
+All three systems now converge under the consensus profile and pass the
+3-step master-style verification with the default profile (1 SCF step), with
+no `Density non-zero on the edges of the unit cell` warning:
+
+| system | n | mult | final path | SCF steps | E, Ha | E/atom, eV | gap, eV | MagMom, uB | wall |
+|---|---|---|---|---|---|---|---|---|---|
+| Fe3 | 3 | 13 | FULL_ALL | 152 + 49 restart | -370.255681 | -3358.390083 | 0.311 | 12 | ~1500 s |
+| Al2O3 | 10 | 1 | baseline prefix + FULL_ALL | 79 + 27 | -104.207820 | -283.563922 | 0.173 | 0 | ~893 s |
+| Fe2O3 | 10 | 21 | FULL_ALL | 110 + 41 restart | -589.923101 | -1605.262522 | 0.429 | 20 | ~1650 s |
+
+- **Fe3** (E = -10075.170250 eV): the earlier 900 s canary failed only by
+  deadline; on the production budget FULL_ALL from the atomic guess reaches
+  residual 6.1e-5 at step 152 (~1080 s) and converges after 49 more steps
+  from the saved WFN (restart of DIIS history; energy lowers by ~0.9 mHa to
+  -370.25568084 Ha). The WFN passes the default-profile 3-step check in
+  1 step (last residual 8.8e-6).
+- **Al2O3 n=10**: the baseline prefix reached step 79 / 660 s at residual
+  2.55e-4, E = -104.202588 Ha (projection 1002 s); FULL_ALL from that WFN
+  converged in 27 steps / 233 s to -104.20782032 Ha (verified in 1 step,
+  last residual 7.3e-6, gap 0.1728 eV, MagMom 0). The earlier FULL_ALL from
+  the atomic guess diverged at step 56 (divergence guard) - the baseline
+  WFN is the useful starting density.
+- **Fe2O3 n=10** (E = -16052.625221 eV): FULL_ALL from the atomic guess
+  reached residual 4.8e-5 at step 110 (~1200 s); after a WFN restart it
+  converged in 41 more steps to -589.92310133 Ha (verified in 1 step, last
+  residual 9.45e-6, gap 0.4287 eV, MagMom 20.0 uB, WFN 100 columns =
+  60 alpha + 40 beta). The production worker needs FULL_ALL to start early
+  enough: the baseline phase was lowered from 0.60 to 0.45 of the deadline
+  so FULL_ALL gets ~1485 s of the 2700 s budget; the baseline cannot close
+  this system and the old 60% share would leave too little.
+- **Cell/vacuum boundary**: `resolve_cell_size` keeps `box_padding >= 4 A`
+  and `min_cell_size >= 12 A` (padding grows with 0.2 * diameter). For the
+  dim2/3 nonce 1/8 draws of these systems the cell is 12.0-14.5 A with
+  4.00-4.21 A padding; dim2 draws are exactly planar (`zspan = 0`) and keep
+  the same ~4 A padding. A deliberately tiny H2O cell (4 A) reproduces
+  CP2K's warning `Density non-zero on the edges of the unit cell: wrong
+  results in WAVELET solver` even though CP2K exits 0. The new
+  `cp2k_log.wavelet_boundary_warning` detects it; `cp2k_run` and
+  `cp2k_verify` reject such a state (worker and master/peers), and the test
+  suite covers it. None of the production/canary/SMEAR logs has the warning
+  (scanned all `.out` files).
+- The closures above are one seed each (nonce 8, dim3). Systematic 2D/3D
+  seed sweeps for these systems and a vacuum-convergence check at cell + 2 A
+  remain the next physics validation steps.
 

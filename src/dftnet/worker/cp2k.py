@@ -63,6 +63,7 @@ from .cp2k_log import (  # noqa: F401 - re-exported for workers and tests
     parse_magnetic_moment,
     parse_scf_status,
     read_forces,
+    wavelet_boundary_warning,
 )
 from .cp2k_run import (  # noqa: F401 - re-exported for workers and tests
     CP2K_BUILD_CPU,
@@ -325,6 +326,12 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
         for fx, fy, fz in forces
     ]
 
+    if wavelet_boundary_warning(out_path):
+        _write_fail_cache(fail_json, 0)
+        return {"error": True, "rc": 0, "is_cp2k_error": True,
+                "boundary_warning": True,
+                "message": "CP2K WAVELET: density non-zero at the cell boundary; "
+                           "increase the cell/vacuum"}
     scf = parse_scf_status(out_path)
 
     result = {

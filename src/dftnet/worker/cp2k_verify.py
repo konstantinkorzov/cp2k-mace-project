@@ -35,6 +35,7 @@ from .cp2k_log import (
     parse_magnetic_moment,
     parse_scf_status,
     read_forces,
+    wavelet_boundary_warning,
 )
 from .cp2k_run import (
     _emit,
@@ -159,6 +160,12 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
             "log_path": out,
             "elapsed": elapsed,
         }
+
+        if wavelet_boundary_warning(out):
+            res["boundary_warning"] = True
+            res["reason"] = ("CP2K WAVELET: density non-zero at the unit-cell "
+                             "edge (wrong results); increase the cell/vacuum")
+            return res
 
         if rc < 0:
             # Killed by a signal (OOM killer and the like): the machine failed,

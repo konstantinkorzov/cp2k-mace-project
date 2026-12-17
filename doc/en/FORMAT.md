@@ -87,7 +87,11 @@ are bounded/whitelisted. An optional final SMEAR solver is part of the same
 profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..300 K),
 `mix_method` (one of the CP2K enum values), `mix_alpha` (0..1), `added_mos`
 (1..64), plus `mix_beta` for Kerker/Broyden/Pulay and `mix_nbroyden` for
-Broyden/Pulay; no mixed OT/SMEAR key sets. The renderer keeps the integer
+Broyden/Pulay; no mixed OT/SMEAR key sets. The cell formula keeps at least
+`box_padding` (4 A) and `min_cell_size` (12 A); CP2K's WAVELET warning that
+the density is non-zero on the cell edge (wrong results) is rejected by the
+worker and by master/peer verification (`wavelet_boundary_warning`).
+The renderer keeps the integer
 per-spin electron counts (`FIXED_MAGNETIC_MOMENT -1`, from MULTIPLICITY) and
 the master/peers verify a SMEAR WFN with exactly the same profile (6 restart
 steps for SMEAR; 3 for OT,

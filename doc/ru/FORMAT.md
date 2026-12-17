@@ -82,7 +82,11 @@ rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2
 `scf_solver: "SMEAR"` требует `smear_temperature` (0..300 K), `mix_method`
 (значение из enum CP2K), `mix_alpha` (0..1), `added_mos` (1..64), плюс
 `mix_beta` для Kerker/Broyden/Pulay и `mix_nbroyden` для Broyden/Pulay;
-смешивать ключи OT и SMEAR нельзя. Рендерер сохраняет целые числа
+смешивать ключи OT и SMEAR нельзя. Формула ячейки держит минимум
+`box_padding` (4 A) и `min_cell_size` (12 A); предупреждение CP2K WAVELET
+о ненулевой плотности на границе ячейки (неверный результат) отвергается
+воркером и проверкой мастера/пиров (`wavelet_boundary_warning`).
+Рендерер сохраняет целые числа
 электронов каждого спина (`FIXED_MAGNETIC_MOMENT -1`, из MULTIPLICITY), а
 мастер и пиры проверяют SMEAR-WFN ровно тем же профилем (6 шагов рестарта
 для SMEAR; 3 для OT, колонки

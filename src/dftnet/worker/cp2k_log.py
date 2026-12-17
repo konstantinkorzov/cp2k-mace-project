@@ -288,6 +288,31 @@ def parse_scf_status(log_path: str) -> dict:
     return out
 
 
+WAVELET_BOUNDARY_MARKERS = (
+    "Density non-zero on the",
+    "edges of the unit cell: wrong results in WAVELET solver",
+)
+
+
+def wavelet_boundary_warning(log_path: str) -> bool:
+    """Did CP2K warn that the density does not vanish on the cell edge?
+
+    With PERIODIC NONE + WAVELET a non-zero density at the cell boundary
+    makes the Poisson solver produce wrong results.  CP2K 2024.3/2026.2
+    print this warning on two lines and still exit 0, so the worker and
+    the master verification must reject such a state instead of writing a
+    block with a wrong energy.
+    """
+    if not log_path or not os.path.exists(log_path):
+        return False
+    try:
+        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+            return any(m in line for line in f
+                       for m in WAVELET_BOUNDARY_MARKERS)
+    except OSError:
+        return False
+
+
 def check_restart_reading(log_path: str, wfn_name: str = "") -> dict:
     """
     Checks that CP2K REALLY read the submitted restart and did not fall back

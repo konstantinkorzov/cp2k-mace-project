@@ -93,9 +93,28 @@ consensus, old blocks/chains need no support. Order of work:
      16/347 s; MgO2 ot_cg_full 15/755 s after baseline missed the 60% phase
      cap by 5 s); Fe3 failed by the 900 s deadline (baseline 248 s,
      ot_diis_full projected 1053 s cancelled at 414 s, smear_finalize
-     projected 944 s). Decision: no rung/budget change for the production
-     2700 s deadline; 900 s quick is a stress view. All nodes must
+     projected 944 s). Initially no rung change; later baseline phase
+     0.60 -> 0.45 (below). 900 s quick is a stress view. All nodes must
      update together for SMEAR blocks verified with the 6-step limit.
+   - [x] Large-system closures and WAVELET boundary guard (2026-12-17,
+     cp2k-mace-cpu-312, nonce 8 dim3): Fe3 n=3 (mult 13) closed with
+     FULL_ALL: 152 steps to residual 6.1e-5 + 49 steps after WFN restart,
+     ~1500 s, E = -370.255681 Ha (-10075.17025 eV), gap 0.311 eV,
+     MagMom 12 uB; default-profile 3-step check passed in 1 step.
+     Al2O3 n=10 closed: baseline 660 s prefix (residual 2.55e-4) -> FULL_ALL
+     27 steps/233 s, total ~893 s, E = -104.207820 Ha (-2835.639223 eV,
+     -283.563922 eV/atom), gap 0.173 eV, MagMom 0; verified in 1 step.
+     Fe2O3 n=10 (mult 21) closed with FULL_ALL: 110 steps + 41 steps after
+     restart, ~1650 s, E = -589.923101 Ha (-16052.625221 eV,
+     -1605.262522 eV/atom), gap 0.429 eV, MagMom 20 uB; verified in 1 step.
+     Baseline phase lowered 0.60 -> 0.45 of the deadline so FULL_ALL gets
+     enough time on these systems (quick canary results unchanged). Cell
+     rule keeps padding >= 4 A (dim2/3 cells 12-14.5 A, pad 4.00-4.21 A);
+     tiny-cell probe reproduced CP2K "Density non-zero on the edges of the
+     unit cell: wrong results in WAVELET solver"; `wavelet_boundary_warning`
+     now rejects it in cp2k_run and cp2k_verify; no production log had it.
+     These are single-seed dim3 closures; a systematic 2D/3D seed sweep and
+     vacuum check at cell + 2 A remain open.
    - [x] Owner decisions 2026-12-17: `template_geometry_version = 8` is the
      fork default (config.json, config_load, template_service; 7 stays
      accepted for v7 blocks) and `smear_temperature` is capped at 300 K.
@@ -218,15 +237,12 @@ consensus, old blocks/chains need no support. Order of work:
    with the patient ladder: baseline cancelled at 1332.5 s -> ot_diis_full
    33 steps/194.5 s, E = -294.744408 Ha, gap 0.273 eV, MagMom 10.0 uB,
    1510.8 s total (4 OMP, 2700 s deadline; MEASUREMENTS section 12). Fe3
-   (mult 13) remains parked: the owner stopped the 6-thread matrix, and the
-   OT FULL_ALL rung was slow (conv 4.5e-4 at step 40 with shared 3 OMP);
-   the SMEAR profile is now usable in the worker, but Fe3 still needs a
-   solver/budget decision. v8 geometry sanity check
+   n=3 closed 2026-12-17 on the full budget (FULL_ALL; see item 2 and
+   MEASUREMENTS section 16). v8 geometry sanity check
    (2026-12-17, no CP2K): Fe3 is a triangle with Fe-Fe 2.65/2.65/2.92 A,
    Fe2O3 n=5 has Fe-O 2.17-2.30 A; MgO n=8 1.97-2.08 A, NaCl n=8 2.43-2.69 A,
    CuO n=4 1.86/2.12 A, Al2O3 n=10 1.83-2.30 A - all connected with sensible
-   coordination. Fe3 stays parked until a solver/budget decision (the SMEAR
-   machinery exists now, see item 2). Larger v8 systems (2026-12-17, 1800 s deadline,
+   coordination. Larger v8 systems (2026-12-17, 1800 s deadline,
    MEASUREMENTS section 12): MgO n=8 converged (baseline cancelled at 984 s;
    ot_diis_full 9 steps/137 s, E = -317.089246 Ha, gap 0.059 eV) and NaCl n=8
    converged (baseline cancelled at 450 s; ot_diis_full 20 steps/336 s,
@@ -236,13 +252,11 @@ consensus, old blocks/chains need no support. Order of work:
    MagMom 2.0 uB, local 3-step check passed, 1492.8 s total. (A shorter
    1800 s run stopped in baseline at ~700 s, residual ~6.2e-5: the open-shell
    floor is passed by FULL_ALL when the production deadline is available.)
-   Al2O3 n=10 was attempted 2026-12-17 (nonce 8, 6 OMP, production
-   profile) and did not close: baseline reached step 79 / 660 s at residual
-   2.55e-4, E = -104.202588 Ha (projection 1002 s; stopped manually to try
-   FULL_ALL), and FULL_ALL from the atomic guess diverged at step 56 / 474 s
-   (worker divergence guard). Fe2O3 n=10 was not run. Open: Al2O3 n=10
-   (full baseline 2700 s or SMEAR), Fe2O3 n=10, and the Fe3 solver/budget
-   decision.
+   Al2O3 n=10 and Fe2O3 n=10 closed 2026-12-17 (nonce 8, dim3; MEASUREMENTS
+   section 16): Al2O3 baseline 660 s -> FULL_ALL 27 steps/233 s,
+   E = -104.207820 Ha; Fe2O3 n=10 FULL_ALL 110+41 steps, E = -589.923101 Ha.
+   Open: systematic 2D/3D seed sweep for Fe3/Al2O3 n=10/Fe2O3 n=10, vacuum
+   convergence at cell + 2 A, and the deploy.
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 

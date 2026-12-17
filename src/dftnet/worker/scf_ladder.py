@@ -56,7 +56,11 @@ SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
 # by step 16 against 3.4e-3 for the consensus FULL_SINGLE_INVERSE (same state,
 # energy -63.96325 Ha).
 LADDER_STEPS: tuple[dict, ...] = (
-    {"name": "baseline", "overrides": {}, "phase": 0.60},
+    # 45%: the old 60% share wasted too much of a 2700 s budget on large
+    # open-shell/oxide systems that baseline cannot close (Fe2O3 n=5, CuO n=4,
+    # Al2O3 n=10), leaving FULL_ALL too little time; the quick canary (900 s)
+    # results stay the same at 0.45.
+    {"name": "baseline", "overrides": {}, "phase": 0.45},
     # FULL_ALL is the best fallback for open-shell/metal systems: it may use
     # the rest of the FULL deadline if its own projection fits (2350 s was
     # killed at the 85% phase cap for Fe2O3 just before convergence).
