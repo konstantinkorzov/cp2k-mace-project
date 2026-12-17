@@ -68,9 +68,17 @@ consensus, old blocks/chains need no support. Order of work:
    - [x] Owner decisions 2026-12-17: `template_geometry_version = 8` is the
      fork default (config.json, config_load, template_service; 7 stays
      accepted for v7 blocks) and `smear_temperature` is capped at 300 K.
-   - [ ] Remaining fork work: archive the old `results/<system>` chain and
-     start the new genesis; check `src/config.json` cp2k_profile entry/panel
-     help; deploy.
+   - [x] Local fork start (2026-12-17): old chain archived to
+     `results/archive/Cu-v30.1-2026-12-17` (38 blocks, eps 1e-6, geom 7) and
+     the old worker outbox to `results/archive/templates-v30.1-2026-12-17`;
+     `cp2k_profile` entry added to `src/config.json` (the consensus default,
+     `profile_valid` == []) with a panel label; new genesis seeded:
+     `d506ac21530c7eae456d15f1840f134a7692ef569790d21bbdac550fed57071b`
+     (eps 1e-5, PROTOCOL_VERSION v30.2, geom 8 for new templates), chain
+     integrity ok (1 block).
+   - [ ] Deploy (owner): publish the signed tag, update every node together;
+     on each node archive its old `results/<system>` before starting on the
+     new genesis.
    - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
      charge/multiplicity = consensus; numerical profile (cutoff 400..800,
      rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,
