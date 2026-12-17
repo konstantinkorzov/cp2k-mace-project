@@ -96,8 +96,7 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                  deadline_sec: float, trf, branch_work: int | None = None,
                  ancestor_block_id: str | None = None,
                  branch_verified: bool = True,
-                 verified_from: int | None = None,
-                 verified_until: int | None = None) -> dict:
+                 verified_from: int | None = None) -> dict:
     """Apply an already verified branch under the chain lock (caller holds it).
 
     Pass 3 of the reorg: the hashes were checked by `reorg.precheck_branch` and
@@ -105,11 +104,9 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
     only moved in. The lock is held for file moves, not for hours of DFT - the
     window in which our chain is inconsistent stays as short as the branch.
 
-    `verified_from` is the first sequence that passed the CP2K window check;
-    `verified_until` is the last sequence of a verified PREFIX (the early-switch
-    rule: switch once verified work on the branch exceeds the local verified
-    work, leaving the rest structural for the lazy verifier). Either way only
-    the CP2K-checked heights are marked verified; `None` keeps the old meaning
+    `verified_from` is the first sequence that passed the CP2K window check; the
+    older branch blocks are applied structurally and marked unverified, so the
+    lazy verifier checks them at random afterwards. `None` keeps the old meaning
     (every applied block was verified).
 
     Work is compared verified against verified: `branch_verified` is True when
@@ -212,12 +209,8 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
             if problems:
                 raise RuntimeError(f"block {seq}: {'; '.join(problems)}")
             if status is not None:
-                if verified_until is not None:
-                    verified_here = bool(branch_verified) and (
-                        int(seq) <= int(verified_until))
-                else:
-                    verified_here = bool(branch_verified) and (
-                        verified_from is None or int(seq) >= int(verified_from))
+                verified_here = bool(branch_verified) and (
+                    verified_from is None or int(seq) >= int(verified_from))
                 try:
                     header, _dft, _txs, _names = chain.read_block_bytes(data)
                     bid = str(header.get("block_id") or "")
@@ -961,11 +954,11 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
     # when it did).
     applied_work = int(branch_work) if int(branch_work) > 0 else None
     branch_verified = applied_work is not None and branch_check is not None
-    verify_from = int(ancestor) + 1
-    verify_total = span
+    verify_from = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
+    checked_count = int(remote) - verify_from + 1
     _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
               tip_block_id=tip_id or None, status="verifying",
-              verify_done=0, verify_total=verify_total,
+              verify_done=0, verify_total=checked_count,
               work=branch_work, local_verified=local_verified)
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
@@ -998,17 +991,22 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 "errors": [trf("the branch failed precheck: {err}", err=e)],
                 "reason_code": rc.BRANCH_PRECHECK}
 
-    # Pass 2: verify the branch PREFIX from the common ancestor until its
-    # verified work exceeds the active chain's verified work, then switch at
-    # once. Blocks above the verified prefix are structurally prechecked
-    # (headers, transactions, UTXO, signatures, state hash) and stay unverified
-    # for the lazy verifier on the now-active chain - a longer branch does not
-    # have to be fully recomputed before it becomes active.
+    # Pass 2: the physics of the LAST RECENT_WINDOW blocks, unlocked and not
+    # busy. A chain longer than the window is accepted optimistically: its older
+    # blocks are structurally valid claims that the lazy verifier checks at
+    # random after the switch. The tail window is charged before the first run,
+    # so a refusal costs the same as a success.
     done = 0
-    verified_work = 0
-    verified_until: int | None = None
-    early_switch = False
     if branch_check is not None:
+        if charge_branch is not None and not charge_branch(peer, checked_count,
+                                                          peer_units=0):
+            log.event(f"[Reorg] {peer}: branch budget exhausted "
+                      f"({checked_count} blocks) - reorg postponed, "
+                      f"peer not quarantined",
+                      event="reorg.budget_exhausted", level="warn", peer=peer,
+                      blocks=checked_count)
+            return {"accepted": 0, "budget_exceeded": True,
+                    "errors": [tr("peer block recompute budget exhausted")]}
         deep_deadline = (float(deep_deadline_sec)
                          if deep_deadline_sec is not None else None)
         busy.clear()
@@ -1016,20 +1014,6 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
             prev = chain_handle.previous_hash(element_dir, ancestor + 1)
             started = time.time()
             for seq, data in branch:
-                if deep_deadline is not None and time.time() - started > deep_deadline:
-                    return {"accepted": 0,
-                            "errors": [trf("branch deep check {sec} s exceeded",
-                                           sec=done and deep_deadline)],
-                            "reason_code": rc.BRANCH_PRECHECK}
-                if charge_branch is not None and not charge_branch(
-                        peer, 1, peer_units=0):
-                    log.event(f"[Reorg] {peer}: branch budget exhausted after "
-                              f"{done} verified block(s) - reorg postponed, "
-                              f"peer not quarantined",
-                              event="reorg.budget_exhausted", level="warn",
-                              peer=peer, blocks=done)
-                    return {"accepted": 0, "budget_exceeded": True,
-                            "errors": [tr("peer block recompute budget exhausted")]}
                 try:
                     header, _d, _t, _n = chain_handle.read_block_bytes(data)
                 except Exception as e:  # noqa: BLE001
@@ -1037,12 +1021,25 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                     return {"accepted": 0,
                             "errors": [f"block {seq}: unreadable ({e})"],
                             "reason_code": rc.BRANCH_PRECHECK}
+                if int(seq) < verify_from:
+                    # Older than the tail window: structural only for now. The
+                    # apply step marks it unverified for random lazy checks.
+                    prev = str(header.get("block_id") or prev)
+                    continue
+                if deep_deadline is not None and time.time() - started > deep_deadline:
+                    return {"accepted": 0,
+                            "errors": [trf("branch deep check {sec} s exceeded",
+                                           sec=checked_count and deep_deadline)],
+                            "reason_code": rc.BRANCH_PRECHECK}
                 ok, why = branch_check(peer, seq, prev, data,
                                        forkid=branch_id if seq > 1 else None)
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
                     # slot or a budget miss must not blame the peer.
                     if any(str(w).startswith("busy") for w in why):
+                        # Our own verify slot is taken (the lazy verifier, an
+                        # acceptance run): not the peer's fault and not a final
+                        # verdict - the next cycle retries, nobody is blamed.
                         _progress(cfg, peer=peer, ancestor=int(ancestor),
                                   remote=int(remote), tip_block_id=tip_id or None,
                                   status="seen", reason="verifier is busy")
@@ -1066,31 +1063,16 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                             "reason_code": rc.BRANCH_PRECHECK}
                 prev = str(header.get("block_id") or prev)
                 done += 1
-                verified_until = int(seq)
-                verified_work += forks.block_work(header)
                 _progress(cfg, peer=peer, ancestor=int(ancestor),
                           remote=int(remote), tip_block_id=tip_id or None,
                           status="verifying", verify_done=done,
-                          verify_total=verify_total,
-                          verified_work=verified_work,
-                          local_verified=local_verified)
-                if verified_work > local_verified:
-                    early_switch = True
-                    break
-            log.event(f"[Reorg] {peer}: verified {done} block(s) "
-                      f"({verify_from}..{verified_until}), work {verified_work} vs "
-                      f"our {local_verified} - applying; "
-                      f"{span - done} block(s) stay structural for lazy "
-                      f"verification"
-                      if early_switch else
-                      f"[Reorg] {peer}: branch {verify_from}..{remote} verified "
-                      f"({done} block(s), {time.time() - started:.0f} s) - "
-                      f"applying",
+                          verify_total=checked_count)
+            log.event(f"[Reorg] {peer}: branch {verify_from}..{remote} verified "
+                      f"({checked_count} block(s), {time.time() - started:.0f} s) - "
+                      f"applying; {span - checked_count} older block(s) stay "
+                      f"structural for random lazy verification",
                       event="reorg.branch_verified", peer=peer,
-                      blocks=done, pending=span - done,
-                      verified_work=verified_work,
-                      local_verified=local_verified,
-                      early=early_switch)
+                      blocks=checked_count, pending=span - checked_count)
         finally:
             busy.set()
 
@@ -1102,18 +1084,15 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 store_block=store_block, local_head=local_head,
                 requeue_orphan_txs=requeue_orphan_txs,
                 deadline_sec=deadline_sec, trf=trf,
-                branch_work=(verified_work if branch_check is not None
-                             and verified_until is not None else applied_work),
+                branch_work=applied_work,
                 ancestor_block_id=ancestor_block_id,
                 branch_verified=branch_verified,
-                verified_from=(verify_from if branch_check is not None else None),
-                verified_until=(verified_until if branch_check is not None
-                                else None))
+                verified_from=(verify_from if branch_check is not None else None))
         if result.get("accepted"):
             _progress(cfg, peer=peer, ancestor=int(ancestor),
                       remote=int(remote), tip_block_id=tip_id or None,
-                      status="switched", verify_done=done,
-                      verify_total=verify_total)
+                      status="switched", verify_done=checked_count,
+                      verify_total=checked_count)
             _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
                             remote=int(remote), tip_block_id=tip_id or None)
         elif result.get("errors"):

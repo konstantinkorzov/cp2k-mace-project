@@ -15,13 +15,9 @@ to the interval cap). A tie (equal work) keeps the incumbent: first-seen wins,
 as in Bitcoin.
 
 Only work that was verified with CP2K on this node is allowed to defend a chain
-or to justify a switch: a structural fast-sync tail is provisional, and a
-branch's claimed `n^3` pays only for the deep check. The deep check verifies the
-branch PREFIX from the common ancestor; once its verified work exceeds the
-active chain's verified work the switch happens, and the remaining structurally
-prechecked blocks stay unverified for the lazy verifier (the old verified branch
-is saved for rollback). `n^3` from a header is never the final word - see
-`branch_is_better`.
+or to justify a switch: a structural fast-sync tail is provisional, and the
+branch's own claim becomes verified only after the reorg deep pass. `n^3` from
+a header is therefore never the final word - see `branch_is_better`.
 
 The store is bounded: 8 branches, 64 headers each, 24 h TTL, 1 MiB file. It is
 runtime data under results/<element>/ and never part of the chain API.
