@@ -6,6 +6,7 @@ Offline: the verifier and the block writer are injected, no CP2K and no HTTP.
 Run: python3 test/test_v301_service.py
 """
 
+import json
 import os
 import shutil
 import sys
@@ -20,6 +21,7 @@ from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import template_wiring as wiring  # noqa: E402
 from dftnet.master import templates as mt  # noqa: E402
 from dftnet.master import verification as ver  # noqa: E402
+from dftnet.master import workers as mworkers  # noqa: E402
 from dftnet.master.template_service import TemplateService  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 from dftnet.protocol import fingerprint as fp
@@ -176,6 +178,7 @@ def main():
         issue_tests()
         offer_limit_tests()
         template_history_wire_tests()
+        history_backfill_tests()
         verifier_mode_tests()
         lock_tests()
         pending_tests()
@@ -334,6 +337,44 @@ def issue_tests():
     check("a kept result is written before the next offer",
           out.get("status") == "ok" and len(h["assembled"]) == 1
           and len(svc.queue) == 0, out)
+
+
+def history_backfill_tests():
+    print("--- accepted-work history is rebuilt from the chain ---")
+    tmp = tempfile.mkdtemp(prefix="history_backfill_")
+    try:
+        class _State:
+            registered_workers = {"wA": {"pubkey_hash": "wA"}}
+
+        class _Chain:
+            def list_blocks(self, _out):
+                return [{"path": "/b1"}, {"path": "/b2"}, {"path": "/b3"}]
+
+            def read_header(self, path):
+                if path in ("/b1", "/b2"):
+                    return {"worker_address": "wA"}
+                if path == "/b3":
+                    return {"worker_address": "wB"}
+                raise OSError("bad")
+
+            def is_address(self, addr):
+                return addr in ("wA", "wB")
+
+        history = mworkers.History(cfg={"results_root": tmp}, state=_State())
+        n = history.backfill_from_chain(_Chain(), "/out")
+        check("history is rebuilt from accepted template blocks",
+              n == 2 and history.has_history("wA") and history.has_history("wB"),
+              (n, history.has_history("wA"), history.has_history("wB")))
+        data = json.load(open(os.path.join(tmp, "workers_history.json")))
+        check("the backfill counts the real number of blocks",
+              data.get("wA", {}).get("accepted") == 2
+              and data.get("wB", {}).get("accepted") == 1, data)
+        check("backfill is idempotent",
+              history.backfill_from_chain(_Chain(), "/out") == 2
+              and json.load(open(os.path.join(tmp, "workers_history.json")))
+              == data)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def template_history_wire_tests():

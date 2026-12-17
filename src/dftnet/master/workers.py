@@ -484,8 +484,62 @@ class History:
         rec = self.state.registered_workers.get(str(worker_id)) or {}
         return str(rec.get("pubkey_hash") or worker_id or "")
 
+    def _ensure_backfill(self) -> None:
+        """Self-heal a missing history book from the chain, once per process."""
+        if getattr(self, "_backfill_tried", False):
+            return
+        if os.path.exists(self._path()):
+            self._backfill_tried = True
+            return
+        self._backfill_tried = True
+        try:
+            from .. import chain as chain_mod
+            self.backfill_from_chain(chain_mod, self.cfg["output_dir"])
+        except Exception as e:  # noqa: BLE001 - acceptance must still work
+            self._backfill_error = str(e)
+
+    def backfill_from_chain(self, chain_mod: Any, out_dir: str) -> int:
+        """Rebuild accepted-work history from the chain's template blocks.
+
+        The chain is the durable record: every template block names its
+        worker_address in the header. If workers_history.json was lost, was
+        never written by an older master (the template path bypassed
+        note_accepted) or the node was restored from a backup, the book is
+        reconciled from the blocks at startup instead of waiting for the next
+        accepted block. Returns how many worker addresses were seen.
+        """
+        counts: dict[str, int] = {}
+        try:
+            blocks = chain_mod.list_blocks(out_dir)
+        except Exception:  # noqa: BLE001
+            return 0
+        for b in blocks:
+            try:
+                header = chain_mod.read_header(b.get("path") or "")
+            except Exception:  # noqa: BLE001
+                continue
+            addr = str(header.get("worker_address") or "")
+            if addr and chain_mod.is_address(addr):
+                counts[addr] = counts.get(addr, 0) + 1
+        if not counts:
+            return 0
+        with self._lock:
+            data = self._load()
+            changed = False
+            now = time.time()
+            for key, n in counts.items():
+                rec = data.get(key) or {}
+                if int(rec.get("accepted") or 0) < n:
+                    data[key] = {"accepted": int(n),
+                                 "last": rec.get("last") or now}
+                    changed = True
+            if changed:
+                self._save(data)
+        return len(counts)
+
     def has_history(self, worker_id: str) -> bool:
         """Did this key ever get a block accepted?"""
+        self._ensure_backfill()
         key = self.key(worker_id)
         if not key:
             return False
