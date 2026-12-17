@@ -25,7 +25,8 @@ class TemplateContext:
     """What the template routes need; wired once at start-up."""
 
     def __init__(self, *, service, enabled: bool, auth_worker, rate_limit,
-                 rate_sec: float, http_error, tr, absorb_masters=None) -> None:
+                 rate_sec: float, http_error, tr, absorb_masters=None,
+                 is_trusted=None, client_ip=None) -> None:
         """Bind the route to this master (service, auth and translations)."""
         self.service = service
         self.enabled = bool(enabled)
@@ -35,6 +36,8 @@ class TemplateContext:
         self.http_error = http_error
         self.tr = tr
         self.absorb_masters = absorb_masters
+        self.is_trusted = is_trusted
+        self.client_ip = client_ip
 
 
 _CTX: TemplateContext | None = None
@@ -46,7 +49,7 @@ def use(ctx: TemplateContext) -> None:
     _CTX = ctx
 
 
-async def _in_thread(call, *args):
+async def _in_thread(call, *args, **kwargs):
     """Run one blocking service call off the event loop (CP2K is inside).
 
     The acceptance runs CP2K for minutes; on the event loop it froze every
@@ -54,7 +57,8 @@ async def _in_thread(call, *args):
     The service serializes its own state with its own lock.
     """
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, functools.partial(call, *args))
+    return await loop.run_in_executor(
+        None, functools.partial(call, *args, **kwargs))
 
 
 def _disabled() -> HTTPException:
@@ -151,9 +155,21 @@ async def get_template(request: Request, worker_id: str | None = None,
         raise _CTX.http_error(400, "the body is not JSON")
     if not isinstance(body, dict):
         raise _CTX.http_error(400, "the body is not an object")
-    out = await _in_thread(
-        _CTX.service.issue, str(body.get("worker_address") or ""),
-        None, str(worker_id or ""))
+    address = str(body.get("worker_address") or "")
+    trusted = bool(_CTX.is_trusted and _CTX.is_trusted(str(worker_id or "")))
+    ip = None
+    if _CTX.client_ip is not None and request is not None:
+        try:
+            ip = _CTX.client_ip(request)
+        except Exception:  # noqa: BLE001 - a missing client IP is not fatal
+            ip = None
+    issue_for_request = getattr(_CTX.service, "issue_for_request", None)
+    if issue_for_request is not None:
+        out = await _in_thread(issue_for_request, address,
+                               str(worker_id or ""), trusted=trusted, ip=ip)
+    else:
+        out = await _in_thread(_CTX.service.issue, address, None,
+                               str(worker_id or ""))
     if out.get("status") == "ok":
         return {"status": "ok", "template": out["template"],
                 "cfg": out.get("cfg") or {}}

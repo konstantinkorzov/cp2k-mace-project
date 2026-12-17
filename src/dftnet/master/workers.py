@@ -206,7 +206,7 @@ class Workers:
     def register(self, name, pubkey_hash, public_key, *, verified: bool,
                  ip, now: float, max_workers: int, session_max: int,
                  forget_sec: float, requeue, drop, reasons, node_id=None,
-                 max_per_address: int = 0):
+                 max_per_address: int = 0, payout_proven: bool = True):
         """
         Register or reconnect a worker; returns the response body.
 
@@ -219,9 +219,11 @@ class Workers:
         if verified and identity and identity in self.state.worker_by_identity:
             worker_id = self.state.worker_by_identity[identity]
             rec = reg[worker_id]
+            was_proven = rec.get("payout_proven") is True
             rec.update({"last_seen": now,
                         "name": name or rec.get("name"),
-                        "public_key": public_key or rec.get("public_key")})
+                        "public_key": public_key or rec.get("public_key"),
+                        "payout_proven": bool(was_proven or payout_proven)})
             if ip:
                 rec["ip"] = str(ip)
             session = self.session(worker_id, session_max)
@@ -261,6 +263,9 @@ class Workers:
             "public_key": public_key,
             "registered_at": now,
             "last_seen": now,
+            # Was the payout address proved by its keys (wallet mode), or is
+            # it only a claimed pool address signed by the node key?
+            "payout_proven": bool(payout_proven),
             "sessions": [],
             # IP is needed by the acceptance quota: re-creating a key (new
             # worker_id) must not bypass the limit from one machine.
@@ -319,7 +324,7 @@ class RegistrationContext:
 
 def register(registry: "Workers", name, pubkey_hash, public_key, *,
              verified: bool = False, ip: str | None = None,
-             node_id: str | None = None,
+             node_id: str | None = None, payout_proven: bool = True,
              ctx: RegistrationContext, now: float | None = None) -> dict:
     """Register or reconnect a worker under the master's queue lock.
 
@@ -338,7 +343,8 @@ def register(registry: "Workers", name, pubkey_hash, public_key, *,
     with ctx.lock:
         return registry.register(
             name, pubkey_hash, public_key, verified=verified, ip=ip,
-            node_id=node_id, max_per_address=ctx.max_per_address,
+            node_id=node_id, payout_proven=payout_proven,
+            max_per_address=ctx.max_per_address,
             now=time.time() if now is None else now,
             max_workers=ctx.max_workers, session_max=ctx.session_max,
             forget_sec=ctx.forget_sec, requeue=ctx.requeue, drop=ctx.drop,
@@ -480,9 +486,25 @@ class History:
         self._stamp: tuple = ()
 
     def key(self, worker_id: str) -> str:
-        """Stable history key: the public key hash, otherwise the worker_id."""
+        """History key of a worker, with the proof of its payout kept honest.
+
+        A wallet-mode registration proves the payout address keys, so history
+        may be keyed by that address (and survives the chain backfill). A pool
+        claim (`payout_proven=False`) only proves the node key: the claimed
+        address is public and must not inherit another worker's history
+        (audit 2026-12-18, A-3). Such workers are keyed by their node identity
+        (the node key or envelope id), never by the claimed payout address.
+        """
         rec = self.state.registered_workers.get(str(worker_id)) or {}
-        return str(rec.get("pubkey_hash") or worker_id or "")
+        if not rec:
+            return str(worker_id or "")
+        if rec.get("payout_proven") is True:
+            return str(rec.get("pubkey_hash") or rec.get("public_key")
+                       or worker_id or "")
+        node = str(rec.get("node_id") or rec.get("public_key") or "").strip()
+        if node:
+            return "node:" + node
+        return "worker:" + str(worker_id or "")
 
     def _ensure_backfill(self) -> None:
         """Self-heal a missing history book from the chain, once per process."""

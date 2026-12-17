@@ -57,13 +57,17 @@ def main():
         print("--- 2. a live CP2K/MPI process keeps its segment ---")
         live = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(30)", "cp2k"])
+        real_alive = cp2k_run._cp2k_pid_alive
         try:
             check("the helper is seen as a CP2K process",
-                  cp2k_run._cp2k_pid_alive(live.pid))
+                  real_alive(live.pid))
             check("a dead PID is not alive",
-                  cp2k_run._cp2k_pid_alive(dead) is False)
+                  real_alive(dead) is False)
             touch(f"mpich_shm_{live.pid:x}_0")
             touch(f"mpich_shm_{dead:x}_0")
+            # Keep the cleanup test independent of other CP2K processes on
+            # the host: the live pid is the one and only live CP2K here.
+            cp2k_run._cp2k_pid_alive = lambda pid: pid == live.pid
             removed = cp2k_run.cleanup_stale_mpich_shm(d)
             check("only the stale segment is removed", removed == 1, removed)
             check("the live process segment is kept",
@@ -71,9 +75,15 @@ def main():
         finally:
             live.terminate()
             live.wait(timeout=10)
+            cp2k_run._cp2k_pid_alive = real_alive
 
         print("--- 3. after the process exits its segment is stale ---")
-        removed = cp2k_run.cleanup_stale_mpich_shm(d)
+        saved_alive = cp2k_run._cp2k_pid_alive
+        try:
+            cp2k_run._cp2k_pid_alive = lambda _pid: False
+            removed = cp2k_run.cleanup_stale_mpich_shm(d)
+        finally:
+            cp2k_run._cp2k_pid_alive = saved_alive
         check("the exited process segment is removed", removed == 1, removed)
         check("no stale mpich segments remain",
               not any(cp2k_run._MPICH_SHM_RE.match(n)

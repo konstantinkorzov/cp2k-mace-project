@@ -79,9 +79,11 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   with the exact header profile: SCF converged within **3 steps for OT / 6 steps
   for SMEAR** (`RESTART_VERIFY_SCF` / `RESTART_VERIFY_SCF_SMEAR`), E/forces/
   observables from the master's own run, isolated-atom map only in the first
-  computed block, no WAVELET boundary warning. Coinbase: one plain `p2pkh` output
-  of exactly `REWARD_VALUE` to the template address and the remainder plus fees
-  to the assembler.
+  computed block, no WAVELET boundary warning. Coinbase: at least one plain
+  `p2pkh` output of exactly `REWARD_VALUE` to the template address and at most
+  one other output with the remainder plus fees to the assembler (when the
+  worker address is also the assembler, the block carries two such outputs to
+  it: reward + remainder).
 - **Worker physics:** the local SCF ladder (baseline OT DIIS -> OT DIIS FULL_ALL
   -> SMEAR preparation -> OT CG variants -> consensus polish, each with a phase
   share of the template deadline; a template SMEAR profile uses local OT FULL_ALL
@@ -156,11 +158,11 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (23),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (92),
-  `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (39),
-  `test/test_branch_rollback.py` (26), `test/test_newborn_sync.py` (37),
+  `test/test_secure.py` (17), `test/test_reorg_window.py` (95),
+  `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (49),
+  `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
   `test/test_push_sync.py` (20), `test/check_project.py --no-cp2k` (PASS=95) and
-  full with CP2K (PASS=100), `test/test_docs.py` (100%), `ruff check src test`.
+  full with CP2K (PASS=101), `test/test_docs.py` (100%), `ruff check src test`.
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -360,10 +362,10 @@ ruff check src test
 ```
 
 Snapshot at the time of writing: `test_zero_trust` 551 checks, `attack_suite` 23,
-`test_secure` 17, `test_reorg_window` 92, `test_scf_ladder` 89,
-`test_v301_service` 39, `test_branch_rollback` 26, `test_newborn_sync` 37,
+`test_secure` 17, `test_reorg_window` 95, `test_scf_ladder` 89,
+`test_v301_service` 49, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,
-full with CP2K PASS=100, `ruff` clean; mypy ratchet in `test/test_types.py`.
+full with CP2K PASS=101, `ruff` clean; mypy ratchet in `test/test_types.py`.
 Re-run and record the real numbers; a finding about a rule needs a new repro; if
 the rule is already checked, show the executable counterexample.
 

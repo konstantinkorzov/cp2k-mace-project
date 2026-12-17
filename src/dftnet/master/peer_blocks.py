@@ -21,6 +21,8 @@ from typing import Any, Callable
 from .. import chain as chain_mod
 from ..core import log
 from ..protocol import consensus
+from ..protocol.block import validate_header
+from ..protocol.hashing import dft_sha256, tx_root_of
 from . import acceptance, frames
 from . import blocks as block_assembly
 
@@ -107,6 +109,23 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             return False, ["missing/invalid state_sha256"]
 
         n_atoms = int(header.get("n_atoms") or 0)
+        if structure_checked:
+            # Even a branch block whose full structure was checked by
+            # precheck_branch must carry a self-consistent header and the
+            # hashes of its own transactions and dft.json: the branch deep
+            # pass used to trust `structure_checked=True` blindly, and the
+            # newborn/stale tail went through it without any precheck at all
+            # (audit 2026-12-18, A-1).
+            hp = validate_header(header, expected_seq=seq)
+            if hp:
+                return False, hp[:4]
+            if str(header.get("prev_id") or "") != str(head):
+                return False, ["prev_id does not match the previous block"]
+            if not isinstance(_txs, list) or tx_root_of(_txs) != header.get(
+                    "tx_root"):
+                return False, ["tx_root does not match the block transactions"]
+            if dft_sha256(dft) != header.get("dft_sha256"):
+                return False, ["dft_sha256 does not match dft.json"]
         if not structure_checked:
             problems = block_assembly.peer_header_problems(
                 element_dir, cfg, header, seq)

@@ -16,6 +16,7 @@ import tempfile
 from typing import Any, Callable
 
 from ..core import log
+from ..core import reasons as rc
 from ..protocol import consensus
 
 PREV_ID_RE = re.compile(r"[0-9a-f]{64}")
@@ -198,8 +199,10 @@ def state_file(raw: bytes | None, incoming: str | None, *, max_bytes: int,
     """
     if raw is not None:
         if len(raw) > max_bytes:
-            return None, trf("state file {size} bytes > limit {max}",
-                             size=len(raw), max=max_bytes)
+            return None, rc.problem(
+                rc.STATE_TOO_LARGE,
+                trf("state file {size} bytes > limit {max}",
+                    size=len(raw), max=max_bytes))
         path = os.path.join(workdir, "submitted-RESTART.wfn")
         with open(path, "wb") as f:
             f.write(raw)
@@ -208,8 +211,10 @@ def state_file(raw: bytes | None, incoming: str | None, *, max_bytes: int,
         return None, tr("no state file (state_sha256 or wfn_b64)")
     size = os.path.getsize(incoming)
     if size > max_bytes:
-        return None, trf("state file {size} bytes > limit {max}",
-                         size=size, max=max_bytes)
+        return None, rc.problem(
+            rc.STATE_TOO_LARGE,
+            trf("state file {size} bytes > limit {max}",
+                size=size, max=max_bytes))
     return incoming, None
 
 

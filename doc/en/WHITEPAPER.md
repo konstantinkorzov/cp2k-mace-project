@@ -290,7 +290,9 @@ Coins are integer base units (no floats). A transaction spends outputs by
 "non-standard" output: an unknown field makes the transaction invalid. Fees
 are inputs minus outputs; the coinbase subsidy is fixed per block
 (`COINBASE_VALUE = 50 000 000`), with `REWARD_VALUE = 25 000 000` to the worker
-and the remainder plus fees to the assembler. Coinbase outputs mature after
+and at most one other output with the remainder plus fees to the assembler (if
+the worker address is also the assembler, both outputs go to that address).
+Coinbase outputs mature after
 `COINBASE_MATURITY = 30` blocks.
 
 ### 6.2 Mempool

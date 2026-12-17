@@ -51,10 +51,10 @@ finding must carry evidence: file:line plus a reproducing command or script.
   edges of the unit cell`, exit code 0) are rejected in worker/master/peer
   paths.
 - Baseline checks (snapshot; re-run and record the real numbers):
-  `check_project` with CP2K - PASS=100, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
+  `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 23; `test_secure` 17;
-  `test_reorg_window` 92; `test_scf_ladder` 89; `test_v301_service` 39;
-  `test_branch_rollback` 26; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_reorg_window` 95; `test_scf_ladder` 89; `test_v301_service` 49;
+  `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
   `test/test_types.py`.
 - Command line for your runs:
@@ -91,8 +91,10 @@ CP2K. In production all of this must hold at once:
 
 ## 4. Invariants that must hold (not findings; violations are)
 
-1. Worker reward is a plain `p2pkh` output of exactly `REWARD_VALUE` to the
-   template's `worker_address`; the remainder goes to the assembler.
+1. Worker reward is at least one plain `p2pkh` output of exactly `REWARD_VALUE`
+   to the template's `worker_address`; at most one other output carries the
+   remainder plus fees to the assembler (if worker_address is also the
+   assembler, the block carries two outputs to it: reward + remainder).
 2. The master takes E/forces/gap/mag/observables only from its own CP2K run from
    the submitted state; the SCF converges within 3 steps (OT) or 6 (SMEAR) with
    the exact header profile, and the WAVELET boundary warning is absent.

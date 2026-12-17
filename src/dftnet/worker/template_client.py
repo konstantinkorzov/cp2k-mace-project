@@ -27,13 +27,13 @@ from ..protocol import template as job
 SETTLED = ("queued", "duplicate")
 # Answers that keep the result: another cycle (and another master) may take it.
 KEEP = ("unreachable", "busy", "auth")
-# Refusals that another master may not share: a lagging chain does not know the
-# base, a size is closed on this node, the uploaded state was trimmed there.
-# The paid result is kept and the next master is asked.
-RETRY_REJECT = (rc.TEMPLATE_BASE, rc.QUOTA, rc.BLOCK_STATE)
-# A proved-invalid result: every master would refuse it for the same reason.
+# A proved-invalid result: every master would refuse it for the same reason
+# (stale base, closed size and a trimmed upload are retryable and NOT here:
+# the paid result is kept and the next master is asked).
 FINAL_REJECT = (rc.TEMPLATE_SHAPE, rc.TEMPLATE_HASH, rc.TEMPLATE_PAYOUT,
                 rc.TEMPLATE_REWARD, rc.TEMPLATE_DUPLICATE,
+                rc.INVALID_PAYLOAD, rc.N_ATOMS_OUT_OF_RANGE,
+                rc.STATE_TOO_LARGE, rc.STATE_SYNTAX, rc.NAO_MISMATCH,
                 rc.GEOMETRY_MISMATCH, rc.NOT_CONVERGED, rc.DFT_NUMBER,
                 rc.DFT_ENERGY, rc.DFT_SPECIES, rc.DFT_BINDING,
                 rc.DFT_DIAMETER, rc.BLOCK_GEOMETRY, rc.BLOCK_PROFILE)

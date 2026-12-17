@@ -48,6 +48,15 @@ class TemplateService:
     # One worker may hold only a few live offers; a new offer evicts its own
     # oldest one, so a single worker cannot reserve every open size for an hour.
     MAX_OFFERS_PER_WORKER = 4
+    # A key without accepted history has a much smaller pool. Without these
+    # limits a few free workers from one IP reserved every open size for an
+    # hour and honest workers got "every open size is at its quota" (audit
+    # 2026-12-18, A-2). Live offers of untrusted keys are evicted oldest-first
+    # when a limit is reached, so an attacker cannot accumulate them.
+    NEW_MAX_OFFERS_PER_WORKER = 1
+    NEW_MAX_OFFERS_PER_ADDRESS = 2
+    NEW_MAX_OFFERS_PER_IP = 4
+    NEW_MAX_OFFERS_TOTAL = 16
 
     def __init__(self, *, cfg: dict, queue: "templates_mod.ResultQueue",
                  rules, verifier, assemble, charge: int = 0,
@@ -190,24 +199,40 @@ class TemplateService:
             self._reserved.pop(n, None)
 
     def issue(self, worker_address: str, roll: int | None = None,
-              worker_id: str | None = None) -> dict:
+              worker_id: str | None = None, *, trusted: bool = False,
+              ip: str | None = None) -> dict:
         """Offer a template; busy when a CP2K run holds the service."""
         if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
             return {"status": "busy",
                     "reason": "the master is verifying another result"}
         try:
-            return self._issue(worker_address, roll, worker_id)
+            return self._issue(worker_address, roll, worker_id,
+                               trusted=trusted, ip=ip)
         finally:
             self._lock.release()
 
+    def issue_for_request(self, worker_address: str,
+                          worker_id: str | None = None, *,
+                          trusted: bool = False,
+                          ip: str | None = None) -> dict:
+        """Offer a template for an HTTP request (trusted flag + client IP)."""
+        return self.issue(worker_address, None, worker_id,
+                          trusted=trusted, ip=ip)
+
     def _issue(self, worker_address: str, roll: int | None = None,
-               worker_id: str | None = None) -> dict:
+               worker_id: str | None = None, *, trusted: bool = False,
+               ip: str | None = None) -> dict:
         """Offer a template for a worker address (50/25/25 over open sizes).
 
         The geometry is checked (draw + novelty against the chain, the queue
         and other live offers) BEFORE the slot is reserved: a master hands out
         only work that can still become a block. The payout is the address the
         worker named (validated here) and is inside the template hash.
+
+        A key without accepted history gets a bounded pool of live offers; the
+        oldest own/IP/node offer is evicted when a limit is reached. When one
+        size draws only duplicates, the other open sizes are tried before the
+        request is refused (audit 2026-12-18, A-2/A-6).
         """
         address = str(worker_address or "")
         if not crypto.address_is_valid(address):
@@ -222,19 +247,47 @@ class TemplateService:
             return {"status": "busy",
                     "reason": "master is verifying the last 30 blocks of the "
                               "chain - no tasks are issued"}
-        # Bound the live offers of one worker/address. The oldest own offers
-        # are replaced by this new one; the freed slot is excluded from the
-        # quota view used to choose the size, and released only when the new
-        # offer is actually created.
+        trusted = bool(trusted)
+        ip_key = str(ip or "").strip()
         owner = str(worker_id or address)
-        owner_offers = sorted(
-            (float(item.get("at") or 0.0), key)
-            for key, item in self._issued.items()
-            if str(item.get("owner") or "") == owner)
-        evict: list[str] = []
-        if len(owner_offers) >= self.MAX_OFFERS_PER_WORKER:
-            need = len(owner_offers) - self.MAX_OFFERS_PER_WORKER + 1
-            evict = [key for _at, key in owner_offers[:need]]
+
+        # Live-offer limits. One worker/address/IP cannot reserve every open
+        # size; a new offer evicts the oldest matching offer before it is
+        # created and the freed slot is excluded from the quota view.
+        evict: set[str] = set()
+        limits: list[tuple[str, str, int]] = []
+        if trusted:
+            limits.append(("owner", owner, self.MAX_OFFERS_PER_WORKER))
+        else:
+            limits.append(("owner", owner, self.NEW_MAX_OFFERS_PER_WORKER))
+            limits.append(("address", address, self.NEW_MAX_OFFERS_PER_ADDRESS))
+            if ip_key:
+                limits.append(("ip", ip_key, self.NEW_MAX_OFFERS_PER_IP))
+            limits.append(("new_total", "", self.NEW_MAX_OFFERS_TOTAL))
+
+        def matching(field: str, value: str) -> list[tuple[float, str]]:
+            """Live offers matching one scope, oldest first (for eviction)."""
+            rows = []
+            for key, item in self._issued.items():
+                if not trusted and item.get("trusted"):
+                    continue
+                if field == "owner" and str(item.get("owner") or "") != value:
+                    continue
+                if field == "address" and                         str(item.get("address") or "") != value:
+                    continue
+                if field == "ip" and str(item.get("ip") or "") != value:
+                    continue
+                if field == "new_total" and item.get("trusted"):
+                    continue
+                rows.append((float(item.get("at") or 0.0), key))
+            return sorted(rows)
+
+        for field, value, limit in limits:
+            rows = matching(field, value)
+            if len(rows) >= int(limit):
+                need = len(rows) - int(limit) + 1
+                evict.update(key for _at, key in rows[:need])
+
         reserved_view = dict(self._reserved)
         for key in evict:
             item = self._issued.get(key) or {}
@@ -268,60 +321,68 @@ class TemplateService:
         if not sizes:
             return {"status": "rejected", "code": rc.QUOTA,
                     "reason": "every open size is at its quota"}
-        size = templates_mod.pick_size(
+        picked = templates_mod.pick_size(
             sizes, secrets.randbelow(100) if roll is None else int(roll))
-        if size is None:            # sizes is not empty; the type stays honest
+        if picked is None:           # sizes is not empty; the type stays honest
             return {"status": "rejected", "code": rc.QUOTA,
                     "reason": "every open size is at its quota"}
-        known = list(snapshot.get("known") or ())
-        known.extend(item["fingerprint"] for key, item in self._issued.items()
-                     if key not in evict)
-        known.extend(item["fingerprint"] for item in self._pending.values()
-                     if item.get("fingerprint"))
         base = str(snapshot.get("head_id") or "")
         if not base:
             return {"status": "rejected", "code": rc.TEMPLATE_BASE,
                     "reason": "the chain has no head to order the work against"}
-        multip = self._multiplicity(size)
         profile = self.cp2k_profile()
         bad_profile = consensus.profile_valid(profile)
         if bad_profile:
             return {"status": "rejected", "code": rc.TEMPLATE_SHAPE,
                     "reason": "cp2k profile is not valid: "
                               + "; ".join(bad_profile[:3])}
-        for _ in range(8):
-            nonce = secrets.randbits(64)
-            template = job.make_template(
-                system=str(self.cfg.get("element") or ""),
-                composition=dict(snapshot.get("composition")
-                                 or self.cfg.get("composition") or {}),
-                dim=self._template_dim(size, snapshot), n_atoms=int(size),
-                nonce=nonce, base_id=base, worker_address=address,
-                geom_version=self.geometry_version(), profile=profile)
-            problems = templates_mod.issue_problems(
-                template, counts=snapshot.get("counts") or {},
-                floor_n=int(snapshot.get("floor_n") or 2),
-                reserved=reserved_view, formula_size=formula,
-                allowed_bases=set(snapshot.get("allowed_bases") or ()),
-                known=known, charge=self.charge, multiplicity=multip)
-            if problems:
-                if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
-                    continue
-                return {"status": "rejected",
-                        "code": rc.codes_of(problems)[0],
-                        "reason": str(problems[0])}
-            mine = templates_mod.template_fingerprint(
-                template, self.charge, multip)
-            for key in evict:
-                self._release(key)
-            self._issued[str(template["template_hash"])] = {
-                "template": template, "fingerprint": mine,
-                "owner": owner, "at": time.time()}
-            self._reserved[size] = int(self._reserved.get(size, 0)) + 1
-            return {"status": "ok", "template": template,
-                    "cfg": self.task_cfg(size)}
+        known = list(snapshot.get("known") or ())
+        known.extend(item["fingerprint"] for key, item in self._issued.items()
+                     if key not in evict)
+        known.extend(item["fingerprint"] for item in self._pending.values()
+                     if item.get("fingerprint"))
+        order = [int(picked)] + [int(s) for s in sizes if int(s) != int(picked)]
+        for size in order:
+            multip = self._multiplicity(size)
+            for _ in range(8):
+                nonce = secrets.randbits(64)
+                template = job.make_template(
+                    system=str(self.cfg.get("element") or ""),
+                    composition=dict(snapshot.get("composition")
+                                     or self.cfg.get("composition") or {}),
+                    dim=self._template_dim(size, snapshot), n_atoms=int(size),
+                    nonce=nonce, base_id=base, worker_address=address,
+                    geom_version=self.geometry_version(), profile=profile)
+                problems = templates_mod.issue_problems(
+                    template, counts=snapshot.get("counts") or {},
+                    floor_n=int(snapshot.get("floor_n") or 2),
+                    reserved=reserved_view, formula_size=formula,
+                    allowed_bases=set(snapshot.get("allowed_bases") or ()),
+                    known=known, charge=self.charge, multiplicity=multip)
+                if problems:
+                    if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
+                        continue
+                    return {"status": "rejected",
+                            "code": rc.codes_of(problems)[0],
+                            "reason": str(problems[0])}
+                try:
+                    mine = templates_mod.template_fingerprint(
+                        template, self.charge, multip)
+                except (TypeError, ValueError, KeyError) as e:
+                    return {"status": "rejected", "code": rc.BLOCK_GEOMETRY,
+                            "reason": f"template: the structure cannot be "
+                                      f"drawn: {e}"}
+                for key in evict:
+                    self._release(key)
+                self._issued[str(template["template_hash"])] = {
+                    "template": template, "fingerprint": mine,
+                    "owner": owner, "address": address, "ip": ip_key,
+                    "trusted": trusted, "at": time.time()}
+                self._reserved[size] = int(self._reserved.get(size, 0)) + 1
+                return {"status": "ok", "template": template,
+                        "cfg": self.task_cfg(size)}
         return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
-                "reason": "no new structure of this size was drawn"}
+                "reason": "no new structure of any open size was drawn"}
 
     def _template_dim(self, n_atoms: int, snapshot: dict) -> int:
         """Which subspace this offer draws from.

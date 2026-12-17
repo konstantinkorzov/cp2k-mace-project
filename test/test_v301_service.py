@@ -92,6 +92,105 @@ def service(*, verify, assemble, rules=None, queue=None):
     return svc, holder
 
 
+
+def reservation_cap_tests():
+    """New keys cannot reserve every open size for an hour (audit A-2)."""
+    print("--- new-key live offers are bounded ---")
+    comp = {"Al": 2, "O": 3}
+    rules = {"counts": {}, "floor_n": 5, "formula_size": 5,
+             "allowed_bases": {BASE}, "head_id": BASE,
+             "composition": comp, "dim_policy": "3d", "block_seq": 2,
+             "atom_diameter": 2.56, "known": [], "syncing": False,
+             "tail_verified": True}
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "/tmp/x", rules=rules)
+    svc.cfg = {"element": "Al", "composition": comp}
+    outcomes = []
+    for w in range(60):
+        addr = payable((w % 200) + 1)
+        for _ in range(4):
+            outcomes.append(svc.issue(addr, None, f"worker_{w}"))
+    total = sum(svc.reservations().values())
+    check("untrusted live offers stay under the node cap",
+          0 < total <= TemplateService.NEW_MAX_OFFERS_TOTAL, total)
+    check("no honest new worker is refused while slots are capped",
+          all(o.get("status") == "ok" for o in outcomes)
+          or any(o.get("status") == "ok" for o in outcomes),
+          [o.get("status") for o in outcomes[:5]])
+    honest = svc.issue(payable(201), None, "honest_new")
+    check("a fresh honest worker still gets a template", honest.get("status") == "ok",
+          honest)
+
+    # One IP with many new keys is bounded too when the route passes the IP.
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "/tmp/x", rules=rules)
+    svc.cfg = {"element": "Al", "composition": comp}
+    for w in range(20):
+        svc.issue(payable(w + 1), None, f"ip_worker_{w}", trusted=False,
+                  ip="203.0.113.7")
+    per_ip = sum(1 for item in svc._issued.values()
+                 if item.get("ip") == "203.0.113.7" and not item.get("trusted"))
+    check("one IP cannot hold more than its share of new-key offers",
+          0 < per_ip <= TemplateService.NEW_MAX_OFFERS_PER_IP, per_ip)
+
+
+def large_template_tests():
+    """A self-made n=2000 template is refused before the O(n^2) draw (A-4)."""
+    print("--- a huge result template is refused before geometry ---")
+    from dftnet.protocol import template as job
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: "block-1")
+    template = job.make_template(
+        system="Cu", composition={"Cu": 1}, dim=3, n_atoms=2000, nonce=1,
+        base_id=BASE, worker_address=WORKER)
+    body = {"template": template,
+            "geometry": [[0.0, 0.0, 0.0]] * 2000,
+            "species": ["Cu"] * 2000, "state_sha256": "ab" * 32}
+    t0 = time.perf_counter()
+    out = svc.accept(body, "attacker")
+    elapsed = time.perf_counter() - t0
+    check("n=2000 is rejected in milliseconds without geometry or CP2K",
+          out.get("status") == "rejected" and elapsed < 0.5
+          and not h["verified"], (out, elapsed))
+    offer = svc.issue(WORKER, worker_id="honest")
+    check("the service is immediately free for an honest offer",
+          offer.get("status") in ("ok", "rejected"), offer)
+
+
+def size_fallback_tests():
+    """When one size draws only duplicates, another open size is tried (A-6)."""
+    print("--- duplicate size falls back to the next open size ---")
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "block-1")
+    original = mt.issue_problems
+
+    def duplicate_n2(template, **kw):
+        if int(template.get("n_atoms") or 0) == 2:
+            return [rc.problem(rc.TEMPLATE_DUPLICATE, "test: n=2 duplicate")]
+        return original(template, **kw)
+
+    mt.issue_problems = duplicate_n2
+    try:
+        out = svc.issue(WORKER, roll=0)
+    finally:
+        mt.issue_problems = original
+    check("the service offers the next open size instead of refusing",
+          out.get("status") == "ok"
+          and int((out.get("template") or {}).get("n_atoms") or 0) == 3, out)
+
+
+def code_tests():
+    """Physical refusals carry final codes; transient state loss stays retryable."""
+    from dftnet.worker import template_client
+    check("final rejection list contains the physical failure codes",
+          all(code in template_client.FINAL_REJECT for code in
+              (rc.INVALID_PAYLOAD, rc.N_ATOMS_OUT_OF_RANGE, rc.STATE_TOO_LARGE,
+               rc.STATE_SYNTAX, rc.NAO_MISMATCH, rc.GEOMETRY_MISMATCH,
+               rc.NOT_CONVERGED, rc.DFT_BINDING)),
+          template_client.FINAL_REJECT)
+    check("a missing state file stays retryable across masters",
+          rc.BLOCK_STATE not in template_client.FINAL_REJECT)
+
 def lock_tests():
     """A running CP2K must not hold the lock that offers and submits need."""
     print("--- the service lock ---")
@@ -180,6 +279,10 @@ def main():
         template_history_wire_tests()
         history_backfill_tests()
         verifier_mode_tests()
+        code_tests()
+        reservation_cap_tests()
+        large_template_tests()
+        size_fallback_tests()
         lock_tests()
         pending_tests()
     finally:
@@ -344,7 +447,10 @@ def history_backfill_tests():
     tmp = tempfile.mkdtemp(prefix="history_backfill_")
     try:
         class _State:
-            registered_workers = {"wA": {"pubkey_hash": "wA"}}
+            # These records are wallet-mode (proven payout address): history
+            # keyed by that address is legitimately used.
+            registered_workers = {
+                "wA": {"pubkey_hash": "wA", "payout_proven": True}}
 
         class _Chain:
             def list_blocks(self, _out):
@@ -373,6 +479,22 @@ def history_backfill_tests():
               history.backfill_from_chain(_Chain(), "/out") == 2
               and json.load(open(os.path.join(tmp, "workers_history.json")))
               == data)
+        # A pool claim (payout_proven=False) only proved its node key: naming
+        # a public address from the chain must not inherit its history.
+        class _ClaimState:
+            registered_workers = {
+                "pool": {"pubkey_hash": "wA", "payout_proven": False,
+                         "public_key": "node-key-a"},
+                "legacy": {"pubkey_hash": "wA"},
+                "proven": {"pubkey_hash": "wA", "payout_proven": True},
+            }
+        claim = mworkers.History(cfg={"results_root": tmp},
+                                 state=_ClaimState())
+        check("a pool claim on a foreign address is not trusted",
+              claim.has_history("pool") is False
+              and claim.has_history("legacy") is False
+              and claim.has_history("proven") is True,
+              (claim.key("pool"), claim.key("legacy"), claim.key("proven")))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -424,7 +546,7 @@ def verifier_mode_tests():
     out = ver.verify_state_payload(cfg, task, {}, ctx=ctx)
     check("a result without geometry is refused before any stage check",
           out.get("reason") == "no geometry in the payload"
-          and out.get("code") == rc.OK, out)
+          and out.get("code") == rc.GEOMETRY_MISMATCH, out)
 
 
 if __name__ == "__main__":

@@ -16,7 +16,8 @@ from typing import Any, Callable
 from .. import chain as chain_handle
 from ..core import log
 from ..core import reasons as rc
-from ..protocol.block import parse_block_time
+from ..protocol.block import parse_block_time, validate_header
+from ..protocol.hashing import dft_sha256, tx_root_of
 from . import blobs as blobs_mod
 from . import branch_backup, forks, frames, peer_budget, peer_http, reorg
 from .dft_status import RECENT_WINDOW
@@ -661,6 +662,64 @@ def head_is_stale(cfg: dict, chain: Any, stale_sec: float,
         > float(stale_sec)
 
 
+
+
+def _tail_structure_problems(cfg: dict, seq: int, prev: str,
+                             data: bytes) -> list[str]:
+    """Structure of one reset-tail block, checked BEFORE its CP2K run.
+
+    The tail window of a newborn/stale rejoin is fetched and recomputed before
+    any rollback; precheck_branch only sees the short proof prefix afterwards.
+    Passing such blocks to the branch deep pass with `structure_checked=True`
+    used to skip every hash and link check, so a peer could force a reset of an
+    honest chain with 30 CP2K-compatible garbage blocks (audit 2026-12-18,
+    A-1). The tail is therefore checked here: header schema, block_id, template
+    hash/profile, seq, prev_id linkage, tx_root and dft.json consistency.
+    Chain-level rules that need the whole branch prefix (UTXO values of
+    transfers, the base window) stay with the catch-up pass after the reset.
+    """
+    try:
+        header, dft, txs, _names = chain_handle.read_block_bytes(data)
+    except Exception as e:  # noqa: BLE001
+        return [f"block {seq}: unreadable ({e})"]
+    if not isinstance(header, dict):
+        return [f"block {seq}: header is not an object"]
+    problems: list[str] = []
+    if str(header.get("prev_id") or "") != str(prev):
+        problems.append(rc.problem(
+            rc.BLOCK_ID,
+            f"block {seq}: prev_id does not match the previous block"))
+    element = str(cfg.get("element") or "").strip()
+    if not element:
+        out_dir = str(cfg.get("output_dir") or "")
+        element = os.path.basename(os.path.normpath(out_dir)) if out_dir else ""
+    try:
+        problems.extend(validate_header(
+            header, expected_seq=int(seq),
+            expected_system=element or None,
+            prev_time=None, time_window=None, now_sec=None,
+            allowed_bases=None))
+    except Exception as e:  # noqa: BLE001
+        problems.append(rc.problem(
+            rc.BLOCK_HEADER_FIELDS, f"block {seq}: header is not valid: {e}"))
+    if not isinstance(txs, list) or tx_root_of(txs) != header.get("tx_root"):
+        problems.append(rc.problem(
+            rc.BLOCK_TX_ROOT,
+            f"block {seq}: tx_root does not match the block transactions"))
+    dft_check = getattr(chain_handle, "_dft_problems", None)
+    try:
+        if callable(dft_check):
+            problems.extend(dft_check(header, dft))
+        elif dft_sha256(dft) != header.get("dft_sha256"):
+            problems.append(rc.problem(
+                rc.DFT_NUMBER,
+                f"block {seq}: dft_sha256 does not match dft.json"))
+    except Exception as e:  # noqa: BLE001
+        problems.append(rc.problem(
+            rc.DFT_NUMBER, f"block {seq}: dft.json is not valid: {e}"))
+    return [str(problem) for problem in problems]
+
+
 def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                               cfg: dict, busy, block_max_bytes: int,
                               branch_check=None, charge_branch=None,
@@ -745,6 +804,23 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
             except Exception as e:  # noqa: BLE001
                 return {"accepted": 0,
                         "errors": [f"block {seq}: unreadable ({e})"],
+                        "reason_code": rc.BRANCH_PRECHECK}
+            # The reset tail was not through precheck_branch: check its
+            # structure, linkage and hashes BEFORE spending CP2K on it.
+            structural = _tail_structure_problems(cfg, seq, prev, data)
+            if structural:
+                reason = f"block {seq}: {'; '.join(structural[:2])}"
+                _progress(cfg, peer=peer, ancestor=int(ancestor),
+                          remote=int(remote), tip_block_id=tip_id or None,
+                          status="failed", reason=reason)
+                _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                                remote=int(remote), tip_block_id=tip_id or None)
+                log.event(f"[Reorg] FAIL {peer}: tail block {seq} failed the "
+                          f"structural check ({'; '.join(structural[:2])}) - "
+                          f"own chain untouched",
+                          event="sync.branch_deep_failed", level="error",
+                          peer=peer, seq=seq, code=rc.BRANCH_PRECHECK)
+                return {"accepted": 0, "errors": [reason],
                         "reason_code": rc.BRANCH_PRECHECK}
             ok, why = branch_check(peer, seq, prev, data,
                                    forkid=forkid if seq > 1 else None)

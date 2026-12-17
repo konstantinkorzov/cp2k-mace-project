@@ -98,7 +98,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     struct_id = task.get("struct_id", "?")
     n_atoms = int(task["n_atoms"])
 
-    def _fail(reason, code=rc.OK, **extra):
+    def _fail(reason, code=rc.INVALID_PAYLOAD, **extra):
         res = {"valid": False, "reason": reason, "code": code,
                "elapsed": time.perf_counter() - t0}
         res.update(extra)
@@ -114,17 +114,19 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     print(f"\n[Master] Verifying state '{struct_id}' (n_atoms={n_atoms})...")
 
     if not payload.get("geometry"):
-        return _fail(tr("no geometry in the payload"))
+        return _fail(tr("no geometry in the payload"),
+                    code=rc.GEOMETRY_MISMATCH)
     coords = np.asarray(payload["geometry"], dtype=np.float64)
     ok, reason = geometry.check_coords(
         coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
     if not ok:
-        return _fail(f"geometry rejected: {reason}")
+        return _fail(f"geometry rejected: {reason}",
+                    code=rc.GEOMETRY_MISMATCH)
 
     cfg_species, species_why = acceptance.resolve_species(cfg, n_atoms, payload,
                                                           issued, tr, trf)
     if species_why:
-        return _fail(species_why)
+        return _fail(species_why, code=rc.DFT_SPECIES)
     run_cfg = dict(cfg)
     run_cfg["species"] = cfg_species
 
@@ -140,10 +142,12 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
             max_bytes=max_bytes, workdir=workdir, tr=tr, trf=trf)
         if state_why:
             # A code, so the worker knows the master lost the state (it can
-            # re-upload) instead of treating the result as invalid.
-            return _fail(state_why, code=rc.BLOCK_STATE)
+            # re-upload); an oversized state is a final refusal, not a retry.
+            return _fail(state_why,
+                         code=getattr(state_why, "code", rc.BLOCK_STATE)
+                         or rc.BLOCK_STATE)
         if wfn_path is None:        # state_file() returns the pair or a refusal
-            return _fail(tr("no state file"))
+            return _fail(tr("no state file"), code=rc.BLOCK_STATE)
 
         # Commitment to EXACTLY the state being checked: the block must write
         # this file, not whatever is in the payload (audit 12, H-01).
@@ -151,14 +155,16 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
 
         head = cp2k_runner.parse_wfn_header(wfn_path)
         if not head["ok"]:
-            return _fail(trf("state syntax: {reason}", reason=head["reason"]))
+            return _fail(trf("state syntax: {reason}", reason=head["reason"]),
+                        code=rc.STATE_SYNTAX)
 
         expected_nao = NAO_TOTAL.get((cfg["element"], n_atoms))
         if expected_nao and head["nao"] != expected_nao:
             return _fail(trf("nao={nao} does not match {element}x{n} "
                             "(expected {expected})",
                             nao=head["nao"], element=cfg["element"],
-                            n=n_atoms, expected=expected_nao))
+                            n=n_atoms, expected=expected_nao),
+                        code=rc.NAO_MISMATCH)
 
         # The acceptance quota is charged HERE - after all cheap checks and before
         # the CP2K run: it used to burn on garbage geometry (audit 13, H-1).
@@ -173,7 +179,20 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
             project=f"verify_{struct_id}",
         )
         if not res.get("ok"):
+            restart = res.get("restart") or {}
+            if res.get("system"):
+                # Local machine failure (OOM/timeout/CP2K missing): not a
+                # verdict on the block; the worker keeps it for another master.
+                code = rc.BLOCK_STATE
+            elif res.get("boundary_warning"):
+                code = rc.GEOMETRY_MISMATCH
+            elif restart.get("warnings") or (
+                    restart.get("configured") and not restart.get("read_ok")):
+                code = rc.STATE_SYNTAX
+            else:
+                code = rc.NOT_CONVERGED
             return _fail(res.get("reason", tr("state not accepted")),
+                        code=code,
                         state={"submitted": head, "sysinfo": res.get("sysinfo"),
                                "scf": res.get("scf"), "restart": res.get("restart")})
 
@@ -185,7 +204,9 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         inconsistent = acceptance.restart_consistency(
             head, info, nspin, trf, added_mos=smear_added)
         if inconsistent:
-            return _fail(inconsistent)
+            code = (rc.NAO_MISMATCH if "nao" in str(inconsistent).lower()
+                    else rc.STATE_SYNTAX)
+            return _fail(inconsistent, code=code)
 
         canon = res.get("canonical") or {}
         if canon.get("ok") and canon.get("size") and canon["size"] != head["size"]:
@@ -204,7 +225,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
             iso_map, iso_why = acceptance.check_isolated_atoms(
                 cfg, payload.get("e_isolated_atom"), tol=ctx.tol_energy_ev)
             if iso_why:
-                return _fail(iso_why)
+                return _fail(iso_why, code=rc.DFT_BINDING)
             e_iso = acceptance.mean_iso(iso_map, cfg.get("composition") or {})
         else:
             e_iso = acceptance.e_iso_from_chain(chain_mod, cfg)

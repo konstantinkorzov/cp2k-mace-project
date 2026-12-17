@@ -502,7 +502,7 @@ def _drop_worker_locked(worker_id: str, reason: str = "") -> None:
 def _register_worker(name: str | None, pubkey_hash: str | None,
                      public_key: str | None, verified: bool = False,
                      requeue: bool = True, ip: str | None = None,
-                     node_id: str | None = None) -> dict:
+                     node_id: str | None = None, payout_proven: bool = True) -> dict:
     """Worker registration under the queue lock (dftnet.master.workers).
 
     verified=True - the worker signed a one-time nonce: without it worker_id
@@ -511,7 +511,7 @@ def _register_worker(name: str | None, pubkey_hash: str | None,
     try:
         return workers.register(
             _WORKERS, name, pubkey_hash, public_key, verified=verified, ip=ip,
-            node_id=node_id,
+            node_id=node_id, payout_proven=payout_proven,
             ctx=workers.RegistrationContext(
                 lock=_STATE.task_queue_lock,
                 max_workers=LIMITS.max_registered_workers,
@@ -878,7 +878,7 @@ TEMPLATE_SERVICE = template_wiring.install(
     (INLINE_STATE_MAX_BYTES, TOL_ENERGY_EV), block_assembly,
     absorb_masters=PEER_LOOP.absorb_worker_masters,
     syncing=lambda: PUSH.is_syncing() or PEER_LOOP.is_behind(),
-    note_accepted=HISTORY.note_accepted)
+    note_accepted=HISTORY.note_accepted, is_trusted=HISTORY.has_history, client_ip=guards.client_ip)
 
 
 # Session routes (hello, upload tickets, heartbeats) live in session_routes.py.

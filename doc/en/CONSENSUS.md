@@ -76,7 +76,7 @@ A result is valid while its base is an ancestor of the including block and
 
 Fixed by consensus: `REWARD_VALUE = 25 000 000` to `worker_address`, the rest of
 `COINBASE_VALUE` (50 000 000) plus actual fees to the assembler. The block has
-one coinbase: one output of exactly `REWARD_VALUE` as plain `p2pkh` to the
+one coinbase: at least one output of exactly `REWARD_VALUE` as plain `p2pkh` to the
 template's `worker_address` and one output with the remainder to the assembler.
 Peers check the worker output, the policy form and both values.
 

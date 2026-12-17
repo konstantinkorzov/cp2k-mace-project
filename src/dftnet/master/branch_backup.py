@@ -199,6 +199,24 @@ def restore(cfg: dict, chain, *, status=None) -> dict:
     status_obj = status if status is not None else cfg.get("dft_status")
     if status_obj is not None:
         status_obj.restore_above(ancestor, backup.get("status") or {})
+    # The discarded new branch held its state files as "used"; release them
+    # so the GC can free the disk (audit 2026-12-18, A-7). A failure to read a
+    # discarded block or mark it must not prevent the restore.
+    try:
+        from . import blobs as blobs_mod
+        blob_book = blobs_mod.app_blobs()
+        for b in removed_now:
+            try:
+                header, _d, _t, _n = chain.read_block(
+                    b.get("orphan_path") or b.get("path") or "")
+                blob_book.mark_unused(header.get("state_path"))
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Backup] discarded block {b.get('seq')} blob "
+                          f"unmark failed: {e}", event="backup.blob_unmark",
+                          level="warn")
+    except Exception as e:  # noqa: BLE001
+        log.event(f"[Backup] discarded-branch blob cleanup failed: {e}",
+                  event="backup.blob_unmark", level="warn")
     try:
         from . import frames
         frames.drop_orphan(removed_now, cfg, chain)

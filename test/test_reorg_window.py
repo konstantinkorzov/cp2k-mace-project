@@ -149,6 +149,7 @@ class Env:
             "fetch_block": sync.peer_http.fetch_block,
             "app_blobs": sync.blobs_mod.app_blobs,
             "drop_orphan": sync.frames.drop_orphan,
+            "tail_structure": sync._tail_structure_problems,
         }
 
         def precheck(cfg, chain, peer, ancestor, branch, **kw):
@@ -159,6 +160,9 @@ class Env:
             return data_for(seq)
 
         sync.chain_handle = p.chain
+        # The flow fixtures use a minimal in-memory chain: their CP2K/fake
+        # focus is the reset flow. The structural gate has its own test below.
+        sync._tail_structure_problems = lambda cfg, seq, prev, data: []
         sync.reorg.precheck_branch = precheck
         sync.peer_http.fetch_block = fetch
         sync.blobs_mod.app_blobs = lambda: FakeBlobs()
@@ -173,6 +177,7 @@ class Env:
         sync.peer_http.fetch_block = s["fetch_block"]
         sync.blobs_mod.app_blobs = s["app_blobs"]
         sync.frames.drop_orphan = s["drop_orphan"]
+        sync._tail_structure_problems = s["tail_structure"]
         return False
 
 
@@ -468,6 +473,55 @@ def main():
         check("our blocks are still verified",
               all(status.is_verified(s, local_id(s)) for s in range(1, 4)),
               status.blocks)
+
+    print("--- 6. a reset tail must be structurally valid before CP2K ---")
+    import io as _io
+    import json as _json
+    import zipfile as _zipfile
+
+    import _v301_chain as _v301
+
+    from dftnet import chain as _chain  # noqa: E402
+    from dftnet.protocol import crypto as _crypto
+    from dftnet.protocol import pq as _pq
+
+    def _pay(seed_byte):
+        seed = bytes([seed_byte]) * 32
+        return _crypto.address_v2_from_keys(
+            _crypto.public_key_from_seed(seed),
+            _pq.public_from_seed(_pq.seed_from_ed25519(seed)))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        edir = os.path.join(tmp, "Cu")
+        _v301.write_genesis(edir, name="Cu")
+        _v301.append_block(
+            edir, worker=_pay(0x22), assembler=_pay(0x11),
+            n=2, nonce=19, energy=-2.0)
+        bpath = _chain.list_blocks(edir)[-1]["path"]
+        good = open(bpath, "rb").read()
+        prev_id = _chain.list_blocks(edir)[-2]["block_id"]
+        cfg = {"element": "Cu", "output_dir": edir}
+        check("an honest tail block passes the structural gate",
+              sync._tail_structure_problems(cfg, 2, prev_id, good) == [],
+              sync._tail_structure_problems(cfg, 2, prev_id, good)[:2])
+        with _zipfile.ZipFile(_io.BytesIO(good)) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        hdr = _json.loads(parts["header.json"])
+        hdr["tx_root"] = "00" * 32
+        hdr["utxo_root"] = "11" * 32
+        parts["header.json"] = _json.dumps(hdr).encode()
+        buf = _io.BytesIO()
+        with _zipfile.ZipFile(buf, "w", _zipfile.ZIP_DEFLATED) as z:
+            for name, data in parts.items():
+                z.writestr(name, data)
+        bad = buf.getvalue()
+        probs = sync._tail_structure_problems(cfg, 2, prev_id, bad)
+        check("a tampered tail tx_root/block_id is refused before CP2K",
+              any("block_id" in str(p) or "tx_root" in str(p) for p in probs),
+              probs[:3])
+        probs = sync._tail_structure_problems(cfg, 2, "cd" * 32, good)
+        check("a tail prev_id mismatch is refused before CP2K",
+              any("prev_id" in str(p) for p in probs), probs[:3])
 
     check("the window constant is 30 everywhere",
           dft_status.RECENT_WINDOW == 30

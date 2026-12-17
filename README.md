@@ -699,15 +699,20 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
 - **Money**: UTXO, integer base units (`1 DFT = 1 000 000` units), hybrid
   Ed25519 + ML-DSA-65, bech32 `dft1...` addresses, `forkid = block_id(block 1)`
   in every transaction. `COINBASE_VALUE = 50 000 000` per block: exactly
-  `REWARD_VALUE = 25 000 000` as plain `p2pkh` to `worker_address`, the rest
-  plus fees to the assembler. Coinbase maturity is 30 blocks. Policies:
+  `REWARD_VALUE = 25 000 000` as plain `p2pkh` to `worker_address`, and at most
+  one other output with the rest plus fees to the assembler (if
+  `worker_address` is also the assembler, the block carries two outputs to it:
+  reward + remainder). Coinbase maturity is 30 blocks. Policies:
   `p2pkh`, `m_of_n` (≤15), `timelock`, `hashlock`, `or` (≤4 branches, at most
   one `or` per path). `utxo_root` is a Patricia-trie commitment of the UTXO set
   after each block; snapshots and proofs check against it.
 - **Acceptance quotas** are node policy (see `cluster.limits`): per worker,
   per IP and per node; new keys have a small pool until they have accepted
-  history; template blocks feed `workers_history.json`, rebuilt from the chain
-  if missing.
+  history. Live offers of a new key are bounded too (1 per worker, 2 per
+  payout address, 4 per IP, 16 new-key offers on the node; oldest evicted).
+  History is trusted by the published address only for a wallet-proven payout;
+  a pool claim is keyed by its node identity. Template blocks feed
+  `workers_history.json`, rebuilt from the chain if missing.
 - **Fork choice** uses only **CP2K-verified work** `sum n_atoms³` above the
   common ancestor; a tie keeps the first-seen branch. A reorg deep pass checks
   the **last 30 branch blocks first (ascending)**, then older blocks at random,
@@ -899,12 +904,12 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 
 Expected on the current tree: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 23/23, `test_secure.py` — 17/17,
-`test_v301_service.py` — 39/39, `test_reorg_window.py` — 92/92,
-`test_branch_rollback.py` — 26/26, `test_newborn_sync.py` — 37/37,
+`test_v301_service.py` — 49/49, `test_reorg_window.py` — 95/95,
+`test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` clean.
 `python3 test/check_project.py --no-cp2k` — `PASS=95 WARN=0 FAIL=0`
-(full with CP2K: `PASS=100 WARN=0 FAIL=0`, ~8 min in the test container — the real Cu2 CP2K run dominates).
+(full with CP2K: `PASS=101 WARN=0 FAIL=0`, ~5 min in the test container — the real Cu2 CP2K run dominates).
 Run the check with the default **Cu** system in `src/config.json`: the offline
 suite builds Cu fixtures, so another element makes `test_zero_trust.py` fail by
 construction. Run everything **inside the container** (it has CP2K, numpy,

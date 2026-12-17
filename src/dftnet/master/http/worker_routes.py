@@ -85,6 +85,7 @@ def register_worker(reg: WorkerRegistration, request: Request = None):  # type: 
     node_id = str(scope.get("secure_from") or "").strip().lower() or None
     return _CTX.register_worker(reg.name, reg.pubkey_hash, reg.public_key,
                             verified=True, node_id=node_id,
+                            payout_proven=proven,
                             ip=_CTX.client_ip(request) if request is not None else None)
 
 

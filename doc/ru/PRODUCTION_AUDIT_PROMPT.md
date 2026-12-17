@@ -50,10 +50,10 @@
 - Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
   the unit cell`, код выхода 0) отвергаются в путях воркера/мастера/пиров.
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
-  `check_project` с CP2K — PASS=100, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
+  `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
   `test_zero_trust` 551 проверка; `attack_suite` 23; `test_secure` 17;
-  `test_reorg_window` 92; `test_scf_ladder` 89; `test_v301_service` 39;
-  `test_branch_rollback` 26; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_reorg_window` 95; `test_scf_ladder` 89; `test_v301_service` 49;
+  `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
   `test/test_types.py`.
 - Команда для запусков:
@@ -90,8 +90,10 @@ production всё это должно выполняться одновреме�
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
-1. Награда воркера — обычный `p2pkh`-выход ровно `REWARD_VALUE` на
-   `worker_address` шаблона; остаток идёт сборщику.
+1. Награда воркера — минимум один обычный `p2pkh`-выход ровно `REWARD_VALUE`
+   на `worker_address` шаблона; не более одного другого выхода несёт остаток
+   плюс комиссии сборщику (если worker_address совпадает со сборщиком, блок
+   несёт два выхода на него: награду и остаток).
 2. Мастер берёт E/силы/gap/mag/наблюдаемые только из своего прогона CP2K от
    сданного состояния; SCF сходится за 3 шага (OT) или 6 (SMEAR) с точным
    профилем заголовка, WAVELET boundary warning отсутствует.

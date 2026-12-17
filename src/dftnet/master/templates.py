@@ -179,10 +179,16 @@ def issue_problems(template: dict, *, counts: dict | None,
             f"template: base {str(base)[:12]}... is not an ancestor within "
             f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
     merged = counts_with_reserved(counts, reserved)
+    max_open = int(floor_n) + 2 * max(1, int(formula_size))
     if n_atoms < int(floor_n):
         problems.append(rc.problem(
             rc.QUOTA,
             f"template: n={n_atoms} is below the floor {floor_n}"))
+    elif n_atoms > max_open:
+        problems.append(rc.problem(
+            rc.N_ATOMS_OUT_OF_RANGE,
+            f"template: n={n_atoms} is above the offered size window "
+            f"({floor_n}..{max_open})"))
     elif not size_quota_open(n_atoms, merged, formula_size):
         problems.append(rc.problem(
             rc.QUOTA,
@@ -236,6 +242,22 @@ def result_accept_problems(result: dict, *, counts: dict | None,
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE, "result: geometry and species must be lists"))
         return problems
+    # Cheap gates BEFORE the O(n^2) draw: a self-made template at n=2000 used
+    # to hold the service lock for ~20 s and starve /get-template (audit
+    # 2026-12-18, A-4). Only the first three open sizes are ever offered.
+    if allowed_bases is not None and base not in allowed_bases:
+        problems.append(rc.problem(
+            rc.TEMPLATE_BASE,
+            f"result: base {str(base)[:12]}... is not an ancestor within "
+            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
+    max_open = int(floor_n) + 2 * max(1, int(formula_size))
+    if n_atoms > max_open:
+        problems.append(rc.problem(
+            rc.N_ATOMS_OUT_OF_RANGE,
+            f"result: n={n_atoms} is above the offered size window "
+            f"({floor_n}..{max_open})"))
+    if problems:
+        return problems
     problems.extend(draw.template_geometry_problems(template, geometry,
                                                     species))
     if problems:
@@ -247,11 +269,6 @@ def result_accept_problems(result: dict, *, counts: dict | None,
         problems.append(rc.problem(
             rc.BLOCK_GEOMETRY, f"result: no fingerprint: {e}"))
         return problems
-    if allowed_bases is not None and base not in allowed_bases:
-        problems.append(rc.problem(
-            rc.TEMPLATE_BASE,
-            f"result: base {str(base)[:12]}... is not an ancestor within "
-            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
     # A structure that is already on the chain or in the queue is settled,
     # whatever the quota says NOW: accepting it may have advanced the floor
     # or closed its size, and a resubmission after a lost answer must get

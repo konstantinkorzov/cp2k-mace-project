@@ -179,10 +179,25 @@ def checks_for_reorg_and_restore():
         chain = FakeLeakChain(elem, new_blocks)
         check("the active new branch is pending while older blocks are unverified",
               branch_backup.pending(cfg, chain) is True)
-        verifier = lazy_verify.LazyVerifier(
-            cfg, chain, wiring=lambda: NoLockWiring(),
-            peers=lambda: ["http://peer:8000"], parallel=1)
-        ok = verifier._recover(2, "DFT check: energy differs")
+        from dftnet.master import blobs as blobs_mod
+        saved_app_blobs = blobs_mod.app_blobs
+        released = []
+
+        class _Blobs:
+            def mark_unused(self, rel):
+                released.append(rel)
+
+        blobs_mod.app_blobs = lambda: _Blobs()
+        try:
+            verifier = lazy_verify.LazyVerifier(
+                cfg, chain, wiring=lambda: NoLockWiring(),
+                peers=lambda: ["http://peer:8000"], parallel=1)
+            ok = verifier._recover(2, "DFT check: energy differs")
+        finally:
+            blobs_mod.app_blobs = saved_app_blobs
+        check("the discarded branch releases its state blobs (A-7)",
+              bool(released) and all(r == "blobs/s.wfn" for r in released),
+              released[:3])
         check("a proven fake triggers the saved-branch restore", ok is True)
         check("the fake branch is discarded above the common ancestor",
               chain.truncated == [1], chain.truncated)
