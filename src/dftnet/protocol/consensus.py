@@ -507,6 +507,30 @@ def profile_valid(params) -> list[str]:
     return bad
 
 
+_FLOAT_PROFILE_KEYS = frozenset(
+    key for key, spec in PROFILE_RANGES.items() if spec[0] is float
+) | frozenset(
+    key for key in PROFILE_FIXED
+    if isinstance(CP2K_PROFILE.get(key), float))
+
+
+def normalize_profile(params: dict) -> dict:
+    """Copy of a node's profile with JSON integer spellings made canonical.
+
+    The consensus compares profile values by exact type (they are hashed into
+    the template/block id), so a hand-edited config.json that spells `4.0` as
+    `4` fails profile_valid on every template the master issues. The master
+    normalises its OWN configured profile before validation; the issued
+    template then carries the canonical float. Unknown keys and truly invalid
+    values are not repaired - profile_valid still refuses them.
+    """
+    out = dict(params or {})
+    for key in _FLOAT_PROFILE_KEYS:
+        if key in out and type(out[key]) is int:
+            out[key] = float(out[key])
+    return out
+
+
 # ---------- schedule and reward ----------
 def stage_for_height(height: int, formula_size: int = 1) -> dict:
     """

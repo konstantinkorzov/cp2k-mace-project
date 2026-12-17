@@ -140,6 +140,13 @@ are another network.
   bound to the address; wrong password is refused. Node keys are in
   `results/node/<role>-<name>.json` (0600). Rebuilt node: re-pin its new key
   from the panel after confirming the old/new pair.
+- **Workers get no templates** ("[Worker] no template: rejected: cp2k profile
+  is not valid ..."): the master's `src/config.json` `cp2k_profile` has
+  non-canonical JSON number spellings (`4` instead of `4.0`); the profile is
+  compared by exact type because it is hashed. The current master normalises
+  those integers and validates the profile at startup (a really invalid
+  profile stops the start with `cp2k_profile is not valid: ...`); on an older
+  master stop it and fix the floats in `src/config.json`.
 - **Admin API**: loopback only, or `MASTER_ADMIN_TOKEN` in `X-Admin-Token`
   (plain HTTP - keep it on a trusted network or behind TLS).
 

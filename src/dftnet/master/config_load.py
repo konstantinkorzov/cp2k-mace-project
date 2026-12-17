@@ -127,6 +127,18 @@ def load(cfg, results_root: str, *, tr):
             " - " + tr("one of") + ": "
             + ", ".join(str(v) for v in consensus.TEMPLATE_GEOMETRY_VERSIONS))
     cfg["template_geometry_version"] = template_gv
+    # The master's own CP2K profile: JSON integer spellings of float fields
+    # (4 instead of 4.0) are canonicalised before the startup validation. A
+    # profile that is really outside the consensus envelope stops the start
+    # with a clear error instead of every /get-template being refused later.
+    profile = cfg.get("cp2k_profile")
+    if isinstance(profile, dict) and profile:
+        profile = consensus.normalize_profile(profile)
+        problems = consensus.profile_valid(profile)
+        if problems:
+            raise SystemExit(
+                "cp2k_profile is not valid: " + "; ".join(problems[:5]))
+        cfg["cp2k_profile"] = profile
     cfg["potential"] = (cp2k_runner.get_potential(next(iter(comp)))
                         if len(comp) == 1 else
                         ", ".join(f"{sym}:{cp2k_runner.get_potential(sym)}"

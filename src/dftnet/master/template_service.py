@@ -95,7 +95,7 @@ class TemplateService:
                 and isinstance(raw.get("value"), dict):
             raw = raw["value"]
         if isinstance(raw, dict) and raw:
-            return dict(raw)
+            return consensus.normalize_profile(raw)
         return dict(consensus.CP2K_PROFILE)
 
     def _multiplicity(self, n_atoms: int) -> int:

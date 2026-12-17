@@ -252,6 +252,30 @@ def service_tests():
     check("the task_cfg carries the same profile",
           out["cfg"].get("cutoff") == 500
           and out["cfg"].get("eps_scf") == 1e-7)
+    ints = dict(consensus.CP2K_PROFILE, box_padding=4,
+                cell_max_factor=4, dftd3_r_cutoff=15)
+    check("integer JSON spellings are refused as a canonical profile",
+          consensus.profile_valid(ints) != [])
+    fixed = consensus.normalize_profile(ints)
+    check("normalize_profile makes the float fields canonical",
+          fixed["box_padding"] == 4.0 and type(fixed["box_padding"]) is float
+          and fixed["cell_max_factor"] == 4.0
+          and fixed["dftd3_r_cutoff"] == 15.0
+          and consensus.profile_valid(fixed) == []
+          and type(ints["box_padding"]) is int, fixed)
+    svc_ints = TemplateService(
+        cfg={"element": "Cu", "composition": {"Cu": 1}, "cp2k_profile": ints},
+        queue=mt.ResultQueue(), rules=lambda: snapshot,
+        verifier=lambda one: {"valid": True}, assemble=lambda item: "block",
+        charge=0, multiplicity_fn=lambda n: 1)
+    fixed_out = svc_ints.issue(WORKER, roll=0)
+    check("a master with integer-spelled config profile issues canonical floats",
+          fixed_out.get("status") == "ok"
+          and fixed_out["template"]["cp2k_params"]["box_padding"] == 4.0
+          and fixed_out["template"]["cp2k_params"]["dftd3_r_cutoff"] == 15.0
+          and tpl.template_shape_problems(fixed_out["template"]) == [],
+          fixed_out.get("reason") if fixed_out.get("status") != "ok"
+          else fixed_out["template"]["cp2k_params"])
     bad_cfg = dict(cfg, cp2k_profile=dict(consensus.CP2K_PROFILE, cutoff=100))
     svc_bad = TemplateService(cfg=bad_cfg, queue=mt.ResultQueue(),
                               rules=lambda: snapshot,
