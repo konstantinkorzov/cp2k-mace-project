@@ -6,9 +6,10 @@ of the offered branch. These tests pin the restored rule:
 
   * tasks are issued only when the last 30 blocks are CP2K-verified (one
     verified head is not enough; older heights stay random/lazy);
-  * a reorg verifies the last 30 blocks of the branch by DFT BEFORE touching
-    the active chain, and marks only that window verified - older branch blocks
-    are applied structurally and left for random lazy verification;
+  * a normal reorg verifies the branch PREFIX from the common ancestor until
+    its verified work exceeds the active chain's verified work, then switches;
+    blocks above the verified prefix are applied structurally and left for the
+    lazy verifier (the long newborn/stale reset path keeps its last-30 gate);
   * a branch whose tail window fails CP2K never truncates the active chain,
     including a short newborn fork and a long newborn/stale rejoin;
   * the lazy verifier checks the tail window first (newest first) and older
@@ -187,7 +188,7 @@ def run_reorg(env, *, local, ancestor, remote, branch_check, store_block=None,
 
 
 def main():
-    print("--- 1. only the last 30 branch blocks are verified before apply ---")
+    print("--- 1. early switch: verified work > active work, rest lazy ---")
     with tempfile.TemporaryDirectory() as tmp:
         status = DftStatus(tmp)
         for s in range(1, 11):
@@ -209,29 +210,62 @@ def main():
               env.chain.truncated == [1], env.chain.truncated)
         check("all 39 branch blocks are stored", stored == list(range(2, 41)),
               stored[:5])
-        check("CP2K checked exactly the last 30 blocks (11..40)",
-              seqs == list(range(11, 41)), seqs)
-        check("the first checked block chains to branch block 10",
-              calls[0][1] == branch_id(10), calls[0])
-        for seq in range(11, 41):
-            check(f"block {seq} is marked verified",
-                  status.is_verified(seq, branch_id(seq)) is True)
-        for seq in (2, 5, 10):
-            check(f"older block {seq} stays unverified for random lazy checks",
+        # Local verified: 9 blocks x 2^3 = 72. First branch block (5^3 = 125)
+        # already exceeds it, so the switch happens after one verified block.
+        check("CP2K verifies the prefix only until its work exceeds ours",
+              seqs == [2], seqs)
+        check("the first checked block chains to the ancestor",
+              calls[0][1] == local_id(1), calls[0])
+        check("the verified prefix is marked verified",
+              status.is_verified(2, branch_id(2)) is True)
+        for seq in (3, 10, 40):
+            check(f"tail block {seq} stays unverified for lazy checks",
                   status.is_verified(seq, branch_id(seq)) is False,
                   status.get(seq))
         blocks = [{"seq": s, "block_id": (local_id(1) if s == 1
                                           else branch_id(s))}
                   for s in range(1, 41)]
-        check("the last-30 gate opens after the tail window is verified",
-              status.window_verified(blocks) is True)
+        check("the task gate stays closed until the tail is verified",
+              status.window_verified(blocks) is False)
         verifier = lazy_verify.LazyVerifier(
             {"output_dir": tmp, "dft_status": status}, None,
             wiring=lambda: None, peers=lambda: ["http://peer:8000"],
             parallel=lambda: 1)
         picked = verifier._claim(blocks)
-        check("the lazy verifier then picks a random older block, not the tail",
-              2 <= picked <= 10, picked)
+        check("the lazy verifier takes the unverified head first",
+              picked == 40, picked)
+
+    print("--- 1b. switch only after verified work exceeds the active chain ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        status = DftStatus(tmp)
+        for s in range(1, 11):
+            status.mark(s, local_id(s), True, source="local")
+        with Env(tmp, 10, status) as env:
+            calls = []
+
+            def check_block(peer, seq, prev, data, *, forkid=None):
+                calls.append(seq)
+                return True, []
+
+            # Branch blocks are n=2 (work 8) in the stand-in only when
+            # read_block_bytes says so; patch it to return 2 atoms for the
+            # "many small blocks" comparison: local work 72 needs 10 blocks.
+            orig = env.chain.read_block_bytes
+
+            def small(data):
+                h, d, tx, n = orig(data)
+                h = dict(h, n_atoms=2)
+                return h, d, tx, n
+
+            env.chain.read_block_bytes = small
+            res, stored = run_reorg(
+                env, local=10, ancestor=1, remote=40,
+                branch_check=check_block, status=status)
+        check("the prefix is verified until work > local verified work",
+              calls == list(range(2, 12)), calls)
+        check("only the verified prefix is marked verified",
+              all(status.is_verified(s, branch_id(s)) for s in range(2, 12))
+              and status.is_verified(12, branch_id(12)) is False)
 
     print("--- 2. the lazy verifier takes the tail window first ---")
     with tempfile.TemporaryDirectory() as tmp:
@@ -266,15 +300,15 @@ def main():
 
                 def liar(peer, seq, prev, data, *, forkid=None):
                     calls.append(seq)
-                    if seq == min(remote, max(11, remote - 10)):
+                    if seq == 2:
                         return False, ["DFT check: energy differs"]
                     return True, []
 
                 res, stored = run_reorg(
                     env, local=local, ancestor=1, remote=remote,
                     branch_check=liar, status=status)
-            check(f"{label}: the tail window was checked before any write",
-                  bool(calls), calls[:3])
+            check(f"{label}: the verified prefix was checked before any write",
+                  calls == [2], calls[:3])
             check(f"{label}: the active chain is not truncated",
                   env.chain.truncated == [], env.chain.truncated)
             check(f"{label}: no branch block is stored", stored == [], stored)
