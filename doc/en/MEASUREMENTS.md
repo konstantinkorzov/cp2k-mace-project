@@ -267,3 +267,44 @@ Probe findings on the canary CuO n=2 geometry:
 
 Ladder after this change: baseline 60%, ot_diis_full 85%, smear_prepare 90%,
 smear_finalize 97%, ot_cg 98.5%, ot_cg_full 99.5%, consensus_polish 100%.
+
+### 11. CuO n=2 closed: v7 stretched vs v8 compact (2026-12-17, CP2K 2024.3, eps_scf 1e-5)
+
+With the v30.2 floor `eps_scf = 1e-5` the CuO n=2 convergence blocker is
+closed and no consensus convergence redefinition is needed: the integer-OT
+floor reported in section 10 (~4-9e-6) is below the new floor. Geometry is
+the real difference: the v7 scatter sampler gives the same stretched dimer
+(Cu-O = 3.76 A) for every nonce 1..12; the v8 valence-aware sampler gives
+bonds 1.73-2.31 A (nonce 8: 1.846 A).
+
+- v7 CuO n=2, canary template `b99037b9547a...`, 1800 s deadline, full
+  ladder: baseline OT DIIS cancelled at 579 s by the projection (residual
+  4.6e-4, energy -63.8377 Ha and still sliding); `ot_diis_full` was stopped
+  at 222 s by the divergence guard (residual rose 1.1e-3 -> 2.2e-3 while
+  the energy kept falling; recorded as failed/cp2k); `smear_prepare`
+  (DIRECT_P 3000 K, 20 steps) 83 s; `smear_finalize` (consensus OT DIIS
+  FULL_SINGLE_INVERSE from the smeared WFN) converged in 60 steps / 353 s,
+  residual 9.49e-6, E = -63.849626 Ha (-1736.36 eV), 3-step local check
+  passed, Mulliken spin Cu 0.76 / O 0.24. Total 1238 s of 1800 s (the
+  production 2700 s deadline leaves ~1460 s).
+- v8 CuO n=2 (bond 1.846 A), same profile: baseline OT DIIS converged in 33
+  steps / 188 s, E = -63.972689 Ha (-1740.7855 eV), gap 0.804 eV, mag 1.0;
+  3-step local check passed. 205.7 s total.
+- Caveat: on the stretched v7 dimer a different smeared starting WFN reaches
+  another integer-OT stationary point at E = -63.869603 Ha (0.020 Ha /
+  0.54 eV lower, section 10). Near-degenerate stretched dimers have several
+  SCF stationary points; the consensus accepts any converged stationary WFN
+  (master and peers re-verify it in 3 steps), not the lowest one. The v8
+  geometry does not produce this artifact.
+- SMEAR as a final solver: on v8 CuO n=2 (mult 2) BROYDEN_MIXING at 300 K
+  still oscillates (residual 0.01-0.05 after 47 steps, energy swings
+  ~0.01 Ha); the diagonalisation mixers are not a reliable final solver for
+  this open-shell oxide. SMEAR remains validated on H2O n=3 (section 10);
+  the master default profile stays OT.
+- SMEAR energy convention (verified on stretched H2 at 3000 K, converged in
+  8 steps): CP2K prints `Electronic entropic energy: -0.02616 Ha` and the
+  final `ENERGY| Total FORCE_EVAL (QS) energy` equals the SCF `Total energy`
+  (-0.84254371 Ha), i.e. it includes the -T*S term. A SMEAR block's
+  `energy_ha` is therefore the finite-temperature free energy at
+  `smear_temperature`, not the T=0 internal energy; the consensus bounds the
+  temperature at <= 1000 K and the profile hash records it exactly.

@@ -58,6 +58,10 @@ Canonical JSON fields:
   satisfying this public rule is valid, the worker may reject it locally by
   its own resources, and the master/peers verify the WFN with the exact
   profile from the header (SMEAR WFN columns: `n_occ + added_mos` per spin).
+For a SMEAR profile CP2K's total energy includes the electronic entropic term
+(printed as `Electronic entropic energy`, -T*S): the header energy is the
+finite-temperature free energy at `smear_temperature`, which the profile hash
+binds; the master should use the lowest temperature that converges.
 - There is no signature: anyone may issue a template and anyone may submit the
   result it produced. Address, base and draw parameters are part of the hash and
   therefore of the geometry seed.

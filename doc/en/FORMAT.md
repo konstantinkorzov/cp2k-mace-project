@@ -90,7 +90,10 @@ profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..1000 K),
 Broyden/Pulay; no mixed OT/SMEAR key sets. The renderer keeps the integer
 per-spin electron counts (`FIXED_MAGNETIC_MOMENT -1`, from MULTIPLICITY) and
 the master/peers verify a SMEAR WFN with exactly the same profile (3 steps,
-WFN columns `n_occ + added_mos` per spin). The master chooses
+WFN columns `n_occ + added_mos` per spin). With SMEAR the CP2K total
+energy includes the electronic entropic term (-T*S, `Electronic entropic
+energy`), so the header energy is the free energy at `smear_temperature`
+(verified on stretched H2 at 3000 K: entropic -0.02616 Ha). The master chooses
 `cfg["cp2k_profile"]` (default `CP2K_PROFILE`) and issues the templates; a
 worker may reject a profile locally
 before CP2K (worker.json limits/env); the master verifies from the WFN with the

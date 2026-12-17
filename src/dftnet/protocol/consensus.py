@@ -406,8 +406,11 @@ PROFILE_RANGES = {
     "box_padding": (float, 4.0, 12.0, True),
     "min_cell_size": (float, 12.0, 24.0, True),
     "ot_energy_gap": (float, 0.0, 1.0, True),
-    # SMEAR final solver (K): low temperature keeps the entropy term small;
-    # the magnetic moment is fixed to multiplicity - 1 by the renderer.
+    # SMEAR final solver (K): the renderer emits FIXED_MAGNETIC_MOMENT -1
+    # (integer per-spin electron counts from MULTIPLICITY). CP2K's total
+    # FORCE_EVAL energy for SMEAR includes the electronic entropic term -T*S
+    # (verified on stretched H2 at 3000 K: -0.02616 Ha), so a SMEAR profile's
+    # energy is the finite-temperature free energy at smear_temperature.
     "smear_temperature": (float, 0.0, 1000.0, False),
     "mix_alpha": (float, 0.0, 1.0, False),
     "mix_beta": (float, 0.0, 10.0, False),

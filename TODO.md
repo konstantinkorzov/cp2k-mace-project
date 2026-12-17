@@ -52,13 +52,17 @@ consensus, old blocks/chains need no support. Order of work:
      passes `added_mos` from the header profile; verification runs the exact
      SMEAR profile. CP2K validation: H2O n=3 SMEAR (Broyden, 300 K, 16 added
      MOs) converged in 14 steps at eps 1e-4, WFN 40 columns = 8 + 16*2,
-     verify3 passed in 2 steps and the column check passed. Open physics
-     issue: the stretched CuO n=2 dimer does not reach eps 1e-5 with the
-     tested diagonalisation mixers (Broyden/Pulay/Kerker/direct, fixed
-     moment 1/-1/0) — residual floor ~0.008-0.01; OT+SMEAR (ROTATION/
-     ENERGIES) is not implemented in CP2K 2024.3 or 2026.2 ("OT with
-     ADDED_MOS/=0 not implemented"). Need a converging mixer/strategy or a
-     consensus convergence definition for SMEAR before CuO/Fe can pass.
+     verify3 passed in 2 steps and the column check passed. Resolved
+     2026-12-17: with the v30.2 floor eps_scf=1e-5 the integer OT does
+     converge on CuO n=2 (v8 baseline 33 steps/188 s; stretched v7 dimer via
+     smear_prepare -> smear_finalize in 60 steps/1238 s total of 1800 s), so
+     no SMEAR convergence redefinition is needed. The SMEAR diagonalisation
+     mixers still oscillate on the open-shell CuO (Broyden 300 K, v8:
+     residual 0.01-0.05 after 47 steps), so SMEAR stays validated only on
+     closed-shell H2O and the master default remains OT. Energy convention
+     (verified: CP2K total energy with SMEAR includes the -T*S electronic
+     entropic term, stretched H2 3000 K: -0.02616 Ha) is recorded in
+     FORMAT/CONSENSUS; MEASUREMENTS section 11.
    - [ ] Remaining fork work: owner decision on `template_geometry_version`
      (recommend 8 for the new chain); archive the old `results/<system>`
      chain and start the new genesis; check `src/config.json` cp2k_profile
@@ -160,9 +164,16 @@ consensus, old blocks/chains need no support. Order of work:
      `eps_scf <= 1e-6` for this geometry; making smearing a final versioned
      profile would need a converging low-temperature mixer and a verification
      schema (columns/occupations check) - open decision for item 4.
+     (Superseded 2026-12-17: the v30.2 floor eps_scf=1e-5 lets the integer
+     OT converge on CuO n=2; see the fork plan above and MEASUREMENTS
+     section 11.)
 4. **Finish small-system CP2K validation** (no larger sizes before small ones
    converge): closed-shell small already converge with 2700 s (H2O, CO2, CH4,
-   NaCl, MgO, Al2O3); finish Fe3/Fe2O3 on the full deadline and resolve CuO.
+   NaCl, MgO, Al2O3); CuO n=2 closed 2026-12-17 (v8 baseline 33 steps/188 s,
+   E = -63.972689 Ha; stretched v7 dimer 1238 s of 1800 s via smear_finalize,
+   E = -63.849626 Ha; MEASUREMENTS section 11). Fe3/Fe2O3 remain open: the
+   owner stopped the 6-thread matrix; the Fe2O3 patient ladder has not been
+   re-run, Fe3 (mult 13) is slow with integer OT.
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 

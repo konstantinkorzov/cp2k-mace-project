@@ -16,6 +16,9 @@ from typing import Any
 # Parsing
 # ============================================================
 def parse_energy(outfile: str) -> float:
+    # With SMEAR this total includes CP2K's electronic entropic term -T*S
+    # (the `ENERGY|` line equals the SCF `Total energy`, including
+    # `Electronic entropic energy`), i.e. the free energy at smear_temperature.
     # 2024.3: "ENERGY| Total FORCE_EVAL ( QS ) energy [a.u.]:   -96.04..."
     # 2026.2: "ENERGY| Total FORCE_EVAL ( QS ) energy [hartree] -47.99..."
     # The unit label and the colon moved; both spellings are accepted.
