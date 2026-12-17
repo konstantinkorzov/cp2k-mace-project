@@ -190,7 +190,15 @@ consensus, old blocks/chains need no support. Order of work:
    Fe2O3 n=5 has Fe-O 2.17-2.30 A; MgO n=8 1.97-2.08 A, NaCl n=8 2.43-2.69 A,
    CuO n=4 1.86/2.12 A, Al2O3 n=10 1.83-2.30 A - all connected with sensible
    coordination. The Fe family stays parked until a solver decision
-   (SMEAR/mixer) is made.
+   (SMEAR/mixer) is made. Larger v8 systems (2026-12-17, 1800 s deadline,
+   MEASUREMENTS section 12): MgO n=8 converged (baseline cancelled at 984 s;
+   ot_diis_full 9 steps/137 s, E = -317.089246 Ha, gap 0.059 eV) and NaCl n=8
+   converged (baseline cancelled at 450 s; ot_diis_full 20 steps/336 s,
+   E = -251.414274 Ha, gap 0.416 eV); CuO n=4 (mult 3) stalls in baseline OT
+   at residual ~6.2e-5 with a slow energy drift (stopped at ~130 steps /
+   ~700 s) - the same open-shell floor as CuO n=2; Al2O3 n=10 and Fe2O3 n=10
+   were not run. Open: CuO n>=4 solver (FULL_ALL/smear_finalize on the 2700 s
+   deadline or a mixer/gap fix).
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 
@@ -375,8 +383,24 @@ consensus, old blocks/chains need no support. Order of work:
   - [x] Chain decision (2026-12-17): the v30.2 fork started from a new
     genesis with `template_geometry_version = 8`; the old v30.1 chain was
     archived before the start (the owner published v30.1.13).
-  - [ ] Optional later: orthorhombic cell for 2D (smaller z vacuum) after
-    checking CP2K wavelet support for non-cubic cells and convergence.
+  - [x] Orthorhombic cell for 2D: NOT POSSIBLE with the consensus Poisson
+    solver. CP2K 2024.3 aborts in `ps_wavelet_create` with "Poisson solver
+    for non cubic cells not yet implemented" (probe 2026-12-17: H2O n=3 in a
+    12x12x9 cell, rc=1 after 4.4 s; the same geometry in 12x12x12 converged
+    in 15 steps, E = -17.195493 Ha). The 2D cell stays cubic; shrinking z
+    would need another Poisson solver, i.e. a consensus Hamiltonian change.
+  - [ ] vdW / connected-fragment mode for molecular clusters ((H2O)2,
+    (CO2)2): a design task, not in v8 (v8 bytes/hashes are frozen for the
+    live chain). Outline: new `geom_version 9` dispatched by `geometry.py`;
+    build several connected components with the v8 chemistry growth (or
+    monomer templates for H2O/CO2) placed at a vdW separation (0.70 x vdW
+    sum for forbidden pairs, already in `chemistry.py`) with
+    `min_dist = atom_diameter`; 2D/3D; peers add 9 to
+    `TEMPLATE_GEOMETRY_VERSIONS` (8 still accepted), the template hash
+    carries `geom_version 9`, genesis stays 5; config
+    `template_geometry_version = 9`; tests freeze per-version hashes. Needs
+    an owner decision on the protocol version/chain (can be a later geom
+    version in the same chain once every peer accepts 9).
 - [x] **Monitoring (2026-12-17):** `/health` (JSON snapshot) and `/metrics`
   (Prometheus text) in `dftnet/master/http/health_routes.py`, loopback-only
   (a proxied loopback request is external, 403). Values: chain height, head

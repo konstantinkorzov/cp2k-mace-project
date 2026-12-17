@@ -310,3 +310,34 @@ bonds 1.73-2.31 A (nonce 8: 1.846 A).
   temperature at <= 300 K (owner decision 2026-12-17: kT*ln2 is ~18 meV per
   half-filled orbital at 300 K versus ~60 meV at 1000 K) and the profile hash
   records it exactly.
+
+### 12. Larger v8 systems (2026-12-17, CP2K 2024.3, eps_scf 1e-5, 6 OMP)
+
+First larger-size runs on v8 geometries (geom_version 8, nonce 8, dim 3) with
+the full worker ladder and a 1800 s template deadline (production is 2700 s);
+container `cp2k-mace-cpu-312`. Geometry sanity on the same draws: MgO n=8
+Mg-O 1.97-2.08 A, NaCl n=8 Na-Cl 2.43-2.69 A, CuO n=4 Cu-O 1.86/2.12 A,
+Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
+
+| system | n | cell, A | mult | final rung | SCF steps | E, Ha | E/atom, eV | gap, eV | wall, s |
+|---|---|---|---|---|---|---|---|---|---|
+| MgO | 8 | 13.5 | 1 | ot_diis_full | 9 | -317.089246 | -1078.554737 | 0.059 | 1121.8 |
+| NaCl | 8 | 16.0 | 1 | ot_diis_full | 20 | -251.414274 | -855.166357 | 0.416 | 785.5 |
+| CuO | 4 | 12.0 | 3 | baseline (stalled) | >129 | -127.98772 (drifting) | - | - | ~700, stopped |
+
+- **MgO n=8**: baseline OT DIIS was projected to miss the 1800 s deadline and
+  cancelled at 984 s; `ot_diis_full` (FULL_ALL) converged in 9 steps / 137 s
+  (residual below 1e-5), the local 3-step check passed. Energy in eV
+  -8628.437898, gap 0.059 eV.
+- **NaCl n=8**: baseline cancelled at 450 s; `ot_diis_full` converged in 20
+  steps / 336 s, the local 3-step check passed. Energy in eV -6841.330857,
+  gap 0.416 eV.
+- **CuO n=4** (mult 3, two CuO units): baseline OT DIIS stalls at a residual
+  plateau ~6.2e-5 with the energy still drifting ~8e-7 Ha/step (~130 steps,
+  ~700 s) - the same open-shell integer-OT floor as the stretched CuO n=2
+  (section 11), now on a 4-atom cluster. The run was stopped there; a full
+  2700 s ladder run (FULL_ALL / smear_finalize) was not completed. This is a
+  physics/solver item for the CuO family, not a v8 geometry artifact (the
+  geometry has normal Cu-O bonds).
+- Al2O3 n=10 and Fe2O3 n=10 were not run (CuO stall above; Fe family parked
+  by the owner's decision, see TODO item 3).
