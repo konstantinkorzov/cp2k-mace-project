@@ -297,10 +297,12 @@ bonds 1.73-2.31 A (nonce 8: 1.846 A).
   (master and peers re-verify it in 3 steps), not the lowest one. The v8
   geometry does not produce this artifact.
 - SMEAR as a final solver: on v8 CuO n=2 (mult 2) BROYDEN_MIXING at 300 K
-  still oscillates (residual 0.01-0.05 after 47 steps, energy swings
-  ~0.01 Ha); the diagonalisation mixers are not a reliable final solver for
-  this open-shell oxide. SMEAR remains validated on H2O n=3 (section 10);
-  the master default profile stays OT.
+  from the atomic guess still oscillates (residual 0.01-0.05 after 47 steps,
+  energy swings ~0.01 Ha). Section 14 closes this: the 300 K SMEAR state is
+  reachable from the consensus OT guess (5 steps with direct-P 0.05) and the
+  worker now runs an OT FULL_ALL preparation rung before the exact SMEAR
+  profile; SMEAR verification allows 6 restart steps (OT keeps 3). The
+  master default profile stays OT.
 - SMEAR energy convention (verified on stretched H2 at 3000 K, converged in
   8 steps): CP2K prints `Electronic entropic energy: -0.02616 Ha` and the
   final `ENERGY| Total FORCE_EVAL (QS) energy` equals the SCF `Total energy`
@@ -311,7 +313,7 @@ bonds 1.73-2.31 A (nonce 8: 1.846 A).
   half-filled orbital at 300 K versus ~60 meV at 1000 K) and the profile hash
   records it exactly.
 
-### 12. Larger v8 systems (2026-12-17, CP2K 2024.3, eps_scf 1e-5, 6 OMP)
+### 12. Larger v8 systems (2026-12-17, CP2K 2024.3, eps_scf 1e-5, 4-6 OMP)
 
 First larger-size runs on v8 geometries (geom_version 8, nonce 8, dim 3) with
 the full worker ladder and a 1800 s template deadline (production is 2700 s);
@@ -324,6 +326,7 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
 | MgO | 8 | 13.5 | 1 | ot_diis_full | 9 | -317.089246 | -1078.554737 | 0.059 | 1121.8 |
 | NaCl | 8 | 16.0 | 1 | ot_diis_full | 20 | -251.414274 | -855.166357 | 0.416 | 785.5 |
 | CuO | 4 | 12.0 | 3 | ot_diis_full | 31 | -127.990268 | -870.698148 | 0.261 | 1492.8 |
+| Fe2O3 | 5 | 12.0 | 11 | ot_diis_full | 33 | -294.744408 | -1604.080775 | 0.273 | 1510.8 |
 
 - **MgO n=8**: baseline OT DIIS was projected to miss the 1800 s deadline and
   cancelled at 984 s; `ot_diis_full` (FULL_ALL) converged in 9 steps / 137 s
@@ -340,8 +343,23 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
   -870.698148 eV/atom), gap 0.2613 eV, MagMom 2.0 uB; the local 3-step check
   passed. Total 1492.8 s. This is the same open-shell integer-OT floor as
   CuO n=2 (section 11), passed by the FULL_ALL rung when the deadline allows.
-- Al2O3 n=10 and Fe2O3 n=10 were not run (Fe family parked by the owner's
-  decision, see TODO item 3).
+- **Fe2O3 n=5** (mult 11, 4 OMP threads, full 2700 s deadline): the patient
+  ladder closes it. Baseline OT DIIS was cancelled at 1332.5 s by the
+  projection (it was already at residual ~2.7e-5, the projected total
+  1442 s was too close to the 1620 s phase cap); `ot_diis_full` then
+  converged in 33 steps / 194.5 s, residual below 1e-5, the local 3-step
+  check passed. E = -294.744408 Ha (-8020.403875 eV, -1604.080775 eV/atom),
+  gap 0.2729 eV, MagMom 10.0 uB, total 1510.8 s. The patient rule (compare
+  the projection with the full deadline) is what let FULL_ALL finish.
+- **Al2O3 n=10** (mult 1, nonce 8, 6 OMP, production profile): an
+  exploratory 2026-12-17 run did not close. Baseline OT DIIS reached step 79
+  / 660 s at residual 2.55e-4, E = -104.202588 Ha (projection 1002 s total;
+  the probe was stopped manually to try FULL_ALL). FULL_ALL from the atomic
+  guess diverged at step 56 / 474 s (residual 3.50e-4 -> 6.27e-3, energy
+  +4.9e-3 Ha above its best; the worker divergence guard killed it). The
+  system remains open: it needs the full baseline on the 2700 s deadline or
+  a SMEAR profile. Fe2O3 n=10 was not run yet (Fe3 n=3 remains parked by the
+  owner's decision, TODO item 3).
 
 ### 13. Cross-build acceptance: CP2K 2024.3 -> 2026.2 (2026-12-17)
 
@@ -360,3 +378,83 @@ This is the cross-build acceptance check: a WFN produced by one CP2K build is
 accepted as stationary by the other with the same energy inside the peer
 tolerance. Run it when the CP2K base image changes; the Dockerfile pins that
 base image by digest.
+
+### 14. SMEAR final solver on open-shell CuO: OT guess + 6-step restart check
+(2026-12-17, CP2K 2024.3, CuO n=2 v8, eps_scf 1e-5)
+
+Problem: at 300 K every diagonalisation mixer oscillated or crawled from the
+atomic guess on the open-shell CuO dimer (`mult 2`), while the consensus
+floor `eps_scf=1e-5` was already satisfied by integer OT. Probes on the v8
+CuO n=2 geometry (OT geometry, E_OT = -63.972689 Ha):
+
+| start | method | result |
+|---|---|---|
+| atomic | DIRECT_P_MIXING alpha 0.05, 300 K | residual ~0.25 after 28 steps, energy still drifting (stopped) |
+| atomic | KERKER alpha 0.05 beta 0.5, 300 K | residual 0.018-0.020 after 26 steps, energy swings ~0.004 Ha |
+| 3000 K direct-P 20-step prep (residual 0.134) | DIRECT_P alpha 0.05, 300 K | residual 0.157 after 12 steps, not converging |
+| OT-converged WFN | BROYDEN alpha 0.1 beta 1.5, 300 K | converged in 2 steps, residual 5.57e-6, E = -63.972689004 Ha |
+| OT-converged WFN | DIRECT_P alpha 0.05, 300 K | converged in 4 steps, residual 5.51e-6, E = -63.972689006 Ha |
+| OT-converged WFN | DIRECT_P alpha 0.1 / BROYDEN 0.2, 0.3 / KERKER 0.2 | 4.3e-6 in 5 steps (direct 0.1); the others did not reach 1e-5 in 8 steps |
+| OT-converged WFN (T = 50 K) | DIRECT_P alpha 0.05 | converged in 4 steps, E = -63.972689007 Ha (temperature is not the issue) |
+
+Restart verification (master runs from the submitted WFN): a converged 300 K
+SMEAR WFN read back starts at residual ~9e-5 (CP2K rebuilds the smeared
+density/occupations from the MOs), then direct-P 0.05 decreases it
+8.2e-5 -> 7.4e-5 -> 4.2e-6: **4 steps** to fall below 1e-5. The old 3-step
+limit failed; Broyden/Kerker did not reliably fall below 1e-5 within 8
+restart steps. Therefore the consensus verification limit is profile-aware:
+`restart_verify_steps` returns 3 for OT and 6 for SMEAR
+(`RESTART_VERIFY_SCF_SMEAR = 6`); master, peers and the worker local check
+use the same helper.
+
+Worker strategy: `LADDER_STEPS` for a SMEAR template profile is a LOCAL
+OT FULL_ALL preparation rung (`profile_smear_prep`, never submitted; skipped
+with `WORKER_SCF_LADDER=0`) followed by the exact template SMEAR profile
+(`profile_smear`, patient, full deadline); the final WFN is checked with the
+same SMEAR profile and the 6-step limit. End-to-end on CuO n=2 v8 with a
+SMEAR template profile (`DIRECT_P_MIXING`, alpha 0.05, 300 K, `added_mos=16`,
+nonce 8, bond 1.934 A; the profile changes the template geometry seed):
+`profile_smear_prep` OT baseline converged in 92 steps / 515.3 s (old draft;
+the code now uses FULL_ALL for this rung), `profile_smear` converged in 5
+steps / 74.7 s, residual 2.85e-6, E = -63.96582902 Ha (-1740.598864 eV),
+MagMom 1.0 uB; the local 6-step check passed; total 552.4 s / 590 s wall
+(6 OMP threads, 2700 s deadline). The earlier 2-thread / 1500 s attempt
+failed only because the preparation phase (0.70 * 1500 = 1050 s) cancelled
+the partial OT guess at 367 s (residual 3.3e-3); from that partial density
+the SMEAR rung started at residual 0.57. A converged OT guess is required.
+
+### 15. SCF canary on the production v8 path (quick set, 900 s deadline)
+(2026-12-17, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP)
+
+`python3 -m dftnet.worker.scf_canary --quick --deadline 900` (5 fixed cases).
+The canary was also fixed to draw `geom_version = 8`; it used the
+`make_template` legacy default 7 (20-30 A scatter cells, ~3-4x slower per
+step) and therefore was not measuring the production sampler.
+
+| case | result | final rung | SCF steps | E, eV | gap, eV | wall, s |
+|---|---|---|---|---|---|---|
+| Cu n=3 dim3 | ok | baseline | 30 | -3921.300562 | 0.833 | 221.3 |
+| Cu n=4 dim2 | ok | baseline | 35 | -5229.178092 | 0.628 | 361.5 |
+| Fe n=3 dim3 | FAIL (900 s deadline) | ot_cg | - | - | - | 900 |
+| Au n=3 dim2 | ok | ot_diis_full | 16 | -2708.302820 | 0.353 | 346.5 |
+| MgO n=2 dim3 | ok | ot_cg_full | 15 | -2154.203017 | -0.048 | 754.7 |
+
+- **Fe n=3**: baseline cancelled at 248 s (projected 604 s > 540 s phase);
+  `ot_diis_full` cancelled at 414 s (projected 1053 s > 900 s, residual
+  1.94e-3); `smear_prepare` produced a density; `smear_finalize` cancelled
+  (projected 944 s > 900 s at residual 5.06e-4); `ot_cg` ran to the deadline.
+  The projection says FULL_ALL would need ~1053 s, but the residual was still
+  ~1.3e-3 at step 30 of ot_cg; Fe3 remains open and was not rerun at 2700 s
+  (owner decision, TODO item 4).
+- **MgO n=2**: baseline missed the 60% phase cap by 5 s (projected 545 s >
+  540 s at step 20, residual 4.13e-3) and was cancelled; `ot_diis_full`
+  projected 914 s > 900 s; `smear_prepare` prepared a density;
+  `smear_finalize` projected 953 s > 900 s; `ot_cg` projected 899 s > 886 s;
+  `ot_cg_full` converged in 15 steps (residual below 1e-5), local 3-step
+  check passed. This is a 900 s deadline artifact, not a v8 failure: the
+  production 2700 s deadline has phase caps 1620/2295 s and patient rungs
+  use the full deadline (Fe2O3 n=5 and CuO n=4 converged this way).
+- Decision: no rung or budget change for the production 2700 s deadline;
+  900 s quick is a stress view (two cases are close to the phase caps).
+  Canary quick result: 4/5 ok; the remaining known failure is Fe3.
+

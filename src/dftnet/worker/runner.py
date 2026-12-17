@@ -337,6 +337,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
     base_cfg = dict(cfg)
     verify_cfg = scf_ladder.consensus_solver_cfg(base_cfg)
     verify_cfg["eps_scf"] = base_eps
+    verify_steps = cp2k_verify.restart_verify_steps(verify_cfg)
     ctx = scf_ladder.task_context(task, base_cfg)
     ladder_on = os.environ.get("WORKER_SCF_LADDER", "1").strip().lower() not in (
         "0", "false", "off", "no")
@@ -345,10 +346,13 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         # The template profile itself is the SMEAR solver validated by
         # consensus; the OT fallback ladder would silently change the
         # Hamiltonian's occupation scheme and prove nothing about this
-        # profile. Run exactly the profile (with the runner's retry from its
-        # own WFN on non-convergence) and verify it with the same profile.
+        # profile. The first rung is a LOCAL OT density guess (never
+        # submitted, skipped with WORKER_SCF_LADDER=0); then the exact SMEAR
+        # profile runs (with the runner's retry from its own WFN on
+        # non-convergence) and is verified with the same profile.
         steps: tuple[dict, ...] = (
-            {"name": "profile_smear", "overrides": {}, "phase": 1.0},)
+            scf_ladder.SMEAR_PROFILE_STEPS if ladder_on
+            else scf_ladder.SMEAR_PROFILE_STEPS[1:])
     else:
         steps = (scf_ladder.LADDER_STEPS if ladder_on
                  else scf_ladder.LADDER_STEPS[:1])
@@ -539,22 +543,23 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 check = cp2k_verify.verify_state_from_wfn(
                     coords, wfn_path, dict(verify_cfg),
                     project=f"precheck_{struct_id}",
-                    max_scf=cp2k_verify.RESTART_VERIFY_SCF, verbose=False)
+                    max_scf=verify_steps, verbose=False)
             except Exception as ex:  # noqa: BLE001
                 logger.exception(
-                    f"Local 3-step check failed to run for {struct_id}")
+                    f"Local restart check failed to run for {struct_id}")
                 step_problem = {"error": True, "reason_kind": "system",
                                 "message": f"{type(ex).__name__}: {ex}"}
                 break
             if check.get("ok"):
-                logger.info(f"Run {struct_id}: local 3-step check passed")
+                logger.info(
+                    f"Run {struct_id}: local {verify_steps}-step check passed")
                 step_problem = None
                 step_converged = True
                 break
             reason = str(check.get("reason") or "not stationary")
             if attempt >= SCF_PRECHECK_RETRIES:
                 logger.error(
-                    f"Run {struct_id}: local 3-step check failed after "
+                    f"Run {struct_id}: local restart check failed after "
                     f"{attempt + 1} run(s): {reason}")
                 step_problem = {"error": True, "reason_kind": "scf",
                                 "precheck_failed": True,
@@ -563,7 +568,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             attempt_eps = step_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
             attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
             logger.warning(
-                f"Run {struct_id}: local 3-step check failed ({reason}); "
+                f"Run {struct_id}: local restart check failed ({reason}); "
                 f"continuing from the state with eps_scf="
                 f"{attempt_eps:.1e}, max_scf={attempt_max_scf}")
         step_elapsed = time.time() - step_started
@@ -598,8 +603,8 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             break
         if step_prepared:
             logger.info(
-                f"SCF ladder: '{strategy}' prepared a density; a consensus "
-                f"OT finalization rung is required before any result")
+                f"SCF ladder: '{strategy}' prepared a density; the next "
+                f"rung verifies a result")
             last_problem = step_problem
             if step_problem or scf_ladder.deadline_expired(cancel):
                 if last_problem is None:

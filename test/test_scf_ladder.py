@@ -16,8 +16,11 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 from dftnet.protocol import geometry  # noqa: E402
 from dftnet.worker import cp2k_input as ci  # noqa: E402
+from dftnet.worker import (
+    cp2k_verify,  # noqa: E402
+    scf_canary,  # noqa: E402
+)
 from dftnet.worker import runner as worker_runner  # noqa: E402
-from dftnet.worker import scf_canary  # noqa: E402
 from dftnet.worker import scf_ladder as sl  # noqa: E402
 
 TOTAL = 0
@@ -487,18 +490,20 @@ def main():
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
 
-    print("--- a validated SMEAR template profile runs as one profile rung ---")
+    print("--- a validated SMEAR template profile: OT guess then exact profile ---")
     smear_calls = []
     smear_checks = []
 
     def fake_smear_profile(coords, n_atoms, dim, struct_id, cfg, **kw):
-        smear_calls.append({"cfg": dict(cfg)})
+        smear_calls.append({"cfg": dict(cfg),
+                            "restart": kw.get("restart_wfn")})
         out = out_stub()
         out["wfn_path"] = wfn
         return out
 
     def fake_smear_verify(coords, path, cfg, **kw):
-        smear_checks.append(dict(cfg))
+        smear_checks.append({"cfg": dict(cfg),
+                             "max_scf": kw.get("max_scf")})
         return {"ok": True}
 
     worker_runner.cp2k_runner.run_dft_for_single_structure = fake_smear_profile
@@ -524,19 +529,34 @@ def main():
         cancel3.deadline_expired = False
         ok, data = worker_runner.run_task(task3, rcfg3, logger3,
                                           cancel=cancel3)
-        check("a SMEAR profile runs exactly one profile rung",
-              ok and len(smear_calls) == 1, (ok, len(smear_calls)))
+        check("a SMEAR profile runs a local OT guess then the exact profile",
+              ok and len(smear_calls) == 2, (ok, len(smear_calls)))
+        check("the preparation rung is an OT FULL_ALL guess and the profile "
+              "restarts from its WFN",
+              smear_calls[0]["cfg"].get("scf_solver") == "OT"
+              and smear_calls[0]["cfg"].get("ot_preconditioner") == "FULL_ALL"
+              and smear_calls[1].get("restart") == wfn, smear_calls)
         check("the SMEAR rung keeps the profile solver keys (not OT)",
-              smear_calls[0]["cfg"].get("scf_solver") == "SMEAR"
-              and smear_calls[0]["cfg"].get("mix_method") == "KERKER_MIXING"
-              and smear_calls[0]["cfg"].get("added_mos") == 16)
-        check("the local 3-step check uses the same SMEAR profile",
+              smear_calls[1]["cfg"].get("scf_solver") == "SMEAR"
+              and smear_calls[1]["cfg"].get("mix_method") == "KERKER_MIXING"
+              and smear_calls[1]["cfg"].get("added_mos") == 16)
+        check("the local restart check uses the same SMEAR profile and 6 steps",
               len(smear_checks) == 1
-              and smear_checks[0].get("scf_solver") == "SMEAR"
-              and smear_checks[0].get("added_mos") == 16)
+              and smear_checks[0]["cfg"].get("scf_solver") == "SMEAR"
+              and smear_checks[0]["cfg"].get("added_mos") == 16
+              and smear_checks[0]["max_scf"] == 6, smear_checks)
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    print("--- restart verification limit ---")
+    check("OT keeps the 3-step restart check",
+          cp2k_verify.restart_verify_steps({}) == 3
+          and cp2k_verify.restart_verify_steps({"scf_solver": "OT"}) == 3)
+    check("SMEAR allows the 6-step restart check",
+          cp2k_verify.restart_verify_steps({"scf_solver": "SMEAR"}) == 6
+          and cp2k_verify.restart_verify_steps({"scf_solver": "smear"}) == 6
+          and cp2k_verify.RESTART_VERIFY_SCF_SMEAR == 6)
 
     print("--- the canary set ---")
     check("the canary covers metals, oxides, salt and molecules",
@@ -559,6 +579,9 @@ def main():
               (case, len(species), points.shape, cfg.get("multiplicity")))
         species2, points2 = geometry.expected_template_geometry(
             scf_canary.make_case_template(case, i))
+        check(f"{case['system']} uses the production v8 geometry",
+              t["geom_version"] == scf_canary.CANARY_GEOM_VERSION == 8,
+              t.get("geom_version"))
         check(f"{case['system']} draw is repeatable",
               species == species2 and (points == points2).all())
 

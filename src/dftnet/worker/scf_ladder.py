@@ -86,6 +86,27 @@ LADDER_STEPS: tuple[dict, ...] = (
      "requires_wfn": True},
 )
 
+# A template profile whose scf_solver is SMEAR is a validated FINAL solver.
+# The OT rung below is only a local density guess (preparation, never
+# submitted): at 300 K every tested diagonalisation mixer oscillates or
+# crawls from the atomic guess on open-shell CuO (direct-P 0.05 residual
+# ~0.2 after 25 steps, Kerker/Broyden 0.01-0.05), while the exact SMEAR
+# profile converged in 2 steps (Broyden 0.1/1.5) to 4 steps (direct-P
+# 0.05) from the consensus OT WFN (E = -63.972689 Ha, the same stationary
+# point).  The final state is always the exact template profile and is
+# verified with it (restart_verify_steps: 6 steps for SMEAR).
+SMEAR_PROFILE_STEPS: tuple[dict, ...] = (
+    # FULL_ALL is the best guess on open-shell/oxide clusters (it is the
+    # second OT ladder rung for the same reason); only the density matters,
+    # the rung is never submitted.
+    {"name": "profile_smear_prep",
+     "overrides": {"scf_solver": "OT",
+                   "ot_preconditioner": "FULL_ALL"},
+     "preparation": True, "phase": 0.70},
+    {"name": "profile_smear", "overrides": {}, "patient": True,
+     "phase": 1.0},
+)
+
 # Do not start another rung with less time than this left in the deadline.
 MIN_REMAINING_SEC = 30.0
 # A non-convergence refusal that another strategy may fix.

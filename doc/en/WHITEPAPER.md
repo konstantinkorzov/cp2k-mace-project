@@ -99,7 +99,9 @@ A worker submits the CP2K state file (`-RESTART.wfn`) and telemetry (energy,
 gap, magnetic moment). The master streams the file to disk, hashes it and
 runs its own CP2K from that density and the template geometry:
 
-- the SCF must converge within 3 steps (`RESTART_VERIFY_SCF`);
+- the SCF must converge within 3 steps (`RESTART_VERIFY_SCF`; 6 for a SMEAR
+  profile, `RESTART_VERIFY_SCF_SMEAR`, because CP2K rebuilds the smeared
+  occupations on restart);
 - E, forces, gap, magnetic moment, dipole, charges and the other observables
   are taken only from the master's own run;
 - the state must match the system: basis size (`nao`), spin channels and the
@@ -360,4 +362,4 @@ emission is a protocol change.
 | `NOVELTY_DELTA_ANG` | 0.1 Å |
 | size quota | `min(80, round(10 * s^1.5))` |
 | target block time | 600 s, epoch 10 blocks, +1 atom step, 15 % margin |
-| state verification | SCF convergence within 3 steps |
+| state verification | SCF convergence within 3 steps (OT) / 6 (SMEAR) |

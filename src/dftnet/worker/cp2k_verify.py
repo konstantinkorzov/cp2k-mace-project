@@ -48,9 +48,21 @@ from .wfn import parse_wfn_header
 
 # ---------- State acceptance policy (-RESTART.wfn) ----------
 RESTART_VERIFY_SCF = 3                 # the SCF from the submitted state must converge in 3 steps
+# SMEAR stores n_occ + added_mos columns and rebuilds fractional occupations
+# when a WFN is read.  On open-shell CuO (300 K) CP2K 2024.3 needs 4 steps
+# from its own converged SMEAR WFN to fall below eps_scf=1e-5 (direct-P
+# alpha 0.05); OT keeps the 3-step limit.  6 covers the SMEAR restart with
+# margin.  The rule is consensus: master and worker use the same helper.
+RESTART_VERIFY_SCF_SMEAR = 6
 REQUIRE_RESTART_READ_CONFIRMATION = True
 TOL_GRAD = 1e-4                        # frame metadata only, does not decide acceptance
 CP2K_TIMEOUT = 3600                    # timeout of one CP2K run, seconds
+
+
+def restart_verify_steps(cfg: dict | None) -> int:
+    """How many restart steps the verification run of this profile gets."""
+    solver = str((cfg or {}).get("scf_solver") or "OT").upper()
+    return RESTART_VERIFY_SCF_SMEAR if solver == "SMEAR" else RESTART_VERIFY_SCF
 # ---------- AO matrix parsing (moved from master-worker.py) ----------
 # ============================================================
 # Parsing the CP2K wavefunction file (-RESTART.wfn)
@@ -81,13 +93,14 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
     (element, basis, potential, cell, functional, geometry) and returns the
     energy, forces, gap, mag computed by the master.
 
-    :param max_scf: how many OT steps are allowed (default RESTART_VERIFY_SCF = 3)
+    :param max_scf: how many SCF steps are allowed (default
+        restart_verify_steps(cfg): 3 for OT, 6 for SMEAR)
     :return: dict with keys ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
     """
     workdir = tempfile.mkdtemp(prefix="master_state_")
     try:
         project = re.sub(r"[^a-zA-Z0-9_]", "_", project)
-        max_scf = int(max_scf or RESTART_VERIFY_SCF)
+        max_scf = int(max_scf or restart_verify_steps(cfg))
         timeout = int(timeout or cfg.get("cp2k_timeout_sec") or CP2K_TIMEOUT)
 
         local_wfn = os.path.join(workdir, f"{project}-RESTART.wfn")

@@ -32,7 +32,11 @@ A clean fork: the old chain and old blocks are not supported.
   `mix_alpha`, `mix_beta`, `mix_nbroyden`, `added_mos` 1..64; fixed magnetic
   moment keeps the integer per-spin electron counts from MULTIPLICITY).
   The profile is hashed into the template and written to the block; the
-  master and peers verify the WFN with the exact profile in 3 steps, and the
+  master and peers verify the WFN with the exact profile in 3 restart steps
+  for OT and 6 for SMEAR (`RESTART_VERIFY_SCF_SMEAR`: a 300 K SMEAR WFN
+  rebuilds the smeared occupations on restart and direct-P 0.05 needs 4
+  steps to fall below eps_scf=1e-5 on CuO n=2; the worker uses a local OT
+  FULL_ALL preparation before the exact SMEAR profile), and the
   WFN column check expects `n_occ + added_mos` per spin. No trusted profile
   or master lists: any profile passing `profile_valid` is admissible; workers
   may reject locally by their own limits. Owner decisions (2026-12-17): the

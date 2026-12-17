@@ -212,7 +212,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
                   if e_iso is not None else None)
         acceptance.report_run(head, res, info, e_claim=payload.get("energy_ev"),
                               e_bind=e_bind, tol_energy_ev=ctx.tol_energy_ev,
-                              scf_limit=cp2k_runner.RESTART_VERIFY_SCF)
+                              scf_limit=cp2k_runner.restart_verify_steps(run_cfg))
 
         return acceptance.verdict_payload(res, head, info, issued,
                                           checked_sha256, e_iso, e_bind,

@@ -673,7 +673,7 @@ def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
             "restart_read_confirmed": (state.get("restart") or {}).get(
                 "read_ok", (state.get("restart") or {}).get("mentioned")),
             "first_step_grad": (state.get("first_step") or {}).get("grad"),
-            "restart_verify_scf_limit": cp2k.RESTART_VERIFY_SCF,
+            "restart_verify_scf_limit": cp2k.restart_verify_steps(cfg),
             "energy_verified": True,
         },
         "provenance": {

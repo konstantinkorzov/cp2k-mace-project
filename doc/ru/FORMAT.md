@@ -84,7 +84,8 @@ rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2
 `mix_beta` для Kerker/Broyden/Pulay и `mix_nbroyden` для Broyden/Pulay;
 смешивать ключи OT и SMEAR нельзя. Рендерер сохраняет целые числа
 электронов каждого спина (`FIXED_MAGNETIC_MOMENT -1`, из MULTIPLICITY), а
-мастер и пиры проверяют SMEAR-WFN ровно тем же профилем (3 шага, колонки
+мастер и пиры проверяют SMEAR-WFN ровно тем же профилем (6 шагов рестарта
+для SMEAR; 3 для OT, колонки
 WFN `n_occ + added_mos` на спин). У SMEAR полная энергия CP2K включает
 электронный энтропийный член (-T*S, `Electronic entropic energy`), поэтому
 энергия в заголовке — свободная энергия при `smear_temperature` (проверено

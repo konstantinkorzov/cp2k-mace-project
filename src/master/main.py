@@ -1048,8 +1048,8 @@ def _bootstrap_config(args) -> int:
               "structure",
               event="master.banner", level="info")
     log.event(f"Acceptance: one CP2K run from -RESTART.wfn, SCF within "
-              f"{cp2k_runner.RESTART_VERIFY_SCF} steps; E/forces/gap/mag - from the "
-              f"master",
+              f"{cp2k_runner.RESTART_VERIFY_SCF} (OT) or "
+              f"{cp2k_runner.RESTART_VERIFY_SCF_SMEAR} (SMEAR) steps; E/forces/gap/mag from master",
               event="master.banner", level="info")
     log.event(f"Working directory: {CONFIG['output_dir']}",
               event="master.banner", level="info")

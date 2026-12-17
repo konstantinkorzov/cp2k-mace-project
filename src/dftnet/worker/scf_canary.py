@@ -8,7 +8,10 @@ Run the real ladder on it after changing the SCF strategy or the profile:
     python3 -m dftnet.worker.scf_canary --quick --deadline 900
     python3 -m dftnet.worker.scf_canary            # full set
 
-Every case uses a fixed template nonce and the production consensus profile.
+Every case uses a fixed template nonce, the production v8 geometry sampler
+and the production consensus profile.  (The sampler default is v7 for old
+callers; the canary must measure the production path, so it passes
+geom_version=8 explicitly: v7 scatter cells are 20-30 A and 3-4x slower.)
 Results and per-rung attempts go to ``results/scf_stats.jsonl`` inside the
 chosen output directory (a temp dir by default) so a canary run never touches
 the live chain.
@@ -52,6 +55,7 @@ CANARY_CASES = (
 )
 
 _WORKER_ADDRESS = None
+CANARY_GEOM_VERSION = consensus.GEOM_VERSION_V8
 
 
 def payable(seed_byte: int = 0x22) -> str:
@@ -73,7 +77,8 @@ def make_case_template(case: dict, index: int = 0) -> dict:
         dim=int(case.get("dim") or 3), n_atoms=int(case["n_atoms"]),
         nonce=int(case.get("nonce") or (index + 1)),
         base_id=str(case.get("base_id") or "ab" * 32),
-        worker_address=_WORKER_ADDRESS)
+        worker_address=_WORKER_ADDRESS,
+        geom_version=CANARY_GEOM_VERSION)
 
 
 def case_cfg(case: dict, results_root: str, worker_cfg: dict | None = None,
