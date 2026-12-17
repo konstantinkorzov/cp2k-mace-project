@@ -15,7 +15,7 @@ import time
 from typing import Callable
 
 from .. import chain
-from ..core import log
+from ..core import durable, log
 from ..protocol import block as pblock
 from ..protocol import hashing
 from ..protocol import tx as ptx
@@ -180,7 +180,7 @@ class Mempool:
             tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except Exception as e:  # noqa: BLE001
             log.event(f"[Mempool] ! could not save: {e}",
                       event="mempool.save_failed", level="warn")

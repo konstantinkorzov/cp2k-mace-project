@@ -19,7 +19,7 @@ callables returning dicts (the HTTP client maps its exceptions to
 import json
 import os
 
-from ..core import log
+from ..core import durable, log
 from ..core import reasons as rc
 from ..protocol import geometry
 from ..protocol import template as job
@@ -86,7 +86,7 @@ class Outbox:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False,
                           separators=(",", ":"))
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except OSError as e:
             log.event(f"[Worker] the outbox is not saved: {e}",
                       event="template.outbox_save_failed", level="error")

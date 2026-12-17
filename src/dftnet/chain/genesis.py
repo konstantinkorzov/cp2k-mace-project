@@ -10,6 +10,7 @@ import json
 import os
 import zipfile
 
+from ..core import durable
 from ..protocol import genesis as rule
 from . import index as chain_index
 from .paths import blocks_dir
@@ -33,7 +34,7 @@ def write(element_dir: str, cfg: dict) -> dict:
                                            separators=(",", ":")))
         # A real file, empty: the hash in the header commits to these bytes.
         z.writestr(DFT_NAME, "{}")
-    os.replace(tmp, path)
+    durable.atomic_replace(tmp, path)
     _BLOCK_ID_CACHE.clear()
     chain_index.invalidate(element_dir)
     return header

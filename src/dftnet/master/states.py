@@ -17,7 +17,7 @@ import secrets
 import threading
 import time
 
-from ..core import log
+from ..core import durable, log
 
 
 class UploadTooLarge(Exception):
@@ -97,7 +97,7 @@ async def stream_to_incoming(chunks, incoming_dir: str, *,
         if total == 0:
             raise UploadEmpty()
         sha = h.hexdigest()
-        os.replace(tmp, os.path.join(incoming_dir, f"{sha}.wfn"))
+        durable.atomic_replace(tmp, os.path.join(incoming_dir, f"{sha}.wfn"))
         return sha, total
     except BaseException:
         try:

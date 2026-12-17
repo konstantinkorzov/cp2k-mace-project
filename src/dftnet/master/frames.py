@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from ..core import log
+from ..core import durable, log
 from ..worker import cp2k
 
 
@@ -43,7 +43,7 @@ def rebuild_aggregate(cfg: dict) -> int:
         for f in files:
             with open(os.path.join(frames_dir, f), "r", encoding="utf-8") as src:
                 out.write(src.read())
-    os.replace(tmp, aggregate)
+    durable.atomic_replace(tmp, aggregate)
     return len(files)
 
 
@@ -98,7 +98,7 @@ def export_from_chain(cfg: dict, chain: Any, seqs: list[int] | None = None) -> i
         tmp = os.path.join(frames_dir, f"{key}.xyz.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(record)
-        os.replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
+        durable.atomic_replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
         meta = {
             "geometry_key": key,
             "struct_id": f"block_{b['seq']}",
@@ -245,7 +245,7 @@ class FrameWriter:
         tmp = os.path.join(frames_dir, f"{key}.xyz.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(record)
-        os.replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
+        durable.atomic_replace(tmp, os.path.join(frames_dir, f"{key}.xyz"))
 
         meta = self.frame_meta(cfg, task_data, payload, verdict, key, coords)
         with open(meta_path, "w", encoding="utf-8") as f:

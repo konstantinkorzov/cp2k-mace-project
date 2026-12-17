@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 
+from ..core import durable
 from .paths import blob_path, blobs_dir, sha256_file
 
 
@@ -41,7 +42,7 @@ def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[
                 shutil.copyfileobj(src, out, 1 << 20)
             raw_size = os.path.getsize(wfn_path)
             if os.path.getsize(tmp) < raw_size * 0.95:
-                os.replace(tmp, dst)
+                durable.atomic_replace(tmp, dst)
                 return sha, rel
         except Exception:  # noqa: BLE001
             pass
@@ -57,7 +58,7 @@ def store_blob(element_dir: str, wfn_path: str, compress: bool = True) -> tuple[
     tmp = dst + f".{os.getpid()}.tmp"
     try:
         shutil.copyfile(wfn_path, tmp)
-        os.replace(tmp, dst)
+        durable.atomic_replace(tmp, dst)
     finally:
         if os.path.exists(tmp):
             try:

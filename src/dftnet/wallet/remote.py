@@ -13,6 +13,7 @@ import time
 import requests
 
 from .. import chain
+from ..core import durable
 from ..core import log as applog
 from .scan import OutputRef
 
@@ -86,7 +87,7 @@ def _save_cache(path: str | None, cache: dict) -> None:
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "txs": dict(newest)}, f, ensure_ascii=False)
-        os.replace(tmp, path)
+        durable.atomic_replace(tmp, path)
     except OSError as e:
         applog.event(f"wallet mempool cache was not written: {e}",
                      event="wallet.cache_write", level="debug", path=path)

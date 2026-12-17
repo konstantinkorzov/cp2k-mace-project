@@ -271,6 +271,15 @@ class FileResponse:
         self.path = path
         self.media_type = media_type
         self.filename = filename
+
+
+class PlainTextResponse:
+    def __init__(self, content=None, status_code=200, headers=None,
+                 media_type="text/plain"):
+        self.content = content
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.media_type = media_type
 """)
 
     os.makedirs(os.path.join(ENV, "mace"), exist_ok=True)

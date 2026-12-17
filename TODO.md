@@ -185,7 +185,12 @@ consensus, old blocks/chains need no support. Order of work:
    E = -63.972689 Ha; stretched v7 dimer 1238 s of 1800 s via smear_finalize,
    E = -63.849626 Ha; MEASUREMENTS section 11). Fe3/Fe2O3 remain open: the
    owner stopped the 6-thread matrix; the Fe2O3 patient ladder has not been
-   re-run, Fe3 (mult 13) is slow with integer OT.
+   re-run, Fe3 (mult 13) is slow with integer OT. v8 geometry sanity check
+   (2026-12-17, no CP2K): Fe3 is a triangle with Fe-Fe 2.65/2.65/2.92 A,
+   Fe2O3 n=5 has Fe-O 2.17-2.30 A; MgO n=8 1.97-2.08 A, NaCl n=8 2.43-2.69 A,
+   CuO n=4 1.86/2.12 A, Al2O3 n=10 1.83-2.30 A - all connected with sensible
+   coordination. The Fe family stays parked until a solver decision
+   (SMEAR/mixer) is made.
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 
@@ -367,18 +372,38 @@ consensus, old blocks/chains need no support. Order of work:
     FORMAT/CONSENSUS/THREAT_MODEL/ARCHITECTURE/WHITEPAPER updated (en+ru);
     `test/test_geometry_v8_dispatch.py` 36 checks.  All nodes must update
     together for v8 blocks to be accepted.
-  - [ ] Chain decision: the current 30-block v7 chain stays as is; a new
-    chain/fork with geometry v8 only by owner/network decision.
+  - [x] Chain decision (2026-12-17): the v30.2 fork started from a new
+    genesis with `template_geometry_version = 8`; the old v30.1 chain was
+    archived before the start (the owner published v30.1.13).
   - [ ] Optional later: orthorhombic cell for 2D (smaller z vacuum) after
     checking CP2K wavelet support for non-cubic cells and convergence.
-- [ ] **Monitoring:** `/health` + Prometheus-compatible `/metrics` on loopback and
-  alerts (chain stalled, master behind peers, queue depth, free disk, block age).
-- [ ] **Runbook and backup:** `doc/RUNBOOK.md` + `BACKUP.md`, snapshot script for
-  chain + blobs + wallets + template queue + status + config, restore drill.
+- [x] **Monitoring (2026-12-17):** `/health` (JSON snapshot) and `/metrics`
+  (Prometheus text) in `dftnet/master/http/health_routes.py`, loopback-only
+  (a proxied loopback request is external, 403). Values: chain height, head
+  block age (from the head header), paused, peer heights from the last ping
+  snapshot (`PeerLoop.last_peer_heights`, no network I/O), template queue
+  pending/active/verifying, disk free/total. Alerts (gauges
+  `cp2k_alert_*`): `chain_stalled` (height > 1 and head older than
+  `HEALTH_STALL_SEC` = 3600 s), `master_behind` (peer height > local),
+  `queue_depth` (pending >= `HEALTH_QUEUE_HIGH` = 20), `disk_free`
+  (`HEALTH_LOW_DISK_BYTES` = 1 GiB). Doc: `doc/en|ru/RUNBOOK.md` section 3;
+  test `test_health_metrics.py` (21 checks).
+- [x] **Runbook and backup (2026-12-17):** `doc/en|ru/RUNBOOK.md`
+  (processes, start/stop, monitoring, upgrade/rollback, fork/new genesis,
+  incidents, security) and `doc/en|ru/BACKUP.md` (what to save, restore
+  drill); `scripts/backup.sh` tars `results/` + `src/config.json` +
+  `src/worker.json` (skips `*.tmp`, mode 0600, writes `.sha256`); test
+  `test_backup.py` (6 checks).
 - [ ] **Blob retention/replication:** policy for recent state files, exchange
   "I do not have blob X" with peers, metric "blocks without a blob".
-- [ ] **Durability:** `fsync` file and directory in the atomic writes (blocks,
-  dft status, novelty index, wallet files); template queue backup on corrupt JSON.
+- [x] **Durability (2026-12-17):** `dftnet/core/durable.py` (`atomic_replace`
+  fsyncs the temp file, `os.replace`, fsyncs the destination directory) used
+  instead of bare `os.replace` in 23 write sites: blocks, genesis, dft status,
+  novelty index, verified marker, blobs, frames, mempool, forks, push,
+  templates queue, branch backup, wallet files/sync/remote, worker status and
+  outbox. Test `test_durable.py` (4 checks). Still open: backup of the template
+  queue on corrupt JSON (the queue quarantine already moves a broken file
+  aside).
 - [ ] **CI on the production image:** run `check_project` on the pinned CP2K
   image (digest), include a cross-build acceptance check; `pip-audit` over hashed
   locks.

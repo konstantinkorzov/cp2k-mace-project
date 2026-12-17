@@ -17,7 +17,7 @@ import os
 import time
 
 from .. import chain as chain_mod
-from ..core import log
+from ..core import durable, log
 from ..core import reasons as rc
 from ..protocol import consensus, fingerprint
 from ..protocol import geometry as draw
@@ -515,7 +515,7 @@ class ResultQueue:
             os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except OSError as e:
             log.event(f"[Templates] the result queue is not saved: {e}",
                       event="template.queue_save_failed", level="error")
@@ -532,7 +532,7 @@ class ResultQueue:
             return
         try:
             broken = f"{self.path}.broken-{int(time.time())}"
-            os.replace(self.path, broken)
+            durable.atomic_replace(self.path, broken)
             log.event(f"[Templates] the result queue is {reason}; kept as "
                       f"{os.path.basename(broken)}",
                       event="template.queue_quarantined", level="error",

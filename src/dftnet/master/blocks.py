@@ -20,7 +20,7 @@ import time
 from typing import Any
 
 from .. import chain
-from ..core import log
+from ..core import durable, log
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol import geometry as geometry_mod
@@ -240,7 +240,7 @@ def quarantine(chain_dir: str, path: str) -> str | None:
                             time.strftime("%Y%m%d", time.gmtime()))
         os.makedirs(qdir, exist_ok=True)
         dest = os.path.join(qdir, os.path.basename(path) + ".bad")
-        os.replace(path, dest)
+        durable.atomic_replace(path, dest)
         return dest
     except OSError:
         return None

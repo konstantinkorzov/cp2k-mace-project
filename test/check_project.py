@@ -313,7 +313,10 @@ def step_offline_tests():
                           ("test_multiplicity_policy.py", 120),
                           ("test_chain_cli.py", 120),
                           ("test_password_flag.py", 60),
-                          ("test_locks.py", 60)):
+                          ("test_locks.py", 60),
+                          ("test_health_metrics.py", 60),
+                          ("test_durable.py", 60),
+                          ("test_backup.py", 60)):
         script = os.path.join(TEST, name)
         if not os.path.exists(script):
             step(name, "SKIP", "file not found")

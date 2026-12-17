@@ -108,6 +108,7 @@ from dftnet.master.http import (
     admin_routes,
     chain_routes,
     guards,
+    health_routes,  # noqa: F401 - /health and /metrics register on import
     session_routes,
     submit_routes,
     worker_routes,

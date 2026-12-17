@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from ..core import durable
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol import genesis as genesis_rule
@@ -798,7 +799,7 @@ def _write_marker(element_dir: str, blocks: list[dict], system) -> None:
         tmp = os.path.join(element_dir, VERIFIED_MARKER + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False)
-        os.replace(tmp, os.path.join(element_dir, VERIFIED_MARKER))
+        durable.atomic_replace(tmp, os.path.join(element_dir, VERIFIED_MARKER))
     except OSError:
         pass
 

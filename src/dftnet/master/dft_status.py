@@ -15,6 +15,8 @@ import os
 import threading
 import time
 
+from ..core import durable
+
 STATUS_NAME = "dft_status.json"
 
 # The tail window that must be CP2K-verified before tasks are issued and the
@@ -56,7 +58,7 @@ class DftStatus:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"version": 1, "blocks": self.blocks}, f,
                       ensure_ascii=False, sort_keys=True)
-        os.replace(tmp, self.path)
+        durable.atomic_replace(tmp, self.path)
         self.exists = True
 
     def mark(self, seq: int, block_id: str, verified: bool, *,

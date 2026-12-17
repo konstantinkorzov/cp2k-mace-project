@@ -29,7 +29,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..core import log
+from ..core import durable, log
 from ..protocol import consensus
 from ..protocol.block import parse_block_time, validate_header
 from ..protocol.hashing import ZERO_HASH, block_id_of
@@ -229,7 +229,7 @@ class ForkStore:
                               key=lambda b: (int(b.get("work") or 0),
                                              int(b.get("first_seen") or 0)))
                 data["branches"].pop(str(weakest.get("tip_block_id")), None)
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except OSError:
             # Runtime diagnostics must never break block acceptance.
             pass

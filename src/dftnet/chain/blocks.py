@@ -8,7 +8,7 @@ import zipfile
 
 import numpy as np
 
-from ..core import log
+from ..core import durable, log
 from ..core.elements import chemistry_for
 from ..protocol import consensus, geometry
 from ..protocol import template as job_template
@@ -436,7 +436,7 @@ def write_block(element_dir: str, system: str, n_atoms: int,
             body = {k: v for k, v in tx.items() if k != "_file"}
             z.writestr(fname, json.dumps(body, ensure_ascii=False,
                                          separators=(",", ":")))
-    os.replace(tmp, path)
+    durable.atomic_replace(tmp, path)
     # Extend the novelty index in O(1): only this block is read. A head
     # that left the index (a reorg) is rebuilt by the next query once.
     novelty.note_block(element_dir, header, dft or {})

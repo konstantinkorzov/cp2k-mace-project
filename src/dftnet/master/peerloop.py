@@ -155,6 +155,10 @@ class PeerLoop:
         return any(h is not None and int(h) > local
                    for h in self._peer_heights.values())
 
+    def last_peer_heights(self) -> dict[str, int | None]:
+        """Heights from the last ping (a copy; monitoring does no I/O)."""
+        return dict(self._peer_heights)
+
     def drop_self_peers(self) -> list[str]:
         """Remove peers that answer as THIS node (our own address from gossip).
 

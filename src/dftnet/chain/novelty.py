@@ -18,7 +18,7 @@ was the reason to add the index now, not at 10k.
 import json
 import os
 
-from ..core import log
+from ..core import durable, log
 from ..core import reasons as rc
 from ..protocol import consensus, fingerprint
 from .queries import list_blocks
@@ -121,7 +121,7 @@ def _save_index(element_dir: str, head_id: str, counts: dict,
         os.makedirs(element_dir, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, _index_path(element_dir))
+        durable.atomic_replace(tmp, _index_path(element_dir))
     except OSError as e:
         log.event(f"[Novelty] index is not saved: {e}",
                   event="novelty.index_save_failed", level="warn")

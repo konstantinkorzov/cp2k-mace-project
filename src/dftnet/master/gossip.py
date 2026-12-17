@@ -17,7 +17,7 @@ request (audit repro `audit_candidates2.py`/`audit_candidates3.py`: 1.4 MB and
 import json
 import os
 
-from ..core import log
+from ..core import durable, log
 
 CANDIDATES_NAME = "peers_candidates.json"
 
@@ -90,7 +90,7 @@ def save(results_root: str, urls: list[str]) -> list[str]:
         tmp = candidates_file(results_root) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False)
-        os.replace(tmp, candidates_file(results_root))
+        durable.atomic_replace(tmp, candidates_file(results_root))
     except OSError as e:
         # Not fatal (the list is a fallback), but not silent either: an unwritable
         # results directory is the operator's problem to see.

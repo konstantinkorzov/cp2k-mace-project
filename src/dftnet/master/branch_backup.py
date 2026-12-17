@@ -17,7 +17,7 @@ import os
 import shutil
 import time
 
-from ..core import log
+from ..core import durable, log
 
 BACKUP_FILE = "rollback.json"
 BACKUP_DIR = "rollback"
@@ -107,7 +107,7 @@ def save(element_dir: str, *, ancestor: int, old_height: int, peer: str,
     tmp = _path(element_dir) + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, sort_keys=True)
-    os.replace(tmp, _path(element_dir))
+    durable.atomic_replace(tmp, _path(element_dir))
     return manifest
 
 

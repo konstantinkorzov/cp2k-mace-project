@@ -24,6 +24,7 @@ import shutil
 import requests
 
 from .. import chain as chain_mod
+from ..core import durable
 from ..core import log as applog
 
 VIEW_DIR = ".wallet/chain"
@@ -115,7 +116,7 @@ def _write_block(path: str, data: bytes) -> bool:
         tmp = path + ".tmp"
         with open(tmp, "wb") as f:
             f.write(data)
-        os.replace(tmp, path)
+        durable.atomic_replace(tmp, path)
         return True
     except OSError as e:
         applog.event(f"wallet sync: block was not written: {e}",

@@ -22,7 +22,7 @@ import time
 import requests
 
 from .. import chain
-from ..core import log, netpolicy
+from ..core import durable, log, netpolicy
 from ..protocol import consensus
 
 
@@ -187,7 +187,7 @@ def fetch_blob(blobs: "Blobs", peer: str, sha: str, n_atoms: int | None = None, 
         # Publish after the check; the blob is served AS STORED (gzip): hash unpacked.
         if chain.state_digest(part, limit) != sha:
             raise ValueError("downloaded state sha256 does not match")
-        os.replace(part, dst)
+        durable.atomic_replace(part, dst)
         return dst
     except Exception:  # noqa: BLE001
         try:

@@ -30,6 +30,8 @@ import time
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 
+from ..core import durable
+
 FORMAT = "cp2k-wallet"
 VERSION = 2
 
@@ -269,8 +271,8 @@ def save(path: str, doc: dict) -> None:
         raise
     if os.path.exists(path):
         with contextlib.suppress(OSError):
-            os.replace(path, path + ".bak")
-    os.replace(tmp, path)
+            durable.atomic_replace(path, path + ".bak")
+    durable.atomic_replace(tmp, path)
 
 
 def create_file(root: str, name: str, password: str) -> str:
@@ -317,6 +319,6 @@ def rename_file(root: str, old: str, new: str) -> None:
     doc = load(old_path)
     doc["name"] = check_name(new)
     save(old_path, doc)
-    os.replace(old_path, new_path)
+    durable.atomic_replace(old_path, new_path)
     with contextlib.suppress(OSError):
         os.remove(old_path + ".bak")

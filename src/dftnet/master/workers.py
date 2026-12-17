@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from ..core import log
+from ..core import durable, log
 from ..protocol import crypto
 from ..protocol import pq as pq_sig
 
@@ -556,7 +556,7 @@ class History:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, sort_keys=True)
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except OSError as e:
             log.event(f"[Master] ! worker history is not saved: {e}",
                       event="history.save_failed", level="warn")

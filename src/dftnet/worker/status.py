@@ -18,6 +18,7 @@ import json
 import os
 import time
 
+from ..core import durable
 from ..core import log as applog
 
 STALE_SEC = 7 * 24 * 3600   # status files of pids that died long ago
@@ -94,7 +95,7 @@ class WorkerStatus:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self.data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
+            durable.atomic_replace(tmp, self.path)
         except OSError as e:
             self._note(f"worker status was not written: {e}", "write")
 

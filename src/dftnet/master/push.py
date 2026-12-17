@@ -33,7 +33,7 @@ import zipfile
 from urllib.parse import urlparse
 
 from .. import chain as chain_mod
-from ..core import log
+from ..core import durable, log
 from ..protocol import consensus
 from . import peer_http
 from . import peers as peer_liveness
@@ -278,7 +278,7 @@ class PushSync:
             _drop_push_state()
             return {"ok": False, "height": local, "reason": "; ".join(problems)}
         try:
-            os.replace(tmp, path)
+            durable.atomic_replace(tmp, path)
         except OSError as e:
             _drop_push_state()
             log.event(f"[Push] {peer}: block {seq} written but the state was not "

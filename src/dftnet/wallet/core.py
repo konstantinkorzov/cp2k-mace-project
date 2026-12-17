@@ -26,7 +26,7 @@ import sys
 import requests
 
 from .. import chain
-from ..core import money
+from ..core import durable, money
 from ..core.paths import project_root
 from ..protocol import crypto
 from . import file as wallet_file
@@ -71,7 +71,7 @@ def _save_confirmations(value: int) -> None:
             os.chown(tmp, st.st_uid, st.st_gid)
         except OSError:
             pass
-    os.replace(tmp, path)
+    durable.atomic_replace(tmp, path)
 
 
 def _element() -> str:

@@ -17,12 +17,21 @@ from . import templates as templates_mod
 from .http import template_routes
 from .template_service import TemplateService, make_queue, template_task
 
+_CURRENT_SERVICE: TemplateService | None = None
+
+
+def current_service() -> TemplateService | None:
+    """The template service of this master (monitoring reads its queue)."""
+    return _CURRENT_SERVICE
+
 
 def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
             mempool_commit, tr, trf, auth_worker, rate_limit, limits: tuple,
             block_assembly, absorb_masters=None, syncing=None) -> TemplateService:
     """Join the template path to this master; returns the service."""
     inline_max_bytes, tol_energy_ev = limits
+
+    global _CURRENT_SERVICE
 
     def rules() -> dict:
         """The fresh v30.1 rules of this node (chain view + the queue)."""
@@ -70,6 +79,7 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
         cfg=cfg, queue=make_queue(cfg), rules=rules, verifier=verify,
         assemble=assemble, charge=int(cfg.get("charge") or 0),
         multiplicity_fn=lambda n: acceptance.effective_multiplicity(n, cfg))
+    _CURRENT_SERVICE = _service
 
     template_routes.use(template_routes.TemplateContext(
         service=_service, enabled=bool(cfg.get("enable_templates")),
