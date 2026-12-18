@@ -159,8 +159,8 @@ repro (файл:строка плюс команда или скрипт).
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (23),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (96),
-  `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (49),
+  `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
+  `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (52),
   `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
   `test/test_push_sync.py` (20), `test/check_project.py --no-cp2k` (PASS=95) и
   полный с CP2K (PASS=101), `test/test_docs.py` (100%), `ruff check src test`.
@@ -381,8 +381,8 @@ ruff check src test
 ```
 
 Снимок на момент написания: `test_zero_trust` 551 проверка, `attack_suite` 23,
-`test_secure` 17, `test_reorg_window` 96, `test_scf_ladder` 89,
-`test_v301_service` 49, `test_branch_rollback` 27, `test_newborn_sync` 37,
+`test_secure` 17, `test_reorg_window` 97, `test_scf_ladder` 89,
+`test_v301_service` 52, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,
 полный с CP2K PASS=101, `ruff` чисто; ratchet mypy — в `test/test_types.py`.
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый

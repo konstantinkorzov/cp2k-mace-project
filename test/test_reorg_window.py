@@ -564,6 +564,72 @@ def main():
               and cp2k_calls == [],
               (tail_res, cp2k_calls))
 
+        # The peer must not swap the branch between the full precheck (A) and
+        # the tail CP2K pass (B): the two requests for one height are compared
+        # byte for byte before CP2K (audit 2026-12-18, B-1).
+        from dftnet.protocol.hashing import block_id_of as _bid_of
+
+        swap_dir = os.path.join(tmp, "swap", "Cu")
+        _v301.write_genesis(swap_dir, name="Cu")
+        _v301.append_block(swap_dir, worker=_pay(0x22), assembler=_pay(0x11),
+                           n=2, nonce=31, energy=-2.0)
+        _v301.append_block(swap_dir, worker=_pay(0x22), assembler=_pay(0x11),
+                           n=3, nonce=32, energy=-2.0)
+
+        def _rezip(raw, mutate):
+            with _zipfile.ZipFile(_io.BytesIO(raw)) as z:
+                parts = {n: z.read(n) for n in z.namelist()}
+            hdr = _json.loads(parts["header.json"])
+            mutate(hdr)
+            hdr["block_id"] = _bid_of(hdr)
+            parts["header.json"] = _json.dumps(hdr).encode()
+            buf = _io.BytesIO()
+            with _zipfile.ZipFile(buf, "w", _zipfile.ZIP_DEFLATED) as z:
+                for name, data in parts.items():
+                    z.writestr(name, data)
+            return buf.getvalue(), hdr
+
+        swap_A = {}
+        for b in _chain.list_blocks(swap_dir):
+            with open(b["path"], "rb") as f:
+                swap_A[int(b["seq"])] = f.read()
+        b2, h2s = _rezip(
+            swap_A[2],
+            lambda h: h.update({"created_at": "2099-01-01T00:00:00Z"}))
+
+        def _mut3(h):
+            h["prev_id"] = h2s["block_id"]
+            h["created_at"] = "2099-01-01T00:00:00Z"
+
+        b3, _h3s = _rezip(swap_A[3], _mut3)
+        swap_B = {2: b2, 3: b3}
+        seen_s: dict[int, int] = {}
+        saved_fetch = sync.peer_http.fetch_block
+        cp2k_swap: list[int] = []
+
+        def swap_fetch(peer, seq, limit_bytes=None):
+            seen_s[seq] = seen_s.get(seq, 0) + 1
+            return swap_A[seq] if seen_s[seq] == 1 else swap_B[seq]
+
+        def swap_check(peer, seq, prev, data, *, forkid=None):
+            cp2k_swap.append(seq)
+            return True, []
+
+        try:
+            sync.peer_http.fetch_block = swap_fetch
+            swapped = sync._verify_tail_before_reset(
+                "http://peer:8000", 1, 3, cfg=cfg_v, busy=threading.Event(),
+                block_max_bytes=1 << 20, branch_check=swap_check,
+                deep_deadline_sec=60.0, fetch_blob=lambda *a: None,
+                bad_peer=lambda *a: None, tr=lambda t: t,
+                trf=lambda t, **kw: t.format(**kw))
+        finally:
+            sync.peer_http.fetch_block = saved_fetch
+        check("a branch swapped between precheck and tail is rejected "
+              "before CP2K",
+              not swapped.get("ok") and cp2k_swap == [],
+              (swapped, cp2k_swap, seen_s))
+
     check("the window constant is 30 everywhere",
           dft_status.RECENT_WINDOW == 30
           and lazy_verify.LazyVerifier.RECENT_WINDOW == 30,

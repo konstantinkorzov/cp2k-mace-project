@@ -238,6 +238,8 @@ class LazyVerifier:
         except (FileNotFoundError, StopIteration):
             # The chain moved under us (rollback or reorg in another thread):
             # there is nothing to verify here - the next round sees the new one.
+            with self._state_lock:
+                self._random_tried.discard(int(seq))
             log.event(f"[Verify] block {seq}: the chain moved, skip",
                       event="verify.gone", level="debug", seq=seq)
             return
@@ -270,6 +272,9 @@ class LazyVerifier:
         if self._is_busy(why):
             with self._state_lock:
                 self._next_try[seq] = time.time() + self.BUSY_RETRY_SEC
+                # Not a verdict on the block: it must be selectable again
+                # after the backoff (audit 2026-12-18, B-3).
+                self._random_tried.discard(int(seq))
             log.event(f"[Verify] block {seq}: no free CP2K slot ({text}), "
                       f"retry in {self.BUSY_RETRY_SEC} s",
                       event="verify.busy", level="debug", seq=seq)
@@ -278,6 +283,10 @@ class LazyVerifier:
             self._next_try[seq] = time.time() + self.backoff_sec
             tries = self._transient_tries.get(seq, 0) + 1
             self._transient_tries[seq] = tries
+            # A transient refusal (OOM/timeout/blob not served) is not a
+            # verdict: without this the older block stayed in `_random_tried`
+            # for ever and `branch_backup.pending` blocked every long reorg.
+            self._random_tried.discard(int(seq))
         status.mark(seq, block.get("block_id"), False, source=source,
                     reason=text)
         log.event(f"[Verify] block {seq}: not verified ({text})",

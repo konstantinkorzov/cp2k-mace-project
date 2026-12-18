@@ -199,6 +199,28 @@ def test_system_failure_is_transient():
               all(os.path.exists(b["path"]) for b in blocks))
 
 
+def test_older_block_retried_after_backoff():
+    """An older block that failed transiently returns to the random pool (B-3)."""
+    print("--- 3c. a transiently failed older block is retried after backoff")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 40)
+        fake = FakeWiring(system=True, delay=0.0)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        # All verified except seq 2 (older than the 30-block window).
+        for b in blocks[2:]:
+            status.mark(int(b["seq"]), b["block_id"], True, source=None)
+        seq = verifier._claim(blocks)
+        check("the only unverified older block is picked", seq == 2, seq)
+        verifier._verify(2, blocks)
+        with verifier._state_lock:
+            verifier._inflight.discard(2)
+        check("a transient failure leaves the random pool",
+              2 not in verifier._random_tried, verifier._random_tried)
+        verifier._next_try[2] = 0
+        check("after the backoff the block is selectable again",
+              verifier._claim(blocks) == 2, verifier._next_try)
+
+
 def test_limits():
     """0/None mean one run; a typo cannot spawn an army of threads."""
     print("--- 4. the limit is clamped")
@@ -219,6 +241,7 @@ def main():
     test_sequential()
     test_busy_is_not_a_verdict()
     test_system_failure_is_transient()
+    test_older_block_retried_after_backoff()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

@@ -705,7 +705,9 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   reward + remainder). Coinbase maturity is 30 blocks. Policies:
   `p2pkh`, `m_of_n` (≤15), `timelock`, `hashlock`, `or` (≤4 branches, at most
   one `or` per path). `utxo_root` is a Patricia-trie commitment of the UTXO set
-  after each block; snapshots and proofs check against it.
+  after each block; snapshots and proofs check against it. `state_path` must be
+  exactly `blobs/<state_sha256>.wfn` (checked in the header schema, so push and
+  structural sync cannot write a block that fails a deep verify).
 - **Acceptance quotas** are node policy (see `cluster.limits`): per worker,
   per IP and per node; new keys have a small pool until they have accepted
   history. Live offers of a new key are bounded too (1 per worker, 2 per
@@ -726,7 +728,9 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   separate path: the WHOLE branch is structurally prechecked (headers,
   transactions, coinbase rules, UTXO, utxo_root, novelty/base window), then a
   structural proof (1/8 blocks) and the last 30 blocks must pass CP2K before
-  the reset.
+  the reset. The CP2K pass requires exactly the prechecked bytes for each tail
+  block: a peer that swaps the branch between the precheck and the tail pass
+  is rejected before CP2K.
 - **Fast sync** accepts structurally valid blocks without `.wfn`; the status
   lives in `results/<system>/dft_status.json`. The lazy verifier pool
   (`verify_max_concurrent`) checks the tail window (newest first), then random
@@ -906,7 +910,7 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 
 Expected on the current tree: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 23/23, `test_secure.py` — 17/17,
-`test_v301_service.py` — 49/49, `test_reorg_window.py` — 96/96,
+`test_v301_service.py` — 52/52, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` clean.

@@ -53,7 +53,7 @@
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
   `test_zero_trust` 551 проверка; `attack_suite` 23; `test_secure` 17;
-  `test_reorg_window` 96; `test_scf_ladder` 89; `test_v301_service` 49;
+  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 52;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
   `test/test_types.py`.

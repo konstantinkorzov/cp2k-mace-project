@@ -19,9 +19,8 @@ import time
 
 from ..core import log
 from ..core import reasons as rc
-from ..protocol import consensus, crypto, fingerprint
+from ..protocol import consensus, crypto
 from ..protocol import template as job
-from ..protocol.tx import SHA_RE
 from . import templates as templates_mod
 
 
@@ -80,6 +79,9 @@ class TemplateService:
         # Acceptances whose CP2K is running right now: the size holds its slot
         # and the structure stays out of a concurrent draw until the verdict.
         self._pending: dict[str, dict] = {}
+        # Templates whose cheap checks passed and whose O(n^2) geometry draw is
+        # being computed OUTSIDE the service lock (audit 2026-12-18, B-4).
+        self._preparing: set[str] = set()
 
     def geometry_version(self) -> int:
         """Template generator this master issues: 8 (default) or 7."""
@@ -353,25 +355,19 @@ class TemplateService:
                     dim=self._template_dim(size, snapshot), n_atoms=int(size),
                     nonce=nonce, base_id=base, worker_address=address,
                     geom_version=self.geometry_version(), profile=profile)
-                problems = templates_mod.issue_problems(
+                problems, mine = templates_mod.issue_check(
                     template, counts=snapshot.get("counts") or {},
                     floor_n=int(snapshot.get("floor_n") or 2),
                     reserved=reserved_view, formula_size=formula,
                     allowed_bases=set(snapshot.get("allowed_bases") or ()),
                     known=known, charge=self.charge, multiplicity=multip)
-                if problems:
+                if problems or mine is None:
                     if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
                         continue
                     return {"status": "rejected",
                             "code": rc.codes_of(problems)[0],
-                            "reason": str(problems[0])}
-                try:
-                    mine = templates_mod.template_fingerprint(
-                        template, self.charge, multip)
-                except (TypeError, ValueError, KeyError) as e:
-                    return {"status": "rejected", "code": rc.BLOCK_GEOMETRY,
-                            "reason": f"template: the structure cannot be "
-                                      f"drawn: {e}"}
+                            "reason": str(problems[0]) if problems
+                            else "template: the structure cannot be drawn"}
                 for key in evict:
                     self._release(key)
                 self._issued[str(template["template_hash"])] = {
@@ -404,32 +400,91 @@ class TemplateService:
             geom_version=self.geometry_version())
 
     def accept(self, body, worker_id: str) -> dict:
-        """Accept one result: cheap checks, CP2K, then the queue.
+        """Accept one result: cheap checks, geometry/CP2K outside the lock.
 
-        The CP2K run happens BETWEEN two short locks: an offer or a second
-        submission is never blocked by it for minutes. The verify slot is
-        taken by the verifier itself, so a busy node answers "busy" without
-        touching the service lock at all.
+        Shape, base window and the offered-size window are checked under the
+        lock; the O(n^2) geometry draw/fingerprint and the CP2K run happen
+        OUTSIDE it, so a request with a large in-window n cannot make
+        `/get-template` answer "busy" (audit 2026-12-18, B-4). Before the
+        pending slot is taken the fresh rules, duplicate set and quota are
+        checked again under the lock.
         """
         if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
             return {"status": "busy",
                     "reason": "the master is finishing another result"}
         try:
-            out, plan = self._accept_prepare(body, worker_id)
+            out, prep = self._accept_begin(body, worker_id)
         finally:
             self._lock.release()
         if out is not None:
             return out
-        verdict = plan["verify"]()
-        return self._accept_commit(plan, verdict)
+        key = prep["key"]
+        template = prep["template"]
+        result = prep["result"]
+        try:
+            multiplicity = self._multiplicity(int(template["n_atoms"]))
+            geom_problems, mine = templates_mod.result_geometry_problems(
+                template, result["geometry"], result["species"],
+                charge=self.charge, multiplicity=multiplicity)
+            if geom_problems:
+                with self._lock:
+                    self._preparing.discard(key)
+                return {"status": "rejected", "problems": geom_problems,
+                        "code": rc.codes_of(geom_problems)[0]}
+            with self._lock:
+                self._preparing.discard(key)
+                if key in self._pending:
+                    return {"status": "busy",
+                            "reason": "this template is being verified"}
+                snapshot = self.rules() or {}
+                floor_n = int(snapshot.get("floor_n") or 2)
+                formula = int(snapshot.get("formula_size") or 1)
+                allowed = set(snapshot.get("allowed_bases") or ())
+                cheap = templates_mod.result_cheap_problems(
+                    result, floor_n=floor_n, formula_size=formula,
+                    allowed_bases=allowed)
+                if cheap:
+                    return {"status": "rejected", "problems": cheap,
+                            "code": rc.codes_of(cheap)[0]}
+                counts = {int(k): int(v)
+                          for k, v in (snapshot.get("counts") or {}).items()}
+                for n, held in self._queue_counts().items():
+                    counts[n] = counts.get(n, 0) + held
+                for n, held in self._pending_counts().items():
+                    counts[n] = counts.get(n, 0) + held
+                known = list(snapshot.get("known") or ())
+                known.extend(self.queue.fingerprints())
+                known.extend(item["fingerprint"]
+                             for item in self._pending.values()
+                             if item.get("fingerprint"))
+                problems = templates_mod.result_context_problems(
+                    result, mine, counts=counts, floor_n=floor_n,
+                    formula_size=formula, known=known, charge=self.charge,
+                    multiplicity=multiplicity)
+                if problems:
+                    if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
+                        return {"status": "duplicate",
+                                "code": rc.TEMPLATE_DUPLICATE,
+                                "template_hash": key}
+                    return {"status": "rejected", "problems": problems,
+                            "code": rc.codes_of(problems)[0]}
+                self._pending[key] = {
+                    "n": int(template["n_atoms"]), "fingerprint": mine,
+                    "at": time.time()}
+                plan = {"template": template, "result": result,
+                        "fingerprint": mine, "template_hash": key,
+                        "verify": lambda: self.verifier(result)}
+            verdict = plan["verify"]()
+            return self._accept_commit(plan, verdict)
+        finally:
+            with self._lock:
+                self._preparing.discard(key)
 
-    def _accept_prepare(self, body, worker_id: str):
-        """Phase 1 (under the lock): shape, rules, novelty, a pending slot.
+    def _accept_begin(self, body, worker_id: str):
+        """Phase 1 (under the lock): shape, cheap gates, preparing marker.
 
         Returns (answer, None) when the result is refused at once, else
-        (None, plan). The pending entry keeps its size in the quota and its
-        structure out of a concurrent draw (and of a second run) until the
-        verdict arrives.
+        (None, preparation). The geometry draw and CP2K are NOT run here.
         """
         if not isinstance(body, dict):
             return ({"status": "rejected",
@@ -440,70 +495,36 @@ class TemplateService:
             return ({"status": "rejected",
                      "reason": "the result carries no template",
                      "code": rc.TEMPLATE_SHAPE}, None)
-        geometry = body.get("geometry")
-        species = body.get("species")
-        state = body.get("state_sha256")
-        if not isinstance(state, str) or not SHA_RE.match(state):
-            return ({"status": "rejected",
-                     "reason": "state_sha256 is not 64 hex",
-                     "code": rc.TEMPLATE_SHAPE}, None)
-        if not isinstance(geometry, list) or not isinstance(species, list):
-            return ({"status": "rejected",
-                     "reason": "geometry and species must be lists",
-                     "code": rc.TEMPLATE_SHAPE}, None)
-        key = str(template.get("template_hash") or "")
-        if key and key in self._pending:
-            # The same result is being verified right now: keep this copy,
-            # do not pay for a second CP2K run.
-            return ({"status": "busy",
-                     "reason": "this template is being verified"}, None)
-        snapshot = self.rules() or {}
-        counts = {int(k): int(v)
-                  for k, v in (snapshot.get("counts") or {}).items()}
-        for n, held in self._queue_counts().items():
-            counts[n] = counts.get(n, 0) + held
-        for n, held in self._pending_counts().items():
-            counts[n] = counts.get(n, 0) + held
-        multiplicity = self._multiplicity(int(template.get("n_atoms") or 0))
-        result = {"template": template, "geometry": geometry, "species": species,
-                  "state_sha256": state, "worker_id": str(worker_id),
+        result = {"template": template, "geometry": body.get("geometry"),
+                  "species": body.get("species"),
+                  "state_sha256": body.get("state_sha256"),
+                  "worker_id": str(worker_id),
                   "energy_ev": body.get("energy_ev"),
                   "forces_ev_ang": body.get("forces_ev_ang"),
                   # The first computed block still carries the per-element map
                   # (v30 rule kept): the verifier must see it.
                   "e_isolated_atom": body.get("e_isolated_atom")}
-        known = list(snapshot.get("known") or ())
-        known.extend(self.queue.fingerprints())
-        known.extend(item["fingerprint"] for item in self._pending.values()
-                     if item.get("fingerprint"))
-        problems = templates_mod.result_accept_problems(
-            result, counts=counts,
-            floor_n=int(snapshot.get("floor_n") or 2),
+        shape = templates_mod.result_shape_problems(result)
+        if shape:
+            return ({"status": "rejected", "problems": shape,
+                     "code": rc.codes_of(shape)[0]}, None)
+        key = str(template.get("template_hash") or "")
+        if key in self._pending or key in self._preparing:
+            # The same result is being verified right now: keep this copy,
+            # do not pay for a second CP2K run.
+            return ({"status": "busy",
+                     "reason": "this template is being verified"}, None)
+        self._preparing.add(key)
+        snapshot = self.rules() or {}
+        cheap = templates_mod.result_cheap_problems(
+            result, floor_n=int(snapshot.get("floor_n") or 2),
             formula_size=int(snapshot.get("formula_size") or 1),
-            allowed_bases=set(snapshot.get("allowed_bases") or ()),
-            known=known, charge=self.charge, multiplicity=multiplicity)
-        if problems:
-            if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
-                return ({"status": "duplicate",
-                         "code": rc.TEMPLATE_DUPLICATE,
-                         "template_hash": key}, None)
-            return ({"status": "rejected", "problems": problems,
-                     "code": rc.codes_of(problems)[0]}, None)
-        try:
-            mine = fingerprint.fingerprint_of(geometry, species,
-                                              int(self.charge),
-                                              int(multiplicity))
-        except (TypeError, ValueError, KeyError) as e:
-            return ({"status": "rejected",
-                     "problems": [rc.problem(rc.BLOCK_GEOMETRY,
-                                             f"result: no fingerprint: {e}")],
-                     "code": rc.BLOCK_GEOMETRY}, None)
-        self._pending[key] = {"n": int(template.get("n_atoms") or 0),
-                              "fingerprint": mine, "at": time.time()}
-        plan = {"template": template, "result": result, "fingerprint": mine,
-                "template_hash": key,
-                "verify": lambda: self.verifier(result)}
-        return (None, plan)
+            allowed_bases=set(snapshot.get("allowed_bases") or ()))
+        if cheap:
+            self._preparing.discard(key)
+            return ({"status": "rejected", "problems": cheap,
+                     "code": rc.codes_of(cheap)[0]}, None)
+        return None, {"key": key, "template": template, "result": result}
 
     def _accept_commit(self, plan: dict, verdict) -> dict:
         """Phase 3 (under the lock): queue the verified result and assemble.

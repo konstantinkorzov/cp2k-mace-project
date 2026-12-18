@@ -533,8 +533,10 @@ class History:
                     for v in raw.values()))
                 if not valid:
                     reason = "empty" if isinstance(raw, dict) else "broken"
-        if not reason:
-            return
+        # The chain is the source of truth: reconcile even a valid, non-empty
+        # book once per process (idempotent max(accepted) merge), so a stale
+        # restored backup cannot keep an established worker in the new-key
+        # pool (audit 2026-12-18, B-6). A broken file is kept aside first.
         if reason == "broken":
             keep = f"{path}.broken-{int(time.time())}"
             try:
@@ -547,7 +549,9 @@ class History:
                           f"{e}", event="history.quarantine_failed", level="warn")
         try:
             from .. import chain as chain_mod
-            self.backfill_from_chain(chain_mod, self.cfg["output_dir"])
+            out_dir = str(self.cfg.get("output_dir")
+                          or self.cfg.get("results_root") or "")
+            self.backfill_from_chain(chain_mod, out_dir)
         except Exception as e:  # noqa: BLE001 - acceptance must still work
             self._backfill_error = str(e)
 

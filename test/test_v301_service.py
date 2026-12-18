@@ -93,6 +93,25 @@ def service(*, verify, assemble, rules=None, queue=None):
 
 
 
+def malformed_template_tests():
+    """A non-integer n_atoms is a coded rejection, not an unhandled exception (B-5)."""
+    print("--- malformed template n_atoms is a coded rejection ---")
+    svc, h = service(verify=lambda one: {"valid": True},
+                     assemble=lambda item: None)
+    body = {"template": {"n_atoms": "abc", "template_hash": "x"},
+            "geometry": [[0, 0, 0]], "species": ["Cu"],
+            "state_sha256": "00" * 32}
+    try:
+        out = svc.accept(body, "attacker_worker")
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        out, ok = {"exception": repr(e)}, False
+    check("malformed n_atoms is rejected without raising",
+          ok and out.get("status") == "rejected"
+          and out.get("code") == rc.TEMPLATE_SHAPE, out)
+    check("nothing reached the verifier", not h["verified"], h["verified"])
+
+
 def reservation_cap_tests():
     """New keys cannot reserve every open size for an hour (audit A-2)."""
     print("--- new-key live offers are bounded ---")
@@ -162,18 +181,19 @@ def size_fallback_tests():
     print("--- duplicate size falls back to the next open size ---")
     svc, _h = service(verify=lambda one: {"valid": True},
                       assemble=lambda item: "block-1")
-    original = mt.issue_problems
+    original = mt.issue_check
 
     def duplicate_n2(template, **kw):
         if int(template.get("n_atoms") or 0) == 2:
-            return [rc.problem(rc.TEMPLATE_DUPLICATE, "test: n=2 duplicate")]
+            return [rc.problem(rc.TEMPLATE_DUPLICATE,
+                               "test: n=2 duplicate")], None
         return original(template, **kw)
 
-    mt.issue_problems = duplicate_n2
+    mt.issue_check = duplicate_n2
     try:
         out = svc.issue(WORKER, roll=0)
     finally:
-        mt.issue_problems = original
+        mt.issue_check = original
     check("the service offers the next open size instead of refusing",
           out.get("status") == "ok"
           and int((out.get("template") or {}).get("n_atoms") or 0) == 3, out)
@@ -279,6 +299,7 @@ def main():
         template_history_wire_tests()
         history_backfill_tests()
         verifier_mode_tests()
+        malformed_template_tests()
         code_tests()
         reservation_cap_tests()
         large_template_tests()
@@ -495,6 +516,33 @@ def history_backfill_tests():
               and claim.has_history("legacy") is False
               and claim.has_history("proven") is True,
               (claim.key("pool"), claim.key("legacy"), claim.key("proven")))
+        # A valid but stale book (another record present, the worker's block is
+        # only in the chain) is reconciled with the chain (audit B-6).
+        with open(os.path.join(tmp, "workers_history.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"some-other-address": {"accepted": 3, "last": 1.0}}, f)
+        import dftnet.chain as _chain_mod
+        saved_chain = (_chain_mod.list_blocks, _chain_mod.read_header,
+                       _chain_mod.is_address)
+        try:
+            _chain_mod.list_blocks = lambda d: [{"path": "/b1"},
+                                                {"path": "/b2"},
+                                                {"path": "/b3"}]
+            _chain_mod.read_header = lambda p: (
+                {"worker_address": "wA"} if p in ("/b1", "/b2")
+                else {"worker_address": "wB"})
+            _chain_mod.is_address = lambda a: a in ("wA", "wB")
+            stale = mworkers.History(cfg={"results_root": tmp},
+                                     state=_State())
+            check("a valid but stale history book is reconciled with the "
+                  "chain",
+                  stale.has_history("wA") is True
+                  and json.load(open(os.path.join(tmp, "workers_history.json"))
+                                ).get("wA", {}).get("accepted") == 2,
+                  stale.has_history("wA"))
+        finally:
+            (_chain_mod.list_blocks, _chain_mod.read_header,
+             _chain_mod.is_address) = saved_chain
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

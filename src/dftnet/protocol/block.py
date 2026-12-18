@@ -504,6 +504,17 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
     if not isinstance(rel, str) or not STATE_PATH_RE.match(rel):
         problems.append(rc.problem(rc.BLOCK_STATE,
                                    "state_path is not blobs/<64hex>.wfn"))
+    elif (isinstance(sha, str) and SHA_RE.match(sha)
+          and rel != f"blobs/{sha}.wfn"):
+        # The state path is not a free label: a block must reference the file
+        # whose content hash is its own state_sha256. Checked here (not only in
+        # state_problems) so structural sync and push (require_state=False)
+        # cannot write a block that fails a deep verify_chain at restart
+        # (audit 2026-12-18, B-2).
+        problems.append(rc.problem(
+            rc.BLOCK_STATE,
+            f"state_path {rel!r} does not match state_sha256 "
+            f"(blobs/{sha}.wfn required)"))
 
     version = header.get("cp2k_version")
     if not isinstance(version, str) or not version.strip():

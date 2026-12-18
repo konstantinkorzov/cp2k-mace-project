@@ -7,6 +7,7 @@ handle, the blob bookkeeping, the acceptance callback, the frame cleanup - so th
 module owns the procedure and the master keeps the policy (deadlines, budgets).
 """
 
+import hashlib
 import os
 import random
 import threading
@@ -732,32 +733,55 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
     structural proof of one block - a malicious peer could wipe an honest tail
     with a fake chain. The WHOLE branch is structurally verified here first
     (headers, transactions, coinbase rules, UTXO, utxo_root, novelty/base
-    window) WITHOUT CP2K, because the tail CP2K pass alone accepted a forged
-    coinbase when its hashes were intact (audit 2026-12-18 residual A-1).
-    Then the tail window is recomputed with CP2K; the rest is accepted
-    structurally and checked at random by the lazy verifier.
+    window) WITHOUT CP2K, streaming block by block under one deadline, because
+    the tail CP2K pass alone accepted a forged coinbase when its hashes were
+    intact (audit 2026-12-18 residual A-1). The tail CP2K pass then re-fetches
+    the tail and requires EXACTLY the prechecked bytes: a peer must not swap
+    the branch between the precheck and the CP2K pass (audit 2026-12-18, B-1).
+    The rest is accepted structurally and checked at random by the lazy
+    verifier.
     """
     element_dir = cfg["output_dir"]
-    # Full structural/money precheck of the branch BEFORE any CP2K or reset.
-    branch: list[tuple[int, bytes]] = []
+    first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
+    deep_deadline = (float(deep_deadline_sec)
+                     if deep_deadline_sec is not None else None)
+    started = time.time()
+    tail_hashes: dict[int, bytes] = {}
+    block_ids: dict[int, str] = {}
     total = 0
-    for seq in range(int(ancestor) + 1, int(remote) + 1):
-        data = peer_http.fetch_block(peer, seq, limit_bytes=block_max_bytes)
-        if data is None:
-            return {"accepted": 0,
-                    "errors": [trf("block {seq} was not downloaded", seq=seq)]}
-        total += len(data)
-        if max_bytes is not None and total > int(max_bytes):
-            return {"accepted": 0,
-                    "errors": [tr("the branch exceeds the reorg budget")]}
-        branch.append((seq, data))
+
+    def _stream():
+        nonlocal total
+        for seq in range(int(ancestor) + 1, int(remote) + 1):
+            if deep_deadline is not None and time.time() - started > deep_deadline:
+                raise RuntimeError(trf("branch deep check {sec} s exceeded",
+                                       sec=deep_deadline))
+            data = peer_http.fetch_block(peer, seq,
+                                         limit_bytes=block_max_bytes)
+            if data is None:
+                raise RuntimeError(trf("block {seq} was not downloaded",
+                                       seq=seq))
+            total += len(data)
+            if max_bytes is not None and total > int(max_bytes):
+                raise RuntimeError(tr("the branch exceeds the reorg budget"))
+            if seq >= first:
+                tail_hashes[int(seq)] = hashlib.sha256(data).digest()
+            if seq >= first - 1 or seq == int(remote):
+                try:
+                    block_ids[int(seq)] = str(
+                        chain_handle.read_block_bytes(data)[0]
+                        .get("block_id") or "")
+                except Exception:  # noqa: BLE001 - precheck reports unreadable
+                    block_ids[int(seq)] = ""
+            yield int(seq), data
+
     try:
         forkid = chain_handle.forkid(element_dir)
     except Exception:  # noqa: BLE001 - a chain without identity uses config
         forkid = cfg.get("genesis_id")
     try:
         reorg.precheck_branch(
-            cfg, chain_handle, peer, int(ancestor), branch,
+            cfg, chain_handle, peer, int(ancestor), _stream(),
             fetch_blob=fetch_blob or (lambda *a, **k: None),
             blobs=blobs_mod.app_blobs(), forkid=forkid, check_states=False)
     except Exception as e:  # noqa: BLE001 - a broken branch is the peer's fault
@@ -772,22 +796,19 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                 "reason_code": rc.BRANCH_PRECHECK}
     if branch_check is None:
         return {"ok": True, "verified_tail": []}
-    first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
     if first > int(remote):
         return {"ok": True, "verified_tail": []}
-    element_dir = cfg["output_dir"]
     try:
         if first <= int(ancestor) + 1:
             prev = chain_handle.previous_hash(element_dir, int(ancestor) + 1)
         else:
-            pre = peer_http.fetch_block(peer, first - 1,
-                                        limit_bytes=block_max_bytes)
-            if pre is None:
+            prev = block_ids.get(first - 1) or ""
+            if not prev:
                 return {"accepted": 0,
-                        "errors": [trf("block {seq} was not downloaded",
-                                       seq=first - 1)]}
-            prev = str(chain_handle.read_block_bytes(pre)[0].get("block_id")
-                       or "")
+                        "errors": [trf("block {seq} is unreadable ({err})",
+                                       seq=first - 1,
+                                       err="block id is missing")],
+                        "reason_code": rc.BRANCH_PRECHECK}
     except Exception as e:  # noqa: BLE001
         return {"accepted": 0,
                 "errors": [trf("block {seq} is unreadable ({err})",
@@ -801,50 +822,50 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                   blocks=count)
         return {"accepted": 0, "budget_exceeded": True,
                 "errors": [tr("peer block recompute budget exhausted")]}
-    try:
-        forkid = chain_handle.forkid(element_dir) or str(
-            cfg.get("genesis_id") or "")
-    except Exception:  # noqa: BLE001
-        forkid = str(cfg.get("genesis_id") or "")
-    tip_id = ""
-    try:
-        tip_data = peer_http.fetch_block(peer, int(remote),
-                                         limit_bytes=block_max_bytes)
-        if tip_data is not None:
-            tip_id = str(chain_handle.read_block_bytes(tip_data)[0]
-                         .get("block_id") or "")
-    except Exception:  # noqa: BLE001 - the loop reports the real problem
-        tip_id = ""
+    tip_id = block_ids.get(int(remote), "")
     _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
               tip_block_id=tip_id or None, status="verifying",
               verify_done=0, verify_total=count)
-    deep_deadline = (float(deep_deadline_sec)
-                     if deep_deadline_sec is not None else None)
     verified: list[tuple[int, str]] = []
     done = 0
     busy.clear()
     try:
-        started = time.time()
         for seq in range(first, int(remote) + 1):
             if deep_deadline is not None and time.time() - started > deep_deadline:
                 return {"accepted": 0,
                         "errors": [trf("branch deep check {sec} s exceeded",
                                        sec=deep_deadline)],
                         "reason_code": rc.BRANCH_PRECHECK}
+            # Re-fetch the tail and require the EXACT bytes the full precheck
+            # accepted: a peer that serves A on precheck and B on the CP2K
+            # pass must not get a reset (audit 2026-12-18, B-1).
             data = peer_http.fetch_block(peer, seq,
                                          limit_bytes=block_max_bytes)
             if data is None:
                 return {"accepted": 0,
                         "errors": [trf("block {seq} was not downloaded",
                                        seq=seq)]}
+            if hashlib.sha256(data).digest() != tail_hashes.get(int(seq)):
+                reason = (f"block {seq}: served differently after the full "
+                          f"precheck")
+                _progress(cfg, peer=peer, ancestor=int(ancestor),
+                          remote=int(remote), tip_block_id=tip_id or None,
+                          status="failed", reason=reason)
+                _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                                remote=int(remote), tip_block_id=tip_id or None)
+                log.event(f"[Reorg] FAIL {peer}: {reason} - own chain "
+                          f"untouched", event="sync.branch_deep_failed",
+                          level="error", peer=peer, seq=seq,
+                          code=rc.BRANCH_PRECHECK)
+                return {"accepted": 0, "errors": [reason],
+                        "reason_code": rc.BRANCH_PRECHECK}
             try:
                 header, _d, _t, _n = chain_handle.read_block_bytes(data)
             except Exception as e:  # noqa: BLE001
                 return {"accepted": 0,
                         "errors": [f"block {seq}: unreadable ({e})"],
                         "reason_code": rc.BRANCH_PRECHECK}
-            # The reset tail was not through precheck_branch: check its
-            # structure, linkage and hashes BEFORE spending CP2K on it.
+            # Defence in depth on the same prechecked bytes.
             structural = _tail_structure_problems(cfg, seq, prev, data)
             if structural:
                 reason = f"block {seq}: {'; '.join(structural[:2])}"

@@ -155,22 +155,20 @@ def template_fingerprint(template: dict, charge: int = 0,
                                       int(charge), int(multiplicity))
 
 
-def issue_problems(template: dict, *, counts: dict | None,
-                   floor_n: int, reserved: dict | None = None,
-                   formula_size: int = 1,
-                   allowed_bases: set[str] | None = None,
-                   known=(), charge: int = 0,
-                   multiplicity: int = 1) -> list[str]:
-    """Why this template must not be issued ([] when it may).
+def issue_check(template: dict, *, counts: dict | None,
+                floor_n: int, reserved: dict | None = None,
+                formula_size: int = 1,
+                allowed_bases: set[str] | None = None,
+                known=(), charge: int = 0,
+                multiplicity: int = 1) -> tuple[list[str], dict | None]:
+    """Why this template must not be issued, plus its fingerprint when drawn.
 
-    `known` is the chain prefix plus the templates already in flight: their
-    fingerprints and this template's draw decide the duplicate rule before any
-    work is handed out. `allowed_bases` is the set of block ids of the last
-    TEMPLATE_WINDOW_BLOCKS blocks.
+    Returning the fingerprint avoids drawing and hashing an n=2000 template
+    twice (once for the duplicate check, once before reserving the offer).
     """
     problems = list(job.template_shape_problems(template))
     if problems:
-        return problems
+        return problems, None
     n_atoms = int(template["n_atoms"])
     base = template["base_id"]
     if allowed_bases is not None and base not in allowed_bases:
@@ -199,13 +197,122 @@ def issue_problems(template: dict, *, counts: dict | None,
     except (TypeError, ValueError, KeyError) as e:
         problems.append(rc.problem(
             rc.BLOCK_GEOMETRY, f"template: the structure cannot be drawn: {e}"))
-        return problems
+        return problems, None
     hit = fingerprint.duplicate_of(mine, list(known or ()))
     if hit is not None:
         problems.append(rc.problem(
             rc.TEMPLATE_DUPLICATE,
             f"template: n={n_atoms} draws a structure already known "
             f"(charge {mine['charge']}, multiplicity {mine['multiplicity']})"))
+    return problems, mine
+
+
+def issue_problems(template: dict, *, counts: dict | None,
+                   floor_n: int, reserved: dict | None = None,
+                   formula_size: int = 1,
+                   allowed_bases: set[str] | None = None,
+                   known=(), charge: int = 0,
+                   multiplicity: int = 1) -> list[str]:
+    """Why this template must not be issued ([] when it may)."""
+    problems, _mine = issue_check(
+        template, counts=counts, floor_n=floor_n, reserved=reserved,
+        formula_size=formula_size, allowed_bases=allowed_bases, known=known,
+        charge=charge, multiplicity=multiplicity)
+    return problems
+
+
+def result_shape_problems(result: dict) -> list[str]:
+    """Body shape and template schema of one result; cheap, no geometry draw."""
+    if not isinstance(result, dict):
+        return [rc.problem(rc.TEMPLATE_SHAPE, "result is not an object")]
+    template = result.get("template")
+    if not isinstance(template, dict):
+        return [rc.problem(rc.TEMPLATE_SHAPE,
+                           "result: no template object")]
+    problems = list(job.template_shape_problems(template))
+    if problems:
+        return problems
+    state = result.get("state_sha256")
+    if not isinstance(state, str) or not SHA_RE.match(state):
+        problems.append(rc.problem(
+            rc.TEMPLATE_SHAPE, "result: state_sha256 is not 64 hex"))
+    geometry = result.get("geometry")
+    species = result.get("species")
+    if not isinstance(geometry, list) or not isinstance(species, list):
+        problems.append(rc.problem(
+            rc.TEMPLATE_SHAPE, "result: geometry and species must be lists"))
+    return problems
+
+
+def result_cheap_problems(result: dict, *, floor_n: int,
+                          formula_size: int = 1,
+                          allowed_bases: set[str] | None = None) -> list[str]:
+    """Context gates before the O(n^2) geometry draw: base and size window."""
+    template = result["template"]
+    n_atoms = int(template["n_atoms"])
+    base = template["base_id"]
+    problems: list[str] = []
+    if allowed_bases is not None and base not in allowed_bases:
+        problems.append(rc.problem(
+            rc.TEMPLATE_BASE,
+            f"result: base {str(base)[:12]}... is not an ancestor within "
+            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
+    max_open = int(floor_n) + 2 * max(1, int(formula_size))
+    if n_atoms > max_open:
+        problems.append(rc.problem(
+            rc.N_ATOMS_OUT_OF_RANGE,
+            f"result: n={n_atoms} is above the offered size window "
+            f"({floor_n}..{max_open})"))
+    return problems
+
+
+def result_geometry_problems(template: dict, geometry, species, *,
+                             charge: int = 0,
+                             multiplicity: int = 1) -> tuple[list[str], dict | None]:
+    """The O(n^2) part: is the geometry the template draw, and its fingerprint.
+
+    Kept separate so TemplateService runs it OUTSIDE its lock (audit 2026-12-18,
+    B-4): a large n in the allowed window must not make `/get-template` busy.
+    """
+    problems = list(draw.template_geometry_problems(template, geometry,
+                                                    species))
+    if problems:
+        return problems, None
+    try:
+        mine = fingerprint.fingerprint_of(geometry, species,
+                                          int(charge), int(multiplicity))
+    except (TypeError, ValueError, KeyError) as e:
+        return [rc.problem(rc.BLOCK_GEOMETRY,
+                           f"result: no fingerprint: {e}")], None
+    return [], mine
+
+
+def result_context_problems(result: dict, mine: dict, *, counts: dict | None,
+                            floor_n: int, formula_size: int = 1,
+                            known=(), charge: int = 0,
+                            multiplicity: int = 1) -> list[str]:
+    """Duplicate/floor/quota rules after the fingerprint is known (cheap)."""
+    template = result["template"]
+    n_atoms = int(template["n_atoms"])
+    # A structure that is already on the chain or in the queue is settled,
+    # whatever the quota says NOW: accepting it may have advanced the floor
+    # or closed its size, and a resubmission after a lost answer must get
+    # "duplicate", not "n is below the floor" (seen live on 2026-12-16: the
+    # worker retried a paid result for hours and never asked for new work).
+    if fingerprint.duplicate_of(mine, list(known or ())) is not None:
+        return [rc.problem(
+            rc.TEMPLATE_DUPLICATE,
+            f"result: n={n_atoms} is the structure already known (charge "
+            f"{int(charge)}, multiplicity {int(multiplicity)})")]
+    problems: list[str] = []
+    if n_atoms < int(floor_n):
+        problems.append(rc.problem(
+            rc.QUOTA, f"result: n={n_atoms} is below the floor {floor_n}"))
+    elif not size_quota_open(n_atoms, counts, formula_size):
+        problems.append(rc.problem(
+            rc.QUOTA,
+            f"result: size {n_atoms} is closed (quota "
+            f"{consensus.size_slots(n_atoms, max(1, int(formula_size)))})"))
     return problems
 
 
@@ -219,77 +326,27 @@ def result_accept_problems(result: dict, *, counts: dict | None,
     The result carries its template, the drawn geometry, the species and the
     state hash; the CP2K verdict is the caller's step. Duplicates are checked
     against the chain prefix AND the queue, so two workers cannot sell one
-    structure twice.
+    structure twice. Shape and cheap context gates run before the O(n^2)
+    geometry draw.
     """
-    if not isinstance(result, dict):
-        return [rc.problem(rc.TEMPLATE_SHAPE, "result is not an object")]
-    template = result.get("template")
-    if not isinstance(template, dict):
-        return [rc.problem(rc.TEMPLATE_SHAPE,
-                           "result: no template object")]
-    problems = list(job.template_shape_problems(template))
+    problems = result_shape_problems(result)
     if problems:
         return problems
-    n_atoms = int(template["n_atoms"])
-    base = template["base_id"]
-    state = result.get("state_sha256")
-    if not isinstance(state, str) or not SHA_RE.match(state):
-        problems.append(rc.problem(
-            rc.TEMPLATE_SHAPE, "result: state_sha256 is not 64 hex"))
-    geometry = result.get("geometry")
-    species = result.get("species")
-    if not isinstance(geometry, list) or not isinstance(species, list):
-        problems.append(rc.problem(
-            rc.TEMPLATE_SHAPE, "result: geometry and species must be lists"))
-        return problems
-    # Cheap gates BEFORE the O(n^2) draw: a self-made template at n=2000 used
-    # to hold the service lock for ~20 s and starve /get-template (audit
-    # 2026-12-18, A-4). Only the first three open sizes are ever offered.
-    if allowed_bases is not None and base not in allowed_bases:
-        problems.append(rc.problem(
-            rc.TEMPLATE_BASE,
-            f"result: base {str(base)[:12]}... is not an ancestor within "
-            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
-    max_open = int(floor_n) + 2 * max(1, int(formula_size))
-    if n_atoms > max_open:
-        problems.append(rc.problem(
-            rc.N_ATOMS_OUT_OF_RANGE,
-            f"result: n={n_atoms} is above the offered size window "
-            f"({floor_n}..{max_open})"))
+    problems = result_cheap_problems(
+        result, floor_n=floor_n, formula_size=formula_size,
+        allowed_bases=allowed_bases)
     if problems:
         return problems
-    problems.extend(draw.template_geometry_problems(template, geometry,
-                                                    species))
-    if problems:
-        return problems
-    try:
-        mine = fingerprint.fingerprint_of(geometry, species,
-                                          int(charge), int(multiplicity))
-    except (TypeError, ValueError, KeyError) as e:
-        problems.append(rc.problem(
-            rc.BLOCK_GEOMETRY, f"result: no fingerprint: {e}"))
-        return problems
-    # A structure that is already on the chain or in the queue is settled,
-    # whatever the quota says NOW: accepting it may have advanced the floor
-    # or closed its size, and a resubmission after a lost answer must get
-    # "duplicate", not "n is below the floor" (seen live on 2026-12-16: the
-    # worker retried a paid result for hours and never asked for new work).
-    # The base window stays checked first: a stale base is a retryable
-    # condition for another master, not a proved duplicate.
-    if fingerprint.duplicate_of(mine, list(known or ())) is not None:
-        return [rc.problem(
-            rc.TEMPLATE_DUPLICATE,
-            f"result: n={n_atoms} is the structure already known (charge "
-            f"{int(charge)}, multiplicity {int(multiplicity)})")]
-    if n_atoms < int(floor_n):
-        problems.append(rc.problem(
-            rc.QUOTA, f"result: n={n_atoms} is below the floor {floor_n}"))
-    elif not size_quota_open(n_atoms, counts, formula_size):
-        problems.append(rc.problem(
-            rc.QUOTA,
-            f"result: size {n_atoms} is closed (quota "
-            f"{consensus.size_slots(n_atoms, max(1, int(formula_size)))})"))
-    return problems
+    template = result["template"]
+    geom_problems, mine = result_geometry_problems(
+        template, result.get("geometry"), result.get("species"),
+        charge=charge, multiplicity=multiplicity)
+    if geom_problems:
+        return geom_problems
+    return result_context_problems(
+        result, mine, counts=counts, floor_n=floor_n,
+        formula_size=formula_size, known=known, charge=charge,
+        multiplicity=multiplicity)
 
 
 def prefix_fingerprints(element_dir: str) -> list[dict]:

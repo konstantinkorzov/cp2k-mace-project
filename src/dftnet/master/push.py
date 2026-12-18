@@ -223,6 +223,9 @@ class PushSync:
         if not sha or hashlib.sha256(state_bytes).hexdigest() != sha:
             return {"ok": False, "height": local,
                     "reason": "state does not match its sha256"}
+        if str(header.get("state_path") or "") != f"blobs/{sha}.wfn":
+            return {"ok": False, "height": local,
+                    "reason": "state_path does not match state_sha256"}
         if len(state_bytes) > consensus.max_state_bytes(n_atoms):
             return {"ok": False, "height": local,
                     "reason": "state is too large for this system"}
