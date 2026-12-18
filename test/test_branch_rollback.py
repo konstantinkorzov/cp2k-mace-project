@@ -119,6 +119,29 @@ def checks_for_candidate_store():
               store.forget(tmp, tip_block_id="cand-a") == 1
               and not store.list(tmp), store.list(tmp))
 
+        # A restart finds the previous process's `verifying` slot still on
+        # disk. It must not block the new branch's progress for ever.
+        fresh = forks.ForkStore()
+        fresh.progress(tmp, peer=peer, ancestor=1, tip_seq=60,
+                       tip_block_id="cand-old", status="verifying",
+                       verify_done=4, verify_total=30)
+        after_restart = forks.ForkStore()
+        blocked = after_restart.progress(tmp, peer=peer, ancestor=1,
+                                         tip_seq=70, tip_block_id="cand-new",
+                                         status="verifying", verify_done=0,
+                                         verify_total=30)
+        check("a stale verifying candidate blocks a new one before cleanup",
+              blocked is None, blocked)
+        cleared = after_restart.clear_stale_verifying(tmp)
+        check("startup clears stale verifying candidates", cleared == 1, cleared)
+        got_new = after_restart.progress(tmp, peer=peer, ancestor=1,
+                                         tip_seq=70, tip_block_id="cand-new",
+                                         status="verifying", verify_done=2,
+                                         verify_total=30)
+        check("progress of the new branch is recorded after cleanup",
+              bool(got_new) and got_new.get("status") == "verifying"
+              and got_new.get("verify_done") == 2, got_new)
+
 
 def checks_for_reorg_and_restore():
     print("--- 2. the old verified branch is saved and restored on a fake ---")

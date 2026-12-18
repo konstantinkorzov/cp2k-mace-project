@@ -16,6 +16,7 @@ state again; genuine damage (hash, transactions, geometry) is still reported.
 Run: python3 test/test_blob_recovery.py
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -120,6 +121,13 @@ def test_startup_pins_saved_states():
         blocks = chain.list_blocks(dir_path)
         heads = {int(b["seq"]): chain.read_header(b["path"]) for b in blocks}
         states = [str(heads[seq].get("state_path")) for seq in (2, 3)]
+        stale = {"forkid": None, "branches": {"oldtip": {
+            "peer": "http://peer:8000", "ancestor": 1, "tip_seq": 9,
+            "tip_block_id": "oldtip", "status": "verifying",
+            "verify_done": 1, "verify_total": 30}}}
+        with open(os.path.join(dir_path, "forks.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(stale, f)
         blobs_dir = os.path.join(dir_path, "blobs")
         status = dft_status.DftStatus(dir_path)
         for seq in (1, 2, 3):
@@ -153,6 +161,13 @@ def test_startup_pins_saved_states():
                   gone == 0
                   and all(os.path.exists(os.path.join(dir_path, s))
                           for s in states), gone)
+            with open(os.path.join(dir_path, "forks.json"),
+                      encoding="utf-8") as f:
+                after = json.load(f)
+            check("startup clears a stale verifying candidate from forks.json",
+                  after["branches"]["oldtip"]["status"] == "seen"
+                  and after["branches"]["oldtip"]["verify_done"] == 0,
+                  after["branches"]["oldtip"])
         finally:
             blobs_mod.app_blobs = saved_app_blobs
 

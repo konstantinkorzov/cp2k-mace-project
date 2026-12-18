@@ -22,7 +22,7 @@ from dftnet import chain as chain_mod
 from dftnet.chain import genesis as genesis_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
-from dftnet.master import branch_backup, snapshot_sync
+from dftnet.master import branch_backup, forks, snapshot_sync
 from dftnet.protocol import crypto
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
@@ -266,6 +266,9 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
     with ctx.blobs.lock:
         ctx.blobs.used.update(chk.get("used_blobs") or ())
         ctx.blobs.used.update(saved_states)
+    # A `verifying` candidate persisted by the previous process has no owner:
+    # release the slot so the new reorg can record its progress again.
+    forks.app_forks().clear_stale_verifying(ctx.cfg["output_dir"])
     print(f"[Master] Blobs: in use {len(ctx.blobs.used)}, "
           f"garbage collection every 10 min")
     if ctx.quarantine_sweep():

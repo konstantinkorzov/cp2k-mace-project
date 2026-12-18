@@ -427,6 +427,31 @@ class ForkStore:
                     "ttl_sec": FORK_TTL_SEC,
                     "unverified_long_branches": 1}}
 
+    def clear_stale_verifying(self, element_dir: str) -> int:
+        """Mark `verifying` candidates left by a previous process as seen.
+
+        `verifying` is the live progress of the one verifier thread. After a
+        restart no thread owns that slot, yet the persisted candidate stayed
+        `verifying` forever, so `progress()` refused every new candidate and
+        the panel showed a stale tip with no progress while the new long branch
+        was verified invisibly. Returns how many candidates were reset.
+        """
+        with self._lock:
+            data = self._load(element_dir)
+            changed = 0
+            for branch in data["branches"].values():
+                if not isinstance(branch, dict):
+                    continue
+                if branch.get("status") == "verifying":
+                    branch["status"] = "seen"
+                    branch["verify_done"] = 0
+                    branch["verify_total"] = 0
+                    branch["reason"] = ""
+                    changed += 1
+            if changed:
+                self._save(element_dir, data)
+            return changed
+
     def reset(self, element_dir: str | None = None) -> None:
         """Forget the store (tests and a chain reset)."""
         with self._lock:

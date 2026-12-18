@@ -897,7 +897,7 @@ python3 test/check_project.py          # полная проверка (моду
 Ожидается на текущем дереве: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 89/89, `test_secure.py` — 20/20,
 `test_v301_service.py` — 54/54, `test_reorg_window.py` — 97/97,
-`test_branch_rollback.py` — 39/39, `test_newborn_sync.py` — 37/37,
+`test_branch_rollback.py` — 42/42, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` чисто.
 `python3 test/check_project.py --no-cp2k` — `PASS=95 WARN=0 FAIL=0`
