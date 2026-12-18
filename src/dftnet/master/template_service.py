@@ -203,13 +203,62 @@ class TemplateService:
     def issue(self, worker_address: str, roll: int | None = None,
               worker_id: str | None = None, *, trusted: bool = False,
               ip: str | None = None) -> dict:
-        """Offer a template; busy when a CP2K run holds the service."""
+        """Offer a template; only cheap checks hold the lock.
+
+        The O(n^2) geometry draw and fingerprint run OUTSIDE `_lock` (audit
+        2026-12-19 round 3, A-2): a large n must not make a concurrent
+        `/submit-template-result` answer "busy". The final commit re-checks
+        the fresh rules, size quota, duplicates and live-offer limits under
+        the lock.
+        """
         if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
             return {"status": "busy",
                     "reason": "the master is verifying another result"}
         try:
-            return self._issue(worker_address, roll, worker_id,
-                               trusted=trusted, ip=ip)
+            prep = self._issue_prepare(worker_address, roll, worker_id,
+                                       trusted=trusted, ip=ip)
+        finally:
+            self._lock.release()
+        if prep.get("result") is not None:
+            return prep["result"]
+        ctx = prep["ctx"]
+        picked = None
+        for size in ctx["order"]:
+            multip = self._multiplicity(size)
+            for _ in range(8):
+                nonce = secrets.randbits(64)
+                template = job.make_template(
+                    system=str(self.cfg.get("element") or ""),
+                    composition=dict(ctx["snapshot"].get("composition")
+                                     or self.cfg.get("composition") or {}),
+                    dim=self._template_dim(size, ctx["snapshot"]),
+                    n_atoms=int(size), nonce=nonce, base_id=ctx["base"],
+                    worker_address=ctx["address"],
+                    geom_version=ctx["geom_version"],
+                    profile=ctx["profile"])
+                problems, mine = templates_mod.issue_check(
+                    template, counts=ctx["counts"], floor_n=ctx["floor_n"],
+                    reserved=ctx["reserved_view"], formula_size=ctx["formula"],
+                    allowed_bases=ctx["allowed_bases"], known=ctx["known"],
+                    charge=self.charge, multiplicity=multip)
+                if not problems and mine is not None:
+                    picked = (template, mine, int(size))
+                    break
+                if problems and not rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
+                    return {"status": "rejected",
+                            "code": rc.codes_of(problems)[0],
+                            "reason": str(problems[0]) if problems
+                            else "template: the structure cannot be drawn"}
+            if picked is not None:
+                break
+        if picked is None:
+            return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
+                    "reason": "no new structure of any open size was drawn"}
+        if not self._lock.acquire(timeout=self.LOCK_WAIT_SEC):
+            return {"status": "busy",
+                    "reason": "the master is verifying another result"}
+        try:
+            return self._issue_commit(ctx, picked)
         finally:
             self._lock.release()
 
@@ -221,41 +270,9 @@ class TemplateService:
         return self.issue(worker_address, None, worker_id,
                           trusted=trusted, ip=ip)
 
-    def _issue(self, worker_address: str, roll: int | None = None,
-               worker_id: str | None = None, *, trusted: bool = False,
-               ip: str | None = None) -> dict:
-        """Offer a template for a worker address (50/25/25 over open sizes).
-
-        The geometry is checked (draw + novelty against the chain, the queue
-        and other live offers) BEFORE the slot is reserved: a master hands out
-        only work that can still become a block. The payout is the address the
-        worker named (validated here) and is inside the template hash.
-
-        A key without accepted history gets a bounded pool of live offers; the
-        oldest own/IP/node offer is evicted when a limit is reached. When one
-        size draws only duplicates, the other open sizes are tried before the
-        request is refused (audit 2026-12-18, A-2/A-6).
-        """
-        address = str(worker_address or "")
-        if not crypto.address_is_valid(address):
-            return {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
-                    "reason": "worker_address is not a payable address"}
-        self._prune()
-        snapshot = self.rules() or {}
-        if snapshot.get("syncing"):
-            return {"status": "busy",
-                    "reason": "master is syncing with peers - no tasks are issued"}
-        if not snapshot.get("tail_verified", True):
-            return {"status": "busy",
-                    "reason": "master is verifying the last 30 blocks of the "
-                              "chain - no tasks are issued"}
-        trusted = bool(trusted)
-        ip_key = str(ip or "").strip()
-        owner = str(worker_id or address)
-
-        # Live-offer limits. One worker/address/IP cannot reserve every open
-        # size; a new offer evicts the oldest matching offer before it is
-        # created and the freed slot is excluded from the quota view.
+    def _offer_eviction(self, address: str, owner: str, trusted: bool,
+                        ip_key: str) -> tuple[set[str], dict[int, int]]:
+        """(evict, reserved_view) for the live-offer limits; under the lock."""
         evict: set[str] = set()
         limits: list[tuple[str, str, int]] = []
         if trusted:
@@ -275,7 +292,8 @@ class TemplateService:
                     continue
                 if field == "owner" and str(item.get("owner") or "") != value:
                     continue
-                if field == "address" and                         str(item.get("address") or "") != value:
+                if field == "address" and \
+                        str(item.get("address") or "") != value:
                     continue
                 if field == "ip" and str(item.get("ip") or "") != value:
                     continue
@@ -289,7 +307,6 @@ class TemplateService:
             if len(rows) >= int(limit):
                 need = len(rows) - int(limit) + 1
                 evict.update(key for _at, key in rows[:need])
-
         reserved_view = dict(self._reserved)
         for key in evict:
             item = self._issued.get(key) or {}
@@ -299,9 +316,31 @@ class TemplateService:
                 reserved_view[n] = left
             else:
                 reserved_view.pop(n, None)
-        # A result kept from an earlier cycle (restart, a failed assembly) is
-        # written before new work is handed out: verified work must not wait
-        # for another submission to become a block.
+        return evict, reserved_view
+
+    def _issue_prepare(self, worker_address: str, roll: int | None,
+                       worker_id: str | None, *, trusted: bool,
+                       ip: str | None) -> dict:
+        """Cheap part of issue() under the lock; no geometry draw here."""
+        address = str(worker_address or "")
+        if not crypto.address_is_valid(address):
+            return {"result": {"status": "rejected", "code": rc.TEMPLATE_PAYOUT,
+                               "reason": "worker_address is not a payable address"}}
+        self._prune()
+        snapshot = self.rules() or {}
+        if snapshot.get("syncing"):
+            return {"result": {"status": "busy",
+                               "reason": "master is syncing with peers - "
+                                         "no tasks are issued"}}
+        if not snapshot.get("tail_verified", True):
+            return {"result": {"status": "busy",
+                               "reason": "master is verifying the last 30 "
+                                         "blocks of the chain - no tasks are issued"}}
+        trusted = bool(trusted)
+        ip_key = str(ip or "").strip()
+        owner = str(worker_id or address)
+        evict, reserved_view = self._offer_eviction(address, owner, trusted,
+                                                    ip_key)
         if len(self.queue):
             try:
                 self.pump()
@@ -321,64 +360,85 @@ class TemplateService:
         sizes = templates_mod.open_sizes(
             int(snapshot.get("floor_n") or 2), counts, formula)
         if not sizes:
-            return {"status": "rejected", "code": rc.QUOTA,
-                    "reason": "every open size is at its quota"}
+            return {"result": {"status": "rejected", "code": rc.QUOTA,
+                               "reason": "every open size is at its quota"}}
         picked = templates_mod.pick_size(
             sizes, secrets.randbelow(100) if roll is None else int(roll))
-        if picked is None:           # sizes is not empty; the type stays honest
-            return {"status": "rejected", "code": rc.QUOTA,
-                    "reason": "every open size is at its quota"}
+        if picked is None:
+            return {"result": {"status": "rejected", "code": rc.QUOTA,
+                               "reason": "every open size is at its quota"}}
         base = str(snapshot.get("head_id") or "")
         if not base:
-            return {"status": "rejected", "code": rc.TEMPLATE_BASE,
-                    "reason": "the chain has no head to order the work against"}
+            return {"result": {"status": "rejected", "code": rc.TEMPLATE_BASE,
+                               "reason": "the chain has no head to order the "
+                                         "work against"}}
         profile = self.cp2k_profile()
         bad_profile = consensus.profile_valid(profile)
         if bad_profile:
-            return {"status": "rejected", "code": rc.TEMPLATE_SHAPE,
-                    "reason": "cp2k profile is not valid: "
-                              + "; ".join(bad_profile[:3])}
+            return {"result": {"status": "rejected",
+                               "code": rc.TEMPLATE_SHAPE,
+                               "reason": "cp2k profile is not valid: "
+                                         + "; ".join(bad_profile[:3])}}
         known = list(snapshot.get("known") or ())
         known.extend(item["fingerprint"] for key, item in self._issued.items()
                      if key not in evict)
         known.extend(item["fingerprint"] for item in self._pending.values()
                      if item.get("fingerprint"))
         order = [int(picked)] + [int(s) for s in sizes if int(s) != int(picked)]
-        for size in order:
-            multip = self._multiplicity(size)
-            for _ in range(8):
-                nonce = secrets.randbits(64)
-                template = job.make_template(
-                    system=str(self.cfg.get("element") or ""),
-                    composition=dict(snapshot.get("composition")
-                                     or self.cfg.get("composition") or {}),
-                    dim=self._template_dim(size, snapshot), n_atoms=int(size),
-                    nonce=nonce, base_id=base, worker_address=address,
-                    geom_version=self.geometry_version(), profile=profile)
-                problems, mine = templates_mod.issue_check(
-                    template, counts=snapshot.get("counts") or {},
-                    floor_n=int(snapshot.get("floor_n") or 2),
-                    reserved=reserved_view, formula_size=formula,
-                    allowed_bases=set(snapshot.get("allowed_bases") or ()),
-                    known=known, charge=self.charge, multiplicity=multip)
-                if problems or mine is None:
-                    if rc.has_code(problems, rc.TEMPLATE_DUPLICATE):
-                        continue
-                    return {"status": "rejected",
-                            "code": rc.codes_of(problems)[0],
-                            "reason": str(problems[0]) if problems
-                            else "template: the structure cannot be drawn"}
-                for key in evict:
-                    self._release(key)
-                self._issued[str(template["template_hash"])] = {
-                    "template": template, "fingerprint": mine,
-                    "owner": owner, "address": address, "ip": ip_key,
-                    "trusted": trusted, "at": time.time()}
-                self._reserved[size] = int(self._reserved.get(size, 0)) + 1
-                return {"status": "ok", "template": template,
-                        "cfg": self.task_cfg(size)}
-        return {"status": "rejected", "code": rc.TEMPLATE_DUPLICATE,
-                "reason": "no new structure of any open size was drawn"}
+        return {"ctx": {
+            "snapshot": dict(snapshot),
+            "address": address, "owner": owner, "ip_key": ip_key,
+            "trusted": trusted, "evict": evict,
+            "reserved_view": reserved_view,
+            "counts": snapshot.get("counts") or {},
+            "floor_n": int(snapshot.get("floor_n") or 2),
+            "formula": formula,
+            "allowed_bases": set(snapshot.get("allowed_bases") or ()),
+            "known": known, "order": order, "base": base, "profile": profile,
+            "geom_version": self.geometry_version(),
+        }}
+
+    def _issue_commit(self, ctx: dict, picked: tuple) -> dict:
+        """Finalize an offer under the lock after the outside draw."""
+        self._prune()
+        snapshot = self.rules() or {}
+        if snapshot.get("syncing"):
+            return {"status": "busy",
+                    "reason": "master is syncing with peers - no tasks are issued"}
+        if not snapshot.get("tail_verified", True):
+            return {"status": "busy",
+                    "reason": "master is verifying the last 30 blocks of the "
+                              "chain - no tasks are issued"}
+        address, owner = ctx["address"], ctx["owner"]
+        trusted, ip_key = ctx["trusted"], ctx["ip_key"]
+        evict, reserved_view = self._offer_eviction(address, owner, trusted,
+                                                    ip_key)
+        known = list(snapshot.get("known") or ())
+        known.extend(item["fingerprint"] for key, item in self._issued.items()
+                     if key not in evict)
+        known.extend(item["fingerprint"] for item in self._pending.values()
+                     if item.get("fingerprint"))
+        template, mine, size = picked
+        problems = templates_mod.issue_cheap_problems(
+            template, counts=snapshot.get("counts") or {},
+            floor_n=int(snapshot.get("floor_n") or 2),
+            reserved=reserved_view,
+            formula_size=int(snapshot.get("formula_size") or 1),
+            allowed_bases=set(snapshot.get("allowed_bases") or ()),
+            mine=mine, known=known, charge=self.charge,
+            multiplicity=self._multiplicity(int(size)))
+        if problems:
+            return {"status": "rejected", "code": rc.codes_of(problems)[0],
+                    "reason": str(problems[0])}
+        for key in evict:
+            self._release(key)
+        self._issued[str(template["template_hash"])] = {
+            "template": template, "fingerprint": mine,
+            "owner": owner, "address": address, "ip": ip_key,
+            "trusted": trusted, "at": time.time()}
+        self._reserved[int(size)] = int(self._reserved.get(int(size), 0)) + 1
+        return {"status": "ok", "template": template,
+                "cfg": self.task_cfg(int(size))}
 
     def _template_dim(self, n_atoms: int, snapshot: dict) -> int:
         """Which subspace this offer draws from.

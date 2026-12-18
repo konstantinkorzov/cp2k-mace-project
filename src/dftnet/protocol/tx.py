@@ -489,6 +489,8 @@ def invalid_outputs(tx: dict) -> list[str]:
     in another: inputs == outputs while money is created. NaN/Infinity pass any
     comparison and poison balances.
     """
+    if not isinstance(tx, dict):
+        return [rc.problem(rc.TX_SHAPE, "tx is not an object")]
     outputs = tx.get("outputs")
     if not isinstance(outputs, list):
         return [rc.problem(rc.TX_SHAPE, "outputs is not a list")]

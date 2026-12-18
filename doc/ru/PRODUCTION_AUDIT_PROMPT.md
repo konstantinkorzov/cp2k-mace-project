@@ -57,19 +57,23 @@
   геометрии/dft.json дают кодированные проблемы, `result_shape_problems`
   проверяет заявки воркера до CP2K, а история pool-воркера переживает потерю
   `workers_history.json` через `results/workers_bindings.json`.
+  Третий раунд: редиректы воркера отключены, `TemplateService.issue()` рисует
+  геометрию вне замка, мусор в `/chain/height` — вердикт, `invalid_outputs`
+  безопасен на не-dict, а соединения пиннят проверенный DNS-адрес (без
+  rebinding).
 - История принятий воркеров хранится в `results/workers_history.json`, пишется
   шаблонными блоками и восстанавливается из заголовков цепи, если файл пропал.
 - Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
   the unit cell`, код выхода 0) отвергаются в путях воркера/мастера/пиров.
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
-  `test_zero_trust` 551 проверка; `attack_suite` 57; `test_secure` 17;
+  `test_zero_trust` 551 проверка; `attack_suite` 66; `test_secure` 17;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
-  `test/test_types.py` (снимок: 49 ошибок <= 55 baseline).
+  `test/test_types.py` (снимок: 51 ошибок <= 55 baseline).
 - Команда для запусков:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Используйте систему по умолчанию **Cu** в `src/config.json`: офлайн-набор

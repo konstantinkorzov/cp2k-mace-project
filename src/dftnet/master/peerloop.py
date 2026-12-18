@@ -528,7 +528,14 @@ class PeerLoop:
         for peer in list(self.cfg.get("peers") or []):
             if self.bad_peers.bad(peer, now):
                 continue
-            res = self.sync_one(peer)
+            try:
+                res = self.sync_one(peer)
+            except Exception as e:  # noqa: BLE001 - one peer must not stop the round
+                res = {"ok": False, "accepted": 0,
+                       "errors": [f"sync: {type(e).__name__}: {e}"]}
+            if not isinstance(res, dict):
+                res = {"ok": False, "accepted": 0,
+                       "errors": ["sync: the peer pass returned no verdict"]}
             out.append({"peer": peer, **res})
             if res["accepted"]:
                 log.event(f"[Peer] {peer}: accepted blocks {res['accepted']}",
@@ -571,12 +578,14 @@ class PeerLoop:
                 info = r.json()
             except Exception:  # noqa: BLE001
                 return None
+            if not isinstance(info, dict):
+                return None
             if info.get("element") != self.cfg["element"]:
                 return None
-            try:
-                return peer, int(info.get("height", 0))
-            except (TypeError, ValueError):
+            height = info.get("height", 0)
+            if type(height) is not int or height < 0:
                 return None
+            return peer, height
 
         with ThreadPoolExecutor(max_workers=min(8, len(peers))) as ex:
             results = list(ex.map(_one, peers))
@@ -616,6 +625,9 @@ class PeerLoop:
         def _run():
             try:
                 self.sync_all_peers()
+            except Exception as e:  # noqa: BLE001 - keep the loop alive
+                log.event(f"[Peer] sync pass failed: {type(e).__name__}: {e}",
+                          event="peer.sync_error", level="error")
             finally:
                 self.sync_active.clear()
 

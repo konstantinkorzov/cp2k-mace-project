@@ -53,13 +53,15 @@ class _CheckedRequests:
                              "(link-local/metadata or unresolvable)")
 
     def get(self, url, **kw):
-        """GET with the SSRF policy checked first."""
+        """GET with the SSRF policy checked first; redirects are never followed."""
         self._check(url)
+        kw["allow_redirects"] = False
         return requests.get(url, **kw)
 
     def post(self, url, **kw):
-        """POST with the SSRF policy checked first."""
+        """POST with the SSRF policy checked first; redirects are never followed."""
         self._check(url)
+        kw["allow_redirects"] = False
         return requests.post(url, **kw)
 
 

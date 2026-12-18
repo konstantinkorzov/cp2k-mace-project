@@ -207,6 +207,55 @@ def issue_check(template: dict, *, counts: dict | None,
     return problems, mine
 
 
+def issue_cheap_problems(template: dict, *, counts: dict | None,
+                         floor_n: int, reserved: dict | None = None,
+                         formula_size: int = 1,
+                         allowed_bases: set[str] | None = None,
+                         mine: dict | None = None,
+                         known=(), charge: int = 0,
+                         multiplicity: int = 1) -> list[str]:
+    """Cheap part of issue_check: shape, base, quota, duplicate by `mine`.
+
+    TemplateService calls this under its lock when the O(n^2) draw and
+    fingerprint were already computed outside the lock (audit 2026-12-19
+    round 3, A-2). It never draws geometry itself.
+    """
+    problems = list(job.template_shape_problems(template))
+    if problems:
+        return problems
+    n_atoms = int(template["n_atoms"])
+    base = template["base_id"]
+    if allowed_bases is not None and base not in allowed_bases:
+        problems.append(rc.problem(
+            rc.TEMPLATE_BASE,
+            f"template: base {str(base)[:12]}... is not an ancestor within "
+            f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks"))
+    merged = counts_with_reserved(counts, reserved)
+    max_open = int(floor_n) + 2 * max(1, int(formula_size))
+    if n_atoms < int(floor_n):
+        problems.append(rc.problem(
+            rc.QUOTA,
+            f"template: n={n_atoms} is below the floor {floor_n}"))
+    elif n_atoms > max_open:
+        problems.append(rc.problem(
+            rc.N_ATOMS_OUT_OF_RANGE,
+            f"template: n={n_atoms} is above the offered size window "
+            f"({floor_n}..{max_open})"))
+    elif not size_quota_open(n_atoms, merged, formula_size):
+        problems.append(rc.problem(
+            rc.QUOTA,
+            f"template: size {n_atoms} is closed (quota "
+            f"{consensus.size_slots(n_atoms, max(1, int(formula_size)))})"))
+    if mine is not None:
+        hit = fingerprint.duplicate_of(mine, list(known or ()))
+        if hit is not None:
+            problems.append(rc.problem(
+                rc.TEMPLATE_DUPLICATE,
+                f"template: n={n_atoms} draws a structure already known "
+                f"(charge {mine['charge']}, multiplicity {mine['multiplicity']})"))
+    return problems
+
+
 def issue_problems(template: dict, *, counts: dict | None,
                    floor_n: int, reserved: dict | None = None,
                    formula_size: int = 1,

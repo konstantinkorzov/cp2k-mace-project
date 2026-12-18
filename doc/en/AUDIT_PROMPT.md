@@ -237,8 +237,32 @@ these fixes and for the same crash class in other verdict functions.
 - **A-11 (test flake):** `test_shm_cleanup.py` waits for `/proc/<pid>/cmdline`
   to contain the marker before checking the live process.
 
-`test/attack_suite.py` now has 57 checks (23 existing + 9 first-round + 25
-second-round regressions).
+`test/attack_suite.py` now has 66 checks (23 existing + 9 first-round + 25
+second-round + 9 third-round regressions).
+
+### 2.3 Fixes from the 2026-12-19 third audit round (re-verify; regressions in `attack_suite`)
+
+- **A-1 (redirects):** worker `_CheckedRequests.get/post` and every GET in
+  `worker/masters.py` set `allow_redirects=False`; a 3xx answer is returned to
+  the caller, never followed to an unchecked host.
+- **A-2 (`issue` lock):** `TemplateService.issue()` does only cheap checks under
+  `_lock`; the O(n^2) geometry draw/fingerprint runs outside, then
+  `_issue_commit` re-checks fresh rules, size quota, duplicates and live-offer
+  limits under the lock (`issue_cheap_problems`). A slow draw does not make a
+  concurrent `accept()` answer `busy`.
+- **A-3 (`/chain/height`):** `sync_from_peer` and `peer_heights` require a JSON
+  object with an integer `height >= 0`; `sync_all_peers` catches an exception
+  from one `sync_one(peer)` and quarantines that peer; `start_sync` logs a pass
+  failure instead of dying with a traceback.
+- **A-4 (`invalid_outputs`):** a non-dict `tx` returns `TX_SHAPE`, not
+  `AttributeError`.
+- **A-5 (DNS rebinding):** `requests.Session` is mounted with a pinned urllib3
+  adapter: the hostname is resolved once at connect time, every resolved
+  address is checked by `_address_blocked`, and the socket connects to the
+  validated sockaddr (TLS SNI/cert still uses the hostname). A rebinding name
+  cannot pass validation with one IP and connect to another.
+- **A-6 (docs):** the `attack_suite` count in §3 was already 57 at `4994ff0`;
+  it is now 66 after the round-3 regressions.
 
 ## 3. Where to look
 
@@ -264,7 +288,7 @@ second-round regressions).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (57),
+- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (66),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
@@ -274,7 +298,7 @@ second-round regressions).
   `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
   (PASS=95) and full with CP2K (PASS=101), `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 49 errors <= 55 baseline).
+  (snapshot: 51 errors <= 55 baseline).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -307,7 +331,8 @@ second-round regressions).
    node transport keys are not derived from wallet seeds.
 9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4, Teredo,
    NAT64 and IPv4-compatible embedded IPv4 addresses), blob, oversized body or
-   unbounded recomputation; limits
+   unbounded recomputation; redirects are not followed and the connection
+   resolves once and connects to the validated address (no DNS rebinding); limits
    cover block, blob, state, archive, reorg, fork search, CP2K deadlines and
    queue caches.
 10. Chain identity is the genesis `block_id`; every transfer carries `forkid`;
@@ -518,13 +543,13 @@ ruff check src test
 ```
 
 Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 57, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 66, `test_secure` 17, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,
 `check_project --no-cp2k` PASS=95, full with CP2K PASS=101, `ruff` clean;
-mypy ratchet in `test/test_types.py` (49 errors <= 55 baseline).
+mypy ratchet in `test/test_types.py` (51 errors <= 55 baseline).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if
 the rule is already checked, show the executable counterexample.
 

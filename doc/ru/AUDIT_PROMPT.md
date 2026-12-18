@@ -237,8 +237,31 @@ repro (файл:строка плюс команда или скрипт).
 - **A-11 (флейк теста):** `test_shm_cleanup.py` ждёт маркер в
   `/proc/<pid>/cmdline` перед проверкой живого процесса.
 
-В `test/attack_suite.py` теперь 57 проверок (23 исходных + 9 первого раунда +
-25 регрессий второго раунда).
+В `test/attack_suite.py` теперь 66 проверок (23 исходных + 9 первого раунда +
+25 регрессий второго + 9 регрессий третьего раунда).
+
+### 2.3 Исправления третьего аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
+
+- **A-1 (редиректы):** `_CheckedRequests.get/post` воркера и все GET в
+  `worker/masters.py` ставят `allow_redirects=False`; ответ 3xx возвращается
+  вызывающему, а не исполняется переход на непроверенный хост.
+- **A-2 (замок `issue`):** `TemplateService.issue()` делает под `_lock` только
+  дешёвые проверки; O(n^2)-отрисовка/фингерпринт идут вне замка, затем
+  `_issue_commit` перепроверяет под замком свежие правила, квоту размера,
+  дубликаты и лимиты живых офферов (`issue_cheap_problems`). Медленная отрисовка
+  не заставляет конкурентный `accept()` отвечать `busy`.
+- **A-3 (`/chain/height`):** `sync_from_peer` и `peer_heights` требуют JSON-объект
+  с целым `height >= 0`; `sync_all_peers` ловит исключение одного
+  `sync_one(peer)` и карантинит этого пира; `start_sync` логирует сбой прохода
+  вместо падения с traceback.
+- **A-4 (`invalid_outputs`):** не-dict `tx` даёт `TX_SHAPE`, а не `AttributeError`.
+- **A-5 (DNS rebinding):** `requests.Session` монтируется с pin-адаптером
+  urllib3: имя разрешается один раз при соединении, каждый разрешённый адрес
+  проверяется `_address_blocked`, и сокет подключается к проверенному sockaddr
+  (TLS SNI/сертификат по-прежнему использует hostname). Имя с rebinding не может
+  пройти проверку одним IP, а подключиться к другому.
+- **A-6 (доки):** число `attack_suite` в §3 уже было 57 на `4994ff0`; теперь 66
+  после регрессий третьего раунда.
 
 ## 3. Где смотреть
 
@@ -264,7 +287,7 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (57),
+- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (66),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
@@ -274,7 +297,7 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
   (PASS=95) и полный с CP2K (PASS=101), `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
-  (снимок: 49 ошибок <= 55 baseline).
+  (снимок: 51 ошибок <= 55 baseline).
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -306,7 +329,8 @@ repro (файл:строка плюс команда или скрипт).
    ключ узла не выводится из seed кошелька.
 9. Пир не может заставить произвольный URL (включая IPv4-mapped, 6to4,
    Teredo, NAT64 и IPv4-compatible встроенные IPv4-адреса), блоб, огромное тело
-   или неограниченный пересчёт;
+   или неограниченный пересчёт; редиректы не исполняются, а соединение один раз
+   разрешает имя и подключается к проверенному адресу (нет DNS rebinding);
    лимиты покрывают блок, блоб, состояние, архив, реорг, поиск веток, дедлайны
    CP2K и кэши очередей.
 10. Идентичность цепи — `block_id` genesis; каждая транзакция несёт `forkid`;
@@ -532,13 +556,13 @@ ruff check src test
 ```
 
 Снимок на момент написания (2026-12-19): `test_zero_trust` 551 проверка,
-`attack_suite` 57, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 66, `test_secure` 17, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,
 `check_project --no-cp2k` PASS=95, полный с CP2K PASS=101, `ruff` чисто;
-ratchet mypy в `test/test_types.py` (49 ошибок <= 55 baseline).
+ratchet mypy в `test/test_types.py` (51 ошибок <= 55 baseline).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый
 repro; если правило уже проверяется, покажите исполняемый контрпример.
 

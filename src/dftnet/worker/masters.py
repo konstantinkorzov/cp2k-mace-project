@@ -72,7 +72,8 @@ def _is_self(url: str, http) -> bool:
     if not netpolicy.fetch_allowed(url):
         return False
     try:
-        r = http.get(url.rstrip("/") + "/secure/hello", timeout=5)
+        r = http.get(url.rstrip("/") + "/secure/hello", timeout=5,
+                     allow_redirects=False)
         payload = r.json() if r.status_code == 200 else {}
     except Exception as e:  # noqa: BLE001 - a dead address is not "us"
         log.event(f"[Worker] hello of {url}: {e}", event="worker.hello_failed",
@@ -118,7 +119,8 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         if not netpolicy.fetch_allowed(url):
             return url, False
         try:
-            r = http.get(url.rstrip("/") + "/chain/height", timeout=5)
+            r = http.get(url.rstrip("/") + "/chain/height", timeout=5,
+                         allow_redirects=False)
             ok = r.status_code == 200
         except Exception:  # noqa: BLE001
             ok = False
@@ -149,11 +151,13 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
                 continue
             try:
                 r = http.get(src.rstrip("/") + "/get_masters", timeout=5,
-                                params={"limit": GOSSIP_PER_MASTER})
+                             params={"limit": GOSSIP_PER_MASTER},
+                             allow_redirects=False)
                 if r.status_code == 200:
                     urls = list((r.json() or {}).get("masters") or [])
                 else:
-                    r = http.get(src.rstrip("/") + "/peers", timeout=5)
+                    r = http.get(src.rstrip("/") + "/peers", timeout=5,
+                                 allow_redirects=False)
                     urls = list((r.json() or {}).get("peers") or [])
             except Exception:  # noqa: BLE001
                 continue
@@ -190,10 +194,12 @@ def discover_peers(masters: list[str], logger, http=None) -> list[str]:
             logger.warning(f"Rejected master address from gossip: {url!r}")
             continue
         try:
-            r = http.get(url.rstrip("/") + "/peers", timeout=5)
+            r = http.get(url.rstrip("/") + "/peers", timeout=5,
+                         allow_redirects=False)
             if r.status_code != 200:
                 # old master: the peer list was only in the admin API
-                r = http.get(url.rstrip("/") + "/admin/peers", timeout=5)
+                r = http.get(url.rstrip("/") + "/admin/peers", timeout=5,
+                             allow_redirects=False)
             if r.status_code != 200:
                 continue
             for peer in (r.json().get("peers") or []):

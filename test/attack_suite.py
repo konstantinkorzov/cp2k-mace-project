@@ -741,6 +741,216 @@ def test_audit_2026_12_19_round2():
               False, f"{type(e).__name__}: {e}", attack=True)
 
 
+def test_audit_2026_12_19_round3():
+    """Regressions for the third 2026-12-19 audit: A-1..A-5."""
+    import socket
+    import threading
+    import time
+
+    import requests
+
+    from dftnet.master import peer_http, peerloop
+    from dftnet.master import sync as msync
+    from dftnet.master import templates as mt
+    from dftnet.master.template_service import TemplateService
+    from dftnet.protocol import tx as proto_tx
+    from dftnet.transport import selfinfo
+    from dftnet.worker import client as wclient
+    from dftnet.worker import masters as wm
+
+    # A-4: invalid_outputs is a verdict function for every input type.
+    try:
+        bad = [None, True, False, 0, 1, -1, 2 ** 63, 10 ** 400, 1.5,
+               "", "x", [], [1]]
+        ok = all(rc.has_code(proto_tx.invalid_outputs(x), rc.TX_SHAPE)
+                 for x in bad)
+        check("invalid_outputs: a non-dict tx is TX_SHAPE, not an exception",
+              ok, attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("invalid_outputs: a non-dict tx is TX_SHAPE, not an exception",
+              False, f"{type(e).__name__}: {e}", attack=True)
+
+    # A-1: worker requests never follow redirects.
+    class _R:
+        status_code = 302
+        text = "redirect"
+        content = b"redirect"
+
+    calls = []
+    orig_get, orig_post = wclient.requests.get, wclient.requests.post
+    wclient.requests.get = lambda url, **kw: (calls.append((url, kw)), _R())[1]
+    wclient.requests.post = lambda url, **kw: (calls.append((url, kw)), _R())[1]
+    try:
+        r = wclient._CHECKED_REQUESTS.get("http://127.0.0.1:9/x", timeout=1)
+        r2 = wclient._CHECKED_REQUESTS.post("http://127.0.0.1:9/x",
+                                            timeout=1, json={})
+        check("worker _CheckedRequests GET/POST refuse redirects",
+              r.status_code == 302 and r2.status_code == 302
+              and len(calls) == 2
+              and all(kw.get("allow_redirects") is False for _u, kw in calls),
+              calls, attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("worker _CheckedRequests GET/POST refuse redirects", False,
+              f"{type(e).__name__}: {e}", attack=True)
+    finally:
+        wclient.requests.get, wclient.requests.post = orig_get, orig_post
+
+    class _HResp:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {}
+
+    seen_kw = []
+    class _H:
+        def get(self, url, **kw):
+            seen_kw.append(kw)
+            return _HResp()
+
+    old_identity = selfinfo.identity()
+    try:
+        selfinfo.set_identity("aa" * 32)
+        wm._SELF_CHECKED = True
+        wm._is_self("http://127.0.0.1:9", _H())
+        check("worker gossip/master GETs pass allow_redirects=False",
+              bool(seen_kw) and all(kw.get("allow_redirects") is False
+                                    for kw in seen_kw),
+              seen_kw, attack=True)
+    finally:
+        selfinfo.set_identity(old_identity)
+
+    # A-2: the O(n^2) draw/fingerprint of issue() runs outside _lock.
+    seed = b"\x22" * 32
+    addr = crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+    rules = {"counts": {}, "floor_n": 2, "formula_size": 1,
+             "allowed_bases": {"ab" * 32}, "known": [], "head_id": "ab" * 32,
+             "composition": {"Cu": 1}, "dim": 3}
+    svc = TemplateService(cfg={"element": "Cu"}, queue=mt.ResultQueue(),
+                          rules=lambda: rules, verifier=lambda r: {"valid": True},
+                          assemble=lambda i: None, multiplicity_fn=lambda n: 1)
+    orig_issue_check = mt.issue_check
+
+    def slow_issue_check(template, **kw):
+        time.sleep(0.3)
+        return orig_issue_check(template, **kw)
+
+    mt.issue_check = slow_issue_check
+    box = {}
+
+    def _run_issue():
+        box["out"] = svc.issue(addr, roll=0)
+
+    th = threading.Thread(target=_run_issue)
+    th.start()
+    time.sleep(0.05)
+    got_lock = svc._lock.acquire(timeout=0.1)
+    if got_lock:
+        svc._lock.release()
+    th.join(5)
+    mt.issue_check = orig_issue_check
+    check("issue(): the slow draw/fingerprint does not hold the service lock",
+          got_lock and box.get("out", {}).get("status") == "ok",
+          (got_lock, box.get("out")), attack=True)
+
+    # A-3: malformed /chain/height answers are verdicts, never exceptions.
+    class _Resp:
+        status_code = 200
+
+        def __init__(self, body):
+            self._b = body
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._b
+
+    orig_peer_get = peer_http.get
+    try:
+        for body in ({"element": "Cu", "height": "abc"},
+                     ["not", "an", "object"]):
+            peer_http.get = lambda *a, _b=body, **k: _Resp(_b)
+            try:
+                res = msync.sync_from_peer(
+                    "http://peer:8000",
+                    cfg={"element": "Cu", "output_dir": "/tmp/nope"},
+                    client=lambda: None,
+                    fetch_block=lambda *a: None,
+                    accept_block=lambda *a: (False, []),
+                    verify_budget_error=RuntimeError,
+                    local_head=lambda: (1, "x"),
+                    bad_peer=lambda *a: None,
+                    prune_mempool=lambda r: None, sync_stage=None,
+                    reorg_from_peer=lambda *a: {"accepted": 0, "errors": []},
+                    fork_limits=(1, 1, 1), tr=lambda s, **k: s,
+                    bad_cooldown=10)
+                ok = res.get("ok") is False and bool(res.get("errors"))
+            except Exception as e:  # noqa: BLE001
+                ok, res = False, f"{type(e).__name__}: {e}"
+            check("sync_from_peer: malformed /chain/height is a verdict",
+                  ok, res, attack=True)
+        loop = object.__new__(peerloop.PeerLoop)
+        loop.cfg = {"element": "Cu", "peers": ["http://peer:8000"]}
+        loop.client = lambda: None
+
+        class _Bad:
+            def bad(self, *a, **k):
+                return False
+
+        loop.bad_peers = _Bad()
+        peer_http.get = lambda *a, **k: _Resp(["not", "an", "object"])
+        try:
+            heights = loop.peer_heights()
+        except Exception as e:  # noqa: BLE001
+            heights = f"{type(e).__name__}: {e}"
+        check("peer_heights: a JSON array answer is ignored",
+              heights == [], heights, attack=True)
+        quarantined = []
+        loop.bad_peer = lambda p, why: quarantined.append((p, why))
+
+        def _boom(_peer):
+            raise RuntimeError("boom")
+
+        loop.sync_one = _boom
+        try:
+            out = loop.sync_all_peers()
+            ok = (isinstance(out, list) and len(out) == 1
+                  and out[0].get("ok") is False and quarantined)
+        except Exception as e:  # noqa: BLE001
+            ok, out = False, f"{type(e).__name__}: {e}"
+        check("sync_all_peers: one crashing peer is quarantined, not fatal",
+              ok, (out, quarantined), attack=True)
+    finally:
+        peer_http.get = orig_peer_get
+
+    # A-5: DNS rebinding is checked at connect time (pinned resolution).
+    orig_gai = socket.getaddrinfo
+
+    def fake_gai(host, port, *a, **kw):
+        if host == "rebind-audit.example":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                     ("169.254.169.254", int(port or 80)))]
+        return orig_gai(host, port, *a, **kw)
+
+    socket.getaddrinfo = fake_gai
+    try:
+        try:
+            requests.get("http://rebind-audit.example:80/latest/meta-data/",
+                         timeout=1)
+            blocked, detail = False, "connected"
+        except Exception as e:  # noqa: BLE001
+            blocked = ("blocked by netpolicy" in str(e)
+                       or "resolved address" in str(e))
+            detail = f"{type(e).__name__}: {str(e)[:120]}"
+        check("DNS pinning: a rebinding answer is refused at connect",
+              blocked, detail, attack=True)
+    finally:
+        socket.getaddrinfo = orig_gai
+
+
 def verify_mod_check_txs(txs, retries=0):
     """Import shim: _check_txs lives in chain.verify."""
     from importlib import import_module
@@ -775,6 +985,7 @@ def main_run():
     test_admin_api_without_token()
     test_audit_2026_12_19_fixes()
     test_audit_2026_12_19_round2()
+    test_audit_2026_12_19_round3()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

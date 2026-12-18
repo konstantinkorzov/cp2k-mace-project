@@ -360,13 +360,20 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
         info = r.json()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "accepted": 0, "errors": [f"{peer}: {e}"]}
+    if not isinstance(info, dict):
+        return {"ok": False, "accepted": 0,
+                "errors": [f"{peer}: /chain/height answer is not an object"]}
 
     if info.get("element") != cfg["element"]:
         return {"ok": False, "accepted": 0,
                 "errors": [f"{peer}: element {info.get('element')} != "
                            f"{cfg['element']}"]}
 
-    remote = int(info.get("height", 0))
+    height = info.get("height", 0)
+    if type(height) is not int or height < 0:
+        return {"ok": False, "accepted": 0,
+                "errors": [f"{peer}: height {height!r} is not an integer >= 0"]}
+    remote = height
     local, head = local_head()
     peer_head = str(info.get("head_sha256") or "")
     local_id = chain_handle.forkid(cfg["output_dir"])
