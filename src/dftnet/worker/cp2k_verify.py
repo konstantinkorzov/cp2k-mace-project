@@ -30,7 +30,6 @@ from .cp2k_log import (
     parse_cp2k_system_info,
     parse_energy,
     parse_first_ot_step,
-    parse_homo_lumo,
     parse_magnetic_moment,
     parse_scf_status,
     read_forces,
@@ -42,7 +41,7 @@ from .cp2k_run import (
     cp2k_argv,
     run_cp2k_with_live_log,
 )
-from .observables import collect_physical_props
+from .observables import collect_physical_props, parse_eigenvalues
 from .wfn import parse_wfn_header
 
 # ---------- State acceptance policy (-RESTART.wfn) ----------
@@ -83,17 +82,74 @@ def restart_verify_steps(cfg: dict | None) -> int:
 
 
 
+def _gap_spectrum(workdir: str, coords, cfg: dict, source_wfn: str,
+                  project: str, timeout: int, run_cfg: dict) -> dict:
+    """Deterministic diagonalization pass from the converged state.
+
+    CP2K OT does not diagonalize virtual orbitals: `&MO_CUBES NLUMO` calls
+    `ot_eigensolver` with a random initial guess and can land on a higher
+    virtual state. A single diagonalization of the KS matrix with ADDED_MOS
+    evaluates the true lowest virtual levels; the pass is ENERGY-only,
+    MAX_SCF 1 (the submitted density is already converged) and writes no
+    cubes. It returns both occupied and unoccupied eigenvalues for each spin.
+    """
+    gap_project = f"{project}_gap"
+    gap_wfn = os.path.join(workdir, f"{gap_project}-RESTART.wfn")
+    shutil.copyfile(source_wfn, gap_wfn)
+    inp = os.path.join(workdir, f"{gap_project}.inp")
+    out = os.path.join(workdir, f"{gap_project}.out")
+    text = render_cp2k_input(
+        gap_project, coords, cfg,
+        run_type="ENERGY",
+        scf_guess="RESTART",
+        wfn_restart_file=os.path.basename(gap_wfn),
+        gap_diagonalization=True,
+    )
+    with open(inp, "w", encoding="utf-8") as f:
+        f.write(text)
+    gap_cfg = dict(run_cfg)
+    gap_cfg["progress"] = lambda _text: None
+    gap_cfg.pop("scf_guard_progress", None)
+    kill: dict = {}
+    t0 = time.time()
+    _is_error, rc = run_cp2k_with_live_log(
+        inp, out, timeout, workdir, gap_cfg, kill_info=kill)
+    elapsed = time.time() - t0
+    if kill.get("timeout"):
+        return {"ok": False, "system": True,
+                "reason": f"timeout {timeout} s in the gap diagonalization"}
+    if rc == -2:
+        return {"ok": False, "system": True,
+                "reason": f"CP2K command '{cp2k_argv(cfg)}' not found"}
+    if rc != 0:
+        return {"ok": False, "system": True,
+                "reason": f"gap diagonalization exited with code {rc} "
+                          f"(see {os.path.basename(out)})"}
+    if wavelet_boundary_warning(out):
+        return {"ok": False, "boundary_warning": True,
+                "reason": ("CP2K WAVELET: density non-zero at the unit-cell "
+                           "edge (wrong results); increase the cell/vacuum")}
+    spec = parse_eigenvalues(out, cfg["hartree_to_ev"])
+    if not spec or spec.get("homo_lumo_gap_ev") is None:
+        return {"ok": False, "system": True,
+                "reason": "gap diagonalization produced no virtual eigenvalues"}
+    return {"ok": True, "spectrum": spec, "elapsed": elapsed}
+
+
 def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "master_state",
                           max_scf: int | None = None, timeout: int | None = None,
-                          verbose: bool = False) -> dict:
+                          verbose: bool = False, compute_gap: bool = False) -> dict:
     """
     ONE CP2K run FROM the submitted state (SCF_GUESS RESTART +
     WFN_RESTART_FILE_NAME): checks that the state is stationary for MY task
     (element, basis, potential, cell, functional, geometry) and returns the
-    energy, forces, gap, mag computed by the master.
+    energy, forces, mag computed by the master. With compute_gap=True a
+    second deterministic diagonalization pass adds the occupied/unoccupied
+    spectrum and the global HOMO-LUMO gap (v31).
 
     :param max_scf: how many SCF steps are allowed (default
         restart_verify_steps(cfg): 3 for OT, 6 for SMEAR)
+    :param compute_gap: run the deterministic gap diagonalization pass too
     :return: dict with keys ok/reason/energy_*/forces_*/gap/mag/scf_*/sysinfo/...
     """
     workdir = tempfile.mkdtemp(prefix="master_state_")
@@ -233,11 +289,36 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         res["forces_ev_ang"] = [[fx * cfg["hartree_bohr_to_ev_ang"],
                                  fy * cfg["hartree_bohr_to_ev_ang"],
                                  fz * cfg["hartree_bohr_to_ev_ang"]] for fx, fy, fz in forces]
-        res["gap"] = parse_homo_lumo(out, cfg["hartree_to_ev"])
+        res["gap"] = None
         res["mag"] = parse_magnetic_moment(out)
         # Physical observables - from this master run (not from worker numbers).
         res["props"] = collect_physical_props(out, res["forces_ev_ang"],
                                               cfg["hartree_to_ev"])
+        if compute_gap:
+            solver = str(cfg.get("scf_solver") or "OT").upper()
+            if solver == "SMEAR":
+                # SMEAR already diagonalizes the KS matrix; its occupations are
+                # fractional, so the OT/global integer gap pass is not defined.
+                # Keep the gap absent rather than invent a random number.
+                res["props"].pop("homo_lumo_gap_ev", None)
+            else:
+                gap = _gap_spectrum(workdir, coords, cfg, local_wfn,
+                                    project, timeout, run_cfg)
+                if not gap.get("ok"):
+                    res["reason"] = str(gap.get("reason") or "gap pass failed")
+                    if gap.get("system"):
+                        res["system"] = True
+                    if gap.get("boundary_warning"):
+                        res["boundary_warning"] = True
+                    return res
+                spec = gap["spectrum"]
+                props = dict(res.get("props") or {})
+                for key, value in spec.items():
+                    if value is not None:
+                        props[key] = value
+                res["props"] = props
+                res["gap"] = props.get("homo_lumo_gap_ev")
+                res["gap_elapsed"] = gap.get("elapsed")
 
         # 5) canonical wfn that CP2K wrote itself for this task
         canon = local_wfn

@@ -453,7 +453,8 @@ def master_state_tests():
               res["first_step"].get("grad") is not None
               and abs(res["first_step"]["grad"] - 0.44442328) < 1e-9,
               str(res["first_step"]))
-        check("the HOMO-LUMO gap is parsed", abs((res.get("gap") or 0) - 1.2345) < 1e-9)
+        check("the OT verify run leaves the virtual gap to the gap pass",
+              res.get("gap") is None)
 
         os.environ["FAKE_CP2K_MODE"] = "notconverged"
         res2 = cp2k_runner.verify_state_from_wfn(coords, wfn, cfg, project="master_state")

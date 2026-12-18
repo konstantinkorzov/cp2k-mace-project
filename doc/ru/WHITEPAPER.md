@@ -75,7 +75,7 @@ CPU воркера и его награда.
   worker_address, geom_version, cp2k_params, template_hash }
 ```
 
-`template_hash` покрывает все остальные поля. В форке v30.2 один формат
+`template_hash` покрывает все остальные поля. В форке v31 один формат
 шаблона (`version: 3`): `geom_version` (7, 8 или 9) и полный профиль
 `cp2k_params` всегда входят в тело и хеш; старые форматы v1/v2 не
 поддерживаются. Генератор шаблонного блока выбирается по `geom_version`
@@ -414,8 +414,8 @@ method, path, time); `/secure/hello` публикует ключ узла и с�
 
 | Константа | Значение |
 |---|---|
-| `PROTOCOL_VERSION` | `"v30.2"` |
-| `BLOCK_VERSION` | 30 |
+| `PROTOCOL_VERSION` | `"v31"` |
+| `BLOCK_VERSION` | 31 |
 | `TX_VERSION` | 8 |
 | `TEMPLATE_VERSION` | 3 (один формат: `geom_version` + полный `cp2k_params` в хеше) |
 | `GEOM_VERSION` (genesis) | 5 |

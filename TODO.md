@@ -28,26 +28,53 @@ Root cause (2026-12-19, blocks 114/120 on 213):
   for block 120).
 
 Plan (protocol v31, fresh genesis):
-- [ ] 1. Prototype deterministic gap pass in the test container: keep OT SCF
+- [x] 1. Prototype deterministic gap pass in the test container: keep OT SCF
   for energy/forces/occupied eigenvalues; add a separate ENERGY-only
   diagonalization (`DIAGONALIZATION` + `ADDED_MOS`) from the converged WFN for
   the virtual spectrum. Measure cost and prove repeatability across runs,
   threads and nodes on fixtures 114/120 and 2D/3D clusters.
-- [ ] 2. Gap semantics: store global gap plus spin-resolved gaps and IP/EA from
+  DONE 2026-12-19: `RUN_TYPE ENERGY`, `DIAGONALIZATION`, `ADDED_MOS=8`,
+  `MAX_SCF=1`, `WRITE_CUBE F`, `NLUMO 1`: 16.9 s for Cu7 and 18.7 s for Cu5
+  (OT ~30 s); energy matches the block to the printed digit; the exact virtual
+  spectrum gives block 114 global gap 0.307674 (alpha 0.669023, beta 0.601108)
+  and block 120 0.233628; the old block values 0.669023 / 1.302448 were
+  artifacts of the random virtual eigensolver. Integration through
+  `verify_state_from_wfn(compute_gap=True)` on block 114 took 43.9 s
+  (OT 26 s + gap 17.9 s).
+- [x] 2. Gap semantics: store global gap plus spin-resolved gaps and IP/EA from
   occupied/virtual eigenvalues (`props_version = 2`); remove virtual-derived
   fields from the OT verdict in `PEER_TOL_PROP` / `recompute_mismatch`; keep
   energy, forces, magnetic moment, s2, dipole, Mulliken and occupied homo/ip.
-- [ ] 3. Cell and 2D/3D: choose orthorhombic (or cubic if WAVELET requires it)
+  DONE: `observables.parse_eigenvalues` computes the global gap and spin gaps;
+  the OT run has `print_mo_cubes=False` and no virtual orbitals; the gap pass
+  supplies `homo_ev`, `lumo_ev`, `homo_lumo_gap_ev`, `gap_alpha_ev`,
+  `gap_beta_ev`, IP/EA and the occupied spectrum; `PEER_TOL_PROP` compares the
+  deterministic fields; SMEAR profiles keep no integer-occupation gap.
+- [x] 3. Cell and 2D/3D: choose orthorhombic (or cubic if WAVELET requires it)
   cell from per-axis extents; calibrate a deterministic vacuum rule that
   removes the WAVELET boundary warning on the smallest 2D/3D, charged and
   open-shell draws; keep the dim=2/3 schedule and record dim in the template.
-- [ ] 4. Protocol v31: bump `PROTOCOL_VERSION`/`BLOCK_VERSION`/
+  DECISION: keep the measured cubic rule (`box_padding=4 A`, `min_cell_size=12 A`,
+  `cell_padding_frac=0.2`); the vacuum-convergence measurements show 4 A is
+  enough and 20 A is 4.6x slower; WAVELET boundary warning remains fail-closed;
+  `DIM_CYCLE=(3,2)` already covers 2D/3D flat clusters; added min-vacuum tests.
+- [x] 4. Protocol v31: bump `PROTOCOL_VERSION`/`BLOCK_VERSION`/
   `TEMPLATE_VERSION`, change the genesis nonce/config, start a fresh chain and
   archive the old `results/Cu`; update FORMAT/CONSENSUS/WHITEPAPER.
-- [ ] 5. Code and tests: cp2k_input/observables/cp2k_log/cp2k_verify/
+  DONE in code/docs: `PROTOCOL_VERSION="v31"`, `BLOCK_VERSION=31`,
+  `GENESIS_NONCE=2083236894`, `GENESIS_TIME=2026-12-18T00:00:00Z`,
+  `PROPS_VERSION=2`; TEMPLATE_VERSION stays 3 (template shape unchanged);
+  FORMAT/CONSENSUS/WHITEPAPER/PROTOCOL_CHANGELOG updated. Fresh chain and old
+  chain archive on nodes still pending step 6.
+- [~] 5. Code and tests: cp2k_input/observables/cp2k_log/cp2k_verify/
   acceptance/peer_blocks/template service/worker; regression fixtures for blocks
   114/120, global gap, repeatability and the WAVELET sweep; update docs and
   audit prompts; run `make test`.
+  DONE: cp2k_input/observables/cp2k_verify/verification/peer_blocks/main +
+  `test_v31_gap.py` (29 checks), `test_v301_protocol`/`test_genesis` expectations,
+  `check_project --no-cp2k` PASS=96 (85.4 s), offline all green; full CP2K
+  `check_project` PASS=103 (217.3 s), gap pass 11.6 s for Cu2; audit prompts and
+  AUDIT.md updated to v31 (test_v31_gap 29 checks, mypy 46 <= 55, ruff clean).
 - [ ] 6. Deploy v31 to clean nodes (213, 94) with no compatibility for old
   blocks.
 

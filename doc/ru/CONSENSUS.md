@@ -37,7 +37,7 @@ seed шаблона, а значение заголовка выводится �
     version, system, composition, dim, n_atoms, nonce, base_id,
     worker_address, geom_version, cp2k_params, template_hash
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; в форке v30.2
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; в форке v31
   один формат шаблона (`version: 3`): `geom_version` (7, 8 или 9) и полный
   профиль `cp2k_params` всегда входят в тело и хеш. Старые форматы v1/v2 и
   старые цепи не поддерживаются. Что выдаёт узел, задают
@@ -57,6 +57,15 @@ seed шаблона, а значение заголовка выводится �
   профилей нет: допустим любой профиль, проходящий это публичное правило,
   воркер может отвергнуть его локально, а мастер и пиры проверяют WFN ровно
   профилем из заголовка (колонки SMEAR WFN: `n_occ + added_mos` на спин).
+Проверка v31 оставляет OT для энергии/сил/плотности, а спектр орбиталей и
+HOMO-LUMO gap считает отдельным детерминированным ENERGY-only проходом с
+диагонализацией (`DIAGONALIZATION`, `ADDED_MOS 8`, `MAX_SCF 1`,
+`&MO_CUBES WRITE_CUBE F NHOMO 1 NLUMO 1`) от сошедшегося WFN:
+`homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)`,
+`homo_lumo_gap_ev = lumo_ev - homo_ev` (глобальная щель открытой оболочки);
+спиновые щели `gap_alpha_ev`/`gap_beta_ev` тоже сохраняются
+(`props_version = 2`).
+
 Проверка рестарта разрешает 3 шага для OT и 6 для SMEAR
 (`RESTART_VERIFY_SCF` / `RESTART_VERIFY_SCF_SMEAR`).
   У SMEAR-профиля полная энергия CP2K включает электронный энтропийный член

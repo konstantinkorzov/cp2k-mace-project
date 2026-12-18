@@ -664,7 +664,7 @@ def frame_meta(cfg: dict, task_data: dict, payload: dict, verdict: dict,
         "multiplicity": acceptance.effective_multiplicity(n_atoms, cfg),
         "physical": props,
         "checks": {
-            "verified_by": "master_one_step_from_restart",
+            "verified_by": "master_ot_and_gap_diag",
             "nao": (state.get("submitted") or {}).get("nao"),
             "nspin": (state.get("submitted") or {}).get("nspin"),
             "columns": (state.get("submitted") or {}).get("columns"),

@@ -267,6 +267,7 @@ def step_offline_tests():
                           ("test_v301_http.py", 120),
                           ("test_v301_runner.py", 120),
                           ("test_v301_compute.py", 120),
+                          ("test_v31_gap.py", 60),
                           ("test_block_time_catchup.py", 120),
                           ("test_v301_assembly.py", 120),
                           ("test_wallet_mempool.py", 60),
@@ -510,6 +511,7 @@ def step_element_chain(cp2k_runner, cfg, element, cp2k_cmd, keep=False):
     t0 = time.time()
     vres = cp2k_runner.verify_state_from_wfn(
         coords, wfn, master_cfg, project=f"checkup_verify_{element}",
+        compute_gap=True,
     )
     t_master = time.time() - t0
     if not vres.get("ok"):
@@ -549,6 +551,13 @@ def step_element_chain(cp2k_runner, cfg, element, cp2k_cmd, keep=False):
     else:
         step(f"{element}: observables from the master", "WARN",
              "spectrum/dipole not parsed - fewer fields will go into the block")
+    gap = props.get("homo_lumo_gap_ev")
+    step(f"{element}: deterministic HOMO-LUMO gap",
+         "PASS" if gap is not None else "FAIL",
+         f"gap={gap:.4f} eV (alpha={props.get('gap_alpha_ev')}, "
+         f"beta={props.get('gap_beta_ev')}), gap pass "
+         f"{vres.get('gap_elapsed') or 0:.1f} s"
+         if gap is not None else "gap pass produced no virtual spectrum")
 
     if not keep:
         print(f"  (CP2K logs remain in {workdir})")

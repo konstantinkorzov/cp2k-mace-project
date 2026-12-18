@@ -181,6 +181,7 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         res = cp2k_runner.verify_state_from_wfn(
             coords, wfn_path, run_cfg,
             project=f"verify_{struct_id}",
+            compute_gap=True,
         )
         if not res.get("ok"):
             restart = res.get("restart") or {}

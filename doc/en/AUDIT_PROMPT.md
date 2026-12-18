@@ -5,13 +5,11 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot:** code `0ff3a2c` (2026-12-18 22:52 +05, local; this brief is a
-> docs update on top of it; `origin/v30.1` =
-> tag `v30.1.26` = `55ad850`), branch `v30.1`, protocol `v30.2`, after the
-> 2026-12-19 audit fixes (rounds 1-5: A-1..A-15, F-1..F-7) and live fixes after
-> them (`a572301`, `aa4ccff`, `55ad850`, `0ff3a2c`). Verify the real HEAD
-> (`git log -1`), the tree state and the numbers yourself; this brief is not
-> evidence.
+> **Snapshot:** fork `v31` (2026-12-19): new genesis (`GENESIS_NONCE = 2083236894`,
+> `GENESIS_TIME = 2026-12-18T00:00:00Z`), `PROTOCOL_VERSION = "v31"`,
+> `BLOCK_VERSION = 31`, `PROPS_VERSION = 2`, branch `v30.1`. Verify the real
+> HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
+> not evidence.
 
 ## 0. Role
 
@@ -49,8 +47,8 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 
 ## 2. Current protocol snapshot (verify it in code)
 
-- **Protocol version:** `PROTOCOL_VERSION = "v30.2"`, `BLOCK_VERSION = 30`,
-  `TX_VERSION = 8`, `TEMPLATE_VERSION = 3`. Constants live in
+- **Protocol version:** `PROTOCOL_VERSION = "v31"`, `BLOCK_VERSION = 31`,
+  `TX_VERSION = 8`, `TEMPLATE_VERSION = 3`, `PROPS_VERSION = 2`. Constants live in
   `src/dftnet/protocol/consensus.py` and `template.py`.
 - **Blocks:** block 1 is the deterministic consensus genesis (no DFT, no state,
   no coinbase, fixed `GENESIS_NONCE`/`GENESIS_TIME`, config-derived system,
@@ -374,18 +372,26 @@ round-5 regressions).
   quoting, `StrictHostKeyChecking=accept-new`, temp keys, role restoration and
   behaviour on a signature/network failure.
 
-### 2.7 Known open issues (not new findings, but the cause and a fix are needed)
+### 2.7 v31: deterministic HOMO-LUMO gap (verify)
 
-- **`homo_lumo_gap_ev` instability on open-shell Cu clusters.** Recomputing the
-  same block with CP2K yields different gaps: 1.045137 vs 0.138807/1.069095
-  (block 115 on a peer), 1.302448 vs 0.233628 (block 120), earlier 0.669023 vs
-  0.601107; tolerance `PEER_TOL_GAP_EV = 0.01`. The lazy verifier treats the
-  mismatch as a proven lie → branch rollback, peer quarantine, loop. The SCF
-  ladder for Cu6 does not converge (SMEAR/OT_DIIS/OT_CG, SCF DIVERGENCE). Find
-  the cause (SCF convergence/occupations/order) and choose a fix: retry the
-  recompute before a verdict, exclude noisy observables from a "proven lie",
-  or align the SCF; assess whether `ip`/`ea`/`homo`/`lumo` and other verdicts
-  are affected too.
+- **Root cause of the old instability (fixed in v31).** CP2K OT does not
+  diagonalize virtual orbitals: `&MO_CUBES NLUMO` calls `ot_eigensolver` with
+  a random initial guess, which can converge to a higher virtual state; the old
+  `parse_homo_lumo` took the minimum of CP2K's per-spin gap lines. On Cu7
+  (block 114) and Cu5 (block 120) this produced false proven lies and branch
+  rollbacks.
+- **How v31 works:** the OT run no longer requests unoccupied orbitals
+  (`print_mo_cubes=False`); after its successful check a separate ENERGY-only
+  CP2K pass diagonalizes the KS matrix (`DIAGONALIZATION`, `ADDED_MOS = 8`,
+  `MAX_SCF = 1`, `&MO_CUBES NHOMO 1 NLUMO 1 WRITE_CUBE F`) from the same WFN.
+  `homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)`,
+  `homo_lumo_gap_ev = lumo_ev - homo_ev`; `gap_alpha_ev`/`gap_beta_ev` are
+  stored separately. `PEER_TOL_PROP` compares these deterministic fields. SMEAR
+  profiles (fractional occupations) store no integer-occupation global gap.
+- **What to audit:** repeatability of the gap pass across nodes/threads, the
+  global open-shell formula, that the OT path never uses the random virtual
+  eigensolver, that `props_version = 2` and the new fields pass validation, and
+  that SMEAR blocks do not invent a gap.
 
 ## 3. Where to look
 
@@ -421,8 +427,9 @@ round-5 regressions).
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
   `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/check_project.py --no-cp2k`
-  (PASS=95) and full with CP2K (PASS=101), `test/test_docs.py` (100%),
+  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/check_project.py --no-cp2k` (PASS=96) and full with CP2K (PASS=103),
+  `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
   (snapshot: 46 errors <= 55 baseline, 22 files).
 
@@ -680,15 +687,15 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Snapshot at the time of writing (code `0ff3a2c`, 2026-12-18): `test_zero_trust`
+Snapshot at the time of writing (v31 fork, 2026-12-19): `test_zero_trust`
 551 checks, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
-`test_worker_status` 16, `test_docs` 100%,
-`check_project --no-cp2k` PASS=95 (86.8 s), full with CP2K PASS=101, `ruff`
+`test_worker_status` 16, `test_v31_gap` 29, `test_docs` 100%,
+`check_project --no-cp2k` PASS=96, full with CP2K PASS=103 (217 s), `ruff`
 clean; mypy ratchet in `test/test_types.py` (46 errors <= 55 baseline, 22 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).

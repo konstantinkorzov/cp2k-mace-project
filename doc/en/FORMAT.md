@@ -73,7 +73,7 @@ besides the common fields it carries `template_hash`, `base` and
 `worker_address`. `template_from_header(header)` rebuilds the canonical template
 body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`, `geom_version`, `cp2k_params`) and its `template_hash` must
-equal the header field. In the v30.2 fork there is ONE template format
+equal the header field. In the v31 fork there is ONE template format
 (`version: 3`): `geom_version` (7, 8 or 9) and the complete `cp2k_params` profile
 are inside the template body and hash. Old v1/v2 template formats and old
 chains are not supported.
@@ -81,7 +81,7 @@ chains are not supported.
 The consensus accepts any `cp2k_params` that passes `consensus.profile_valid`:
 the functional (PBE-D3(BJ)), basis/potential, cell formula and D3 data are
 fixed; cutoff >= 400 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
-eps_scf <= 1e-5 (the v30.2 fork floor; was 1e-6), box_padding >= 4 (<= 12),
+eps_scf <= 1e-5 (the consensus floor since v30.2; was 1e-6), box_padding >= 4 (<= 12),
 min_cell_size >= 12 (<= 24), OT minimizer/preconditioner/linesearch/energy_gap
 are bounded/whitelisted. An optional final SMEAR solver is part of the same
 profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..300 K),
@@ -91,6 +91,17 @@ Broyden/Pulay; no mixed OT/SMEAR key sets. The cell formula keeps at least
 `box_padding` (4 A) and `min_cell_size` (12 A); CP2K's WAVELET warning that
 the density is non-zero on the cell edge (wrong results) is rejected by the
 worker and by master/peer verification (`wavelet_boundary_warning`).
+The v31 verification keeps OT for energy/forces/density and the occupied
+subspace; the HOMO-LUMO gap and the orbital spectrum come from a separate
+deterministic CP2K ENERGY-only diagonalization pass (`DIAGONALIZATION`,
+`ADDED_MOS 8`, `MAX_SCF 1`, `&MO_CUBES WRITE_CUBE F NHOMO 1 NLUMO 1`) from
+the same converged WFN. `homo_ev = max(occ_a, occ_b)`, `lumo_ev =
+min(unocc_a, unocc_b)`, `homo_lumo_gap_ev = lumo_ev - homo_ev`; spin gaps
+`gap_alpha_ev`/`gap_beta_ev` are stored too (`props_version: 2`). The OT
+run itself never asks for unoccupied orbitals (`&MO_CUBES NLUMO` after OT
+uses a random-start `ot_eigensolver`, which is not reproducible and can
+land on a higher virtual state). SMEAR profiles already diagonalize; they
+store no integer-occupation global gap.
 The renderer keeps the integer
 per-spin electron counts (`FIXED_MAGNETIC_MOMENT -1`, from MULTIPLICITY) and
 the master/peers verify a SMEAR WFN with exactly the same profile (6 restart
@@ -287,7 +298,8 @@ Automatic adoption is deliberately not implemented.
 
 ## Current constants
 
-Current wire constants: `BLOCK_VERSION` = 30, `TX_VERSION` = 8,
+Current wire constants: `PROTOCOL_VERSION` = `"v31"`, `BLOCK_VERSION` = 31,
+`TX_VERSION` = 8,
 `GEOM_VERSION` = 5 (genesis), `GEOM_VERSION_V301` = 7 (v30.1 scatter template
 sampler), `GEOM_VERSION_V8` = 8 (compact bounded template sampler),
 `TEMPLATE_VERSION` = 1 (v7 templates), `TEMPLATE_VERSION_V8` = 2 (v8 templates),

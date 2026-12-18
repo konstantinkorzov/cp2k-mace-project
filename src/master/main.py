@@ -653,8 +653,7 @@ FRAMES = frames.app_writer(
 # =====================================================================
 PEER_TIMEOUT = 10
 PEER_TOL_ENERGY_EV = 0.02
-# Observables in dft.json must reproduce at a peer: recomputation uses the SAME
-# density and the same CP2K, so tolerances are an order tighter than for energy.
+# Recomputation uses the same density/CP2K (order tighter than energy).
 PEER_TOL_GAP_EV = 0.01
 PEER_TOL_MAG_UB = 0.05
 PEER_TOL_DIPOLE_DEBYE = 0.01
@@ -662,11 +661,11 @@ PEER_TOL_DIPOLE_DEBYE = 0.01
 # compared too: recomputation from the same wfn gives forces to ~1e-4 eV/Å,
 # the 0.02 tolerance catches tinting and tolerates machine differences.
 PEER_TOL_FORCE_EV_ANG = 0.02
-# Tolerances for observables the master can recompute in the same run.
-# Only E/forces/gap/mag/dipole used to be compared; the rest (ip/ea, charges,
-# energy decomposition, max_force) went into history unchecked - audit 14, H-03.
+# Recomputed observables (ip/ea, charges, energy decomposition, max_force)
+# went into history unchecked before audit 14, H-03.
 PEER_TOL_PROP = {
     "homo_lumo_gap_ev": (PEER_TOL_GAP_EV, "eV"),
+    "gap_alpha_ev": (PEER_TOL_GAP_EV, "eV"), "gap_beta_ev": (PEER_TOL_GAP_EV, "eV"),
     "magnetic_moment": (PEER_TOL_MAG_UB, "μB"),
     "ip_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),
     "ea_koopmans_ev": (PEER_TOL_GAP_EV, "eV"),

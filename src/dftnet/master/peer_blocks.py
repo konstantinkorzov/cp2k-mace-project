@@ -423,7 +423,8 @@ class PeerBlockWiring:
             return self.cp2k_run(
                 coords, raw_wfn, run_cfg, project=f"peer_{seq}",
                 timeout=min(int(run_cfg.get("cp2k_timeout_sec")
-                                or self.timeout_sec), self.timeout_sec))
+                                or self.timeout_sec), self.timeout_sec),
+                compute_gap=True)
 
     def ctx(self, *, charge: bool = True) -> PeerBlockContext:
         """The context of one acceptance (charge=False - the branch deep pass)."""

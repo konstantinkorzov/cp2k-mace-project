@@ -71,13 +71,13 @@ template_seed = int( sha256( "cp2k-template-seed-v1\0" + байты template_has
 `template_from_header(header)` заново собирает каноническое тело шаблона
 (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`), и его `template_hash` обязан совпадать с полем заголовка.
-В форке v30.2 один формат шаблона (`version: 3`): в теле и хеше всегда
+В форке v31 один формат шаблона (`version: 3`): в теле и хеше всегда
 присутствуют `geom_version` (7, 8 или 9) и полный профиль `cp2k_params`; старые
 форматы v1/v2 и старые цепи не поддерживаются. Консенсус принимает любой
 профиль, проходящий `consensus.profile_valid` (функционал PBE-D3(BJ),
 базис/потенциал, формула ячейки и D3 фиксированы; cutoff >= 400,
-rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2;
-был 1e-6), box_padding >= 4, min_cell_size >= 12, OT-параметры из белого
+rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол консенсуса
+начиная с v30.2; был 1e-6), box_padding >= 4, min_cell_size >= 12, OT-параметры из белого
 списка). Опциональный финальный SMEAR-решатель входит в тот же профиль:
 `scf_solver: "SMEAR"` требует `smear_temperature` (0..300 K), `mix_method`
 (значение из enum CP2K), `mix_alpha` (0..1), `added_mos` (1..64), плюс
@@ -86,6 +86,17 @@ rel_cutoff >= 50, eps_default <= 1e-10, eps_scf <= 1e-5 (пол форка v30.2
 `box_padding` (4 A) и `min_cell_size` (12 A); предупреждение CP2K WAVELET
 о ненулевой плотности на границе ячейки (неверный результат) отвергается
 воркером и проверкой мастера/пиров (`wavelet_boundary_warning`).
+Проверка v31 оставляет OT для энергии/сил/плотности и занятого подпространства;
+HOMO-LUMO gap и спектр орбиталей считаются отдельным детерминированным
+ENERGY-only проходом CP2K с диагонализацией (`DIAGONALIZATION`, `ADDED_MOS 8`,
+`MAX_SCF 1`, `&MO_CUBES WRITE_CUBE F NHOMO 1 NLUMO 1`) от того же сошедшегося
+WFN. `homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)`,
+`homo_lumo_gap_ev = lumo_ev - homo_ev`; спиновые щели `gap_alpha_ev`/
+`gap_beta_ev` тоже сохраняются (`props_version: 2`). OT-прогон сам больше не
+просит незанятые орбитали (`&MO_CUBES NLUMO` после OT использует
+`ot_eigensolver` со случайным стартом — невоспроизводимо и может попасть в
+возбуждённую виртуальную орбиталь). SMEAR-профили уже диагонализуют; для них
+глобальный gap с целыми занятиями не хранится.
 Рендерер сохраняет целые числа
 электронов каждого спина (`FIXED_MAGNETIC_MOMENT -1`, из MULTIPLICITY), а
 мастер и пиры проверяют SMEAR-WFN ровно тем же профилем (6 шагов рестарта
@@ -278,7 +289,8 @@ python3 -m dftnet.chain results/Cu --install-snapshot utxo-002500.json [--trust]
 
 ## Текущие константы
 
-Текущие константы формата: `BLOCK_VERSION` = 30, `TX_VERSION` = 8,
+Текущие константы формата: `PROTOCOL_VERSION` = `"v31"`, `BLOCK_VERSION` = 31,
+`TX_VERSION` = 8,
 `GEOM_VERSION` = 5 (генезис), `GEOM_VERSION_V301` = 7 (scatter-сэмплер
 шаблонов v30.1), `GEOM_VERSION_V8` = 8 (компактный ограниченный сэмплер),
 `TEMPLATE_VERSION` = 1 (шаблоны v7), `TEMPLATE_VERSION_V8` = 2 (шаблоны v8).

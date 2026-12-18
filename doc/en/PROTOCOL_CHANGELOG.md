@@ -1,5 +1,24 @@
 # Protocol changelog
 
+## v31 - deterministic gap, fresh genesis (2026-12-19)
+
+A clean fork: the old chain and old blocks are not supported.
+
+* New genesis: `GENESIS_NONCE = 2083236894`, `GENESIS_TIME = 2026-12-18T00:00:00Z`,
+  `BLOCK_VERSION = 31`, `PROTOCOL_VERSION = "v31"`.
+* The HOMO-LUMO gap is no longer taken from CP2K OT's random-start
+  `ot_eigensolver`: OT still computes energy/forces/density, and a separate
+  deterministic ENERGY-only diagonalization pass (`DIAGONALIZATION`,
+  `ADDED_MOS = 8`, `MAX_SCF = 1`, `WRITE_CUBE F`, `NLUMO 1`) from the same
+  converged WFN supplies the occupied/unoccupied spectrum. `props_version = 2`:
+  `homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)`,
+  `homo_lumo_gap_ev = lumo_ev - homo_ev`, plus `gap_alpha_ev`/`gap_beta_ev`.
+  Peers compare these deterministic spectrum fields with the same tolerances;
+  the OT run no longer requests `&MO_CUBES NLUMO`.
+* The calibrated cell/vacuum rule stays (`box_padding = 4 A`,
+  `min_cell_size = 12 A`, WAVELET boundary warning rejected) and the 2D/3D
+  dimension cycle is unchanged (`DIM_CYCLE = (3, 2)`).
+
 ## v30.2 - fork from genesis (2026-12-16)
 
 A clean fork: the old chain and old blocks are not supported.

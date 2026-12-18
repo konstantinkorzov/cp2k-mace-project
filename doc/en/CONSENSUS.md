@@ -38,7 +38,7 @@ Canonical JSON fields:
     version, system, composition, dim, n_atoms, nonce, base_id,
     worker_address, geom_version, cp2k_params, template_hash
 
-- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; in the v30.2
+- `template_hash = sha256("cp2k-template-v1\0" + wire(body))`; in the v31
   fork there is one template format (`version: 3`): `geom_version` (7, 8 or 9)
   and the full `cp2k_params` profile are always in the body and the hash.
   Old v1/v2 formats and old chains are not supported. A node chooses the
@@ -60,6 +60,13 @@ Canonical JSON fields:
   profile from the header (SMEAR WFN columns: `n_occ + added_mos` per spin).
 Restart verification allows 3 steps for OT and 6 for SMEAR
 (`RESTART_VERIFY_SCF` / `RESTART_VERIFY_SCF_SMEAR`).
+The v31 verification keeps OT for energy/forces/density and computes the
+orbital spectrum and the HOMO-LUMO gap in a separate deterministic
+ENERGY-only diagonalization pass (`DIAGONALIZATION`, `ADDED_MOS 8`,
+`MAX_SCF 1`, `&MO_CUBES WRITE_CUBE F NHOMO 1 NLUMO 1`) from the converged
+WFN. `homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)` and
+`homo_lumo_gap_ev = lumo_ev - homo_ev` (global open-shell gap); `gap_alpha_ev`
+and `gap_beta_ev` are stored too (`props_version = 2`).
 For a SMEAR profile CP2K's total energy includes the electronic entropic term
 (printed as `Electronic entropic energy`, -T*S): the header energy is the
 finite-temperature free energy at `smear_temperature`, which the profile hash

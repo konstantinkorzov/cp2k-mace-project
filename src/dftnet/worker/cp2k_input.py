@@ -116,16 +116,29 @@ CP2K_PARAMS = {
     "mix_beta": 1.5,
     "mix_nbroyden": 8,
     "added_mos": 0,            # 0 - auto for the smearing rung (16..4*n)
-    "print_mo_cubes": True,    # needed so CP2K prints the HOMO-LUMO gap
+    # v31: the HOMO-LUMO gap is computed by the separate deterministic
+    # diagonalization pass (render_cp2k_input(..., gap_diagonalization=True)).
+    # The OT run does not ask CP2K for unoccupied orbitals: `&MO_CUBES NLUMO`
+    # calls `ot_eigensolver` with a random start, which is not reproducible
+    # and may converge to a higher virtual state.
+    "print_mo_cubes": False,
     "cleanup_cubes": True,     # delete *.cube after parsing (saves disk)
     "omp_threads": 0,          # 0 - auto (local setting, not consensus)
 }
 
 
-# Print blocks specific to the role
+# Print blocks specific to the role. MO_CUBES in a diagnostic run prints
+# occupied eigenvalues only (NLUMO 0) and never writes cubes.
 MO_CUBES_BLOCK = """      &MO_CUBES
         NHOMO 1
+        NLUMO 0
+        WRITE_CUBE F
+      &END MO_CUBES
+"""
+GAP_MO_CUBES_BLOCK = """      &MO_CUBES
+        NHOMO 1
         NLUMO 1
+        WRITE_CUBE F
       &END MO_CUBES
 """
 
@@ -134,6 +147,20 @@ MULLIKEN_BLOCK = """      &MULLIKEN ON
       &MOMENTS ON
       &END MOMENTS
 """
+
+
+def _gap_solver_block() -> str:
+    """The deterministic gap-pass solver: diagonalization + ADDED_MOS."""
+    return (
+        f"      ADDED_MOS {consensus.GAP_DIAG_ADDED_MOS}\n"
+        "      &DIAGONALIZATION\n"
+        "        ALGORITHM STANDARD\n"
+        "      &END DIAGONALIZATION\n"
+        "      &MIXING\n"
+        "        METHOD BROYDEN_MIXING\n"
+        "        ALPHA 0.2\n"
+        "      &END MIXING\n"
+    )
 
 
 
@@ -438,12 +465,16 @@ def render_cp2k_input(
     scf_guess: str = "ATOMIC",
     wfn_restart_file: str | None = None,
     print_blocks: str | None = None,
+    gap_diagonalization: bool = False,
 ) -> str:
     """
     Single CP2K input template (worker and master).
 
     scf_guess/wfn_restart_file - start from the submitted state
                                  (SCF_GUESS RESTART + WFN_RESTART_FILE_NAME in &DFT).
+    gap_diagonalization - the deterministic v31 gap pass: ENERGY-only,
+        one diagonalization from the same state, ADDED_MOS virtuals, no
+        forces and only the MO_CUBES eigenvalue print block.
     """
     element = cfg["element"]
     potential = cfg.get("potential") or get_potential(element)
@@ -455,7 +486,12 @@ def render_cp2k_input(
     charge_line = f"    CHARGE {charge}\n" if charge else ""
     multiplicity_line = (f"    MULTIPLICITY {multiplicity}\n" if multiplicity > 0 else "")
 
-    if print_blocks is None:
+    if gap_diagonalization:
+        run_type = "ENERGY"
+        max_scf = int(consensus.GAP_DIAG_MAX_SCF)
+        ignore_convergence = True
+        print_blocks = GAP_MO_CUBES_BLOCK
+    elif print_blocks is None:
         print_blocks = build_print_blocks(cfg)
 
     wfn_line = ""
@@ -467,7 +503,8 @@ def render_cp2k_input(
     if max_scf is None:
         max_scf = int(_num(cfg, "max_scf"))
 
-    scf_solver_block = _scf_solver_block(cfg, n_atoms=len(coords))
+    scf_solver_block = (_gap_solver_block() if gap_diagonalization
+                        else _scf_solver_block(cfg, n_atoms=len(coords)))
 
     cell_size = resolve_cell_size(coords, cfg)
     library = str(cfg.get("diag_library")
@@ -504,7 +541,8 @@ def render_cp2k_input(
         scf_guess=scf_guess,
         wfn_restart_line=wfn_line,
         print_blocks=print_blocks,
-        force_print_block=force_print_block(project),
+        force_print_block=("" if gap_diagonalization
+                           else force_print_block(project)),
         cell_size=cell_size,
         coords_block=_coords_block(coords, cfg, cell_size),
         kinds_block=kinds_block,

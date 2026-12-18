@@ -5,13 +5,11 @@
 
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
-> **Снимок:** код `0ff3a2c` (2026-12-18 22:52 +05, локальный; этот бриф —
-> docs-обновление поверх; `origin/v30.1` =
-> тег `v30.1.26` = `55ad850`), ветка `v30.1`, протокол `v30.2`, после
-> исправлений аудита 2026-12-19 (раунды 1-5: A-1..A-15, F-1..F-7) и живых
-> исправлений после них (`a572301`, `aa4ccff`, `55ad850`, `0ff3a2c`).
-> Проверьте реальный HEAD (`git log -1`), состояние дерева и числа сами; этот
-> бриф не является доказательством.
+> **Снимок:** форк `v31` (2026-12-19): новый генезис (`GENESIS_NONCE = 2083236894`,
+> `GENESIS_TIME = 2026-12-18T00:00:00Z`), `PROTOCOL_VERSION = "v31"`,
+> `BLOCK_VERSION = 31`, `PROPS_VERSION = 2`, ветка `v30.1`. Проверьте реальный
+> HEAD (`git log -1`), состояние дерева и числа сами; этот бриф не является
+> доказательством.
 
 ## 0. Роль
 
@@ -51,8 +49,8 @@ repro (файл:строка плюс команда или скрипт).
 
 ## 2. Текущий снимок протокола (проверяйте по коду)
 
-- **Версия протокола:** `PROTOCOL_VERSION = "v30.2"`, `BLOCK_VERSION = 30`,
-  `TX_VERSION = 8`, `TEMPLATE_VERSION = 3`. Константы — в
+- **Версия протокола:** `PROTOCOL_VERSION = "v31"`, `BLOCK_VERSION = 31`,
+  `TX_VERSION = 8`, `TEMPLATE_VERSION = 3`, `PROPS_VERSION = 2`. Константы — в
   `src/dftnet/protocol/consensus.py` и `template.py`.
 - **Блоки:** блок 1 — детерминированный консенсусный genesis (без DFT, состояния
   и coinbase, фиксированные `GENESIS_NONCE`/`GENESIS_TIME`, система/состав/химия/
@@ -374,18 +372,25 @@ repro (файл:строка плюс команда или скрипт).
   кавычки, `StrictHostKeyChecking=accept-new`, временные ключи, восстановление
   ролей и поведение при ошибке подписи/сети.
 
-### 2.7 Известные открытые вопросы (не новые находки, но нужны причина и решение)
+### 2.7 v31: детерминированный HOMO-LUMO gap (проверить)
 
-- **Нестабильность `homo_lumo_gap_ev` на открыто-оболочечных Cu-кластерах.**
-  Пересчёт одного и того же блока CP2K даёт разные gap: наблюдались 1.045137
-  против 0.138807/1.069095 (блок 115 на пире), 1.302448 против 0.233628
-  (блок 120), ранее 0.669023 против 0.601107; допуск `PEER_TOL_GAP_EV = 0.01`.
-  Ленивый верификатор трактует расхождение как доказанную ложь → откат ветки,
-  карантин пира, цикл. SCF-лестница для Cu6 не сходится (SMEAR/OT_DIIS/OT_CG,
-  SCF DIVERGENCE). Нужно найти причину (сходимость/занятости/порядок SCF) и
-  выбрать исправление: ретрай пересчёта до вердикта, исключение шумных
-  наблюдаемых из «доказанной лжи» или согласованный SCF; оценить, не
-  затрагивает ли нестабильность `ip`/`ea`/`homo`/`lumo` и другие вердикты.
+- **Причина старой нестабильности (исправлено в v31).** CP2K OT не диагонализует
+  виртуальные орбитали: `&MO_CUBES NLUMO` вызывает `ot_eigensolver` со случайным
+  стартом, который может сойтись к возбуждённой виртуальной орбитали; старый
+  `parse_homo_lumo` брал минимум из per-spin gap-строк. На Cu₇ (блок 114) и Cu₅
+  (блок 120) это давало ложные «доказанные лжи» и откат ветки.
+- **Как устроено в v31:** OT-прогон больше не просит незанятые орбитали
+  (`print_mo_cubes=False`); после его успешной проверки выполняется отдельный
+  ENERGY-only проход CP2K с диагонализацией (`DIAGONALIZATION`, `ADDED_MOS = 8`,
+  `MAX_SCF = 1`, `&MO_CUBES NHOMO 1 NLUMO 1 WRITE_CUBE F`) от того же WFN.
+  `homo_ev = max(occ_a, occ_b)`, `lumo_ev = min(unocc_a, unocc_b)`,
+  `homo_lumo_gap_ev = lumo_ev - homo_ev`; `gap_alpha_ev`/`gap_beta_ev` хранятся
+  отдельно. `PEER_TOL_PROP` сравнивает эти детерминированные поля. У SMEAR
+  профилей (диагонализация с дробными занятиями) целочисленный gap не хранится.
+- **Что проверить аудитору:** повторяемость gap-прохода между узлами/потоками,
+  корректность глобальной формулы для открытой оболочки, что OT-путь не
+  использует случайный `ot_eigensolver`, что `props_version = 2` и новые поля
+  проходят валидацию, а SMEAR-блоки не выдают фиктивный gap.
 
 ## 3. Где смотреть
 
@@ -421,8 +426,9 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
   `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/check_project.py --no-cp2k`
-  (PASS=95) и полный с CP2K (PASS=101), `test/test_docs.py` (100%),
+  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/check_project.py --no-cp2k` (PASS=96) и полный с CP2K (PASS=103),
+  `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
   (снимок: 46 ошибок <= 55 baseline, 22 файла).
 
@@ -693,15 +699,15 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Снимок на момент написания (код `0ff3a2c`, 2026-12-18): `test_zero_trust` 551
+Снимок на момент написания (v31 fork, 2026-12-19): `test_zero_trust` 551
 проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
-`test_worker_status` 16, `test_docs` 100%,
-`check_project --no-cp2k` PASS=95 (86,8 с), полный с CP2K PASS=101, `ruff`
+`test_worker_status` 16, `test_v31_gap` 29, `test_docs` 100%,
+`check_project --no-cp2k` PASS=96, полный с CP2K PASS=103 (217 с), `ruff`
 чисто; ratchet mypy в `test/test_types.py` (46 ошибок <= 55 baseline, 22 файла).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).

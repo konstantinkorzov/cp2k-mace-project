@@ -18,15 +18,16 @@ finding must carry evidence: file:line plus a reproducing command or script.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot: branch `v30.1`, code `0ff3a2c` (this brief is a docs update on top);
-  `origin/v30.1` = tag `v30.1.26` = `55ad850`.
+  Snapshot: branch `v30.1`, fork `v31` (2026-12-19): new genesis
+  (`GENESIS_NONCE = 2083236894`, `GENESIS_TIME = 2026-12-18T00:00:00Z`),
+  `PROTOCOL_VERSION = "v31"`, `BLOCK_VERSION = 31`, `PROPS_VERSION = 2`.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
   8000, panel 8443. Live chain in `results/Cu`; if the chain directory is from
   another genesis, record the fact (a chain with another genesis is another
   network and must be archived before starting a fresh one).
-- What exists at the current revision (protocol `v30.2`): a template-based
+- What exists at the current revision (protocol `v31`): a template-based
   zero-trust network (genesis block 1 with 23 header fields + template blocks
   with 26), a master that re-runs CP2K from the submitted state with the exact
   template profile (3 SCF restart steps for OT, 6 for SMEAR), geometry
@@ -75,12 +76,14 @@ finding must carry evidence: file:line plus a reproducing command or script.
   headers; `6a7ea8e` shows the task master address on the worker card;
   `a844010` logs progress of the final 3/6-step check; `0ff3a2c` adds
   `make update` / `scripts/update_remote.sh`.
-- **Known open issue (not fixed):** `homo_lumo_gap_ev` on open-shell Cu clusters
-  is not reproducible between recomputes (1.045137 vs 0.138807/1.069095;
-  1.302448 vs 0.233628; tolerance `PEER_TOL_GAP_EV = 0.01`), the lazy verifier
-  treats it as a proven lie → branch rollback and peer quarantine; the Cu6 SCF
-  ladder does not converge. Assess the impact on Go/No-Go and propose a fix
-  (retry the recompute, exclude noisy observables from the verdict, align SCF).
+- **v31: HOMO-LUMO gap fixed (verify).** The old instability came from the
+  random `ot_eigensolver` for virtual orbitals and the minimum of per-spin gap
+  lines. In v31 OT computes energy/forces/density, and a separate ENERGY-only
+  diagonalization pass (`DIAGONALIZATION`, `ADDED_MOS = 8`, `MAX_SCF = 1`,
+  `WRITE_CUBE F`, `NLUMO 1`) supplies the spectrum and the global gap
+  `min(LUMO_a, LUMO_b) - max(HOMO_a, HOMO_b)`; `gap_alpha_ev`/`gap_beta_ev` are
+  stored; `PEER_TOL_PROP` compares the deterministic fields. SMEAR profiles
+  (fractional occupations) store no integer-occupation gap.
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -92,14 +95,14 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `scripts/update_remote.sh` (SSH key in a 0600 temp file, tag signature checked
   before roles stop, roles restored from the saved `/proc/<pid>/cmdline`).
 - Baseline checks (snapshot; re-run and record the real numbers):
-  `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
+  `check_project` with CP2K - PASS=103, FAIL=0; `--no-cp2k` - PASS=96, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 20;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 43; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 38; `test_v301_runner` 18;
-  `test_v301_compute` 21; `test_worker_status` 16;
+  `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 29;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
   `test/test_types.py` (snapshot: 46 errors <= 55 baseline, 22 files).
 - Command line for your runs:
@@ -223,8 +226,10 @@ CP2K. In production all of this must hold at once:
   divergence, SMEAR prep never submitted, final consensus profile applied,
   stats JSONL bounded.
 - Reproducibility: the same block/profile/state yields the same E/forces/
-  observables within tolerances; separately analyse the known `homo_lumo_gap_ev`
-  instability (see §1) and its effect on a "proven lie"/rollback/quarantine.
+  observables within tolerances; the v31 deterministic gap pass
+  (`DIAGONALIZATION` from the converged WFN) gives the same global and spin
+  gap on different nodes/threads; the OT path never uses the random
+  `ot_eigensolver` for virtual orbitals.
 - Restart/crash: accepted queue survives a master restart (verdict preserved or
   re-verified); corrupted queue file is preserved, not silently emptied.
 - Worker outbox: transient refusals keep work and try the next master; per-master
@@ -357,9 +362,8 @@ held, what was not checked and why, release checklist and three first fixes.
 - [ ] Signed release tag published; the panel update path and `make update` /
       `scripts/update_remote.sh` (signature, settings merge, roles restart and
       restoration, failures not masked) verified.
-- [ ] The `homo_lumo_gap_ev` open issue is closed or explicitly accepted by the
-      owner as a risk with a plan (effect on verdict/rollback/quarantine
-      assessed).
+- [ ] The v31 deterministic gap pass is verified: global formula, repeatability,
+      no random `ot_eigensolver`, SMEAR stores no invented gap.
 - [ ] Metrics/health/alerts and runbook exist; disk/log limits set.
 - [ ] Known accepted risks recorded in docs.
 

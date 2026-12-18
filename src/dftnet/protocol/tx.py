@@ -649,6 +649,7 @@ def dft_number_problems(dft: dict) -> list[str]:
 
 
 DFT_FINITE_FIELDS = (
-    "energy_ev", "homo_lumo_gap_ev", "magnetic_moment",
-    "dipole_total_debye", "e_binding_per_atom_ev", "e_isolated_atom_ev",
+    "energy_ev", "homo_lumo_gap_ev", "gap_alpha_ev", "gap_beta_ev",
+    "magnetic_moment", "dipole_total_debye", "e_binding_per_atom_ev",
+    "e_isolated_atom_ev",
 )

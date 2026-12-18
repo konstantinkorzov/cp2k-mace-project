@@ -77,7 +77,7 @@ A **template** is an unsigned offer:
   worker_address, geom_version, cp2k_params, template_hash }
 ```
 
-`template_hash` covers all other fields. In the v30.2 fork there is one
+`template_hash` covers all other fields. In the v31 fork there is one
 template format (`version: 3`): `geom_version` (7, 8 or 9) and the complete
 `cp2k_params` profile are always in the body and the hash; old v1/v2 formats are
 not supported. The generator of a template block is selected by the header's
@@ -426,8 +426,8 @@ emission is a protocol change.
 
 | Constant | Value |
 |---|---|
-| `PROTOCOL_VERSION` | `"v30.2"` |
-| `BLOCK_VERSION` | 30 |
+| `PROTOCOL_VERSION` | `"v31"` |
+| `BLOCK_VERSION` | 31 |
 | `TX_VERSION` | 8 |
 | `TEMPLATE_VERSION` | 3 (one format: `geom_version` + full `cp2k_params` in the hash) |
 | `GEOM_VERSION` (genesis) | 5 |

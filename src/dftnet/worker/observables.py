@@ -28,7 +28,11 @@ import numpy as np
 # None of this adds an SCF step: the numbers come from the same run the master
 # already uses to certify the submitted density.
 
-PROPS_VERSION = 1
+PROPS_VERSION = 2
+# v2: `homo_lumo_gap_ev` is the GLOBAL gap from the deterministic diagonalization
+# spectrum: min(unocc_a, unocc_b) - max(occ_a, occ_b); spin-resolved gaps are
+# stored as gap_alpha_ev / gap_beta_ev. OT's random virtual eigensolver is not
+# used for consensus props.
 
 
 def _clean(value: float) -> float:
@@ -251,6 +255,17 @@ def parse_eigenvalues(outfile: str, hartree_to_ev: float) -> dict | None:
     if unocc_values:
         res["lumo_ev"] = min(unocc_values) * hartree_to_ev
         res["ea_koopmans_ev"] = -res["lumo_ev"]
+    if (alpha or beta) and unocc_values:
+        # Global open-shell gap: the highest occupied orbital of either spin to
+        # the lowest unoccupied orbital of either spin. CP2K's per-spin gap
+        # lines are NOT this quantity (and come from the random OT eigensolver).
+        res["homo_lumo_gap_ev"] = (min(unocc_values) - max(alpha + beta)) * hartree_to_ev
+    unocc_a = unoccupied.get(1) or []
+    unocc_b = unoccupied.get(2) or unocc_a
+    if alpha and unocc_a:
+        res["gap_alpha_ev"] = (min(unocc_a) - max(alpha)) * hartree_to_ev
+    if beta and unocc_b:
+        res["gap_beta_ev"] = (min(unocc_b) - max(beta)) * hartree_to_ev
     if fermi is not None:
         res["fermi_ev"] = fermi
     return res

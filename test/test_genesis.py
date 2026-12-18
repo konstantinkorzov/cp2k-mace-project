@@ -66,8 +66,8 @@ def main():
     check("the genesis state commits to the fixed sentence",
           h_cu["state_sha256"] == hashlib.sha256(
               rule.GENESIS_STATE_MESSAGE.encode("utf-8")).hexdigest())
-    check("the genesis time is the fixed 2026-12-03",
-          h_cu["created_at"] == "2026-12-03T00:00:00Z")
+    check("the genesis time is the fixed 2026-12-18",
+          h_cu["created_at"] == "2026-12-18T00:00:00Z")
     check("the same rule gives another id for another composition",
           h_al["block_id"] != h_cu["block_id"])
     check("both use the same nonce/time",

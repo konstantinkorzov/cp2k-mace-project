@@ -78,11 +78,15 @@ import re
 # cp2k_params and block_id: a node that forgot dftd3.dat or used D3(zero) must
 # not compute "the same" block. The numbers change, so blocks of v25 are not
 # valid under v26 (there is no migration: the project is still in development).
-BLOCK_VERSION = 30
-# The protocol as a whole: the v30 block format plus the template rules
+# v31 (2026-12-19): the HOMO-LUMO gap and the orbital spectrum are computed by
+# a deterministic diagonalization pass, not by the random-start OT eigensolver
+# for unoccupied orbitals; dft.json props_version = 2 carries the global
+# open-shell gap. The new genesis and block version discard the old chain.
+BLOCK_VERSION = 31
+# The protocol as a whole: the v31 block format plus the template rules
 # (mandatory template fields from block 2 on, the v30.1 sampler, geom_version 7).
 # Shown by the panel and served by /chain/height so two nodes can compare.
-PROTOCOL_VERSION = "v30.2"
+PROTOCOL_VERSION = "v31"
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not
@@ -96,8 +100,8 @@ PROTOCOL_VERSION = "v30.2"
 # system/composition/chemistry come from config, so Cu and Al2O3 get different
 # block_ids under the same rule and the same protocol version. A different
 # genesis (any of these fields changed) is another network.
-GENESIS_NONCE = 2083236893       # fixed forever; the value is the anchor, not a search result
-GENESIS_TIME = 1796256000        # 2026-12-03T00:00:00Z, fixed for every system
+GENESIS_NONCE = 2083236894       # fixed forever; the value is the anchor, not a search result
+GENESIS_TIME = 1797552000        # 2026-12-18T00:00:00Z, fixed for every system (v31 fork)
 GENESIS_CP2K_VERSION = "genesis"  # the block was not produced by a local CP2K
 # The genesis is dated in the past, and a fresh network may build its first
 # real block much later. The usual "+1 day after the previous block" bound
@@ -369,6 +373,16 @@ CP2K_PROFILE = {
     "ot_preconditioner": "FULL_SINGLE_INVERSE",
 }
 PROFILE_KEYS = tuple(sorted(CP2K_PROFILE))
+# Deterministic gap pass (v31): after the OT state is verified, a second
+# ENERGY-only CP2K run diagonalizes the KS matrix from the same WFN. OT is a
+# direct minimization of the occupied subspace; its virtual orbitals come from
+# `ot_eigensolver` with a random start and can converge to a higher virtual
+# state. A full diagonalization with ADDED_MOS gives the true lowest virtual
+# levels on every node. MAX_SCF 1 evaluates the spectrum at the submitted
+# density (CP2K warns that SCF is not converged; the eigenvalues and the
+# total energy are still printed and are deterministic).
+GAP_DIAG_ADDED_MOS = 8
+GAP_DIAG_MAX_SCF = 1
 
 # Execution, NOT physics: how many MPI ranks and OMP threads, which print_level.
 # These numbers are neither in the profile nor in the block header (protocol
