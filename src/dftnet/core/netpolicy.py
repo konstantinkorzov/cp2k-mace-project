@@ -253,10 +253,23 @@ def install_pinned_requests() -> None:
                 num_pools=connections, maxsize=maxsize, block=block,
                 **pool_kwargs)
 
+        def proxy_manager_for(self, proxy, **proxy_kwargs):
+            # requests.adapters.HTTPAdapter builds an ordinary urllib3
+            # ProxyManager here, whose pools resolve and connect themselves:
+            # with HTTP_PROXY set the pinned connection classes never ran and
+            # a rebinding name reached link-local through the proxy (audit
+            # 2026-12-19, A-15). Node requests never use a proxy.
+            raise ValueError(
+                "proxies are not supported by the pinned node session "
+                "(netpolicy pins DNS and refuses proxy connections)")
+
     orig_init = session_cls.__init__
 
     def _init(self, *args, **kwargs):
         orig_init(self, *args, **kwargs)
+        # Ignore HTTP_PROXY/HTTPS_PROXY/ALL_PROXY from the environment: an env
+        # proxy would take every node request out of the pinned pool.
+        self.trust_env = False
         adapter = PinnedHTTPAdapter()
         self.mount("http://", adapter)
         self.mount("https://", adapter)

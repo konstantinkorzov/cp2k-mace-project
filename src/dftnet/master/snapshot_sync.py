@@ -81,8 +81,15 @@ def maybe_apply(element_dir: str, *, peers: list[str], status: Any,
         doc = _fetch(fetch, peer, seq)
         if doc is None:
             continue
-        out = utxo_commit.apply_snapshot(element_dir, doc, expect_root=root,
-                                         status=status)
+        try:
+            out = utxo_commit.apply_snapshot(element_dir, doc,
+                                             expect_root=root, status=status)
+        except Exception as e:  # noqa: BLE001 - one peer's answer is not fatal
+            log.event(f"[Snapshot] {peer} block {seq}: refused: "
+                      f"{type(e).__name__}: {e}",
+                      event="chain.snapshot_refused", level="warn",
+                      peer=str(peer), seq=seq)
+            continue
         if out.get("ok"):
             return {"applied": True, "seq": seq, "peer": str(peer),
                     "count": int(out.get("installed") or 0)}

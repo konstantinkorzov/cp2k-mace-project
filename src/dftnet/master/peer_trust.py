@@ -13,6 +13,7 @@ injectable so tests need no network.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,6 +21,42 @@ from urllib.parse import urlsplit
 from dftnet.transport import secure as secure_mod
 
 from . import peer_http
+
+_TRUST_CACHE: dict[str, Any] = {}
+
+
+def replay_known(from_hex: str, cfg: dict, workers: dict) -> bool:
+    """Is this envelope key a node the master already knows?
+
+    Used by ReplayGuard to keep known senders' nonces out of reach of a flood
+    of arbitrary keys (audit 2026-12-19, A-11): pinned peer masters
+    (master_trust.json) and registered workers (their node key, recorded by
+    /register-worker from the authenticated envelope).
+    """
+    key = str(from_hex or "").strip().lower()
+    if not key:
+        return False
+    path = os.path.join(str(cfg.get("results_root") or ""),
+                        "master_trust.json")
+    store = _TRUST_CACHE.get(path)
+    if store is None:
+        store = secure_mod.TrustStore(path)
+        _TRUST_CACHE[path] = store
+    if key in {str(v).lower() for v in store.entries().values()}:
+        return True
+    try:
+        recs = list(workers.values())
+    except Exception:  # noqa: BLE001 - the registry is being mutated
+        return False
+    return any(isinstance(rec, dict)
+               and str(rec.get("node_id") or "").lower() == key
+               for rec in recs)
+
+
+def provider(cfg: dict, state: Any) -> Callable[[str], bool]:
+    """known_provider callback for ReplayGuard (audit 2026-12-19, A-11)."""
+    return lambda from_hex: replay_known(from_hex, cfg,
+                                         state.registered_workers)
 
 
 def trust_host(url: str) -> str:

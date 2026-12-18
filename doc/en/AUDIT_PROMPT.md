@@ -6,8 +6,9 @@
 > Copy this file into the auditor as is. The report must be in Russian.
 
 > **Snapshot:** 2026-12-19, branch `v30.1`, protocol `v30.2`, after the
-> 2026-12-19 audit fixes (A-1..A-4). Verify the real HEAD (`git log -1`), the
-> tree state and the numbers yourself; this brief is not evidence.
+> 2026-12-19 audit fixes (rounds 1-5: A-1..A-15, F-1..F-7). Verify the real
+> HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
+> not evidence.
 
 ## 0. Role
 
@@ -237,8 +238,40 @@ these fixes and for the same crash class in other verdict functions.
 - **A-11 (test flake):** `test_shm_cleanup.py` waits for `/proc/<pid>/cmdline`
   to contain the marker before checking the live process.
 
-`test/attack_suite.py` now has 77 checks (23 existing + 9 + 25 + 9 + 11
-round-4 regressions).
+### 2.5 Fixes from the 2026-12-19 fifth audit round (re-verify; regressions in `attack_suite`)
+
+- **A-11 (High, replay cache flood):** `ReplayGuard` splits capacity between
+  known and unknown senders (`unknown_share = 0.5`). Known senders are pinned
+  peers (`master_trust.json`) and registered workers (`node_id`), wired in
+  `master/main.py` as `known_provider = peer_trust.provider(CONFIG, _STATE)`.
+  Unknown keys occupy at most `unknown_max` entries (their oldest nonce is
+  retired first), so a flood of arbitrary authenticated keys neither fills the
+  whole cache nor blocks/evicts a known sender's nonce. A known sender always
+  gets a slot (a stranger slot is reclaimed first; only a cache made entirely
+  of known senders retires the oldest entry of its largest bucket); a stranger
+  arriving at a cache full of known senders is refused (`envelope: replay
+  cache is full`) instead of pushing a known nonce out; replay is still checked
+  first. `test/attack_suite.py` A-11 checks + `test_secure.py` A-11 checks.
+- **A-12 (Low, verdict crashes):** `_utxo_apply` and `sum_outputs` ignore a
+  non-list `outputs`; `_check_txs` iterates only a list `inputs`;
+  `_verify_block` converts `n_atoms` inside try; `novelty.block_problems` /
+  `_add_block` / `_subtract_block` use the safe `_n_atoms`; `witness_problems`
+  returns a `TX_TXID` problem on a non-hex `tid` instead of`ValueError`.
+  Garbage `outputs: true` / `inputs: true` is a `TX_SHAPE` verdict.
+- **A-13 (Low, snapshot crash):** `verify_snapshot` validates `addresses`
+  (list of strings), `value`/`height` (int) and `coinbase` (bool) and returns
+  problems; `utxo_trie.value_hash` tolerates a non-list `addresses`;
+  `snapshot_sync.maybe_apply` catches an exception from one peer's
+  `apply_snapshot` and tries the next peer.
+- **A-14 (Info, docs):** the brief now matches HEAD; counts below are updated
+  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
+- **A-15 (Info, pinned session + env proxy):** `install_pinned_requests` sets
+  `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY are ignored)
+  and `PinnedHTTPAdapter.proxy_manager_for` raises `ValueError`, so an env or
+  explicit proxy cannot take a node request out of the pinned DNS pool.
+
+`test/attack_suite.py` now has 89 checks (23 existing + 9 + 25 + 9 + 11 + 12
+round-5 regressions).
 
 ### 2.4 Fixes from the 2026-12-19 fourth audit round (re-verify; regressions in `attack_suite`)
 
@@ -251,9 +284,10 @@ round-4 regressions).
   header's `multiplicity`, `charge`, `composition` and `chemistry` into
   `run_cfg`; `recompute_mismatch` checks against the header composition too.
 - **F-3 (replay guard):** `ReplayGuard` keeps per-sender buckets; a sender at
-  its cap retires only its own oldest nonce; a full global cache refuses new
-  senders instead of evicting live entries; replay is checked before any
+  its cap retires only its own oldest nonce; replay is checked before any
   capacity decision, so one authenticated key cannot reopen a victim replay.
+  (Extended by A-11 in section 2.5: known senders are protected from a flood
+  of arbitrary keys, and a cache full of known senders refuses a stranger.)
 - **F-4 (pump lock):** queue items carry the fingerprint; `ready_for_block`
   with the stored `mine` runs only shape/cheap/context checks and never
   redraws O(n^2) geometry; `pump()` under `_lock` no longer blocks
@@ -266,8 +300,8 @@ round-4 regressions).
 - **F-7 (lazy recovery):** `LazyVerifier._recover` truncates under
   `wiring.chain_lock`, marks the dropped blocks' blobs unused, drops their
   orphan frames and clears `dft_status` above the kept height.
-- **D-1 (docs):** the loaded brief was stale; the HEAD brief now carries 77 /
-  54 counts and sections 2.2-2.4.
+- **D-1 (docs):** the loaded brief was stale; the HEAD brief now carries the
+  current counts (89 / 20 / 25, see sections 2.2-2.5).
 
 ### 2.3 Fixes from the 2026-12-19 third audit round (re-verify; regressions in `attack_suite`)
 
@@ -317,8 +351,8 @@ round-4 regressions).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (77),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
+- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (89),
+  `test/test_secure.py` (20), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
@@ -558,6 +592,7 @@ python3 test/check_project.py
 python3 test/test_zero_trust.py
 python3 test/attack_suite.py
 python3 test/test_secure.py
+python3 test/test_snapshot_sync.py
 python3 test/test_reorg_window.py
 python3 test/test_scf_ladder.py
 python3 test/test_v301_service.py
@@ -576,11 +611,12 @@ ruff check src test
 ```
 
 Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 77, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
-`test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,
+`test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
+`test_docs` 100%,
 `check_project --no-cp2k` PASS=95, full with CP2K PASS=101, `ruff` clean;
 mypy ratchet in `test/test_types.py` (51 errors <= 55 baseline).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if

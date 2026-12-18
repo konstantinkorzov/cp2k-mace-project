@@ -61,16 +61,20 @@
   геометрию вне замка, мусор в `/chain/height` — вердикт, `invalid_outputs`
   безопасен на не-dict, а соединения пиннят проверенный DNS-адрес (без
   rebinding). Четвёртый раунд: task_cfg и перепроверка пира используют
-  консенсусную/заголовочную multiplicity, ReplayGuard не вытесняет чужих
-  отправителей, а pump() проверяет очередь по сохранённому fingerprint (без
-  перерисовки геометрии под замком).
+  консенсусную/заголовочную multiplicity, ReplayGuard держит незнакомые ключи
+  в ограниченной доле кэша и не вытесняет чужих отправителей, а pump() проверяет
+  очередь по сохранённому fingerprint (без перерисовки геометрии под замком).
+  Пятый раунд: ReplayGuard защищает известных отправителей от флуда произвольных
+  ключей, вердикт-функции считают не-списочные контейнеры кодированными
+  проблемами, verify_snapshot проверяет типы полей листа, а pinned-сессия
+  игнорирует или отклоняет прокси (`attack_suite` A-11..A-15).
 - История принятий воркеров хранится в `results/workers_history.json`, пишется
   шаблонными блоками и восстанавливается из заголовков цепи, если файл пропал.
 - Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
   the unit cell`, код выхода 0) отвергаются в путях воркера/мастера/пиров.
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
-  `test_zero_trust` 551 проверка; `attack_suite` 77; `test_secure` 17;
+  `test_zero_trust` 551 проверка; `attack_suite` 89; `test_secure` 20;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;

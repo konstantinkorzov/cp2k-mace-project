@@ -57,8 +57,23 @@ def main():
     except ValueError as e:
         check("replay rejected", "replay" in str(e), str(e))
 
-    # H4: nonce is exactly 12 bytes of base64, the cache is bounded by count
+    # A-11: strangers get a bounded share; a known sender is never blocked.
     import base64 as _b64
+    g_known = secure.ReplayGuard(max_entries=10, max_per_sender=5,
+                                 known_provider=lambda s: s == pub_a.hex())
+    _n = lambda i: _b64.b64encode(i.to_bytes(12, "big")).decode()
+    for _k in range(2):
+        for _i in range(5):
+            g_known.check(f"{_k:064x}", _n(_k * 50 + _i), 0)
+    check("A-11: strangers fill only their share",
+          len(g_known._unknown_seen) <= g_known.unknown_max,
+          (len(g_known._unknown_seen), g_known.unknown_max))
+    check("A-11: a known sender is still accepted",
+          g_known.check(pub_a.hex(), _n(1), 0) is None)
+    check("A-11: the known sender's replay is refused",
+          g_known.check(pub_a.hex(), _n(1), 0) == "envelope: replay")
+
+    # H4: nonce is exactly 12 bytes of base64, the cache is bounded by count
     try:
         secure.open_request(priv_b, pub_b, dict(env, n="x" * 1000),
                             "/get-task", guard)

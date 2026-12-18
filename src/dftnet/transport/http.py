@@ -78,11 +78,15 @@ CONVERT_MAX_BYTES_BIG = 12 * 1024 * 1024
 
 
 class SecureASGIMiddleware:
-    def __init__(self, app, seed_provider, require: bool = True):
+    def __init__(self, app, seed_provider, require: bool = True,
+                 known_provider=None):
         self.app = app
         self.seed_provider = seed_provider      # () -> bytes (32)
         self.require = require
-        self.guard = secure.ReplayGuard()
+        # known_provider(from_hex) -> bool: a sender the node already knows
+        # (pinned peer, registered worker); strangers are kept in a bounded
+        # share of the replay cache (audit 2026-12-19, A-11).
+        self.guard = secure.ReplayGuard(known_provider=known_provider)
         self._lock = threading.Lock()
         self._priv = None
         self._own_pub = None

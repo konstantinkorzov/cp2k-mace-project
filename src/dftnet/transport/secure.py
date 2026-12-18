@@ -189,6 +189,10 @@ def seal_request(seed: bytes, peer_pub: bytes, method: str, path: str,
 # H4).
 NONCE_RE = re.compile(r"^[A-Za-z0-9+/]{16}$")
 REPLAY_GUARD_MAX = 50_000
+# Share of the cache a sender the node does not know may occupy. Strangers
+# (arbitrary X25519 keys that pass AES-GCM) cannot push known senders out and
+# cannot fill the whole cache (audit 2026-12-19, A-11).
+UNKNOWN_SENDER_SHARE = 0.5
 
 
 class ReplayGuard:
@@ -201,25 +205,93 @@ class ReplayGuard:
     `check` records an entry, so it must be called only for envelopes that
     already authenticated (`open_request` does the decryption first): otherwise
     garbage evicts real entries and a replay becomes possible again.
+
+    The capacity is split between known and unknown senders (audit 2026-12-19,
+    A-11). `known_provider(from_hex)` says whether the key is one the node
+    already knows (a pinned peer, a registered worker). Unknown keys share at
+    most `unknown_share` of `max_entries`; when that share is full their OLDEST
+    entries are retired, so a flood of arbitrary keys neither fills the whole
+    cache nor evicts a known sender's live nonce. A known sender is always
+    admitted: a slot is first reclaimed from a stranger entry, and only a cache
+    made entirely of known senders retires the oldest entry of its largest
+    bucket. An unknown sender arriving to a cache full of known senders is
+    refused ("replay cache is full") instead of pushing a known nonce out
+    (F-3). With no provider every sender counts as known (tests and embedded
+    use keep the plain per-sender cap).
     """
 
-    def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX,
-                 max_per_sender: int | None = None):
+    def __init__(self, ttl: int = REPLAY_TTL_SEC,
+                 max_entries: int = REPLAY_GUARD_MAX,
+                 max_per_sender: int | None = None,
+                 known_provider: Any = None,
+                 unknown_share: float = UNKNOWN_SENDER_SHARE):
         self.ttl = ttl
         self.max_entries = max(1, int(max_entries))
         if max_per_sender is None:
             max_per_sender = max(1, min(5000, self.max_entries // 10))
         self.max_per_sender = max(1, int(max_per_sender))
+        self.known_provider = known_provider
+        self.unknown_max = max(1, int(self.max_entries * float(unknown_share)))
         self._seen: dict[tuple[str, str], float] = {}
         self._sender_seen: dict[str, dict[str, float]] = {}
+        self._sender_known: dict[str, bool] = {}
+        self._unknown_seen: dict[tuple[str, str], float] = {}
         self._lock: Any = None  # lazy threading.Lock
 
-    def check(self, from_hex: str, nonce_b64: str, ts: int) -> str | None:
+    def _drop(self, key: tuple[str, str]) -> None:
+        """Forget one nonce in every index (called under the lock)."""
+        self._seen.pop(key, None)
+        self._unknown_seen.pop(key, None)
+        bucket = self._sender_seen.get(key[0])
+        if bucket is not None:
+            bucket.pop(key[1], None)
+            if not bucket:
+                self._sender_seen.pop(key[0], None)
+                self._sender_known.pop(key[0], None)
+
+    def _reclaim_unknown(self) -> bool:
+        """Retire the oldest stranger entry; False when there is none."""
+        victim = next(iter(self._unknown_seen), None)
+        if victim is None:
+            return False
+        self._drop(victim)
+        return True
+
+    def _evict_largest_known(self) -> bool:
+        """Retire the oldest nonce of the largest known bucket."""
+        victim: tuple[str, str] | None = None
+        size = 0
+        for sender, bucket in self._sender_seen.items():
+            if not self._sender_known.get(sender, True) or not bucket:
+                continue
+            if len(bucket) > size:
+                size = len(bucket)
+                victim = (sender, next(iter(bucket)))
+        if victim is None:
+            return False
+        self._drop(victim)
+        return True
+
+    def _is_known(self, from_hex: str, known: bool | None) -> bool:
+        if known is not None:
+            return bool(known)
+        provider = self.known_provider
+        if provider is None:
+            return True
+        try:
+            return bool(provider(from_hex))
+        except Exception:  # noqa: BLE001 - an unknown sender, not a crash
+            return False
+
+    def check(self, from_hex: str, nonce_b64: str, ts: int,
+              known: bool | None = None) -> str | None:
+        """Record a nonce; None - accepted, otherwise the refusal reason."""
         import threading
         if not NONCE_RE.match(str(nonce_b64)):
             return "envelope: bad nonce"
         if self._lock is None:
             self._lock = threading.Lock()
+        known_now = self._is_known(from_hex, known)
         now = time.time()
         key = (from_hex, nonce_b64)
         with self._lock:
@@ -227,45 +299,38 @@ class ReplayGuard:
             while self._seen:
                 old_key = next(iter(self._seen))
                 if now - self._seen[old_key] > self.ttl:
-                    del self._seen[old_key]
-                    old_from, old_nonce = old_key
-                    bucket = self._sender_seen.get(old_from)
-                    if bucket is not None:
-                        bucket.pop(old_nonce, None)
-                        if not bucket:
-                            self._sender_seen.pop(old_from, None)
+                    self._drop(old_key)
                 else:
                     break
             # Replay is checked before any capacity decision.
             if key in self._seen:
                 return "envelope: replay"
-            bucket = self._sender_seen.get(from_hex)
-            if bucket is None:
-                bucket = {}
-                self._sender_seen[from_hex] = bucket
+            if known_now:
+                bucket = self._sender_seen.get(from_hex) or {}
+                if len(bucket) >= self.max_per_sender:
+                    self._drop((from_hex, next(iter(bucket))))
+                if len(self._seen) >= self.max_entries:
+                    if not (self._reclaim_unknown()
+                            or self._evict_largest_known()):
+                        return "envelope: replay cache is full"
             else:
-                while bucket:
-                    old_nonce = next(iter(bucket))
-                    if now - bucket[old_nonce] > self.ttl:
-                        del bucket[old_nonce]
-                        self._seen.pop((from_hex, old_nonce), None)
-                    else:
-                        break
-            # Never evict another sender's live nonce: one authenticated key
-            # must not push a victim's entry out and reopen replay (F-3).
-            # A sender at its own cap retires only its OWN oldest entry; when
-            # the global cache is full (many senders), new senders are refused
-            # instead of evicting anyone's live nonce.
-            if len(bucket) >= self.max_per_sender:
-                old_nonce = next(iter(bucket))
-                del bucket[old_nonce]
-                self._seen.pop((from_hex, old_nonce), None)
-            if len(self._seen) >= self.max_entries:
-                return "envelope: replay cache is full"
+                if len(self._unknown_seen) >= self.unknown_max:
+                    self._reclaim_unknown()
+                if len(self._seen) >= self.max_entries:
+                    # A cache made only of known senders is never pushed out
+                    # by a stranger (F-3).
+                    if not self._reclaim_unknown():
+                        return "envelope: replay cache is full"
+                bucket = self._sender_seen.get(from_hex) or {}
+                if len(bucket) >= self.max_per_sender:
+                    self._drop((from_hex, next(iter(bucket))))
+            bucket = self._sender_seen.setdefault(from_hex, {})
+            self._sender_known[from_hex] = known_now
             self._seen[key] = now
             bucket[nonce_b64] = now
+            if not known_now:
+                self._unknown_seen[key] = now
         return None
-
 
 def open_request(priv: bytes, own_pub: bytes, env: dict, path: str,
                  guard: ReplayGuard | None = None):

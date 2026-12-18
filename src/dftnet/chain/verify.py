@@ -74,7 +74,10 @@ MAX_BAD_SIGNATURES = 16
 
 def _utxo_apply(utxo: dict, tx: dict, tid: str, height: int | None) -> None:
     """Adds transaction outputs to UTXO (a garbage value counts as zero)."""
-    for vout, out in enumerate(tx.get("outputs") or []):
+    outputs = tx.get("outputs") if isinstance(tx, dict) else None
+    if not isinstance(outputs, list):
+        return
+    for vout, out in enumerate(outputs):
         if not isinstance(out, dict):
             continue
         policy = out.get("policy")
@@ -225,7 +228,9 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
             continue
         total_in = 0
         needs: list = []
-        for i in inputs or []:
+        # A non-list inputs is already a TX_SHAPE problem; iterating it here
+        # raised TypeError out of the verdict (audit 2026-12-19, A-12).
+        for i in (inputs if isinstance(inputs, list) else []):
             if bad_sigs >= MAX_BAD_SIGNATURES:
                 problems.append(rc.problem(
                     rc.TX_SIGNATURE,
@@ -704,7 +709,10 @@ def _verify_block(element_dir: str, block_path: str,
         problems.append(rc.problem(
             rc.BLOCK_ID, "block 1 is not the special genesis"))
 
-    n_atoms = int(header.get("n_atoms", -1))
+    try:
+        n_atoms = int(header.get("n_atoms", -1))
+    except (TypeError, ValueError, OverflowError):
+        n_atoms = -1
     # The state file is the only expensive part of this check (a hash of up to
     # max_state_bytes(n)). A caller that verifies a foreign block first asks
     # with require_state=False, and downloads the blob only after the block

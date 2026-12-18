@@ -1056,11 +1056,14 @@ def test_audit_2026_12_19_round4():
         guard.check("a" * 64, _nonce(i), ts)
     check("F-3: attacker flood does not reopen a victim replay",
           guard.check("b" * 64, _nonce(1), ts) == "envelope: replay", attack=True)
-    # A full global cache refuses a new sender rather than evicting a live one.
-    guard2 = secure.ReplayGuard(max_entries=2, max_per_sender=1)
+    # A cache made only of known senders refuses a stranger rather than evicting
+    # a live known nonce; with known_provider a stranger is an arbitrary key
+    # the node does not know (audit 2026-12-19, A-11).
+    guard2 = secure.ReplayGuard(max_entries=2, max_per_sender=2,
+                                known_provider=lambda s: s != "c" * 64)
     guard2.check("b" * 64, _nonce(1), ts)
     guard2.check("a" * 64, _nonce(2), ts)
-    check("F-3: a full global replay cache refuses new senders",
+    check("F-3: a cache full of known senders refuses a stranger",
           guard2.check("c" * 64, _nonce(3), ts) == "envelope: replay cache is full",
           attack=True)
 
@@ -1197,6 +1200,148 @@ def test_audit_2026_12_19_round4():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_audit_2026_12_19_round5():
+    """Regressions for the fifth 2026-12-19 audit round: A-11..A-15."""
+    import base64
+    import importlib
+    import time
+
+    from dftnet.chain import novelty, utxo_commit
+    from dftnet.core import netpolicy
+    from dftnet.protocol import tx as tx_mod
+    from dftnet.transport import secure
+
+    cv = importlib.import_module("dftnet.chain.verify")
+    ts = int(time.time())
+
+    def _nonce(i):
+        return base64.b64encode(i.to_bytes(12, "big")).decode()
+
+    # A-11: a flood of arbitrary keys must not freeze the replay cache for a
+    # known sender (pinned peer / registered worker).
+    victim = "b" * 64
+    guard = secure.ReplayGuard(max_entries=20, max_per_sender=5,
+                               known_provider=lambda s: s == victim)
+    flood_ok = True
+    for k in range(4):
+        for i in range(5):
+            if guard.check(f"{k:064x}", _nonce(k * 100 + i), ts) is not None:
+                flood_ok = False
+    check("A-11: a stranger flood fills only its bounded share",
+          flood_ok and len(guard._unknown_seen) <= guard.unknown_max,
+          (len(guard._unknown_seen), guard.unknown_max), attack=True)
+    check("A-11: a known sender is still accepted after the flood",
+          guard.check(victim, _nonce(1), ts) is None, attack=True)
+    check("A-11: the known sender's replay is still refused",
+          guard.check(victim, _nonce(1), ts) == "envelope: replay",
+          attack=True)
+    for i in range(100, 160):
+        guard.check("9" * 64, _nonce(i), ts)
+    check("A-11: a second stranger flood cannot evict a known nonce",
+          guard.check(victim, _nonce(1), ts) == "envelope: replay",
+          attack=True)
+
+    seed_v = b"\x44" * 32
+    priv_v, pub_v = secure.transport_keypair(seed_v)
+    env = secure.seal_request(seed_v, pub_v, "GET", "/work/height")
+    g2 = secure.ReplayGuard(max_entries=20, max_per_sender=5,
+                            known_provider=lambda s: s == pub_v.hex())
+    for k in range(4):
+        for i in range(5):
+            g2.check(f"{k:064x}", _nonce(k * 100 + i), ts)
+    try:
+        got = secure.open_request(priv_v, pub_v, env, "/work/height", g2)
+        first_ok = got[0] == pub_v.hex()
+    except ValueError:
+        first_ok = False
+    try:
+        secure.open_request(priv_v, pub_v, env, "/work/height", g2)
+        replay_refused = False
+    except ValueError as e:
+        replay_refused = "replay" in str(e)
+    check("A-11: a known sender's envelope opens, its replay is refused",
+          first_ok and replay_refused, attack=True)
+
+    # A-12: verdict functions return coded problems on non-list containers.
+    cb = {"version": consensus.TX_VERSION, "type": "coinbase",
+          "inputs": [{"coinbase": "block-000002"}], "outputs": True,
+          "txid": "ab" * 32, "height": 2}
+    try:
+        _fee, probs = cv._check_txs([cb], {}, "t", height=2, n_atoms=2)
+        ok, extra = rc.has_code(probs, rc.TX_SHAPE), [str(p) for p in probs][:2]
+    except Exception as e:  # noqa: BLE001
+        ok, extra = False, f"{type(e).__name__}: {e}"
+    check("A-12: coinbase outputs=True is TX_SHAPE, not an exception",
+          ok, extra, attack=True)
+    tr = {"version": consensus.TX_VERSION, "type": "transfer", "inputs": True,
+          "outputs": [{"value": 1, "address": "x"}], "txid": "ab" * 32}
+    try:
+        _fee, probs = cv._check_txs([tr], {}, "t", height=2, n_atoms=2)
+        ok, extra = rc.has_code(probs, rc.TX_SHAPE), [str(p) for p in probs][:2]
+    except Exception as e:  # noqa: BLE001
+        ok, extra = False, f"{type(e).__name__}: {e}"
+    check("A-12: transfer inputs=True is TX_SHAPE, not an exception",
+          ok, extra, attack=True)
+    try:
+        ok = tx_mod.sum_outputs({"outputs": True}) == 0
+        extra = ""
+    except Exception as e:  # noqa: BLE001
+        ok, extra = False, f"{type(e).__name__}: {e}"
+    check("A-12: sum_outputs on outputs=True is 0, not an exception",
+          ok, extra, attack=True)
+    try:
+        w, bad = tx_mod.witness_problems(
+            {"type": "p2pkh", "address": "x"},
+            {"witness": [{"key": "aa" * 32, "signature": "bb" * 64}]},
+            "zz", 2)
+        ok, extra = bool(w) and bad == 0, [str(p) for p in w][:2]
+    except Exception as e:  # noqa: BLE001
+        ok, extra = False, f"{type(e).__name__}: {e}"
+    check("A-12: witness_problems with a non-hex txid is a verdict",
+          ok, extra, attack=True)
+    try:
+        probs, _fp = novelty.block_problems({"n_atoms": "abc"}, {},
+                                            counts={}, buckets={})
+        ok, extra = bool(probs), [str(p) for p in probs][:2]
+    except Exception as e:  # noqa: BLE001
+        ok, extra = False, f"{type(e).__name__}: {e}"
+    check("A-12: novelty.block_problems with n_atoms='abc' is a verdict",
+          ok, extra, attack=True)
+
+    # A-13: a malformed leaf of a peer snapshot is a refusal, not a crash.
+    bad_fields = (("addresses", 5), ("addresses", "x"), ("value", None),
+                  ("height", "q"), ("coinbase", 1))
+    verdicts = []
+    for field, value in bad_fields:
+        doc = {"entries": [{"key": "ab" * 32 + ":0", "addresses": ["x"],
+                            "value": 1, "address": "", "policy": {},
+                            "height": 1, "coinbase": False}],
+               "utxo_root": "0" * 64, "count": 1}
+        doc["entries"][0][field] = value
+        try:
+            v = utxo_commit.verify_snapshot(doc)
+            verdicts.append(v.get("ok") is False and bool(v.get("problems")))
+        except Exception as e:  # noqa: BLE001
+            verdicts.append(f"{type(e).__name__}: {e}")
+    check("A-13: verify_snapshot on malformed addresses/value/height/coinbase "
+          "is a verdict, not an exception",
+          all(x is True for x in verdicts), verdicts, attack=True)
+
+    # A-15: env proxies cannot bypass the pinned DNS adapter.
+    netpolicy.install_pinned_requests()
+    import requests
+    sess = requests.Session()
+    adapter = sess.get_adapter("http://example.test")
+    proxy_blocked = False
+    try:
+        adapter.proxy_manager_for("http://127.0.0.1:3128")
+    except ValueError:
+        proxy_blocked = True
+    check("A-15: the pinned session ignores env proxies and refuses proxies",
+          sess.trust_env is False and proxy_blocked,
+          (sess.trust_env, proxy_blocked), attack=True)
+
+
 def verify_mod_check_txs(txs, retries=0):
     """Import shim: _check_txs lives in chain.verify."""
     from importlib import import_module
@@ -1233,6 +1378,7 @@ def main_run():
     test_audit_2026_12_19_round2()
     test_audit_2026_12_19_round3()
     test_audit_2026_12_19_round4()
+    test_audit_2026_12_19_round5()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

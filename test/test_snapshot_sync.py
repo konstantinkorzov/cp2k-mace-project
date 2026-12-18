@@ -162,6 +162,39 @@ def main():
         check("an unreachable peer does not stop the node",
               out.get("applied") is False, out)
 
+        print("--- a malformed snapshot is a verdict, one peer is not fatal ---")
+        for field, value in (("addresses", 5), ("addresses", "x"),
+                             ("value", None), ("height", "q"),
+                             ("coinbase", 1)):
+            doc = copy.deepcopy(snap2)
+            doc["entries"][0][field] = value
+            try:
+                verdict = chain.verify_snapshot(
+                    doc, expect_root=snap2["utxo_root"])
+                good = verdict.get("ok") is False and bool(verdict.get("problems"))
+                detail = verdict.get("problems", [])[:1]
+            except Exception as e:  # noqa: BLE001
+                good, detail = False, f"{type(e).__name__}: {e}"
+            check(f"malformed {field}={value!r} is refused, not raised",
+                  good, detail)
+
+        reset_index(tmp)
+
+        def fetch_first_bad(peer, seq):
+            if peer == "http://bad":
+                doc = copy.deepcopy(snap2)
+                doc["entries"] = [{"key": "ab" * 32 + ":0", "addresses": 5}]
+                return doc
+            return copy.deepcopy(snap2)
+
+        anchor2 = verified_status(tmp, blocks, seqs={1, 2})
+        out = snap_mod.maybe_apply(tmp, peers=["http://bad", "http://good"],
+                                   status=anchor2, fetch=fetch_first_bad,
+                                   min_blocks=2)
+        check("a malformed snapshot from one peer does not stop the next",
+              out.get("applied") is True and out.get("peer") == "http://good",
+              out)
+
         print("--- the config switch and the startup entry point ---")
         out = snap_mod.try_at_startup({"output_dir": tmp, "peers": [],
                                        "dft_status": status,

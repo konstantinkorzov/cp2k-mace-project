@@ -39,6 +39,14 @@ def fingerprint_of_block(header: dict, dft: dict) -> dict | None:
         header.get("multiplicity", 1))
 
 
+def _n_atoms(header: dict) -> int:
+    """Header n_atoms as an int; garbage counts as 0 (no exception)."""
+    try:
+        return int(header.get("n_atoms") or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
 def block_problems(header: dict, dft: dict, *, counts: dict, buckets: dict,
                    formula_size: int = 1) -> tuple[list, dict | None]:
     """Quota and duplicate rules for one v30.1 block against its prefix.
@@ -47,7 +55,7 @@ def block_problems(header: dict, dft: dict, *, counts: dict, buckets: dict,
     only when it is a template block, and only after the checks.
     """
     problems: list = []
-    n = int(header.get("n_atoms") or 0)
+    n = _n_atoms(header)
     quota = consensus.size_slots(n, max(1, int(formula_size)))
     if int(counts.get(n, 0)) + 1 > quota:
         problems.append(rc.problem(
@@ -129,7 +137,7 @@ def _save_index(element_dir: str, head_id: str, counts: dict,
 
 def _add_block(header: dict, dft: dict, counts: dict, buckets: dict) -> None:
     """Append one template block to the in-memory prefix."""
-    n = int(header.get("n_atoms") or 0)
+    n = _n_atoms(header)
     counts[n] = counts.get(n, 0) + 1
     mine = fingerprint_of_block(header, dft)
     if mine is not None:
@@ -139,7 +147,7 @@ def _add_block(header: dict, dft: dict, counts: dict, buckets: dict) -> None:
 def _subtract_block(header: dict, dft: dict, counts: dict,
                     buckets: dict) -> None:
     """Remove one block (the checker itself) from the in-memory prefix."""
-    n = int(header.get("n_atoms") or 0)
+    n = _n_atoms(header)
     if counts.get(n, 0) > 0:
         counts[n] -= 1
         if counts[n] <= 0:

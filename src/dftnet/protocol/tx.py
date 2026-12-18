@@ -404,7 +404,11 @@ def witness_problems(policy, inp: dict, tid_hex: str, height: int | None,
     entries = _witness_entries(inp)
     if not entries:
         return [rc.problem(rc.TX_NO_WITNESS, "input without signature")], 0
-    msg = bytes.fromhex(tid_hex)
+    try:
+        msg = bytes.fromhex(str(tid_hex))
+    except (TypeError, ValueError):
+        return [rc.problem(rc.TX_TXID,
+                           "transaction id is not hex")], 0
     problems, bad = [], 0
 
     def _check(key_hex, sig_hex, expected_address: str | None = None):
@@ -539,7 +543,10 @@ def sum_outputs(tx: dict) -> int:
     """Sum of outputs, robust to garbage: a non-int counts as 0 (the block is
     rejected by invalid_outputs anyway, but a NaN must not raise here)."""
     total = 0
-    for out in tx.get("outputs") or []:
+    outputs = tx.get("outputs") if isinstance(tx, dict) else None
+    if not isinstance(outputs, list):
+        return 0
+    for out in outputs:
         if isinstance(out, dict) and type(out.get("value")) is int:
             total += out["value"]
     return total

@@ -119,10 +119,13 @@ def _int(value) -> int:
 def value_hash(entry: dict) -> bytes:
     """Canonical hash of one output record (the key is committed by the path)."""
     policy = entry.get("policy")
+    addresses = entry.get("addresses")
+    if not isinstance(addresses, list):
+        addresses = []
     payload = {
         "value": _int(entry.get("value")),
         "address": str(entry.get("address") or ""),
-        "addresses": sorted(str(a) for a in (entry.get("addresses") or [])),
+        "addresses": sorted(str(a) for a in addresses),
         "policy": policy if isinstance(policy, dict) else {},
         "height": _int(entry.get("height")),
         "coinbase": bool(entry.get("coinbase")),

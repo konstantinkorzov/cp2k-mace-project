@@ -72,6 +72,7 @@ from dftnet.master import (
     peer_blocks,
     peer_budget,
     peer_http,
+    peer_trust,
     peerloop,
     quotas,
     rate,
@@ -87,9 +88,7 @@ from dftnet.master import (
 from dftnet.master import blocks as block_assembly
 from dftnet.master import peers as peer_liveness
 from dftnet.master import policy as node_policy
-from dftnet.master import (
-    push as push_mod,
-)
+from dftnet.master import push as push_mod
 from dftnet.master import states as state_files
 from dftnet.transport import selfinfo
 from dftnet.worker import cp2k as cp2k_runner
@@ -324,7 +323,8 @@ def _transport_seed() -> bytes:
 _SECURE_TRANSPORT = False
 try:                       # in offline tests the fastapi stub has no add_middleware
     from dftnet.transport.http import SecureASGIMiddleware
-    app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed)
+    app.add_middleware(SecureASGIMiddleware, seed_provider=_transport_seed,
+                       known_provider=peer_trust.provider(CONFIG, _STATE))
     _SECURE_TRANSPORT = secure is not None
     if not _SECURE_TRANSPORT:
         log.event("[Master] ! transport middleware installed, but secure is empty "

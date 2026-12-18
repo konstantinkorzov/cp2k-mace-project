@@ -356,9 +356,23 @@ def verify_snapshot(doc: dict, expect_root: str | None = None) -> dict:
         if str(item.get("address") or "") != address:
             problems.append(f"the entry {key_text(key)} has a non-canonical "
                             f"address")
-        if sorted(str(a) for a in (item.get("addresses") or [])) != owners:
+        addrs = item.get("addresses")
+        if not isinstance(addrs, list) or any(
+                not isinstance(a, str) for a in addrs):
+            # A non-list "addresses" (5, "x") used to raise TypeError out of
+            # this verdict function (audit 2026-12-19, A-13).
+            problems.append(f"the entry {key_text(key)} has a malformed "
+                            f"addresses list")
+        elif sorted(addrs) != owners:
             problems.append(f"the entry {key_text(key)} has non-canonical "
                             f"owners")
+        for field in ("value", "height"):
+            if type(item.get(field)) is not int:
+                problems.append(f"the entry {key_text(key)} has a non-integer "
+                                f"{field}")
+        if type(item.get("coinbase")) is not bool:
+            problems.append(f"the entry {key_text(key)} has a non-boolean "
+                            f"coinbase")
         utxo[key] = {k: item.get(k) for k in
                      ("value", "address", "addresses", "policy", "height",
                       "coinbase")}

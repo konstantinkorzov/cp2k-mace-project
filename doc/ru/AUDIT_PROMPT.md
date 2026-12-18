@@ -6,8 +6,9 @@
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
 > **Снимок:** 2026-12-19, ветка `v30.1`, протокол `v30.2`, после исправлений
-> аудита 2026-12-19 (A-1..A-4). Проверьте реальный HEAD (`git log -1`),
-> состояние дерева и числа сами; этот бриф не является доказательством.
+> аудита 2026-12-19 (раунды 1-5: A-1..A-15, F-1..F-7). Проверьте реальный HEAD
+> (`git log -1`), состояние дерева и числа сами; этот бриф не является
+> доказательством.
 
 ## 0. Роль
 
@@ -237,8 +238,42 @@ repro (файл:строка плюс команда или скрипт).
 - **A-11 (флейк теста):** `test_shm_cleanup.py` ждёт маркер в
   `/proc/<pid>/cmdline` перед проверкой живого процесса.
 
-В `test/attack_suite.py` теперь 77 проверок (23 исходных + 9 + 25 + 9 + 11
-регрессий четвёртого раунда).
+### 2.5 Исправления пятого аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
+
+- **A-11 (High, флуд replay-кэша):** `ReplayGuard` делит ёмкость между
+  известными и незнакомыми отправителями (`unknown_share = 0.5`). Известные —
+  это пины пиров (`master_trust.json`) и зарегистрированные воркеры (`node_id`);
+  проводка в `master/main.py`: `known_provider = peer_trust.provider(CONFIG,
+  _STATE)`. Незнакомые ключи занимают не больше `unknown_max` записей (первым
+  вытесняется их самый старый nonce), поэтому флуд произвольных
+  аутентифицированных ключей не заполняет весь кэш, не блокирует и не вытесняет
+  nonce известного отправителя. Известный отправитель получает слот всегда
+  (сначала освобождается слот незнакомца; только кэш целиком из известных
+  отправителей вытесняет самую старую запись своей наибольшей корзины);
+  незнакомец при полном кэше известных получает отказ (`envelope: replay cache
+  is full`) вместо вытеснения чужого nonce; replay проверяется первым.
+  Регрессии A-11 в `test/attack_suite.py` и `test/test_secure.py`.
+- **A-12 (Low, падения вердиктов):** `_utxo_apply` и `sum_outputs` игнорируют
+  не-список `outputs`; `_check_txs` перебирает только списочный `inputs`;
+  `_verify_block` преобразует `n_atoms` в try; `novelty.block_problems` /
+  `_add_block` / `_subtract_block` используют безопасный `_n_atoms`;
+  `witness_problems` на не-хексовый `tid` возвращает проблему `TX_TXID`, а не
+  `ValueError`. Мусорные `outputs: true` / `inputs: true` дают вердикт
+  `TX_SHAPE`.
+- **A-13 (Low, падение снимка):** `verify_snapshot` проверяет типы `addresses`
+  (список строк), `value`/`height` (int), `coinbase` (bool) и возвращает
+  проблемы; `utxo_trie.value_hash` терпит не-список `addresses`;
+  `snapshot_sync.maybe_apply` ловит исключение `apply_snapshot` одного пира и
+  пробует следующего.
+- **A-14 (Info, доки):** бриф синхронизирован с HEAD; числа ниже обновлены
+  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
+- **A-15 (Info, пиннинг + env-прокси):** `install_pinned_requests` ставит
+  `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY игнорируются),
+  а `PinnedHTTPAdapter.proxy_manager_for` бросает `ValueError`, поэтому
+  env-прокси или явный прокси не выводит запрос узла из pinned-DNS пула.
+
+В `test/attack_suite.py` теперь 89 проверок (23 исходных + 9 + 25 + 9 + 11 + 12
+регрессий пятого раунда).
 
 ### 2.4 Исправления четвёртого аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
 
@@ -251,9 +286,10 @@ repro (файл:строка плюс команда или скрипт).
   `run_cfg` `multiplicity`, `charge`, `composition` и `chemistry` из заголовка;
   `recompute_mismatch` сверяет и композицию заголовка.
 - **F-3 (replay-guard):** `ReplayGuard` хранит per-sender корзины; отправитель на
-  своём лимите вытесняет только свою самую старую запись; при полном общем кэше
-  новые отправители отклоняются без вытеснения живых записей; replay проверяется
+  своём лимите вытесняет только свою самую старую запись; replay проверяется
   до любых решений о ёмкости, поэтому один ключ не может открыть replay жертвы.
+  (Расширено A-11 в разделе 2.5: известные отправители защищены от флуда
+  произвольных ключей, а полный кэш известных отклоняет незнакомца.)
 - **F-4 (замок pump):** элементы очереди несут fingerprint; `ready_for_block` с
   сохранённым `mine` делает только shape/cheap/context-проверки и не перерисовывает
   O(n^2)-геометрию; `pump()` под `_lock` больше не блокирует `/get-template`.
@@ -265,8 +301,8 @@ repro (файл:строка плюс команда или скрипт).
 - **F-7 (lazy recovery):** `LazyVerifier._recover` делает truncate под
   `wiring.chain_lock`, помечает блобы удалённых блоков unused, удаляет их orphan
   frames и чистит `dft_status` выше оставленной высоты.
-- **D-1 (доки):** загруженный бриф устарел; бриф в HEAD теперь содержит числа
-  77 / 54 и разделы 2.2-2.4.
+- **D-1 (доки):** загруженный бриф устарел; бриф в HEAD теперь содержит
+  актуальные числа (89 / 20 / 25, см. разделы 2.2-2.5).
 
 ### 2.3 Исправления третьего аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
 
@@ -315,8 +351,8 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (77),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
+- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (89),
+  `test/test_secure.py` (20), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
@@ -570,6 +606,7 @@ python3 test/check_project.py
 python3 test/test_zero_trust.py
 python3 test/attack_suite.py
 python3 test/test_secure.py
+python3 test/test_snapshot_sync.py
 python3 test/test_reorg_window.py
 python3 test/test_scf_ladder.py
 python3 test/test_v301_service.py
@@ -588,11 +625,12 @@ ruff check src test
 ```
 
 Снимок на момент написания (2026-12-19): `test_zero_trust` 551 проверка,
-`attack_suite` 77, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
-`test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,
+`test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
+`test_docs` 100%,
 `check_project --no-cp2k` PASS=95, полный с CP2K PASS=101, `ruff` чисто;
 ratchet mypy в `test/test_types.py` (51 ошибок <= 55 baseline).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый
