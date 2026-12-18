@@ -265,8 +265,10 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
     """
     first = res.get("first_step") or {}
     if e_claim is not None:
-        try:
-            d = abs(float(e_claim) - float(res["energy_ev"]))
+        claimed_e = _finite_float(e_claim)
+        master_e = _finite_float(res.get("energy_ev"))
+        if claimed_e is not None and master_e is not None:
+            d = abs(claimed_e - master_e)
             log.event(f"  [Master] telemetry: E_worker - E_master = {d:.6f} eV",
                       event="accept.telemetry", delta_ev=round(d, 6))
             if d > tol_energy_ev:
@@ -274,8 +276,6 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
                           "but data comes from the master",
                           event="accept.telemetry_mismatch", level="warn",
                           delta_ev=round(d, 6), tol_ev=tol_energy_ev)
-        except (TypeError, ValueError):
-            pass
     log.event(f"  [Master] 1. state read: nao={head['nao']}, "
               f"columns={head['columns']}, size={head['size']}",
               event="accept.state_read", nao=head["nao"], size=head["size"])
@@ -299,10 +299,12 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
 
 
 def _finite_float(value: Any) -> float | None:
-    """Float of a JSON number, or None for NaN/Inf/too-large integers."""
+    """Float of a JSON number, or None for bool/NaN/Inf/too-large integers."""
+    if isinstance(value, bool):
+        return None
     try:
         out = float(value)
-    except (OverflowError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return out if math.isfinite(out) else None
 
@@ -336,11 +338,23 @@ def compare_numbers(claimed, mine, tol):
 
 
 def mean_iso(mapping: dict, composition: dict) -> float:
-    """E_iso per atom: the composition-weighted mean of the per-element map."""
+    """E_iso per atom: the composition-weighted mean of the per-element map.
+
+    Every value and count is checked as a finite number/integer before the
+    arithmetic: a huge JSON integer used to raise OverflowError instead of a
+    coded problem (audit 2026-12-19, A-6).
+    """
     total = sum(int(v) for v in composition.values()
                 if type(v) is int and v > 0) or 1
-    return sum(float(mapping[s]) * int(composition[s])
-               for s in composition) / total
+    acc = 0.0
+    for sym in composition:
+        cnt = composition.get(sym)
+        raw = mapping.get(sym) if isinstance(mapping, dict) else None
+        value = _finite_float(raw)
+        if value is None or type(cnt) is not int or cnt <= 0:
+            raise ValueError(f"isolated atom energy of {sym} is not finite")
+        acc += value * cnt
+    return acc / total
 
 
 def check_isolated_atoms(cfg: dict, claimed, *, tol: float):
@@ -357,17 +371,21 @@ def check_isolated_atoms(cfg: dict, claimed, *, tol: float):
                       f"composition {sorted(comp)}")
     out = {}
     for sym in comp:
-        ref = mine.get(sym)
-        if not isinstance(ref, (int, float)) or isinstance(ref, bool):
+        ref = _finite_float(mine.get(sym))
+        if ref is None:
             return None, (f"isolated atom energy of {sym}: the master did not "
                           f"compute its own reference")
-        value = claimed.get(sym)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            return None, f"isolated atom energy of {sym} is not a number"
-        if abs(float(value) - float(ref)) > float(tol):
-            return None, (f"isolated atom energy of {sym}: {float(value):.6f} "
-                          f"!= master {float(ref):.6f} eV")
-        out[str(sym)] = float(value)
+        value = _finite_float(claimed.get(sym))
+        if value is None:
+            return None, (f"isolated atom energy of {sym} is not a finite "
+                          f"number")
+        tol_f = _finite_float(tol)
+        if tol_f is None:
+            tol_f = 0.0
+        if abs(value - ref) > tol_f:
+            return None, (f"isolated atom energy of {sym}: {value:.6f} "
+                          f"!= master {ref:.6f} eV")
+        out[str(sym)] = value
     return out, None
 
 
@@ -417,9 +435,10 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
     if not (isinstance(e_block, (int, float))
             and isinstance(mine_e, (int, float))):
         return ["block/recompute energy is not a number"], None
-    e_block, mine_e = float(e_block), float(mine_e)
-    if not (math.isfinite(e_block) and math.isfinite(mine_e)):
+    e_b, e_m = _finite_float(e_block), _finite_float(mine_e)
+    if e_b is None or e_m is None:
         return ["block/recompute energy is not finite"], None
+    e_block, mine_e = e_b, e_m
     if not abs(mine_e - e_block) <= tol_energy_ev:
         return ([f"block energy {e_block:.6f} != recompute {mine_e:.6f} eV"],
                 f"energy: block {e_block:.4f} != recompute {mine_e:.4f}")
@@ -447,34 +466,50 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
             return (["e_isolated_atom: the map does not cover the composition"],
                     "isolated atom energy is not verifiable")
         for sym in comp:
-            mine_iso = ref.get(sym)
-            if not isinstance(mine_iso, (int, float)) or isinstance(mine_iso, bool):
+            mine_iso = _finite_float(ref.get(sym))
+            if mine_iso is None:
                 return ([f"e_isolated_atom[{sym}]: the master has no reference"],
                         "isolated atom energy is not verifiable")
             value = claimed_map.get(sym)
-            if not isinstance(value, (int, float)) or isinstance(value, bool):
-                return ([f"e_isolated_atom[{sym}] is not a number"],
+            val = _finite_float(value)
+            if val is None:
+                return ([f"e_isolated_atom[{sym}] is not a finite number"],
                         "isolated atom energy does not match")
-            if abs(float(value) - float(mine_iso)) > tol_energy_ev:
+            if abs(val - mine_iso) > tol_energy_ev:
                 return ([f"e_isolated_atom[{sym}]: block has {value}, "
-                         f"master has {float(mine_iso):.6f} eV"],
+                         f"master has {mine_iso:.6f} eV"],
                         "isolated atom energy does not match")
-        block_iso = mean_iso(claimed_map, comp)
+        try:
+            block_iso = mean_iso(claimed_map, comp)
+        except (TypeError, ValueError) as e:
+            return ([f"e_isolated_atom: {e}"],
+                    "isolated atom energy is not verifiable")
 
     claimed_iso = dft.get("e_isolated_atom_ev")
-    if claimed_iso is not None and block_iso is not None:
-        if abs(float(claimed_iso) - float(block_iso)) > tol_energy_ev:
+    block_iso_f = _finite_float(block_iso)
+    if claimed_iso is not None and block_iso_f is not None:
+        claimed_iso_f = _finite_float(claimed_iso)
+        if claimed_iso_f is None:
+            return ([f"e_isolated_atom_ev: block has {claimed_iso!r}, "
+                     f"which is not a finite number"],
+                    "e_isolated_atom_ev does not match")
+        if abs(claimed_iso_f - block_iso_f) > tol_energy_ev:
             return ([f"e_isolated_atom_ev: block has {claimed_iso}, "
-                     f"master has {float(block_iso):.6f} eV"],
+                     f"master has {block_iso_f:.6f} eV"],
                     "e_isolated_atom_ev does not match")
     # The binding energy is a DERIVED value, and the MACE pipeline uses it as
     # the main source of E_form. It used to be checked only when the optional
     # `e_isolated_atom_ev` was present, so a block without that field could
     # claim any binding (audit 2026-12-06, A-03).
     claimed_bind = dft.get("e_binding_per_atom_ev")
-    if claimed_bind is not None and block_iso is not None:
-        mine_bind = (float(block_iso) * expected_n - mine_e) / expected_n
-        if abs(float(claimed_bind) - mine_bind) > tol_energy_ev:
+    if claimed_bind is not None and block_iso_f is not None:
+        claimed_bind_f = _finite_float(claimed_bind)
+        if claimed_bind_f is None or int(expected_n) <= 0:
+            return ([f"e_binding_per_atom_ev: block has {claimed_bind!r}, "
+                     f"which is not verifiable"],
+                    "e_binding_per_atom_ev does not match")
+        mine_bind = (block_iso_f * expected_n - mine_e) / expected_n
+        if abs(claimed_bind_f - mine_bind) > tol_energy_ev:
             return ([f"e_binding_per_atom_ev: block has {claimed_bind}, "
                      f"recompute {mine_bind:.6f} eV"],
                     "e_binding_per_atom_ev does not match")
@@ -489,7 +524,7 @@ def recompute_mismatch(dft: dict, res: dict, *, e_iso, expected_n: int,
         for idx, (a, b) in enumerate(zip(claimed_f, mine_f)):
             try:
                 delta = max(abs(float(x) - float(y)) for x, y in zip(a, b))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return ([f"forces: atom {idx} is not numbers"],
                         "forces: not numbers")
             if not math.isfinite(delta):

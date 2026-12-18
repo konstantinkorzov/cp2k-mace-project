@@ -14,6 +14,14 @@ from ..core import log, netpolicy
 from ..transport import selfinfo
 
 
+def _strict_json_loads(text: str):
+    """json.loads that refuses NaN/Infinity (not JSON numbers, A-5)."""
+    def _reject(value):
+        raise ValueError(f"non-finite JSON constant: {value}")
+
+    return json.loads(text, parse_constant=_reject)
+
+
 def get(url: str, params: dict | None = None, timeout: float = 10,
         *, client: Any = None) -> Any:
     """GET a peer URL; the signed client is used when the master has a wallet."""
@@ -128,7 +136,7 @@ def fetch_header(peer: str, seq: int, *, timeout: float = 10,
         raw = r.content
         if len(raw) > 128 * 1024:
             return None
-        body = r.json() or {}
+        body = _strict_json_loads(raw.decode("utf-8")) or {}
         header = body.get("header") if isinstance(body, dict) else None
         return header if isinstance(header, dict) else None
     except (requests.RequestException, ValueError):
@@ -181,7 +189,7 @@ def _snapshot_stream(r, max_bytes: int) -> dict | None:
 def _snapshot_json(raw: bytes) -> dict | None:
     """Parse a snapshot body; a non-object or non-JSON answer is None."""
     try:
-        doc = json.loads(raw.decode("utf-8"))
+        doc = _strict_json_loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
     return doc if isinstance(doc, dict) else None

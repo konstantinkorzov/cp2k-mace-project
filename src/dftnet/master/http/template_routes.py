@@ -15,6 +15,8 @@ import json
 
 from fastapi import HTTPException, Request
 
+from ...core import log
+from ...core import reasons as rc
 from .app import app
 from .body_limit import TEMPLATE_BODY_MAX_BYTES, BodyTimeout, BodyTooLarge, read_body_limited
 
@@ -59,6 +61,14 @@ async def _in_thread(call, *args, **kwargs):
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(
         None, functools.partial(call, *args, **kwargs))
+
+
+def _strict_loads(raw: bytes):
+    """Parse a JSON body, refusing NaN/Infinity (not JSON numbers)."""
+    def _reject(value):
+        raise ValueError(f"non-finite JSON constant: {value}")
+
+    return json.loads(raw.decode("utf-8"), parse_constant=_reject)
 
 
 def _disabled() -> HTTPException:
@@ -107,12 +117,21 @@ async def submit_template_result(request: Request,
     except BodyTooLarge:
         raise _CTX.http_error(413, "the result is larger than the limit")
     try:
-        body = json.loads(raw.decode("utf-8"))
+        body = _strict_loads(raw)
     except (UnicodeDecodeError, ValueError):
         raise _CTX.http_error(400, "the body is not JSON")
     if isinstance(body, dict) and _CTX.absorb_masters is not None:
         _CTX.absorb_masters(body.get("masters"), str(worker_id))
-    out = await _in_thread(_CTX.service.accept, body, str(worker_id))
+    try:
+        out = await _in_thread(_CTX.service.accept, body, str(worker_id))
+    except Exception as e:  # noqa: BLE001 - a verdict must not become HTTP 500
+        log.event(f"[Master] ! result acceptance crashed: "
+                  f"{type(e).__name__}: {e}",
+                  event="accept.internal_error", level="error")
+        raise _CTX.http_error(400, {
+            "status": "rejected",
+            "reason": f"result cannot be checked: {type(e).__name__}: {e}",
+            "code": rc.TEMPLATE_SHAPE}) from e
     status = out.get("status")
     if status == "queued":
         return {"status": "queued",
@@ -150,7 +169,7 @@ async def get_template(request: Request, worker_id: str | None = None,
     except BodyTooLarge:
         raise _CTX.http_error(413, "the request is larger than the limit")
     try:
-        body = json.loads(raw.decode("utf-8")) if raw else {}
+        body = _strict_loads(raw) if raw else {}
     except (UnicodeDecodeError, ValueError):
         raise _CTX.http_error(400, "the body is not JSON")
     if not isinstance(body, dict):

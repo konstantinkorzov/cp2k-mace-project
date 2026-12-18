@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
@@ -58,7 +59,24 @@ def main():
         live = subprocess.Popen(
             [sys.executable, "-c", "import time; time.sleep(30)", "cp2k"])
         real_alive = cp2k_run._cp2k_pid_alive
+
+        def wait_cmdline(pid, marker=b"cp2k", timeout=5.0):
+            """Wait for Popen's exec: until then /proc/<pid>/cmdline is the
+            parent's command line and the live check would race (audit
+            2026-12-19, A-11)."""
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                try:
+                    with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                        if marker in fh.read():
+                            return True
+                except OSError:
+                    return False
+                time.sleep(0.01)
+            return False
+
         try:
+            wait_cmdline(live.pid)
             check("the helper is seen as a CP2K process",
                   real_alive(live.pid))
             check("a dead PID is not alive",

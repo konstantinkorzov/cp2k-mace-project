@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from ..core import netpolicy
 from . import secure, selfinfo
 
 
@@ -59,9 +60,17 @@ class SecureClient:
         self._peers: dict[str, str] = {}
         self._http = transport or requests
 
+    @staticmethod
+    def _check_url(url: str) -> None:
+        """Refuse a URL that resolves to link-local/metadata (SSRF policy)."""
+        if not netpolicy.fetch_allowed(str(url)):
+            raise SecureError("address is not allowed for an outgoing request "
+                              "(link-local/metadata or unresolvable)")
+
     # ---------------------------------------------------------------- hello
     def peer_key(self, base: str, timeout: float | None = None) -> bytes:
         base = base.rstrip("/")
+        self._check_url(base + "/secure/hello")
         if base in self._peers:
             return bytes.fromhex(self._peers[base])
         # The caller's timeout, not a hard 10 s: otherwise polling an
@@ -103,6 +112,7 @@ class SecureClient:
     # ---------------------------------------------------------------- core
     def request(self, method: str, url: str, params=None, json_body=None,
                 body: bytes | None = None, timeout: int | None = None):
+        self._check_url(url)
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
         path = parts.path or "/"
@@ -163,6 +173,7 @@ class SecureClient:
         itself goes in the clear (it is not secret, integrity is checked by
         state_sha256), and the one-time ticket keeps the session out of URLs.
         """
+        self._check_url(url)
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
         ticket_r = self.request("POST", base + "/state-ticket", params=params)

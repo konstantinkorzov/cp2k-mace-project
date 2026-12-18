@@ -413,19 +413,39 @@ class TemplateService:
             return {"status": "busy",
                     "reason": "the master is finishing another result"}
         try:
-            out, prep = self._accept_begin(body, worker_id)
-        finally:
-            self._lock.release()
+            try:
+                out, prep = self._accept_begin(body, worker_id)
+            finally:
+                self._lock.release()
+        except (OverflowError, TypeError, ValueError, KeyError) as e:
+            log.event(f"[Templates] ! the result was rejected by a cheap check: "
+                      f"{type(e).__name__}: {e}",
+                      event="template.accept_internal", level="error")
+            return {"status": "rejected",
+                    "problems": [rc.problem(
+                        rc.TEMPLATE_SHAPE,
+                        f"result: {type(e).__name__}: {e}")],
+                    "code": rc.TEMPLATE_SHAPE}
         if out is not None:
             return out
         key = prep["key"]
         template = prep["template"]
         result = prep["result"]
         try:
-            multiplicity = self._multiplicity(int(template["n_atoms"]))
-            geom_problems, mine = templates_mod.result_geometry_problems(
-                template, result["geometry"], result["species"],
-                charge=self.charge, multiplicity=multiplicity)
+            try:
+                multiplicity = self._multiplicity(int(template["n_atoms"]))
+                geom_problems, mine = templates_mod.result_geometry_problems(
+                    template, result["geometry"], result["species"],
+                    charge=self.charge, multiplicity=multiplicity)
+            except (OverflowError, TypeError, ValueError, KeyError) as e:
+                with self._lock:
+                    self._preparing.discard(key)
+                return {"status": "rejected",
+                        "problems": [rc.problem(
+                            rc.BLOCK_GEOMETRY,
+                            f"result: geometry cannot be checked: "
+                            f"{type(e).__name__}: {e}")],
+                        "code": rc.BLOCK_GEOMETRY}
             if geom_problems:
                 with self._lock:
                     self._preparing.discard(key)

@@ -50,6 +50,12 @@ finding must carry evidence: file:line plus a reproducing command or script.
   tx `inputs`/`outputs` produce coded verdicts (not `OverflowError`/
   `AttributeError`/HTTP 500); `state_path` must be
   `blobs/<state_sha256>.wfn`; cluster `eps_scf` references match v30.2 (`1e-5`).
+  Second round: worker outgoing requests resolve addresses (`fetch_allowed`),
+  NAT64/IPv4-compatible embeds are blocked, NaN/Infinity JSON is rejected at
+  parse, huge/Infinity header/geometry/DFT values are coded problems,
+  `result_shape_problems` validates worker claims before CP2K, and pool worker
+  history survives losing `workers_history.json` via
+  `results/workers_bindings.json`.
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -57,8 +63,8 @@ finding must carry evidence: file:line plus a reproducing command or script.
   paths.
 - Baseline checks (snapshot; re-run and record the real numbers):
   `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
-  `test_zero_trust` 551 checks; `attack_suite` 32; `test_secure` 17;
-  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 52;
+  `test_zero_trust` 551 checks; `attack_suite` 57; `test_secure` 17;
+  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;

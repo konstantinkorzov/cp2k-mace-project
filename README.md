@@ -714,7 +714,9 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   payout address, 4 per IP, 16 new-key offers on the node; oldest evicted).
   History is trusted by the published address only for a wallet-proven payout;
   a pool claim is keyed by its node identity. Template blocks feed
-  `workers_history.json`, rebuilt from the chain if missing.
+  `workers_history.json`, rebuilt from the chain if missing; a pool node's
+  payout binding and count live in the sidecar `results/workers_bindings.json`,
+  so losing the main history file does not turn it into a new key.
 - **Fork choice** uses only **CP2K-verified work** `sum n_atoms³` above the
   common ancestor; a tie keeps the first-seen branch. A reorg deep pass checks
   the **last 30 branch blocks first (ascending)**, then older blocks at random,
@@ -909,8 +911,8 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 ```
 
 Expected on the current tree: `test_zero_trust.py` — 551/551,
-`attack_suite.py` — 32/32, `test_secure.py` — 17/17,
-`test_v301_service.py` — 52/52, `test_reorg_window.py` — 97/97,
+`attack_suite.py` — 57/57, `test_secure.py` — 17/17,
+`test_v301_service.py` — 54/54, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` clean.

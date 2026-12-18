@@ -536,14 +536,20 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
             # A foreign branch must start with the block whose hash the peer
             # advertised as its identity; prev_id is ZERO_HASH there.
             return {"ok": False, "reason": "block 1 is not the announced chain"}
-        problems = validate_header(
-            header, expected_seq=seq, expected_system=cfg.get("element"),
-            prev_time=prev_time, time_window=window, now_sec=now_sec)
-        if problems:
-            return {"ok": False, "reason": f"header {seq}: {problems[0]}",
-                    "problems": problems[:3]}
-        if block_id_of(header) != header.get("block_id"):
-            return {"ok": False, "reason": f"header {seq}: block_id does not match"}
+        try:
+            problems = validate_header(
+                header, expected_seq=seq, expected_system=cfg.get("element"),
+                prev_time=prev_time, time_window=window, now_sec=now_sec)
+            if problems:
+                return {"ok": False, "reason": f"header {seq}: {problems[0]}",
+                        "problems": problems[:3]}
+            if block_id_of(header) != header.get("block_id"):
+                return {"ok": False,
+                        "reason": f"header {seq}: block_id does not match"}
+        except Exception as e:  # noqa: BLE001 - a bad peer header is a verdict
+            return {"ok": False,
+                    "reason": f"header {seq}: {type(e).__name__}: {e}",
+                    "problems": [f"{type(e).__name__}: {e}"]}
         headers.append(_compact(header))
         created = parse_block_time(header.get("created_at"))
         if created is not None:

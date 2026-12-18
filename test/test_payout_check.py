@@ -72,7 +72,7 @@ def run(outputs, *, address=WORKER, tx_type="coinbase", status=200):
     body = block_zip(outputs, tx_type=tx_type)
     client.requests.get = lambda url, timeout=None: Resp(body, status)
     try:
-        return client._check_reward_in_chain("http://master:8000", 115,
+        return client._check_reward_in_chain("http://127.0.0.1:8000", 115,
                                              address, Log())
     finally:
         client.requests.get = saved

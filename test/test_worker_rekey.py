@@ -46,7 +46,7 @@ OLD_SEED = b"o" * 32
 NEW_SEED = b"n" * 32
 OLD_PUB = secure.transport_public(OLD_SEED).hex()
 NEW_PUB = secure.transport_public(NEW_SEED).hex()
-URL = "http://master.test:8000"
+URL = "http://127.0.0.1:8000"
 CLI = os.path.join(ROOT, "src", "worker", "worker-cli.py")
 
 

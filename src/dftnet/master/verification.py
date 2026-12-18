@@ -116,7 +116,11 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     if not payload.get("geometry"):
         return _fail(tr("no geometry in the payload"),
                     code=rc.GEOMETRY_MISMATCH)
-    coords = np.asarray(payload["geometry"], dtype=np.float64)
+    try:
+        coords = np.asarray(payload["geometry"], dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as e:
+        return _fail(f"geometry rejected: {e}",
+                     code=rc.GEOMETRY_MISMATCH)
     ok, reason = geometry.check_coords(
         coords, n_atoms, consensus.MIN_ATOM_DISTANCE_ANG)
     if not ok:

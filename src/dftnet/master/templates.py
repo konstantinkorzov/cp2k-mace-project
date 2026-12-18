@@ -22,7 +22,7 @@ from ..core import reasons as rc
 from ..protocol import consensus, fingerprint
 from ..protocol import geometry as draw
 from ..protocol import template as job
-from ..protocol.tx import SHA_RE
+from ..protocol.tx import SHA_RE, _is_finite_number
 
 # How often the first open size is offered against the next two: the master
 # policy, not consensus. Counts are per mille of a deterministic roll.
@@ -241,6 +241,39 @@ def result_shape_problems(result: dict) -> list[str]:
     if not isinstance(geometry, list) or not isinstance(species, list):
         problems.append(rc.problem(
             rc.TEMPLATE_SHAPE, "result: geometry and species must be lists"))
+    # Worker claims are log-only, but malformed JSON types must be refused
+    # BEFORE CP2K: a huge integer in energy_ev/e_isolated_atom otherwise
+    # crashed report_run after the expensive SCF run (audit 2026-12-19, A-2).
+    energy = result.get("energy_ev")
+    if energy is not None and not _is_finite_number(energy):
+        problems.append(rc.problem(
+            rc.TEMPLATE_SHAPE, "result: energy_ev is not a finite number"))
+    forces = result.get("forces_ev_ang")
+    if forces is not None:
+        if not isinstance(forces, list):
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE, "result: forces_ev_ang is not a list"))
+        else:
+            for idx, row in enumerate(forces):
+                if (not isinstance(row, list) or len(row) != 3
+                        or not all(_is_finite_number(x) for x in row)):
+                    problems.append(rc.problem(
+                        rc.TEMPLATE_SHAPE,
+                        f"result: forces of atom {idx} are not 3 finite numbers"))
+                    break
+    iso = result.get("e_isolated_atom")
+    if iso is not None:
+        if not isinstance(iso, dict) or not iso:
+            problems.append(rc.problem(
+                rc.TEMPLATE_SHAPE,
+                "result: e_isolated_atom is not a non-empty object"))
+        else:
+            for sym, value in iso.items():
+                if not isinstance(sym, str) or not _is_finite_number(value):
+                    problems.append(rc.problem(
+                        rc.TEMPLATE_SHAPE,
+                        f"result: e_isolated_atom[{sym!r}] is not a finite number"))
+                    break
     return problems
 
 
@@ -281,7 +314,7 @@ def result_geometry_problems(template: dict, geometry, species, *,
     try:
         mine = fingerprint.fingerprint_of(geometry, species,
                                           int(charge), int(multiplicity))
-    except (TypeError, ValueError, KeyError) as e:
+    except (TypeError, ValueError, KeyError, OverflowError) as e:
         return [rc.problem(rc.BLOCK_GEOMETRY,
                            f"result: no fingerprint: {e}")], None
     return [], mine

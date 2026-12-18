@@ -356,6 +356,11 @@ def history_path(cfg: dict) -> str:
     return os.path.join(cfg["results_root"], "workers_history.json")
 
 
+def bindings_path(cfg: dict) -> str:
+    """Durable pool-node -> payout bindings beside the history book (A-10)."""
+    return os.path.join(cfg["results_root"], "workers_bindings.json")
+
+
 class RegistrationProof:
     """One-time nonces for the proof-of-key on worker registration.
 
@@ -578,7 +583,8 @@ class History:
             addr = str(header.get("worker_address") or "")
             if addr and chain_mod.is_address(addr):
                 counts[addr] = counts.get(addr, 0) + 1
-        if not counts:
+        bindings = self._load_bindings()
+        if not counts and not bindings:
             return 0
         with self._lock:
             data = self._load()
@@ -589,6 +595,21 @@ class History:
                 if int(rec.get("accepted") or 0) < n:
                     data[key] = {"accepted": int(n),
                                  "last": rec.get("last") or now}
+                    changed = True
+            # A pool worker is keyed by node:<id>; the chain names only the
+            # payout address, so its accepted count comes from the durable
+            # sidecar (audit 2026-12-19, A-10).
+            for key, rec in bindings.items():
+                if not key.startswith("node:"):
+                    continue
+                want = int(rec.get("accepted") or 0)
+                if want <= 0:
+                    continue
+                old = data.get(key) or {}
+                if int(old.get("accepted") or 0) < want:
+                    data[key] = {"accepted": want,
+                                 "last": old.get("last") or rec.get("last")
+                                 or now}
                     changed = True
             if changed:
                 self._save(data)
@@ -602,7 +623,13 @@ class History:
             return False
         with self._lock:
             rec = self._load().get(key) or {}
-        return int(rec.get("accepted") or 0) >= self.min_accepted
+            accepted = int(rec.get("accepted") or 0)
+            # Migrate an existing pool record from before the sidecar existed:
+            # the next lost history file is then recoverable (A-10).
+            if accepted > 0 and key.startswith("node:"):
+                if key not in self._load_bindings():
+                    self._bind_node(key, worker_id, accepted, rec.get("last"))
+        return accepted >= self.min_accepted
 
     def note_accepted(self, worker_id: str) -> None:
         """+1 accepted job: the key moves to the full quota."""
@@ -622,6 +649,8 @@ class History:
                     if k != key:
                         data.pop(k, None)
             self._save(data)
+            if key.startswith("node:"):
+                self._bind_node(key, worker_id, rec["accepted"], rec["last"])
 
     def reset(self) -> None:
         """Forget the in-memory cache (tests; the file stays)."""
@@ -630,6 +659,57 @@ class History:
 
     def _path(self) -> str:
         return history_path(self.cfg)
+
+    def _bindings_path(self) -> str:
+        return bindings_path(self.cfg)
+
+    def _load_bindings(self) -> dict[str, dict]:
+        """Pool-node payout bindings; a broken sidecar is simply ignored."""
+        try:
+            with open(self._bindings_path(), "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): v for k, v in raw.items()
+                if isinstance(v, dict)
+                and str(v.get("address") or "")
+                and type(v.get("accepted")) is int}
+
+    def _save_bindings(self, data: dict[str, dict]) -> None:
+        """Atomic write of the binding sidecar (same durability as history)."""
+        path = self._bindings_path()
+        tmp = path + ".tmp"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, sort_keys=True)
+        durable.atomic_replace(tmp, path)
+
+    def _bind_node(self, key: str, worker_id: str, accepted: int,
+                   last: float | None) -> None:
+        """Remember the payout address of an accepted pool node.
+
+        A pool worker is keyed by `node:<id>`, while the chain only names
+        `worker_address`. After a lost workers_history.json the chain backfill
+        could not match it (audit 2026-12-19, A-10). The sidecar keeps the
+        node -> address binding and its count, so an established worker does
+        not fall back into the new-key pool. Call under `self._lock`.
+        """
+        reg = getattr(self.state, "registered_workers", None) or {}
+        rec = reg.get(str(worker_id)) if isinstance(reg, dict) else None
+        addr = str((rec or {}).get("pubkey_hash") or "")
+        if not addr:
+            return
+        try:
+            bindings = self._load_bindings()
+            bindings[str(key)] = {"address": addr,
+                                  "accepted": int(accepted or 0),
+                                  "last": last}
+            self._save_bindings(bindings)
+        except (OSError, ValueError, TypeError) as e:
+            log.event(f"[Master] ! worker binding is not saved: {e}",
+                      event="history.binding_failed", level="warn")
 
     def _stamp_now(self) -> tuple:
         path = self._path()

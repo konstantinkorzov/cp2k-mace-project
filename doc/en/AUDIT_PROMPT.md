@@ -191,9 +191,54 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 - **A-4 (docs/constants):** cluster `eps_scf` references and fallback constants
   match the v30.2 consensus (`1e-5`).
 
-`test/attack_suite.py` carries 9 regressions for these (total 32 checks). Do not
+`test/attack_suite.py` carries 9 regressions for these (first round). Do not
 reopen an A-item without a working counterexample; do look for bypasses around
 these fixes and for the same crash class in other verdict functions.
+
+### 2.2 Fixes from the 2026-12-19 second audit round (re-verify; regressions in `attack_suite`)
+
+- **A-1 (worker SSRF):** every outgoing worker request goes through
+  `netpolicy.fetch_allowed` (string + resolved address): gossip in
+  `worker/masters.py`, registration/heartbeat/outbox in `worker/client.py`
+  (`_CheckedRequests`) and `transport/client.py` (`SecureClient.request`,
+  `peer_key`, `upload_state`). A DNS name resolving to link-local/metadata must
+  not be learned or contacted.
+- **A-2 (huge worker claims):** `result_shape_problems` validates `energy_ev`,
+  `forces_ev_ang` and `e_isolated_atom` as finite numbers BEFORE CP2K;
+  `report_run`, `check_isolated_atoms`, `mean_iso`, `recompute_mismatch` use
+  `_finite_float`; `TemplateService.accept` and the template route turn
+  unexpected errors into coded 400 responses.
+- **A-3 (geometry huge integers):** `template_geometry_problems` in
+  `geometry_v301`/`geometry_v8`/`geometry_v9` rejects huge/non-finite
+  coordinates as `BLOCK_GEOMETRY`; `TemplateService.accept` catches unexpected
+  geometry errors as `BLOCK_GEOMETRY`.
+- **A-4 (`_check_txs`):** coinbase/transfer lists filter non-dict items before
+  `.get`; a non-object tx item is `TX_SHAPE`, not `AttributeError`.
+- **A-5 (Infinity in headers):** `validate_header` treats non-int composition
+  counts as `BLOCK_COMPOSITION` without arithmetic; `observe_peer_tip` catches
+  header failures as a verdict; peer header/snapshot JSON and template result
+  bodies use `parse_constant` to reject `NaN`/`Infinity`.
+- **A-6 (`_dft_problems`):** charge/multiplicity/isolated-atom arithmetic is
+  guarded (`_is_finite_number`/`_finite_float`); huge or infinite `dft.json`
+  values are `DFT_NUMBER`, not `OverflowError`.
+- **A-7 (`np.asarray`):** `verify_state_payload`, `check_coords` and
+  `_dft_problems` wrap coordinate conversion; a huge coordinate is
+  `GEOMETRY_MISMATCH`/`BLOCK_GEOMETRY`, not `OverflowError`.
+- **A-8 (NaN geometry):** a non-finite coordinate is `BLOCK_GEOMETRY` at the
+  template draw check (all three generators); JSON `NaN`/`Infinity` is rejected
+  at parse before it can poison a fingerprint.
+- **A-9 (NAT64/IPv4-compatible):** `netpolicy._address_blocked` unwraps
+  `64:ff9b::/96`, `64:ff9b:1::/48` and IPv4-compatible `::/96` addresses too
+  (alongside mapped/6to4/Teredo).
+- **A-10 (pool history):** an accepted pool worker's `node:<id> -> payout`
+  binding and count live in the durable sidecar `results/workers_bindings.json`;
+  losing `workers_history.json` no longer degrades an established pool worker
+  to the new-key pool.
+- **A-11 (test flake):** `test_shm_cleanup.py` waits for `/proc/<pid>/cmdline`
+  to contain the marker before checking the live process.
+
+`test/attack_suite.py` now has 57 checks (23 existing + 9 first-round + 25
+second-round regressions).
 
 ## 3. Where to look
 
@@ -219,10 +264,10 @@ these fixes and for the same crash class in other verdict functions.
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (32),
+- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (57),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (52), `test/test_v301_protocol.py` (53),
+  `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
   `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (27),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
@@ -260,17 +305,19 @@ these fixes and for the same crash class in other verdict functions.
 8. Admin API is loopback or token-authenticated; proxy headers are not trusted;
    transport off loopback is encrypted; `/submit-state` is ticket/loopback only;
    node transport keys are not derived from wallet seeds.
-9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4 and Teredo
-   tunnel addresses), blob, oversized body or unbounded recomputation; limits
+9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4, Teredo,
+   NAT64 and IPv4-compatible embedded IPv4 addresses), blob, oversized body or
+   unbounded recomputation; limits
    cover block, blob, state, archive, reorg, fork search, CP2K deadlines and
    queue caches.
 10. Chain identity is the genesis `block_id`; every transfer carries `forkid`;
     another genesis is another network.
 11. Malformed JSON/peer data never escapes a verdict function as an exception:
-    huge integers, non-object transaction items, non-string `txid` and bad
-    profile values produce coded problems (`TX_SHAPE`, `TX_TXID`,
-    `DFT_NUMBER`, `TEMPLATE_SHAPE`, ...), not HTTP 500 or a broken
-    deep-verification loop; the cost is bounded.
+    huge integers, non-object transaction items, non-string `txid`, `NaN`/
+    `Infinity` (JSON constants are rejected at parse) and bad profile values
+    produce coded problems (`TX_SHAPE`, `TX_TXID`, `DFT_NUMBER`,
+    `BLOCK_COMPOSITION`, `BLOCK_GEOMETRY`, `TEMPLATE_SHAPE`, ...), not HTTP 500
+    or a broken deep-verification loop; the cost is bounded.
 
 ## 5. What to check
 
@@ -471,8 +518,8 @@ ruff check src test
 ```
 
 Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 32, `test_secure` 17, `test_reorg_window` 97,
-`test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 52,
+`attack_suite` 57, `test_secure` 17, `test_reorg_window` 97,
+`test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,

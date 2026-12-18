@@ -516,6 +516,40 @@ def history_backfill_tests():
               and claim.has_history("legacy") is False
               and claim.has_history("proven") is True,
               (claim.key("pool"), claim.key("legacy"), claim.key("proven")))
+        # A pool worker (key node:<id>) must survive a lost history file:
+        # its binding to the payout address lives in the durable sidecar
+        # (audit 2026-12-19, A-10).
+        pool_dir = tempfile.mkdtemp(prefix="history_pool_")
+        try:
+            class _PoolState:
+                registered_workers = {
+                    "p1": {"pubkey_hash": "wP", "payout_proven": False,
+                           "node_id": "ab" * 32}}
+
+            class _PoolChain:
+                def list_blocks(self, _out):
+                    return [{"path": "/p1"}]
+
+                def read_header(self, _path):
+                    return {"worker_address": "wP"}
+
+                def is_address(self, addr):
+                    return addr == "wP"
+
+            ph = mworkers.History(cfg={"results_root": pool_dir},
+                                  state=_PoolState())
+            ph.note_accepted("p1")
+            check("a pool worker records history under its node key",
+                  ph.has_history("p1") and ph.key("p1") == "node:" + "ab" * 32,
+                  ph.key("p1"))
+            os.remove(os.path.join(pool_dir, "workers_history.json"))
+            restored = mworkers.History(cfg={"results_root": pool_dir},
+                                        state=_PoolState())
+            restored.backfill_from_chain(_PoolChain(), "/out")
+            check("pool history survives losing workers_history.json (A-10)",
+                  restored.has_history("p1"), restored.key("p1"))
+        finally:
+            shutil.rmtree(pool_dir, ignore_errors=True)
         # A valid but stale book (another record present, the worker's block is
         # only in the chain) is reconciled with the chain (audit B-6).
         with open(os.path.join(tmp, "workers_history.json"), "w",

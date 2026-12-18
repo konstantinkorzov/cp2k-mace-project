@@ -496,6 +496,264 @@ def test_audit_2026_12_19_fixes():
               False, f"{type(e).__name__}: {e}", attack=True)
 
 
+def test_audit_2026_12_19_round2():
+    """Regressions for the second 2026-12-19 audit: A-1..A-9."""
+    from dftnet.core import netpolicy
+    from dftnet.master import acceptance as acc
+    from dftnet.master import templates as mt
+    from dftnet.master.template_service import TemplateService
+    from dftnet.protocol import block as block_mod
+    from dftnet.protocol import geometry_v8, geometry_v9, geometry_v301
+    from dftnet.protocol import template as tpl
+    from dftnet.worker import client as wclient
+    from dftnet.worker import masters as wm
+
+    # A-9: NAT64 and IPv4-compatible forms embed link-local IPv4.
+    check("netpolicy: NAT64 metadata address is blocked",
+          netpolicy._address_blocked("64:ff9b::a9fe:a9fe"), attack=True)
+    check("netpolicy: local-use NAT64 metadata is blocked",
+          netpolicy._address_blocked("64:ff9b:1::a9fe:a9fe"), attack=True)
+    check("netpolicy: IPv4-compatible metadata is blocked",
+          netpolicy._address_blocked("::a9fe:a9fe"), attack=True)
+    check("netpolicy: IPv6 loopback is not a metadata address",
+          not netpolicy._address_blocked("::1"), attack=True)
+
+    # A-1: worker gossip must resolve the address before learning/contacting.
+    class _Resp:
+        def __init__(self, body, status=200):
+            self._b, self.status_code, self.text = body, status, str(body)
+
+        def json(self):
+            return self._b
+
+    class _Http:
+        def __init__(self):
+            self.calls = []
+
+        def get(self, url, params=None, timeout=None, **_kw):
+            self.calls.append(url)
+            if url.endswith("/chain/height"):
+                return _Resp({"height": 1})
+            if url.endswith("/get_masters"):
+                return _Resp({"masters": ["http://evil.example:8000"]})
+            return _Resp({})
+
+    class _Log:
+        def info(self, *_a):
+            pass
+
+        def warning(self, *_a):
+            pass
+
+        def debug(self, *_a):
+            pass
+
+    orig_fetch = netpolicy.fetch_allowed
+
+    def fake_fetch(url, resolver=None):
+        if "evil.example" in str(url):
+            return False
+        if "good.example" in str(url):
+            return True
+        return orig_fetch(url, resolver=resolver)
+
+    saved_checked = wm._SELF_CHECKED
+    try:
+        netpolicy.fetch_allowed = fake_fetch
+        wm._SELF_CHECKED = True
+        lst = ["http://good.example:8000"]
+        h = _Http()
+        wm.refresh_masters(lst, _Log(), h)
+        check("worker gossip: a DNS link-local master is not learned or contacted",
+              "http://evil.example:8000" not in lst
+              and not any("evil.example" in u for u in h.calls),
+              (lst, h.calls), attack=True)
+    finally:
+        netpolicy.fetch_allowed = orig_fetch
+        wm._SELF_CHECKED = saved_checked
+
+    try:
+        wclient._CHECKED_REQUESTS.get(
+            "http://[::ffff:169.254.169.254]/x", timeout=1)
+        refused = False
+    except ValueError:
+        refused = True
+    check("worker requests: a mapped metadata URL is refused before the call",
+          refused, attack=True)
+
+    # A-2: malformed claims are a shape problem before CP2K.
+    base_seed = b"\x22" * 32
+    addr = crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(base_seed),
+        pq.public_from_seed(pq.seed_from_ed25519(base_seed)))
+    BASE = "ab" * 32
+    t = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3, n_atoms=4,
+                          nonce=91, base_id=BASE, worker_address=addr)
+    result = {"template": t, "state_sha256": "ab" * 32,
+              "geometry": [[0.0, 0.0, 0.0]] * 4,
+              "species": ["Cu"] * 4}
+    bad_energy = dict(result, energy_ev=10 ** 400)
+    bad_iso = dict(result, e_isolated_atom={"Cu": 10 ** 400})
+    bad_forces = dict(result, forces_ev_ang=[[10 ** 400, 0.0, 0.0]] * 4)
+    check("result_shape: huge energy_ev is TEMPLATE_SHAPE",
+          rc.has_code(mt.result_shape_problems(bad_energy), rc.TEMPLATE_SHAPE),
+          attack=True)
+    check("result_shape: huge e_isolated_atom is TEMPLATE_SHAPE",
+          rc.has_code(mt.result_shape_problems(bad_iso), rc.TEMPLATE_SHAPE),
+          attack=True)
+    check("result_shape: huge forces are TEMPLATE_SHAPE",
+          rc.has_code(mt.result_shape_problems(bad_forces), rc.TEMPLATE_SHAPE),
+          attack=True)
+
+    head = {"nao": 5, "columns": 10, "size": 100}
+    res = {"energy_ev": -1.0, "scf": {"steps": 1}, "first_step": {}}
+    info = {"nao": 5, "n_occ": 10, "nelec": 10}
+    try:
+        acc.report_run(head, res, info, e_claim=10 ** 400, e_bind=None,
+                       tol_energy_ev=0.1, scf_limit=3)
+        check("report_run: a huge telemetry claim does not raise", True,
+              attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("report_run: a huge telemetry claim does not raise", False,
+              f"{type(e).__name__}: {e}", attack=True)
+    got, why = acc.check_isolated_atoms(
+        {"composition": {"Cu": 1}, "e_isolated_atom_by_element": {"Cu": -1.0}},
+        {"Cu": 10 ** 400}, tol=0.1)
+    check("check_isolated_atoms: huge value is a problem, not OverflowError",
+          got is None and why and "finite" in why, why, attack=True)
+    try:
+        acc.mean_iso({"Cu": 10 ** 400}, {"Cu": 1})
+        mean_ok = False
+    except ValueError:
+        mean_ok = True
+    except OverflowError:
+        mean_ok = False
+    check("mean_iso: huge value is refused without OverflowError", mean_ok,
+          attack=True)
+    probs, _ = acc.recompute_mismatch(
+        {"energy_ev": 10 ** 400},
+        {"energy_ev": 1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]],
+         "props": {"homo_lumo_gap_ev": 1.0, "magnetic_moment": 0.0}},
+        e_iso=-1.0, expected_n=1, tol_energy_ev=0.5, tol_prop={},
+        tol_force_ev_ang=0.1, e_iso_by_element={"Cu": -1.0},
+        composition={"Cu": 1})
+    check("recompute_mismatch: huge energy is a problem, not OverflowError",
+          bool(probs), probs[:1], attack=True)
+
+    # A-3 / A-8: every geometry generator rejects huge and NaN coordinates.
+    class _Queue:
+        fingerprints = lambda self: []  # noqa: E731
+
+    rules = {"counts": {}, "floor_n": 2, "formula_size": 1,
+             "allowed_bases": {BASE}, "known": [], "head_id": BASE,
+             "composition": {"Cu": 1}, "dim": 3}
+    svc = TemplateService(cfg={"element": "Cu"}, queue=_Queue(),
+                          rules=lambda: rules, verifier=lambda r: {"valid": True},
+                          assemble=lambda i: None, multiplicity_fn=lambda n: 1)
+    species7, points7 = geometry_v301.expected_template_geometry(t)
+    geo_bad = points7.tolist()
+    geo_bad[0][0] = 10 ** 400
+    body = {"template": t, "geometry": geo_bad, "species": species7,
+            "state_sha256": "ab" * 32, "energy_ev": -1.0}
+    out = svc.accept(body, "w")
+    check("TemplateService: a huge coordinate is rejected with BLOCK_GEOMETRY",
+          out.get("status") == "rejected"
+          and rc.has_code(out.get("problems") or [], rc.BLOCK_GEOMETRY),
+          out, attack=True)
+    for gv, mod in ((7, geometry_v301), (8, geometry_v8), (9, geometry_v9)):
+        tt = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                               n_atoms=4, nonce=91, base_id=BASE,
+                               worker_address=addr, geom_version=gv)
+        sp, pts = mod.expected_template_geometry(tt)
+        huge = pts.tolist()
+        huge[0][0] = 10 ** 400
+        nan = pts.tolist()
+        nan[0][0] = float("nan")
+        check(f"geometry v{gv}: a huge coordinate is BLOCK_GEOMETRY",
+              rc.has_code(mod.template_geometry_problems(tt, huge, sp),
+                          rc.BLOCK_GEOMETRY), attack=True)
+        check(f"geometry v{gv}: a NaN coordinate is BLOCK_GEOMETRY",
+              rc.has_code(mod.template_geometry_problems(tt, nan, sp),
+                          rc.BLOCK_GEOMETRY), attack=True)
+
+    # A-4: non-object tx items are a coded verdict.
+    try:
+        _, probs_tx = verify_mod_check_txs([42])
+        check("_check_txs: a non-object tx item is TX_SHAPE",
+              rc.has_code(probs_tx, rc.TX_SHAPE), probs_tx[:2], attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("_check_txs: a non-object tx item is TX_SHAPE", False,
+              f"{type(e).__name__}: {e}", attack=True)
+
+    # A-5: Infinity in composition is a coded header problem.
+    hdr = {"version": 30, "seq": 2, "system": "Cu", "n_atoms": 2, "dim": 3,
+           "composition": {"Cu": float("inf")},
+           "chemistry": {"Cu": {"basis": "DZVP-MOLOPT-SR-GTH",
+                                "potential": "GTH-PBE-q11", "valence": 11}},
+           "charge": 0, "multiplicity": 1, "atom_diameter": "2.560",
+           "prev_id": "ab" * 32, "created_at": "2026-12-18T00:00:00Z",
+           "state_sha256": "cd" * 32,
+           "state_path": "blobs/" + "cd" * 32 + ".wfn",
+           "cp2k_version": "x", "cp2k_build": "b",
+           "cp2k_params": dict(consensus.CP2K_PROFILE), "tx_root": "ef" * 32,
+           "utxo_root": "ef" * 32, "nonce": 1, "dft_sha256": "aa" * 32,
+           "geom_version": 8, "block_id": "bb" * 32,
+           "template_hash": "cc" * 32, "base": "dd" * 32,
+           "worker_address": addr}
+    try:
+        hp = block_mod.validate_header(hdr)
+        check("validate_header: Infinity in composition is BLOCK_COMPOSITION",
+              rc.has_code(hp, rc.BLOCK_COMPOSITION), hp[:2], attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("validate_header: Infinity in composition is BLOCK_COMPOSITION",
+              False, f"{type(e).__name__}: {e}", attack=True)
+
+    # A-6: dft.json huge/Infinity values are DFT_NUMBER problems.
+    dft = {"seq": 3, "e_isolated_atom": {"Cu": 10 ** 400},
+           "energy_ev": 1.0, "forces_ev_ang": [[0.0, 0.0, 0.0]],
+           "geometry": [[0.0, 0.0, 0.0]], "species": ["Cu"]}
+    dh = {"seq": 3, "n_atoms": 1, "composition": {"Cu": 1},
+          "atom_diameter": "2.560"}
+    try:
+        dp = verify_mod_dft_problems(dh, dft)
+        check("_dft_problems: a huge isolated-atom value is DFT_NUMBER",
+              rc.has_code(dp, rc.DFT_NUMBER), dp[:2], attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("_dft_problems: a huge isolated-atom value is DFT_NUMBER", False,
+              f"{type(e).__name__}: {e}", attack=True)
+    dft_inf = dict(dft, e_isolated_atom=None, charge=float("inf"))
+    try:
+        dp2 = verify_mod_dft_problems(dict(dh, charge=0), dft_inf)
+        check("_dft_problems: Infinity charge is a coded problem",
+              bool(dp2), dp2[:2], attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("_dft_problems: Infinity charge is a coded problem", False,
+              f"{type(e).__name__}: {e}", attack=True)
+
+    # A-7: raw huge coordinates are refused by check_coords.
+    try:
+        ok_c, why_c = geometry_v301.check_coords(
+            [[10 ** 400, 0.0, 0.0], [1.0, 2.0, 3.0]], 2, 0.6)
+        check("check_coords: a huge raw coordinate is refused, not OverflowError",
+              ok_c is False, why_c, attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("check_coords: a huge raw coordinate is refused, not OverflowError",
+              False, f"{type(e).__name__}: {e}", attack=True)
+
+
+def verify_mod_check_txs(txs, retries=0):
+    """Import shim: _check_txs lives in chain.verify."""
+    from importlib import import_module
+    return import_module("dftnet.chain.verify")._check_txs(txs, {}, "t")
+
+
+def verify_mod_dft_problems(header, dft, retries=0):
+    """Import shim: _dft_problems lives in chain.verify."""
+    from importlib import import_module
+    v = import_module("dftnet.chain.verify")
+    return v._dft_problems(header, dft, deep=False)
+
+
 def main_run():
     print("=" * 66)
     print("PROTOCOL STRESS TESTS (attacks on blocks/transactions, v30.1)")
@@ -516,6 +774,7 @@ def main_run():
     test_worker_registration_nonce()
     test_admin_api_without_token()
     test_audit_2026_12_19_fixes()
+    test_audit_2026_12_19_round2()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

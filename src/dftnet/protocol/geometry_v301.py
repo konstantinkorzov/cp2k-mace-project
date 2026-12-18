@@ -735,13 +735,37 @@ def template_geometry_problems(template: dict, geometry, species,
                 f"{len(want_points)}")]
         worst = 0.0
         for got_point, want_point in zip(got, want_points):
+            try:
+                point_ok = len(got_point) == len(want_point)
+            except TypeError:
+                point_ok = False
+            if not point_ok:
+                return [rc.problem(
+                    rc.BLOCK_GEOMETRY,
+                    "template: every coordinate must be 3 numbers")]
             for got_value, want_value in zip(got_point, want_point):
-                worst = max(worst, abs(float(got_value) - float(want_value)))
-        if worst > float(tol):
+                try:
+                    gv = float(got_value)
+                    wv = float(want_value)
+                except (TypeError, ValueError, OverflowError):
+                    return [rc.problem(
+                        rc.BLOCK_GEOMETRY,
+                        "template: coordinate is not a number")]
+                if not (math.isfinite(gv) and math.isfinite(wv)):
+                    return [rc.problem(
+                        rc.BLOCK_GEOMETRY,
+                        "template: non-finite coordinate")]
+                delta = abs(gv - wv)
+                if not math.isfinite(delta):
+                    return [rc.problem(
+                        rc.BLOCK_GEOMETRY,
+                        "template: non-finite coordinate")]
+                worst = max(worst, delta)
+        if not math.isfinite(worst) or worst > float(tol):
             return [rc.problem(
                 rc.BLOCK_GEOMETRY,
                 f"template: the geometry is not its draw (off by {worst:.3g} A)")]
-    except (TypeError, ValueError, KeyError) as e:
+    except (TypeError, ValueError, KeyError, OverflowError) as e:
         return [rc.problem(rc.BLOCK_GEOMETRY,
                            f"template: the structure cannot be drawn: {e}")]
     return []
@@ -806,7 +830,10 @@ def check_coords(coords, n_atoms: int, min_distance: float) -> tuple[bool, str]:
     Blockwise distance minimum: an N x N x 3 matrix for n=10^4 is gigabytes,
     while only the minimum is needed (memory O(block^2), time O(N^2)).
     """
-    arr = np.asarray(coords, dtype=float)
+    try:
+        arr = np.asarray(coords, dtype=float)
+    except (TypeError, ValueError, OverflowError):
+        return False, "non-numeric coordinates"
     if arr.ndim != 2 or arr.shape[1] != 3:
         return False, f"geometry shape {arr.shape}"
     if arr.shape[0] != int(n_atoms):

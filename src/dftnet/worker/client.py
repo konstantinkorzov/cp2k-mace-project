@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 import requests
 
+from ..core import netpolicy
 from ..protocol import crypto
 from ..protocol.tx import policy_addresses, policy_pays_alone
 
@@ -36,9 +37,38 @@ PAYOUT_SIGNER: Callable[[bytes], bytes] | None = None
 SIGN_PREFIX = b"cp2k-mace-register:"
 
 
+class _CheckedRequests:
+    """`requests` with the outgoing SSRF policy before every call.
+
+    Worker-side twin of `peer_http.get/post`: an address that came from a
+    foreign master (gossip or a configuration that was handed in) may resolve
+    to link-local/metadata. The string check alone is not enough - the
+    resolved address is checked too (audit 2026-12-19, A-1).
+    """
+
+    @staticmethod
+    def _check(url) -> None:
+        if not netpolicy.fetch_allowed(str(url)):
+            raise ValueError("address is not allowed for an outgoing request "
+                             "(link-local/metadata or unresolvable)")
+
+    def get(self, url, **kw):
+        """GET with the SSRF policy checked first."""
+        self._check(url)
+        return requests.get(url, **kw)
+
+    def post(self, url, **kw):
+        """POST with the SSRF policy checked first."""
+        self._check(url)
+        return requests.post(url, **kw)
+
+
+_CHECKED_REQUESTS = _CheckedRequests()
+
+
 def _http():
     """Client for master requests: encrypted when configured."""
-    return CLIENT if CLIENT is not None else requests
+    return CLIENT if CLIENT is not None else _CHECKED_REQUESTS
 
 
 HEARTBEAT_SEC = 30       # how often to tell the master "I am alive" (also during a run)
@@ -65,7 +95,7 @@ def _upload_state(base_url: str, session: str, worker_id: str,
                      "struct_id": struct_id},
                     f, timeout=timeout)
             else:
-                r = requests.post(
+                r = _CHECKED_REQUESTS.post(
                     base_url + "/submit-state",
                     params={"worker_id": worker_id, "session": session,
                             "struct_id": struct_id},
@@ -199,7 +229,8 @@ def _check_reward_in_chain(url: str, height, address: str, logger):
         # Public chain data goes in the CLEAR: the secure client speaks JSON
         # envelopes and cannot carry the zip (it read a JSON error instead of
         # the block - "File is not a zip file"). Integrity is the block hash.
-        r = requests.get(f"{url}/chain/block/{int(height)}", timeout=30)
+        r = _CHECKED_REQUESTS.get(f"{url}/chain/block/{int(height)}",
+                                  timeout=30)
         if r.status_code != 200:
             return None
         import io as _io

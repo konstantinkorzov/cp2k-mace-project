@@ -69,6 +69,8 @@ def _is_self(url: str, http) -> bool:
     own = selfinfo.identity()
     if not own:
         return False
+    if not netpolicy.fetch_allowed(url):
+        return False
     try:
         r = http.get(url.rstrip("/") + "/secure/hello", timeout=5)
         payload = r.json() if r.status_code == 200 else {}
@@ -113,6 +115,8 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     now = time.time()
 
     def ping(url):
+        if not netpolicy.fetch_allowed(url):
+            return url, False
         try:
             r = http.get(url.rstrip("/") + "/chain/height", timeout=5)
             ok = r.status_code == 200
@@ -141,6 +145,8 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         sources = alive or list(masters)[:2]
         for src in sources:
             urls = []
+            if not netpolicy.fetch_allowed(src):
+                continue
             try:
                 r = http.get(src.rstrip("/") + "/get_masters", timeout=5,
                                 params={"limit": GOSSIP_PER_MASTER})
@@ -156,7 +162,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
                 if (not u or u in masters or u in added
                         or len(masters) + len(added) >= MAX_MASTERS):
                     continue
-                if not netpolicy.url_allowed(u):
+                if not netpolicy.fetch_allowed(u):
                     logger.warning(f"Rejected master address from gossip: {u!r}")
                     continue
                 if _is_self(u, http):
@@ -180,6 +186,9 @@ def discover_peers(masters: list[str], logger, http=None) -> list[str]:
     http = requests if http is None else http
     added: list[str] = []
     for url in list(masters):
+        if not netpolicy.fetch_allowed(url):
+            logger.warning(f"Rejected master address from gossip: {url!r}")
+            continue
         try:
             r = http.get(url.rstrip("/") + "/peers", timeout=5)
             if r.status_code != 200:
@@ -193,7 +202,7 @@ def discover_peers(masters: list[str], logger, http=None) -> list[str]:
                     continue
                 # The address came from a foreign node and the request is made by us:
                 # non-http(s) schemes and link-local/metadata are rejected (audit 8, M4).
-                if not netpolicy.url_allowed(u):
+                if not netpolicy.fetch_allowed(u):
                     logger.warning(f"Rejected master address from gossip: {u!r}")
                     continue
                 masters.append(u)

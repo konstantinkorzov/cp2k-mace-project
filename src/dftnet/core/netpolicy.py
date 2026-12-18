@@ -27,6 +27,15 @@ _BLOCKED_NETS = (
     ipaddress.ip_network("fd00:ec2::254/128"),   # AWS metadata over IPv6
 )
 
+# IPv6 forms that carry an IPv4 address in their low 32 bits: NAT64
+# well-known/local prefixes and the deprecated IPv4-compatible ::/96
+# (audit 2026-12-19, A-9). :: and ::1 are not IPv4 addresses.
+_EMBEDDED_IPV4_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("::/96"),
+)
+
 # A peer address is compared, logged and written to peers.json / peers_candidates
 # .json, and it arrives from a foreign node (worker gossip, /get_masters): an
 # unbounded one is a file-filling and CPU weapon - the JSON body allows megabytes,
@@ -82,6 +91,11 @@ def _address_blocked(text) -> bool:
     teredo = getattr(addr, "teredo", None)
     if teredo is not None:
         candidates.extend(teredo)
+    if isinstance(addr, ipaddress.IPv6Address) and int(addr) not in (0, 1):
+        for net in _EMBEDDED_IPV4_NETS:
+            if addr in net:
+                candidates.append(ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF))
+                break
     return any(c in net for c in candidates for net in _BLOCKED_NETS)
 
 

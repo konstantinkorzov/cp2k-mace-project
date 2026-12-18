@@ -191,9 +191,54 @@ repro (файл:строка плюс команда или скрипт).
 - **A-4 (доки/константы):** упоминания кластерного `eps_scf` и fallback-константы
   соответствуют консенсусу v30.2 (`1e-5`).
 
-В `test/attack_suite.py` на них 9 регрессий (всего 32 проверки). Не открывайте
+В `test/attack_suite.py` на них 9 регрессий (первый раунд). Не открывайте
 пункт A заново без работающего контрпримера; ищите обходы вокруг этих
 исправлений и тот же класс падений в других вердикт-функциях.
+
+### 2.2 Исправления второго аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
+
+- **A-1 (SSRF воркера):** каждый исходящий запрос воркера проходит
+  `netpolicy.fetch_allowed` (строка + разрешённый адрес): gossip в
+  `worker/masters.py`, регистрация/heartbeat/outbox в `worker/client.py`
+  (`_CheckedRequests`) и `transport/client.py` (`SecureClient.request`,
+  `peer_key`, `upload_state`). DNS-имя, ведущее на link-local/metadata, не
+  должно изучаться и получать запросы.
+- **A-2 (огромные заявки воркера):** `result_shape_problems` проверяет
+  `energy_ev`, `forces_ev_ang` и `e_isolated_atom` на конечные числа ДО CP2K;
+  `report_run`, `check_isolated_atoms`, `mean_iso`, `recompute_mismatch`
+  используют `_finite_float`; `TemplateService.accept` и маршрут шаблона
+  превращают неожиданные ошибки в кодированные 400.
+- **A-3 (огромные целые в геометрии):** `template_geometry_problems` в
+  `geometry_v301`/`geometry_v8`/`geometry_v9` отвергает огромные/нефинитные
+  координаты как `BLOCK_GEOMETRY`; `TemplateService.accept` ловит неожиданные
+  ошибки геометрии как `BLOCK_GEOMETRY`.
+- **A-4 (`_check_txs`):** списки coinbase/transfer отфильтровывают не-dict
+  элементы до `.get`; не-объект в tx — `TX_SHAPE`, а не `AttributeError`.
+- **A-5 (Infinity в заголовках):** `validate_header` считает нецелые counts
+  композиции `BLOCK_COMPOSITION` без арифметики; `observe_peer_tip` ловит
+  сбои заголовка как вердикт; JSON заголовков/снимков пиров и тела результата
+  используют `parse_constant` для отказа от `NaN`/`Infinity`.
+- **A-6 (`_dft_problems`):** арифметика charge/multiplicity/e_isolated_atom
+  защищена (`_is_finite_number`/`_finite_float`); огромные/бесконечные значения
+  `dft.json` дают `DFT_NUMBER`, а не `OverflowError`.
+- **A-7 (`np.asarray`):** `verify_state_payload`, `check_coords` и
+  `_dft_problems` оборачивают преобразование координат; огромная координата —
+  `GEOMETRY_MISMATCH`/`BLOCK_GEOMETRY`, а не `OverflowError`.
+- **A-8 (NaN-геометрия):** нефинитная координата — `BLOCK_GEOMETRY` уже на
+  проверке отрисовки шаблона (все три генератора); JSON `NaN`/`Infinity`
+  отвергается при разборе до отравления fingerprint.
+- **A-9 (NAT64/IPv4-compatible):** `netpolicy._address_blocked` разворачивает и
+  `64:ff9b::/96`, `64:ff9b:1::/48`, и IPv4-compatible `::/96` (вместе с
+  mapped/6to4/Teredo).
+- **A-10 (история pool-воркера):** привязка `node:<id> -> payout` и счётчик
+  принятого pool-воркера лежат в durable сайдкаре `results/workers_bindings.json`;
+  потеря `workers_history.json` больше не превращает проверенного pool-воркера
+  в новый ключ.
+- **A-11 (флейк теста):** `test_shm_cleanup.py` ждёт маркер в
+  `/proc/<pid>/cmdline` перед проверкой живого процесса.
+
+В `test/attack_suite.py` теперь 57 проверок (23 исходных + 9 первого раунда +
+25 регрессий второго раунда).
 
 ## 3. Где смотреть
 
@@ -219,10 +264,10 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (32),
+- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (57),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (52), `test/test_v301_protocol.py` (53),
+  `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
   `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (27),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
@@ -259,17 +304,19 @@ repro (файл:строка плюс команда или скрипт).
 8. Admin API только loopback или по токену; proxy-заголовкам не верим; транспорт
    вне loopback шифрован; `/submit-state` только по тикету/loopback; транспортный
    ключ узла не выводится из seed кошелька.
-9. Пир не может заставить произвольный URL (включая IPv4-mapped, 6to4 и
-   Teredo-туннельные адреса), блоб, огромное тело или неограниченный пересчёт;
+9. Пир не может заставить произвольный URL (включая IPv4-mapped, 6to4,
+   Teredo, NAT64 и IPv4-compatible встроенные IPv4-адреса), блоб, огромное тело
+   или неограниченный пересчёт;
    лимиты покрывают блок, блоб, состояние, архив, реорг, поиск веток, дедлайны
    CP2K и кэши очередей.
 10. Идентичность цепи — `block_id` genesis; каждая транзакция несёт `forkid`;
     другой genesis — другая сеть.
 11. Мусорный JSON/пирские данные не вылетают из вердикт-функции исключением:
-    огромные целые, не-объекты в транзакции, нестроковый `txid` и плохие
-    значения профиля дают кодированные проблемы (`TX_SHAPE`, `TX_TXID`,
-    `DFT_NUMBER`, `TEMPLATE_SHAPE`, ...), а не HTTP 500 и не обрыв глубокой
-    проверки; стоимость ограничена.
+    огромные целые, не-объекты в транзакции, нестроковый `txid`, `NaN`/
+    `Infinity` (JSON-константы отвергаются при разборе) и плохие значения
+    профиля дают кодированные проблемы (`TX_SHAPE`, `TX_TXID`, `DFT_NUMBER`,
+    `BLOCK_COMPOSITION`, `BLOCK_GEOMETRY`, `TEMPLATE_SHAPE`, ...), а не HTTP 500
+    и не обрыв глубокой проверки; стоимость ограничена.
 
 ## 5. Что проверять
 
@@ -485,8 +532,8 @@ ruff check src test
 ```
 
 Снимок на момент написания (2026-12-19): `test_zero_trust` 551 проверка,
-`attack_suite` 32, `test_secure` 17, `test_reorg_window` 97,
-`test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 52,
+`attack_suite` 57, `test_secure` 17, `test_reorg_window` 97,
+`test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,

@@ -51,15 +51,20 @@
   JSON и не-объектные `inputs`/`outputs` дают кодированные вердикты (а не
   `OverflowError`/`AttributeError`/HTTP 500); `state_path` должен быть
   `blobs/<state_sha256>.wfn`; упоминания кластерного `eps_scf` соответствуют
-  v30.2 (`1e-5`).
+  v30.2 (`1e-5`). Второй раунд: исходящие запросы воркера разрешают адреса
+  (`fetch_allowed`), NAT64/IPv4-compatible встраивания блокируются, NaN/Infinity
+  в JSON отвергаются при разборе, огромные/бесконечные значения в заголовках/
+  геометрии/dft.json дают кодированные проблемы, `result_shape_problems`
+  проверяет заявки воркера до CP2K, а история pool-воркера переживает потерю
+  `workers_history.json` через `results/workers_bindings.json`.
 - История принятий воркеров хранится в `results/workers_history.json`, пишется
   шаблонными блоками и восстанавливается из заголовков цепи, если файл пропал.
 - Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
   the unit cell`, код выхода 0) отвергаются в путях воркера/мастера/пиров.
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
-  `test_zero_trust` 551 проверка; `attack_suite` 32; `test_secure` 17;
-  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 52;
+  `test_zero_trust` 551 проверка; `attack_suite` 57; `test_secure` 17;
+  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;

@@ -112,12 +112,14 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
     chain context" - a values-only call from a test or a tool.
     """
     problems = []
-    coinbases = [t for t in txs if t.get("type") == "coinbase"]
+    coinbases = [t for t in txs
+                 if isinstance(t, dict) and t.get("type") == "coinbase"]
     if len(coinbases) != 1:
         problems.append(rc.problem(
             rc.BLOCK_COINBASE,
             f"{label}: {len(coinbases)} coinbase transactions, 1 expected"))
-    transfers = [t for t in txs if t.get("type") != "coinbase"]
+    transfers = [t for t in txs
+                 if not (isinstance(t, dict) and t.get("type") == "coinbase")]
     if len(transfers) > MAX_TXS_PER_BLOCK:
         problems.append(rc.problem(
             rc.BLOCK_TX_COUNT,
@@ -317,7 +319,7 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     problems: list[str] = []
     try:
         n_atoms = int(header.get("n_atoms", -1))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         n_atoms = -1
     geom = dft.get("geometry")
     forces = dft.get("forces_ev_ang")
@@ -336,9 +338,11 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
     # consensus numbers (audit 19, L-09).
     for key in ("charge", "multiplicity"):
         if key in dft and dft.get(key) is not None:
+            val = dft.get(key)
             try:
-                same = int(dft[key]) == int(header.get(key))
-            except (TypeError, ValueError):
+                same = (_is_finite_number(val)
+                        and int(val) == int(header.get(key)))
+            except (TypeError, ValueError, OverflowError):
                 same = False
             if not same:
                 problems.append(rc.problem(
@@ -366,11 +370,15 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
         elif isinstance(iso, dict) and isinstance(comp, dict) and comp:
             total = sum(int(v) for v in comp.values()
                         if type(v) is int and v > 0) or 1
-            try:
-                mean = sum(float(iso[s]) * int(comp[s]) for s in comp) / total
-            except (TypeError, ValueError):
-                mean = None
-            if mean is not None:
+            mean = None
+            if (all(type(comp[s]) is int and comp[s] > 0 for s in comp)
+                    and all(_is_finite_number(iso.get(s)) for s in comp)):
+                try:
+                    mean = sum(float(iso[s]) * int(comp[s])
+                               for s in comp) / total
+                except (TypeError, ValueError, OverflowError, KeyError):
+                    mean = None
+            if mean is not None and _is_finite_number(mean):
                 saved = dft.get("e_isolated_atom_ev")
                 if (isinstance(saved, (int, float))
                         and _is_finite_number(saved)

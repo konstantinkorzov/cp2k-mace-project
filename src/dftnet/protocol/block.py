@@ -388,9 +388,13 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         total = 0
         for sym, cnt in comp.items():
             if not isinstance(sym, str) or not SYMBOL_RE.match(sym):
-                problems.append(f"composition: {sym!r} is not a chemical symbol")
+                problems.append(rc.problem(
+                    rc.BLOCK_COMPOSITION,
+                    f"composition: {sym!r} is not a chemical symbol"))
             if type(cnt) is not int or cnt < 1:
-                problems.append(f"composition: {sym} count is not an integer >= 1")
+                problems.append(rc.problem(
+                    rc.BLOCK_COMPOSITION,
+                    f"composition: {sym} count is not an integer >= 1"))
             else:
                 total += cnt
         if type(n_atoms) is int and total:
@@ -424,16 +428,24 @@ def validate_header(header: dict, *, expected_seq: int | None = None,
         total_e = None
         unit_valence = None
         formula = None
-        if (isinstance(comp, dict) and comp and isinstance(chem, dict)
-                and chem and type(charge) is int and type(n_atoms) is int):
+        if (isinstance(comp, dict) and comp
+                and all(type(c) is int and c > 0 for c in comp.values())
+                and isinstance(chem, dict) and chem
+                and type(charge) is int and type(n_atoms) is int
+                and 1 <= n_atoms <= consensus.MAX_N_ATOMS):
             try:
                 formula = sum(int(c) for c in comp.values())
                 if formula <= 0 or n_atoms % formula:
                     raise ValueError
+                if not all(isinstance(chem.get(sym), dict)
+                           and type(chem[sym].get("valence")) is int
+                           for sym in comp):
+                    raise TypeError("bad valence")
                 unit_valence = sum(int(chem[sym]["valence"]) * int(cnt)
                                    for sym, cnt in comp.items())
                 total_e = unit_valence * n_atoms // formula - charge
-            except (KeyError, TypeError, ValueError, ZeroDivisionError):
+            except (KeyError, TypeError, ValueError, ZeroDivisionError,
+                    OverflowError, AttributeError):
                 total_e = None
         if total_e is not None and total_e >= 0:
             max_mult = total_e + 1
