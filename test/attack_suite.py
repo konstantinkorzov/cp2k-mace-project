@@ -951,6 +951,252 @@ def test_audit_2026_12_19_round3():
         socket.getaddrinfo = orig_gai
 
 
+def test_audit_2026_12_19_round4():
+    """Regressions for the fourth 2026-12-19 audit: F-1..F-7."""
+    import base64
+    import tempfile
+    import threading
+    import time
+
+    from dftnet.master import acceptance as acc
+    from dftnet.master import blobs, peerloop
+    from dftnet.master import branch_backup as bb
+    from dftnet.master import frames as frames_mod
+    from dftnet.master import lazy_verify as lv
+    from dftnet.master import templates as mt
+    from dftnet.master.template_service import TemplateService
+    from dftnet.protocol import fingerprint as fp_mod
+    from dftnet.protocol import template as tpl
+    from dftnet.transport import secure
+    from dftnet.worker import cp2k as cp2k_runner
+
+    seed = b"\x22" * 32
+    addr = crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+    BASE = "ab" * 32
+
+    # F-1: task_cfg must not let config.json multiplicity=0 overwrite the rule.
+    fe_comp = {"Fe": 1}
+    fe_cfg = {"element": "Fe", "composition": fe_comp,
+              "chemistry": cp2k_runner.chemistry_for(fe_comp),
+              "charge": 0, "multiplicity": 0, "formula_size": 1,
+              "potential": "x"}
+    fe_svc = TemplateService(
+        cfg=fe_cfg, queue=mt.ResultQueue(), rules=lambda: {},
+        verifier=lambda r: {"valid": True}, assemble=lambda i: None, charge=0,
+        multiplicity_fn=lambda n: acc.effective_multiplicity(n, fe_cfg))
+    check("F-1: Fe3 task_cfg multiplicity is 13 with config multiplicity 0",
+          fe_svc.task_cfg(3).get("multiplicity") == 13,
+          fe_svc.task_cfg(3).get("multiplicity"), attack=True)
+    cuo_comp = {"Cu": 1, "O": 1}
+    cuo_cfg = {"element": "CuO", "composition": cuo_comp,
+               "chemistry": cp2k_runner.chemistry_for(cuo_comp),
+               "charge": 0, "multiplicity": 0, "formula_size": 2,
+               "potential": "x"}
+    cuo_svc = TemplateService(
+        cfg=cuo_cfg, queue=mt.ResultQueue(), rules=lambda: {},
+        verifier=lambda r: {"valid": True}, assemble=lambda i: None, charge=0,
+        multiplicity_fn=lambda n: acc.effective_multiplicity(n, cuo_cfg))
+    check("F-1: CuO n=4 task_cfg multiplicity is 3 with config multiplicity 0",
+          cuo_svc.task_cfg(4).get("multiplicity") == 3,
+          cuo_svc.task_cfg(4).get("multiplicity"), attack=True)
+    rules = {"counts": {}, "floor_n": 3, "formula_size": 1,
+             "allowed_bases": {BASE}, "known": [], "head_id": BASE,
+             "composition": fe_comp, "dim": 3}
+    offer_svc = TemplateService(
+        cfg=fe_cfg, queue=mt.ResultQueue(), rules=lambda: rules,
+        verifier=lambda r: {"valid": True}, assemble=lambda i: None, charge=0,
+        multiplicity_fn=lambda n: acc.effective_multiplicity(n, fe_cfg))
+    offer = offer_svc.issue(addr, roll=0)
+    check("F-1: an issued Fe template carries consensus multiplicity 13",
+          offer.get("status") == "ok"
+          and offer.get("cfg", {}).get("multiplicity") == 13,
+          offer.get("cfg", {}).get("multiplicity"), attack=True)
+
+    # F-2: peer recompute uses the header spin state/charge/composition/chemistry.
+    captured = {}
+
+    class _FakeChain:
+        @staticmethod
+        def materialize_blob(element_dir, rel, dst, max_bytes=None):
+            with open(dst, "wb") as f:
+                f.write(b"wfn")
+            return dst
+
+    def _capture(coords, raw, run_cfg):
+        captured.update(run_cfg)
+        return {"valid": True}
+
+    header = {"cp2k_params": dict(consensus.CP2K_PROFILE),
+              "state_path": "blobs/" + "ab" * 32 + ".wfn",
+              "multiplicity": 13, "charge": 2,
+              "composition": fe_comp,
+              "chemistry": cp2k_runner.chemistry_for(fe_comp)}
+    acc.peer_recompute(
+        fe_cfg, _FakeChain,
+        {"geometry": [[0, 0, 0]] * 3, "species": ["Fe"] * 3},
+        header, element_dir="/tmp", expected_n=3, verify=_capture)
+    check("F-2: peer recompute carries header multiplicity/charge/composition",
+          captured.get("multiplicity") == 13 and captured.get("charge") == 2
+          and captured.get("composition") == fe_comp,
+          {k: captured.get(k) for k in ("multiplicity", "charge", "composition")},
+          attack=True)
+
+    # F-3: ReplayGuard: an attacker key cannot evict another sender's nonce.
+    guard = secure.ReplayGuard(max_entries=3)
+    ts = int(time.time())
+
+    def _nonce(i):
+        return base64.b64encode(i.to_bytes(12, "big")).decode()
+
+    check("F-3: victim's first envelope is accepted",
+          guard.check("b" * 64, _nonce(1), ts) is None)
+    for i in range(10, 20):
+        guard.check("a" * 64, _nonce(i), ts)
+    check("F-3: attacker flood does not reopen a victim replay",
+          guard.check("b" * 64, _nonce(1), ts) == "envelope: replay", attack=True)
+    # A full global cache refuses a new sender rather than evicting a live one.
+    guard2 = secure.ReplayGuard(max_entries=2, max_per_sender=1)
+    guard2.check("b" * 64, _nonce(1), ts)
+    guard2.check("a" * 64, _nonce(2), ts)
+    check("F-3: a full global replay cache refuses new senders",
+          guard2.check("c" * 64, _nonce(3), ts) == "envelope: replay cache is full",
+          attack=True)
+
+    # F-4: pump re-checks a queued item with its stored fingerprint, no redraw.
+    t8 = tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                           n_atoms=4, nonce=71, base_id=BASE,
+                           worker_address=addr, geom_version=8)
+    sp8, pts8 = draw.expected_template_geometry(t8)
+    fp8 = fp_mod.fingerprint_of(pts8.tolist(), sp8, 0, 1)
+    rules4 = {"counts": {}, "floor_n": 2, "formula_size": 1,
+              "allowed_bases": {BASE}, "head_id": BASE, "known": [],
+              "composition": {"Cu": 1}, "dim": 3}
+    svc4 = TemplateService(cfg={"element": "Cu", "composition": {"Cu": 1}},
+                           queue=mt.ResultQueue(), rules=lambda: rules4,
+                           verifier=lambda r: {"valid": True},
+                           assemble=lambda item: "/tmp/fake_block.zip",
+                           charge=0, multiplicity_fn=lambda n: 1)
+    result8 = {"geometry": pts8.tolist(), "species": sp8,
+               "state_sha256": "ab" * 32, "energy_ev": -1.0}
+    svc4.queue.add(t8, result8, fp8,
+                   {"valid": True, "state_sha256": "ab" * 32})
+    orig_geom = mt.result_geometry_problems
+
+    def _no_redraw(*a, **k):
+        raise AssertionError("geometry redraw inside pump")
+
+    mt.result_geometry_problems = _no_redraw
+    try:
+        pumped = svc4.pump()
+        check("F-4: pump uses the stored fingerprint and does not redraw",
+              bool(pumped) and pumped[0].get("status") == "written",
+              pumped, attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("F-4: pump uses the stored fingerprint and does not redraw",
+              False, f"{type(e).__name__}: {e}", attack=True)
+    finally:
+        mt.result_geometry_problems = orig_geom
+
+    # F-5: validate_tx rejects non-object input/output items as TX_SHAPE.
+    bad_tx = {"version": 8, "type": "transfer", "inputs": [1], "outputs": [],
+              "forkid": "ab" * 32}
+    try:
+        ok, probs = chain.validate_tx(bad_tx, "/tmp/nope", height=2,
+                                      confirmations=0, utxo={},
+                                      forkid="ab" * 32)
+        check("F-5: validate_tx with non-object input is TX_SHAPE",
+              (not ok) and rc.has_code(probs, rc.TX_SHAPE), probs[:2], attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("F-5: validate_tx with non-object input is TX_SHAPE", False,
+              f"{type(e).__name__}: {e}", attack=True)
+
+    # F-6: non-iterable masters gossip is ignored, never an exception.
+    loop = object.__new__(peerloop.PeerLoop)
+    try:
+        loop.absorb_worker_masters(5, "w")
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        ok, detail = False, f"{type(e).__name__}: {e}"
+    check("F-6: non-iterable masters gossip is ignored", ok,
+          "" if ok else detail, attack=True)
+
+    # F-7: lazy _recover truncates under chain_lock and releases blobs/frames.
+    lock_entries, marked, dropped_frames, status_dropped = [], [], [], []
+    tmp = tempfile.mkdtemp(prefix="lazy_recover_")
+    try:
+        class _Lock:
+            def __enter__(self):
+                lock_entries.append(1)
+
+            def __exit__(self, *a):
+                pass
+
+        class _Wiring:
+            chain_lock = _Lock()
+
+        class _Status:
+            def is_verified(self, seq, bid):
+                return seq <= 2
+
+            def drop_above(self, keep):
+                status_dropped.append(keep)
+
+        class _BlobBook:
+            def mark_unused(self, path):
+                marked.append(path)
+
+        old_load = bb.load
+        old_list = lv.chain_mod.list_blocks
+        old_trunc = lv.chain_mod.truncate_chain
+        old_read = lv.chain_mod.read_block
+        old_drop = frames_mod.drop_orphan
+        old_app = blobs.app_blobs
+        try:
+            bb.load = lambda out: None
+            lv.chain_mod.list_blocks = lambda out: [
+                {"seq": 1, "block_id": "a" * 64},
+                {"seq": 2, "block_id": "b" * 64},
+                {"seq": 3, "block_id": "c" * 64}]
+            lv.chain_mod.truncate_chain = lambda out, keep: (
+                [{"seq": 3, "orphan_path": "/tmp/orphan3"}], [])
+            lv.chain_mod.read_block = lambda path: (
+                {"state_path": "blobs/" + "aa" * 32 + ".wfn"}, {}, [], [])
+            frames_mod.drop_orphan = lambda removed, cfg, ch: (
+                dropped_frames.append(len(removed)) or len(removed))
+            blobs.app_blobs = lambda: _BlobBook()
+            v = object.__new__(lv.LazyVerifier)
+            v.cfg = {"output_dir": tmp, "frames_dir": tmp,
+                     "verified_ids_file": tmp + "/ids.txt"}
+            v.status = _Status()
+            v.wiring = lambda: _Wiring()
+            v.chain = None
+            v._recover_lock = threading.Lock()
+            v._state_lock = threading.Lock()
+            v._transient_tries = {}
+            v._next_try = {}
+            v._random_tried = set()
+            v._blocks = []
+            v._last_recover = 0.0
+            recovered = v._recover(3, "proven lie")
+            check("F-7: lazy _recover holds chain_lock and cleans blobs/frames",
+                  recovered is True and bool(lock_entries) and bool(marked)
+                  and bool(dropped_frames) and status_dropped == [2],
+                  (recovered, lock_entries, marked, dropped_frames,
+                   status_dropped), attack=True)
+        finally:
+            bb.load = old_load
+            lv.chain_mod.list_blocks = old_list
+            lv.chain_mod.truncate_chain = old_trunc
+            lv.chain_mod.read_block = old_read
+            frames_mod.drop_orphan = old_drop
+            blobs.app_blobs = old_app
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def verify_mod_check_txs(txs, retries=0):
     """Import shim: _check_txs lives in chain.verify."""
     from importlib import import_module
@@ -986,6 +1232,7 @@ def main_run():
     test_audit_2026_12_19_fixes()
     test_audit_2026_12_19_round2()
     test_audit_2026_12_19_round3()
+    test_audit_2026_12_19_round4()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

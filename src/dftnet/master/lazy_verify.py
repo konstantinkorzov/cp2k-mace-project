@@ -392,24 +392,59 @@ class LazyVerifier:
                 return False
             keep = lowest - 1
             try:
-                removed, _txs = chain_mod.truncate_chain(
-                    self.cfg["output_dir"], keep)
+                wiring = self.wiring()
+            except Exception:  # noqa: BLE001
+                wiring = None
+            lock = getattr(wiring, "chain_lock", None)
+            ctx = lock if lock is not None else contextlib.nullcontext()
+            try:
+                with ctx:
+                    removed, _txs = chain_mod.truncate_chain(
+                        self.cfg["output_dir"], keep)
+                    if not removed:
+                        return False
+                    # Release the state files / frames of the dropped tail
+                    # under the same chain lock as every other chain mutation
+                    # (audit 2026-12-19 round 4, F-7).
+                    try:
+                        from . import blobs as blobs_mod
+                        blob_book = blobs_mod.app_blobs()
+                        for b in removed:
+                            try:
+                                header, _d, _t, _n = chain_mod.read_block(
+                                    b.get("orphan_path") or b.get("path") or "")
+                                blob_book.mark_unused(header.get("state_path"))
+                            except Exception as e:  # noqa: BLE001
+                                log.event(f"[Verify] discarded block "
+                                          f"{b.get('seq')} blob unmark "
+                                          f"failed: {e}",
+                                          event="verify.blob_unmark",
+                                          level="warn")
+                    except Exception as e:  # noqa: BLE001
+                        log.event(f"[Verify] discarded-tail blob cleanup "
+                                  f"failed: {e}", event="verify.blob_unmark",
+                                  level="warn")
+                    try:
+                        from . import frames
+                        frames.drop_orphan(removed, self.cfg, chain_mod)
+                    except Exception as e:  # noqa: BLE001
+                        log.event(f"[Verify] discarded-tail frames cleanup "
+                                  f"failed: {e}", event="verify.frames_failed",
+                                  level="warn")
+                    # The removed blocks are gone; their "verified" records
+                    # must go too, or a state file the GC deletes later would
+                    # make the chain look damaged at the next start.
+                    if status is not None:
+                        status.drop_above(keep)
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Verify] ! rollback to {keep} failed: {e}",
                           event="verify.rollback_failed", level="error",
                           kept=keep)
                 return False
-            if not removed:
-                return False
             with self._state_lock:
                 self._last_recover = now
                 self._transient_tries.pop(int(failed_seq), None)
                 self._blocks = None          # the list just changed
-            # The removed blocks are gone; their "verified" records must go
-            # too, or a state file the GC deletes later would make the chain
-            # look damaged at the next start.
-            if status is not None:
-                status.drop_above(keep)
             log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
                       f"dropped {len(removed)} unverified block(s), head back to "
                       f"{keep} (last verified); tasks resume",

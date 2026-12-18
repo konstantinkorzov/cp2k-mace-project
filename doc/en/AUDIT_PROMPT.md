@@ -237,8 +237,37 @@ these fixes and for the same crash class in other verdict functions.
 - **A-11 (test flake):** `test_shm_cleanup.py` waits for `/proc/<pid>/cmdline`
   to contain the marker before checking the live process.
 
-`test/attack_suite.py` now has 66 checks (23 existing + 9 first-round + 25
-second-round + 9 third-round regressions).
+`test/attack_suite.py` now has 77 checks (23 existing + 9 + 25 + 9 + 11
+round-4 regressions).
+
+### 2.4 Fixes from the 2026-12-19 fourth audit round (re-verify; regressions in `attack_suite`)
+
+- **F-1 (multiplicity in task_cfg):** `TemplateService.task_cfg` copies config
+  fields except `multiplicity`; with `n_atoms` it always sets
+  `multiplicity_fn(n)` (the consensus `effective_multiplicity`), so
+  `config.json` `multiplicity: 0` no longer overwrites the spin state the
+  worker computes (`MULTIPLICITY` line in the CP2K input).
+- **F-2 (peer recompute spin):** `acceptance.peer_recompute` copies the
+  header's `multiplicity`, `charge`, `composition` and `chemistry` into
+  `run_cfg`; `recompute_mismatch` checks against the header composition too.
+- **F-3 (replay guard):** `ReplayGuard` keeps per-sender buckets; a sender at
+  its cap retires only its own oldest nonce; a full global cache refuses new
+  senders instead of evicting live entries; replay is checked before any
+  capacity decision, so one authenticated key cannot reopen a victim replay.
+- **F-4 (pump lock):** queue items carry the fingerprint; `ready_for_block`
+  with the stored `mine` runs only shape/cheap/context checks and never
+  redraws O(n^2) geometry; `pump()` under `_lock` no longer blocks
+  `/get-template` on a geometry re-draw.
+- **F-5 (`validate_tx`):** non-list/non-object `inputs`/`outputs` return
+  `TX_SHAPE` before `txid_of`.
+- **F-6 (masters gossip):** `absorb_worker_masters` ignores non-list/tuple
+  values and non-string items; the template route wraps `absorb_masters` in
+  try/except so malformed gossip is never an HTTP 500.
+- **F-7 (lazy recovery):** `LazyVerifier._recover` truncates under
+  `wiring.chain_lock`, marks the dropped blocks' blobs unused, drops their
+  orphan frames and clears `dft_status` above the kept height.
+- **D-1 (docs):** the loaded brief was stale; the HEAD brief now carries 77 /
+  54 counts and sections 2.2-2.4.
 
 ### 2.3 Fixes from the 2026-12-19 third audit round (re-verify; regressions in `attack_suite`)
 
@@ -288,7 +317,7 @@ second-round + 9 third-round regressions).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (66),
+- Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (77),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
@@ -343,6 +372,10 @@ second-round + 9 third-round regressions).
     produce coded problems (`TX_SHAPE`, `TX_TXID`, `DFT_NUMBER`,
     `BLOCK_COMPOSITION`, `BLOCK_GEOMETRY`, `TEMPLATE_SHAPE`, ...), not HTTP 500
     or a broken deep-verification loop; the cost is bounded.
+12. Spin multiplicity is consensus date, never a config override: a worker task
+    cfg resolves `effective_multiplicity(n, cfg)` (even when config.json has
+    `multiplicity: 0`), and a peer block is recomputed with the header's
+    `multiplicity`, `charge`, `composition` and `chemistry`.
 
 ## 5. What to check
 
@@ -543,7 +576,7 @@ ruff check src test
 ```
 
 Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 66, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 77, `test_secure` 17, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,

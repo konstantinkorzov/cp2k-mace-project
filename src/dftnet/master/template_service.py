@@ -163,18 +163,21 @@ class TemplateService:
         raw config value.
         """
         out = dict(self.cp2k_profile())
-        if n_atoms is not None:
-            out["multiplicity"] = self._multiplicity(int(n_atoms))
         # The v30 task cfg carries the unit conversions the output parser
         # needs; without them a converged run fails to parse ('hartree_to_ev').
         out["hartree_to_ev"] = consensus.HARTREE_TO_EV
         out["hartree_bohr_to_ev_ang"] = consensus.HARTREE_BOHR_TO_EV_ANG
-        for key in ("element", "potential", "charge", "multiplicity",
-                    "composition", "e_isolated_atom",
-                    "e_isolated_atom_by_element"):
+        # `multiplicity` is NOT copied from cfg: config.json stores 0 (a
+        # placeholder for "let the consensus rule decide"), and overwriting
+        # the resolved value made the worker run another spin state than the
+        # master verifies (audit 2026-12-19 round 4, F-1).
+        for key in ("element", "potential", "charge", "composition",
+                    "e_isolated_atom", "e_isolated_atom_by_element"):
             value = self.cfg.get(key)
             if value is not None:
                 out[key] = value
+        if n_atoms is not None:
+            out["multiplicity"] = self._multiplicity(int(n_atoms))
         return out
 
     def _prune(self) -> None:

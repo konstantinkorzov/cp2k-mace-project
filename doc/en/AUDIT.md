@@ -44,7 +44,7 @@ python3 test/test_types.py                # typing ratchet
 ```
 
 Expected on the current tree (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 66 checks, `test_secure` 17 checks, `test_reorg_window` 97,
+`attack_suite` 77 checks, `test_secure` 17 checks, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_service` 54, `test_v301_templates` 71,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_branch_rollback` 27, `test_docs` 100%,

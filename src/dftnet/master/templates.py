@@ -521,7 +521,7 @@ def accept_result(result: dict, *, counts: dict | None, floor_n: int,
 def ready_for_block(item: dict, *, counts: dict | None, floor_n: int,
                     formula_size: int = 1, allowed_bases: set[str] | None = None,
                     known=(), charge: int = 0, multiplicity: int = 1,
-                    multiplicity_fn=None) -> list[str]:
+                    multiplicity_fn=None, mine: dict | None = None) -> list[str]:
     """Re-check a queued item right before it becomes a block.
 
     The rules were checked when the result arrived; by the time CP2K finished
@@ -544,6 +544,23 @@ def ready_for_block(item: dict, *, counts: dict | None, floor_n: int,
             mult = int(multiplicity_fn(int(template.get("n_atoms") or 0)))
         except (TypeError, ValueError):
             mult = int(multiplicity)
+    if isinstance(mine, dict) and mine:
+        # The queued item already carries the fingerprint checked when it was
+        # accepted; the template is immutable, so only cheap fresh context
+        # rules are re-run here. No O(n^2) geometry draw under `pump()`'s lock
+        # (audit 2026-12-19 round 4, F-4).
+        problems = result_shape_problems(shaped)
+        if problems:
+            return problems
+        problems = result_cheap_problems(
+            shaped, floor_n=floor_n, formula_size=formula_size,
+            allowed_bases=allowed_bases)
+        if problems:
+            return problems
+        return result_context_problems(
+            shaped, mine, counts=counts, floor_n=floor_n,
+            formula_size=formula_size, known=known, charge=charge,
+            multiplicity=mult)
     return result_accept_problems(
         shaped, counts=counts, floor_n=floor_n, formula_size=formula_size,
         allowed_bases=allowed_bases, known=known, charge=charge,
@@ -590,11 +607,13 @@ def assemble_ready(queue: "ResultQueue", *, counts_fn, floor_n: int,
                                 "state file")]})
             continue
         fresh_floor = int(floor_fn()) if floor_fn is not None else int(floor_n)
+        stored = item.get("fingerprint") if isinstance(item, dict) else None
         problems = ready_for_block(
             item, counts=dict(counts_fn() or {}), floor_n=fresh_floor,
             formula_size=formula_size, allowed_bases=set(allowed_bases_fn()),
             known=list(known_fn()) + written, charge=charge,
-            multiplicity=multiplicity, multiplicity_fn=multiplicity_fn)
+            multiplicity=multiplicity, multiplicity_fn=multiplicity_fn,
+            mine=stored if isinstance(stored, dict) else None)
         if problems:
             results.append({"template_hash": template_hash,
                             "status": "dropped", "problems": problems})

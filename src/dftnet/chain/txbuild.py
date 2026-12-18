@@ -329,6 +329,14 @@ def validate_tx(tx: dict, element_dir: str, height: int | None = None,
         return False, [rc.problem(rc.TX_SHAPE, "transaction is not an object")]
     if tx.get("type") != "transfer":
         return False, [rc.problem(rc.TX_SHAPE, "transaction is not a transfer")]
+    inputs = tx.get("inputs")
+    outputs = tx.get("outputs")
+    if (not isinstance(inputs, list)
+            or not all(isinstance(i, dict) for i in inputs)
+            or not isinstance(outputs, list)
+            or not all(isinstance(o, dict) for o in outputs)):
+        return False, [rc.problem(
+            rc.TX_SHAPE, "transaction inputs/outputs are not lists of objects")]
     expected = forkid if forkid is not None else identity.forkid(element_dir)
     if expected is None:
         return False, [rc.problem(

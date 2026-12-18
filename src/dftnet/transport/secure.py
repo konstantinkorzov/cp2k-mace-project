@@ -203,10 +203,15 @@ class ReplayGuard:
     garbage evicts real entries and a replay becomes possible again.
     """
 
-    def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX):
+    def __init__(self, ttl: int = REPLAY_TTL_SEC, max_entries: int = REPLAY_GUARD_MAX,
+                 max_per_sender: int | None = None):
         self.ttl = ttl
-        self.max_entries = max_entries
+        self.max_entries = max(1, int(max_entries))
+        if max_per_sender is None:
+            max_per_sender = max(1, min(5000, self.max_entries // 10))
+        self.max_per_sender = max(1, int(max_per_sender))
         self._seen: dict[tuple[str, str], float] = {}
+        self._sender_seen: dict[str, dict[str, float]] = {}
         self._lock: Any = None  # lazy threading.Lock
 
     def check(self, from_hex: str, nonce_b64: str, ts: int) -> str | None:
@@ -220,17 +225,45 @@ class ReplayGuard:
         with self._lock:
             # insertion order = time order: expired entries are always first
             while self._seen:
-                k = next(iter(self._seen))
-                if now - self._seen[k] > self.ttl:
-                    del self._seen[k]
+                old_key = next(iter(self._seen))
+                if now - self._seen[old_key] > self.ttl:
+                    del self._seen[old_key]
+                    old_from, old_nonce = old_key
+                    bucket = self._sender_seen.get(old_from)
+                    if bucket is not None:
+                        bucket.pop(old_nonce, None)
+                        if not bucket:
+                            self._sender_seen.pop(old_from, None)
                 else:
                     break
-            while len(self._seen) >= self.max_entries:
-                # full and nothing expired - evict the oldest (O(1))
-                del self._seen[next(iter(self._seen))]
+            # Replay is checked before any capacity decision.
             if key in self._seen:
                 return "envelope: replay"
+            bucket = self._sender_seen.get(from_hex)
+            if bucket is None:
+                bucket = {}
+                self._sender_seen[from_hex] = bucket
+            else:
+                while bucket:
+                    old_nonce = next(iter(bucket))
+                    if now - bucket[old_nonce] > self.ttl:
+                        del bucket[old_nonce]
+                        self._seen.pop((from_hex, old_nonce), None)
+                    else:
+                        break
+            # Never evict another sender's live nonce: one authenticated key
+            # must not push a victim's entry out and reopen replay (F-3).
+            # A sender at its own cap retires only its OWN oldest entry; when
+            # the global cache is full (many senders), new senders are refused
+            # instead of evicting anyone's live nonce.
+            if len(bucket) >= self.max_per_sender:
+                old_nonce = next(iter(bucket))
+                del bucket[old_nonce]
+                self._seen.pop((from_hex, old_nonce), None)
+            if len(self._seen) >= self.max_entries:
+                return "envelope: replay cache is full"
             self._seen[key] = now
+            bucket[nonce_b64] = now
         return None
 
 

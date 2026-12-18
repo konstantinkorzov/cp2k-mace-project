@@ -563,6 +563,18 @@ def peer_recompute(cfg: dict, chain: Any, dft: dict, header: dict, *,
         profile = header.get("cp2k_params")
         if isinstance(profile, dict):
             run_cfg.update(profile)
+        # The block's spin state, charge and chemistry are in its header: the
+        # local config may carry multiplicity 0 or another system, so the
+        # recomputation must use the header values (audit 2026-12-19 round 4,
+        # F-2). validate_header has already checked their types/ranges.
+        for key in ("multiplicity", "charge"):
+            value = header.get(key)
+            if type(value) is int:
+                run_cfg[key] = value
+        for key in ("composition", "chemistry"):
+            value = header.get(key)
+            if isinstance(value, dict) and value:
+                run_cfg[key] = value
         species = dft.get("species")
         if isinstance(species, list) and len(species) == expected_n:
             run_cfg["species"] = [str(s) for s in species]

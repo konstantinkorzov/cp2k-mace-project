@@ -299,7 +299,7 @@ class PeerLoop:
         them as candidates, and the gossip loop checks them with a signed
         /secure/hello no more than once per cycle.
         """
-        if not urls:
+        if not urls or not isinstance(urls, (list, tuple)):
             return
         now = time.time()
         with self._gossip_lock:
@@ -310,7 +310,9 @@ class PeerLoop:
         known = {peer_liveness.normalize(p) for p in (self.cfg.get("peers") or [])}
         add: list[str] = []
         for raw in list(urls)[:WORKER_GOSSIP_MAX]:
-            url = peer_liveness.normalize(str(raw))
+            if not isinstance(raw, str):
+                continue
+            url = peer_liveness.normalize(raw)
             if not url or url in known or url in add:
                 continue
             if not netpolicy.url_allowed(url):

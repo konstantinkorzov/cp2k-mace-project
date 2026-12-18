@@ -121,7 +121,12 @@ async def submit_template_result(request: Request,
     except (UnicodeDecodeError, ValueError):
         raise _CTX.http_error(400, "the body is not JSON")
     if isinstance(body, dict) and _CTX.absorb_masters is not None:
-        _CTX.absorb_masters(body.get("masters"), str(worker_id))
+        try:
+            _CTX.absorb_masters(body.get("masters"), str(worker_id))
+        except Exception as e:  # noqa: BLE001 - optional gossip is not a 500
+            log.event(f"[Master] ! worker masters ignored: "
+                      f"{type(e).__name__}: {e}",
+                      event="worker.candidates_failed", level="warn")
     try:
         out = await _in_thread(_CTX.service.accept, body, str(worker_id))
     except Exception as e:  # noqa: BLE001 - a verdict must not become HTTP 500

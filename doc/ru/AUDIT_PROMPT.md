@@ -237,8 +237,36 @@ repro (файл:строка плюс команда или скрипт).
 - **A-11 (флейк теста):** `test_shm_cleanup.py` ждёт маркер в
   `/proc/<pid>/cmdline` перед проверкой живого процесса.
 
-В `test/attack_suite.py` теперь 66 проверок (23 исходных + 9 первого раунда +
-25 регрессий второго + 9 регрессий третьего раунда).
+В `test/attack_suite.py` теперь 77 проверок (23 исходных + 9 + 25 + 9 + 11
+регрессий четвёртого раунда).
+
+### 2.4 Исправления четвёртого аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
+
+- **F-1 (multiplicity в task_cfg):** `TemplateService.task_cfg` копирует поля
+  конфига, кроме `multiplicity`; при заданном `n_atoms` всегда ставит
+  `multiplicity_fn(n)` (консенсусный `effective_multiplicity`), поэтому
+  `multiplicity: 0` из `config.json` больше не затирает спин, который считает
+  воркер (строка `MULTIPLICITY` в CP2K-входе).
+- **F-2 (спин при перепроверке пира):** `acceptance.peer_recompute` переносит в
+  `run_cfg` `multiplicity`, `charge`, `composition` и `chemistry` из заголовка;
+  `recompute_mismatch` сверяет и композицию заголовка.
+- **F-3 (replay-guard):** `ReplayGuard` хранит per-sender корзины; отправитель на
+  своём лимите вытесняет только свою самую старую запись; при полном общем кэше
+  новые отправители отклоняются без вытеснения живых записей; replay проверяется
+  до любых решений о ёмкости, поэтому один ключ не может открыть replay жертвы.
+- **F-4 (замок pump):** элементы очереди несут fingerprint; `ready_for_block` с
+  сохранённым `mine` делает только shape/cheap/context-проверки и не перерисовывает
+  O(n^2)-геометрию; `pump()` под `_lock` больше не блокирует `/get-template`.
+- **F-5 (`validate_tx`):** не-список/не-объектные `inputs`/`outputs` дают
+  `TX_SHAPE` до `txid_of`.
+- **F-6 (gossip мастеров):** `absorb_worker_masters` игнорирует не-list/tuple и
+  не-строковые элементы; маршрут оборачивает `absorb_masters` в try/except, чтобы
+  мусорный gossip не давал HTTP 500.
+- **F-7 (lazy recovery):** `LazyVerifier._recover` делает truncate под
+  `wiring.chain_lock`, помечает блобы удалённых блоков unused, удаляет их orphan
+  frames и чистит `dft_status` выше оставленной высоты.
+- **D-1 (доки):** загруженный бриф устарел; бриф в HEAD теперь содержит числа
+  77 / 54 и разделы 2.2-2.4.
 
 ### 2.3 Исправления третьего аудита 2026-12-19 (перепроверить; регрессии в `attack_suite`)
 
@@ -287,7 +315,7 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (66),
+- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (77),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
@@ -341,6 +369,10 @@ repro (файл:строка плюс команда или скрипт).
     профиля дают кодированные проблемы (`TX_SHAPE`, `TX_TXID`, `DFT_NUMBER`,
     `BLOCK_COMPOSITION`, `BLOCK_GEOMETRY`, `TEMPLATE_SHAPE`, ...), а не HTTP 500
     и не обрыв глубокой проверки; стоимость ограничена.
+12. Мультиплетность — консенсусные данные, а не переопределение из конфига:
+    task cfg воркера вычисляет `effective_multiplicity(n, cfg)` (даже при
+    `multiplicity: 0` в config.json), а блок пира пересчитывается с
+    `multiplicity`, `charge`, `composition` и `chemistry` из заголовка.
 
 ## 5. Что проверять
 
@@ -556,7 +588,7 @@ ruff check src test
 ```
 
 Снимок на момент написания (2026-12-19): `test_zero_trust` 551 проверка,
-`attack_suite` 66, `test_secure` 17, `test_reorg_window` 97,
+`attack_suite` 77, `test_secure` 17, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,

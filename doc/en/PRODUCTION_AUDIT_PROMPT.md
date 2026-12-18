@@ -58,7 +58,10 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `results/workers_bindings.json`. Third round: worker redirects are disabled,
   `TemplateService.issue()` draws outside the lock, `/chain/height` garbage is
   a verdict, `invalid_outputs` handles non-dict input, and connections pin the
-  validated DNS address (no rebinding).
+  validated DNS address (no rebinding). Fourth round: task_cfg and peer
+  recompute use the consensus/header multiplicity, ReplayGuard does not evict
+  other senders, and pump() re-checks queued items by their stored fingerprint
+  (no geometry redraw under the lock).
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -66,7 +69,7 @@ finding must carry evidence: file:line plus a reproducing command or script.
   paths.
 - Baseline checks (snapshot; re-run and record the real numbers):
   `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
-  `test_zero_trust` 551 checks; `attack_suite` 66; `test_secure` 17;
+  `test_zero_trust` 551 checks; `attack_suite` 77; `test_secure` 17;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
