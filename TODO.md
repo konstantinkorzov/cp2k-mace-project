@@ -1,5 +1,64 @@
 # TODO
 
+## v31 fork: deterministic gap, 2D/3D vacuum, fresh genesis (2026-12-19, owner decision)
+
+Owner priorities: physics first; the MACE dataset must cover 2D and 3D clusters;
+CP2K WAVELET boundary warnings on small clusters are a design problem to solve,
+not a reason to reject data; a HOMO-LUMO gap comparable with literature is
+needed; block verification must be reliable and fast, with no random outcomes.
+The old chain/blocks may be discarded: a new genesis/protocol is preferred when
+it buys reliability.
+
+Root cause (2026-12-19, blocks 114/120 on 213):
+- Block 114 (Cu7, mult=2, 77 e): energy/occupied eigenvalues/forces are identical
+  across runs (E = -336.3564267675 Ha, 1 SCF step), but CP2K `&MO_CUBES NLUMO`
+  after OT calls `make_lumo_gpw` -> `cp_fm_init_random` + `ot_eigensolver`.
+  Spin-2 virtual jumps between -0.12980 Ha (2nd virtual, gap 1.141 eV) and
+  -0.14966 Ha (true LUMO, gap 0.601 eV). Full diagonalization reaches:
+  spin1 LUMO -0.13637837, spin2 LUMO -0.14965773, next -0.12932474.
+  `parse_homo_lumo` takes min of per-spin gaps; block has 0.669023 (spin1 gap),
+  recompute sometimes returns 0.601107 -> false proven lie -> drop tail to 1 ->
+  push -> loop. CP2K issue #3217 documents MO_CUBES/OT gap unreliability.
+- Block 120 (Cu5, mult=2, 55 e): full diag spin1 LUMO -0.13031117, spin2 LUMO
+  -0.16624093; true spin2 gap 0.233628 eV (the failed recompute value), block
+  stored 1.302448 (spin1 gap).
+- Current gap definition is wrong for open shell: min of per-spin gaps is not the
+  global gap. Correct: `homo_ev = max(occ_a, occ_b)`, `lumo_ev =
+  min(unocc_a, unocc_b)`, `gap = lumo - homo` (0.3077 eV for block 114, 0.2336 eV
+  for block 120).
+
+Plan (protocol v31, fresh genesis):
+- [ ] 1. Prototype deterministic gap pass in the test container: keep OT SCF
+  for energy/forces/occupied eigenvalues; add a separate ENERGY-only
+  diagonalization (`DIAGONALIZATION` + `ADDED_MOS`) from the converged WFN for
+  the virtual spectrum. Measure cost and prove repeatability across runs,
+  threads and nodes on fixtures 114/120 and 2D/3D clusters.
+- [ ] 2. Gap semantics: store global gap plus spin-resolved gaps and IP/EA from
+  occupied/virtual eigenvalues (`props_version = 2`); remove virtual-derived
+  fields from the OT verdict in `PEER_TOL_PROP` / `recompute_mismatch`; keep
+  energy, forces, magnetic moment, s2, dipole, Mulliken and occupied homo/ip.
+- [ ] 3. Cell and 2D/3D: choose orthorhombic (or cubic if WAVELET requires it)
+  cell from per-axis extents; calibrate a deterministic vacuum rule that
+  removes the WAVELET boundary warning on the smallest 2D/3D, charged and
+  open-shell draws; keep the dim=2/3 schedule and record dim in the template.
+- [ ] 4. Protocol v31: bump `PROTOCOL_VERSION`/`BLOCK_VERSION`/
+  `TEMPLATE_VERSION`, change the genesis nonce/config, start a fresh chain and
+  archive the old `results/Cu`; update FORMAT/CONSENSUS/WHITEPAPER.
+- [ ] 5. Code and tests: cp2k_input/observables/cp2k_log/cp2k_verify/
+  acceptance/peer_blocks/template service/worker; regression fixtures for blocks
+  114/120, global gap, repeatability and the WAVELET sweep; update docs and
+  audit prompts; run `make test`.
+- [ ] 6. Deploy v31 to clean nodes (213, 94) with no compatibility for old
+  blocks.
+
+Measurements (2026-12-19, cp2k-mace-cpu-312, CP2K 2024.3, 4 OMP threads):
+- block 114 OT run: 30-31 s; full diagonalization + ADDED_MOS 20
+  (ENERGY_FORCE): 59.2 s; exact virtual spectrum above.
+- block 120 OT run: 30.4 s; full diagonalization + ADDED_MOS 20: 68.4 s;
+  virtual spectrum above.
+- 2D vs 3D: geometry v8 already supports dim=2/3 and `DIM_CYCLE=(3,2)`; 2D
+  means flat clusters in vacuum (not periodic sheets).
+
 ## Fork plan and Fe3/Fe2O3 matrix (2026-12-16, owner decision)
 
 Owner decision: full protocol fork from the genesis, `eps_scf = 1e-5` in
