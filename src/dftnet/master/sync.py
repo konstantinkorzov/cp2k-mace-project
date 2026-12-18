@@ -262,10 +262,14 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
                 except OSError:
                     pass
         chain.restore_blocks(removed)
+        restored_paths: set[str] = set()
         for b in removed:
             try:
                 h, _d, _t, _n = chain.read_block(b["path"])
-                blobs.mark_used(h.get("state_path"))
+                rel = h.get("state_path")
+                blobs.mark_used(rel)
+                if rel:
+                    restored_paths.add(str(rel))
             except Exception as exc:  # noqa: BLE001
                 log.event(f"[Reorg] ! blob mark after restore: {exc}",
                           event="reorg.blob_restore_failed", level="warn",
@@ -273,7 +277,7 @@ def reorg_locked(peer: str, ancestor: int, remote: int, element_dir: str,
         if backup and status is not None:
             status.restore_above(int(ancestor), backup.get("status") or {})
         if backup:
-            branch_backup.clear(element_dir)
+            branch_backup.clear(element_dir, keep=restored_paths)
         log.event(f"[Reorg] FAIL error ({e}); restored the previous branch",
                   event="reorg.failed", level="error", peer=peer)
         return {"accepted": 0, "errors": [str(e)]}

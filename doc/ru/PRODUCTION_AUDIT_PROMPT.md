@@ -76,7 +76,7 @@
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
   `test_zero_trust` 551 проверка; `attack_suite` 89; `test_secure` 20;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
-  `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_branch_rollback` 39; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в

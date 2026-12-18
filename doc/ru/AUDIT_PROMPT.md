@@ -271,6 +271,15 @@ repro (файл:строка плюс команда или скрипт).
   `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY игнорируются),
   а `PinnedHTTPAdapter.proxy_manager_for` бросает `ValueError`, поэтому
   env-прокси или явный прокси не выводит запрос узла из pinned-DNS пула.
+- **State-файлы сохранённой ветки (найдено в живом инциденте, 2026-12-18):**
+  `branch_backup.save` пишет `state_path` в манифест и пинит сохранённые
+  `.wfn` в `blobs.used`; `branch_backup.pin_saved` (вызывается из
+  `startup.check_chain_at_startup`) пинит их снова после рестарта; `restore`
+  оставляет их used, `clear` освобождает пины, кроме восстановленных блоков.
+  До этого откат + рестарт позволяли GC удалить состояния старой ветки, и
+  `check_chain_integrity` понижал восстановленные проверенные блоки.
+  Регрессии: раздел 5 `test/test_branch_rollback.py` и раздел 3
+  `test/test_blob_recovery.py`.
 
 В `test/attack_suite.py` теперь 89 проверок (23 исходных + 9 + 25 + 9 + 11 + 12
 регрессий пятого раунда).
@@ -356,7 +365,8 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
-  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (27),
+  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (39),
+  `test/test_blob_recovery.py` (10),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
   `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
   (PASS=95) и полный с CP2K (PASS=101), `test/test_docs.py` (100%),
@@ -628,7 +638,7 @@ ruff check src test
 `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
-`test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
+`test_audit_fixes` 12, `test_branch_rollback` 39, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_docs` 100%,
 `check_project --no-cp2k` PASS=95, полный с CP2K PASS=101, `ruff` чисто;

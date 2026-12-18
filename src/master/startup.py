@@ -22,7 +22,7 @@ from dftnet import chain as chain_mod
 from dftnet.chain import genesis as genesis_mod
 from dftnet.core import cli
 from dftnet.master import blocks as block_assembly
-from dftnet.master import snapshot_sync
+from dftnet.master import branch_backup, snapshot_sync
 from dftnet.protocol import crypto
 from dftnet.wallet import settings as wallet_settings
 from dftnet.wallet import store as wallet_store
@@ -262,8 +262,10 @@ def check_chain_at_startup(ctx: StartupContext) -> None:
     print(f"[Master] Chain: {chk['blocks']} block(s), intact | identity "
           f"{(chain_mod.forkid(ctx.cfg['output_dir'])
              or 'none yet (block 1 defines it)')[:16]}")
+    saved_states = branch_backup.state_paths(ctx.cfg["output_dir"])
     with ctx.blobs.lock:
         ctx.blobs.used.update(chk.get("used_blobs") or ())
+        ctx.blobs.used.update(saved_states)
     print(f"[Master] Blobs: in use {len(ctx.blobs.used)}, "
           f"garbage collection every 10 min")
     if ctx.quarantine_sweep():

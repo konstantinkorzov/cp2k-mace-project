@@ -375,11 +375,132 @@ def checks_for_long_slot():
               and "previous long branch" in str(res.get("reason")), res)
 
 
+def checks_for_saved_blob_pinning():
+    print("--- 5. a saved branch keeps its state blobs through GC and restart ---")
+    import _v301_chain as v301
+
+    from dftnet import chain as chain_mod
+    from dftnet.master import blobs as blobs_mod
+    from dftnet.master import blocks as block_assembly
+    addr = ("dft1qf07kl36v5kngrlqt7wdx0uemj93zyseygandtuvvqwuv3s0qmv"
+            "3x8jv0v8")
+    with tempfile.TemporaryDirectory() as tmp:
+        elem = os.path.join(tmp, "Cu")
+        v301.write_genesis(elem, name="Cu")
+        for seq in (2, 3):
+            v301.append_block(elem, worker=addr, assembler=addr,
+                              n=2 if seq == 2 else 3,
+                              dim=3, nonce=seq, energy=-1.0 - seq)
+        blocks = chain_mod.list_blocks(elem)
+        names = {int(b["seq"]): b["name"] for b in blocks}
+        heads = {int(b["seq"]): chain_mod.read_header(b["path"])
+                 for b in blocks}
+        states = [str(heads[s].get("state_path")) for s in (2, 3)]
+        blobs_dir = os.path.join(elem, "blobs")
+        check("fixture: the old branch has its state files",
+              all(os.path.exists(os.path.join(elem, s)) for s in states),
+              states)
+        status = DftStatus(elem)
+        for seq in (1, 2, 3):
+            status.mark(seq, str(heads[seq]["block_id"]), True, source="local")
+        removed = [{"seq": int(b["seq"]), "name": b["name"],
+                    "orphan_path": b["path"], "block_id": b["block_id"]}
+                   for b in blocks if int(b["seq"]) > 1]
+        book = blobs_mod.Blobs()
+        saved_app_blobs = blobs_mod.app_blobs
+        blobs_mod.app_blobs = lambda: book
+        try:
+            # The switch unmarks the rolled-back states first (as sync does).
+            for rel in states:
+                book.mark_unused(rel)
+            manifest = branch_backup.save(
+                elem, ancestor=1, old_height=3, peer="http://peer:8000",
+                removed=removed, status=status)
+            saved_states = [b.get("state_path") for b in manifest["blocks"]]
+            check("the manifest keeps the state_path of every saved block",
+                  saved_states == states, saved_states)
+            check("save() pins the saved states in the blob book",
+                  all(rel in book.used for rel in states), sorted(book.used))
+            gone = book.gc(blobs_dir, 10 ** 9, pending_sec=0, orphan_sec=0)
+            check("the GC keeps the states pinned by the rollback copy",
+                  gone == 0
+                  and all(os.path.exists(os.path.join(elem, s))
+                          for s in states), gone)
+
+            # Restart: blobs.used is rebuilt from the active chain only.
+            book2 = blobs_mod.Blobs()
+            blobs_mod.app_blobs = lambda: book2
+            pinned = branch_backup.pin_saved(elem)
+            check("after a restart pin_saved() pins the saved states again",
+                  pinned == states
+                  and all(rel in book2.used for rel in states), pinned)
+            gone2 = book2.gc(blobs_dir, 10 ** 9, pending_sec=0, orphan_sec=0)
+            check("the GC after a restart leaves the saved states alive",
+                  gone2 == 0
+                  and all(os.path.exists(os.path.join(elem, s))
+                          for s in states), gone2)
+
+            # The new branch fails: the lazy verifier restores the saved one.
+            new_blocks = []
+            for seq in (1, 2, 3):
+                name = names[seq]
+                path = os.path.join(elem, "blocks", name)
+                if seq > 1:
+                    with open(path, "wb") as f:
+                        f.write(f"new{seq}".encode())
+                new_blocks.append({"seq": seq, "name": name, "path": path,
+                                   "block_id": f"new{seq}"})
+            chain = FakeLeakChain(elem, new_blocks)
+            cfg = {"output_dir": elem, "element": "Cu", "dft_status": status}
+            res = branch_backup.restore(cfg, chain)
+            check("the saved branch is restored", res.get("ok") is True, res)
+            check("the restored states stay pinned after the backup is cleared",
+                  all(rel in book2.used for rel in states), sorted(book2.used))
+            gone3 = book2.gc(blobs_dir, 10 ** 9, pending_sec=0, orphan_sec=0)
+            check("the GC keeps the states of the restored chain",
+                  gone3 == 0
+                  and all(os.path.exists(os.path.join(elem, s))
+                          for s in states), gone3)
+            cfg_int = {"output_dir": elem, "element": "Cu",
+                       "dft_status": status, "composition": {"Cu": 1},
+                       "formula_size": 1, "n_valence": 11, "charge": 0,
+                       "multiplicity": 0}
+            chk = block_assembly.check_chain_integrity(
+                cfg_int, chain_mod, tr=lambda s: s)
+            check("the restored verified chain passes the startup check",
+                  chk.get("ok") is True
+                  and status.is_verified(2, str(heads[2]["block_id"]))
+                  and status.is_verified(3, str(heads[3]["block_id"])),
+                  (chk.get("problems", [])[:2], status.blocks))
+
+            # An abandoned rollback copy releases its pins instead of leaking.
+            elem2 = os.path.join(tmp, "Abandoned")
+            os.makedirs(os.path.join(elem2, "blocks"), exist_ok=True)
+            fake = os.path.join(elem2, "blocks", "000002_Cu_2.zip")
+            with open(fake, "wb") as f:
+                f.write(b"fake")
+            book3 = blobs_mod.Blobs()
+            blobs_mod.app_blobs = lambda: book3
+            branch_backup.save(
+                elem2, ancestor=1, old_height=2, peer="http://peer:8000",
+                removed=[{"seq": 2, "name": "000002_Cu_2.zip",
+                          "orphan_path": fake, "block_id": "b2",
+                          "state_path": "blobs/old.wfn"}], status=None)
+            check("an explicit state_path is pinned too",
+                  "blobs/old.wfn" in book3.used, sorted(book3.used))
+            branch_backup.clear(elem2)
+            check("clear() releases the pins of an abandoned rollback copy",
+                  "blobs/old.wfn" not in book3.used, sorted(book3.used))
+        finally:
+            blobs_mod.app_blobs = saved_app_blobs
+
+
 def main():
     checks_for_candidate_store()
     checks_for_reorg_and_restore()
     checks_for_reorg_locked_backup()
     checks_for_long_slot()
+    checks_for_saved_blob_pinning()
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1
 

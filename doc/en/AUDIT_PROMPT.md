@@ -269,6 +269,14 @@ these fixes and for the same crash class in other verdict functions.
   `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY are ignored)
   and `PinnedHTTPAdapter.proxy_manager_for` raises `ValueError`, so an env or
   explicit proxy cannot take a node request out of the pinned DNS pool.
+- **Saved-branch states (found live, 2026-12-18):** `branch_backup.save` stores
+  `state_path` in the manifest and pins the saved `.wfn` files in `blobs.used`;
+  `branch_backup.pin_saved` (called by `startup.check_chain_at_startup`) pins
+  them again after a restart; `restore` keeps them used, `clear` releases the
+  pins except for restored blocks. Before this, a rollback + restart let the GC
+  delete the old branch's states and `check_chain_integrity` demoted the
+  restored verified blocks. Regressions: `test/test_branch_rollback.py`
+  section 5 and `test/test_blob_recovery.py` section 3.
 
 `test/attack_suite.py` now has 89 checks (23 existing + 9 + 25 + 9 + 11 + 12
 round-5 regressions).
@@ -356,7 +364,8 @@ round-5 regressions).
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
-  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (27),
+  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (39),
+  `test/test_blob_recovery.py` (10),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
   `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
   (PASS=95) and full with CP2K (PASS=101), `test/test_docs.py` (100%),
@@ -614,7 +623,7 @@ Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
 `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
-`test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
+`test_audit_fixes` 12, `test_branch_rollback` 39, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_docs` 100%,
 `check_project --no-cp2k` PASS=95, full with CP2K PASS=101, `ruff` clean;

@@ -10,12 +10,18 @@ The old blocks are copied to `rollback/<id>/` and their DFT records are
 snapshot in `rollback.json`. The copy is deliberately separate from `orphan/`:
 the old branch must not depend on the garbage-collection lifecycle of a
 discarded branch.
+
+State files (`.wfn`) of the saved branch are pinned in `blobs.used` while the
+manifest exists, and pinned again from the manifest at startup: otherwise the
+GC deletes them after the switch and a later restore puts old blocks back
+without their states, so the next restart demotes the restored verified chain.
 """
 
 import json
 import os
 import shutil
 import time
+from typing import Any
 
 from ..core import durable, log
 
@@ -31,6 +37,26 @@ def _path(element_dir: str) -> str:
 def _root(element_dir: str) -> str:
     """Directory holding the copied blocks of the saved branch."""
     return os.path.join(str(element_dir), BACKUP_DIR)
+
+
+def _state_path_of(block: dict, element_dir: str) -> str:
+    """State file of one removed/saved block: from the entry or its zip."""
+    rel = block.get("state_path")
+    if isinstance(rel, str) and rel:
+        return rel
+    path = block.get("orphan_path") or block.get("path")
+    if not path:
+        return ""
+    path = str(path)
+    if not os.path.isabs(path):
+        path = os.path.join(str(element_dir), path)
+    try:
+        from .. import chain as chain_mod
+        header, _dft, _txs, _names = chain_mod.read_block(path)
+    except Exception:  # noqa: BLE001 - an unreadable/fake block has no state
+        return ""
+    rel = header.get("state_path") if isinstance(header, dict) else None
+    return str(rel) if isinstance(rel, str) and rel else ""
 
 
 def load(element_dir: str) -> dict | None:
@@ -85,12 +111,27 @@ def save(element_dir: str, *, ancestor: int, old_height: int, peer: str,
                 path = src
         blocks.append({"seq": seq, "name": name,
                        "block_id": str(b.get("block_id") or ""),
-                       "path": path})
+                       "path": path,
+                       "state_path": _state_path_of(b, element_dir)})
         if status is not None:
             rec = status.get(seq)
             if rec:
                 records[str(seq)] = rec
     blocks.sort(key=lambda item: item["seq"])
+    # Pin the states of the saved branch BEFORE the manifest exists: the sync
+    # layer has already unmarked the rolled-back blocks, so the GC would delete
+    # their .wfn on its next pass (audit 2026-12-18).
+    try:
+        from . import blobs as blobs_mod
+        book = blobs_mod.app_blobs()
+        for b in blocks:
+            rel = str(b.get("state_path") or "")
+            if rel:
+                book.mark_used(rel)
+    except Exception as e:  # noqa: BLE001 - no pins means the switch must not proceed
+        log.event(f"[Backup] could not pin the saved states: {e}",
+                  event="backup.pin_failed", level="error")
+        raise
     head = blocks[-1] if blocks else {}
     manifest = {
         "version": 1,
@@ -109,6 +150,44 @@ def save(element_dir: str, *, ancestor: int, old_height: int, peer: str,
         json.dump(manifest, f, ensure_ascii=False, sort_keys=True)
     durable.atomic_replace(tmp, _path(element_dir))
     return manifest
+
+
+def state_paths(element_dir: str) -> list[str]:
+    """State files referenced by the saved branch (no duplicates)."""
+    backup = load(element_dir)
+    if backup is None:
+        return []
+    out: list[str] = []
+    for b in backup.get("blocks") or []:
+        if not isinstance(b, dict):
+            continue
+        rel = _state_path_of(b, element_dir)
+        if rel and rel not in out:
+            out.append(rel)
+    return out
+
+
+def pin_saved(element_dir: str, blobs_book: Any = None) -> list[str]:
+    """Mark the saved branch's state files used, so the GC keeps them.
+
+    A restart rebuilds `blobs.used` from the active chain only. While a
+    rollback copy exists its states must stay pinned, otherwise the GC
+    deletes them and a restore puts old blocks back without their .wfn.
+    """
+    paths = state_paths(element_dir)
+    if not paths:
+        return []
+    try:
+        if blobs_book is None:
+            from . import blobs as blobs_mod
+            blobs_book = blobs_mod.app_blobs()
+        for rel in paths:
+            blobs_book.mark_used(rel)
+    except Exception as e:  # noqa: BLE001 - a missing pin is loud, not fatal
+        log.event(f"[Backup] could not pin the saved states: {e}",
+                  event="backup.pin_failed", level="warn")
+        return []
+    return paths
 
 
 def pending(cfg: dict, chain) -> bool:
@@ -151,14 +230,31 @@ def metadata(element_dir: str) -> dict | None:
     }
 
 
-def clear(element_dir: str) -> None:
-    """Forget the saved branch and delete its copied blocks."""
+def clear(element_dir: str, *, keep: set[str] | None = None) -> None:
+    """Forget the saved branch, delete its blocks and release its states.
+
+    The saved states were pinned by `save`/`pin_saved`; they are released
+    here unless listed in `keep` (a restore puts the old blocks back into the
+    active chain and must keep their states used).
+    """
+    paths = state_paths(element_dir)
     try:
         os.remove(_path(element_dir))
     except OSError as e:
         log.event(f"[Backup] could not remove the manifest: {e}",
                   event="backup.clear_failed", level="debug")
     shutil.rmtree(_root(element_dir), ignore_errors=True)
+    keep_set = {str(p) for p in (keep or ())}
+    release = [rel for rel in paths if rel not in keep_set]
+    if release:
+        try:
+            from . import blobs as blobs_mod
+            book = blobs_mod.app_blobs()
+            for rel in release:
+                book.mark_unused(rel)
+        except Exception as e:  # noqa: BLE001 - a stale mark only leaks disk
+            log.event(f"[Backup] could not release the saved states: {e}",
+                      event="backup.unpin_failed", level="debug")
 
 
 def restore(cfg: dict, chain, *, status=None) -> dict:
@@ -177,6 +273,11 @@ def restore(cfg: dict, chain, *, status=None) -> dict:
                    key=lambda b: int(b.get("seq") or 0))
     if not saved:
         return {"ok": False, "reason": "the saved branch has no blocks"}
+    restored_paths: set[str] = set()
+    for b in saved:
+        rel = _state_path_of(b, element_dir)
+        if rel:
+            restored_paths.add(rel)
     restore_list = []
     for b in saved:
         src = str(b.get("path") or "")
@@ -223,7 +324,18 @@ def restore(cfg: dict, chain, *, status=None) -> dict:
     except Exception as e:  # noqa: BLE001 - frames are derived, never block the restore
         log.event(f"[Backup] failed-branch frames cleanup: {e}",
                   event="backup.frames_failed", level="warn")
-    clear(element_dir)
+    clear(element_dir, keep=restored_paths)
+    # The restored blocks are the active chain now: their states must stay
+    # pinned even if the manifest had no state_path (an old rollout backup).
+    if restored_paths:
+        try:
+            from . import blobs as blobs_mod
+            book = blobs_mod.app_blobs()
+            for rel in sorted(restored_paths):
+                book.mark_used(rel)
+        except Exception as e:  # noqa: BLE001 - a stale mark is better than GC
+            log.event(f"[Backup] could not re-pin the restored states: {e}",
+                      event="backup.pin_failed", level="warn")
     return {"ok": True, "ancestor": ancestor,
             "height": int(backup.get("old_height") or 0),
             "restored": len(restore_list),

@@ -21,13 +21,19 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+sys.path[:0] = [os.path.join(ROOT, "src"),
+                os.path.join(ROOT, "src", "master"), ROOT]
 
 import _v301_chain as v301  # noqa: E402
+import startup as startup_mod  # noqa: E402
 
 from dftnet import chain  # noqa: E402
+from dftnet.master import blobs as blobs_mod  # noqa: E402
 from dftnet.master import blocks as block_assembly  # noqa: E402
-from dftnet.master import dft_status  # noqa: E402
+from dftnet.master import (
+    branch_backup,  # noqa: E402
+    dft_status,  # noqa: E402
+)
 
 TOTAL = 0
 FAILED = 0
@@ -52,7 +58,9 @@ def make_chain(dir_path, count=2):
     v301.write_genesis(dir_path, name="Cu")
     paths = {1: chain.list_blocks(dir_path)[0]["path"]}
     for seq in range(2, count + 1):
-        v301.append_block(dir_path, worker=address, assembler=address, n=2,
+        # different sizes: identical templates would be a duplicate structure
+        v301.append_block(dir_path, worker=address, assembler=address,
+                          n=2 if seq == 2 else 3,
                           dim=3, nonce=seq, energy=-1.0 - seq)
         paths[seq] = chain.list_blocks(dir_path)[-1]["path"]
     return paths
@@ -103,10 +111,57 @@ def test_drop_above():
               status.get(2) == {} and status.get(3) == {}, status.blocks)
 
 
+def test_startup_pins_saved_states():
+    """A rollback copy survives a restart: startup pins its .wfn files."""
+    print("--- 3. startup pins the saved branch states after a restart")
+    with tempfile.TemporaryDirectory() as tmp:
+        dir_path = os.path.join(tmp, "Cu")
+        make_chain(dir_path, 3)
+        blocks = chain.list_blocks(dir_path)
+        heads = {int(b["seq"]): chain.read_header(b["path"]) for b in blocks}
+        states = [str(heads[seq].get("state_path")) for seq in (2, 3)]
+        blobs_dir = os.path.join(dir_path, "blobs")
+        status = dft_status.DftStatus(dir_path)
+        for seq in (1, 2, 3):
+            status.mark(seq, str(heads[seq]["block_id"]), True, source="local")
+        removed = [{"seq": int(b["seq"]), "name": b["name"],
+                    "orphan_path": b["path"], "block_id": b["block_id"]}
+                   for b in blocks if int(b["seq"]) > 1]
+        saved_app_blobs = blobs_mod.app_blobs
+        book = blobs_mod.Blobs()
+        blobs_mod.app_blobs = lambda: book
+        try:
+            branch_backup.save(dir_path, ancestor=1, old_height=3,
+                               peer="http://peer:8000", removed=removed,
+                               status=status)
+            # Restart: a fresh blob book, rebuilt by the startup gate.
+            restarted = blobs_mod.Blobs()
+            blobs_mod.app_blobs = lambda: restarted
+            cfg = {**v301.genesis_cfg("Cu"), "output_dir": dir_path,
+                   "dft_status": status}
+            ctx = startup_mod.StartupContext(
+                cfg=cfg, secure=False, bind="127.0.0.1",
+                loopback_hosts={"127.0.0.1"}, blobs=restarted, state=object(),
+                password=lambda: None, quarantine_sweep=lambda: 0)
+            startup_mod.check_chain_at_startup(ctx)
+            check("startup adds the saved states to the fresh blob book",
+                  all(rel in restarted.used for rel in states),
+                  sorted(restarted.used))
+            gone = restarted.gc(blobs_dir, 10 ** 9, pending_sec=0,
+                                orphan_sec=0)
+            check("the first GC after a restart keeps the saved states",
+                  gone == 0
+                  and all(os.path.exists(os.path.join(dir_path, s))
+                          for s in states), gone)
+        finally:
+            blobs_mod.app_blobs = saved_app_blobs
+
+
 def main():
     """Run the checks; the exit code is the verdict."""
     test_missing_state_demotes()
     test_drop_above()
+    test_startup_pins_saved_states()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1
