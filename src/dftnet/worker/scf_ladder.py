@@ -2,7 +2,7 @@
 """Bounded-time solver ladder: find a stationary WFN for the consensus SCF.
 
 The consensus profile (``consensus.CP2K_PROFILE``: OT DIIS + FULL_SINGLE_INVERSE,
-PBE-D3(BJ), cutoff 400, eps_scf 1e-6) is unchanged and stays in the block header.
+PBE-D3(BJ), cutoff 400, eps_scf 1e-5) is unchanged and stays in the block header.
 The worker may only choose HOW it reaches a stationary state: the master (and
 the worker's own precheck) always verifies the submitted WFN with the consensus
 profile in ``RESTART_VERIFY_SCF`` steps.

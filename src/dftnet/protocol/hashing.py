@@ -55,13 +55,20 @@ def merkle_root(leaves: list[bytes]) -> str:
 
 
 def tx_root_of(txs: list[dict]) -> str:
-    """Merkle root of txids. A malformed txid gives a mismatch, never a crash."""
+    """Merkle root of txids. A malformed tx gives a mismatch, never a crash."""
     leaves = []
     for tx in txs:
-        tid = tx.get("txid") or txid_of(tx)
+        try:
+            tid = (tx.get("txid") or txid_of(tx)) \
+                if isinstance(tx, dict) else None
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            tid = None
+        if not isinstance(tid, str):
+            leaves.append(b"\x00" * 32)
+            continue
         try:
             leaves.append(bytes.fromhex(tid))
-        except (TypeError, ValueError):
+        except ValueError:
             leaves.append(b"\x00" * 32)     # certainly not equal to tx_root
     return merkle_root(leaves)
 

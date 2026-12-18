@@ -472,13 +472,18 @@ def profile_valid(params) -> list[str]:
         if type(val) is not want_type or isinstance(val, bool):
             bad.append(f"{key}: {val!r} is not {kind.__name__}")
             continue
-        if not math.isfinite(float(val)):
-            bad.append(f"{key}: not finite")
-            continue
-        too_low = val < low if low_inc else val <= low
-        if too_low or val > high:
-            lo = ">=" if low_inc else ">"
-            bad.append(f"{key}: {val!r} outside {lo} {low} and <= {high}")
+        # int fields are always finite; float(val) on a huge JSON integer
+        # raised OverflowError instead of returning a verdict (audit
+        # 2026-12-19, A-2).
+        if kind is float:
+            if not isinstance(val, float) or not math.isfinite(val):
+                bad.append(f"{key}: not finite")
+                continue
+        if isinstance(val, (int, float)):
+            too_low = val < low if low_inc else val <= low
+            if too_low or val > high:
+                lo = ">=" if low_inc else ">"
+                bad.append(f"{key}: {val!r} outside {lo} {low} and <= {high}")
     for key, choices in PROFILE_CHOICES.items():
         if key not in params:
             continue

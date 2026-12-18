@@ -298,14 +298,24 @@ def report_run(head: dict, res: dict, info: dict, *, e_claim, e_bind,
     log.event("  [Master] Verdict: PASS", event="accept.verdict", verdict="pass")
 
 
+def _finite_float(value: Any) -> float | None:
+    """Float of a JSON number, or None for NaN/Inf/too-large integers."""
+    try:
+        out = float(value)
+    except (OverflowError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 def compare_numbers(claimed, mine, tol):
     """Recursive comparison of numbers/lists/dicts with a tolerance."""
     if isinstance(claimed, bool) or isinstance(mine, bool):
         return False, "bool instead of a number"
     if isinstance(claimed, (int, float)) and isinstance(mine, (int, float)):
-        if not (math.isfinite(float(claimed)) and math.isfinite(float(mine))):
+        a, b = _finite_float(claimed), _finite_float(mine)
+        if a is None or b is None:
             return False, "not a finite number"
-        return abs(float(claimed) - float(mine)) <= tol, f"{claimed} vs {mine}"
+        return abs(a - b) <= tol, f"{claimed} vs {mine}"
     if isinstance(claimed, list) and isinstance(mine, list):
         if len(claimed) != len(mine):
             return False, f"lengths {len(claimed)} != {len(mine)}"

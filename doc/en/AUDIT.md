@@ -43,7 +43,7 @@ python3 test/test_logs.py                 # logging / silent-except ratchet
 python3 test/test_types.py                # typing ratchet
 ```
 
-Expected on the current tree: `test_zero_trust` 551 checks, `attack_suite` 23
+Expected on the current tree: `test_zero_trust` 551 checks, `attack_suite` 32
 checks, `test_secure` 17 checks, `check_project --no-cp2k` PASS=73 and
 `check_project` with CP2K PASS=79 (about three minutes in the test container).
 

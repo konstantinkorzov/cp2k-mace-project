@@ -893,7 +893,7 @@ python3 test/check_project.py          # полная проверка (моду
 ```
 
 Ожидается на текущем дереве: `test_zero_trust.py` — 551/551,
-`attack_suite.py` — 23/23, `test_secure.py` — 17/17,
+`attack_suite.py` — 32/32, `test_secure.py` — 17/17,
 `test_v301_service.py` — 52/52, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,

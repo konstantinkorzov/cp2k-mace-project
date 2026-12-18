@@ -158,7 +158,7 @@ repro (файл:строка плюс команда или скрипт).
   geometry_v8,geometry_v9,block,tx,wire,hashing,fingerprint,spin,genesis}.py`,
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
-- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (23),
+- Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (32),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
   `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (52),
   `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
@@ -380,7 +380,7 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Снимок на момент написания: `test_zero_trust` 551 проверка, `attack_suite` 23,
+Снимок на момент написания: `test_zero_trust` 551 проверка, `attack_suite` 32,
 `test_secure` 17, `test_reorg_window` 97, `test_scf_ladder` 89,
 `test_v301_service` 52, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,

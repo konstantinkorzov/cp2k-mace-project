@@ -136,11 +136,19 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             money: list[str] = []
             seen_tids: set[str] = set()
             for tx in _txs:
-                money.extend(chain_mod.tx_shape_problems(tx))
-                if not isinstance(tx, dict):
+                shape = chain_mod.tx_shape_problems(tx)
+                money.extend(shape)
+                if not isinstance(tx, dict) or shape:
                     continue
-                tid = tx.get("txid") or txid_of(tx)
-                if tid != txid_of(tx):
+                claimed = tx.get("txid")
+                actual = txid_of(tx)
+                if claimed is not None and not isinstance(claimed, str):
+                    money.append(rc.problem(
+                        rc.TX_TXID, "branch tx: txid is not a string"))
+                    tid = actual
+                else:
+                    tid = claimed or actual
+                if tid != actual:
                     money.append(rc.problem(
                         rc.TX_TXID, "branch tx: txid does not match the content"))
                 if tid in seen_tids:
@@ -153,8 +161,8 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                         rc.TX_FORKID,
                         "branch tx: transaction from another chain"))
             money.extend(chain_mod.template_coinbase_problems(header, _txs))
-            if not any(isinstance(t, dict) and t.get("type") != "coinbase"
-                       for t in _txs):
+            if all(isinstance(t, dict) for t in _txs) and not any(
+                    t.get("type") != "coinbase" for t in _txs):
                 # No transfers: the fees are zero, so the exact coinbase cap
                 # and coinbase shape/height are checked without a UTXO view.
                 _, more = chain_mod._check_txs(

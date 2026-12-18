@@ -156,12 +156,19 @@ def tx_shape_problems(tx) -> list[str]:
                     or not KEY_RE.match(preimage.lower())):
                 problems.append(rc.problem(
                     rc.TX_SHAPE, "preimage must be 32 bytes hex"))
+        else:
+            # A non-object item used to pass silently and then crashed
+            # txid_of() with AttributeError on peer data (audit 2026-12-19,
+            # A-3).
+            problems.append(rc.problem(rc.TX_SHAPE, "input is not an object"))
     for o in tx.get("outputs") or []:
         if isinstance(o, dict):
             extra_o = set(o) - TX_OUTPUT_KEYS
             if extra_o:
                 problems.append(rc.problem(
                     rc.TX_SHAPE, f"unknown output fields: {sorted(extra_o)}"))
+        else:
+            problems.append(rc.problem(rc.TX_SHAPE, "output is not an object"))
     forkid = tx.get("forkid")
     genesis_coinbase = tx.get("type") == "coinbase" and tx.get("height") == 1
     if genesis_coinbase:

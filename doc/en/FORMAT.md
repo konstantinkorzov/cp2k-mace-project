@@ -472,8 +472,9 @@ the valence electron count, and the run's charge is 0 whatever the chain's
 charge is. An electron-parity guess is wrong: an even count gets a closed shell
 (O: 6 valence electrons -> singlet), which is not the physical atom. The isolated-atom run also stops at
 `EPS_SCF 5e-4`: a single atom's OT gradient floors at ~2.6e-4 while the
-energy is stable to ~1e-6 Ha, so the cluster criterion 1e-6 is unreachable
-there. Cluster runs keep 1e-6.
+energy is stable to ~1e-6 Ha, so the cluster criterion (the consensus
+`eps_scf`, 1e-5 since v30.2) is unreachable there. Cluster runs keep the
+consensus `eps_scf` (1e-5 in v30.2).
 
 The tabulated values are covered by `test/test_zero_trust.py`.
 

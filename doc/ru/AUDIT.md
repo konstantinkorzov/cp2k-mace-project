@@ -42,7 +42,7 @@ python3 test/test_logs.py                 # ratchet логов и немых exc
 python3 test/test_types.py                # ratchet типизации
 ```
 
-Ожидается на текущем дереве: `test_zero_trust` 551 проверка, `attack_suite` 23,
+Ожидается на текущем дереве: `test_zero_trust` 551 проверка, `attack_suite` 32,
 `test_secure` 17, `check_project --no-cp2k` PASS=73 и `check_project` с CP2K
 PASS=79 (около трёх минут в тестовом контейнере).
 

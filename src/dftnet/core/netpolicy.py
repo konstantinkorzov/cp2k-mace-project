@@ -70,7 +70,19 @@ def _address_blocked(text) -> bool:
         addr = ipaddress.ip_address(str(text).split("%")[0])
     except ValueError:
         return True                  # a resolver that gives garbage is refused
-    return any(addr in net for net in _BLOCKED_NETS)
+    # An IPv4 address can travel inside IPv6: IPv4-mapped (::ffff:169.254.169.254),
+    # 6to4 (2002:a9fe:a9fe::/48) and Teredo forms reach the same host while
+    # comparing unequal to an IPv4 network (audit 2026-12-19, A-1). Check the
+    # embedded address too, not only the outer one.
+    candidates = [addr]
+    for attr in ("ipv4_mapped", "sixtofour"):
+        embedded = getattr(addr, attr, None)
+        if embedded is not None:
+            candidates.append(embedded)
+    teredo = getattr(addr, "teredo", None)
+    if teredo is not None:
+        candidates.extend(teredo)
+    return any(c in net for c in candidates for net in _BLOCKED_NETS)
 
 
 def resolve_blocked(host: str, *, resolver=None) -> bool:

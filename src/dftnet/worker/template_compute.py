@@ -15,6 +15,11 @@ import math
 import re
 import threading
 import time
+from typing import cast
+
+from ..protocol import consensus
+
+DEFAULT_EPS_SCF = cast(float, consensus.CP2K_PROFILE["eps_scf"])
 
 # SCF progress lines: step, conv, energy and, when CP2K prints it, the time
 # spent on the step (the trailing column after the energy change).
@@ -42,7 +47,7 @@ class _StallWatch:
     def __init__(self, logger, cancel: threading.Event,
                  stall_steps: int = STALL_STEPS,
                  conv_steps: int = CONV_STALL_STEPS,
-                 eps_scf: float = 1e-6,
+                 eps_scf: float = DEFAULT_EPS_SCF,
                  deadline_sec: float = DEADLINE_SEC,
                  estimate_steps: int = ESTIMATE_AFTER_STEPS) -> None:
         self._logger = logger
@@ -287,9 +292,9 @@ def compute_with_runner(run_task, cfg, logger,
         timer.daemon = True
         timer.start()
         try:
-            eps_scf = float(run_cfg.get("eps_scf") or 1e-6)
+            eps_scf = float(run_cfg.get("eps_scf") or DEFAULT_EPS_SCF)
         except (TypeError, ValueError):
-            eps_scf = 1e-6
+            eps_scf = DEFAULT_EPS_SCF
         watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf,
                             deadline_sec=deadline,
                             estimate_steps=estimate_steps)

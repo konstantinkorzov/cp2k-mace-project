@@ -147,6 +147,8 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
         # an attempt to bloat the block (audit 11, F-01). Codes are kept: the label
         # is a prefix, the `Problem` underneath still carries its own.
         problems.extend(_labelled(label, tx_shape_problems(tx)))
+        if not isinstance(tx, dict):
+            continue
         if (forkid is not None and tx.get("forkid") != forkid
                 and not (tx.get("type") == "coinbase"
                          and tx.get("height") == 1)):
@@ -156,8 +158,20 @@ def _check_txs(txs: list[dict], utxo: dict, label: str,
                 rc.TX_FORKID,
                 f"{label}: transaction from another chain "
                 f"({str(tx.get('forkid'))[:16]}... != {forkid[:16]}...)"))
-        tid = tx.get("txid") or txid_of(tx)
-        if tid != txid_of(tx):
+        try:
+            actual = txid_of(tx)
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            problems.append(rc.problem(
+                rc.TX_SHAPE, f"{label}: transaction cannot be hashed"))
+            continue
+        claimed = tx.get("txid")
+        if claimed is not None and not isinstance(claimed, str):
+            problems.append(rc.problem(
+                rc.TX_TXID, f"{label}: txid is not a string"))
+            tid = actual
+        else:
+            tid = claimed or actual
+        if tid != actual:
             problems.append(rc.problem(
                 rc.TX_TXID, f"{label}: txid does not match the content"))
         if tid in seen_tids:

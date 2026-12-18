@@ -243,7 +243,8 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
 # ---------- Isolated atom energy ----------
 # A single atom's OT gradient floors at ~2.6e-4 (degenerate open shell) while
 # the energy is stable to ~1e-6 Ha per step. The reference stops at that
-# floor deterministically; a cluster run keeps the consensus 1e-6.
+# floor deterministically; a cluster run keeps the consensus eps_scf
+# (CP2K_PROFILE["eps_scf"], 1e-5 since v30.2).
 ISOLATED_ATOM_EPS_SCF = 5e-4
 
 

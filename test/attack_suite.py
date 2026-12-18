@@ -436,6 +436,66 @@ def test_admin_api_without_token():
             os.environ["MASTER_ADMIN_TOKEN"] = saved
 
 
+def test_audit_2026_12_19_fixes():
+    """Regressions for the 2026-12-19 audit: A-1 SSRF, A-2 huge int, A-3 shape."""
+    from dftnet.core import netpolicy as np
+    from dftnet.protocol import hashing
+    from dftnet.protocol import tx as proto_tx
+
+    # A-1: an IPv4-mapped/6to4 IPv6 address reaches link-local/metadata.
+    check("netpolicy: IPv4-mapped metadata address is blocked",
+          np._address_blocked("::ffff:169.254.169.254"), attack=True)
+    check("netpolicy: 6to4 metadata address is blocked",
+          np._address_blocked("2002:a9fe:a9fe::1"), attack=True)
+    check("netpolicy: URL with mapped metadata is refused",
+          not np.fetch_allowed(
+              "http://[::ffff:169.254.169.254]/latest/meta-data/"),
+          attack=True)
+    check("netpolicy: URL with 6to4 metadata is refused",
+          not np.fetch_allowed("http://[2002:a9fe:a9fe::1]/"), attack=True)
+    check("netpolicy: a public IPv6 address stays allowed",
+          not np._address_blocked("2001:4860:4860::8888"), attack=True)
+
+    # A-2: a huge JSON integer must be a verdict, not OverflowError.
+    try:
+        probs = consensus.profile_valid(
+            dict(consensus.CP2K_PROFILE, max_scf=10**400))
+        check("garbage JSON: huge max_scf is a problem, not a crash",
+              bool(probs) and "max_scf" in " ".join(str(p) for p in probs),
+              str(probs[:1]), attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("garbage JSON: huge max_scf is a problem, not a crash",
+              False, f"{type(e).__name__}: {e}", attack=True)
+    try:
+        probs = proto_tx.dft_number_problems({"energy_ev": 10**400})
+        check("garbage JSON: huge energy is a problem, not a crash",
+              bool(probs), str(probs[:1]), attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("garbage JSON: huge energy is a problem, not a crash",
+              False, f"{type(e).__name__}: {e}", attack=True)
+
+    # A-3: non-object items in inputs/outputs are rejected as TX_SHAPE.
+    try:
+        probs = chain.tx_shape_problems(
+            {"type": "transfer", "inputs": [1], "outputs": [[]]})
+        check("tx_shape: non-object input/output is TX_SHAPE",
+              rc.has_code(probs, rc.TX_SHAPE)
+              and any("input is not an object" in str(p) for p in probs)
+              and any("output is not an object" in str(p) for p in probs),
+              str(probs[:2]), attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("tx_shape: non-object input/output is TX_SHAPE",
+              False, f"{type(e).__name__}: {e}", attack=True)
+    try:
+        root = hashing.tx_root_of(
+            [{"type": "transfer", "inputs": [1], "outputs": []}])
+        check("tx_root_of: a malformed tx gives a mismatch, not a crash",
+              isinstance(root, str) and len(root) == 64, attack=True)
+    except Exception as e:  # noqa: BLE001
+        check("tx_root_of: a malformed tx gives a mismatch, not a crash",
+              False, f"{type(e).__name__}: {e}", attack=True)
+
+
 def main_run():
     print("=" * 66)
     print("PROTOCOL STRESS TESTS (attacks on blocks/transactions, v30.1)")
@@ -455,6 +515,7 @@ def main_run():
     test_xyz_comment_injection()
     test_worker_registration_nonce()
     test_admin_api_without_token()
+    test_audit_2026_12_19_fixes()
 
     broken = [r for r in RESULTS if not r[1]]
     print("\n" + "=" * 66)

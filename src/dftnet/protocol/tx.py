@@ -567,8 +567,18 @@ def tx_fee_safe(tx: dict, utxo: dict) -> int | None:
 
 
 def _is_finite_number(value) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)
-            and math.isfinite(float(value)))
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        # An integer from JSON is arbitrary precision: 10**400 cannot be
+        # converted to float and raised OverflowError in a verdict function
+        # (audit 2026-12-19, A-2).
+        try:
+            float(value)
+        except OverflowError:
+            return False
+        return True
+    return isinstance(value, float) and math.isfinite(value)
 
 
 def dft_number_problems(dft: dict) -> list[str]:
