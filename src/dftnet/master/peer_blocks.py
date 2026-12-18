@@ -20,9 +20,10 @@ from typing import Any, Callable
 
 from .. import chain as chain_mod
 from ..core import log
+from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol.block import validate_header
-from ..protocol.hashing import dft_sha256, tx_root_of
+from ..protocol.hashing import dft_sha256, tx_root_of, txid_of
 from . import acceptance, frames
 from . import blocks as block_assembly
 
@@ -126,6 +127,42 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, ["tx_root does not match the block transactions"]
             if dft_sha256(dft) != header.get("dft_sha256"):
                 return False, ["dft_sha256 does not match dft.json"]
+            # Money rules do not become optional just because the block was
+            # structurally prechecked: a forged coinbase (10^9 units) or a
+            # wrong payout policy used to pass `check_branch_block` and the
+            # reset tail gate (audit 2026-12-18 residual A-1).
+            if not isinstance(_txs, list):
+                return False, ["transactions are not a list"]
+            money: list[str] = []
+            seen_tids: set[str] = set()
+            for tx in _txs:
+                money.extend(chain_mod.tx_shape_problems(tx))
+                if not isinstance(tx, dict):
+                    continue
+                tid = tx.get("txid") or txid_of(tx)
+                if tid != txid_of(tx):
+                    money.append(rc.problem(
+                        rc.TX_TXID, "branch tx: txid does not match the content"))
+                if tid in seen_tids:
+                    money.append(rc.problem(
+                        rc.BLOCK_DUP_TX,
+                        "branch tx: the same txid repeats in the block"))
+                seen_tids.add(tid)
+                if expected_id and tx.get("forkid") != expected_id:
+                    money.append(rc.problem(
+                        rc.TX_FORKID,
+                        "branch tx: transaction from another chain"))
+            money.extend(chain_mod.template_coinbase_problems(header, _txs))
+            if not any(isinstance(t, dict) and t.get("type") != "coinbase"
+                       for t in _txs):
+                # No transfers: the fees are zero, so the exact coinbase cap
+                # and coinbase shape/height are checked without a UTXO view.
+                _, more = chain_mod._check_txs(
+                    _txs, {}, "branch", add_outputs=True, height=seq,
+                    n_atoms=n_atoms, forkid=expected_id)
+                money.extend(more)
+            if money:
+                return False, money[:4]
         if not structure_checked:
             problems = block_assembly.peer_header_problems(
                 element_dir, cfg, header, seq)

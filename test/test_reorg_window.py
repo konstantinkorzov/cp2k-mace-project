@@ -523,6 +523,47 @@ def main():
         check("a tail prev_id mismatch is refused before CP2K",
               any("prev_id" in str(p) for p in probs), probs[:3])
 
+        # A forged coinbase with VALID block_id/tx_root/dft_sha256 must not
+        # pass the reset tail gate either: the full structural precheck checks
+        # transactions before CP2K and before any truncation (audit residual A-1).
+        forged_out = [{"value": 1_000_000_000, "address": _pay(0x22)}]
+        _v301.append_block(
+            edir, worker=_pay(0x22), assembler=_pay(0x11),
+            n=3, nonce=20, energy=-2.0, coinbase_outputs=forged_out)
+        branch_data = {}
+        for b in _chain.list_blocks(edir):
+            with open(b["path"], "rb") as f:
+                branch_data[int(b["seq"])] = f.read()
+        victim_dir = os.path.join(tmp, "victim", "Cu")
+        _, vcfg = _v301.write_genesis(victim_dir, name="Cu")
+        from dftnet.protocol import consensus as _consensus
+        cfg_v = dict(vcfg)
+        cfg_v.update({"output_dir": victim_dir, "element": "Cu",
+                      "charge": 0,
+                      "cp2k_params": dict(_consensus.CP2K_PROFILE)})
+        saved_fetch = sync.peer_http.fetch_block
+        cp2k_calls = []
+
+        def fake_branch_check(peer, seq, prev, data, *, forkid=None):
+            cp2k_calls.append(seq)
+            return True, []
+
+        try:
+            sync.peer_http.fetch_block = (
+                lambda peer, seq, limit_bytes=None: branch_data.get(seq))
+            tail_res = sync._verify_tail_before_reset(
+                "http://peer:8000", 1, 3, cfg=cfg_v, busy=threading.Event(),
+                block_max_bytes=1 << 20, branch_check=fake_branch_check,
+                deep_deadline_sec=60.0, fetch_blob=lambda *a: None,
+                bad_peer=lambda *a: None, tr=lambda t: t,
+                trf=lambda t, **kw: t.format(**kw))
+        finally:
+            sync.peer_http.fetch_block = saved_fetch
+        check("a forged coinbase tail block is refused before CP2K/reset",
+              not tail_res.get("ok") and bool(tail_res.get("errors"))
+              and cp2k_calls == [],
+              (tail_res, cp2k_calls))
+
     check("the window constant is 30 everywhere",
           dft_status.RECENT_WINDOW == 30
           and lazy_verify.LazyVerifier.RECENT_WINDOW == 30,

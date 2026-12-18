@@ -44,7 +44,8 @@
   верификаторе (остаток хвоста новейшими первыми, затем случайные старые) до
   полного покрытия; старая ветка сохраняется в `rollback.json` и
   восстанавливается при доказанной лжи. Путь reset newborn/stale отдельный
-  (структурное доказательство 1/8 блоков + гейт последних 30 по CP2K).
+  (сначала полный структурный/денежный precheck всей ветви, затем
+  структурное доказательство 1/8 блоков + гейт последних 30 по CP2K).
 - История принятий воркеров хранится в `results/workers_history.json`, пишется
   шаблонными блоками и восстанавливается из заголовков цепи, если файл пропал.
 - Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
@@ -52,7 +53,7 @@
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
   `check_project` с CP2K — PASS=101, FAIL=0; `--no-cp2k` — PASS=95, FAIL=0;
   `test_zero_trust` 551 проверка; `attack_suite` 23; `test_secure` 17;
-  `test_reorg_window` 95; `test_scf_ladder` 89; `test_v301_service` 49;
+  `test_reorg_window` 96; `test_scf_ladder` 89; `test_v301_service` 49;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
   `test/test_types.py`.

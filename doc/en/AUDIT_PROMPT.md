@@ -158,7 +158,7 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (23),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (95),
+  `test/test_secure.py` (17), `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (49),
   `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
   `test/test_push_sync.py` (20), `test/check_project.py --no-cp2k` (PASS=95) and
@@ -226,8 +226,10 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
     only checked heights marked verified; verification continues (tail remainder
     newest-first, then random older) and does not stop;
   - old branch saved before switch (`rollback.json`), restored on a proven lie;
-  - newborn/stale reset path still requires structural proof (1/8 blocks) and
-    the full last-30 CP2K window before reset;
+  - newborn/stale reset path prechecks the WHOLE branch structurally (headers,
+    transactions, coinbase rules, UTXO, utxo_root, novelty/base window) BEFORE
+    any CP2K or reset, then keeps the structural proof (1/8 blocks) and the full
+    last-30 CP2K window;
   - tie keeps first-seen; a claimed heavier branch cannot skip the deep pass;
   - block substitution in the index/status after reorg.
 - Snapshots/proofs: forged leaf, foreign root, wrong `seq`, proof for another
@@ -362,7 +364,7 @@ ruff check src test
 ```
 
 Snapshot at the time of writing: `test_zero_trust` 551 checks, `attack_suite` 23,
-`test_secure` 17, `test_reorg_window` 95, `test_scf_ladder` 89,
+`test_secure` 17, `test_reorg_window` 96, `test_scf_ladder` 89,
 `test_v301_service` 49, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,
 full with CP2K PASS=101, `ruff` clean; mypy ratchet in `test/test_types.py`.

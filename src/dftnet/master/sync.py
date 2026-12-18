@@ -724,14 +724,52 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                               cfg: dict, busy, block_max_bytes: int,
                               branch_check=None, charge_branch=None,
                               deep_deadline_sec: float | None = None,
-                              tr, trf) -> dict:
+                              fetch_blob=None, max_bytes: int | None = None,
+                              bad_peer=None, tr, trf) -> dict:
     """Optimistic sync: check the last RECENT_WINDOW blocks with CP2K first.
 
     A long branch (newborn/stale rejoin) used to roll our chain back after a
     structural proof of one block - a malicious peer could wipe an honest tail
-    with a fake chain. The tail window is now recomputed before the reset; the
-    rest is accepted structurally and checked at random by the lazy verifier.
+    with a fake chain. The WHOLE branch is structurally verified here first
+    (headers, transactions, coinbase rules, UTXO, utxo_root, novelty/base
+    window) WITHOUT CP2K, because the tail CP2K pass alone accepted a forged
+    coinbase when its hashes were intact (audit 2026-12-18 residual A-1).
+    Then the tail window is recomputed with CP2K; the rest is accepted
+    structurally and checked at random by the lazy verifier.
     """
+    element_dir = cfg["output_dir"]
+    # Full structural/money precheck of the branch BEFORE any CP2K or reset.
+    branch: list[tuple[int, bytes]] = []
+    total = 0
+    for seq in range(int(ancestor) + 1, int(remote) + 1):
+        data = peer_http.fetch_block(peer, seq, limit_bytes=block_max_bytes)
+        if data is None:
+            return {"accepted": 0,
+                    "errors": [trf("block {seq} was not downloaded", seq=seq)]}
+        total += len(data)
+        if max_bytes is not None and total > int(max_bytes):
+            return {"accepted": 0,
+                    "errors": [tr("the branch exceeds the reorg budget")]}
+        branch.append((seq, data))
+    try:
+        forkid = chain_handle.forkid(element_dir)
+    except Exception:  # noqa: BLE001 - a chain without identity uses config
+        forkid = cfg.get("genesis_id")
+    try:
+        reorg.precheck_branch(
+            cfg, chain_handle, peer, int(ancestor), branch,
+            fetch_blob=fetch_blob or (lambda *a, **k: None),
+            blobs=blobs_mod.app_blobs(), forkid=forkid, check_states=False)
+    except Exception as e:  # noqa: BLE001 - a broken branch is the peer's fault
+        if bad_peer is not None:
+            bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
+        log.event(f"[Reorg] {peer}: branch failed the full structural "
+                  f"precheck before reset ({e}) - own chain untouched",
+                  event="sync.precheck_failed", level="error", peer=peer,
+                  code=rc.BRANCH_PRECHECK)
+        return {"accepted": 0,
+                "errors": [trf("the branch failed precheck: {err}", err=e)],
+                "reason_code": rc.BRANCH_PRECHECK}
     if branch_check is None:
         return {"ok": True, "verified_tail": []}
     first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
@@ -939,6 +977,11 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 "errors": [tr("the branch is not longer than the local one")]}
     local_now, _ = local_head()
     if span > max_blocks:
+        if int(local_now) <= int(ancestor):
+            # Another pass already rolled the stub back: nothing to abandon
+            # and no branch has to be fetched or verified.
+            return {"accepted": 0, "errors": [], "reset": True,
+                    "ancestor": int(ancestor)}
         if 0 < NEWBORN_MAX_BLOCKS and int(local_now) <= NEWBORN_MAX_BLOCKS:
             # Our whole chain is a stub: the branch is longer only because our
             # own blocks lost the race at the bottom. Verify its last 30
@@ -947,7 +990,9 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 peer, int(ancestor), int(remote), cfg=cfg, busy=busy,
                 block_max_bytes=block_max_bytes, branch_check=branch_check,
                 charge_branch=charge_branch,
-                deep_deadline_sec=deep_deadline_sec, tr=tr, trf=trf)
+                deep_deadline_sec=deep_deadline_sec,
+                fetch_blob=fetch_blob, max_bytes=max_bytes,
+                bad_peer=bad_peer, tr=tr, trf=trf)
             if not tail.get("ok"):
                 return tail
             res = _reset_to_ancestor(
@@ -970,7 +1015,9 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                 peer, int(ancestor), int(remote), cfg=cfg, busy=busy,
                 block_max_bytes=block_max_bytes, branch_check=branch_check,
                 charge_branch=charge_branch,
-                deep_deadline_sec=deep_deadline_sec, tr=tr, trf=trf)
+                deep_deadline_sec=deep_deadline_sec,
+                fetch_blob=fetch_blob, max_bytes=max_bytes,
+                bad_peer=bad_peer, tr=tr, trf=trf)
             if not tail.get("ok"):
                 return tail
             res = _reset_to_ancestor(

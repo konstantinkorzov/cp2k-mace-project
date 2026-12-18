@@ -260,9 +260,11 @@ block discards the fake branch and restores the old one without re-running
 CP2K. A tie keeps the first-seen branch.
 
 A long branch that joins a newborn or stale chain is handled by a separate
-reset path: the peer must prove a structural prefix (1 block for a newborn
-chain, 8 for a stale one) and its last 30 blocks must pass CP2K before the
-reset; the reset then catches up structurally and verifies lazily.
+reset path: the whole branch is structurally prechecked (headers, transactions,
+coinbase rules, UTXO, utxo_root, novelty and base window), then the peer must
+prove a structural prefix (1 block for a newborn chain, 8 for a stale one) and
+its last 30 blocks must pass CP2K before the reset; the reset then catches up
+structurally and verifies lazily.
 
 ### 5.4 Timing and size schedule
 

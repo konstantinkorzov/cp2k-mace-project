@@ -155,8 +155,9 @@ def main():
               and res.get("errors") == [], res)
         check("the chain is rolled back to the ancestor", p.truncated == [1],
               p.truncated)
-        check("the peer's first block was checked (the proof)",
-              p.precheck_calls == [(1, [2])], p.precheck_calls)
+        check("the whole branch and the proof prefix were prechecked",
+              p.precheck_calls == [(1, list(range(2, 101))), (1, [2])],
+              p.precheck_calls)
         check("the transactions of the stub are requeued",
               requeued == p.txs, requeued)
         check("the state blob of the stub is released",
@@ -312,8 +313,10 @@ def main():
         check("the answer is a reset", res.get("reset") is True, res)
         check("the old chain is kept in orphan/", p.truncated == [1],
               p.truncated)
-        check("the peer had to prove 8 blocks, not one",
-              p.precheck_calls == [(1, list(range(2, 10)))], p.precheck_calls)
+        check("the whole branch and the 8-block proof were prechecked",
+              p.precheck_calls == [(1, list(range(2, 201))),
+                                   (1, list(range(2, 10)))],
+              p.precheck_calls)
         check("its transactions go back to the pool", requeued == p.txs)
     with tempfile.TemporaryDirectory() as tmp:
         bad, requeued = [], []

@@ -159,7 +159,7 @@ repro (файл:строка плюс команда или скрипт).
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (23),
-  `test/test_secure.py` (17), `test/test_reorg_window.py` (95),
+  `test/test_secure.py` (17), `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (49),
   `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
   `test/test_push_sync.py` (20), `test/check_project.py --no-cp2k` (PASS=95) и
@@ -231,8 +231,10 @@ repro (файл:строка плюс команда или скрипт).
     хвоста новейшими первыми, затем случайные старые) и не останавливается;
   - старая ветка сохраняется до switch (`rollback.json`) и восстанавливается при
     доказанной лжи;
-  - путь reset newborn/stale по-прежнему требует структурного доказательства
-    (1/8 блоков) и полного последнего окна 30 по CP2K до reset;
+  - путь reset newborn/stale структурно проверяет ВСЮ ветвь (заголовки,
+    транзакции, правила coinbase, UTXO, utxo_root, новизна/окно base) до любого
+    CP2K и reset, затем сохраняет структурное доказательство (1/8 блоков) и
+    полное последнее окно 30 по CP2K;
   - равенство оставляет первую ветку; заявленная более тяжёлая ветка не может
     пропустить глубокий проход;
   - подмена блоков в индексе/статусе после реорга.
@@ -379,7 +381,7 @@ ruff check src test
 ```
 
 Снимок на момент написания: `test_zero_trust` 551 проверка, `attack_suite` 23,
-`test_secure` 17, `test_reorg_window` 95, `test_scf_ladder` 89,
+`test_secure` 17, `test_reorg_window` 96, `test_scf_ladder` 89,
 `test_v301_service` 49, `test_branch_rollback` 27, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,
 полный с CP2K PASS=101, `ruff` чисто; ratchet mypy — в `test/test_types.py`.

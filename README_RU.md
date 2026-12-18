@@ -712,8 +712,10 @@ python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
   старые блоки до полного покрытия. Старая проверенная ветка сохраняется в
   `rollback.json` и восстанавливается, если позже вскрыта ложь. Reset
   newborn/stale (ветка длиннее 64 блоков или устаревшая голова) — отдельный
-  путь: структурное доказательство (1/8 блоков) и последние 30 блоков должны
-  пройти CP2K до reset.
+  путь: СНАЧАЛА структурно проверяется вся ветвь (заголовки, транзакции,
+  правила coinbase, UTXO, utxo_root, новизна/окно base), затем структурное
+  доказательство (1/8 блоков) и последние 30 блоков должны пройти CP2K до
+  reset.
 - **Быстрая синхронизация** принимает структурно валидные блоки без `.wfn`;
   статус — в `results/<system>/dft_status.json`. Пул ленивого верификатора
   (`verify_max_concurrent`) проверяет хвостовое окно (новейшие первыми), затем
@@ -889,7 +891,7 @@ python3 test/check_project.py          # полная проверка (моду
 
 Ожидается на текущем дереве: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 23/23, `test_secure.py` — 17/17,
-`test_v301_service.py` — 49/49, `test_reorg_window.py` — 95/95,
+`test_v301_service.py` — 49/49, `test_reorg_window.py` — 96/96,
 `test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` чисто.

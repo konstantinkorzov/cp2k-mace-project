@@ -507,13 +507,44 @@ class History:
         return "worker:" + str(worker_id or "")
 
     def _ensure_backfill(self) -> None:
-        """Self-heal a missing history book from the chain, once per process."""
+        """Self-heal a missing, empty or unreadable history book from the chain.
+
+        Only an existing book with at least one valid record is left alone: an
+        empty `{}` or a broken JSON file used to skip the chain backfill and
+        silently turned every established worker into a new key (audit
+        2026-12-18 A-2). A broken file is kept aside before the rebuild.
+        """
         if getattr(self, "_backfill_tried", False):
             return
-        if os.path.exists(self._path()):
-            self._backfill_tried = True
-            return
         self._backfill_tried = True
+        path = self._path()
+        reason = ""
+        if not os.path.exists(path):
+            reason = "missing"
+        else:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+            except (OSError, ValueError):
+                reason = "broken"
+            else:
+                valid = (isinstance(raw, dict) and any(
+                    isinstance(v, dict) and type(v.get("accepted")) is int
+                    for v in raw.values()))
+                if not valid:
+                    reason = "empty" if isinstance(raw, dict) else "broken"
+        if not reason:
+            return
+        if reason == "broken":
+            keep = f"{path}.broken-{int(time.time())}"
+            try:
+                durable.atomic_replace(path, keep)
+                log.event(f"[Master] broken worker history kept as "
+                          f"{os.path.basename(keep)}",
+                          event="history.quarantined", level="warn", path=keep)
+            except OSError as e:
+                log.event(f"[Master] ! cannot keep the broken worker history: "
+                          f"{e}", event="history.quarantine_failed", level="warn")
         try:
             from .. import chain as chain_mod
             self.backfill_from_chain(chain_mod, self.cfg["output_dir"])

@@ -83,11 +83,16 @@ def next_base_window(window: list, block_id: str) -> list:
 
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                     branch: list, *, fetch_blob: Callable,
-                    blobs: Any, forkid: str | None = None) -> None:
+                    blobs: Any, forkid: str | None = None,
+                    check_states: bool = True) -> None:
     """Reorg phase 1: download blobs and verify the branch WITHOUT rollback.
 
     Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
     force it with one announcement and then "not give the blob" (audit 12, M-02).
+    `check_states=False` runs the same structural, money, UTXO, novelty and
+    base-window checks on every block but skips fetching/checking the state
+    blobs: the reset gate uses it to verify the WHOLE branch cheaply before
+    truncating the local chain (audit 2026-12-18 residual A-1).
     Raises RuntimeError with the reason; downloaded states are released then.
     """
     element_dir = cfg["output_dir"]
@@ -138,15 +143,17 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
             base_window = next_base_window(base_window,
                                            str(header.get("block_id") or ""))
             chain_novelty.prefix_add_block(novelty_prefix, header, _dft)
-            blob_abs = os.path.join(chain.blobs_dir(element_dir), f"{sha}.wfn")
-            if not os.path.exists(blob_abs):
-                if fetch_blob(peer, sha, n_atoms) is None:
-                    raise RuntimeError(f"block {seq}: peer did not give blob "
-                                       f"{sha[:12]}...")
-                fetched.append(f"blobs/{sha}.wfn")
-            state_problems = chain.state_problems(element_dir, header)
-            if state_problems:
-                raise RuntimeError(f"block {seq}: {state_problems[0]}")
+            if check_states:
+                blob_abs = os.path.join(chain.blobs_dir(element_dir),
+                                        f"{sha}.wfn")
+                if not os.path.exists(blob_abs):
+                    if fetch_blob(peer, sha, n_atoms) is None:
+                        raise RuntimeError(f"block {seq}: peer did not give "
+                                           f"blob {sha[:12]}...")
+                    fetched.append(f"blobs/{sha}.wfn")
+                state_problems = chain.state_problems(element_dir, header)
+                if state_problems:
+                    raise RuntimeError(f"block {seq}: {state_problems[0]}")
             branch_time = parse_block_time(header.get("created_at"))
             if branch_time is not None:
                 prev_time = branch_time

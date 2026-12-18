@@ -723,8 +723,10 @@ The full rules are in [CONSENSUS.md](doc/en/CONSENSUS.md) and
   until every block is checked. The old verified branch is saved in
   `rollback.json` and restored if a later check proves the new branch fake.
   Newborn/stale resets (long branch > 64 blocks, or a stale head) are a
-  separate path: a structural proof (1/8 blocks) and the last 30 blocks must
-  pass CP2K before the reset.
+  separate path: the WHOLE branch is structurally prechecked (headers,
+  transactions, coinbase rules, UTXO, utxo_root, novelty/base window), then a
+  structural proof (1/8 blocks) and the last 30 blocks must pass CP2K before
+  the reset.
 - **Fast sync** accepts structurally valid blocks without `.wfn`; the status
   lives in `results/<system>/dft_status.json`. The lazy verifier pool
   (`verify_max_concurrent`) checks the tail window (newest first), then random
@@ -904,7 +906,7 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 
 Expected on the current tree: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 23/23, `test_secure.py` — 17/17,
-`test_v301_service.py` — 49/49, `test_reorg_window.py` — 95/95,
+`test_v301_service.py` — 49/49, `test_reorg_window.py` — 96/96,
 `test_branch_rollback.py` — 27/27, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
 `test_docs.py` — 100%; `ruff check src test` clean.

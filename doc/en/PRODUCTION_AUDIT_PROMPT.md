@@ -43,8 +43,8 @@ finding must carry evidence: file:line plus a reproducing command or script.
   marked verified) and verification continues in the lazy verifier (rest of
   the tail newest-first, then random older) until every block is checked; the
   old branch is saved in `rollback.json` and restored on a proven lie. The
-  newborn/stale reset path is separate (structural proof 1/8 blocks + last-30
-  CP2K window).
+  newborn/stale reset path is separate (full-branch structural/money precheck
+  first, then proof prefix 1/8 blocks + last-30 CP2K window).
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -53,7 +53,7 @@ finding must carry evidence: file:line plus a reproducing command or script.
 - Baseline checks (snapshot; re-run and record the real numbers):
   `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 23; `test_secure` 17;
-  `test_reorg_window` 95; `test_scf_ladder` 89; `test_v301_service` 49;
+  `test_reorg_window` 96; `test_scf_ladder` 89; `test_v301_service` 49;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
   `test/test_types.py`.
