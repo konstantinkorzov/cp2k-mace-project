@@ -18,6 +18,8 @@ finding must carry evidence: file:line plus a reproducing command or script.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
+  Snapshot: branch `v30.1`, code `0ff3a2c` (this brief is a docs update on top);
+  `origin/v30.1` = tag `v30.1.26` = `55ad850`.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
@@ -44,7 +46,9 @@ finding must carry evidence: file:line plus a reproducing command or script.
   the tail newest-first, then random older) until every block is checked; the
   old branch is saved in `rollback.json` and restored on a proven lie. The
   newborn/stale reset path is separate (full-branch structural/money precheck
-  first, then proof prefix 1/8 blocks + last-30 CP2K window).
+  first, then proof prefix 1/8 blocks + last-30 CP2K window; the reset path
+  deliberately does not use early switch — only the full 30-block tail +
+  whole-branch precheck + byte binding).
 - Recent fixes (audit 2026-12-19; regressions in `attack_suite`): `netpolicy`
   unwraps IPv4-mapped/6to4/Teredo addresses; huge JSON integers and non-object
   tx `inputs`/`outputs` produce coded verdicts (not `OverflowError`/
@@ -65,12 +69,28 @@ finding must carry evidence: file:line plus a reproducing command or script.
   the lock). Fifth round: ReplayGuard protects known senders from arbitrary-key
   floods, verdict functions treat non-list containers as coded problems,
   verify_snapshot validates leaf types, and the pinned session ignores or
-  refuses proxies (`attack_suite` A-11..A-15).
+  refuses proxies (`attack_suite` A-11..A-15). Live fixes after round 5:
+  `a572301` pins saved-branch state blobs through GC/restart; `aa4ccff`/`55ad850`
+  drop stale fork candidates on restart and take the long-branch ancestor from
+  headers; `6a7ea8e` shows the task master address on the worker card;
+  `a844010` logs progress of the final 3/6-step check; `0ff3a2c` adds
+  `make update` / `scripts/update_remote.sh`.
+- **Known open issue (not fixed):** `homo_lumo_gap_ev` on open-shell Cu clusters
+  is not reproducible between recomputes (1.045137 vs 0.138807/1.069095;
+  1.302448 vs 0.233628; tolerance `PEER_TOL_GAP_EV = 0.01`), the lazy verifier
+  treats it as a proven lie → branch rollback and peer quarantine; the Cu6 SCF
+  ladder does not converge. Assess the impact on Go/No-Go and propose a fix
+  (retry the recompute, exclude noisy observables from the verdict, align SCF).
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
   edges of the unit cell`, exit code 0) are rejected in worker/master/peer
   paths.
+- The worker card shows the master address the current task was taken from
+  (Task = `shortUrl(master)`), and the final local 3/6-step check logs
+  start/finish/heartbeat progress. One-command node update: `make update` →
+  `scripts/update_remote.sh` (SSH key in a 0600 temp file, tag signature checked
+  before roles stop, roles restored from the saved `/proc/<pid>/cmdline`).
 - Baseline checks (snapshot; re-run and record the real numbers):
   `check_project` with CP2K - PASS=101, FAIL=0; `--no-cp2k` - PASS=95, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 20;
@@ -78,8 +98,10 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `test_branch_rollback` 43; `test_newborn_sync` 37; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
+  `test_snapshot_sync` 25; `test_v301_client` 38; `test_v301_runner` 18;
+  `test_v301_compute` 21; `test_worker_status` 16;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
-  `test/test_types.py` (snapshot: 51 errors <= 55 baseline).
+  `test/test_types.py` (snapshot: 46 errors <= 55 baseline, 22 files).
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Use the default **Cu** system in `src/config.json`: the offline suite builds
@@ -134,7 +156,8 @@ CP2K. In production all of this must hold at once:
    then random older, switches early only when verified work exceeds ours, marks
    only checked heights verified, and continues verification lazily to full
    coverage with `rollback.json` restore on a proven lie; newborn/stale reset
-   keeps its proof + tail-30 gate.
+   keeps its proof + tail-30 gate and deliberately does not use early switch
+   (see §1).
 8. Admin API is loopback or token-authenticated; transport off loopback is
    encrypted; `/submit-state` is ticket/loopback only; node transport keys are
    separate from wallet keys and not derived from wallet seeds.
@@ -143,7 +166,10 @@ CP2K. In production all of this must hold at once:
 10. Upgrades apply only a signed tag; verification happens before roles stop; a
     failed update leaves the node running; local `src/config.json`/
     `src/worker.json` settings survive an update without losing owner or
-    canonical formatting.
+    canonical formatting. `make update` / `scripts/update_remote.sh` leaves no
+    key on disk (0600 + trap), quotes `CONTAINER`/`UPDATE_TAG`, restores roles
+    only after a successful `panel_update.sh`, returns non-zero if any server
+    fails and never prints secrets.
 
 ## 5. Audit areas and checklist
 
@@ -164,7 +190,8 @@ CP2K. In production all of this must hold at once:
   verified work; `verified_seqs` marks only checked heights; lazy verifier
   continues tail remainder then random older to full coverage; old branch saved
   before switch and restored on a proven lie; newborn/stale reset path proof and
-  tail-30 gate; blob before rollback, index rebuild after rollback.
+  tail-30 gate (deliberately no early switch); blob before rollback, index
+  rebuild after rollback.
 - Quotas/history: template blocks feed `workers_history.json`; missing file
   backfilled from chain headers (`worker_address`); new-key pool cannot be reset
   by losing the file or recreating a worker; address-keyed trust only for a
@@ -195,6 +222,9 @@ CP2K. In production all of this must hold at once:
 - Worker SCF ladder: phase deadlines, `max_scf` continuation, flat-tail vs
   divergence, SMEAR prep never submitted, final consensus profile applied,
   stats JSONL bounded.
+- Reproducibility: the same block/profile/state yields the same E/forces/
+  observables within tolerances; separately analyse the known `homo_lumo_gap_ev`
+  instability (see §1) and its effect on a "proven lie"/rollback/quarantine.
 - Restart/crash: accepted queue survives a master restart (verdict preserved or
   re-verified); corrupted queue file is preserved, not silently emptied.
 - Worker outbox: transient refusals keep work and try the next master; per-master
@@ -217,6 +247,12 @@ CP2K. In production all of this must hold at once:
 - Admin: loopback/token, proxy headers ignored, `?token=` forbidden; panel
   session/CSRF/XSS, static scope, `PANEL_BIND`/TLS, signed-only updates, local
   settings merge across update.
+- `scripts/update_remote.sh` (`make update`): SSH key in a 0600 temp file with
+  trap cleanup, `BatchMode=yes`/`ConnectTimeout=15`/
+  `StrictHostKeyChecking=accept-new`, `CONTAINER`/`UPDATE_TAG` quoted with
+  `printf %q`, signature before roles stop, roles restored only after a
+  successful `panel_update.sh`, non-zero exit if any server fails, no secrets/
+  key in logs.
 
 ### 5.4 Data and integrity
 
@@ -240,7 +276,8 @@ CP2K. In production all of this must hold at once:
 - Panel password policy (12 chars), session cookie, CSRF, login rate limit,
   static files and report page path confinement; update script runs as repo
   owner, verifies tag before stopping roles, merges local settings, restarts
-  detached.
+  detached; `make update`/`scripts/update_remote.sh` invokes the same
+  `panel_update.sh` on the node — check for signature bypasses and key leaks.
 
 ### 5.6 Operations
 
@@ -252,13 +289,18 @@ CP2K. In production all of this must hold at once:
   peers, no duplicate structures, panel sees adopted processes; old genesis chain
   archived safely (not deleted) before a fresh chain starts; protocol version of
   all nodes matches (`v30.2`).
+- Updates and observability: `make update` (SSH) checked on `--dry-run`/a
+  signature failure/an unreachable server; roles do not stay stopped after a
+  failure; the worker card shows the task master address (Task), final-check
+  logs are bounded and contain no secrets.
 
 ### 5.7 Process, dependencies, documentation
 
 - CI on the production CP2K image (pinned digest), cross-build acceptance check,
   `pip-audit` over hashed locks, mypy ratchet scope, docs vs code (FORMAT,
-  WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART, AUDIT_PROMPT) and
-  claimed numbers.
+  WHITEPAPER, ARCHITECTURE, CONSENSUS, README/RU, QUICKSTART, PUBLISHING,
+  AUDIT_PROMPT) and claimed numbers; `scripts/update_remote.sh` is documented
+  in PUBLISHING and enforces the same update invariants.
 - Panel update trust anchor: allowlist is mounted read-only from the host
   (explicit `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, else repo
   `allowed_signers`); analyze force-push/old-tag attacks.
@@ -270,8 +312,10 @@ hybrid signatures, UTXO commitment and snapshots, template draw/novelty/quotas,
 WAVELET boundary rejection, worker SCF ladder and SMEAR preparation, early-switch
 reorg with lazy continuation and rollback, worker history backfill, signed
 updates with local settings merge, encrypted transport, wallet encryption, MACE
-dataset derivation from verified blocks. Do not reopen without a concrete
-counterexample; if a claim is false, show the command.
+dataset derivation from verified blocks, worker observability (task master
+address, verification progress) and the one-command `make update`. Do not
+reopen without a concrete counterexample; if a claim is false, show the
+command.
 
 ## 7. Severity and the release criterion
 
@@ -310,8 +354,12 @@ held, what was not checked and why, release checklist and three first fixes.
 - [ ] Live node starts from a clean chain, panel sees master/worker, a template
       result reaches a block and pays the worker address; SCF verification
       (3 OT / 6 SMEAR) and boundary rejection behave as documented.
-- [ ] Signed release tag published; panel update path (signature, settings
-      merge, roles restart) verified.
+- [ ] Signed release tag published; the panel update path and `make update` /
+      `scripts/update_remote.sh` (signature, settings merge, roles restart and
+      restoration, failures not masked) verified.
+- [ ] The `homo_lumo_gap_ev` open issue is closed or explicitly accepted by the
+      owner as a risk with a plan (effect on verdict/rollback/quarantine
+      assessed).
 - [ ] Metrics/health/alerts and runbook exist; disk/log limits set.
 - [ ] Known accepted risks recorded in docs.
 

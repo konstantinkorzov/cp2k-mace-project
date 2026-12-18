@@ -43,14 +43,17 @@ python3 test/test_logs.py                 # logging / silent-except ratchet
 python3 test/test_types.py                # typing ratchet
 ```
 
-Expected on the current tree (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 89 checks, `test_secure` 20 checks, `test_reorg_window` 97,
-`test_scf_ladder` 89, `test_v301_service` 54, `test_v301_templates` 71,
-`test_v301_protocol` 53, `test_v301_block` 31, `test_newborn_sync` 37,
-`test_push_sync` 20, `test_branch_rollback` 43, `test_docs` 100%,
-`check_project --no-cp2k` PASS=95 and `check_project` with CP2K PASS=101
-(about 4.5 minutes in the test container); `ruff check src test` clean; the
-mypy ratchet in `test/test_types.py` passes at 51 errors <= 55 baseline.
+Expected on the current tree (code `0ff3a2c`, 2026-12-18): `test_zero_trust`
+551 checks, `attack_suite` 89 checks, `test_secure` 20 checks,
+`test_reorg_window` 97, `test_scf_ladder` 89, `test_v301_service` 54,
+`test_v301_templates` 71, `test_v301_protocol` 53, `test_v301_block` 31,
+`test_newborn_sync` 37, `test_push_sync` 20, `test_branch_rollback` 43,
+`test_blob_recovery` 11, `test_snapshot_sync` 25, `test_v301_client` 38,
+`test_v301_runner` 18, `test_v301_compute` 21, `test_worker_status` 16,
+`test_docs` 100%, `check_project --no-cp2k` PASS=95 and `check_project` with
+CP2K PASS=101 (about 4.5 minutes in the test container); `ruff check src test`
+clean; the mypy ratchet in `test/test_types.py` passes at 46 errors <= 55
+baseline (22 files).
 
 ## Known residual risks (accepted or parked)
 
@@ -66,6 +69,11 @@ mypy ratchet in `test/test_types.py` passes at 51 errors <= 55 baseline.
   an operational risk, not a consensus flaw.
 - **Cross-build physics**: blocks are verified by recomputation with tolerances;
   test the production CP2K image and the check image together in CI.
+- **`homo_lumo_gap_ev` instability** (open issue): on open-shell Cu clusters a
+  recompute gives different gap values at tolerance `PEER_TOL_GAP_EV = 0.01`;
+  the lazy verifier may treat the mismatch as a proven lie, roll the branch
+  back and quarantine the peer. The cause and a fix are work in progress (see
+  `doc/en/AUDIT_PROMPT.md` §2.7).
 
 ## How to audit
 

@@ -42,14 +42,16 @@ python3 test/test_logs.py                 # ratchet логов и немых exc
 python3 test/test_types.py                # ratchet типизации
 ```
 
-Ожидается на текущем дереве (2026-12-19): `test_zero_trust` 551 проверка,
-`attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
+Ожидается на текущем дереве (код `0ff3a2c`, 2026-12-18): `test_zero_trust` 551
+проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_service` 54, `test_v301_templates` 71,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_newborn_sync` 37,
-`test_push_sync` 20, `test_branch_rollback` 43, `test_docs` 100%,
+`test_push_sync` 20, `test_branch_rollback` 43, `test_blob_recovery` 11,
+`test_snapshot_sync` 25, `test_v301_client` 38, `test_v301_runner` 18,
+`test_v301_compute` 21, `test_worker_status` 16, `test_docs` 100%,
 `check_project --no-cp2k` PASS=95 и `check_project` с CP2K PASS=101 (около
 4,5 минут в тестовом контейнере); `ruff check src test` чисто; ratchet mypy в
-`test/test_types.py` проходит на 51 ошибках <= 55 baseline.
+`test/test_types.py` проходит на 46 ошибках <= 55 baseline (22 файла).
 
 ## Остаточные риски (принятые или отложенные)
 
@@ -65,6 +67,11 @@ python3 test/test_types.py                # ratchet типизации
   эксплуатационный риск, а не ошибка консенсуса.
 - **Кросс-сборочная физика**: блоки проверяются пересчётом с допусками; тестируйте
   прод-образ CP2K и проверочный образ вместе в CI.
+- **Нестабильность `homo_lumo_gap_ev`** (открытая проблема): на открыто-оболочечных
+  Cu-кластерах пересчёт даёт разные значения gap при допуске `PEER_TOL_GAP_EV =
+  0.01`; ленивый верификатор может принять расхождение за доказанную ложь,
+  откатить ветку и отправить пира в карантин. Причина и исправление — в работе
+  (см. `doc/ru/AUDIT_PROMPT.md` §2.7).
 
 ## Как аудировать
 

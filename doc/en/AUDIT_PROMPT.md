@@ -5,10 +5,13 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot:** 2026-12-19, branch `v30.1`, protocol `v30.2`, after the
-> 2026-12-19 audit fixes (rounds 1-5: A-1..A-15, F-1..F-7). Verify the real
-> HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
-> not evidence.
+> **Snapshot:** code `0ff3a2c` (2026-12-18 22:52 +05, local; this brief is a
+> docs update on top of it; `origin/v30.1` =
+> tag `v30.1.26` = `55ad850`), branch `v30.1`, protocol `v30.2`, after the
+> 2026-12-19 audit fixes (rounds 1-5: A-1..A-15, F-1..F-7) and live fixes after
+> them (`a572301`, `aa4ccff`, `55ad850`, `0ff3a2c`). Verify the real HEAD
+> (`git log -1`), the tree state and the numbers yourself; this brief is not
+> evidence.
 
 ## 0. Role
 
@@ -140,7 +143,11 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   BEFORE any CP2K or reset; the sha256 of every tail block is pinned during
   that precheck and the tail CP2K pass must receive exactly those bytes; then
   the structural prefix proof (1 block newborn / 8 stale) and the last 30
-  blocks must pass CP2K before the reset.
+  blocks must pass CP2K before the reset. The reset path deliberately does NOT
+  use early switch: on a newborn/stale branch the verified-work comparison
+  degenerates, so the only barrier is the full CP2K run of the 30-block tail,
+  the structural precheck of the whole branch and the byte binding (an owner
+  decision; early switch applies only to the normal reorg with `span <= 64`).
 - **Worker history and quotas:** acceptance quotas are node policy
   (`cluster.limits`): per worker 40 own-task / 12 ready per hour, whole node
   60 per hour, one IP 24 per hour; keys without accepted history get a new-key
@@ -238,59 +245,29 @@ these fixes and for the same crash class in other verdict functions.
 - **A-11 (test flake):** `test_shm_cleanup.py` waits for `/proc/<pid>/cmdline`
   to contain the marker before checking the live process.
 
-### 2.5 Fixes from the 2026-12-19 fifth audit round (re-verify; regressions in `attack_suite`)
+### 2.3 Fixes from the 2026-12-19 third audit round (re-verify; regressions in `attack_suite`)
 
-- **A-11 (High, replay cache flood):** `ReplayGuard` splits capacity between
-  known and unknown senders (`unknown_share = 0.5`). Known senders are pinned
-  peers (`master_trust.json`) and registered workers (`node_id`), wired in
-  `master/main.py` as `known_provider = peer_trust.provider(CONFIG, _STATE)`.
-  Unknown keys occupy at most `unknown_max` entries (their oldest nonce is
-  retired first), so a flood of arbitrary authenticated keys neither fills the
-  whole cache nor blocks/evicts a known sender's nonce. A known sender always
-  gets a slot (a stranger slot is reclaimed first; only a cache made entirely
-  of known senders retires the oldest entry of its largest bucket); a stranger
-  arriving at a cache full of known senders is refused (`envelope: replay
-  cache is full`) instead of pushing a known nonce out; replay is still checked
-  first. `test/attack_suite.py` A-11 checks + `test_secure.py` A-11 checks.
-- **A-12 (Low, verdict crashes):** `_utxo_apply` and `sum_outputs` ignore a
-  non-list `outputs`; `_check_txs` iterates only a list `inputs`;
-  `_verify_block` converts `n_atoms` inside try; `novelty.block_problems` /
-  `_add_block` / `_subtract_block` use the safe `_n_atoms`; `witness_problems`
-  returns a `TX_TXID` problem on a non-hex `tid` instead of`ValueError`.
-  Garbage `outputs: true` / `inputs: true` is a `TX_SHAPE` verdict.
-- **A-13 (Low, snapshot crash):** `verify_snapshot` validates `addresses`
-  (list of strings), `value`/`height` (int) and `coinbase` (bool) and returns
-  problems; `utxo_trie.value_hash` tolerates a non-list `addresses`;
-  `snapshot_sync.maybe_apply` catches an exception from one peer's
-  `apply_snapshot` and tries the next peer.
-- **A-14 (Info, docs):** the brief now matches HEAD; counts below are updated
-  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
-- **A-15 (Info, pinned session + env proxy):** `install_pinned_requests` sets
-  `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY are ignored)
-  and `PinnedHTTPAdapter.proxy_manager_for` raises `ValueError`, so an env or
-  explicit proxy cannot take a node request out of the pinned DNS pool.
-- **Saved-branch states (found live, 2026-12-18):** `branch_backup.save` stores
-  `state_path` in the manifest and pins the saved `.wfn` files in `blobs.used`;
-  `branch_backup.pin_saved` (called by `startup.check_chain_at_startup`) pins
-  them again after a restart; `restore` keeps them used, `clear` releases the
-  pins except for restored blocks. Before this, a rollback + restart let the GC
-  delete the old branch's states and `check_chain_integrity` demoted the
-  restored verified blocks. Regressions: `test/test_branch_rollback.py`
-  section 5 and `test/test_blob_recovery.py` section 3.
-- **Stale fork progress after restart:** `ForkStore.clear_stale_verifying`
-  (called by `startup.check_chain_at_startup`) resets a persisted `verifying`
-  candidate left by the previous process to `seen`; before this it occupied the
-  single verifying slot and `progress()` returned None for the new branch, so
-  the panel showed an old tip with no progress while the new branch was being
-  verified invisibly. `observe_peer_tip` also returns `long_branch` + the
-  header ancestor for a span > 64 instead of forcing the block-by-block
-  ancestor search (which could hit its 120 s budget on a slow peer and
-  quarantine it instead of starting the newborn reset). Regressions in
-  `test/test_branch_rollback.py` sections 1 and 2b and
-  `test/test_blob_recovery.py` section 3.
-
-`test/attack_suite.py` now has 89 checks (23 existing + 9 + 25 + 9 + 11 + 12
-round-5 regressions).
+- **A-1 (redirects):** worker `_CheckedRequests.get/post` and every GET in
+  `worker/masters.py` set `allow_redirects=False`; a 3xx answer is returned to
+  the caller, never followed to an unchecked host.
+- **A-2 (`issue` lock):** `TemplateService.issue()` does only cheap checks under
+  `_lock`; the O(n^2) geometry draw/fingerprint runs outside, then
+  `_issue_commit` re-checks fresh rules, size quota, duplicates and live-offer
+  limits under the lock (`issue_cheap_problems`). A slow draw does not make a
+  concurrent `accept()` answer `busy`.
+- **A-3 (`/chain/height`):** `sync_from_peer` and `peer_heights` require a JSON
+  object with an integer `height >= 0`; `sync_all_peers` catches an exception
+  from one `sync_one(peer)` and quarantines that peer; `start_sync` logs a pass
+  failure instead of dying with a traceback.
+- **A-4 (`invalid_outputs`):** a non-dict `tx` returns `TX_SHAPE`, not
+  `AttributeError`.
+- **A-5 (DNS rebinding):** `requests.Session` is mounted with a pinned urllib3
+  adapter: the hostname is resolved once at connect time, every resolved
+  address is checked by `_address_blocked`, and the socket connects to the
+  validated sockaddr (TLS SNI/cert still uses the hostname). A rebinding name
+  cannot pass validation with one IP and connect to another.
+- **A-6 (docs):** the `attack_suite` count in §3 was already 57 at `4994ff0`;
+  it is now 66 after the round-3 regressions.
 
 ### 2.4 Fixes from the 2026-12-19 fourth audit round (re-verify; regressions in `attack_suite`)
 
@@ -322,29 +299,93 @@ round-5 regressions).
 - **D-1 (docs):** the loaded brief was stale; the HEAD brief now carries the
   current counts (89 / 20 / 25, see sections 2.2-2.5).
 
-### 2.3 Fixes from the 2026-12-19 third audit round (re-verify; regressions in `attack_suite`)
+### 2.5 Fixes from the 2026-12-19 fifth audit round (re-verify; regressions in `attack_suite`)
 
-- **A-1 (redirects):** worker `_CheckedRequests.get/post` and every GET in
-  `worker/masters.py` set `allow_redirects=False`; a 3xx answer is returned to
-  the caller, never followed to an unchecked host.
-- **A-2 (`issue` lock):** `TemplateService.issue()` does only cheap checks under
-  `_lock`; the O(n^2) geometry draw/fingerprint runs outside, then
-  `_issue_commit` re-checks fresh rules, size quota, duplicates and live-offer
-  limits under the lock (`issue_cheap_problems`). A slow draw does not make a
-  concurrent `accept()` answer `busy`.
-- **A-3 (`/chain/height`):** `sync_from_peer` and `peer_heights` require a JSON
-  object with an integer `height >= 0`; `sync_all_peers` catches an exception
-  from one `sync_one(peer)` and quarantines that peer; `start_sync` logs a pass
-  failure instead of dying with a traceback.
-- **A-4 (`invalid_outputs`):** a non-dict `tx` returns `TX_SHAPE`, not
-  `AttributeError`.
-- **A-5 (DNS rebinding):** `requests.Session` is mounted with a pinned urllib3
-  adapter: the hostname is resolved once at connect time, every resolved
-  address is checked by `_address_blocked`, and the socket connects to the
-  validated sockaddr (TLS SNI/cert still uses the hostname). A rebinding name
-  cannot pass validation with one IP and connect to another.
-- **A-6 (docs):** the `attack_suite` count in §3 was already 57 at `4994ff0`;
-  it is now 66 after the round-3 regressions.
+- **A-11 (High, replay cache flood):** `ReplayGuard` splits capacity between
+  known and unknown senders (`unknown_share = 0.5`). Known senders are pinned
+  peers (`master_trust.json`) and registered workers (`node_id`), wired in
+  `master/main.py` as `known_provider = peer_trust.provider(CONFIG, _STATE)`.
+  Unknown keys occupy at most `unknown_max` entries (their oldest nonce is
+  retired first), so a flood of arbitrary authenticated keys neither fills the
+  whole cache nor blocks/evicts a known sender's nonce. A known sender always
+  gets a slot (a stranger slot is reclaimed first; only a cache made entirely
+  of known senders retires the oldest entry of its largest bucket); a stranger
+  arriving at a cache full of known senders is refused (`envelope: replay
+  cache is full`) instead of pushing a known nonce out; replay is still checked
+  first. `test/attack_suite.py` A-11 checks + `test_secure.py` A-11 checks.
+- **A-12 (Low, verdict crashes):** `_utxo_apply` and `sum_outputs` ignore a
+  non-list `outputs`; `_check_txs` iterates only a list `inputs`;
+  `_verify_block` converts `n_atoms` inside try; `novelty.block_problems` /
+  `_add_block` / `_subtract_block` use the safe `_n_atoms`; `witness_problems`
+  returns a `TX_TXID` problem on a non-hex `tid` instead of `ValueError`.
+  Garbage `outputs: true` / `inputs: true` is a `TX_SHAPE` verdict.
+- **A-13 (Low, snapshot crash):** `verify_snapshot` validates `addresses`
+  (list of strings), `value`/`height` (int) and `coinbase` (bool) and returns
+  problems; `utxo_trie.value_hash` tolerates a non-list `addresses`;
+  `snapshot_sync.maybe_apply` catches an exception from one peer's
+  `apply_snapshot` and tries the next peer.
+- **A-14 (Info, docs):** the brief now matches HEAD; counts below are updated
+  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
+- **A-15 (Info, pinned session + env proxy):** `install_pinned_requests` sets
+  `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY are ignored)
+  and `PinnedHTTPAdapter.proxy_manager_for` raises `ValueError`, so an env or
+  explicit proxy cannot take a node request out of the pinned DNS pool.
+`test/attack_suite.py` now has 89 checks (23 existing + 9 + 25 + 9 + 11 + 12
+round-5 regressions).
+
+### 2.6 Live fixes after round 5 and operational changes (re-verify)
+
+- **Saved-branch states (`a572301`, found live):** `branch_backup.save` stores
+  `state_path` in the manifest and pins the saved `.wfn` files in `blobs.used`;
+  `branch_backup.pin_saved` (called by `startup.check_chain_at_startup`) pins
+  them again after a restart; `restore` keeps them used, `clear` releases the
+  pins except for restored blocks. Before this, a rollback + restart let the GC
+  delete the old branch's states and `check_chain_integrity` demoted the
+  restored verified blocks. Regressions: `test/test_branch_rollback.py`
+  section 5 and `test/test_blob_recovery.py` section 3.
+- **Fork candidates after restart and long branches (`aa4ccff`, `55ad850`):**
+  `ForkStore.clear_stale_verifying` (called by
+  `startup.check_chain_at_startup`) drops persisted `verifying`/`seen`
+  candidates left by the previous process — no thread owns them, a fresh sync
+  re-creates the candidate; before this a single `verifying` slot made
+  `progress()` return None for a new branch and the panel showed an old tip
+  with no progress. `observe_peer_tip` returns `long_branch` and the header
+  ancestor for a span > 64 instead of forcing the block-by-block ancestor
+  search (which could hit its 120 s budget on a slow peer and quarantine it
+  instead of starting the newborn reset); `sync_from_peer` calls
+  `reorg_from_peer` directly with the newborn/stale gate. Regressions:
+  `test/test_branch_rollback.py` sections 1 and 2b, `test/test_blob_recovery.py`
+  section 3.
+- **Worker observability (`6a7ea8e`, `a844010`):** the worker card shows the
+  master address the current task was taken from (Task = `shortUrl(master)`;
+  `template_client._ask` attaches the source, runner → `last_master`,
+  `WorkerStatus.working(master=...)`); the final local 3/6-step restart check
+  logs start/finish/heartbeat via `run_cp2k_with_live_log`. Check that the
+  master address is never treated as evidence/a key and that logs neither leak
+  secrets nor grow without a limit.
+- **One-command node update (`0ff3a2c`):** `make update` →
+  `scripts/update_remote.sh` (SSH): the key is copied to a 0600 temp file with
+  trap cleanup; on the server it runs `docker exec -w /workspace <CONTAINER>
+  bash scripts/panel_update.sh` (tag signature is verified before stopping
+  roles, `config.json`/`worker.json` are merged), then restores roles from the
+  saved `/proc/<pid>/cmdline` and prints the `logs/update.log` tail,
+  version/commit/roles; `--dry-run`/`SERVERS=local` exist and
+  `CONTAINER`/`UPDATE_TAG` pass through `printf %q`. Check injection and
+  quoting, `StrictHostKeyChecking=accept-new`, temp keys, role restoration and
+  behaviour on a signature/network failure.
+
+### 2.7 Known open issues (not new findings, but the cause and a fix are needed)
+
+- **`homo_lumo_gap_ev` instability on open-shell Cu clusters.** Recomputing the
+  same block with CP2K yields different gaps: 1.045137 vs 0.138807/1.069095
+  (block 115 on a peer), 1.302448 vs 0.233628 (block 120), earlier 0.669023 vs
+  0.601107; tolerance `PEER_TOL_GAP_EV = 0.01`. The lazy verifier treats the
+  mismatch as a proven lie → branch rollback, peer quarantine, loop. The SCF
+  ladder for Cu6 does not converge (SMEAR/OT_DIIS/OT_CG, SCF DIVERGENCE). Find
+  the cause (SCF convergence/occupations/order) and choose a fix: retry the
+  recompute before a verdict, exclude noisy observables from a "proven lie",
+  or align the SCF; assess whether `ip`/`ea`/`homo`/`lumo` and other verdicts
+  are affected too.
 
 ## 3. Where to look
 
@@ -378,10 +419,12 @@ round-5 regressions).
   `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
   `test/test_blob_recovery.py` (11),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
-  `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
+  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
+  `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
+  `test/test_worker_status.py` (16), `test/check_project.py --no-cp2k`
   (PASS=95) and full with CP2K (PASS=101), `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 51 errors <= 55 baseline).
+  (snapshot: 46 errors <= 55 baseline, 22 files).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -408,7 +451,8 @@ round-5 regressions).
    happens only when verified work exceeds ours, only the checked heights are
    marked verified, and verification continues in the lazy verifier until all
    blocks are checked; a proven lie restores `rollback.json`. The newborn/stale
-   reset keeps its own proof and tail-30 gate.
+   reset keeps its own proof and tail-30 gate and deliberately does not use
+   early switch (see §2).
 8. Admin API is loopback or token-authenticated; proxy headers are not trusted;
    transport off loopback is encrypted; `/submit-state` is ticket/loopback only;
    node transport keys are not derived from wallet seeds.
@@ -553,7 +597,13 @@ round-5 regressions).
 - Admin: loopback or `MASTER_ADMIN_TOKEN`, no `?token=`, proxy headers ignored;
   panel update only a signed tag (allowlist mounted read-only), verification
   before stop, detached restart, local `config.json`/`worker.json` merge keeps
-  owner and canonical formatting.
+  owner and canonical formatting. `scripts/update_remote.sh` (`make update`):
+  SSH key in a 0600 temp file with trap cleanup, `BatchMode=yes`,
+  `ConnectTimeout=15`, `StrictHostKeyChecking=accept-new`; `CONTAINER`/
+  `UPDATE_TAG` quoted with `printf %q`, tag signature verified before stopping
+  roles, roles restored from the saved `/proc/<pid>/cmdline` only after a
+  successful `panel_update.sh`, non-zero exit code on any server failure,
+  secrets/key never printed to logs.
 - Panel: session/CSRF/password policy (12 chars), XSS escaping, static file
   scope, `PANEL_BIND` default and TLS; no secrets in logs or git.
 
@@ -630,15 +680,18 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
-`attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
+Snapshot at the time of writing (code `0ff3a2c`, 2026-12-18): `test_zero_trust`
+551 checks, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
-`test_docs` 100%,
-`check_project --no-cp2k` PASS=95, full with CP2K PASS=101, `ruff` clean;
-mypy ratchet in `test/test_types.py` (51 errors <= 55 baseline).
+`test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
+`test_worker_status` 16, `test_docs` 100%,
+`check_project --no-cp2k` PASS=95 (86.8 s), full with CP2K PASS=101, `ruff`
+clean; mypy ratchet in `test/test_types.py` (46 errors <= 55 baseline, 22 files).
+`attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
+`check_project` (`make test`).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if
 the rule is already checked, show the executable counterexample.
 
