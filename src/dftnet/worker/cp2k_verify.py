@@ -13,7 +13,6 @@ ground state, with its own SCF floor (ISOLATED_ATOM_EPS_SCF).
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 
@@ -41,7 +40,6 @@ from .cp2k_run import (
     _emit,
     cleanup_stale_mpich_shm,
     cp2k_argv,
-    cp2k_env,
     run_cp2k_with_live_log,
 )
 from .observables import collect_physical_props
@@ -125,23 +123,35 @@ def verify_state_from_wfn(coords, wfn_path: str, cfg: dict, project: str = "mast
         cmd = cp2k_argv(cfg)
         cleanup_stale_mpich_shm()
         t0 = time.time()
-        try:
-            with open(out, "w", encoding="utf-8") as fout:
-                proc = subprocess.run(cmd + ["-i", os.path.basename(inp)],
-                                      cwd=workdir, stdout=fout,
-                                      stderr=subprocess.STDOUT,
-                                      text=True, timeout=timeout,
-                                      env=cp2k_env(cfg))
-                rc = int(proc.returncode)
-        except subprocess.TimeoutExpired:
+        # The 3/6-step checkpoint runs its own CP2K and can take minutes on a
+        # large cluster. It used to be silent (output went only to the temp
+        # file), so the worker looked hung between the run and "check passed".
+        # Stream CP2K's SCF steps and a heartbeat into the worker log instead.
+        run_cfg = dict(cfg)
+        progress = run_cfg.get("progress")
+        if callable(progress):
+            run_cfg["scf_guard_progress"] = True
+            _emit(run_cfg, f"    | local {max_scf}-step checkpoint: CP2K "
+                           f"started from the state ({project})")
+        else:
+            run_cfg["progress"] = lambda _text: None
+        kill: dict = {}
+        _is_error, rc = run_cp2k_with_live_log(
+            inp, out, timeout, workdir, run_cfg, kill_info=kill)
+        elapsed = time.time() - t0
+        if callable(progress):
+            status = ("timeout" if kill.get("timeout")
+                      else f"rc={rc}, {elapsed:.0f} s")
+            _emit(run_cfg, f"    | local {max_scf}-step checkpoint: CP2K "
+                           f"finished ({status})")
+        if kill.get("timeout"):
             return {"ok": False, "system": True,
                     "reason": f"timeout {timeout} s while verifying the state",
-                    "submitted": submitted, "elapsed": time.time() - t0}
-        except FileNotFoundError:
+                    "submitted": submitted, "elapsed": elapsed}
+        if rc == -2:
             return {"ok": False, "system": True,
                     "reason": f"CP2K command '{cmd}' not found",
                     "submitted": submitted}
-        elapsed = time.time() - t0
 
         if cfg.get("cleanup_cubes", CP2K_PARAMS["cleanup_cubes"]):
             cleanup_cube_files(workdir, project)

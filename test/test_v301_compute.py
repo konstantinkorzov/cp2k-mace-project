@@ -28,6 +28,56 @@ def check(name, cond, detail=""):
         print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
 
 
+def test_verify_progress_logging():
+    """The local 3/6-step checkpoint streams progress into the worker log."""
+    import tempfile
+
+    from dftnet.worker import cp2k_verify
+    print("--- the local restart checkpoint logs its progress ---")
+    tmp = tempfile.mkdtemp(prefix="verify_log_")
+    wfn = os.path.join(tmp, "state.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"wfn")
+    lines = []
+    seen = {}
+    orig = {name: getattr(cp2k_verify, name) for name in (
+        "render_cp2k_input", "cleanup_stale_mpich_shm",
+        "run_cp2k_with_live_log")}
+
+    def fake_render(*args, **kwargs):
+        return "&GLOBAL\n&END GLOBAL\n"
+
+    def fake_run(inp, out, timeout, workdir, cfg, kill_info=None, cancel=None):
+        seen["cfg"] = dict(cfg)
+        cfg["progress"]("    |    1   1.00e-02    -10.00000000   1.0")
+        with open(out, "w", encoding="utf-8") as f:
+            f.write("fake CP2K output\n")
+        return False, 0
+
+    try:
+        cp2k_verify.render_cp2k_input = fake_render
+        cp2k_verify.cleanup_stale_mpich_shm = lambda *a, **k: 0
+        cp2k_verify.run_cp2k_with_live_log = fake_run
+        cp2k_verify.verify_state_from_wfn(
+            [[0, 0, 0]], wfn,
+            {"progress": lines.append, "cleanup_cubes": False,
+             "hartree_to_ev": 27.211, "cp2k_cmd": "cp2k"},
+            project="tprog", max_scf=3)
+    finally:
+        for name, value in orig.items():
+            setattr(cp2k_verify, name, value)
+    check("the checkpoint announces its start in the log",
+          any("local 3-step checkpoint: CP2K started" in line
+              for line in lines), lines)
+    check("the checkpoint passes live progress and enables SCF steps",
+          seen.get("cfg", {}).get("scf_guard_progress") is True
+          and any("1.00e-02" in line for line in lines),
+          (seen.get("cfg", {}).get("scf_guard_progress"), lines))
+    check("the checkpoint logs when CP2K finished",
+          any("local 3-step checkpoint: CP2K finished" in line
+              for line in lines), lines)
+
+
 def payable(seed_byte: int) -> str:
     seed = bytes([seed_byte]) * 32
     return crypto.address_v2_from_keys(
@@ -247,6 +297,7 @@ def main():
         template(), ["Cu"] * 3, [[0, 0, 0]] * 3)
     check("the deadline cancels a slow run", out.get("error") == "cancelled")
 
+    test_verify_progress_logging()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

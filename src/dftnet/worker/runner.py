@@ -539,6 +539,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 break
             wfn_path = attempt_res["wfn_path"]
             best_wfn = wfn_path
+            logger.info(
+                f"Run {struct_id}: local {verify_steps}-step restart check "
+                f"started (state {os.path.basename(str(wfn_path))})")
             try:
                 check = cp2k_verify.verify_state_from_wfn(
                     coords, wfn_path, dict(verify_cfg),
