@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Update node(s) to the newest signed release tag in one command.
 #
-#   make update
-#   make update SERVERS="root@213.189.217.111 root@94.249.197.247"
-#   make update UPDATE_TAG=v31.0.0
+#   make update                                # this node/container, local, no SSH
+#   make update UPDATE_TAG=v31.0.0             # explicit signed tag
+#   make update SERVERS="root@213.189.217.111 root@94.249.197.247"  # remote SSH
 #   make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
-#   make update SERVERS=local   # this node/container, no SSH key needed
 #
 # On every server the script runs `docker exec ... bash scripts/panel_update.sh`
 # inside the cp2k-mace-cpu container: the signed tag is verified BEFORE anything

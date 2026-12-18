@@ -178,13 +178,18 @@ git -C /path/to/repo checkout <подписанный-тег>
 # затем перезапустите панель / мастера / воркера из панели или run.sh
 ```
 
-С машины оператора узел(ы) обновляются одной командой по SSH:
+На самом узле (хост или контейнер) обновление запускается локально, без SSH:
 
 ```bash
-make update                                   # root@213.189.217.111 (по умолчанию)
-make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update                                   # этот узел, SERVERS=local по умолчанию
 make update UPDATE_TAG=v31.0.0                # явный подписанный тег
-make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
+```
+
+С машины оператора несколько узлов обновляются по SSH явным `SERVERS`:
+
+```bash
+make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update SERVERS=root@213.189.217.111 SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 ```
 
 `scripts/update_remote.sh` (цель `make update`) копирует ключ в приватный

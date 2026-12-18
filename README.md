@@ -223,9 +223,10 @@ file (new release keys and help texts are kept; canonical formatting). Git runs
 as the repository owner (`setpriv`), so new files are not root-owned. Log:
 `logs/update.log`. The FIRST update on a host without this feature is manual
 (`git pull && ./panel.sh restart`); after that the button appears by itself.
-`WEBUI_ALLOW_UPDATE=0` disables it. From the operator machine a node updates in
-one command: `make update` (default `root@213.189.217.111`; options
-`SERVERS="root@... root@..."`, `UPDATE_TAG=v30.1.26`, `SSH_KEY=...`).
+`WEBUI_ALLOW_UPDATE=0` disables it. On the node itself `make update` updates
+this node/container locally (`SERVERS=local` by default, no SSH key); from
+the operator machine pass explicit `SERVERS="root@... ..."` (options
+`UPDATE_TAG=v31.0.0`, `SSH_KEY=...`).
 
 Processes started from the panel are remembered in
 `results/panel_processes.json` (no passwords). If the panel is restarted while

@@ -178,13 +178,18 @@ git -C /path/to/repo checkout <signed-tag>
 # then restart the panel / master / worker from the panel or run.sh
 ```
 
-From the operator machine, node(s) update with one SSH command:
+On the node itself (host or container) the update runs locally, without SSH:
 
 ```bash
-make update                                   # root@213.189.217.111 (default)
-make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update                                   # this node, SERVERS=local by default
 make update UPDATE_TAG=v31.0.0                # explicit signed tag
-make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
+```
+
+From the operator machine several nodes update over SSH with explicit `SERVERS`:
+
+```bash
+make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update SERVERS=root@213.189.217.111 SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 ```
 
 `scripts/update_remote.sh` (the `make update` target) copies the key to a
