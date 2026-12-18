@@ -194,8 +194,10 @@ and runs `docker exec -w /workspace cp2k-mace-cpu bash scripts/panel_update.sh`
 and `src/worker.json` are preserved and merged). It then prints the tail of
 `logs/update.log`, the version/commit and the running roles. The key defaults to
 `~/.ssh/chatbox_vps`, `/mnt/c/Users/$USER/.ssh/chatbox_vps`,
-`~/.ssh/id_ed25519`; pass `SSH_KEY=...` to override. `SERVERS=local` updates the
-current container/repository.
+`~/.ssh/id_ed25519`; pass `SSH_KEY=...` to override. `SERVERS=local` updates this
+node without an SSH key: inside the container it runs `panel_update.sh`
+directly, and on the node host it runs it through
+`docker exec -w /workspace cp2k-mace-cpu`.
 
 ### The trust anchor
 

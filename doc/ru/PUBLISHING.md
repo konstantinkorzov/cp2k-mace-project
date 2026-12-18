@@ -194,8 +194,9 @@ make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 `src/worker.json` сохраняются и сливаются); после этого печатаются хвост
 `logs/update.log`, версия/коммит и запущенные роли. Ключ по умолчанию ищется в
 `~/.ssh/chatbox_vps`, `/mnt/c/Users/$USER/.ssh/chatbox_vps`, `~/.ssh/id_ed25519`;
-можно задать `SSH_KEY=...`. `SERVERS=local` запускает обновление в текущем
-контейнере/репозитории.
+можно задать `SSH_KEY=...`. `SERVERS=local` обновляет этот узел без SSH-ключа:
+внутри контейнера запускает `panel_update.sh` напрямую, а на хосте узла
+выполняет его через `docker exec -w /workspace cp2k-mace-cpu`.
 
 ### Якорь доверия
 

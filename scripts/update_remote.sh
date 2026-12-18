@@ -5,6 +5,7 @@
 #   make update SERVERS="root@213.189.217.111 root@94.249.197.247"
 #   make update UPDATE_TAG=v31.0.0
 #   make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
+#   make update SERVERS=local   # this node/container, no SSH key needed
 #
 # On every server the script runs `docker exec ... bash scripts/panel_update.sh`
 # inside the cp2k-mace-cpu container: the signed tag is verified BEFORE anything
@@ -37,43 +38,64 @@ for arg in "$@"; do
     esac
 done
 
-if [ -z "$KEY" ]; then
-    for candidate in \
-        "$HOME/.ssh/chatbox_vps" \
-        "/mnt/c/Users/$USER/.ssh/chatbox_vps" \
-        "/mnt/c/Users/${USER^}/.ssh/chatbox_vps" \
-        "$HOME/.ssh/id_ed25519"; do
-        if [ -f "$candidate" ]; then
-            KEY="$candidate"
-            break
-        fi
-    done
+ALL_LOCAL=1
+for server in $SERVERS; do
+    [ "$server" = "local" ] || ALL_LOCAL=0
+done
+KEY_TMP=""
+if [ "$ALL_LOCAL" = 0 ]; then
+    if [ -z "$KEY" ]; then
+        for candidate in \
+            "$HOME/.ssh/chatbox_vps" \
+            "/mnt/c/Users/$USER/.ssh/chatbox_vps" \
+            "/mnt/c/Users/${USER^}/.ssh/chatbox_vps" \
+            "$HOME/.ssh/id_ed25519"; do
+            if [ -f "$candidate" ]; then
+                KEY="$candidate"
+                break
+            fi
+        done
+    fi
+    if [ -z "$KEY" ] || [ ! -f "$KEY" ]; then
+        echo "FAIL SSH key not found; pass SSH_KEY=/path/to/key or 'make update SSH_KEY=...'"
+        echo "(on the node itself use: make update SERVERS=local)"
+        exit 2
+    fi
+    KEY_TMP="$(mktemp)"
+    trap 'rm -f "$KEY_TMP"' EXIT
+    cp "$KEY" "$KEY_TMP"
+    chmod 600 "$KEY_TMP"
 fi
-if [ -z "$KEY" ] || [ ! -f "$KEY" ]; then
-    echo "FAIL SSH key not found; pass SSH_KEY=/path/to/key or 'make update SSH_KEY=...'"
-    exit 2
-fi
-
-KEY_TMP="$(mktemp)"
-trap 'rm -f "$KEY_TMP"' EXIT
-cp "$KEY" "$KEY_TMP"
-chmod 600 "$KEY_TMP"
 
 run_local() {
     echo "=== local (this container/repo)"
-    if [ "$DRY" = 1 ]; then
-        if [ -n "$TAG" ]; then
+    # Inside the runtime container the repo is /workspace and panel_update.sh
+    # runs directly. From the host checkout of a node (SERVERS=local) the
+    # same script must run INSIDE the container: docker exec -w /workspace.
+    if [ -f /.dockerenv ] || [ "$ROOT" = "/workspace" ]; then
+        if [ "$DRY" = 1 ]; then
             echo "UPDATE_TAG='$TAG' bash scripts/panel_update.sh"
+        elif [ -n "$TAG" ]; then
+            UPDATE_TAG="$TAG" bash scripts/panel_update.sh
         else
-            echo "bash scripts/panel_update.sh"
+            bash scripts/panel_update.sh
         fi
-        return 0
+        return
     fi
-    if [ -n "$TAG" ]; then
-        UPDATE_TAG="$TAG" bash scripts/panel_update.sh
-    else
-        bash scripts/panel_update.sh
+    if command -v docker >/dev/null 2>&1 \
+            && docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER"; then
+        if [ "$DRY" = 1 ]; then
+            echo "docker exec -w /workspace $CONTAINER env UPDATE_TAG='$TAG' bash scripts/panel_update.sh"
+        elif [ -n "$TAG" ]; then
+            docker exec -w /workspace "$CONTAINER" env UPDATE_TAG="$TAG" bash scripts/panel_update.sh
+        else
+            docker exec -w /workspace "$CONTAINER" bash scripts/panel_update.sh
+        fi
+        return
     fi
+    echo "FAIL local update: not inside the container and no running $CONTAINER"
+    echo "  run inside the container (/workspace) or pass SERVERS=root@host"
+    return 1
 }
 
 rc_all=0
