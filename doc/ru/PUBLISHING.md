@@ -178,6 +178,25 @@ git -C /path/to/repo checkout <подписанный-тег>
 # затем перезапустите панель / мастера / воркера из панели или run.sh
 ```
 
+С машины оператора узел(ы) обновляются одной командой по SSH:
+
+```bash
+make update                                   # root@213.189.217.111 (по умолчанию)
+make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update UPDATE_TAG=v30.1.26               # явный подписанный тег
+make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
+```
+
+`scripts/update_remote.sh` (цель `make update`) копирует ключ в приватный
+временный файл (ключи на `/mnt/c` иначе отвергаются ssh), заходит на узел и
+запускает `docker exec -w /workspace cp2k-mace-cpu bash scripts/panel_update.sh`
+(подпись тега проверяется до остановки ролей, `src/config.json` и
+`src/worker.json` сохраняются и сливаются); после этого печатаются хвост
+`logs/update.log`, версия/коммит и запущенные роли. Ключ по умолчанию ищется в
+`~/.ssh/chatbox_vps`, `/mnt/c/Users/$USER/.ssh/chatbox_vps`, `~/.ssh/id_ed25519`;
+можно задать `SSH_KEY=...`. `SERVERS=local` запускает обновление в текущем
+контейнере/репозитории.
+
 ### Якорь доверия
 
 - `run.sh` монтирует файл доверия read-only как

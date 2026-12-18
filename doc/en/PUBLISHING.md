@@ -178,6 +178,25 @@ git -C /path/to/repo checkout <signed-tag>
 # then restart the panel / master / worker from the panel or run.sh
 ```
 
+From the operator machine, node(s) update with one SSH command:
+
+```bash
+make update                                   # root@213.189.217.111 (default)
+make update SERVERS="root@213.189.217.111 root@94.249.197.247"
+make update UPDATE_TAG=v30.1.26               # explicit signed tag
+make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
+```
+
+`scripts/update_remote.sh` (the `make update` target) copies the key to a
+private temporary file (`/mnt/c` keys are otherwise refused by ssh), logs in
+and runs `docker exec -w /workspace cp2k-mace-cpu bash scripts/panel_update.sh`
+(the tag signature is verified before anything is stopped; `src/config.json`
+and `src/worker.json` are preserved and merged). It then prints the tail of
+`logs/update.log`, the version/commit and the running roles. The key defaults to
+`~/.ssh/chatbox_vps`, `/mnt/c/Users/$USER/.ssh/chatbox_vps`,
+`~/.ssh/id_ed25519`; pass `SSH_KEY=...` to override. `SERVERS=local` updates the
+current container/repository.
+
 ### The trust anchor
 
 - `run.sh` mounts the trust file read-only as `/etc/cp2k/allowed_signers`.
