@@ -5,6 +5,10 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
+> **Snapshot:** 2026-12-19, branch `v30.1`, protocol `v30.2`, after the
+> 2026-12-19 audit fixes (A-1..A-4). Verify the real HEAD (`git log -1`), the
+> tree state and the numbers yourself; this brief is not evidence.
+
 ## 0. Role
 
 You are an independent security and correctness auditor of distributed systems.
@@ -16,6 +20,12 @@ Audit the **current HEAD as a whole**. Do not trust this brief: read the code,
 check constants and test counts yourself; the numbers below are a snapshot and
 drift. Documentation may lag behind code; a discrepancy is an Info finding, not
 an excuse.
+
+The audit is read-only with respect to the repository and the live chains: keep
+temporary repro scripts in `/tmp` inside the test container, do not attack
+third-party hosts or the live servers, and run destructive checks on local
+fixtures only. Record the exact HEAD (`git rev-parse --short HEAD`), branch,
+date and container/image in the report.
 
 ## 1. Project goal
 
@@ -43,9 +53,13 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   composition, chemistry, charge, multiplicity, atom diameter; **23 header
   fields**). Every later block is a **template block**: the same header plus
   `template_hash`, `base` and `worker_address` (**26 fields**). Block 1 uses
-  `geom_version = 5`; template blocks use `geom_version` 7, 8 or 9 (7 scatter,
-  8 compact bounded — default new templates, 9 fragment-mode opt-in; peers accept
-  all three, each block verifies with its own version).
+  `geom_version = 5`; template blocks use `geom_version` 7, 8 or 9 (7 scatter
+  with homonuclear bond jitter in `geometry_v301`, 8 compact bounded with
+  valence-aware chemistry in `geometry_v8`, 9 fragment-mode molecules in
+  `geometry_v9`; `template_geometry_version` in config.json defaults to 8, 9 is
+  opt-in; peers accept all three, each block verifies with its own version).
+  `state_path` must be exactly `blobs/<state_sha256>.wfn`, checked in
+  `validate_header` and before a push is accepted.
 - **Template:** unsigned
   `{version: 3, system, composition, dim, n_atoms, nonce, base_id,
   worker_address, geom_version, cp2k_params, template_hash}`;
@@ -56,12 +70,16 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   without changing the structure and hash. `cp2k_params` is also inside the
   hash and header.
 - **Geometry:** deterministic draw of the template seed; species from the
-  composition; coordinates truncated to 1e-3 Å; homonuclear bond jitter breaks
-  symmetric trimers; `atom_diameter` in the header is derived from the drawn
-  structure (`draw_diameter`), the config `system.atom_diameter` sets the draw
-  scale. Results with the CP2K WAVELET boundary warning (`Density non-zero on
-  the edges of the unit cell`, printed with exit code 0!) are rejected by the
-  worker and by master/peer verification; the cell rule is `box_padding >= 4 Å`,
+  composition; coordinates canonicalised to 1e-3 Å; v7 uses the scatter sampler
+  and homonuclear bond jitter to break symmetric trimers, v8 grows a compact
+  valence-aware cluster (oxidation-state chemistry: no O-O in oxides, no Na-Na
+  in salts), v9 keeps v8 for one formula unit and places independent molecules
+  at a van der Waals separation for multi-unit molecular systems.
+  `atom_diameter` in the header is derived from the drawn structure
+  (`draw_diameter`), the config `system.atom_diameter` sets the draw scale.
+  Results with the CP2K WAVELET boundary warning (`Density non-zero on the edges
+  of the unit cell`, printed with exit code 0!) are rejected by the worker and
+  by master/peer verification; the cell rule is `box_padding >= 4 Å`,
   `min_cell_size >= 12 Å`.
 - **CP2K profile:** the consensus fixes the Hamiltonian (PBE-D3(BJ),
   basis/potential from chemistry, WAVELET/PERIODIC NONE, cell/vacuum rule,
@@ -71,8 +89,10 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   4..12, min_cell_size 12..24, whitelisted OT keys, or a validated final SMEAR
   solver (`scf_solver: SMEAR`, 0 < smear_temperature <= 300 K, mixer/alpha/beta/
   added_mos bounds; SMEAR total energy includes the electronic entropic term
-  -T*S). Peers validate with `profile_valid` and recompute with the header
-  profile.
+  -T*S). Consensus default `CP2K_PROFILE`: cutoff 400, rel_cutoff 50,
+  eps_default 1e-10, eps_scf 1e-5 (v30.2 floor; was 1e-6), max_scf 200,
+  box_padding 4.0, min_cell_size 12.0, OT DIIS + FULL_SINGLE_INVERSE. Peers
+  validate with `profile_valid` and recompute with the header profile.
 - **Acceptance:** template shape/hash/payout, base window, draw for the block's
   `geom_version`, size quota, structure novelty (`NOVELTY_DELTA_ANG = 0.1 Å`),
   deterministic multiplicity (`protocol/spin.py`), CP2K from the submitted state
@@ -101,30 +121,52 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `max_state_bytes(n) = max(64 MiB, 4096*n^2)`.
 - **Fork choice and reorg (current rule):** only **CP2K-verified work**
   (`sum n_atoms^3` above the common ancestor) ranks a branch; a tie keeps the
-  first-seen branch. The normal reorg deep pass checks the **last 30 branch
-  blocks first (ascending)**, then older blocks at random; it accumulates only
-  verified work and, as soon as verified work strictly exceeds the active
+  first-seen branch. `RECENT_WINDOW = 30` (`dft_status.py`),
+  `REORG_MAX_BLOCKS = 64`. The normal reorg deep pass checks the **last 30
+  branch blocks first (ascending)**, then older blocks at random; it accumulates
+  only verified work and, as soon as verified work strictly exceeds the active
   chain's verified work, applies the branch **early** with only the checked
   heights marked verified (`verified_seqs`). Verification does **not** stop at
   the switch: the lazy verifier continues with the rest of the tail window
   (newest first) and then random older blocks until every block is checked; the
   old verified branch is saved (`rollback.json`) and restored if a later check
-  proves a lie. The newborn/stale reset path (branch longer than 64 blocks, or
-  a stale head) is separate: structural prefix proof (1 block newborn / 8 stale)
-  and the last 30 blocks must pass CP2K before the reset.
-- **Worker history and quotas:** acceptance is quota-limited per worker, IP and
-  node; keys without accepted history have a small pool (2 ready / 2 normal /
-  15 node total / 4 per IP per hour). Accepted **template** blocks feed
+  proves a lie. The newborn/stale reset path is separate: a newborn is a local
+  chain of `<= NEWBORN_MAX_BLOCKS = 64` blocks; a stale head has produced no
+  block for `RESYNC_STALE_SEC = 6 h` and the peer branch spans
+  `>= RESYNC_MIN_SPAN = 64` blocks (`RESYNC_PROOF_BLOCKS = 8`). The WHOLE
+  branch passes a streaming structural/money precheck (headers, transactions,
+  coinbase rules, UTXO, utxo_root, novelty/base window, `check_states=False`)
+  BEFORE any CP2K or reset; the sha256 of every tail block is pinned during
+  that precheck and the tail CP2K pass must receive exactly those bytes; then
+  the structural prefix proof (1 block newborn / 8 stale) and the last 30
+  blocks must pass CP2K before the reset.
+- **Worker history and quotas:** acceptance quotas are node policy
+  (`cluster.limits`): per worker 40 own-task / 12 ready per hour, whole node
+  60 per hour, one IP 24 per hour; keys without accepted history get a new-key
+  pool of 2 ready / 2 own-task / 15 node total / 4 per IP per hour. Live
+  template offers are bounded too: trusted 4 per worker; untrusted 1 per
+  worker, 2 per payout address, 4 per IP, 16 untrusted offers on the node
+  (oldest evicted). `max_registered_workers = 200`,
+  `max_workers_per_address = 8`, `reg_limit_per_ip = 60` per 60 s window
+  (config/env overridable). Accepted **template** blocks feed
   `results/workers_history.json` (`HISTORY.note_accepted` in template wiring);
   if the file is missing it is rebuilt from the chain headers
-  (`History.backfill_from_chain` on `worker_address`). A lost file must not turn
-  an established worker into a "new key".
+  (`History.backfill_from_chain` on `worker_address`). History is trusted by
+  the published address only for a wallet-proven payout; a pool claim is keyed
+  by its node identity. A lost file must not turn an established worker into a
+  "new key".
 - **Network:** encrypted transport off loopback (X25519 + HKDF-SHA256 +
   AES-256-GCM, replay guard), signed `/secure/hello`, node key in
   `<results>/node/` separate from wallet keys and not derived from a wallet
   seed; TOFU pins and explicit re-pin; mempool tx push/pull; peer sync and push;
   lazy CP2K verification pool (`verify_max_concurrent`), last 30 blocks gate for
-  template offers; structural fast sync with `dft_status.json`.
+  template offers (`tail_verified` in `TemplateService`); structural fast sync
+  with `dft_status.json` (the lazy verifier checks the tail window newest first,
+  then random older blocks; the head and the last 30 must be verified before
+  templates are offered; a proven unverifiable block rolls the unverified tail
+  back). SSRF policy (`netpolicy`) checks both the URL string and every resolved
+  address and unwraps IPv4-mapped, 6to4 and Teredo IPv6 addresses before
+  blocking link-local/metadata networks.
 - **Worker and state:** `/get-template`, `/submit-state` (streamed binary with
   one-time ticket or loopback), `/submit-template-result`; local outbox per
   worker; per-master state upload; a result moves to another master while its
@@ -132,6 +174,26 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   proof and a session; heartbeats every 30 s.
 - **References:** `doc/en/FORMAT.md`, `doc/en/CONSENSUS.md`,
   `doc/en/WHITEPAPER.md`, `doc/en/ARCHITECTURE.md`, `doc/en/THREAT_MODEL.md`.
+
+### 2.1 Fixes from the 2026-12-19 audit (re-verify; regressions in `attack_suite`)
+
+- **A-1 (SSRF):** `netpolicy._address_blocked` unwraps `ipv4_mapped`,
+  `sixtofour` and `teredo` before checking `_BLOCKED_NETS`;
+  `fetch_allowed("http://[::ffff:169.254.169.254]/...")` must be `False`.
+- **A-2 (huge JSON integers):** `profile_valid` does not cast integer profile
+  fields to `float`; `_is_finite_number` rejects too-large JSON integers;
+  `acceptance.compare_numbers` is hardened. Garbage `10**400` values must yield
+  a coded problem, not `OverflowError`/HTTP 500.
+- **A-3 (non-object transaction items):** `tx_shape_problems` returns
+  `TX_SHAPE` for non-object `inputs`/`outputs`; `tx_root_of`, `_check_txs` and
+  `accept_peer_block(structure_checked=True)` no longer call `txid_of` or crash
+  on such data.
+- **A-4 (docs/constants):** cluster `eps_scf` references and fallback constants
+  match the v30.2 consensus (`1e-5`).
+
+`test/attack_suite.py` carries 9 regressions for these (total 32 checks). Do not
+reopen an A-item without a working counterexample; do look for bypasses around
+these fixes and for the same crash class in other verdict functions.
 
 ## 3. Where to look
 
@@ -159,10 +221,15 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   files_views}.py`.
 - Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (32),
   `test/test_secure.py` (17), `test/test_reorg_window.py` (97),
-  `test/test_scf_ladder.py` (89), `test/test_v301_service.py` (52),
-  `test/test_branch_rollback.py` (27), `test/test_newborn_sync.py` (37),
-  `test/test_push_sync.py` (20), `test/check_project.py --no-cp2k` (PASS=95) and
-  full with CP2K (PASS=101), `test/test_docs.py` (100%), `ruff check src test`.
+  `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
+  `test/test_v301_service.py` (52), `test/test_v301_protocol.py` (53),
+  `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
+  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (27),
+  `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
+  `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
+  (PASS=95) and full with CP2K (PASS=101), `test/test_docs.py` (100%),
+  `ruff check src test` clean, mypy ratchet in `test/test_types.py`
+  (snapshot: 49 errors <= 55 baseline).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -193,11 +260,17 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 8. Admin API is loopback or token-authenticated; proxy headers are not trusted;
    transport off loopback is encrypted; `/submit-state` is ticket/loopback only;
    node transport keys are not derived from wallet seeds.
-9. A peer cannot force an arbitrary URL, blob, oversized body or unbounded
-   recomputation; limits cover block, blob, state, archive, reorg, fork search,
-   CP2K deadlines and queue caches.
+9. A peer cannot force an arbitrary URL (including IPv4-mapped, 6to4 and Teredo
+   tunnel addresses), blob, oversized body or unbounded recomputation; limits
+   cover block, blob, state, archive, reorg, fork search, CP2K deadlines and
+   queue caches.
 10. Chain identity is the genesis `block_id`; every transfer carries `forkid`;
     another genesis is another network.
+11. Malformed JSON/peer data never escapes a verdict function as an exception:
+    huge integers, non-object transaction items, non-string `txid` and bad
+    profile values produce coded problems (`TX_SHAPE`, `TX_TXID`,
+    `DFT_NUMBER`, `TEMPLATE_SHAPE`, ...), not HTTP 500 or a broken
+    deep-verification loop; the cost is bounded.
 
 ## 5. What to check
 
@@ -208,17 +281,26 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   worker reward. Coinbase maturity 30 blocks in `validate_tx` and block gates.
 - Transfers: integer values, negative/NaN/overflow, double spend in one block or
   across blocks, missing/foreign/reused signatures, hybrid Ed25519 + ML-DSA-65,
-  `txid` commitment, `forkid` binding, witness not in `txid`.
+  `txid` commitment, `forkid` binding, witness not in `txid`. Garbage shapes:
+  non-object `inputs`/`outputs` -> `TX_SHAPE`, non-string `txid` -> `TX_TXID`,
+  non-dict tx, huge JSON integers in `dft.json`/`cp2k_params` -> a coded
+  problem, never `OverflowError`, `AttributeError` or HTTP 500; `tx_root_of`
+  returns a mismatch for malformed tx.
 - Policies: `m_of_n` duplicates/count/PQ key, `timelock`, `hashlock` preimage
   length/hash, `or` branch index and single-`or` rule; unknown fields refused.
 - Templates: rewriting `worker_address`/`base`/`n_atoms`/`geom_version`/
   `cp2k_params` breaks `template_hash` and `block_id`; payout inside hash; base
   outside the 10-block window; base in another branch; duplicate structure
   rejected before CP2K.
-- Quotas/history: size quota `min(80, round(10*s^1.5))`, floor never falls onto
-  a closed size, reservations and queue/pending counts, no bypass by a new key
-  or IP; template blocks recorded in `workers_history.json`; missing history
-  backfilled from chain headers; quota refund on transient rejection.
+- Quotas/history: size quota `min(80, round(10*s^1.5))` (`size_slots`, cap 80,
+  base 10), floor never falls onto a closed size, reservations and
+  queue/pending counts, no bypass by a new key or IP; live template offers:
+  trusted 4/worker, untrusted 1/worker + 2/address + 4/IP + 16 node total
+  (oldest-first eviction); `tail_verified` gate requires the last 30 blocks
+  verified before a template is issued; template blocks recorded in
+  `workers_history.json`; missing history backfilled from chain headers
+  (`worker_address`); address-keyed trust only for a wallet-proven payout, a
+  pool claim keyed by node identity; quota refund on transient rejection.
 - Reorg/fork choice:
   - tail-30 order (ascending) then older random; no linear prefix-from-ancestor
     verification; work accumulated only from CP2K-checked blocks;
@@ -227,9 +309,12 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
     newest-first, then random older) and does not stop;
   - old branch saved before switch (`rollback.json`), restored on a proven lie;
   - newborn/stale reset path prechecks the WHOLE branch structurally (headers,
-    transactions, coinbase rules, UTXO, utxo_root, novelty/base window) BEFORE
-    any CP2K or reset, then keeps the structural proof (1/8 blocks) and the full
-    last-30 CP2K window;
+    transactions, coinbase rules, UTXO, utxo_root, novelty/base window,
+    `check_states=False`, streaming under the reorg deadline and `max_bytes`)
+    BEFORE any CP2K or reset, pins the sha256 of every tail block and requires
+    the tail CP2K pass to receive exactly the same bytes, then keeps the
+    structural prefix proof (1 block newborn / 8 stale) and the full last-30
+    CP2K window;
   - tie keeps first-seen; a claimed heavier branch cannot skip the deep pass;
   - block substitution in the index/status after reorg.
 - Snapshots/proofs: forged leaf, foreign root, wrong `seq`, proof for another
@@ -242,7 +327,8 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 - Header field set: 23 fields for genesis (`HEADER_FIELDS`) vs 26 for template
   blocks (`HEADER_FIELDS_V301`); version, `block_id`, `prev_id`, `tx_root`,
   `utxo_root`, `dft_sha256`, `geom_version`, `template_hash`, `base`,
-  `worker_address`; unknown/missing fields refused.
+  `worker_address`, `state_path`; unknown/missing fields refused; `state_path`
+  must equal `blobs/<state_sha256>.wfn` (also checked by `PushSync.push_block`).
 - Recompute hashes after any change; check `dft.json`: finite numbers, species/
   geometry/size/charge/multiplicity/diameter consistency, first-computed-block-
   only isolated-atom map, E_binding derivation.
@@ -251,7 +337,9 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
 
 - Template profile validation (`profile_valid`): Hamiltonian fixed, bounds and
   type strictness, unknown keys, OT keys, SMEAR key set completeness/forbidden
-  stale keys, SMEAR temperature cap 300 K, `added_mos` bounds.
+  stale keys, SMEAR temperature cap 300 K, `added_mos` bounds; huge JSON
+  integers in integer fields (`max_scf`, `cutoff`, ...) return bounds problems,
+  never `OverflowError`/HTTP 500; integer fields are not converted to float.
 - State upload size/quota before first byte; state hash pinned to the verified
   file; no inline base64 bypass; `max_state_bytes(n)`; gzip storage keeps
   `state_sha256` over uncompressed bytes.
@@ -265,12 +353,19 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `n_atoms` above cap; wrong `dim`/cell; SMEAR energy includes -T*S and reports
   the profile's temperature.
 - Verification slots and `BUSY`: a slow CP2K must not block `/get-template`,
-  offers, queue commits or the event loop; timeout/busy must not lose paid work.
+  offers, queue commits or the event loop; the O(n^2) geometry draw and CP2K
+  run happen outside the template-service lock (cheap checks first, re-check
+  under the lock); timeout/busy must not lose paid work.
 - SCF ladder: phase deadlines, `max_scf` continuation, flat-tail vs divergence,
   SMEAR prep never submitted, final consensus profile applied, stats JSONL
   bounded; a failed local check is reported as SCF failure before upload.
 - Kernel/CPU build differences: tolerances; `.verified.json` marker not trusted
   blindly by `verify_chain(deep=False)`.
+- Coded verdicts: result/geometry/template rejections carry stable codes
+  (`TEMPLATE_SHAPE`, `GEOMETRY_MISMATCH`, `STATE_SYNTAX`, `NAO_MISMATCH`,
+  `NOT_CONVERGED`, `STATE_TOO_LARGE`, `DFT_SPECIES`, ...); local machine
+  failures are retryable (`BLOCK_STATE`), final invalid results are not
+  (`FINAL_REJECT`).
 
 ### 5.4 Network, transport, admin
 
@@ -289,10 +384,13 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   are dropped; per-master state upload cached; missing state reported.
 - `workers_history.json`: template blocks feed history; backfill from chain;
   history file permissions/atomic write; no way to reset history by recreating
-  a key/worker or deleting the file.
-- Peers: gossip and candidate caps, SSRF/`netpolicy`, peer URL normalisation,
+  a key/worker or deleting the file; address-keyed trust only for a
+  wallet-proven payout, a pool claim is keyed by node identity.
+- Peers: gossip and candidate caps, SSRF/`netpolicy` (URL string + resolved
+  address; IPv4-mapped/6to4/Teredo unwrapped), peer URL normalisation,
   own-address refusal by transport key, signed hello, push/pull mempool, bounded
-  sync/reorg budgets, push applied only after verification, lazy rollback.
+  sync/reorg budgets, push applied only after verification (including
+  `state_path == blobs/<sha>.wfn`), lazy rollback.
 - Admin: loopback or `MASTER_ADMIN_TOKEN`, no `?token=`, proxy headers ignored;
   panel update only a signed tag (allowlist mounted read-only), verification
   before stop, detached restart, local `config.json`/`worker.json` merge keeps
@@ -307,7 +405,10 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   `max_state_bytes(n)`.
 - `/submit-state` quota charged once (worker/IP/node), reservation race (N
   parallel chunked uploads), refund on timeout/oversize/empty.
-- Registration flood, 200 free keys, per-IP window, Sybil/history/new-key pool.
+- Registration flood: `max_registered_workers` (default 200),
+  `max_workers_per_address` (default 8), `reg_limit_per_ip` (default 60 per
+  60 s window), Sybil/history/new-key pool (2 ready / 2 own-task / 15 node total
+  / 4 per IP per hour); live template offers bounded as in §5.1.
 - Mempool count+bytes, fee eviction, replacement rule, tx push/pull limits.
 - CP2K wall-clock and concurrency limits; deadline cancellation; no lock held
   across CP2K in template service; lazy verifier pool bounds.
@@ -355,6 +456,12 @@ python3 test/test_secure.py
 python3 test/test_reorg_window.py
 python3 test/test_scf_ladder.py
 python3 test/test_v301_service.py
+python3 test/test_v301_templates.py
+python3 test/test_v301_protocol.py
+python3 test/test_v301_block.py
+python3 test/test_v301_audit.py
+python3 test/test_audit_fixes.py
+python3 test/test_lazy_parallel.py
 python3 test/test_imports.py
 python3 test/test_architecture.py
 python3 test/test_docs.py
@@ -363,11 +470,14 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Snapshot at the time of writing: `test_zero_trust` 551 checks, `attack_suite` 32,
-`test_secure` 17, `test_reorg_window` 97, `test_scf_ladder` 89,
-`test_v301_service` 52, `test_branch_rollback` 27, `test_newborn_sync` 37,
-`test_push_sync` 20, `test_docs` 100%, `check_project --no-cp2k` PASS=95,
-full with CP2K PASS=101, `ruff` clean; mypy ratchet in `test/test_types.py`.
+Snapshot at the time of writing (2026-12-19): `test_zero_trust` 551 checks,
+`attack_suite` 32, `test_secure` 17, `test_reorg_window` 97,
+`test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 52,
+`test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
+`test_audit_fixes` 12, `test_branch_rollback` 27, `test_newborn_sync` 37,
+`test_push_sync` 20, `test_lazy_parallel` 22, `test_docs` 100%,
+`check_project --no-cp2k` PASS=95, full with CP2K PASS=101, `ruff` clean;
+mypy ratchet in `test/test_types.py` (49 errors <= 55 baseline).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if
 the rule is already checked, show the executable counterexample.
 
@@ -387,9 +497,9 @@ Repro: exact command/script and output
 Fix: minimal change + regression test
 ```
 
-Summary: verdict (Go/No-Go), table of findings by severity, what was actually
-run (commands and numbers), what was not checked and why, and the three things
-to fix first.
+Summary: verdict (Go/No-Go), HEAD commit/branch/date and container/image,
+table of findings by severity, what was actually run (commands and numbers),
+what was not checked and why, and the three things to fix first.
 
 ## 8. Done
 

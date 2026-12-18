@@ -45,6 +45,11 @@ finding must carry evidence: file:line plus a reproducing command or script.
   old branch is saved in `rollback.json` and restored on a proven lie. The
   newborn/stale reset path is separate (full-branch structural/money precheck
   first, then proof prefix 1/8 blocks + last-30 CP2K window).
+- Recent fixes (audit 2026-12-19; regressions in `attack_suite`): `netpolicy`
+  unwraps IPv4-mapped/6to4/Teredo addresses; huge JSON integers and non-object
+  tx `inputs`/`outputs` produce coded verdicts (not `OverflowError`/
+  `AttributeError`/HTTP 500); `state_path` must be
+  `blobs/<state_sha256>.wfn`; cluster `eps_scf` references match v30.2 (`1e-5`).
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -55,8 +60,10 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `test_zero_trust` 551 checks; `attack_suite` 32; `test_secure` 17;
   `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 52;
   `test_branch_rollback` 27; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
+  `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
-  `test/test_types.py`.
+  `test/test_types.py` (snapshot: 49 errors <= 55 baseline).
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Use the default **Cu** system in `src/config.json`: the offline suite builds
@@ -133,7 +140,9 @@ CP2K. In production all of this must hold at once:
   maturity; `or`/`timelock` cannot hide or freeze the reward.
 - Transactions: hybrid Ed25519+ML-DSA-65, integer values, double spend, txid
   commitment, forkid, policies (`m_of_n`, `timelock`, `hashlock`, one `or` per
-  path), HTLC claim/refund race.
+  path), HTLC claim/refund race; garbage shapes (non-object `inputs`/`outputs`
+  -> `TX_SHAPE`, non-string `txid`, non-dict tx, huge JSON integers) must give a
+  coded problem, not `OverflowError`/`AttributeError`/HTTP 500.
 - Fork choice/reorg: verified work only; tail-30 ascending then random older
   (no prefix-from-ancestor order); early switch only on strictly greater
   verified work; `verified_seqs` marks only checked heights; lazy verifier
@@ -142,13 +151,18 @@ CP2K. In production all of this must hold at once:
   tail-30 gate; blob before rollback, index rebuild after rollback.
 - Quotas/history: template blocks feed `workers_history.json`; missing file
   backfilled from chain headers (`worker_address`); new-key pool cannot be reset
-  by losing the file or recreating a worker; quota refund on transient refusal.
+  by losing the file or recreating a worker; address-keyed trust only for a
+  wallet-proven payout, a pool claim keyed by node identity; live offers:
+  trusted 4/worker, untrusted 1/worker + 2/address + 4/IP + 16 node total
+  (oldest evicted); quota refund on transient refusal.
 - UTXO commitment: trie roots, proofs, snapshots, `--trust`, forged/foreign root.
 
 ### 5.2 DFT acceptance (the trust core)
 
 - Profile validation (`profile_valid`): fixed Hamiltonian, ranges/types, OT
-  keys, SMEAR key completeness/stale keys, temperature cap 300 K, `added_mos`.
+  keys, SMEAR key completeness/stale keys, temperature cap 300 K, `added_mos`;
+  huge JSON integers in integer fields return bounds problems, not
+  `OverflowError`/HTTP 500.
 - State upload size/quota before first byte; state hash pinned to the verified
   file; no inline base64 bypass; `max_state_bytes(n)`.
 - CP2K verdict: SCF 3 steps (OT) / 6 (SMEAR), restart read (no ATOMIC GUESS
@@ -176,8 +190,10 @@ CP2K. In production all of this must hold at once:
   node key separate from wallet keys; fail-closed without cryptography off
   loopback; explicit re-pin paths (master-cli, worker trust, panel) verify the
   new key before replacing the pin.
-- Peer URLs/SSRF/`netpolicy`, own-address refusal, signed hello, sync/push/reorg
-  budgets, lazy verifier rollback, watermark/priority of verified work.
+- Peer URLs/SSRF/`netpolicy` (URL string and resolved address; IPv4-mapped/
+  6to4/Teredo addresses unwrapped), own-address refusal, signed hello,
+  sync/push/reorg budgets, lazy verifier rollback, watermark/priority of verified
+  work.
 - Registration: one-time nonce, per-IP window, session credential, heartbeat,
   silent-worker eviction, multiple workers per wallet by node key.
 - `/get-template`, `/submit-template-result`, `/submit-state`, `/heartbeat`

@@ -42,9 +42,14 @@ python3 test/test_logs.py                 # ratchet логов и немых exc
 python3 test/test_types.py                # ratchet типизации
 ```
 
-Ожидается на текущем дереве: `test_zero_trust` 551 проверка, `attack_suite` 32,
-`test_secure` 17, `check_project --no-cp2k` PASS=73 и `check_project` с CP2K
-PASS=79 (около трёх минут в тестовом контейнере).
+Ожидается на текущем дереве (2026-12-19): `test_zero_trust` 551 проверка,
+`attack_suite` 32, `test_secure` 17, `test_reorg_window` 97,
+`test_scf_ladder` 89, `test_v301_service` 52, `test_v301_templates` 71,
+`test_v301_protocol` 53, `test_v301_block` 31, `test_newborn_sync` 37,
+`test_push_sync` 20, `test_branch_rollback` 27, `test_docs` 100%,
+`check_project --no-cp2k` PASS=95 и `check_project` с CP2K PASS=101 (около
+4,5 минут в тестовом контейнере); `ruff check src test` чисто; ratchet mypy в
+`test/test_types.py` проходит на 49 ошибках <= 55 baseline.
 
 ## Остаточные риски (принятые или отложенные)
 
