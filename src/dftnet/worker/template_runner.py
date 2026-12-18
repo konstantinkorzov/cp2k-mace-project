@@ -70,6 +70,11 @@ class TemplateRunner:
             upload_state=list(uploads), submit=submits, outbox=outbox,
             masters=masters, profile_check=profile_check)
 
+    @property
+    def task_master(self) -> str:
+        """The master URL that offered the task this worker computes now."""
+        return str(getattr(self.client, "last_master", "") or "")
+
     def _submits(self):
         """submit callables carrying this worker's live masters as gossip."""
         return [functools.partial(

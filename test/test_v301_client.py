@@ -320,10 +320,13 @@ def run(tmp):
     client = TemplateClient(
         worker_address=WORKER,
         fetch=[lambda a: {"status": "busy"}, h.fetch],
-        compute=h.compute, upload_state=h.upload_state, submit=h.submit)
+        compute=h.compute, upload_state=h.upload_state, submit=h.submit,
+        masters=["http://a", "http://b"])
     out = client.run_once()
     check("a busy master is skipped when asking for work",
-          out.get("status") == "queued" and h.fetched == 1)
+          out.get("status") == "queued" and h.fetched == 1
+          and client.last_master == "http://b",
+          (out, client.last_master))
 
     print("--- a refused fetch is visible in the log ---")
     events = []

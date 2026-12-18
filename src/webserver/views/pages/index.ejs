@@ -1026,7 +1026,7 @@ function renderWorkers(all) {
     const stateLine = working
       ? `<span>${t('element')} <b class="mono">${esc(cur.element)}</b>`
         + `${cur.n_atoms != null ? ' · n=' + numText(cur.n_atoms) : ''}</span>`
-        + `<span>${t('task')} <code>${esc(String(cur.struct_id || '').slice(0, 16))}</code></span>`
+        + `<span>${t('task')} <code>${esc(shortUrl(cur.master || '') || '-')}</code></span>`
       : (cur
         ? `<span class="muted">${t('idle: no task now')}`
           + `${cur.last_element ? ' · ' + t('last element') + ' ' + esc(cur.last_element) : ''}</span>`

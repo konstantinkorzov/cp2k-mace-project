@@ -153,6 +153,12 @@ def test_runner_binding():
               and n.func.value.id == name}
     check("the loop calls idle/working/clear on it",
           {"idle", "working", "clear"} <= called, called)
+    with open(path, encoding="utf-8") as f:
+        source = f.read()
+    check("working() records the master that offered the task, not every master",
+          "task_master" in source and "master=source" in source
+          and 'master=", ".join(masters)' not in source,
+          "template_worker.py must pass runner.task_master")
 
 
 def main():

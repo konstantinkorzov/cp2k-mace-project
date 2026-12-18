@@ -204,12 +204,14 @@ def main() -> int:
         """Run one draw and show it on the worker card while CP2K works."""
         cfg = get_cfg() or {}
         template = template or {}
+        runner_now = box.get("runner")
+        source = str(getattr(runner_now, "task_master", "") or "")
         wstatus.working(
             element=cfg.get("element"), potential=cfg.get("potential"),
             n_atoms=int(template.get("n_atoms") or len(species)),
             dim=int(template.get("dim") or 3),
             struct_id=f"t{str(template.get('template_hash'))[:12]}",
-            master=", ".join(masters), started_at=time.time())
+            master=source, started_at=time.time())
         try:
             return raw_compute(template, species, points)
         finally:

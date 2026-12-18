@@ -204,10 +204,14 @@ function main() {
         // it from the worker's own status file (readWorkerStatus in procs.js).
         t.renderWorkers([{ id: 'w1', name: 'worker1', alive: true,
             current: { state: 'working', element: 'Cu', n_atoms: 5,
-                       struct_id: 't00042' } }]);
+                       struct_id: 't00042',
+                       master: 'http://203.0.113.7:8000' } }]);
         let whtml = good.document.getElementById('worker-list').innerHTML;
         check('the worker card names the element it is computing',
-            /Cu/.test(whtml) && /t00042/.test(whtml), whtml.slice(0, 160));
+            /Cu/.test(whtml), whtml.slice(0, 160));
+        check('the task shows the master address, not the template hash',
+            /203\.0\.113\.7:8000/.test(whtml)
+            && !/t00042/.test(whtml), whtml.slice(0, 260));
         t.renderWorkers([{ id: 'w2', name: 'worker2', alive: true,
             current: { state: 'idle', last_element: 'Au' } }]);
         whtml = good.document.getElementById('worker-list').innerHTML;

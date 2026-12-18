@@ -90,11 +90,16 @@ def main():
                  "/submit-template-result": {"status": "queued"}})
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
                             posts=[dead, live], compute=compute,
-                            upload_state=uploads(dead, live))
+                            upload_state=uploads(dead, live),
+                            masters=["http://dead:8000", "http://live:8000"])
     out = runner.cycle()
     check("a result comes back queued", out.get("status") == "queued", out)
     check("work is asked from the first live master",
           any(p == "/get-template" for p, _ in dead.calls + live.calls))
+    check("the runner remembers the master that offered the task",
+          out.get("master") == "http://live:8000"
+          and runner.task_master == "http://live:8000",
+          (out.get("master"), runner.task_master))
     check("the physics of the offer is remembered",
           runner.cfg.get("element") == "Cu", runner.cfg)
     check("the state is uploaded to the master that offered the work",

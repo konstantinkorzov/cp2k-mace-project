@@ -153,6 +153,9 @@ class TemplateClient:
         # disk, so a busy/unreachable retry must not push it again.
         self._uploads: dict[tuple[str, str], str] = {}
         self._refusals: dict[str, int] = {}
+        # The master that answered the last fetch: the worker card names the
+        # address the running task was taken from (not a template hash).
+        self.last_master = ""
 
     def set_targets(self, *, fetch, submit, upload_state, masters) -> None:
         """Replace the transports and master order after peer discovery."""
@@ -176,6 +179,7 @@ class TemplateClient:
         if len(self.outbox):
             return self.deliver()
         answer = self._ask(self.fetch, self.worker_address)
+        self.last_master = str(answer.get("master") or "")
         if answer.get("status") != "ok":
             # A silent cycle is undiagnosable: say why no template came back.
             # busy/unreachable are normal (the loop backs off), anything else
@@ -261,10 +265,11 @@ class TemplateClient:
         """First master that answers anything other than keep-worthy answers."""
         last: dict = {"status": "unreachable"}
         for index, call in enumerate(callables):
-            answer = self._call(call, arg)
+            answer = dict(self._call(call, arg),
+                          master=self._master(index))
             if answer.get("status") not in KEEP:
                 return answer
-            last = dict(answer, master=self._master(index))
+            last = answer
         return last
 
     def _uploaded(self, record: dict, index: int) -> str:
