@@ -461,6 +461,12 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                 ancestor = None
                 observed = (observe_fork(peer, remote, peer_head)
                             if observe_fork is not None else None)
+                if observed is not None and observed.get("long_branch") \
+                        and observed.get("ancestor") is not None:
+                    # Long branch (> the header window): the ancestor is proven
+                    # by the header walk; reorg_from_peer applies its newborn /
+                    # stale gate. No full-block ancestor search here.
+                    ancestor = observed.get("ancestor")
                 if observed is not None and observed.get("ok"):
                     if not observed.get("better"):
                         log.event(f"[Fork] {peer}: branch is not heavier "

@@ -285,8 +285,11 @@ repro (файл:строка плюс команда или скрипт).
   `verifying`-кандидата прошлого процесса в `seen`; до этого он занимал
   единственный слот verifying и `progress()` возвращал None для новой ветки,
   поэтому панель показывала старый tip без прогресса, пока новая ветка
-  проверялась невидимо. Регрессии: раздел 1 `test/test_branch_rollback.py` и
-  раздел 3 `test/test_blob_recovery.py`.
+  проверялась невидимо. `observe_peer_tip` также возвращает `long_branch` и
+  предка из заголовков при span > 64 вместо побайтового поиска по блокам
+  (который мог упасть по лимиту 120 с на медленном пире и отправить его в
+  карантин вместо newborn-reset). Регрессии: разделы 1 и 2b
+  `test/test_branch_rollback.py` и раздел 3 `test/test_blob_recovery.py`.
 
 В `test/attack_suite.py` теперь 89 проверок (23 исходных + 9 + 25 + 9 + 11 + 12
 регрессий пятого раунда).
@@ -372,7 +375,7 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_scf_ladder.py` (89), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
-  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (42),
+  `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
   `test/test_blob_recovery.py` (11),
   `test/test_newborn_sync.py` (37), `test/test_push_sync.py` (20),
   `test/test_lazy_parallel.py` (22), `test/check_project.py --no-cp2k`
@@ -645,7 +648,7 @@ ruff check src test
 `attack_suite` 89, `test_secure` 20, `test_reorg_window` 97,
 `test_scf_ladder` 89, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
-`test_audit_fixes` 12, `test_branch_rollback` 42, `test_newborn_sync` 37,
+`test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 37,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_docs` 100%,
 `check_project --no-cp2k` PASS=95, полный с CP2K PASS=101, `ruff` чисто;

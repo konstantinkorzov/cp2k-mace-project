@@ -133,7 +133,9 @@ def checks_for_candidate_store():
         check("a stale verifying candidate blocks a new one before cleanup",
               blocked is None, blocked)
         cleared = after_restart.clear_stale_verifying(tmp)
-        check("startup clears stale verifying candidates", cleared == 1, cleared)
+        check("startup drops stale live-state candidates",
+              cleared == 1 and not after_restart.list(tmp),
+              (cleared, after_restart.list(tmp)))
         got_new = after_restart.progress(tmp, peer=peer, ancestor=1,
                                          tip_seq=70, tip_block_id="cand-new",
                                          status="verifying", verify_done=2,
@@ -398,6 +400,31 @@ def checks_for_long_slot():
               and "previous long branch" in str(res.get("reason")), res)
 
 
+def checks_for_long_branch_observer():
+    print("--- 2b. a long branch returns its header ancestor, not a timeout ---")
+    import _v301_chain as v301
+
+    from dftnet import chain as chain_mod
+    with tempfile.TemporaryDirectory() as tmp:
+        elem = os.path.join(tmp, "Cu")
+        v301.write_genesis(elem, name="Cu")
+        genesis = chain_mod.read_header(chain_mod.list_blocks(elem)[0]["path"])
+        gid = str(genesis["block_id"])
+
+        def fetch_header(peer, seq):
+            if int(seq) == 1:
+                return {"block_id": gid, "seq": 1}
+            return {"block_id": f"{int(seq):064x}", "seq": int(seq)}
+
+        got = forks.observe_peer_tip(
+            cfg={"output_dir": elem, "element": "Cu"},
+            chain=chain_mod, peer="http://peer:8000", remote=70,
+            peer_head="f" * 64, fetch_header=fetch_header)
+        check("a span > 64 returns long_branch with the common ancestor",
+              got.get("long_branch") is True and got.get("ancestor") == 1,
+              got)
+
+
 def checks_for_saved_blob_pinning():
     print("--- 5. a saved branch keeps its state blobs through GC and restart ---")
     import _v301_chain as v301
@@ -523,6 +550,7 @@ def main():
     checks_for_reorg_and_restore()
     checks_for_reorg_locked_backup()
     checks_for_long_slot()
+    checks_for_long_branch_observer()
     checks_for_saved_blob_pinning()
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1

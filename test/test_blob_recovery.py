@@ -164,10 +164,8 @@ def test_startup_pins_saved_states():
             with open(os.path.join(dir_path, "forks.json"),
                       encoding="utf-8") as f:
                 after = json.load(f)
-            check("startup clears a stale verifying candidate from forks.json",
-                  after["branches"]["oldtip"]["status"] == "seen"
-                  and after["branches"]["oldtip"]["verify_done"] == 0,
-                  after["branches"]["oldtip"])
+            check("startup drops stale candidates from forks.json",
+                  not after.get("branches"), after.get("branches"))
         finally:
             blobs_mod.app_blobs = saved_app_blobs
 

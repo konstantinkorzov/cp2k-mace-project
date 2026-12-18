@@ -428,29 +428,26 @@ class ForkStore:
                     "unverified_long_branches": 1}}
 
     def clear_stale_verifying(self, element_dir: str) -> int:
-        """Mark `verifying` candidates left by a previous process as seen.
+        """Drop live-state candidates (`verifying` / `seen`) left by a restart.
 
-        `verifying` is the live progress of the one verifier thread. After a
-        restart no thread owns that slot, yet the persisted candidate stayed
-        `verifying` forever, so `progress()` refused every new candidate and
-        the panel showed a stale tip with no progress while the new long branch
-        was verified invisibly. Returns how many candidates were reset.
+        `verifying` is the live progress of the one verifier thread; `seen` is a
+        header observation of that same run. After a restart no thread owns
+        them, yet the persisted `verifying` slot made `progress()` refuse every
+        new branch and the panel showed an old tip waiting for a check that
+        will never run. A fresh sync re-observes and recreates the candidate.
+        Returns how many stale candidates were dropped.
         """
         with self._lock:
             data = self._load(element_dir)
-            changed = 0
-            for branch in data["branches"].values():
-                if not isinstance(branch, dict):
-                    continue
-                if branch.get("status") == "verifying":
-                    branch["status"] = "seen"
-                    branch["verify_done"] = 0
-                    branch["verify_total"] = 0
-                    branch["reason"] = ""
-                    changed += 1
-            if changed:
+            branches = data["branches"]
+            stale = [tip for tip, branch in branches.items()
+                     if isinstance(branch, dict)
+                     and branch.get("status") in ("verifying", "seen")]
+            for tip in stale:
+                branches.pop(tip, None)
+            if stale:
                 self._save(element_dir, data)
-            return changed
+            return len(stale)
 
     def reset(self, element_dir: str | None = None) -> None:
         """Forget the store (tests and a chain reset)."""
@@ -535,7 +532,15 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
     if span <= 0:
         return {"ok": True, "same": True}
     if span > FORK_MAX_HEADERS:
-        return {"ok": False, "reason": f"branch {span} blocks > {FORK_MAX_HEADERS}"}
+        # A long newborn/stale rejoin: the header walk already found the common
+        # ancestor; the whole branch is checked by reorg_from_peer (the reset
+        # gate), not ranked here. Returning the ancestor keeps sync_from_peer
+        # away from the block-by-block fallback, which downloads full blocks
+        # and can hit its 120 s budget on a slow peer - that timeout used to
+        # quarantine an honest peer instead of starting the newborn reset.
+        return {"ok": False, "long_branch": True,
+                "ancestor": int(ancestor),
+                "reason": f"branch {span} blocks > {FORK_MAX_HEADERS}"}
     if local_height - int(ancestor) > FORK_MAX_HEADERS:
         # A branch that forked deeper than the window cannot be compared without
         # reading the whole local tail; reorg is bounded to this depth anyway.
