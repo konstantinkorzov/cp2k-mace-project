@@ -183,7 +183,7 @@ From the operator machine, node(s) update with one SSH command:
 ```bash
 make update                                   # root@213.189.217.111 (default)
 make update SERVERS="root@213.189.217.111 root@94.249.197.247"
-make update UPDATE_TAG=v30.1.26               # explicit signed tag
+make update UPDATE_TAG=v31.0.0                # explicit signed tag
 make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 ```
 
@@ -240,10 +240,11 @@ current container/repository.
 ### Publishing a release in one command
 
 ```bash
-scripts/publish.sh            # next patch tag after the newest v* (v1.0.0 -> v1.0.1)
-scripts/publish.sh v1.0.2     # an explicit tag (the v prefix is optional)
+scripts/publish.sh            # next patch tag in the protocol series (v31.0.0 -> v31.0.1)
+scripts/publish.sh v31.0.2    # an explicit tag (the v prefix is optional)
 scripts/publish.sh --dry-run  # show what would be created and pushed
-make publish ARGS="v1.0.2"   # the same through make
+make publish ARGS="v31.0.2"  # the same through make
+# series comes from PROTOCOL_VERSION (v31 -> v31.0.x); RELEASE_SERIES overrides it
 ```
 
 `main` is the release branch: a plain `git clone` gets the current release

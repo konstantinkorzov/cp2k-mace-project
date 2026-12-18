@@ -183,7 +183,7 @@ git -C /path/to/repo checkout <подписанный-тег>
 ```bash
 make update                                   # root@213.189.217.111 (по умолчанию)
 make update SERVERS="root@213.189.217.111 root@94.249.197.247"
-make update UPDATE_TAG=v30.1.26               # явный подписанный тег
+make update UPDATE_TAG=v31.0.0                # явный подписанный тег
 make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 ```
 
@@ -239,10 +239,11 @@ make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 ### Публикация релиза одной командой
 
 ```bash
-scripts/publish.sh            # следующий патч после новейшего v* (v1.0.0 -> v1.0.1)
-scripts/publish.sh v1.0.2     # явный тег (префикс v не обязателен)
+scripts/publish.sh            # следующий патч в серии протокола (v31.0.0 -> v31.0.1)
+scripts/publish.sh v31.0.2    # явный тег (префикс v не обязателен)
 scripts/publish.sh --dry-run  # показать, что будет создано и отправлено
-make publish ARGS="v1.0.2"   # то же через make
+make publish ARGS="v31.0.2"  # то же через make
+# серия берётся из PROTOCOL_VERSION (v31 -> v31.0.x); RELEASE_SERIES переопределяет
 ```
 
 `main` — релизная ветка: обычный `git clone` получает текущий релиз

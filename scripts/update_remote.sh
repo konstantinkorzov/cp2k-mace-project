@@ -3,7 +3,7 @@
 #
 #   make update
 #   make update SERVERS="root@213.189.217.111 root@94.249.197.247"
-#   make update UPDATE_TAG=v30.1.26
+#   make update UPDATE_TAG=v31.0.0
 #   make update SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_vps
 #
 # On every server the script runs `docker exec ... bash scripts/panel_update.sh`

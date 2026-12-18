@@ -127,7 +127,7 @@ lock-deps:           ## пересобрать хэш-локи зависимо�
 		uv pip compile requirements-dev.txt --generate-hashes \
 		--python-version 3.12 -o requirements-dev.lock'
 
-publish:             ## подписать тег и запушить ветку+тег: make publish ARGS="v30.1.1" (пусто = следующий патч)
+publish:             ## подписать тег и запушить ветку+тег: make publish ARGS="v31.0.1" (пусто = следующий патч v31.0.x)
 	./scripts/publish.sh $(ARGS)
 
 # ==========================================
@@ -135,10 +135,11 @@ publish:             ## подписать тег и запушить ветку
 # ==========================================
 SERVERS ?= root@213.189.217.111
 UPDATE_CONTAINER ?= cp2k-mace-cpu
-UPDATE_TAG ?=
+RELEASE_SERIES ?= v31
+UPDATE_TAG ?= $(shell git tag --list '$(RELEASE_SERIES)*' --sort=-v:refname | head -n 1)
 SSH_KEY ?=
 
-update:              ## обновить узел по SSH: make update [SERVERS="root@... ..."] [UPDATE_TAG=v30.1.26] [SSH_KEY=...]
+update:              ## обновить узел по SSH: make update [SERVERS="root@... ..."] [UPDATE_TAG=v31.0.0] [SSH_KEY=...]
 	@SERVERS='$(SERVERS)' CONTAINER='$(UPDATE_CONTAINER)' UPDATE_TAG='$(UPDATE_TAG)' SSH_KEY='$(SSH_KEY)' ./scripts/update_remote.sh
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)

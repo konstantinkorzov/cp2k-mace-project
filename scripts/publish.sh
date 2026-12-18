@@ -2,9 +2,11 @@
 # Publish a release in one command: create a SIGNED tag and push the branch
 # and the tag together (one atomic push).
 #
-#   scripts/publish.sh              next patch tag from the newest v* tag
-#   scripts/publish.sh v30.1.2      an explicit tag (the v prefix is optional)
+#   scripts/publish.sh              next patch tag in the protocol series
+#                                   (v31.0.0, v31.0.1, ...)
+#   scripts/publish.sh v31.0.2      an explicit tag (the v prefix is optional)
 #   scripts/publish.sh --dry-run    show what would be created and pushed
+#   RELEASE_SERIES=v31.0 scripts/publish.sh  override the series
 #
 # The nodes accept an update only when the tag verifies against their
 # allowed_signers (doc/en|ru/PUBLISHING.md, section 5), so this script refuses
@@ -39,6 +41,22 @@ next_patch() {
     printf 'v%s.%s.%s\n' "$major" "$minor" "$((patch + 1))"
 }
 
+protocol_series() {
+    local pv
+    pv=$(sed -n 's/^PROTOCOL_VERSION = "v\([0-9][0-9.]*\)".*/\1/p' \
+        src/dftnet/protocol/consensus.py | head -n 1)
+    [ -n "$pv" ] || return 1
+    case "$pv" in
+        *.*) printf 'v%s\n' "$pv" ;;
+        *) printf 'v%s.0\n' "$pv" ;;
+    esac
+}
+SERIES="${RELEASE_SERIES:-$(protocol_series || true)}"
+if [ -z "$SERIES" ]; then
+    echo "FAIL cannot read PROTOCOL_VERSION from src/dftnet/protocol/consensus.py"
+    exit 1
+fi
+
 # 1. Clean tree, on a branch: what is pushed must be exactly a commit.
 if [ -n "$(git status --porcelain)" ]; then
     echo "FAIL the working tree is dirty - commit or stash first:"
@@ -66,17 +84,17 @@ if [ ! -f "$KEY_PATH" ] && [ ! -f "$KEY_PATH.pub" ]; then
     exit 1
 fi
 
-# 3. Pick the tag: explicit, or the next patch after the newest v* tag.
-LATEST=$(git tag --list 'v*' --sort=-v:refname | head -n 1)
+# 3. Pick the tag: explicit, or the next patch in the protocol series.
 if [ -z "$TAG" ]; then
+    LATEST=$(git tag --list "${SERIES}.*" --sort=-v:refname | head -n 1)
     if [ -z "$LATEST" ]; then
-        echo "FAIL no v* tag yet - name the first one: scripts/publish.sh v30.1.0"
-        exit 1
+        TAG="${SERIES}.0"
+    else
+        TAG=$(next_patch "$LATEST") || {
+            echo "FAIL cannot bump '$LATEST' - pass the tag explicitly"
+            exit 1
+        }
     fi
-    TAG=$(next_patch "$LATEST") || {
-        echo "FAIL cannot bump '$LATEST' - pass the tag explicitly"
-        exit 1
-    }
 fi
 case "$TAG" in
     v*) ;;
