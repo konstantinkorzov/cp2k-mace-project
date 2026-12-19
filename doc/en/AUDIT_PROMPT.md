@@ -393,6 +393,56 @@ round-5 regressions).
   eigensolver, that `props_version = 2` and the new fields pass validation, and
   that SMEAR blocks do not invent a gap.
 
+### 2.8 Open vulnerability: practical double spend through a huge unverified prefix (owner finding 2026-12-19)
+
+- **Scenario.** The network has no PoW; branch rank is `sum n_atoms^3` over
+  CP2K-verified blocks only. An attacker without 51% of the network can build a
+  branch with 30 correct last blocks and a huge prefix from a common ancestor or
+  genesis whose `dft.json`/DFT results are invented but structurally valid. A
+  node may accept it as the main chain:
+  - newborn/stale reset (`local <= NEWBORN_MAX_BLOCKS=64` or head older than
+    `RESYNC_STALE_SEC=6h` with `span >= RESYNC_MIN_SPAN=64`) first checks the
+    whole branch structurally without CP2K
+    (`reorg.precheck_branch(check_states=False)`), then runs CP2K only on the
+    last 30 (`_verify_tail_before_reset`), rolls the chain back to the ancestor
+    (`_reset_to_ancestor`) and catches up the prefix structurally
+    (push/`sync_from_peer`). The last 30 are marked verified, `window_verified`
+    opens task/transaction issuance, and the huge prefix stays unverified;
+  - the normal early switch (`_reorg_from_peer_impl`) checks only the 30-block
+    tail (ascending) and compares its verified work with our verified work; once
+    exceeded, the branch is applied and the remaining blocks (up to
+    `REORG_MAX_BLOCKS=64`/the whole tail) go to lazy verification.
+- **Uncertainty window.** `lazy_verify` picks older blocks at random (`_pick`).
+  If the attacker withholds state blobs for the prefix, `peer did not give blob`
+  is transient, not a proven lie; every seq gets `backoff_sec=300`, while
+  `MAX_TRANSIENT_TRIES=12` is per seq, not per branch. With a huge window the
+  random walk may never accumulate 12 tries on any block; `branch_backup` is
+  restored only after a proven lie (`_recover`). Meanwhile users, the panel,
+  wallets/merchants and the master see an active fake history - the double
+  spend is cheap even though lazy verification would "eventually" find the
+  mismatch.
+- **What the auditor must check (with numbers/repro):**
+  - every path that activates an unverified prefix: newborn/stale reset, early
+    switch, push, initial sync, foreign-forkid;
+  - reachability of `local <= NEWBORN_MAX_BLOCKS`, `RESYNC_STALE_SEC=6h`,
+    `RESYNC_MIN_SPAN=64`, and the absence of a work comparison in the reset
+    path;
+  - whether the lazy-verifier verdict can be delayed for years (missing blob,
+    timeout, random sampling over huge N, backoff, unverified-tail length
+    limits, peer quarantine only on a proven lie);
+  - which money/transactions/tasks are final at `window_verified` while the
+    prefix is unverified; what a merchant/wallet sees;
+  - economics: cost of 30 correct blocks, choice of `n_atoms` to exceed the
+    local verified work/reset, comparison with 51% of the network; require a
+    quantitative time-to-finality and minimum attack cost - "mathematically
+    the algorithm is sound" is not accepted without it.
+- **Fix directions (under discussion):** never activate/reset to a chain with an
+  unverified prefix; verify the whole segment above the ancestor (or a bounded
+  finalized anchor) before switch/funds/tasks; bound the maximum unverified
+  window; treat a missing state as a peer fault/quarantine, not an endless
+  transient; revisit `RESYNC_STALE_SEC`, `NEWBORN_MAX_BLOCKS`, early switch and
+  the `n^3` work metric.
+
 ## 3. Where to look
 
 - Repository in WSL: `~/cp2k-mace-project-zerotrust`; run everything in the
@@ -481,6 +531,12 @@ round-5 regressions).
     cfg resolves `effective_multiplicity(n, cfg)` (even when config.json has
     `multiplicity: 0`), and a peer block is recomputed with the header's
     `multiplicity`, `charge`, `composition` and `chemistry`.
+
+13. No branch/chain with an unverified prefix above the common ancestor (or
+    finalized anchor) may be treated as main/final for payments, tasks or
+    transactions; newborn/stale reset and early switch must not bypass this; a
+    peer withholding state blobs must not buy an unbounded lazy-verification
+    window; time-to-finality and attack cost are bounded and quantified.
 
 ## 5. What to check
 
@@ -657,6 +713,25 @@ round-5 regressions).
 - MACE pipeline and light client read the chain; a structural "hash trust"
   client must not claim physics verification without CP2K (`physics_verified`).
 - Dumps/backups contain no secrets.
+
+### 5.9 Practical finality, double spend and lazy verification
+
+- Can a peer with a huge unverified prefix (from a common ancestor or genesis)
+  and 30 correct last blocks make a node switch or reset (newborn `local <=64`,
+  stale `6h`, `span >=64`)? Check `sync.py::_verify_tail_before_reset`,
+  `_reset_to_ancestor`, `_reorg_from_peer_impl`,
+  `reorg.precheck_branch(check_states=False)`.
+- How long does detection take if the attacker withholds state blobs for old
+  blocks? Analyse `lazy_verify.py` (`_pick` random older, `backoff_sec=300`,
+  `MAX_TRANSIENT_TRIES=12` per seq, `_proven_lie`, `_recover`,
+  `branch_backup.restore`), estimate the expected time for N=10^3..10^6 and
+  whether quarantine/deadline is possible.
+- What is final for a merchant/wallet/tasks at `window_verified`/`verified_tail`
+  while the old prefix is not CP2K-verified? Is there a practical double spend
+  without 51% of the network via 30 correct blocks and `n_atoms^3` selection /
+  early switch / reset?
+- Check there is no bypass through `push` or initial sync; compare attack cost
+  with the cost of honest history; give a numerical time-to-finality.
 
 ## 6. Reproduction requirements
 

@@ -1,5 +1,46 @@
 # TODO
 
+## Open vulnerability: practical double spend via huge unverified prefix (2026-12-19, owner finding)
+
+Owner found an attack missed by all audits. No PoW; branch work is `sum
+n_atoms^3` over CP2K-verified blocks. An attacker without 51% of the network
+builds a branch with 30 correct last blocks and a huge fake-but-structurally-
+valid prefix from a common ancestor or genesis. The node may accept it as main:
+- newborn/stale reset (`local <= NEWBORN_MAX_BLOCKS=64`, or head older than
+  `RESYNC_STALE_SEC=6h` with `span >= RESYNC_MIN_SPAN=64`):
+  `_verify_tail_before_reset` structurally prechecks the WHOLE branch with
+  `check_states=False`, then CP2K only the last 30; `_reset_to_ancestor`
+  truncates to the ancestor and structural catch-up accepts the huge prefix;
+  tail 30 marked verified, `window_verified` opens tasks/transactions, prefix
+  unverified;
+- normal early switch (`_reorg_from_peer_impl`): checks last 30 (ascending)
+  and switches as soon as verified tail work exceeds `local_verified`; older
+  blocks (up to `REORG_MAX_BLOCKS=64` or the whole tail) stay unverified;
+- lazy verifier (`lazy_verify`) random-walks older blocks; if the peer withholds
+  state blobs, `peer did not give blob` is transient: `backoff_sec=300` per seq,
+  `MAX_TRANSIENT_TRIES=12` per seq (not per branch). For a huge window the
+  random walk may never hit 12 tries on any block; `branch_backup` is restored
+  only after a proven lie (`_recover`). During this (potentially years-long)
+  window the fake chain is active: double spend is real and cheap.
+Audit prompt updated (AUDIT_PROMPT §2.8/§5.9, invariant 13, production §§1/5.8/7);
+all audits missed it because they checked the algorithm's eventual correctness
+and existing invariants, not time-to-finality / practical attack cost /
+unverified-prefix activation / blob-withholding DoS.
+
+Fix directions (owner decision needed, changing consensus/activation rules):
+- [ ] Never switch/reset to or accept funds/tasks on a chain with an unverified
+  prefix above the common ancestor/finalized anchor; verify the whole segment
+  before activation (or require a verified checkpoint/trusted snapshot).
+- [ ] Bound the unverified window; reject/reset only after full CP2K (remove or
+  sharply tighten newborn/stale reset: `RESYNC_STALE_SEC=6h` makes any idle node
+  a target; reset bypasses work comparison).
+- [ ] Treat missing/unserved state blobs as a peer fault/quarantine/deadline,
+  not endless transient; cap lazy-verifier work over huge windows.
+- [ ] Revisit `n_atoms^3` work gate for early switch (attacker can choose 30
+  correct blocks with high n) and add confirmation/finality delay for spends.
+- [ ] Add regression/repro tests for the attack (fake huge prefix + 30 valid
+  tail; stale/newborn reset; blob withholding) and document in THREAT_MODEL.
+
 ## v31 fork: deterministic gap, 2D/3D vacuum, fresh genesis (2026-12-19, owner decision)
 
 Owner priorities: physics first; the MACE dataset must cover 2D and 3D clusters;

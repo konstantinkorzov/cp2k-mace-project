@@ -84,6 +84,18 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `min(LUMO_a, LUMO_b) - max(HOMO_a, HOMO_b)`; `gap_alpha_ev`/`gap_beta_ev` are
   stored; `PEER_TOL_PROP` compares the deterministic fields. SMEAR profiles
   (fractional occupations) store no integer-occupation gap.
+- **Open vulnerability (owner finding 2026-12-19, not fixed):** practical
+  double spend through a huge unverified prefix. A branch with 30 correct
+  last blocks and a huge fake prefix from an ancestor/genesis can be accepted
+  by the newborn/stale reset (structural precheck without CP2K + 30 CP2K
+  blocks, then rollback to the ancestor and structural catch-up) or by the
+  early switch (only verified 30-block tail work compared by `n_atoms^3`,
+  the rest lazy). If the attacker withholds state blobs for the prefix,
+  `peer did not give blob` is transient: the random walk in `lazy_verify`
+  over a huge window with `backoff=300s` and `MAX_TRANSIENT_TRIES=12` per
+  seq can last practically forever; the old branch is restored only after a
+  proven lie. Assess as Blocker/High, give a numerical time-to-finality and
+  attack cost; see `doc/en/AUDIT_PROMPT.md` §2.8 and §5.9.
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -293,7 +305,7 @@ CP2K. In production all of this must hold at once:
 - Live chain audit: all headers/UTXO verify, dft status consistency, blobs in use,
   peers, no duplicate structures, panel sees adopted processes; old genesis chain
   archived safely (not deleted) before a fresh chain starts; protocol version of
-  all nodes matches (`v30.2`).
+  all nodes matches (`v31`).
 - Updates and observability: `make update` (SSH) checked on `--dry-run`/a
   signature failure/an unreachable server; roles do not stay stopped after a
   failure; the worker card shows the task master address (Task), final-check
@@ -322,10 +334,25 @@ address, verification progress) and the one-command `make update`. Do not
 reopen without a concrete counterexample; if a claim is false, show the
 command.
 
+### 5.8 Practical finality and double spend
+
+- A branch/chain with an unverified prefix (newborn/stale reset or early
+  switch) must not become main/final for payments, tasks or transactions;
+  check every path (`sync.py::_verify_tail_before_reset`,
+  `_reset_to_ancestor`, `_reorg_from_peer_impl`, `precheck_branch` with
+  `check_states=False`, `lazy_verify._pick/_recover`, `branch_backup`).
+- Attacker without 51%: 30 correct last blocks + a huge structurally valid
+  fake prefix; missing state as endless transient; `n_atoms^3` choice;
+  quantify time-to-finality and minimum attack cost.
+- Do not activate/reset a chain or issue tasks/payments before the whole
+  segment above the ancestor/bounded finalized anchor is verified; bound the
+  unverified window and treat a missing state as a peer fault/quarantine.
+
 ## 7. Severity and the release criterion
 
-- **Blocker** - money theft/free emission, bypass of DFT verification, remote
-  code execution, chain forgery, irreversible data loss.
+- **Blocker** - money theft/free emission, practical double spend through an
+  unverified prefix/lazy-verification window, bypass of DFT verification,
+  remote code execution, chain forgery, irreversible data loss.
 - **High** - a realistic network-wide denial of service, secret/key compromise,
   silent loss of paid work or wrong recovery path.
 - **Medium** - data/operational gaps with a workaround; **Low** - hygiene;
@@ -352,7 +379,8 @@ held, what was not checked and why, release checklist and three first fixes.
 
 ## 10. Acceptance checklist (Go / No-Go)
 
-- [ ] No Blocker/High open.
+- [ ] No Blocker/High open, including a practical double spend through an
+      unverified prefix / lazy-verification window.
 - [ ] `check_project` (CP2K) green on the release commit; `attack_suite` green;
       `test_reorg_window` and `test_scf_ladder` green.
 - [ ] Backup/restore drill passed on a copy; wallet restore and spend passed.
