@@ -32,6 +32,8 @@ OTHER = b"t" * 32
 SELF_URL = "http://127.0.0.1:8001"
 PEER_URL = "http://127.0.0.1:8002"
 NEW_URL = "http://127.0.0.1:8003"
+ALIAS_URL = "http://91.201.54.219:8000"
+THIRD = b"u" * 32
 
 
 def check(name, cond, detail=""):
@@ -168,7 +170,8 @@ def main():
 
     def get(url, params=None, timeout=None, **_kw):
         if url.endswith("/secure/hello"):
-            who = OWN if url.startswith(SELF_URL) else OTHER
+            who = OWN if url.startswith(SELF_URL) else (
+                THIRD if url.startswith(NEW_URL) else OTHER)
             return Resp(secure.hello_payload(who))
         for base, body in answers.items():
             if url.startswith(base + "/get_masters"):
@@ -190,6 +193,33 @@ def main():
           SELF_URL not in lst, lst)
     check("the log says why", any("own address" in m for m in log.lines),
           log.lines[-3:])
+
+    print("--- 6. two URLs of the same master are one master ---")
+    from dftnet.worker import masters as wm
+
+    class AliasHttp:
+        def get(self, url, params=None, timeout=None, **_kw):
+            if url.endswith("/secure/hello"):
+                if url.startswith(ALIAS_URL) or url.startswith(PEER_URL):
+                    return Resp(secure.hello_payload(OTHER))
+                if url.startswith(NEW_URL):
+                    return Resp(secure.hello_payload(THIRD))
+                return Resp(secure.hello_payload(OWN))
+            return Resp({}, 404)
+
+    log2 = Log()
+    lst = [ALIAS_URL, PEER_URL, NEW_URL]
+    dropped = wm.dedupe_masters(lst, log2, AliasHttp())
+    check("an external alias of the local master is dropped, loopback kept",
+          dropped == [ALIAS_URL] and lst == [PEER_URL, NEW_URL], (dropped, lst))
+    check("the dedupe is logged", any("duplicate master" in m
+                                      for m in log2.lines), log2.lines)
+
+    lst2 = [PEER_URL, NEW_URL, ALIAS_URL]
+    dropped2 = wm.dedupe_masters(lst2, Log(), AliasHttp())
+    check("a later alias of a kept master is dropped too",
+          dropped2 == [ALIAS_URL] and lst2 == [PEER_URL, NEW_URL],
+          (dropped2, lst2))
 
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1

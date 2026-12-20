@@ -328,13 +328,17 @@ class TemplateClient:
             return {"status": "failed", "reason": "the local state is gone"}
         last: dict = {"status": "unreachable"}
         refusal: dict | None = None
+        all_stale = True
+        submitted = 0
         for index, submit in enumerate(self.submit):
             master = self._master(index)
             sha = self._uploaded(record, index)
             if not sha:
                 last = {"status": "unreachable", "master": master,
                         "reason": "the state was not uploaded"}
+                all_stale = False
                 continue
+            submitted += 1
             answer = self._call(submit, dict(record, state_sha256=sha))
             status = answer.get("status")
             answer = dict(answer, master=master)
@@ -347,17 +351,23 @@ class TemplateClient:
                 return answer
             if status in KEEP:
                 last = answer
+                all_stale = False
                 continue
-            # Any refusal may mean the master lost the state file (trimmed):
-            # the next attempt to that master uploads it again.
-            self._uploads.pop((master, template_hash), None)
             code = answer.get("code")
+            # The state file is still on a master that refused for a stale
+            # base: do not re-upload it on every retry and hit the 10 s state
+            # rate limit (429). After other refusals the master may have
+            # trimmed the upload, so upload again next cycle.
+            if code != rc.TEMPLATE_BASE:
+                self._uploads.pop((master, template_hash), None)
             if code not in FINAL_REJECT:
                 # This master refuses (a lagging chain, a closed size, a trimmed
                 # upload) but another one may not: keep the paid result and ask
                 # the next master. Only a proved-invalid result is dropped.
                 last = answer
                 refusal = answer
+                if code != rc.TEMPLATE_BASE:
+                    all_stale = False
                 continue
             # Rejected for good (stale base, duplicate structure, a bad run):
             # a retry would pay for CP2K again and could never be accepted.
@@ -368,6 +378,25 @@ class TemplateClient:
                       level="warn", code=answer.get("code"), master=master)
             return answer
         if refusal is not None:
+            if all_stale and submitted > 0:
+                # Every master that answered says the template base is outside
+                # its chain window (the master reorged/synced while the worker
+                # was computing). Nobody can accept this paid result: drop it
+                # now so the worker asks for fresh work instead of blocking
+                # the outbox for BASE_RETRY_LIMIT backoff cycles (live
+                # 2026-12-20 on 91.201.54.219: the worker sat 11 minutes on a
+                # stale template after its master switched branches).
+                self.outbox.pop(template_hash)
+                self._refusals.pop(template_hash, None)
+                for key in list(self._uploads):
+                    if key[1] == template_hash:
+                        self._uploads.pop(key, None)
+                log.event(f"[Worker] template {template_hash[:12]}... is "
+                          f"dropped: template base is stale on every master",
+                          event="template.result_dropped", level="warn",
+                          code=refusal.get("code"),
+                          reason=refusal.get("reason"))
+                return refusal
             tries = self._refusals.get(template_hash, 0) + 1
             if tries >= self.BASE_RETRY_LIMIT:
                 self.outbox.pop(template_hash)

@@ -64,24 +64,69 @@ def default_priority(masters: list[str]) -> str | None:
     return next((u for u in masters if is_loopback_url(u)), None)
 
 
+def _hello_key(url: str, http) -> str | None:
+    """Signed transport key of a master URL (None when it does not answer)."""
+    if not netpolicy.fetch_allowed(url):
+        return None
+    try:
+        r = http.get(url.rstrip("/") + "/secure/hello", timeout=5,
+                     allow_redirects=False)
+        payload = r.json() if r.status_code == 200 else {}
+    except Exception as e:  # noqa: BLE001 - a dead address has no identity
+        log.event(f"[Worker] hello of {url}: {e}", event="worker.hello_failed",
+                  level="debug", peer=url)
+        return None
+    if not isinstance(payload, dict) or secure.verify_hello(payload) is not None:
+        return None
+    key = str(payload.get("x") or "").lower()
+    return key or None
+
+
 def _is_self(url: str, http) -> bool:
     """Does this address answer with OUR transport key?"""
     own = selfinfo.identity()
     if not own:
         return False
-    if not netpolicy.fetch_allowed(url):
-        return False
-    try:
-        r = http.get(url.rstrip("/") + "/secure/hello", timeout=5,
-                     allow_redirects=False)
-        payload = r.json() if r.status_code == 200 else {}
-    except Exception as e:  # noqa: BLE001 - a dead address is not "us"
-        log.event(f"[Worker] hello of {url}: {e}", event="worker.hello_failed",
-                  level="debug", peer=url)
-        return False
-    if not isinstance(payload, dict) or secure.verify_hello(payload) is not None:
-        return False
-    return str(payload.get("x") or "").lower() == own
+    key = _hello_key(url, http)
+    return bool(key and key == own)
+
+
+def dedupe_masters(masters: list[str], logger, http=None) -> list[str]:
+    """Drop HTTP aliases of the SAME master (same signed transport key).
+
+    A master reachable as http://127.0.0.1:8000 locally and as
+    http://public-ip:8000 from the network is ONE process. Keeping both made
+    the worker register twice, upload each state twice and hit the per-worker
+    10 s state rate limit (429) on the alias while the first upload already
+    succeeded. The first occurrence wins; a loopback alias replaces an earlier
+    non-loopback one (local RPC is preferred on the same host).
+    """
+    http = requests if http is None else http
+    if len(masters) < 2:
+        return []
+    kept: list[str] = []
+    keys: dict[str, int] = {}
+    dropped: list[str] = []
+    for url in list(masters):
+        key = _hello_key(url, http)
+        if key and key in keys:
+            idx = keys[key]
+            old = kept[idx]
+            if not is_loopback_url(old) and is_loopback_url(url):
+                kept[idx] = url
+                dropped.append(old)
+                logger.warning(f"Dropped duplicate master {old} "
+                               f"(same node as {url})")
+            else:
+                dropped.append(url)
+                logger.warning(f"Dropped duplicate master {url} "
+                               f"(same node as {old})")
+            continue
+        if key:
+            keys[key] = len(kept)
+        kept.append(url)
+    masters[:] = kept
+    return dropped
 
 
 def drop_self(masters: list[str], logger, http=None) -> list[str]:
@@ -113,6 +158,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         # One sweep: the panel or MASTER_PEERS may have handed us our own name.
         _SELF_CHECKED = True
         drop_self(masters, logger, http)
+    dedupe_masters(masters, logger, http)
     now = time.time()
 
     def ping(url):
@@ -175,7 +221,11 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
                 added.append(u)
     if added:
         masters.extend(added)
-        logger.info(f"Learned new masters: {', '.join(added)}")
+        dropped_dup = dedupe_masters(masters, logger, http)
+        if dropped_dup:
+            added = [u for u in added if u not in dropped_dup]
+        if added:
+            logger.info(f"Learned new masters: {', '.join(added)}")
     if dead:
         logger.info(f"Masters did not answer: {', '.join(dead)}")
     return added

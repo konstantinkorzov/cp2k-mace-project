@@ -181,17 +181,69 @@ def run(tmp):
                 state_path=state)
     client = h.client()
     out = client.run_once()
-    check("a base refusal keeps the paid result",
-          out.get("status") == "rejected" and len(client.outbox) == 1, out)
-    for _ in range(client.BASE_RETRY_LIMIT - 1):
-        out = client.run_once()
-    check("a base that no master accepts is dropped after the limit",
-          len(client.outbox) == 0 and out.get("code") == 4031, out)
+    check("a base refused by every master is dropped at once",
+          out.get("status") == "rejected" and out.get("code") == 4031
+          and len(client.outbox) == 0, out)
     h.answer = {"status": "queued"}
     out = client.run_once()
     check("after dropping the stale result the worker asks for new work",
           out.get("status") == "queued" and h.fetched == 2
           and len(client.outbox) == 0, (out, h.fetched))
+
+    # Stale base on ALL masters with several masters: drop in one pass and
+    # do not re-upload the state to a master that already has it.
+    h = Harness(template, answer={"status": "rejected", "code": 4031,
+                                  "reason": "base is not an ancestor"},
+                state_path=state)
+    uploads_seen = []
+
+    def up_a(path):
+        uploads_seen.append("a")
+        return "ab" * 32
+
+    def up_b(path):
+        uploads_seen.append("b")
+        return "cd" * 32
+
+    client = TemplateClient(
+        worker_address=WORKER, fetch=h.fetch, compute=h.compute,
+        upload_state=[up_a, up_b], submit=[h.submit, h.submit],
+        masters=["http://a:8000", "http://b:8000"])
+    out = client.run_once()
+    check("all-stale multi-master result is dropped in one pass",
+          out.get("status") == "rejected" and len(client.outbox) == 0
+          and uploads_seen == ["a", "b"], (out, uploads_seen))
+
+    # One stale master + one unreachable: keep the paid result, but do not
+    # re-upload to the stale master next cycle (its state is still there).
+    h = Harness(template, state_path=state)
+    up_calls = []
+
+    def up_local(path):
+        up_calls.append("local")
+        return "ab" * 32
+
+    def up_remote(path):
+        up_calls.append("remote")
+        return "cd" * 32
+
+    def stale(record):
+        return {"status": "rejected", "code": 4031, "reason": "stale base"}
+
+    def down2(record):
+        raise OSError("no route")
+
+    client = TemplateClient(
+        worker_address=WORKER, fetch=h.fetch, compute=h.compute,
+        upload_state=[up_local, up_remote], submit=[stale, down2],
+        masters=["http://local:8000", "http://remote:8000"])
+    out = client.run_once()
+    first_uploads = list(up_calls)
+    out2 = client.run_once()
+    check("a mixed stale/unreachable result is kept without re-uploading "
+          "to the stale master",
+          len(client.outbox) == 1 and first_uploads == ["local", "remote"]
+          and up_calls == ["local", "remote"], (out, out2, up_calls))
 
     h = Harness(template, answer={"status": "duplicate", "code": 4034},
                 state_path=state)
