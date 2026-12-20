@@ -78,8 +78,13 @@ GPU плюс данные расчётов).
 - Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
   Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
   (после установки включите **Settings → Resources → WSL Integration** для Ubuntu).
-- Linux: `run.sh` сам ставит Docker (нужны `sudo` и интернет); вручную —
-  <https://docs.docker.com/engine/install/ubuntu/>.
+- Linux: `run.sh` автоматически устанавливает Docker, если его нет (нужны
+  права root/`sudo` и доступ в интернет): в Debian, Ubuntu и производных —
+  официальный apt-репозиторий Docker (резервно — `docker.io`), в Fedora и
+  семействе RHEL — `dnf`, в Arch — `pacman`, в openSUSE — `zypper`. Если в
+  минимальном образе нет `git`, установите его сначала (`apt install git`,
+  `dnf install git`, `pacman -S git`). Ручная установка:
+  <https://docs.docker.com/engine/install/>.
 
 ## 3. Код, контейнер, панель
 

@@ -66,6 +66,10 @@ usage() {
     echo "  --prune             Remove dangling (<none>) images after starting container"
     echo "  -h, --help          Show this help"
     echo ""
+    echo "If Docker is missing, the script installs it automatically: Debian/Ubuntu"
+    echo "(apt), Fedora/RHEL family (dnf), Arch (pacman), openSUSE (zypper)."
+    echo ""
+
     echo "Examples:"
     echo "  One command (node = master + local worker):"
     echo "    MASTER_REWARD_ADDRESS=dft1... WORKER_REWARD_ADDRESS=dft1... $0 --cpu -d"
@@ -75,6 +79,8 @@ usage() {
     echo "  Interactive shell: $0 --cpu"
     exit 1
 }
+
+ORIG_ARGS=("$@")
 
 if [[ $# -eq 0 ]]; then
     usage
@@ -114,34 +120,176 @@ cd "$SCRIPT_DIR"
 # ==========================================
 # 1. Docker check and install
 # ==========================================
-install_docker() {
-    echo ">>> Docker not found. Installing manually for Ubuntu..."
+# Run privileged commands without requiring sudo when already root.
+if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    SUDO=""
+elif command -v sudo &>/dev/null; then
+    SUDO="sudo"
+else
+    echo "ERROR: root privileges or sudo are required to install Docker." >&2
+    exit 1
+fi
 
-    sudo apt-get update
-    sudo apt-get install -y ca-certificates curl
+# Distribution detection (/etc/os-release is the standard on systemd distros).
+OS_ID=""; OS_ID_LIKE=""; OS_CODENAME=""; OS_UBUNTU_CODENAME=""; OS_PRETTY=""
+if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    OS_ID="${ID:-}"
+    OS_ID_LIKE="${ID_LIKE:-}"
+    OS_CODENAME="${VERSION_CODENAME:-}"
+    OS_UBUNTU_CODENAME="${UBUNTU_CODENAME:-}"
+    OS_PRETTY="${PRETTY_NAME:-${NAME:-Linux}}"
+fi
 
-    sudo install -m 0755 -d /etc/apt/keyrings
-    sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-    sudo chmod a+r /etc/apt/keyrings/docker.asc
+start_docker_service() {
+    if command -v systemctl &>/dev/null; then
+        $SUDO systemctl enable --now docker 2>/dev/null || \
+            $SUDO systemctl start docker 2>/dev/null || true
+    elif command -v service &>/dev/null; then
+        $SUDO service docker start 2>/dev/null || true
+    fi
+}
 
-    echo \
-      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-      sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+install_docker_apt() {
+    local keyring="/etc/apt/keyrings/docker.asc"
+    local list="/etc/apt/sources.list.d/docker.list"
+    # A failed earlier attempt may have left an apt source for another
+    # distribution (e.g. ubuntu on debian); apt-get update must not see it.
+    if [[ -f "$list" ]] && grep -q 'download.docker.com' "$list" 2>/dev/null; then
+        echo ">>> Removing a stale Docker apt source..."
+        $SUDO rm -f "$list" "$keyring"
+    fi
 
-    sudo apt-get update
-    sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    $SUDO apt-get update
+    $SUDO apt-get install -y ca-certificates curl gnupg
+    $SUDO install -m 0755 -d /etc/apt/keyrings
 
-    sudo systemctl start docker
-    sudo systemctl enable docker
+    local repo_distro="" repo_codename=""
+    case " ${OS_ID} ${OS_ID_LIKE} " in
+        *" ubuntu "*|*" linuxmint "*|*" pop "*)
+            repo_distro="ubuntu"
+            repo_codename="${OS_UBUNTU_CODENAME:-$OS_CODENAME}"
+            ;;
+        *" debian "*)
+            repo_distro="debian"
+            repo_codename="$OS_CODENAME"
+            ;;
+    esac
 
+    if [[ -n "$repo_distro" && -n "$repo_codename" ]]; then
+        echo ">>> Configuring the official Docker repository ($repo_distro $repo_codename)..."
+        if $SUDO curl -fsSL "https://download.docker.com/linux/$repo_distro/gpg" -o "$keyring" \
+            && $SUDO chmod a+r "$keyring" \
+            && echo "deb [arch=$(dpkg --print-architecture) signed-by=$keyring] https://download.docker.com/linux/$repo_distro $repo_codename stable" \
+               | $SUDO tee "$list" > /dev/null \
+            && $SUDO apt-get update \
+            && $SUDO apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
+            start_docker_service
+            echo ">>> Docker installed successfully."
+            return 0
+        fi
+        echo ">>> The official Docker repository is not available for $OS_PRETTY; removing it from apt sources."
+        $SUDO rm -f "$list" "$keyring"
+    fi
+
+    echo ">>> Installing the distribution Docker package (docker.io)..."
+    if ! $SUDO apt-get install -y docker.io; then
+        echo "ERROR: Could not install Docker automatically." >&2
+        echo "Install it manually for your distribution: https://docs.docker.com/engine/install/" >&2
+        return 1
+    fi
+    start_docker_service
     echo ">>> Docker installed successfully."
 }
 
+install_docker_dnf() {
+    $SUDO dnf install -y dnf-plugins-core || true
+    local repo_url="https://download.docker.com/linux/centos/docker-ce.repo"
+    case " ${OS_ID} ${OS_ID_LIKE} " in
+        *" fedora "*) repo_url="https://download.docker.com/linux/fedora/docker-ce.repo" ;;
+    esac
+    echo ">>> Configuring the official Docker repository ($repo_url)..."
+    if { $SUDO dnf config-manager addrepo --from-repofile="$repo_url" 2>/dev/null || \
+         $SUDO dnf config-manager --add-repo "$repo_url"; } \
+        && $SUDO dnf install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin; then
+        start_docker_service
+        echo ">>> Docker installed successfully."
+        return 0
+    fi
+    echo ">>> Official Docker repository failed; installing the distribution package..."
+    if ! ($SUDO dnf install -y docker || $SUDO dnf install -y moby-engine); then
+        echo "ERROR: Could not install Docker automatically." >&2
+        echo "Install it manually for your distribution: https://docs.docker.com/engine/install/" >&2
+        return 1
+    fi
+    start_docker_service
+    echo ">>> Docker installed successfully."
+}
+
+install_docker_yum() {
+    $SUDO yum install -y yum-utils || true
+    if $SUDO yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo \
+        && $SUDO yum install -y docker-ce docker-ce-cli containerd.io; then
+        start_docker_service
+        echo ">>> Docker installed successfully."
+        return 0
+    fi
+    if ! $SUDO yum install -y docker; then
+        echo "ERROR: Could not install Docker automatically." >&2
+        echo "Install it manually for your distribution: https://docs.docker.com/engine/install/" >&2
+        return 1
+    fi
+    start_docker_service
+    echo ">>> Docker installed successfully."
+}
+
+install_docker_pacman() {
+    $SUDO pacman -Sy --noconfirm --needed docker docker-compose || {
+        echo "ERROR: Could not install Docker automatically." >&2
+        return 1
+    }
+    start_docker_service
+    echo ">>> Docker installed successfully."
+}
+
+install_docker_zypper() {
+    $SUDO zypper --non-interactive refresh || true
+    $SUDO zypper --non-interactive install docker docker-compose || {
+        echo "ERROR: Could not install Docker automatically." >&2
+        return 1
+    }
+    start_docker_service
+    echo ">>> Docker installed successfully."
+}
+
+install_docker() {
+    echo ">>> Docker not found. Detected distribution: ${OS_PRETTY:-unknown}."
+    if command -v apt-get &>/dev/null; then
+        install_docker_apt
+    elif command -v dnf &>/dev/null; then
+        install_docker_dnf
+    elif command -v yum &>/dev/null; then
+        install_docker_yum
+    elif command -v pacman &>/dev/null; then
+        install_docker_pacman
+    elif command -v zypper &>/dev/null; then
+        install_docker_zypper
+    else
+        echo "ERROR: Unsupported package manager. Install Docker manually:" >&2
+        echo "  https://docs.docker.com/engine/install/" >&2
+        return 1
+    fi
+}
+
 ensure_docker_group() {
-    if ! id -nG "$USER" | grep -qw docker; then
-        echo ">>> Adding $USER to 'docker' group..."
-        sudo usermod -aG docker "$USER"
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+        return 0
+    fi
+    local user="${USER:-$(id -un)}"
+    if ! id -nG "$user" | grep -qw docker; then
+        echo ">>> Adding $user to 'docker' group..."
+        $SUDO usermod -aG docker "$user"
     fi
 }
 
@@ -159,7 +307,8 @@ if ! docker_accessible; then
     echo ">>> Docker daemon not accessible for current user."
     echo ">>> Trying to activate 'docker' group in current session..."
     if command -v sg &>/dev/null; then
-        exec sg docker -c "\"$0\" $*"
+        printf -v RE_EXEC '%q ' "$0" "${ORIG_ARGS[@]}"
+        exec sg docker -c "$RE_EXEC"
     fi
     echo "ERROR: Please log out and log back in (or run 'newgrp docker'), then rerun this script."
     exit 1
@@ -169,29 +318,42 @@ fi
 # 2. NVIDIA toolkit (GPU only)
 # ==========================================
 install_nvidia_toolkit() {
+    if ! command -v apt-get &>/dev/null; then
+        echo "ERROR: automatic NVIDIA Container Toolkit installation is supported on apt-based distributions only." >&2
+        echo "Install nvidia-container-toolkit for $OS_PRETTY manually: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html" >&2
+        exit 1
+    fi
     echo ">>> Installing NVIDIA Container Toolkit..."
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | \
-        sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+        $SUDO gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 
     curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | \
         sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | \
-        sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
+        $SUDO tee /etc/apt/sources.list.d/nvidia-container-toolkit.list > /dev/null
 
-    sudo apt-get update
-    sudo apt-get install -y nvidia-container-toolkit
+    $SUDO apt-get update
+    $SUDO apt-get install -y nvidia-container-toolkit
 
-    sudo nvidia-ctk runtime configure --runtime=docker
-    sudo systemctl restart docker
+    $SUDO nvidia-ctk runtime configure --runtime=docker
+    if command -v systemctl &>/dev/null; then
+        $SUDO systemctl restart docker
+    else
+        $SUDO service docker restart || true
+    fi
 
     echo ">>> NVIDIA Container Toolkit installed."
 }
 
 setup_gpu_runtime() {
     if ! command -v nvidia-smi &>/dev/null || ! nvidia-smi &>/dev/null; then
+        if ! command -v apt-get &>/dev/null; then
+            echo "ERROR: NVIDIA driver not found. Install the NVIDIA driver for $OS_PRETTY manually, then rerun with --gpu." >&2
+            exit 1
+        fi
         echo ">>> Installing nvidia-driver..."
-        sudo apt-get update
-        if ! sudo apt-get install -y nvidia-driver-595-server; then
-            sudo apt-get install -y nvidia-driver-595
+        $SUDO apt-get update
+        if ! $SUDO apt-get install -y nvidia-driver-595-server; then
+            $SUDO apt-get install -y nvidia-driver-595
         fi
         if ! command -v nvidia-smi &>/dev/null || ! nvidia-smi &>/dev/null; then
             echo "ERROR: System reboot REQUIRED after installing NVIDIA drivers."

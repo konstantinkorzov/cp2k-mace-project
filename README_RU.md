@@ -66,8 +66,13 @@ CP2K в сети машин: **мастер** выдаёт задания, **в�
 - Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
   Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
   (после установки включите **Settings → Resources → WSL Integration** для Ubuntu).
-- Linux: `run.sh` сам ставит Docker (нужны `sudo` и интернет); вручную —
-  <https://docs.docker.com/engine/install/ubuntu/>.
+- Linux: `run.sh` автоматически устанавливает Docker, если его нет (нужны
+  права root/`sudo` и доступ в интернет). В Debian, Ubuntu и производных
+  используется официальный apt-репозиторий Docker (при недоступности — пакет
+  дистрибутива `docker.io`); в Fedora и семействе RHEL — `dnf`; в Arch —
+  `pacman`; в openSUSE — `zypper`. В минимальных образах без `git` установите
+  его сначала (`apt install git`, `dnf install git`, `pacman -S git`). Ручная
+  установка: <https://docs.docker.com/engine/install/>.
 
 ### Что именно вы запускаете
 

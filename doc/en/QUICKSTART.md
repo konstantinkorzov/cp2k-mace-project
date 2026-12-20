@@ -80,8 +80,13 @@ image plus calculation data).
 - Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
   Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
   (after installing, enable **Settings → Resources → WSL Integration** for Ubuntu).
-- Linux: `run.sh` installs Docker itself (needs `sudo` and the internet); manually —
-  <https://docs.docker.com/engine/install/ubuntu/>.
+- Linux: `run.sh` installs Docker automatically when it is missing (requires
+  root/`sudo` and internet access): Debian, Ubuntu and derivatives via the
+  official Docker apt repository (fallback: `docker.io`), Fedora/RHEL-family via
+  `dnf`, Arch via `pacman`, openSUSE via `zypper`. If `git` is missing in a
+  minimal image, install it first (`apt install git`, `dnf install git`,
+  `pacman -S git`). Manual installation:
+  <https://docs.docker.com/engine/install/>.
 
 ## 3. Code, container, panel
 

@@ -67,8 +67,13 @@ panel provides the operator interface.
 - Windows: WSL2 — <https://learn.microsoft.com/windows/wsl/install>,
   Docker Desktop — <https://docs.docker.com/desktop/setup/install/windows-install/>
   (after installing, enable **Settings → Resources → WSL Integration** for Ubuntu).
-- Linux: `run.sh` installs Docker automatically (needs `sudo` and the internet);
-  manually — <https://docs.docker.com/engine/install/ubuntu/>.
+- Linux: `run.sh` installs Docker automatically when it is missing (requires
+  root/`sudo` and internet access). Debian, Ubuntu and their derivatives use the
+  official Docker apt repository (falling back to the distribution package
+  `docker.io`); Fedora and the RHEL family use `dnf`; Arch uses `pacman`;
+  openSUSE uses `zypper`. On minimal images without `git`, install it first
+  (`apt install git`, `dnf install git`, `pacman -S git`). Manual installation:
+  <https://docs.docker.com/engine/install/>.
 
 ### What you are starting
 
