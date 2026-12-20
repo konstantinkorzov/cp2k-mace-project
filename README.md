@@ -478,7 +478,7 @@ on the Worker tab → Settings.
 | `cp2k.omp_threads` | 0 | OMP threads per rank (0 = auto cores/ranks) |
 | `cp2k.print_level` | `LOW` | CP2K log verbosity (`LOW`/`DEBUG`) |
 | `cp2k.cp2k_timeout_sec` | 86400 | timeout of one production CP2K run, seconds; raise for slowly converging systems |
-| `cp2k.template_deadline_sec` | 5400 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early if it cannot finish; local policy. Independently, 10 consecutive SCF steps without residual improvement cancel the run, abandon the template and request a new task from the master |
+| `cp2k.template_deadline_sec` | 5400 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early if it cannot finish; local policy |
 | `cp2k.max_scf` | 200 | SCF step limit of one production run; the master verifies in 3 (OT) / 6 (SMEAR) steps, a bigger limit only lets a slow run finish |
 | `cp2k.data_dir` | `""` | directory with `BASIS_MOLOPT`, `GTH_POTENTIALS`, `dftd3.dat` (empty = auto: `CP2K_DATA_DIR`, `/opt/cp2k/data`) |
 | `verbose_cp2k` | `true` | print SCF steps by default (Start checkbox overrides for one run) |
