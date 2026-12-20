@@ -127,7 +127,7 @@ lock-deps:           ## пересобрать хэш-локи зависимо�
 		uv pip compile requirements-dev.txt --generate-hashes \
 		--python-version 3.12 -o requirements-dev.lock'
 
-publish:             ## подписать тег и запушить ветку+тег: make publish ARGS="v31.0.1" (пусто = следующий патч v31.0.x)
+publish:             ## подписать тег и запушить ветку+тег: пусто = следующий патч серии из PROTOCOL_VERSION
 	./scripts/publish.sh $(ARGS)
 
 # ==========================================
@@ -135,11 +135,14 @@ publish:             ## подписать тег и запушить ветку
 # ==========================================
 SERVERS ?= local
 UPDATE_CONTAINER ?= cp2k-mace-cpu
-RELEASE_SERIES ?= v31
+# The tag series follows PROTOCOL_VERSION (v32 -> v32.0.x), the same rule as
+# scripts/publish.sh: never hardcode the previous protocol series here.
+PROTOCOL_VERSION_RAW := $(shell sed -n 's/^PROTOCOL_VERSION = "v\([0-9][0-9.]*\)".*/\1/p' src/dftnet/protocol/consensus.py | head -n 1)
+RELEASE_SERIES ?= $(if $(findstring .,$(PROTOCOL_VERSION_RAW)),v$(PROTOCOL_VERSION_RAW),v$(PROTOCOL_VERSION_RAW).0)
 UPDATE_TAG ?= $(shell git tag --list '$(RELEASE_SERIES)*' --sort=-v:refname | head -n 1)
 SSH_KEY ?=
 
-update:              ## обновить этот узел локально (без SSH); удалённо: make update SERVERS="root@... ..." [UPDATE_TAG=v31.0.0] [SSH_KEY=...]
+update:              ## обновить этот узел локально (без SSH); удалённо: make update SERVERS="root@... ..." [UPDATE_TAG=v32.0.1] [SSH_KEY=...]
 	@SERVERS='$(SERVERS)' CONTAINER='$(UPDATE_CONTAINER)' UPDATE_TAG='$(UPDATE_TAG)' SSH_KEY='$(SSH_KEY)' ./scripts/update_remote.sh
 
 lint:                ## ruff (неиспользуемые имена, порядок импортов, баги)

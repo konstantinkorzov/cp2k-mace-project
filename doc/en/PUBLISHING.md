@@ -247,10 +247,10 @@ directly, and on the node host it runs it through
 ### Publishing a release in one command
 
 ```bash
-scripts/publish.sh            # next patch tag in the protocol series (v32.0.0 -> v32.0.1)
-scripts/publish.sh v32.0.2    # an explicit tag (the v prefix is optional)
+scripts/publish.sh            # next patch tag in the protocol series (v32.0.1 -> v32.0.2)
+scripts/publish.sh v32.0.3    # an explicit tag (the v prefix is optional)
 scripts/publish.sh --dry-run  # show what would be created and pushed
-make publish ARGS="v32.0.2"  # the same through make
+make publish ARGS="v32.0.3"  # the same through make
 # series comes from PROTOCOL_VERSION (v31 -> v32.0.x); RELEASE_SERIES overrides it
 ```
 

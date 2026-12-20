@@ -84,7 +84,14 @@ if [ ! -f "$KEY_PATH" ] && [ ! -f "$KEY_PATH.pub" ]; then
     exit 1
 fi
 
-# 3. Pick the tag: explicit, or the next patch in the protocol series.
+# 3. Refresh the tags BEFORE choosing the next number: a stale local tag
+#    list must not make publish reuse an old number or reset the series.
+if ! git fetch --quiet --tags "$REMOTE"; then
+    echo "FAIL git fetch $REMOTE (network or credentials) - nothing was published"
+    exit 1
+fi
+
+# 3b. Pick the tag: explicit, or the next patch in the protocol series.
 if [ -z "$TAG" ]; then
     LATEST=$(git tag --list "${SERIES}.*" --sort=-v:refname | head -n 1)
     if [ -z "$LATEST" ]; then
@@ -111,10 +118,6 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 fi
 
 # 4. In sync with the remote branch: never publish on top of a missing commit.
-if ! git fetch --quiet --tags "$REMOTE"; then
-    echo "FAIL git fetch $REMOTE (network or credentials) - nothing was published"
-    exit 1
-fi
 REMOTE_HEAD=$(git rev-parse -q --verify "refs/remotes/$REMOTE/$BRANCH" || true)
 if [ -n "$REMOTE_HEAD" ] && ! git merge-base --is-ancestor "$REMOTE_HEAD" HEAD; then
     echo "FAIL $REMOTE/$BRANCH has commits you do not have - pull/rebase first"

@@ -245,10 +245,10 @@ make update SERVERS=root@213.189.217.111 SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_
 ### Публикация релиза одной командой
 
 ```bash
-scripts/publish.sh            # следующий патч в серии протокола (v32.0.0 -> v32.0.1)
-scripts/publish.sh v32.0.2    # явный тег (префикс v не обязателен)
+scripts/publish.sh            # следующий патч в серии протокола (v32.0.1 -> v32.0.2)
+scripts/publish.sh v32.0.3    # явный тег (префикс v не обязателен)
 scripts/publish.sh --dry-run  # показать, что будет создано и отправлено
-make publish ARGS="v32.0.2"  # то же через make
+make publish ARGS="v32.0.3"  # то же через make
 # серия берётся из PROTOCOL_VERSION (v31 -> v32.0.x); RELEASE_SERIES переопределяет
 ```
 
