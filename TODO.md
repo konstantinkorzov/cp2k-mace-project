@@ -56,6 +56,41 @@ pass; MEASUREMENTS section 21, artifacts in `logs/vac6_artifacts/`):
   rms 0.031 eV/A. Still open: 2D Al2O3 n=10 and Fe2O3 n=10 on v32 (full
   ladder), the full 12-case canary at the 5400 s deadline.
 
+## Production audit readiness (2026-12-20)
+
+- [x] Commits: `eddddf1` (local work-gated branch + local money finality),
+  `0010add` (v32 fork: 600 Ry / pad 5, scalene trimers, 5400 s ladder, docs);
+  working tree clean.
+- [x] Full CP2K suite on HEAD: `check_project` PASS=105, WARN=0, FAIL=0
+  (360.5 s, CP2K 2024.3, test container); `--no-cp2k` PASS=98; `attack_suite`
+  89; `test_secure` 20; `test_imports` 5; `test_genesis` 22; `test_dft_status`
+  13; `test_scf_ladder` 92; ruff clean; mypy 47 <= 55; docs ratchet PASS.
+  Audit snapshot numbers updated (AUDIT.md, AUDIT_PROMPT.md,
+  PRODUCTION_AUDIT_PROMPT.md, ru+en).
+- [x] Live node (cp2k-mace-cpu, CP2K 2026.2): old v30.2 chain archived to
+  `results/archive/Cu-v30.2-2026-12-20`; fresh v32 genesis seeded (height 1,
+  head `13c66b58...`); panel running; master + worker tpl1 started. E2E:
+  template Cu4 2D computed by the worker in 436.3 s (local 3-step check passed
+  in 1 step), master verified PASS (E -5230.781797 eV, gap 1.1705 eV), block
+  `000002_Cu_4.zip` written, emission 50000000 (worker 25000000 ->
+  `dft1qf07...`), `/admin/chain?verify=true` ok (2 blocks, blob `d6501a14...`).
+- [x] Backup/restore drill: `scripts/backup.sh` on the v32 chain (119 entries),
+  sha256 OK, extract + chain verify in a copy: 2 blocks, forkid `13c66b58...`
+  matches live. Wallet tests: `test_wallet_mnemonic` 36/36, `test_payout_check`
+  17/17, `test_wallet_mempool` PASS. Docker hygiene verified on the live node:
+  `RestartPolicy=unless-stopped`, `LogDriver=local` max-size 50m / max-file 5;
+  CP2K base image pinned by digest in `Makefile`/`Dockerfile`.
+- [ ] Signed release tag `v32.0.0`: `scripts/publish.sh --dry-run` ok (would
+  sign v32.0.0 at 0010add and push v30.1/main/tag), but signing needs the
+  passphrase of `~/.ssh/release_ed25519` (no ssh-agent/askpass in the session).
+  Owner action: `ssh-add ~/.ssh/release_ed25519` (or run `bash scripts/publish.sh`
+  interactively), then check the node update path (the panel offers the signed
+  tag; `panel_update.sh` verifies `allowed_signers`).
+- [ ] Operational note: a fresh chain at height >= 2 shows the `chain_stalled`
+  alert until the head time catches up (`BLOCK_TIME_CATCH_UP_SEC = 600 s` per
+  block; the v32 genesis is ~8.4 h behind the clock) - expected, not a fault
+  (RUNBOOK section 3).
+
 ## Fixed (local policy): practical double spend via huge unverified prefix (2026-12-19, owner finding)
 
 Owner found an attack missed by all audits. No PoW; branch work is `sum
@@ -742,10 +777,10 @@ consensus, old blocks/chains need no support. Order of work:
   `[tool.mypy] files` now cover the whole `src/` (entry points included);
   11 top-level errors fixed (None password/key guards, typed `CLIENT` /
   `PAYOUT_SIGNER`, `Request`/`PUSH` annotations), count 51 <= 55 unchanged.
-- [ ] **Docker hygiene:** the CP2K base image is pinned by digest in the
-  Dockerfile and RUNBOOK section 2 requires `--restart unless-stopped` and log
-  rotation; verify both on the live host (the local dev containers show
-  restart=no, log=local).
+- [x] **Docker hygiene (verified 2026-12-20):** the CP2K base image is pinned
+  by digest in Makefile/Dockerfile; the live node cp2k-mace-cpu runs with
+  RestartPolicy=unless-stopped and LogDriver=local (max-size=50m,
+  max-file=5). The test container cp2k-mace-cpu-312 stays restart=no.
 - [ ] **Challenge/slashing:** parked design in `doc/en|ru/CHALLENGE.md`; not in the
   current protocol.
 
