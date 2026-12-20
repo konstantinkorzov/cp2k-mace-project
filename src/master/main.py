@@ -838,7 +838,7 @@ PUSH = push_mod.PushSync(
     cfg=CONFIG, client=_peer_client, local_head=LOCAL_HEAD,
     peer_wiring=_peer_wiring, busy=BUSY, verify_busy=verification.Busy,
     budget_error=_PeerVerifyBudget, prune_mempool=_prune_mempool,
-    block_max_bytes=_block_max_bytes, run_fork_reorg=reorg_from_peer)
+    block_max_bytes=_block_max_bytes, run_fork_reorg=reorg_from_peer, bad_peers=_BAD_PEERS)
 
 
 # =====================================================================

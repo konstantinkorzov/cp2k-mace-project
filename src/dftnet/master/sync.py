@@ -803,7 +803,8 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
         reorg.precheck_branch(
             cfg, chain_handle, peer, int(ancestor), _stream(),
             fetch_blob=fetch_blob or (lambda *a, **k: None),
-            blobs=blobs_mod.app_blobs(), forkid=forkid, check_states=False)
+            blobs=blobs_mod.app_blobs(), forkid=forkid, check_states=False,
+            deadline_sec=deep_deadline)
     except Exception as e:  # noqa: BLE001 - a broken branch is the peer's fault
         if bad_peer is not None:
             bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
@@ -1170,10 +1171,10 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
               work=branch_work, local_verified=local_verified)
 
     # Pass 1: hashes, links, rules. If it fails, our chain is untouched.
-    # The attempt itself is charged first (peer unit, no node units yet): the
-    # structural pass is CPU too, so a peer feeding broken branches must not get
-    # it for free (audit 20, I-03).
-    if charge_branch is not None and not charge_branch(peer, 0, peer_units=1):
+    # The structural pass is CPU too (geometry is O(n^2) per block), so it pays
+    # one node unit and one peer unit before it runs: a peer must not trigger
+    # full prechecks for free, repeatedly (audit 2026-12-20_85a8a11, A-2).
+    if charge_branch is not None and not charge_branch(peer, 1, peer_units=1):
         log.event(f"[Reorg] {peer}: branch attempt budget exhausted - "
                   f"not even looked at, peer not quarantined",
                   event="reorg.budget_exhausted", level="warn", peer=peer)
@@ -1183,7 +1184,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
         reorg.precheck_branch(cfg, chain_handle, peer, ancestor, branch,
                                   fetch_blob=fetch_blob,
                                   blobs=blobs_mod.app_blobs(),
-                                  forkid=branch_id)
+                                  forkid=branch_id,
+                                  deadline_sec=deep_deadline_sec)
     except Exception as e:  # noqa: BLE001
         bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
         _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),

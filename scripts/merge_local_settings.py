@@ -124,8 +124,8 @@ def main(argv: list[str] | None = None) -> int:
         local_profile = ((loc_cfg.get("cp2k_profile") or {}).get("value")
                          if isinstance(loc_cfg.get("cp2k_profile"), dict) else None)
         if isinstance(local_profile, dict):
-            stale_profile = bool(consensus.profile_valid(
-                consensus.normalize_profile(local_profile)))
+            stale_profile = not consensus.profile_valid(
+                consensus.normalize_profile(local_profile))
         _write(cfg_path, merge_config(rel_cfg, loc_cfg))
         changed.append("src/config.json")
         if stale_profile:

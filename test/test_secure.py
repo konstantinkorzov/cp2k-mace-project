@@ -196,6 +196,36 @@ def main():
           and len(wire) > transport_http.CONVERT_MAX_BYTES,
           (len(wire), transport_http.envelope_cap("/chain/push/block")))
 
+    # A-3: /chain/push/headers keeps a small cap even though push blocks use 48 MiB
+    hcap = transport_http.envelope_cap("/chain/push/headers")
+    check("A-3: /chain/push/headers has a small envelope cap",
+          hcap == transport_http.CONVERT_MAX_BYTES_PUSH_HEADERS
+          and hcap < transport_http.CONVERT_MAX_BYTES_PUSH
+          and hcap > 1024 * 1024, hcap)
+
+    async def headers_too_big():
+        mw = transport_http.SecureASGIMiddleware(
+            push_inner, seed_provider=lambda: srv_seed, require=True)
+        msgs = []
+        huge = b"x" * (hcap + 1)
+
+        async def receive():
+            return {"type": "http.request", "body": huge, "more_body": False}
+
+        async def send(msg):
+            msgs.append(msg)
+
+        scope = {"type": "http", "method": "POST", "path": "/chain/push/headers",
+                 "headers": [(b"x-secure", b"1"),
+                             (b"content-length", str(len(huge)).encode())],
+                 "client": ("198.51.100.9", 5555), "query_string": b""}
+        await mw(scope, receive, send)
+        return next((m["status"] for m in msgs
+                     if m["type"] == "http.response.start"), None)
+
+    check("A-3: an envelope over the headers cap gets 413 in middleware",
+          asyncio.run(headers_too_big()) == 413)
+
     ok = sum(1 for _n, passed in RESULTS if passed)
     print(f"\nTOTAL: {ok}/{len(RESULTS)}")
     return 0 if ok == len(RESULTS) else 1

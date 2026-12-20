@@ -84,7 +84,8 @@ def next_base_window(window: list, block_id: str) -> list:
 def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                     branch: list, *, fetch_blob: Callable,
                     blobs: Any, forkid: str | None = None,
-                    check_states: bool = True) -> None:
+                    check_states: bool = True,
+                    deadline_sec: float | None = None) -> None:
     """Reorg phase 1: download blobs and verify the branch WITHOUT rollback.
 
     Rollback is expensive and dangerous (orphan/, index rebuild). A peer must not
@@ -120,8 +121,12 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     # Novelty/quota are rules of the BRANCH prefix: local blocks at and above
     # the first branch seq are about to be discarded and must not reject it.
     novelty_prefix = chain_novelty.prefix_state_before(element_dir, start)
+    started = time.time()
     try:
         for seq, data in branch:
+            if deadline_sec is not None and time.time() - started > float(deadline_sec):
+                raise RuntimeError(
+                    f"branch precheck exceeded {float(deadline_sec):.0f} s")
             path = os.path.join(td, f"{seq}.zip")
             with open(path, "wb") as f:
                 f.write(data)

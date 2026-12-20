@@ -29,6 +29,7 @@ from fastapi import HTTPException  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.master import forks, push  # noqa: E402
+from dftnet.master import sync as sync_mod  # noqa: E402
 from dftnet.master.http import chain_routes  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 
@@ -97,13 +98,17 @@ def block_and_state(branch_dir, seq, raw_dir):
     return block_bytes, state_bytes
 
 
-def receiver(local_dir, run_fork_reorg=None):
+def receiver(local_dir, run_fork_reorg=None, bad_peers=None, max_state=None):
+    kw = {}
+    if max_state is not None:
+        kw["max_state"] = max_state
     return push.PushSync(
         cfg={"output_dir": local_dir, "element": "Cu"}, client=None,
         local_head=lambda: chain.local_head(local_dir), peer_wiring=lambda: None,
         busy=threading.Event(), verify_busy=RuntimeError,
         budget_error=RuntimeError, prune_mempool=lambda *a: None,
-        block_max_bytes=lambda: 1 << 20, run_fork_reorg=run_fork_reorg)
+        block_max_bytes=lambda: 1 << 20, run_fork_reorg=run_fork_reorg,
+        bad_peers=bad_peers, **kw)
 
 
 def wait_for(pred, timeout=3.0):
@@ -232,11 +237,24 @@ def receiver_tests(tmp):
           (at, os.path.isdir(honest_stage)))
     attacker_stage = sync_s._stage_dir(at["tip"])
     meta = sync_s._read_meta(attacker_stage) or {}
+    meta["created_at"] = time.time() - 10.0
     meta["updated_at"] = 100.0
+    sync_s._write_meta(attacker_stage, meta)
+    # A-1: a rejected upload must not renew updated_at before validation
+    bad_upload = sync_s.push_candidate_block(
+        2, at["tip"], b"not a bundle", "198.51.100.77")
+    after = sync_s._read_meta(attacker_stage) or {}
+    check("A-1: a rejected upload does not renew the staging TTL",
+          bad_upload.get("ok") is False
+          and "bad or oversized" in str(bad_upload.get("reason"))
+          and float(after.get("updated_at") or 0) == 100.0, (bad_upload, after))
+    # A-2: an absolute TTL from created_at expires the stage even if the
+    # upload was retried above.
+    meta["created_at"] = 100.0
     sync_s._write_meta(attacker_stage, meta)
     swept = sync_s._sweep_candidates(
         now=100.0 + push.PUSH_FORK_TTL_SEC + 1)
-    check("A-2: an expired staging directory is swept by TTL",
+    check("A-2: an expired staging directory is swept by absolute TTL",
           swept >= 1 and not os.path.exists(attacker_stage), swept)
     receiver(local_s)  # a fresh process clears all staged uploads at startup
     check("A-2: staging is cleared on startup",
@@ -263,6 +281,149 @@ def receiver_tests(tmp):
     check("A-2: a busy verifier keeps the staged branch for retry",
           wait_for(lambda: sync_b._fork_running is False)
           and os.path.isdir(stage_b), stage_b)
+
+    # A-2: budget_exceeded keeps the stage, but repeated headers wait for
+    # the retry cooldown instead of re-running precheck immediately.
+    local_b2 = make_chain(tmp, "budget_local", [2, 2])
+    branch_b2 = make_chain(tmp, "budget_branch", [4, 2, 2])
+    budget_calls = []
+
+    def budget_reorg(peer, ancestor, remote, *, fetch_block=None, fetch_blob=None):
+        budget_calls.append(1)
+        return {"accepted": 0, "budget_exceeded": True,
+                "errors": ["peer block recompute budget exhausted"]}
+
+    sync_b2 = receiver(local_b2, run_fork_reorg=budget_reorg)
+    payload_b2 = header_payload(local_b2, branch_b2)
+    ab2 = sync_b2.push_headers(payload_b2, "10.0.0.5")
+    stage_b2 = sync_b2._stage_dir(ab2["tip"])
+    for seq in (2, 3, 4):
+        bb, sb = block_and_state(branch_b2, seq, tmp)
+        sync_b2.push_candidate_block(seq, ab2["tip"], push.build_bundle(bb, sb),
+                                     "10.0.0.5")
+    check("A-2: budget_exceeded keeps staging",
+          wait_for(lambda: len(budget_calls) == 1
+                   and sync_b2._fork_running is False)
+          and os.path.isdir(stage_b2), (budget_calls, stage_b2))
+    re2 = sync_b2.push_headers(payload_b2, "10.0.0.5")
+    check("A-2: repeated headers during cooldown do not rerun reorg/precheck",
+          re2.get("ok") and re2.get("verifying") and len(budget_calls) == 1,
+          (re2, budget_calls))
+    meta2 = sync_b2._read_meta(stage_b2) or {}
+    meta2["next_retry_at"] = time.time() - 1
+    sync_b2._write_meta(stage_b2, meta2)
+    sync_b2.push_headers(payload_b2, "10.0.0.5")
+    check("A-2: after the retry cooldown a new attempt is allowed",
+          wait_for(lambda: len(budget_calls) >= 2), budget_calls)
+
+    # A-1: global staging cap evicts the oldest branch; per-IP quota rejects
+    old_cap = push.PUSH_FORK_MAX_STAGES
+    try:
+        push.PUSH_FORK_MAX_STAGES = 1
+        local_lru = make_chain(tmp, "lru_local", [2, 2])
+        lru_a = make_chain(tmp, "lru_a", [4, 2, 2])
+        lru_b = make_chain(tmp, "lru_b", [5, 2, 2])
+        sync_lru = receiver(local_lru)
+        la = sync_lru.push_headers(header_payload(local_lru, lru_a), "10.0.0.5")
+        lb = sync_lru.push_headers(header_payload(local_lru, lru_b), "10.0.0.6")
+        check("A-1: the global staging cap evicts the oldest branch",
+              la.get("ok") and lb.get("ok")
+              and os.path.isdir(sync_lru._stage_dir(lb["tip"]))
+              and not os.path.exists(sync_lru._stage_dir(la["tip"])),
+              os.listdir(sync_lru._cand_root()))
+    finally:
+        push.PUSH_FORK_MAX_STAGES = old_cap
+    old_ip = push.PUSH_FORK_IP_MAX_BYTES
+    try:
+        push.PUSH_FORK_IP_MAX_BYTES = 1
+        local_ip = make_chain(tmp, "ip_local", [2, 2])
+        branch_ip = make_chain(tmp, "ip_branch", [4, 2, 2])
+        sync_ip = receiver(local_ip)
+        ai = sync_ip.push_headers(header_payload(local_ip, branch_ip),
+                                  "10.0.0.5")
+        bi, si = block_and_state(branch_ip, 2, tmp)
+        ri = sync_ip.push_candidate_block(2, ai["tip"], push.build_bundle(bi, si),
+                                          "10.0.0.5")
+        check("A-1: the per-sender staging quota rejects an oversized upload",
+              ri.get("ok") is False and "quota" in str(ri.get("reason")), ri)
+    finally:
+        push.PUSH_FORK_IP_MAX_BYTES = old_ip
+
+    # A-2: the structural precheck pays one node unit before it runs.
+    budget_seen = []
+    precheck_called = []
+    orig_precheck = sync_mod.reorg.precheck_branch
+
+    def spy_precheck(*a, **k):
+        precheck_called.append(1)
+        return orig_precheck(*a, **k)
+
+    def deny_charge(peer, blocks=1, **kw):
+        budget_seen.append((blocks, kw.get("peer_units")))
+        return False
+
+    local_c = make_chain(tmp, "charge_local", [2, 2])
+    branch_c = make_chain(tmp, "charge_branch", [4, 2, 2])
+    branch_blocks = [(int(b["seq"]),
+                      open(b["path"], "rb").read())
+                     for b in chain.list_blocks(branch_c) if int(b["seq"]) > 1]
+    sync_mod.reorg.precheck_branch = spy_precheck
+    try:
+        res_budget = sync_mod.reorg_from_peer(
+            "push:198.51.100.9", 1, 4,
+            cfg={"output_dir": local_c, "element": "Cu",
+                 "genesis_id": chain.forkid(local_c), "dft_status": None},
+            busy=threading.Event(), chain_lock=threading.RLock(),
+            bad_peer=lambda *a: None,
+            local_head=lambda: chain.local_head(local_c),
+            requeue_orphan_txs=lambda *a: None, prune_mempool=lambda *a: None,
+            sync_stage=None, block_max_bytes=1 << 20, max_blocks=64,
+            max_bytes=1 << 24, deadline_sec=10.0, deep_deadline_sec=10.0,
+            tr=lambda s: s, trf=lambda s, **k: str(s).format(**k),
+            fetch_blob=lambda *a, **k: None,
+            branch_check=lambda *a, **k: (True, []),
+            store_block=lambda *a, **k: [],
+            charge_branch=deny_charge,
+            fetch_block=lambda _p, seq, limit_bytes=None:
+            branch_blocks[int(seq) - 2][1])
+    finally:
+        sync_mod.reorg.precheck_branch = orig_precheck
+    check("A-2: precheck is not run when the node budget denies the attempt",
+          res_budget.get("budget_exceeded") is True and not precheck_called,
+          (res_budget, precheck_called))
+    check("A-2: the precheck attempt charges node and peer units before running",
+          budget_seen and budget_seen[0] == (1, 1), budget_seen)
+
+    # A-5: push routes honor the quarantine book
+    class _Bad:
+        def bad(self, label):
+            return "10.0.0.5" in str(label)
+
+    q_local = make_chain(tmp, "q_local", [2, 2])
+    q_branch = make_chain(tmp, "q_branch", [4, 2, 2])
+    sync_q = receiver(q_local, bad_peers=_Bad())
+    rq = sync_q.push_headers(header_payload(q_local, q_branch), "10.0.0.5")
+    check("A-5: a quarantined sender is refused on push headers",
+          rq.get("ok") is False and "quarantined" in str(rq.get("reason")), rq)
+
+    # A-4: default push state ceiling covers valid 7 MiB states (consensus
+    # allows 64 MiB for n=2); the boundary is inclusive up to max_state.
+    big = os.path.join(tmp, "big_state")
+    v301.write_genesis(big, name="Cu")
+    big_sha, big_rel = v301.dummy_blob(big, "big7", size=7 * 1024 * 1024)
+    v301.append_block(big, worker=WORKER, assembler=ASSEMBLER, n=2, nonce=88,
+                      sha=big_sha, rel=big_rel)
+    big_block = chain.list_blocks(big)[-1]["path"]
+    sync_big = receiver(big)
+    bundle_big = sync_big._bundle(big_block)
+    check("A-4: a valid 7 MiB-state block can be bundled for push",
+          bundle_big is not None
+          and push.PUSH_STATE_MAX_BYTES >= 7 * 1024 * 1024, len(bundle_big or b""))
+    sync_big_exact = receiver(big, max_state=7 * 1024 * 1024)
+    sync_big_over = receiver(big, max_state=7 * 1024 * 1024 - 1)
+    check("A-4: the push state limit boundary is enforced",
+          sync_big_exact._bundle(big_block) is not None
+          and sync_big_over._bundle(big_block) is None)
 
     # A-3: a pushed branch with a foreign genesis is rejected before staging
     evil = os.path.join(tmp, "evil_Cu")

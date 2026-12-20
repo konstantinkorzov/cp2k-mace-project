@@ -680,6 +680,12 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
                 or str(first.get("block_id") or "") != str(ours or "")
                 or str(first.get("seq")) != "1"):
             return {"ok": False, "reason": "block 1 is not this network's genesis"}
+        if local_height > 0:
+            # A same-genesis branch from height 0 would overlap our block 1;
+            # its real common ancestor is block 1, and replaying the genesis
+            # through precheck only produces a dead branch (audit A-7).
+            return {"ok": False,
+                    "reason": "ancestor 0 is not a fork point of this chain"}
     window, prev_time = reorg.branch_time_context(cfg, chain, ancestor)
     ancestor_time = prev_time
     compact: list[dict] = []

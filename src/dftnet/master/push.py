@@ -13,8 +13,9 @@ receiver before its structure and transactions are checked.
 A pushed block cannot be verified without its state file, and the receiver may
 be unable to download it from the sender (that is the whole point of push), so
 the block and the state travel together in one envelope: a zip with `block.zip`
-and `state.wfn`. The envelope cap (8 MB) bounds this path; for a large state the
-operator should use pull (if reachable) or copy the chain.
+and `state.wfn`. The envelope cap (48 MiB, ~5.1x JSON/base64 expansion) and an 8 MiB
+state ceiling bound this path; for a larger state the operator should use pull
+(if reachable) or copy the chain.
 
 The module holds both sides: `PushSync` (the sender worker plus the receiver of
 one pushed block) and the small pure helpers. The master supplies its callbacks,
@@ -55,6 +56,19 @@ PUSH_FORK_MAX_BYTES = 512 * 1024 * 1024
 # Incomplete staged branches are abandoned uploads: keep them long enough for
 # a slow sender to resume, but never forever (audit 2026-12-20, A-2).
 PUSH_FORK_TTL_SEC = max(60, int(os.environ.get("MASTER_PUSH_FORK_TTL_SEC") or 600))
+# Retry delay after a busy/system-failed branch verification (a repeated
+# /chain/push/headers must not re-run precheck immediately).
+PUSH_FORK_RETRY_SEC = max(30, int(os.environ.get("MASTER_PUSH_FORK_RETRY_SEC") or 120))
+# Global staging budget (all senders) + per-sender quota, LRU-evicted.
+PUSH_FORK_MAX_STAGES = max(1, int(os.environ.get("MASTER_PUSH_FORK_MAX_STAGES") or 4))
+PUSH_FORK_ROOT_MAX_BYTES = max(8 * 1024 * 1024, int(
+    os.environ.get("MASTER_PUSH_FORK_ROOT_BYTES") or 512 * 1024 * 1024))
+PUSH_FORK_IP_MAX_BYTES = max(8 * 1024 * 1024, int(
+    os.environ.get("MASTER_PUSH_FORK_IP_BYTES") or 512 * 1024 * 1024))
+# Push state ceiling: a bundle + state must fit the 48 MiB encrypted envelope
+# (~5.1x expansion); consensus allows more for very large clusters, so pull
+# or a chain copy is the path beyond this limit.
+PUSH_STATE_MAX_BYTES = 8 * 1024 * 1024
 _TIP_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -340,8 +354,8 @@ class PushSync:
     def __init__(self, *, cfg: dict, client, local_head, peer_wiring, busy,
                  verify_busy, budget_error, prune_mempool, sync_stage=None,
                  block_max_bytes, timeout: float = 1800.0,
-                 max_state: int = 6 * 1024 * 1024,
-                 run_fork_reorg=None) -> None:
+                 max_state: int = PUSH_STATE_MAX_BYTES,
+                 run_fork_reorg=None, bad_peers=None) -> None:
         self.cfg = cfg
         self.client = client
         self.local_head = local_head
@@ -358,6 +372,7 @@ class PushSync:
         self._thread = None
         self._lock = threading.Lock()
         self.run_fork_reorg = run_fork_reorg
+        self.bad_peers = bad_peers
         self._fork_lock = threading.RLock()
         self._fork_running = False
         self._fork_tip: str | None = None
@@ -379,6 +394,16 @@ class PushSync:
     def is_syncing(self) -> bool:
         """A multi-block push is in flight: do not hand out a long task."""
         return time.time() < float(self._syncing_until or 0.0)
+
+    def _quarantined(self, client_ip: str) -> bool:
+        """Is this sender currently quarantined (same label _bad_peer marks)?"""
+        if self.bad_peers is None:
+            return False
+        try:
+            label = peer_liveness.normalize(self._peer_label(client_ip))
+            return bool(self.bad_peers.bad(label))
+        except Exception:  # noqa: BLE001 - broken book must not open the path
+            return False
 
     # ------------------------------------------------------ pushed branch
     def _cand_root(self) -> str:
@@ -446,15 +471,94 @@ class PushSync:
 
     @staticmethod
     def _entry_age(meta: dict, stage: str, now: float) -> float:
-        """Age of one staging directory from meta or its mtime."""
-        for key in ("updated_at", "created_at"):
-            value = meta.get(key)
-            if type(value) in (int, float):
-                return max(0.0, now - float(value))
+        """Absolute age of a staging directory from created_at or its mtime.
+
+        The hard TTL is measured from created_at: a rejected upload or a
+        repeated /chain/push/headers must not renew the lifetime forever
+        (audit 2026-12-20_85a8a11, A-1).
+        """
+        value = meta.get("created_at")
+        if type(value) in (int, float):
+            return max(0.0, now - float(value))
         try:
             return max(0.0, now - os.path.getmtime(stage))
         except OSError:
             return 0.0
+
+    def _candidate_infos(self, now: float) -> list[dict]:
+        """Staged candidates with sizes and absolute creation times."""
+        root = self._cand_root()
+        try:
+            names = os.listdir(root)
+        except OSError as e:
+            log.event(f"[Push] ! cannot list candidates {root}: {e}",
+                      event="push.candidate_list_failed", level="debug")
+            return []
+        out = []
+        for name in names:
+            stage = os.path.join(root, name)
+            meta = self._read_meta(stage) or {}
+            created = meta.get("created_at")
+            if type(created) not in (int, float):
+                try:
+                    created = os.path.getmtime(stage)
+                except OSError:
+                    created = now
+            out.append({"name": name, "stage": stage, "meta": meta,
+                        "size": self._stage_size(stage),
+                        "ip": str(meta.get("ip") or ""),
+                        "created": float(created)})
+        return out
+
+    def _make_room(self, keep_tip: str, client_ip: str | None,
+                   need_bytes: int, now: float) -> bool:
+        """Apply the global staging budget and the per-sender quota.
+
+        Expired directories go first, then the oldest inactive ones are
+        evicted (LRU) until the new bytes fit. An active reorg directory is
+        never evicted.
+        """
+        infos = self._candidate_infos(now)
+        keep = next((i for i in infos if i["name"] == str(keep_tip)), None)
+        others = []
+        for info in infos:
+            if info["name"] == str(keep_tip):
+                continue
+            if self._entry_age(info["meta"], info["stage"], now) > PUSH_FORK_TTL_SEC:
+                shutil.rmtree(info["stage"], ignore_errors=True)
+                log.event(f"[Push] expired staging {info['name'][:12]} removed",
+                          event="push.candidate_expired", level="info")
+            else:
+                others.append(info)
+        total = (keep["size"] if keep else 0) + sum(i["size"] for i in others)
+        same_ip = 0
+        if client_ip is not None:
+            ip = str(client_ip)
+            if keep and keep["ip"] == ip:
+                same_ip += keep["size"]
+            same_ip += sum(i["size"] for i in others if i["ip"] == ip)
+        if same_ip + int(need_bytes) > PUSH_FORK_IP_MAX_BYTES:
+            return False
+        others.sort(key=lambda i: (i["created"], i["name"]))
+        while (len(others) + 1 > PUSH_FORK_MAX_STAGES
+               or total + int(need_bytes) > PUSH_FORK_ROOT_MAX_BYTES):
+            victim = None
+            for info in others:
+                with self._fork_lock:
+                    if self._fork_running and self._fork_tip == info["name"]:
+                        continue
+                victim = info
+                break
+            if victim is None:
+                break
+            others.remove(victim)
+            shutil.rmtree(victim["stage"], ignore_errors=True)
+            total -= victim["size"]
+            log.event(f"[Push] evicted staged branch {victim['name'][:12]} "
+                      f"for staging budget", event="push.candidate_evicted",
+                      level="info", size=victim["size"])
+        return (len(others) + 1 <= PUSH_FORK_MAX_STAGES
+                and total + int(need_bytes) <= PUSH_FORK_ROOT_MAX_BYTES)
 
     def _clear_candidates_on_start(self) -> int:
         """Drop every staged branch on process start (no owner thread yet)."""
@@ -535,6 +639,8 @@ class PushSync:
         """
         if not isinstance(payload, dict):
             return {"ok": False, "reason": "bad payload"}
+        if self._quarantined(client_ip):
+            return {"ok": False, "reason": "peer is quarantined"}
         if str(payload.get("element") or "") != str(self.cfg.get("element") or ""):
             return {"ok": False, "reason": "element mismatch"}
         try:
@@ -573,6 +679,10 @@ class PushSync:
             self._remove_other_candidates(tip, client_ip)
             stage = self._stage_dir(tip)
             meta = self._read_meta(stage)
+            now = time.time()
+            if meta is not None and self._entry_age(meta, stage, now) > PUSH_FORK_TTL_SEC:
+                shutil.rmtree(stage, ignore_errors=True)
+                meta = None
             if meta is not None and str(meta.get("ip") or "") != str(client_ip):
                 return {"ok": False, "reason": "branch belongs to another sender"}
             if meta is not None and (
@@ -581,8 +691,10 @@ class PushSync:
                     or meta.get("headers") != headers):
                 shutil.rmtree(stage, ignore_errors=True)
                 meta = None
-            now = time.time()
             if meta is None:
+                if not self._make_room(tip, client_ip, 0, now):
+                    return {"ok": False,
+                            "reason": "push staging budget exhausted"}
                 meta = {
                     "tip": tip, "ancestor": ancestor, "remote": remote,
                     "ip": str(client_ip), "peer": peer, "headers": headers,
@@ -590,16 +702,15 @@ class PushSync:
                 }
                 os.makedirs(stage, exist_ok=True)
                 self._write_meta(stage, meta)
-            else:
-                meta["updated_at"] = now
-                self._write_meta(stage, meta)
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
-        if not need and not verifying:
+            retry_at = float(meta.get("next_retry_at") or 0.0)
+            waiting = bool(not need and not verifying and time.time() < retry_at)
+        if not need and not verifying and not waiting:
             verifying = self._start_fork_reorg(tip)
         return {"ok": True, "better": True, "ancestor": ancestor,
                 "remote": remote, "tip": tip, "need": need,
-                "verifying": verifying or not need,
+                "verifying": verifying or waiting or not need,
                 "work": observed.get("work"),
                 "local_verified": observed.get("local_verified")}
 
@@ -615,12 +726,17 @@ class PushSync:
         """
         if not _TIP_RE.fullmatch(str(tip or "")):
             return {"ok": False, "reason": "bad tip"}
+        if self._quarantined(client_ip):
+            return {"ok": False, "reason": "peer is quarantined"}
         stage = self._stage_dir(tip)
         meta = self._read_meta(stage)
         if meta is None:
             return {"ok": False, "reason": "unknown branch"}
         if str(meta.get("ip") or "") != str(client_ip):
             return {"ok": False, "reason": "branch belongs to another sender"}
+        if self._entry_age(meta, stage, time.time()) > PUSH_FORK_TTL_SEC:
+            shutil.rmtree(stage, ignore_errors=True)
+            return {"ok": False, "reason": "branch staging expired"}
         try:
             ancestor = int(str(meta.get("ancestor")))
             remote = int(str(meta.get("remote")))
@@ -634,8 +750,6 @@ class PushSync:
             return {"ok": False, "reason": "branch metadata is broken"}
         expected = headers[seq - ancestor - 1]
         block_path = os.path.join(stage, "blocks", f"{seq}.zip")
-        meta["updated_at"] = time.time()
-        self._write_meta(stage, meta)
         if os.path.isfile(block_path):
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
@@ -687,9 +801,11 @@ class PushSync:
             return {"ok": False, "reason": "state_path does not match state_sha256"}
         if len(state_bytes) > consensus.max_state_bytes(n_atoms):
             return {"ok": False, "reason": "state is too large for this system"}
-        if (self._stage_size(stage) + len(block_bytes) + len(state_bytes)
-                > PUSH_FORK_MAX_BYTES):
+        incoming = len(block_bytes) + len(state_bytes)
+        if self._stage_size(stage) + incoming > PUSH_FORK_MAX_BYTES:
             return {"ok": False, "reason": "staged branch exceeds the push budget"}
+        if not self._make_room(tip, client_ip, incoming, time.time()):
+            return {"ok": False, "reason": "push staging quota exceeded"}
         state_path = os.path.join(stage, "states", f"{sha}.wfn")
         try:
             if not os.path.isfile(state_path):
@@ -697,6 +813,9 @@ class PushSync:
             self._atomic_write(block_path, block_bytes)
         except OSError as e:
             return {"ok": False, "reason": f"cannot store the branch block: {e}"}
+        meta["updated_at"] = time.time()
+        meta.pop("next_retry_at", None)
+        self._write_meta(stage, meta)
         with self._fork_lock:
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
@@ -762,20 +881,23 @@ class PushSync:
                       f"{peer}: {e}", event="push.fork_error", level="warn",
                       peer=peer)
         finally:
-            if keep:
-                meta["updated_at"] = time.time()
-                try:
-                    self._write_meta(stage, meta)
-                except OSError as exc:
-                    log.event(f"[Push] ! cannot touch kept staging {stage}: {exc}",
-                              event="push.fork_keep_meta_failed", level="debug")
-                log.event(f"[Push] staging for branch {ancestor + 1}..{remote} "
-                          f"kept for retry (TTL {PUSH_FORK_TTL_SEC} s)",
-                          event="push.fork_stage_kept", level="info",
-                          peer=peer, ttl=PUSH_FORK_TTL_SEC)
-            else:
-                shutil.rmtree(stage, ignore_errors=True)
             with self._fork_lock:
+                if keep:
+                    now = time.time()
+                    meta["updated_at"] = now
+                    meta["next_retry_at"] = now + PUSH_FORK_RETRY_SEC
+                    try:
+                        self._write_meta(stage, meta)
+                    except OSError as exc:
+                        log.event(f"[Push] ! cannot touch kept staging {stage}: {exc}",
+                                  event="push.fork_keep_meta_failed", level="debug")
+                    log.event(f"[Push] staging for branch {ancestor + 1}..{remote} "
+                              f"kept for retry (TTL {PUSH_FORK_TTL_SEC} s, "
+                              f"retry in {PUSH_FORK_RETRY_SEC} s)",
+                              event="push.fork_stage_kept", level="info",
+                              peer=peer, ttl=PUSH_FORK_TTL_SEC)
+                else:
+                    shutil.rmtree(stage, ignore_errors=True)
                 if self._fork_tip == tip:
                     self._fork_running = False
                     self._fork_tip = None
@@ -792,6 +914,8 @@ class PushSync:
         remaining sequence (<= 64 blocks, 120 s).
         """
         local, head = self.local_head()
+        if self._quarantined(client_ip):
+            return {"ok": False, "height": local, "reason": "peer is quarantined"}
         if seq != local + 1:
             return {"ok": False, "height": local, "reason": "not the next block"}
         block_bytes, state_bytes = unpack_bundle(

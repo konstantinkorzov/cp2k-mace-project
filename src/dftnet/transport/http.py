@@ -75,12 +75,15 @@ CONVERT_MAX_BYTES = 8 * 1024 * 1024
 # state: a large wfn goes as a stream through /submit-state. A 96 MB envelope
 # buffered before authentication is a memory DoS (audit 6, F3).
 CONVERT_MAX_BYTES_BIG = 12 * 1024 * 1024
-# /chain/push and /chain/push/block carry a block zip plus an ENCRYPTED-capable
-# state (uncompressed wfn up to max_state = 6 MiB). The JSON envelope escapes
-# non-UTF-8 bytes as \\udcXX and base64-encodes the ciphertext: measured
-# expansion is ~5.1x, so a 6 MiB state needs ~32 MiB on the wire. The old 8 MiB
-# cap rejected every large state with HTTP 413 (audit 2026-12-20, A-1).
-CONVERT_MAX_BYTES_PUSH = 40 * 1024 * 1024
+# /chain/push and /chain/push/block carry a block zip plus a state (up to
+# PushSync.max_state = 8 MiB). The JSON envelope escapes non-UTF-8 bytes as
+# \\udcXX and base64-encodes the ciphertext: measured expansion is ~5.1x, so
+# an 8 MiB state needs ~42 MiB on the wire. The old 8 MiB cap rejected every
+# large state with HTTP 413 (audit 2026-12-20, A-1; push state cap 85a8a11 A-4).
+CONVERT_MAX_BYTES_PUSH = 48 * 1024 * 1024
+# /chain/push/headers is a small JSON payload (route limit 1 MiB): do not use
+# the large push-block envelope cap for it (audit 2026-12-20_85a8a11, A-3).
+CONVERT_MAX_BYTES_PUSH_HEADERS = 2 * 1024 * 1024
 
 
 def envelope_cap(path: str) -> int:
@@ -88,6 +91,8 @@ def envelope_cap(path: str) -> int:
     p = str(path or "").rstrip("/")
     if p.endswith("/submit-result"):
         return CONVERT_MAX_BYTES_BIG
+    if p == "/chain/push/headers":
+        return CONVERT_MAX_BYTES_PUSH_HEADERS
     if p == "/chain/push" or p.startswith("/chain/push/"):
         return CONVERT_MAX_BYTES_PUSH
     return CONVERT_MAX_BYTES
