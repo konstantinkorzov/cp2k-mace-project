@@ -1,31 +1,35 @@
-# Hash format
+# Hash format and canonical serialisation
 
-Everything that `block_id`, `txid` and `dft_sha256` depend on is serialised with
-a **strict binary canon** (`src/dftnet/protocol/wire.py`), never as JSON text. JSON remains the
-storage format only (human-readable, convenient for debugging); it is not
-hashed.
+> [Whitepaper](WHITEPAPER.md) · [Consensus](CONSENSUS.md) · [Threat model](THREAT_MODEL.md)
 
-Block time, the adaptive atom count, the chain identity and the policy rules are
-specified at the end.
+Every value on which `block_id`, `txid` and `dft_sha256` depend is serialised
+using a **strict binary canonical form** (`src/dftnet/protocol/wire.py`), never
+as JSON text. JSON is retained only as a storage format (human-readable and
+convenient for debugging); it is not hashed.
 
-Reference implementation: `src/dftnet/protocol/wire.py`. Russian version: `doc/ru/FORMAT.md`.
+Block time, the adaptive atom count, chain identity and policy rules are
+specified at the end of this document.
 
-## Why
+Reference implementation: `src/dftnet/protocol/wire.py`. Russian version:
+`doc/ru/FORMAT.md`.
 
-JSON is lenient: key order, whitespace, line breaks, `400` vs `400.0`,
-`-0.0` vs `0.0`, Unicode normalisation. Hashing text gives different hashes for
-the same data, and nodes diverge. The canon removes all of it: keys are sorted,
-floats become integers in nano-units, `-0.0` becomes zero, NaN/±Inf have their
-own tags.
+## Motivation
 
-## Types
+JSON is permissive: key order, whitespace, line breaks, `400` versus `400.0`,
+`-0.0` versus `0.0` and Unicode normalisation all vary. Hashing text would yield
+different hashes for the same data and cause nodes to diverge. The canonical form
+removes these degrees of freedom: keys are sorted, floating-point values become
+integers in nano-units, `-0.0` becomes zero, and NaN/±Inf receive dedicated
+tags.
+
+## Data types
 
 | Tag | Type | Encoding |
 |---|---|---|
 | `0x00` | null | — |
 | `0x01` | false | — |
 | `0x02` | true | — |
-| `0x03` | int | zigzag, then varint (LEB128). Integers are unbounded (garbage sums such as 10³⁰ still hash instead of raising) |
+| `0x03` | int | zigzag, then varint (LEB128). Integers are unbounded (large values such as 10³⁰ still hash instead of raising an error) |
 | `0x04` | float | int64 little-endian = `trunc(x · 10⁹)`; a value outside int64 is a `WireError` |
 | `0x05` | str | varint(length) + UTF-8 |
 | `0x06` | bytes | varint(length) + data |
@@ -44,8 +48,8 @@ Rules:
   unit.
 - `-0.0` yields the same bytes as `0.0` (`int(-0.0 · 10⁹) = 0`).
 - **NaN/±Infinity** are encoded with tags `0x09/0x0a/0x0b` instead of being
-  rejected: otherwise `txid_of`/`dft_sha256` would raise on garbage input.
-  Consensus rejects such numbers separately (`dft_number_problems`).
+  rejected: otherwise `txid_of`/`dft_sha256` would raise on malformed input.
+  Consensus rejects such values separately (`dft_number_problems`).
 - **map** — keys must be strings and are sorted by UTF-8 bytes. Strings are not
   normalised (NFC/NFD are different values); protocol fields are ASCII.
 - ints are not limited to 64 bits; the varint for 10³⁰ is 14 bytes, which is
@@ -73,7 +77,7 @@ besides the common fields it carries `template_hash`, `base` and
 `worker_address`. `template_from_header(header)` rebuilds the canonical template
 body (`version`, `system`, `composition`, `dim`, `n_atoms`, `nonce`, `base_id`,
 `worker_address`, `geom_version`, `cp2k_params`) and its `template_hash` must
-equal the header field. In the v31 fork there is ONE template format
+equal the header field. Since protocol v31 there is a single template format
 (`version: 3`): `geom_version` (7, 8 or 9) and the complete `cp2k_params` profile
 are inside the template body and hash. Old v1/v2 template formats and old
 chains are not supported.
@@ -92,8 +96,8 @@ Broyden/Pulay; no mixed OT/SMEAR key sets. The cell formula keeps at least
 `box_padding` (5 A) and `min_cell_size` (12 A); CP2K's WAVELET warning that
 the density is non-zero on the cell edge (wrong results) is rejected by the
 worker and by master/peer verification (`wavelet_boundary_warning`).
-The v31 verification keeps OT for energy/forces/density and the occupied
-subspace; the HOMO-LUMO gap and the orbital spectrum come from a separate
+Verification since protocol v31 retains OT for energy, forces, density and the
+occupied subspace; the HOMO-LUMO gap and the orbital spectrum come from a separate
 deterministic CP2K ENERGY-only diagonalization pass (`DIAGONALIZATION`,
 `ADDED_MOS 8`, `MAX_SCF 1`, `&MO_CUBES WRITE_CUBE F NHOMO 1 NLUMO 1`) from
 the same converged WFN. `homo_ev = max(occ_a, occ_b)`, `lumo_ev =

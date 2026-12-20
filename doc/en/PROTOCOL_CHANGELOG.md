@@ -14,7 +14,7 @@ A clean fork: the v31 chain and old blocks are not supported.
   force components by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed cell; at 600 Ry
   the pad 4/5/6 dependence drops to 0.03-0.07 eV/A rms, Fe2O3 is vacuum-converged
   at pad 5, and the global HOMO-LUMO gap is stable to <= 0.5 meV at CUTOFF >= 600
-  (MEASUREMENTS section 21). The block format and the v31 deterministic gap pass
+  (MEASUREMENTS section 20). The block format and the v31 deterministic gap pass
   are unchanged.
 * Geometry v8: a homonuclear trimer (n=3, one element) whose three sides
   differ by less than 3 % is rejected and redrawn with the next attempt seed,

@@ -1,20 +1,24 @@
-# Architecture map
+# Architecture overview
 
-One page for humans and AI agents: where things live, where to change them, and
-what must not be broken. Russian version: [ru/ARCHITECTURE.md](../ru/ARCHITECTURE.md).
+> [README](../../README.md) · [Whitepaper](WHITEPAPER.md) · [Consensus](CONSENSUS.md) ·
+> [Threat model](THREAT_MODEL.md)
 
-## Layers (imports go one way only)
+This document provides a map of the codebase: where components are located,
+where changes should be made, and which properties must be preserved. Russian
+version: [ru/ARCHITECTURE.md](../ru/ARCHITECTURE.md).
+
+## 1. Layer structure (imports are unidirectional)
 
 ```
 core(0) <- protocol(1) <- chain(2), transport(2) <- wallet(3) <- worker(4), master(4) <- entry points
 ```
 
-Checked by `test/test_imports.py` (no cycles, no top-level facades). The
-FastAPI edge lives inside the master layer as `dftnet/master/http/`: the package
-can be imported without `src/master` on `sys.path`, and that directory is the
-only place importing `fastapi`.
+The layer structure is verified by `test/test_imports.py` (no cycles and no
+top-level facades). The FastAPI boundary resides inside the master layer as
+`dftnet/master/http/`: the package can be imported without `src/master` on
+`sys.path`, and that directory is the only place that imports `fastapi`.
 
-## Where to change what
+## 2. Component map
 
 | Task | File |
 |---|---|
@@ -70,37 +74,41 @@ only place importing `fastapi`.
 | FastAPI app object, request bodies | `dftnet/master/http/app.py` |
 | Panel | `src/webserver/` |
 
-## Invariants
+## 3. Invariants
 
-- Money is integer only; no floats in amounts or consensus values.
-- The master never trusts worker numbers: it re-runs CP2K from the submitted state.
-- Nothing enters the chain before its numbers were recomputed. A reorg keeps that
-  rule and moves only the LOCK: pass 1 checks hashes, links and rules, pass 2
-  reruns CP2K block by block WITHOUT the chain lock and without BUSY (the node
-  keeps accepting work), pass 3 holds the lock just long enough to roll back and
-  move the verified files in. A branch is charged once against the per-peer
-  budget and once per block against the node budget.
+- Monetary amounts are integers only; no floating-point values appear in amounts
+  or consensus parameters.
+- The master does not trust numerical results reported by workers: it re-runs
+  CP2K from the submitted electronic state.
+- No data enters the chain before its numerical results have been recomputed.
+  Reorganisation preserves this rule and moves only the write lock: pass 1
+  verifies hashes, links and rules; pass 2 re-runs CP2K block by block without
+  holding the chain lock and without setting the busy state (the node continues
+  to accept work); pass 3 acquires the lock only for the time required to roll
+  back and move the verified files. A branch is charged once against the
+  per-peer budget and once per block against the node budget.
 - A state file is written to `blobs/` before any block references it; a blob is
-  "used" only after the block passed its own verification.
+  considered used only after the block has passed its own verification.
 - Limits (quotas, sizes, counts) are passed to modules on every call; modules do
-  not read `CONFIG` or environment. The numeric limits of a node live in one
-  `policy.NodeLimits` object (`policy.app_limits()`), which the admin API updates
-  in place - a test or an operator cannot patch a name that the code no longer
-  reads.
-- Fork choice is node policy, not consensus: the branch with more VERIFIED work
-  wins, where work is `sum(n_atoms^3)` above the common ancestor. Work counts
-  only when CP2K recomputed that exact block on this node: a structurally
-  fast-synced tail is provisional, so it can neither defend our chain nor give a
-  branch the right to a reorg. A branch's claimed work buys it a deep check, not
-  a switch - the same rule runs again under the lock after pass 2. Equal work
-  keeps the first-seen tip. A chain with another genesis
-  (another `forkid`) is another branch from height 0: it is ranked the same way
-  and may replace the whole chain when it is heavier. A competing branch is kept as headers (bounded:
-  8 branches, 64 headers, 24 h) and is never written or served as chain data
-  before its numbers were recomputed.
-- One entity, one way to reach it: no aliases between `main` and modules.
+  not read `CONFIG` or environment variables. The numerical limits of a node
+  reside in a single `policy.NodeLimits` object (`policy.app_limits()`), which
+  the admin API updates in place, so a test or an operator cannot modify a name
+  that the code no longer reads.
+- Fork choice is node policy rather than consensus: the branch with greater
+  verified work wins, where work is `sum(n_atoms^3)` above the common ancestor.
+  Work is counted only when CP2K has recomputed that exact block on this node; a
+  structurally synchronised tail is provisional and can neither defend the local
+  chain nor justify a reorganisation. Claimed work of a branch buys a deep
+  check, not a switch; the same rule is applied again under the lock after pass
+  2. Equal work retains the first-seen tip. A chain with another genesis
+  (another `forkid`) is a branch from height 0: it is ranked in the same way and
+  may replace the whole chain when it is heavier. A competing branch is stored
+  as headers only (bounded to 8 branches, 64 headers and 24 hours) and is never
+  written or served as chain data before its numerical results have been
+  recomputed.
+- One entity, one access path: there are no aliases between `main` and modules.
 
-## Logging
+## 4. Logging
 
 One line per event, from `dftnet/core/log.py`:
 
@@ -130,7 +138,7 @@ The modules that decide (templates, blocks, sync, mempool, blobs, frames, policy
 and the routes) log events; CLI report output (`wallet`, `master-cli`, worker
 banners) stays `print()` on purpose - it is UI, not an event.
 
-## Architecture ratchet
+## 5. Architecture ratchet
 
 `test/test_architecture.py` fails when `src/master/main.py` grows, a function gets
 longer than the recorded maximum, the alias/wrapper count grows, or `dftnet`
@@ -140,7 +148,7 @@ imports the entry point. After a successful refactoring commit lower the baselin
 python3 test/test_architecture.py --update
 ```
 
-## Tests (in the container)
+## 6. Tests (in the container)
 
 ```
 docker exec cp2k-mace-cpu bash -lc 'cd /workspace && python3 test/test_zero_trust.py'

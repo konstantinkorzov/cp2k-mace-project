@@ -2,10 +2,16 @@
 
 > Back: [README](../../README.md) · [Whitepaper](WHITEPAPER.md) · [Publishing](PUBLISHING.md)
 
-This page collects the numbers behind the project constants. Everything was measured on
-a live CP2K 2024.3/2026.2 in the `cp2k-mace-cpu` container (6 cores, `mpi_ranks = 1`) on Cu2,
-unless stated otherwise. `mpi_ranks`/`omp_threads` are local node settings
+This document records the measurements underlying the project constants. Unless
+stated otherwise, all measurements were performed with live CP2K 2024.3/2026.2
+in the `cp2k-mace-cpu` container (6 cores, `mpi_ranks = 1`) on Cu₂.
+`mpi_ranks`/`omp_threads` are local node settings
 (`config.json -> cluster.execution`) and are not part of a block or consensus.
+
+Sections 1–6 document the original calibration and are retained as a historical
+record; sections 7–21 trace the subsequent validation of geometry versions,
+CP2K profiles and the v32 grid floor. The current v32 profile is summarised in
+section 20 and in `PROTOCOL_CHANGELOG.md`.
 
 ---
 
@@ -241,7 +247,7 @@ Notes from the same runs (see `results/scf_stats.jsonl` on the worker):
   smear 96%, CG 98-99%, polish 100%) so a stalled baseline leaves time for
   the fallbacks.
 
-### 10. Smearing finalization (2026-12-16, CP2K 2024.3, CuO n=2)
+## 10. Smearing finalization (2026-12-16, CP2K 2024.3, CuO n=2)
 
 The SMEAR rung is preparation only: diagonalisation + Fermi-Dirac smearing
 (3000 K, `FIXED_MAGNETIC_MOMENT = multiplicity - 1`, `DIRECT_P_MIXING`
@@ -268,7 +274,7 @@ Probe findings on the canary CuO n=2 geometry:
 Ladder after this change: baseline 60%, ot_diis_full 85%, smear_prepare 90%,
 smear_finalize 97%, ot_cg 98.5%, ot_cg_full 99.5%, consensus_polish 100%.
 
-### 11. CuO n=2 closed: v7 stretched vs v8 compact (2026-12-17, CP2K 2024.3, eps_scf 1e-5)
+## 11. CuO n=2 closed: v7 stretched vs v8 compact (2026-12-17, CP2K 2024.3, eps_scf 1e-5)
 
 With the v30.2 floor `eps_scf = 1e-5` the CuO n=2 convergence blocker is
 closed and no consensus convergence redefinition is needed: the integer-OT
@@ -313,7 +319,7 @@ bonds 1.73-2.31 A (nonce 8: 1.846 A).
   half-filled orbital at 300 K versus ~60 meV at 1000 K) and the profile hash
   records it exactly.
 
-### 12. Larger v8 systems (2026-12-17, CP2K 2024.3, eps_scf 1e-5, 4-6 OMP)
+## 12. Larger v8 systems (2026-12-17, CP2K 2024.3, eps_scf 1e-5, 4-6 OMP)
 
 First larger-size runs on v8 geometries (geom_version 8, nonce 8, dim 3) with
 the full worker ladder and a 1800 s template deadline (production is 2700 s);
@@ -361,7 +367,7 @@ Al2O3 n=10 Al-O 1.83-2.30 A (all connected).
   a SMEAR profile. Fe2O3 n=10 was not run yet (Fe3 n=3 remains parked by the
   owner's decision, TODO item 3).
 
-### 13. Cross-build acceptance: CP2K 2024.3 -> 2026.2 (2026-12-17)
+## 13. Cross-build acceptance: CP2K 2024.3 -> 2026.2 (2026-12-17)
 
 `scripts/cross_build_check.sh` computes the H2O n=3 v8 template (dim 3,
 nonce 8) with the consensus profile on one build and runs the master 3-step
@@ -379,7 +385,7 @@ accepted as stationary by the other with the same energy inside the peer
 tolerance. Run it when the CP2K base image changes; the Dockerfile pins that
 base image by digest.
 
-### 14. SMEAR final solver on open-shell CuO: OT guess + 6-step restart check
+## 14. SMEAR final solver on open-shell CuO: OT guess + 6-step restart check
 (2026-12-17, CP2K 2024.3, CuO n=2 v8, eps_scf 1e-5)
 
 Problem: at 300 K every diagonalisation mixer oscillated or crawled from the
@@ -423,7 +429,7 @@ failed only because the preparation phase (0.70 * 1500 = 1050 s) cancelled
 the partial OT guess at 367 s (residual 3.3e-3); from that partial density
 the SMEAR rung started at residual 0.57. A converged OT guess is required.
 
-### 15. SCF canary on the production v8 path (quick set, 900 s deadline)
+## 15. SCF canary on the production v8 path (quick set, 900 s deadline)
 (2026-12-17, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP)
 
 `python3 -m dftnet.worker.scf_canary --quick --deadline 900` (5 fixed cases).
@@ -461,7 +467,7 @@ step) and therefore was not measuring the production sampler.
   view (two cases are close to the phase caps). Canary quick: 4/5 ok; Fe3
   later closed on the production 2700 s deadline (section 16).
 
-### 16. Closing Fe3 n=3, Al2O3 n=10 and Fe2O3 n=10; WAVELET boundary guard
+## 16. Closing Fe3 n=3, Al2O3 n=10 and Fe2O3 n=10; WAVELET boundary guard
 (2026-12-17, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP, geom v8, nonce 8, dim 3)
 
 All three systems now converge under the consensus profile and pass the
@@ -511,7 +517,7 @@ no `Density non-zero on the edges of the unit cell` warning:
 
 
 
-### 18. Re-check of the Cu4 compact 3D SCF blocker at eps_scf = 1e-5
+## 17. Re-check of the Cu4 compact 3D SCF blocker at eps_scf = 1e-5
 (2026-12-19, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP)
 
 The old non-convergence note for compact Cu4 3D was at the `eps_scf = 1e-6`
@@ -531,7 +537,7 @@ SCF-robustness item is closed for compact Cu4 3D. Still to do: run the full
 variants if any seed still fails.
 
 
-### 19. 2D/3D seed sweep Fe3/Al2O3 n=10/Fe2O3 n=10 and vacuum check (2026-12-19)
+## 18. 2D/3D seed sweep Fe3/Al2O3 n=10/Fe2O3 n=10 and vacuum check (2026-12-19)
 
 **Structural sweep (no CP2K), 24 nonces x 2 dims per system.**
 All 144 draws passed: correct composition, one connected component (with v8
@@ -589,7 +595,7 @@ systems.
   not been run yet.
 
 
-### 20. Cell/vacuum effect on forces and HOMO-LUMO gap (2026-12-19)
+## 19. Cell/vacuum effect on forces and HOMO-LUMO gap (2026-12-19)
 
 v31 deterministic gap pass (`DIAGONALIZATION`, `ADDED_MOS=8`, from the final
 default WFN) and forces after one SCF step from the same state at the formula
@@ -615,12 +621,12 @@ cell (pad 4 A), `cell+2 A` (pad 5 A) and `cell+4 A` (pad 6 A), dim3 nonce 8:
   from a WFN not fully converged to 1e-5; before any consensus change the same
   measurement must be repeated from fully converged WFNs in each cell.
 
-**Updated (2026-12-20):** fully converged WFNs and the vacuum/grid separation are in section 21: the main contribution is the CUTOFF 400 Ry grid; at CUTOFF >= 600 the cell dependence drops to 1-6 meV / 0.03-0.07 eV/A rms.
+**Updated (2026-12-20):** fully converged WFNs and the vacuum/grid separation are in section 20: the main contribution is the CUTOFF 400 Ry grid; at CUTOFF >= 600 the cell dependence drops to 1-6 meV / 0.03-0.07 eV/A rms.
 
 
-### 21. Vacuum vs grid: fully converged WFNs, CUTOFF 400/600/800, 2D (2026-12-20)
+## 20. Vacuum vs grid: fully converged WFNs, CUTOFF 400/600/800, 2D (2026-12-20)
 
-Follow-up to section 20. Every 3D run was repeated from fully converged WFNs:
+Follow-up to section 19. Every 3D run was repeated from fully converged WFNs:
 SCF with `EPS_SCF 1e-5` (FULL_ALL rung first, then the production profile OT DIIS
 + FULL_SINGLE_INVERSE; the polish converges in 1 step, residual < 1e-5), forces
 from the final production-profile run, gap from the v31 deterministic pass. The
@@ -636,7 +642,7 @@ so step times are approximate. dE and dgap in meV, dF in eV/A (max component / r
 | Al2O3 n=10 | -104.2078203236, 0.066818 | -104.2075960118, 0.066955 | -104.2076919285, 0.067071 | +6.10, +3.49 | 0.208 / 0.092 | 0.112 / 0.044 |
 | Fe2O3 n=10 | -589.9231013322, 0.202888 | -589.9243224695, 0.200904 | -589.9243596438, 0.202124 | -33.23, -34.24 | 0.339 / 0.149 | 0.169 / 0.055 |
 
-The fully converged forces confirm the section 20 picture (the pad5/pad6 numbers
+The fully converged forces confirm the section 19 picture (the pad5/pad6 numbers
 there were preliminary): at CUTOFF 400, growing the cell by 2 A changes the
 energy by 6-33 meV and forces by 0.21-0.72 eV/A (max) / 0.09-0.37 (rms).
 
@@ -778,7 +784,7 @@ below are the alternatives that were weighed:**
 - Still open: 2D Al2O3 n=10 and Fe2O3 n=10 on v32 (full ladder), the full
   12-case canary at the 5400 s deadline.
 
-### 22. Audit 2026-12-20 (HEAD d595323): time-to-finality and reorg cost on the live v32 chain
+## 21. Audit 2026-12-20 (HEAD d595323): time-to-finality and reorg cost on the live v32 chain
 
 Estimate per the auditor report section 5.9 (Info A-4, not a defect). Live chain
 `results/Cu`: height 4, v32 genesis `13c66b58...`, `dft_status` verified 1-4.

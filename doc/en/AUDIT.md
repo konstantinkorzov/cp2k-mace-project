@@ -1,32 +1,35 @@
 # Security and resilience audit
 
-This page records the current security posture of the network and how to
-reproduce the checks. It deliberately does not keep a history of protocol
-versions: the code, `doc/en/THREAT_MODEL.md` and the tests are the source of
-truth.
+> [Whitepaper](WHITEPAPER.md) · [Threat model](THREAT_MODEL.md) · [Consensus](CONSENSUS.md)
 
-## Current obligations
+This document records the current security posture of the network and the
+procedure for reproducing the verification suite. It deliberately omits a
+history of protocol versions: the code, `doc/en/THREAT_MODEL.md` and the tests
+constitute the authoritative source.
 
-The network is **zero trust**:
+## 1. Current obligations
 
-- a master never trusts worker numbers: it re-runs CP2K from the submitted state
-  and takes E/forces/observables only from its own run;
-- a worker never chooses the geometry: the template hash fixes the draw, the
+The network operates under the **zero-trust principle**:
+
+- a master does not trust numerical results reported by workers: it re-runs
+  CP2K from the submitted state and takes energy, forces and observables only
+  from its own run;
+- a worker does not choose the geometry: the template hash fixes the draw, the
   species, the base block and the payout address;
 - a block is accepted only after the template hash, draw, base window, novelty,
-  quotas, transactions and CP2K recomputation pass;
+  quotas, transactions and CP2K recomputation have passed verification;
 - a worker reward is a plain `p2pkh` output of exactly `REWARD_VALUE` to the
-  template's `worker_address`; the remainder goes to the assembler;
+  template's `worker_address`; the remainder is assigned to the assembler;
 - coins are integer base units with hybrid Ed25519 + ML-DSA-65 signatures and a
   chain identity (`forkid`) bound into every transaction's `txid`;
 - the UTXO set is committed by `utxo_root` (Patricia trie), with snapshots and
-  proofs checked against the header root;
-- the state upload is streamed and quota-limited before the first byte; transport
-  off loopback is encrypted with a replay guard; admin routes are loopback-only or
-  token-authenticated;
-- node identity keys, wallet keys and worker payout proofs are separate entities.
+  proofs verified against the header root;
+- the state upload is streamed and quota-limited before the first byte;
+  transport outside loopback is encrypted with a replay guard; administrative
+  routes are loopback-only or token-authenticated;
+- node identity keys, wallet keys and worker payout proofs are distinct entities.
 
-## Reproduce
+## 2. Reproducing the checks
 
 Inside the runtime container (the project is mounted at `/workspace`):
 
@@ -55,11 +58,12 @@ Expected on the current tree (v32 fork, 2026-12-20): `test_zero_trust`
 src test` clean; the mypy ratchet in `test/test_types.py` passes at 47 errors
 <= 55 baseline (23 files).
 
-## Known residual risks (accepted or parked)
+## 3. Known residual risks (accepted or deferred)
 
-- **Challenge/slashing** is a parked design (`doc/en/CHALLENGE.md`), not part of
-  the protocol: a proven liar is not slashed on chain; peers re-verify blocks they
-  care about and a bad branch loses its own work.
+- **Challenge/slashing** is a deferred design (`doc/en/CHALLENGE.md`), not part
+  of the protocol: a participant proven to have submitted false results is not
+  penalised on chain; peers re-verify the blocks that matter to them, and an
+  invalid branch loses its own work.
 - **One master per node** is enforced by the panel, not by consensus.
 - **Quotas and work ranking** normalise work fairly, but a size draw can be much
   more expensive than another; worker deadlines bound the loss.
@@ -75,7 +79,7 @@ src test` clean; the mypy ratchet in `test/test_types.py` passes at 47 errors
   (`props_version = 2`). Old blocks 114/120 with random-`ot_eigensolver`
   artifacts are not supported (new genesis).
 
-## Audit 2026-12-20 (HEAD d595323): Go with caveats
+## 4. Audit 2026-12-20 (HEAD d595323): Go with caveats
 
 Independent audit per `PRODUCTION_AUDIT_PROMPT.md` on HEAD `d595323` (branch
 `v30.1`, v32 fork): **Go with caveats**, no Blocker/High; 2 Medium, 1 Low,
@@ -87,13 +91,13 @@ client, `error` answer in the loop, 503 on `/get-template`, the worker no
 longer dies (`test_v301_client` 41, `test_v301_runner` 19, `test_v301_route`
 19); A-3 `test_pidstate.js` race fixed (os.write + `close`, 30/30); A-5
 `PROPS_VERSION` in `protocol/consensus.py`. A-4 (time-to-finality and reorg
-cost on the live chain) is recorded in MEASUREMENTS section 22. Found live while
+cost on the live chain) is recorded in MEASUREMENTS section 21. Found live while
 working on the report and fixed (B-1): the panel language switch and the
 element preset rewrote `src/config.json` with plain `JSON.stringify` (profile
 `5.0`/`1e-05` -> `5`/`0.00001`, no trailing newline); both now use
 `configJsonText`, and `test_config_text.js` covers both writers.
 
-## How to audit
+## 5. How to audit
 
 Use `doc/en/AUDIT_PROMPT.md` for a protocol security audit and
 `doc/en/PRODUCTION_AUDIT_PROMPT.md` for a production-readiness audit. Reports are

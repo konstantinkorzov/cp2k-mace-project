@@ -1,6 +1,11 @@
 # Backup and restore
 
-## What to back up
+> [README](../../README.md) · [Runbook](RUNBOOK.md) · [Publishing](PUBLISHING.md)
+
+This document describes the data that must be backed up, the snapshot procedure
+and the restore drill for a node.
+
+## 1. Data to back up
 
 Everything a node cannot recreate from git lives in `results/` (git-ignored):
 
@@ -21,7 +26,7 @@ Everything a node cannot recreate from git lives in `results/` (git-ignored):
 
 Logs (`logs/`) are not backed up; they are recreated.
 
-## Snapshot script
+## 2. Snapshot procedure
 
 ```bash
 scripts/backup.sh                 # -> backups/cp2k-mace-backup-<UTC>.tar.gz
@@ -40,7 +45,7 @@ Retention: keep at least one archive before every upgrade or fork, and daily
 archives for the last week (a chain + blob set is small: a few MB per node
 today, but count the blobs when it grows).
 
-## Restore drill
+## 3. Restore drill
 
 1. Stop the master, worker and panel on the node.
 2. Verify the archive checksum and contents:
@@ -83,7 +88,7 @@ today, but count the blobs when it grows).
 6. Confirm `/health`: `height` matches the backup and no `chain_stalled` alert
    for a chain that was current when the backup was taken.
 
-## Notes
+## 4. Notes
 
 - On a fork or a new genesis, archive the old chain directory
   (`results/archive/<system>-<reason>-<date>`) instead of deleting it; the same

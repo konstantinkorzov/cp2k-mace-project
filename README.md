@@ -2,32 +2,32 @@
 
 [Русская версия](README_RU.md)
 
-Docs: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
-**[Whitepaper — chain and verification](doc/en/WHITEPAPER.md)** ·
+Documentation: **[First run (QUICKSTART)](doc/en/QUICKSTART.md)** ·
+**[Whitepaper](doc/en/WHITEPAPER.md)** ·
 [Measurements and performance](doc/en/MEASUREMENTS.md) ·
 [Publishing (Docker, GitHub)](doc/en/PUBLISHING.md) ·
 [Threat model](doc/en/THREAT_MODEL.md)
 
-## What this is
+## Overview
 
 Molecules and clusters of arbitrary composition (Cu, Al₂O₃, NaCl, …) are
-computed with CP2K across a network of machines: a **master** hands out jobs,
-**workers** compute, and the master **independently verifies** every result.
-Accepted calculations are written into a UTXO blockchain, and a **MACE** model
-is trained from the accumulated dataset. A web panel in the browser drives all
-of it.
+computed with CP2K across a network of machines: a **master** issues work,
+**workers** perform calculations, and the master **independently verifies**
+every result. Accepted calculations are committed to a UTXO blockchain, and a
+**MACE** interatomic potential is trained on the accumulated dataset. A web
+panel provides the operator interface.
 
-**Words you will meet:**
+**Terminology:**
 
-- **Master** — the node that keeps the chain, issues templates, verifies
+- **Master** — the node that maintains the chain, issues templates, verifies
   results with CP2K, assembles blocks, pays the worker and serves the panel.
   It is the only role with a listening port.
-- **Worker** — a computing machine: pulls a template from any master, runs
-  CP2K and submits the electronic state; the reward goes to the template's
-  payout address. It has no port of its own.
-- **Wallet** — a separate entity that holds keys (Ed25519 + ML-DSA-65) and
-  addresses for coins. It is used to spend coins; the master and the worker
-  need only a `dft1...` reward address, not a wallet or password.
+- **Worker** — a computing node: it obtains a template from any master, runs
+  CP2K and submits the electronic state; the reward is sent to the payout
+  address bound to the template. The worker has no listening port.
+- **Wallet** — a separate entity holding keys (Ed25519 + ML-DSA-65) and
+  addresses for coins. It is required to spend coins; the master and the
+  worker need only a `dft1...` reward address, not a wallet or password.
 - **CP2K** — the quantum-chemistry (DFT) program that computes the energy and
   forces of a cluster.
 - **MACE** — a machine-learned interatomic potential trained on accepted

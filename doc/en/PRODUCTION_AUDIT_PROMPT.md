@@ -36,7 +36,7 @@ finding must carry evidence: file:line plus a reproducing command or script.
   rungs are capped by `patient_until` (`ot_diis_full` 0.65, `smear_finalize`
   0.95), `smear_finalize` runs OT DIIS + FULL_ALL and the final
   `consensus_polish` has no override; the block format and the v31 deterministic
-  gap pass are unchanged. MEASUREMENTS section 21 explains the grid floor.
+  gap pass are unchanged. MEASUREMENTS section 20 explains the grid floor.
 - Live node state at the snapshot (2026-12-20): the old v30.2 chain is archived
   (`results/archive/Cu-v30.2-2026-12-20`), the v32 genesis is seeded (block 1
   `13c66b58...`), panel + master + worker `tpl1` are running; end-to-end run:
@@ -390,7 +390,7 @@ address, verification progress) and the one-command `make update`. Do not
 reopen without a concrete counterexample; if a claim is false, show the
 command.
 
-### 5.8 Practical finality and double spend
+### 6.1 Practical finality and double spend
 
 - Verify the work gate: verified-only work above the common ancestor, tip-down
   verification, no absolute window/newborn-stale exceptions, cheap refusal of a

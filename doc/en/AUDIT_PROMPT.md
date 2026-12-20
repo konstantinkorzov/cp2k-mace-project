@@ -9,7 +9,7 @@
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`, branch `v30.1`. The v32 profile
 > floor is cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not
-> converged for forces, MEASUREMENTS section 21). v32 changes and checklist:
+> converged for forces, MEASUREMENTS section 20). v32 changes and checklist:
 > section 2.9. The live v30.2 chain is archived and the live node has the v32
 > genesis; the signed tag `v32.0.3` is published (85a8a11) and the audit fixes
 > of 2026-12-20 (5975f13 and later) come after it (a next signed tag is needed
@@ -455,7 +455,7 @@ round-5 regressions).
   energy by 6-27 meV and forces by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed
   cell; at 600 Ry the pad 4/5/6 dependence drops to 1-6 meV / 0.03-0.07 eV/A rms,
   Fe2O3 is vacuum-converged at pad 5, and the global gap is stable to <= 0.5 meV.
-  Details and tables: MEASUREMENTS section 21.
+  Details and tables: MEASUREMENTS section 20.
 - **What changed (verify in code):**
   - `consensus.CP2K_PROFILE`: cutoff 600, box_padding 5.0; `profile_valid`:
     cutoff 600..800, box_padding 5..12 (400/4 are rejected); `src/config.json`
@@ -516,7 +516,7 @@ round-5 regressions).
   `configJsonText` (the preset uses tmp+rename); `test_config_text.js` covers
   both writers.
 - **A-4 (Info, no code change):** the time-to-finality and reorg-cost estimate
-  on the live v32 chain is in MEASUREMENTS section 22 (verified work 136
+  on the live v32 chain is in MEASUREMENTS section 21 (verified work 136
   atom^3; above block 2: 72; one honest CP2K block n=5 (125) outweighs blocks
   2-3, n=6 (216) the genesis branch; local blocks are final at once, peer blocks
   after the lazy 3-step check; `dft_finality=block` is not a reorg protection).

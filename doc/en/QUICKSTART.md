@@ -8,26 +8,24 @@ here is done **once**; the full parameter reference is in
 
 ---
 
-## What this is
+## Overview and terminology
 
-A network for distributed DFT calculations: the **master** issues jobs,
-**workers** compute clusters in **CP2K**, the master verifies every result
-independently, and accepted calculations go into a blockchain chain with its own
-coins. The accumulated data trains a **MACE** potential — a model that later
-predicts the same quantities without DFT. A web panel in the browser drives all
-of it.
+This is a network for distributed DFT calculations: the **master** issues work,
+**workers** compute clusters in **CP2K**, the master independently verifies every
+result, and accepted calculations are committed to a blockchain with its own
+coins. The accumulated data is used to train a **MACE** potential — a model that
+later predicts the same quantities without DFT. A web panel provides the
+operator interface.
 
-**Words you will meet:**
-
-- **Master** — the node that keeps the chain, issues templates, verifies
+- **Master** — the node that maintains the chain, issues templates, verifies
   results with CP2K, assembles blocks, pays the worker and serves the panel. It
   is the only role with a listening port.
-- **Worker** — a computing machine: takes a template from any master, runs CP2K
-  and submits the electronic state; the reward goes to the template's payout
-  address. It has no port of its own.
-- **Wallet** — a separate entity with keys (Ed25519 + ML-DSA-65) and addresses
-  for coins. It is needed to spend coins; a role only needs a `dft1...` reward
-  address.
+- **Worker** — a computing node: it obtains a template from any master, runs
+  CP2K and submits the electronic state; the reward is sent to the payout
+  address bound to the template. It has no listening port.
+- **Wallet** — a separate entity holding keys (Ed25519 + ML-DSA-65) and
+  addresses for coins. It is required to spend coins; a role needs only a
+  `dft1...` reward address.
 - **CP2K** — the quantum-chemistry (DFT) program that computes the energy and
   forces of a cluster.
 - **MACE** — a machine-learned interatomic potential trained on accepted

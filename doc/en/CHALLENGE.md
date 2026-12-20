@@ -1,22 +1,25 @@
 # Challenge and slashing (design draft, 2026-12-14)
 
-Status: **parked design, not in the plan.** The owner removed
-challenge/slashing from the plan on 2026-12-14; this note keeps the analysis
-for later. It proposes a concrete shape for the consensus change. Nothing
-here changes a block, a hash or a chain until it is reviewed, versioned and
-tested on a stand.
+> [Whitepaper](WHITEPAPER.md) · [Consensus](CONSENSUS.md) · [Threat model](THREAT_MODEL.md)
 
-## Why
+Status: **deferred design, not in the roadmap.** The owner removed
+challenge/slashing from the plan on 2026-12-14; this note preserves the analysis
+for possible future work and proposes a concrete form of consensus change.
+Nothing here modifies a block, a hash or a chain until it is reviewed, versioned
+and tested on a test bench.
 
-Today a master verifies a block's physics with its own CP2K before writing it,
-and every peer re-verifies blocks it cares about (the lazy verifier walks the
-last 30 blocks and random older heights). That is probabilistic safety: a
-dishonest master pays for one bad block and risks a peer re-run, but there is no
-economic penalty and no deterministic repair. An optimistic scheme adds two
-things: anyone can *force* a replay of a suspicious block, and a proven liar
-loses real money.
+## 1. Motivation
 
-## Non-goals
+At present a master verifies the physics of a block with its own CP2K before
+writing it, and every peer re-verifies the blocks that matter to it (the lazy
+verifier examines the last 30 blocks and random older heights). This is
+probabilistic safety: a dishonest master pays for one invalid block and risks a
+peer re-execution, but there is no economic penalty and no deterministic repair.
+An optimistic scheme adds two properties: any node can *force* a replay of a
+suspicious block, and a participant proven to have submitted false results loses
+real funds.
+
+## 2. Non-goals
 
 - No zk proofs and no checkpoints: the arbiter's evidence is still CP2K.
 - No change to how a block is *computed*: the geometry, tolerances and
@@ -24,7 +27,7 @@ loses real money.
 - No protection of non-DFT claims (UTXO, signatures): those are already checked
   by every peer.
 
-## Trust model
+## 3. Trust model
 
 The challenger and the block's author are both untrusted. Every claim is
 checked by the same deterministic CP2K input that produced the block
@@ -32,7 +35,7 @@ checked by the same deterministic CP2K input that produced the block
 The only new trusted input is "time": a challenge must be included on chain
 before the target reward becomes spendable (`COINBASE_MATURITY = 30`).
 
-## Terms
+## 4. Terminology
 
 - **result block**: a block carrying a computed result (a template block).
   Non-result blocks (genesis) cannot be challenged.
@@ -47,7 +50,7 @@ before the target reward becomes spendable (`COINBASE_MATURITY = 30`).
 - **guilty**: the replayed `dft.json` disagrees with the block beyond the
   existing tolerances (`tol_energy_ev`, force tolerance, binding energy).
 
-## Who may challenge, and who pays for the replay
+## 5. Who may challenge, and who pays for the replay
 
 Any node may challenge; the challenger pays for its own replay off chain and
 locks a bond on chain. The bond must cover the arbiter's replay plus a margin,
@@ -57,7 +60,7 @@ so a false challenge is never free. Proposed `CHALLENGE_BOND = 5 DFT`
 The challenger does not have to publish its CP2K run to open a challenge: the
 bond is the commitment. The proof appears in the resolve.
 
-## Transaction format (proposal)
+## 6. Transaction format (proposal)
 
 Two new transaction types, `TX_VERSION` bumped by one; no new header field, so
 `block_id` rules do not change:
@@ -86,7 +89,7 @@ maturity machinery, and the "resolve" is a normal block transaction whose
 evidence every peer can re-check lazily - the same path the lazy verifier
 already uses.
 
-## State machine
+## 7. State machine
 
 1. **open.** A `challenge` tx is accepted into a block within the window. From
    then on, the target's coinbase outputs are **frozen** by consensus: no
@@ -109,7 +112,7 @@ already uses.
 Every step is a transaction in a block, so the outcome is part of the chain and
 peers converge on it without a side channel.
 
-## Slashing and rollback
+## 8. Slashing and rollback
 
 A guilty verdict invalidates the target block. Peers must drop it and every
 descendant: the standard reorg path (`orphan/`, index rebuild, mempool
@@ -127,7 +130,7 @@ Consequences to spell out in the implementation:
   window itself (30), so a challenge can never rewrite a settled part of the
   chain.
 
-## Griefing protection
+## 9. Griefing protection
 
 - A false challenge costs the bond (see the `honest` resolution).
 - One open challenge per `(target, challenger)`; a second is invalid. Different
@@ -142,14 +145,14 @@ Consequences to spell out in the implementation:
   lazy verifier restores the state; if the state never appears, the reward is
   burned at maturity. That rule can ship before challenge/slashing.
 
-## Interaction with `COINBASE_MATURITY`
+## 10. Interaction with `COINBASE_MATURITY`
 
 Today a coinbase output is spendable 30 blocks after its block. The window uses
 that: a challenge must be on chain before the target's reward can move, and a
 resolve must be on chain before the window closes, otherwise the expiry rule
 applies. No change to maturity is needed.
 
-## Consensus changes (checklist)
+## 11. Consensus changes (checklist)
 
 - `TX_VERSION` +1; two new transaction types with strict shapes and reason
   codes (e.g. `CHALLENGE_TARGET`, `CHALLENGE_WINDOW`, `CHALLENGE_BOND`,
@@ -161,7 +164,7 @@ applies. No change to maturity is needed.
   bump only if a header commitment to open challenges turns out to be needed
   (it should not: the transactions are in the chain).
 
-## Test stand (before any chain is touched)
+## 12. Test bench (before any chain is modified)
 
 1. A fake block with a wrong `dft.json`; an honest challenger resolves it
    `guilty`: the block and descendants are rolled back, the bond moves, the
@@ -178,7 +181,7 @@ applies. No change to maturity is needed.
    with their blocks; a reorg that drops the target returns the bond.
 8. Mempool replay: a rolled-back block's transfers are re-admitted once.
 
-## Open questions for the owner
+## 13. Open questions for the owner
 
 1. Bond size and who receives the target's master share on a guilty verdict -
    the challenger, the burned supply, or the community pool?
@@ -192,7 +195,7 @@ applies. No change to maturity is needed.
 5. A per-result receipts design would need a per-result freeze instead of a
    per-block one - decide before adding it.
 
-## Suggested order
+## 14. Suggested order
 
 1. "Unproven reward is burned at maturity" - small, no new tx type, closes the
    cheapest attack (a block whose state never appears).
