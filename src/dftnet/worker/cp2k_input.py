@@ -150,16 +150,19 @@ MULLIKEN_BLOCK = """      &MULLIKEN ON
 
 
 def _gap_solver_block() -> str:
-    """The deterministic gap-pass solver: diagonalization + ADDED_MOS."""
+    """The deterministic gap-pass solver: diagonalization + ADDED_MOS.
+
+    No &MIXING block: MAX_SCF is 1, so the mixed density is never used, but
+    Broyden mixing allocates full-grid buffers at initialization (+2.8 GB on
+    a 15 A cell at 600 Ry: a 4-atom gap pass reached 7.65 GB and was OOM-killed
+    on an 8 GB node). Without it the pass peaks at ~5 GB and gives identical
+    eigenvalues for the same state.
+    """
     return (
         f"      ADDED_MOS {consensus.GAP_DIAG_ADDED_MOS}\n"
         "      &DIAGONALIZATION\n"
         "        ALGORITHM STANDARD\n"
         "      &END DIAGONALIZATION\n"
-        "      &MIXING\n"
-        "        METHOD BROYDEN_MIXING\n"
-        "        ALPHA 0.2\n"
-        "      &END MIXING\n"
     )
 
 

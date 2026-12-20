@@ -132,6 +132,8 @@ def input_tests():
           "NLUMO 1" in gap_inp and "WRITE_CUBE F" in gap_inp)
     check("gap pass has no force or Mulliken print",
           "&FORCES ON" not in gap_inp and "MULLIKEN" not in gap_inp)
+    check("gap pass has no mixing block (MAX_SCF 1 does not use it; saves ~3 GB)",
+          "&MIXING" not in gap_inp and "BROYDEN_MIXING" not in gap_inp)
     ot_inp = render_cp2k_input("ot", coords, cfg)
     check("the OT run keeps the OT solver", "&OT" in ot_inp)
     check("the OT run does not ask for unoccupied orbitals",
