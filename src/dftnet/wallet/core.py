@@ -26,6 +26,7 @@ import sys
 import requests
 
 from .. import chain
+from ..chain import finality
 from ..core import durable, money
 from ..core.paths import project_root
 from ..protocol import crypto
@@ -183,13 +184,29 @@ def send_coins(wallet, element_dir: str, to: str, amount: int, fee: int,
     if problems:
         print("FAIL output policy: " + "; ".join(problems), file=sys.stderr)
         return 1
+    finality_policy = wallet_settings.dft_finality()
+    max_utxo_height = None
+    fin_info = None
+    if finality_policy != "off":
+        fin_info = finality.finality_info(element_dir, element_dir,
+                                          policy=finality_policy)
+        if finality_policy == "block":
+            max_utxo_height = int(fin_info["final_height"])
     tx = chain.build_wallet_transfer(
         wallet, element_dir, to or "", amount, fee=fee,
         confirmations=confirmations, to_policy=to_policy, secrets=secrets,
-        include=include)
+        include=include, max_utxo_height=max_utxo_height)
     if tx is None:
-        print("FAIL not enough confirmed funds", file=sys.stderr)
+        print("FAIL not enough confirmed funds" +
+              (" (or awaiting local CP2K verification)"
+               if finality_policy == "block" else ""), file=sys.stderr)
         return 1
+    if fin_info is not None and fin_info.get("unverified_ahead"):
+        sys.stderr.write(
+            f"WARN local DFT finality: head {fin_info.get('head')} above "
+            f"verified height {fin_info.get('final_height')} "
+            f"({fin_info.get('unverified_ahead')} block(s) awaiting CP2K); "
+            f"policy {finality_policy}\n")
 
     accepted, errors = 0, []
     for url in masters:

@@ -9,7 +9,6 @@ module owns the procedure and the master keeps the policy (deadlines, budgets).
 
 import hashlib
 import os
-import random
 import threading
 import time
 from typing import Any, Callable
@@ -63,6 +62,12 @@ def _candidate_done(cfg: dict, *, peer: str, ancestor: int, remote: int,
 def is_fork_conflict(text: str) -> bool:
     """An error means diverged branches (v5: prev_id; old: prev_sha256)."""
     return ("prev_id does not match" in text or "prev_sha256" in text)
+
+
+def _is_missing_blob(why) -> bool:
+    """Did the peer refuse to serve a state blob (a peer fault, not a lie)?"""
+    return any(str(w).startswith("peer did not give blob")
+               for w in (why or []))
 
 
 def branch_identity(chain, element_dir: str, branch: list,
@@ -464,8 +469,8 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
                 if observed is not None and observed.get("long_branch") \
                         and observed.get("ancestor") is not None:
                     # Long branch (> the header window): the ancestor is proven
-                    # by the header walk; reorg_from_peer applies its newborn /
-                    # stale gate. No full-block ancestor search here.
+                    # by the header walk; reorg_from_peer verifies the branch
+                    # from its tip downward under the work rule.
                     ancestor = observed.get("ancestor")
                 if observed is not None and observed.get("ok"):
                     if not observed.get("better"):
@@ -541,43 +546,31 @@ def sync_from_peer(peer: str, *, cfg, client, fetch_block, accept_block,
             "blob_missing": blob_missing}
 
 
-# A newborn chain (a master that mined a few blocks on its own and only then
-# met the network) has its divergence at the very bottom. There is nothing to
-# defend: the whole local history fits the reorg window, so a peer's chain may
-# replace it. Above this number a solo chain is a history - the operator has to
-# decide (delete the chain) instead of an unasked rollback.
-NEWBORN_MAX_BLOCKS = 64
-
-# A node that produced no block for this long and then sees a chain of its own
-# genesis that is longer than the reorg window has been on the losing side of a
-# partition: nobody follows its chain. It rejoins the way a fresh node does -
-# structural sync, lazy CP2K - instead of waiting for an operator. The old
-# blocks are kept in orphan/, and the peer must first prove a structural prefix
-# (RESYNC_PROOF_BLOCKS blocks), so a claim of height alone changes nothing.
-# This is the same trust model as a first sync; a LIVE chain is never abandoned
-# this way - it needs verified work (the ordinary bounded reorg).
-RESYNC_STALE_SEC = 6 * 3600
-RESYNC_MIN_SPAN = 64
-RESYNC_PROOF_BLOCKS = 8
+# Owner decision 2026-12-19 (local master policy, no consensus change):
+# there is NO newborn/stale special case and no absolute reorg window. A long
+# branch (span > max_blocks) goes through the same work rule as a short one:
+# CP2K-verify from the tip downward until the verified work `n_atoms^3` above
+# the common ancestor beats our verified work, then switch and catch up
+# structurally (lazy verification continues to the end). A newborn chain with
+# one own block is replaceable by that rule alone; a longer but lighter branch
+# never wins. The old chain is saved by `_reset_to_ancestor` for rollback.
 
 
 def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
                       local: int, block_max_bytes: int, fetch_blob: Callable,
                       bad_peer: Callable, requeue_orphan_txs: Callable | None,
                       tr: Callable, trf: Callable, proof_blocks: int = 1,
-                      why: str = "newborn") -> dict:
-    """Abandon a chain of ours for the peer's chain (the join path).
+                      why: str = "branch") -> dict:
+    """Apply a long branch that already won by verified work (the join path).
 
-    Two cases reach here, both with the local chain on the losing side of a
-    partition: a newborn chain (a few own blocks) and a STALE chain (no block for
-    hours while the network went on). The peer's "branch" is its whole chain, so
-    the bounded reorg refuses it - `branch {span} > {max}` - and quarantines an
-    honest master. Here the chain is rolled back to the common ancestor and the
-    caller catches up block by block, the way a first sync does.
-
-    The peer must prove itself first: `proof_blocks` of its blocks above the
-    ancestor are downloaded and structurally checked (hashes, transactions,
-    UTXO, schedule). A peer that only claims a height cannot wipe a chain.
+    Called after `_verify_tail_before_reset` verified the peer branch from its
+    tip downward until its CP2K work beat our verified work above the common
+    ancestor. The chain is rolled back to the ancestor (the old branch is saved
+    for rollback and its transactions go back to the mempool), the caller
+    catches up structurally, and the verified tail is marked verified there.
+    `proof_blocks` of the branch above the ancestor are structurally prechecked
+    again as a cheap sanity gate; a peer that only claims a height cannot wipe
+    a chain.
     """
     if int(local) <= int(ancestor):
         # Another catch-up pass (startup vs the ping loop) already rolled the
@@ -686,8 +679,9 @@ def _tail_structure_problems(cfg: dict, seq: int, prev: str,
                              data: bytes) -> list[str]:
     """Structure of one reset-tail block, checked BEFORE its CP2K run.
 
-    The tail window of a newborn/stale rejoin is fetched and recomputed before
-    any rollback; precheck_branch only sees the short proof prefix afterwards.
+    The tail window of a long rejoin is fetched and recomputed (from the tip
+    downward) before any rollback; precheck_branch only sees the short proof
+    prefix afterwards.
     Passing such blocks to the branch deep pass with `structure_checked=True`
     used to skip every hash and link check, so a peer could force a reset of an
     honest chain with 30 CP2K-compatible garbage blocks (audit 2026-12-18,
@@ -743,28 +737,35 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                               branch_check=None, charge_branch=None,
                               deep_deadline_sec: float | None = None,
                               fetch_blob=None, max_bytes: int | None = None,
-                              bad_peer=None, tr, trf) -> dict:
-    """Optimistic sync: check the last RECENT_WINDOW blocks with CP2K first.
+                              bad_peer=None, tr, trf,
+                              local_verified: int | None = None) -> dict:
+    """Verify a long branch from its tip downward until its work beats ours.
 
-    A long branch (newborn/stale rejoin) used to roll our chain back after a
-    structural proof of one block - a malicious peer could wipe an honest tail
-    with a fake chain. The WHOLE branch is structurally verified here first
-    (headers, transactions, coinbase rules, UTXO, utxo_root, novelty/base
-    window) WITHOUT CP2K, streaming block by block under one deadline, because
-    the tail CP2K pass alone accepted a forged coinbase when its hashes were
-    intact (audit 2026-12-18 residual A-1). The tail CP2K pass then re-fetches
-    the tail and requires EXACTLY the prechecked bytes: a peer must not swap
-    the branch between the precheck and the CP2K pass (audit 2026-12-18, B-1).
-    The rest is accepted structurally and checked at random by the lazy
-    verifier.
+    The WHOLE branch is structurally prechecked first (headers, transactions,
+    coinbase rules, UTXO, utxo_root, novelty/base window) WITHOUT CP2K,
+    streaming block by block under one deadline; no state blobs are fetched
+    here. Then the blocks are fetched again in DESCENDING order (remote,
+    remote-1, ...) and recomputed with CP2K: the exact bytes of the precheck
+    are required (a peer must not swap the branch between the two passes).
+    The accumulator is the CP2K-verified work `n_atoms^3` of the blocks above
+    the common ancestor; as soon as it strictly exceeds `local_verified` (our
+    verified work above the same ancestor) the caller may switch. The rest of
+    the branch stays unverified for the lazy verifier. If every block is
+    verified and the work still does not beat ours, the caller keeps its chain.
+
+    The same rule applies to a newborn chain, a stale chain and an adult chain:
+    there is no absolute reorg window and no unconditional reset. A failed
+    block, a missing state blob (a peer fault: quarantine) or an exhausted
+    deadline keeps our chain untouched.
     """
     element_dir = cfg["output_dir"]
     first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
     deep_deadline = (float(deep_deadline_sec)
                      if deep_deadline_sec is not None else None)
     started = time.time()
-    tail_hashes: dict[int, bytes] = {}
+    block_hashes: dict[int, bytes] = {}
     block_ids: dict[int, str] = {}
+    block_works: dict[int, int] = {}
     total = 0
 
     def _stream():
@@ -781,15 +782,14 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
             total += len(data)
             if max_bytes is not None and total > int(max_bytes):
                 raise RuntimeError(tr("the branch exceeds the reorg budget"))
-            if seq >= first:
-                tail_hashes[int(seq)] = hashlib.sha256(data).digest()
-            if seq >= first - 1 or seq == int(remote):
-                try:
-                    block_ids[int(seq)] = str(
-                        chain_handle.read_block_bytes(data)[0]
-                        .get("block_id") or "")
-                except Exception:  # noqa: BLE001 - precheck reports unreadable
-                    block_ids[int(seq)] = ""
+            block_hashes[int(seq)] = hashlib.sha256(data).digest()
+            try:
+                header = chain_handle.read_block_bytes(data)[0]
+                block_ids[int(seq)] = str(header.get("block_id") or "")
+                block_works[int(seq)] = forks.block_work(header)
+            except Exception:  # noqa: BLE001 - precheck reports unreadable
+                block_ids[int(seq)] = ""
+                block_works[int(seq)] = 0
             yield int(seq), data
 
     try:
@@ -805,34 +805,43 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
         if bad_peer is not None:
             bad_peer(peer, trf("the branch failed precheck: {err}", err=e))
         log.event(f"[Reorg] {peer}: branch failed the full structural "
-                  f"precheck before reset ({e}) - own chain untouched",
+                  f"precheck ({e}) - own chain untouched",
                   event="sync.precheck_failed", level="error", peer=peer,
                   code=rc.BRANCH_PRECHECK)
         return {"accepted": 0,
                 "errors": [trf("the branch failed precheck: {err}", err=e)],
                 "reason_code": rc.BRANCH_PRECHECK}
+    if local_verified is None:
+        try:
+            local_verified = forks.segment_work(
+                chain_handle, element_dir, int(ancestor),
+                cfg.get("dft_status"))[0]
+        except Exception:  # noqa: BLE001 - an unreadable local chain is 0
+            local_verified = 0
     if branch_check is None:
-        return {"ok": True, "verified_tail": []}
-    if first > int(remote):
-        return {"ok": True, "verified_tail": []}
-    try:
-        if first <= int(ancestor) + 1:
-            prev = chain_handle.previous_hash(element_dir, int(ancestor) + 1)
-        else:
-            prev = block_ids.get(first - 1) or ""
-            if not prev:
-                return {"accepted": 0,
-                        "errors": [trf("block {seq} is unreadable ({err})",
-                                       seq=first - 1,
-                                       err="block id is missing")],
-                        "reason_code": rc.BRANCH_PRECHECK}
-    except Exception as e:  # noqa: BLE001
-        return {"accepted": 0,
-                "errors": [trf("block {seq} is unreadable ({err})",
-                               seq=first - 1, err=e)]}
-    count = int(remote) - first + 1
-    if charge_branch is not None and not charge_branch(peer, count,
-                                                       peer_units=0):
+        return {"ok": True, "verified_tail": [], "better": False,
+                "verified_work": 0, "local_verified": int(local_verified)}
+    # Cheap work gate: even if EVERY block of the branch passed CP2K, could
+    # it beat our verified work? A longer but lighter branch is refused here
+    # without a single CP2K run.
+    claimed_total = sum(int(v) for v in block_works.values())
+    if not forks.branch_is_better(claimed_total, local_verified):
+        log.event(f"[Reorg] {peer}: branch claimed work {claimed_total} <= "
+                  f"our verified {local_verified} - kept our chain",
+                  event="sync.branch_lighter", peer=peer,
+                  branch_work=claimed_total, local_verified=local_verified)
+        return {"ok": True, "verified_tail": [], "better": False,
+                "verified_work": 0, "claimed_work": claimed_total,
+                "local_verified": int(local_verified)}
+    for seq in range(int(ancestor) + 1, int(remote) + 1):
+        if not block_ids.get(seq):
+            return {"accepted": 0,
+                    "errors": [trf("block {seq} is unreadable ({err})",
+                                   seq=seq, err="block id is missing")],
+                    "reason_code": rc.BRANCH_PRECHECK}
+    count = int(remote) - int(ancestor)
+    if charge_branch is not None and not charge_branch(
+            peer, min(count, RECENT_WINDOW), peer_units=0):
         log.event(f"[Reorg] {peer}: branch tail budget exhausted "
                   f"({count} blocks) - rejoin postponed, peer not quarantined",
                   event="reorg.budget_exhausted", level="warn", peer=peer,
@@ -842,27 +851,36 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
     tip_id = block_ids.get(int(remote), "")
     _progress(cfg, peer=peer, ancestor=int(ancestor), remote=int(remote),
               tip_block_id=tip_id or None, status="verifying",
-              verify_done=0, verify_total=count)
+              verify_done=0, verify_total=count, local_verified=local_verified)
     verified: list[tuple[int, str]] = []
+    verified_work = 0
     done = 0
     busy.clear()
     try:
-        for seq in range(first, int(remote) + 1):
+        for seq in range(int(remote), int(ancestor), -1):
             if deep_deadline is not None and time.time() - started > deep_deadline:
                 return {"accepted": 0,
                         "errors": [trf("branch deep check {sec} s exceeded",
                                        sec=deep_deadline)],
                         "reason_code": rc.BRANCH_PRECHECK}
-            # Re-fetch the tail and require the EXACT bytes the full precheck
-            # accepted: a peer that serves A on precheck and B on the CP2K
-            # pass must not get a reset (audit 2026-12-18, B-1).
+            if seq < first and charge_branch is not None:
+                if not charge_branch(peer, 1, peer_units=0):
+                    log.event(f"[Reorg] {peer}: branch budget exhausted "
+                              f"after {done} verified block(s) - rejoin "
+                              f"postponed, peer not quarantined",
+                              event="reorg.budget_exhausted", level="warn",
+                              peer=peer, blocks=done)
+                    return {"accepted": 0, "budget_exceeded": True,
+                            "errors": [tr("peer block recompute budget "
+                                          "exhausted")]}
             data = peer_http.fetch_block(peer, seq,
                                          limit_bytes=block_max_bytes)
             if data is None:
                 return {"accepted": 0,
                         "errors": [trf("block {seq} was not downloaded",
-                                       seq=seq)]}
-            if hashlib.sha256(data).digest() != tail_hashes.get(int(seq)):
+                                       seq=seq)],
+                        "reason_code": rc.BRANCH_PRECHECK}
+            if hashlib.sha256(data).digest() != block_hashes.get(int(seq)):
                 reason = (f"block {seq}: served differently after the full "
                           f"precheck")
                 _progress(cfg, peer=peer, ancestor=int(ancestor),
@@ -877,27 +895,46 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                 return {"accepted": 0, "errors": [reason],
                         "reason_code": rc.BRANCH_PRECHECK}
             try:
-                header, _d, _t, _n = chain_handle.read_block_bytes(data)
+                header = chain_handle.read_block_bytes(data)[0]
             except Exception as e:  # noqa: BLE001
                 return {"accepted": 0,
                         "errors": [f"block {seq}: unreadable ({e})"],
                         "reason_code": rc.BRANCH_PRECHECK}
-            # Defence in depth on the same prechecked bytes.
-            structural = _tail_structure_problems(cfg, seq, prev, data)
-            if structural:
-                reason = f"block {seq}: {'; '.join(structural[:2])}"
-                _progress(cfg, peer=peer, ancestor=int(ancestor),
-                          remote=int(remote), tip_block_id=tip_id or None,
-                          status="failed", reason=reason)
-                _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
-                                remote=int(remote), tip_block_id=tip_id or None)
-                log.event(f"[Reorg] FAIL {peer}: tail block {seq} failed the "
-                          f"structural check ({'; '.join(structural[:2])}) - "
-                          f"own chain untouched",
-                          event="sync.branch_deep_failed", level="error",
-                          peer=peer, seq=seq, code=rc.BRANCH_PRECHECK)
-                return {"accepted": 0, "errors": [reason],
-                        "reason_code": rc.BRANCH_PRECHECK}
+            if seq <= int(ancestor) + 1:
+                try:
+                    prev = chain_handle.previous_hash(element_dir,
+                                                      int(ancestor) + 1)
+                except Exception as e:  # noqa: BLE001
+                    return {"accepted": 0,
+                            "errors": [trf("block {seq} is unreadable ({err})",
+                                           seq=seq, err=e)]}
+            else:
+                prev = block_ids.get(int(seq) - 1) or ""
+                if not prev:
+                    return {"accepted": 0,
+                            "errors": [trf("block {seq} is unreadable ({err})",
+                                           seq=seq - 1,
+                                           err="block id is missing")],
+                            "reason_code": rc.BRANCH_PRECHECK}
+            # Defence in depth on the same prechecked bytes (tail window).
+            if seq >= first:
+                structural = _tail_structure_problems(cfg, seq, prev, data)
+                if structural:
+                    reason = f"block {seq}: {'; '.join(structural[:2])}"
+                    _progress(cfg, peer=peer, ancestor=int(ancestor),
+                              remote=int(remote), tip_block_id=tip_id or None,
+                              status="failed", reason=reason)
+                    _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                                    remote=int(remote),
+                                    tip_block_id=tip_id or None)
+                    log.event(f"[Reorg] FAIL {peer}: tail block {seq} failed "
+                              f"the structural check "
+                              f"({'; '.join(structural[:2])}) - own chain "
+                              f"untouched", event="sync.branch_deep_failed",
+                              level="error", peer=peer, seq=seq,
+                              code=rc.BRANCH_PRECHECK)
+                    return {"accepted": 0, "errors": [reason],
+                            "reason_code": rc.BRANCH_PRECHECK}
             ok, why = branch_check(peer, seq, prev, data,
                                    forkid=forkid if seq > 1 else None)
             if not ok:
@@ -909,13 +946,16 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                               f"the rejoin waits", event="sync.branch_busy",
                               peer=peer, seq=seq)
                     return {"accepted": 0, "errors": [], "busy": True}
+                if _is_missing_blob(why) and bad_peer is not None:
+                    bad_peer(peer, trf("state blob not served for block {seq}",
+                                       seq=seq))
                 reason = f"block {seq}: {'; '.join(why[:2])}"
                 _progress(cfg, peer=peer, ancestor=int(ancestor),
                           remote=int(remote), tip_block_id=tip_id or None,
                           status="failed", reason=reason)
                 _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
                                 remote=int(remote), tip_block_id=tip_id or None)
-                log.event(f"[Reorg] FAIL {peer}: tail block {seq} failed the "
+                log.event(f"[Reorg] FAIL {peer}: block {seq} failed the "
                           f"deep check ({'; '.join(why[:2])}) - own chain "
                           f"untouched", event="sync.branch_deep_failed",
                           level="error", peer=peer, seq=seq,
@@ -925,19 +965,35 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                         "reason_code": rc.BRANCH_PRECHECK}
             bid = str(header.get("block_id") or prev)
             verified.append((int(seq), bid))
+            verified_work += int(block_works.get(int(seq))
+                                 or forks.block_work(header))
             done += 1
             _progress(cfg, peer=peer, ancestor=int(ancestor),
                       remote=int(remote), tip_block_id=tip_id or None,
                       status="verifying", verify_done=done,
-                      verify_total=count)
-            prev = bid
-        log.event(f"[Reorg] {peer}: tail {first}..{remote} verified "
-                  f"({len(verified)} block(s), {time.time() - started:.0f} s) - "
-                  f"rejoining", event="reorg.tail_verified", peer=peer,
-                  blocks=len(verified))
+                      verify_total=count, verified_work=verified_work,
+                      local_verified=local_verified)
+            if forks.branch_is_better(verified_work, local_verified):
+                break
+        better = forks.branch_is_better(verified_work, local_verified)
+        if better:
+            log.event(f"[Reorg] {peer}: verified {done} block(s) "
+                      f"({time.time() - started:.0f} s), work "
+                      f"{verified_work} > our verified {local_verified} - "
+                      f"branch wins", event="reorg.tail_verified", peer=peer,
+                      blocks=len(verified), verified_work=verified_work,
+                      local_verified=local_verified)
+        else:
+            log.event(f"[Reorg] {peer}: verified work {verified_work} <= "
+                      f"our verified {local_verified} over {done} block(s) - "
+                      f"kept our chain", event="sync.branch_lighter",
+                      peer=peer, blocks=done, verified_work=verified_work,
+                      local_verified=local_verified)
     finally:
         busy.set()
-    return {"ok": True, "verified_tail": verified}
+    return {"ok": True, "verified_tail": verified,
+            "verified_work": verified_work, "better": better,
+            "local_verified": int(local_verified)}
 
 
 def reorg_from_peer(peer: str, ancestor: int, remote: int, **kwargs) -> dict:
@@ -1014,73 +1070,45 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
         return {"accepted": 0,
                 "errors": [tr("the branch is not longer than the local one")]}
     local_now, _ = local_head()
-    if span > max_blocks:
-        if int(local_now) <= int(ancestor):
-            # Another pass already rolled the stub back: nothing to abandon
-            # and no branch has to be fetched or verified.
-            return {"accepted": 0, "errors": [], "reset": True,
-                    "ancestor": int(ancestor)}
-        if 0 < NEWBORN_MAX_BLOCKS and int(local_now) <= NEWBORN_MAX_BLOCKS:
-            # Our whole chain is a stub: the branch is longer only because our
-            # own blocks lost the race at the bottom. Verify its last 30
-            # blocks by DFT first, then reset and catch up optimistically.
-            tail = _verify_tail_before_reset(
-                peer, int(ancestor), int(remote), cfg=cfg, busy=busy,
-                block_max_bytes=block_max_bytes, branch_check=branch_check,
-                charge_branch=charge_branch,
-                deep_deadline_sec=deep_deadline_sec,
-                fetch_blob=fetch_blob, max_bytes=max_bytes,
-                bad_peer=bad_peer, tr=tr, trf=trf)
-            if not tail.get("ok"):
-                return tail
-            res = _reset_to_ancestor(
-                peer, int(ancestor), int(remote), cfg=cfg,
-                local=int(local_now), block_max_bytes=block_max_bytes,
-                fetch_blob=fetch_blob, bad_peer=bad_peer,
-                requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf)
-            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
-                            remote=int(remote))
-            res["verified_tail"] = tail.get("verified_tail") or []
-            return res
-        stale = head_is_stale(cfg, chain_handle,
-                              cfg.get("resync_stale_sec", RESYNC_STALE_SEC))
-        if stale and span >= RESYNC_MIN_SPAN:
-            # A long silence plus a much longer chain of our genesis: nobody
-            # follows our chain, this is a partition, not a race. Rejoin like a
-            # first sync (structurally, CP2K catches up lazily); the old blocks
-            # stay in orphan/. Its tail window must pass CP2K before the reset.
-            tail = _verify_tail_before_reset(
-                peer, int(ancestor), int(remote), cfg=cfg, busy=busy,
-                block_max_bytes=block_max_bytes, branch_check=branch_check,
-                charge_branch=charge_branch,
-                deep_deadline_sec=deep_deadline_sec,
-                fetch_blob=fetch_blob, max_bytes=max_bytes,
-                bad_peer=bad_peer, tr=tr, trf=trf)
-            if not tail.get("ok"):
-                return tail
-            res = _reset_to_ancestor(
-                peer, int(ancestor), int(remote), cfg=cfg,
-                local=int(local_now), block_max_bytes=block_max_bytes,
-                fetch_blob=fetch_blob, bad_peer=bad_peer,
-                requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf,
-                proof_blocks=RESYNC_PROOF_BLOCKS, why="stale")
-            _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
-                            remote=int(remote))
-            res["verified_tail"] = tail.get("verified_tail") or []
-            return res
-        bad_peer(peer, trf("branch {span} blocks > {max}",
-                            span=span, max=max_blocks))
-        return {"accepted": 0,
-                "errors": [trf("branch {span} blocks > {max}",
-                               span=span, max=max_blocks)],
-                "reason_code": rc.BRANCH_TOO_LONG}
-    if int(local_now) - int(ancestor) > int(max_blocks):
-        # A very old fork cannot be ranked without reading the whole local tail;
-        # the reorg window is bounded to max_blocks anyway.
-        log.event(f"[Reorg] {peer}: fork at {ancestor} is deeper than the "
-                  f"window ({max_blocks}) - ignored",
-                  event="sync.branch_too_deep", peer=peer, ancestor=ancestor)
-        return {"accepted": 0, "errors": [], "not_heavier": True}
+    if int(local_now) <= int(ancestor):
+        # Another pass already rolled the stub back: nothing to abandon and
+        # no branch has to be fetched or verified.
+        return {"accepted": 0, "errors": [], "reset": True,
+                "ancestor": int(ancestor)}
+    if span > int(max_blocks):
+        # Long branch: ONE rule for a newborn, a stale and an adult chain.
+        # There is no absolute reorg window and no unconditional reset: the
+        # branch's blocks are verified from the tip downward until its CP2K
+        # verified work beats our verified work above the common ancestor.
+        local_verified, provisional = forks.segment_work(
+            chain_handle, element_dir, int(ancestor), cfg.get("dft_status"))
+        tail = _verify_tail_before_reset(
+            peer, int(ancestor), int(remote), cfg=cfg, busy=busy,
+            block_max_bytes=block_max_bytes, branch_check=branch_check,
+            charge_branch=charge_branch, deep_deadline_sec=deep_deadline_sec,
+            fetch_blob=fetch_blob, max_bytes=max_bytes, bad_peer=bad_peer,
+            tr=tr, trf=trf, local_verified=local_verified)
+        if not tail.get("ok"):
+            return tail
+        if not tail.get("better"):
+            log.event(f"[Reorg] {peer}: branch {ancestor + 1}..{remote} did "
+                      f"not beat our verified {local_verified} "
+                      f"(+{provisional} provisional) - kept our chain",
+                      event="sync.branch_lighter", peer=peer,
+                      verified_work=tail.get("verified_work", 0),
+                      local_verified=local_verified, provisional=provisional)
+            return {"accepted": 0, "errors": [], "not_heavier": True}
+        res = _reset_to_ancestor(
+            peer, int(ancestor), int(remote), cfg=cfg,
+            local=int(local_now), block_max_bytes=block_max_bytes,
+            fetch_blob=fetch_blob, bad_peer=bad_peer,
+            requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf,
+            proof_blocks=1)
+        _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
+                        remote=int(remote))
+        res["verified_tail"] = tail.get("verified_tail") or []
+        res["verified_work"] = tail.get("verified_work", 0)
+        return res
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
@@ -1211,17 +1239,14 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                                                       ancestor + 1)
                 return str(header_at(seq - 1).get("block_id") or "")
 
-            # Order: the tail window (oldest of the 30 first), then the older
-            # blocks in random order - never a linear prefix from the ancestor.
-            tail_plan = [(int(seq), data) for seq, data in branch
-                         if int(seq) >= verify_from]
-            older_plan = [(int(seq), data) for seq, data in branch
-                          if int(seq) < verify_from]
-            if older_plan:
-                random.SystemRandom().shuffle(older_plan)
+            # Order: from the TIP DOWNWARD (remote, remote-1, ...), so the
+            # accumulator is the work of the newest blocks first; the tail
+            # window is charged before the run, older blocks one by one.
+            plan = sorted(((int(seq), data) for seq, data in branch),
+                          key=lambda item: item[0], reverse=True)
             verified_seqs = set()
             started = time.time()
-            for seq, data in tail_plan + older_plan:
+            for seq, data in plan:
                 if seq < verify_from and charge_branch is not None:
                     if not charge_branch(peer, 1, peer_units=0):
                         log.event(f"[Reorg] {peer}: branch budget exhausted "
@@ -1248,7 +1273,11 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                                        forkid=branch_id if seq > 1 else None)
                 if not ok:
                     # accept_peer_block already quarantines a proven lie; a busy
-                    # slot or a budget miss must not blame the peer.
+                    # slot or a budget miss must not blame the peer. A state
+                    # blob the peer refuses to serve IS a peer fault.
+                    if _is_missing_blob(why):
+                        bad_peer(peer, trf("state blob not served for block "
+                                           "{seq}", seq=seq))
                     if any(str(w).startswith("busy") for w in why):
                         # Our own verify slot is taken (the lazy verifier, an
                         # acceptance run): not the peer's fault and not a final

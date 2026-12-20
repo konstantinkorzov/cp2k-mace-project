@@ -26,7 +26,6 @@ sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
 
 import time  # noqa: E402
 
-from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import sync  # noqa: E402
 from dftnet.protocol.block import format_block_time  # noqa: E402
 
@@ -84,6 +83,8 @@ class Patches:
             "app_blobs": sync.blobs_mod.app_blobs,
             "drop_orphan": sync.frames.drop_orphan,
             "list_blocks": sync.chain_handle.list_blocks,
+            "read_block_bytes": sync.chain_handle.read_block_bytes,
+            "tail_structure": sync._tail_structure_problems,
         }
 
         def precheck(cfg, chain, peer, ancestor, branch, **kw):
@@ -105,7 +106,18 @@ class Patches:
             def schedule_delete(self, rel):
                 pass
 
-        sync.peer_http.fetch_block = lambda peer, seq, limit_bytes=None: p.block
+        def fetch(peer, seq, limit_bytes=None):
+            if p.block is None:
+                return None
+            return f"B{seq}".encode()
+
+        def read_block_bytes(data):
+            seq = data.decode()[1:]
+            return ({"block_id": f"b{seq}", "n_atoms": 5}, {}, [], [])
+
+        sync.peer_http.fetch_block = fetch
+        sync.chain_handle.read_block_bytes = read_block_bytes
+        sync._tail_structure_problems = lambda cfg, seq, prev, data: []
         sync.reorg.precheck_branch = precheck
         sync.chain_handle.truncate_chain = truncate
         sync.chain_handle.read_block = lambda path: (
@@ -127,10 +139,16 @@ class Patches:
         sync.blobs_mod.app_blobs = s["app_blobs"]
         sync.frames.drop_orphan = s["drop_orphan"]
         sync.chain_handle.list_blocks = s["list_blocks"]
+        sync.chain_handle.read_block_bytes = s["read_block_bytes"]
+        sync._tail_structure_problems = s["tail_structure"]
         return False
 
 
-def reorg(local, ancestor, remote, *, bad, requeued, tmp):
+def _good_branch_check(peer, seq, prev, data, *, forkid=None):
+    return True, []
+
+
+def reorg(local, ancestor, remote, *, bad, requeued, tmp, branch_check=None):
     return sync.reorg_from_peer(
         "http://peer:8000", ancestor, remote,
         cfg={"output_dir": tmp, "element": "Cu"},
@@ -141,7 +159,8 @@ def reorg(local, ancestor, remote, *, bad, requeued, tmp):
         sync_stage=lambda r: None, block_max_bytes=1 << 20,
         max_blocks=64, max_bytes=1 << 22, deadline_sec=10.0,
         tr=lambda text: text, trf=lambda text, **kw: text.format(**kw),
-        fetch_blob=lambda peer, sha, n=None: None)
+        fetch_blob=lambda peer, sha, n=None: None,
+        branch_check=branch_check or _good_branch_check)
 
 
 def main():
@@ -158,6 +177,9 @@ def main():
         check("the whole branch and the proof prefix were prechecked",
               p.precheck_calls == [(1, list(range(2, 101))), (1, [2])],
               p.precheck_calls)
+        check("the verified tip is carried to the catch-up pass",
+              res.get("verified_tail") == [(100, "b100")],
+              res.get("verified_tail"))
         check("the transactions of the stub are requeued",
               requeued == p.txs, requeued)
         check("the state blob of the stub is released",
@@ -185,16 +207,19 @@ def main():
         check("the answer is an error", not res.get("reset") and res["errors"],
               res)
 
-    print("--- 3. an adult chain is still bounded ---")
+    print("--- 3. an adult chain follows the same work rule, no fixed window ---")
     with tempfile.TemporaryDirectory() as tmp:
         bad, requeued = [], []
         with Patches() as p:
             res = reorg(100, 1, 200, bad=bad, requeued=requeued, tmp=tmp)
-        check("nothing is rolled back", p.truncated == [], p.truncated)
-        check("the branch is refused as too long",
-              res.get("reason_code") == rc.BRANCH_TOO_LONG, res)
-        check("and the peer is quarantined", len(bad) == 1, bad)
-        check("no precheck was run", p.precheck_calls == [], p.precheck_calls)
+        check("the long branch wins by verified work and is applied",
+              res.get("reset") is True and res.get("errors") == [], res)
+        check("the old chain is rolled back to the common ancestor",
+              p.truncated == [1], p.truncated)
+        check("the peer is not quarantined", bad == [], bad)
+        check("the whole branch was structurally prechecked first",
+              p.precheck_calls[0] == (1, list(range(2, 201))),
+              p.precheck_calls[:1])
 
     print("--- 4. the catch-up continues in the same pass ---")
     state = {"local": 2}
@@ -303,28 +328,28 @@ def main():
         check("the caller is told to just catch up", res.get("reset") is True,
               res)
 
-    print("--- 7. a stale chain rejoins automatically ---")
+    print("--- 7. stale and live chains follow the same work rule ---")
     old_stamp = format_block_time(int(time.time()) - 10 * 3600)
     with tempfile.TemporaryDirectory() as tmp:
         bad, requeued = [], []
         with Patches(head_created=old_stamp) as p:
             res = reorg(100, 1, 200, bad=bad, requeued=requeued, tmp=tmp)
         check("the silent node is not quarantined", bad == [], bad)
-        check("the answer is a reset", res.get("reset") is True, res)
+        check("the answer is a reset when the branch wins by work",
+              res.get("reset") is True, res)
         check("the old chain is kept in orphan/", p.truncated == [1],
               p.truncated)
-        check("the whole branch and the 8-block proof were prechecked",
-              p.precheck_calls == [(1, list(range(2, 201))),
-                                   (1, list(range(2, 10)))],
+        check("the whole branch and the proof prefix were prechecked",
+              p.precheck_calls == [(1, list(range(2, 201))), (1, [2])],
               p.precheck_calls)
         check("its transactions go back to the pool", requeued == p.txs)
     with tempfile.TemporaryDirectory() as tmp:
         bad, requeued = [], []
         with Patches(head_created=format_block_time(int(time.time()))) as p:
             res = reorg(100, 1, 200, bad=bad, requeued=requeued, tmp=tmp)
-        check("a LIVE chain is not abandoned", p.truncated == [], p.truncated)
-        check("it still gets the bounded refusal",
-              res.get("reason_code") == rc.BRANCH_TOO_LONG, res)
+        check("a LIVE chain follows the same work rule", res.get("reset")
+              is True and p.truncated == [1], (res, p.truncated))
+        check("the peer is not quarantined", bad == [], bad)
 
     print("--- 8. the staleness clock ---")
     with tempfile.TemporaryDirectory() as tmp:

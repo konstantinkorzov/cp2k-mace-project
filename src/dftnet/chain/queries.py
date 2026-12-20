@@ -70,10 +70,13 @@ def utxo_set(element_dir: str, before_seq: int | None = None) -> dict:
 def available_utxos(element_dir: str, addresses: set[str],
                     confirmations: int = DEFAULT_CONFIRMATIONS,
                     height: int | None = None,
-                    secrets: dict | None = None) -> list[dict]:
+                    secrets: dict | None = None,
+                    max_utxo_height: int | None = None) -> list[dict]:
     """Outputs available at `height` (height + confirmations <= the new block height).
 
     secrets - preimages: without them a hashlock branch is not considered available.
+    max_utxo_height - local DFT finality: only outputs created at/below this
+    height (the wallet passes its locally CP2K-verified prefix).
     """
     height = height if height is not None else next_seq(element_dir)
     out = []
@@ -83,6 +86,8 @@ def available_utxos(element_dir: str, addresses: set[str],
             continue
         need = COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         if info["height"] + need > height:
+            continue
+        if max_utxo_height is not None and int(info["height"]) > int(max_utxo_height):
             continue
         out.append({"txid": txid, "vout": vout, **info})
     return out

@@ -2,8 +2,9 @@
 
 The wallet has its own file, separate from the master's config.json and the
 worker's worker.json: where the keys and chains live, which system to open by
-default, how many confirmations a received transfer waits, and the master
-addresses to use when none are passed on the command line.
+default, how many confirmations a received transfer waits, the local DFT
+finality policy (`dft_finality`: block / warn / off), and the master addresses
+to use when none are passed on the command line.
 
 Plain JSON values (like worker.json); {"value": ..., "help": ...} is accepted
 too, so the file may carry help texts next to the values. A missing file means
@@ -23,6 +24,7 @@ DEFAULTS: dict[str, Any] = {
     "results_dir": "results",
     "element": None,
     "confirmations": 5,
+    "dft_finality": "block",
     "masters": [],
 }
 
@@ -71,6 +73,19 @@ def confirmations(cfg: dict | None = None) -> int:
         return max(0, int((cfg or load_wallet_config()).get("confirmations", 5)))
     except (TypeError, ValueError):
         return int(DEFAULTS["confirmations"])
+
+
+def dft_finality(cfg: dict | None = None) -> str:
+    """Local money finality policy: block (default), warn or off.
+
+    block - coins from blocks above the locally CP2K-verified height are
+            "confirmed, DFT not verified": not available, not spent;
+    warn  - the same split is reported, but the coins stay spendable;
+    off   - no local finality check (plain confirmation/balance view).
+    """
+    value = str((cfg or load_wallet_config()).get(
+        "dft_finality", DEFAULTS["dft_finality"]) or "").strip().lower()
+    return value if value in ("block", "warn", "off") else "block"
 
 
 def element(cfg: dict | None = None) -> str | None:

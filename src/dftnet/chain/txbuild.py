@@ -233,7 +233,8 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
                    exclude: set[tuple[str, int]] | None = None,
                    to_policy: dict | None = None,
                    secrets: dict | None = None,
-                   include: list[tuple[str, int]] | None = None
+                   include: list[tuple[str, int]] | None = None,
+                   max_utxo_height: int | None = None
                    ) -> dict | None:
     """
     Builds a transfer of `value` coins to `to_address` from the master confirmed
@@ -242,7 +243,8 @@ def build_transfer(element_dir: str, from_addresses: set[str], to_address: str,
     """
     height = height if height is not None else next_seq(element_dir)
     available = available_utxos(element_dir, from_addresses, confirmations,
-                                height, secrets)
+                                height, secrets,
+                                max_utxo_height=max_utxo_height)
     if exclude:
         # do not spend what is already locked in the mempool (otherwise we replace our own tx)
         available = [u for u in available
@@ -290,7 +292,8 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
                           exclude: set[tuple[str, int]] | None = None,
                           to_policy: dict | None = None,
                           secrets: dict | None = None,
-                          include: list[tuple[str, int]] | None = None
+                          include: list[tuple[str, int]] | None = None,
+                          max_utxo_height: int | None = None
                           ) -> dict | None:
     """Builds and signs a transfer from the wallet addresses (wallet.addresses())."""
     height = height if height is not None else next_seq(element_dir)
@@ -304,7 +307,7 @@ def build_wallet_transfer(wallet, element_dir: str, to_address: str,
                         value=value, confirmations=confirmations,
                         height=height, fee=fee, exclude=exclude,
                         to_policy=to_policy, secrets=secrets,
-                        include=include)
+                        include=include, max_utxo_height=max_utxo_height)
     if tx is None:
         return None
     sign_transaction(tx, wallet, utxo_set(element_dir), height=height,

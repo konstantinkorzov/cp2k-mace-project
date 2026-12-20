@@ -19,7 +19,10 @@
 - `webwallet.py` - what the panel calls: JSON commands `info/list/chains/
   create/send/passwd/tx/newkey`.
 - `src/wallet.json` - wallet-local settings: `results_dir`, the default
-  `element`, `confirmations` for received transfers, and `masters` used
+  `element`, `confirmations` for received transfers, `dft_finality`
+  (`block` default / `warn` / `off`: local policy over `dft_status.json`;
+  coins above the locally CP2K-verified prefix are shown as `awaiting_dft`
+  and, under `block`, are neither credited nor spent), and `masters` used
   when none are passed. The panel and `webwallet.py` read it on every
   call; command-line flags override the file.
 - `money.py` - money as integers: parsing and display of "1 DFT = 1 000 000 base units".

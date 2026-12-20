@@ -233,12 +233,12 @@ def main():
         check("all 39 branch blocks are stored", stored == list(range(2, 41)),
               stored[:5])
         check("the deep pass stops as soon as verified work beats ours",
-              seqs == [11], seqs)
-        check("the first checked block chains to branch block 10",
-              calls[0][1] == branch_id(10), calls[0])
-        check("the checked block 11 is marked verified",
-              status.is_verified(11, branch_id(11)) is True)
-        for seq in (12, 20, 40):
+              seqs == [40], seqs)
+        check("the first checked block is the tip, chained to branch block 39",
+              calls[0][1] == branch_id(39), calls[0])
+        check("the checked block 40 is marked verified",
+              status.is_verified(40, branch_id(40)) is True)
+        for seq in (11, 20, 39):
             check(f"unchecked tail block {seq} stays unverified for lazy checks",
                   status.is_verified(seq, branch_id(seq)) is False,
                   status.get(seq))
@@ -263,14 +263,14 @@ def main():
                 verifier._inflight.discard(seq)
                 status.mark(seq, blocks[seq - 1]["block_id"], True)
         check("the lazy verifier continues with the rest of the tail "
-              "(newest first)", picked == [40, 39, 38, 37], picked)
+              "(newest first)", picked == [39, 38, 37, 36], picked)
         for seq in range(12, 41):
             status.mark(seq, branch_id(seq), True, source="http://peer:8000")
         picked = verifier._claim(blocks)
         check("only after the tail window does it pick older blocks at random",
-              2 <= picked <= 10, picked)
+              2 <= picked <= 11, picked)
 
-    print("--- 1b. N < 30: switch after block N+1 is verified ---")
+    print("--- 1b. N < 30: tip downward until verified work beats ours ---")
     with tempfile.TemporaryDirectory() as tmp:
         status = DftStatus(tmp)
         for s in range(1, 4):
@@ -285,21 +285,22 @@ def main():
             res, stored = run_reorg(
                 env, local=3, ancestor=1, remote=23,
                 branch_check=check_equal, status=status)
-        # N = 3 active blocks; local verified work above ancestor = 2 * 125.
-        # Blocks 2 and 3 only tie, block 4 (N+1) makes 375 > 250 -> switch.
+        # Local verified work above ancestor = 2 * 125 = 250. Tip-down:
+        # 23 gives 125 (not enough), 22 gives 250 (tie, kept ours), 21
+        # gives 375 > 250 -> switch.
         check("the branch is applied", res.get("accepted") == 22, res)
-        check("CP2K checked blocks 2, 3 and 4 (N+1) before the switch",
-              calls == [2, 3, 4], calls)
-        for seq in (2, 3, 4):
+        check("CP2K checked the tip downward 23, 22, 21 before the switch",
+              calls == [23, 22, 21], calls)
+        for seq in (21, 22, 23):
             check(f"block {seq} is marked verified",
                   status.is_verified(seq, branch_id(seq)) is True)
-        for seq in (5, 12, 23):
+        for seq in (2, 12, 20):
             check(f"tail remainder block {seq} waits for the lazy verifier",
                   status.is_verified(seq, branch_id(seq)) is False)
         check("all branch blocks are stored", stored == list(range(2, 24)),
               stored[:3])
 
-    print("--- 1c. N > 30: tail 30 first, then random older until work > ours ---")
+    print("--- 1c. N > 30: tip downward through tail and older until work > ours")
     with tempfile.TemporaryDirectory() as tmp:
         status = DftStatus(tmp)
         for s in range(1, 41):
@@ -314,21 +315,17 @@ def main():
             res, _stored = run_reorg(
                 env, local=40, ancestor=1, remote=64,
                 branch_check=check_big, status=status)
-        # Local verified work above ancestor = 39 * 125 = 4875. Tail 30 blocks
-        # (35..64) give 3750; 10 more random older blocks make 5000 > 4875.
+        # Local verified work above ancestor = 39 * 125 = 4875. Descending
+        # from 64: 39 blocks 64..26 give 4875 (tie), block 25 makes 5000.
         check("the branch is applied early", res.get("accepted") == 63, res)
-        check("the tail window 35..64 is checked first, in ascending order",
-              calls[:30] == list(range(35, 65)), calls[:32])
-        rest = calls[30:]
-        check("then older blocks are checked randomly until work beats ours",
-              len(rest) == 10 and len(set(rest)) == 10
-              and all(2 <= seq <= 34 for seq in rest), rest)
+        check("blocks are checked from the tip downward",
+              calls == list(range(64, 24, -1)), calls[:5])
         check("exactly 40 blocks were verified before the switch",
               len(calls) == 40, len(calls))
         for seq in calls:
             check(f"block {seq} is marked verified",
                   status.is_verified(seq, branch_id(seq)) is True)
-        unchecked = [s for s in range(2, 35) if s not in rest]
+        unchecked = [s for s in range(2, 25) if s not in calls]
         check("23 older blocks remain for the lazy verifier", len(unchecked) == 23,
               len(unchecked))
         for seq in unchecked[:3]:
@@ -343,7 +340,7 @@ def main():
             parallel=lambda: 1)
         picked = verifier._claim(blocks)
         check("the lazy verifier keeps checking the remaining older blocks",
-              picked is not None and 2 <= picked <= 34
+              picked is not None and 2 <= picked <= 24
               and not status.is_verified(picked, branch_id(picked)), picked)
 
     print("--- 2. the lazy verifier takes the tail window first ---")
@@ -373,14 +370,14 @@ def main():
         for s in range(1, 11):
             status.mark(s, local_id(s), True, source="local")
         # Local verified work above ancestor = 9 * 125 = 1125; branch blocks
-        # are also 125, so 10 blocks are needed to beat it. A liar at block 15
+        # are also 125, so 10 blocks (40..31) are needed. A liar at block 35
         # is hit before the threshold.
         with Env(tmp, 10, status, local_n=5, branch_n=5) as env:
             calls = []
 
             def liar(peer, seq, prev, data, *, forkid=None):
                 calls.append(seq)
-                if seq == 15:
+                if seq == 35:
                     return False, ["DFT check: energy differs"]
                 return True, []
 
@@ -388,7 +385,7 @@ def main():
                 env, local=10, ancestor=1, remote=40,
                 branch_check=liar, status=status)
         check("the checked prefix was verified before any write",
-              calls == [11, 12, 13, 14, 15], calls)
+              calls == [40, 39, 38, 37, 36, 35], calls)
         check("the active chain is not truncated",
               env.chain.truncated == [], env.chain.truncated)
         check("no branch block is stored", stored == [], stored)
@@ -416,7 +413,7 @@ def main():
                 env, local=10, ancestor=1, remote=40,
                 branch_check=late_liar, status=status)
         check("the early switch did not wait for block 30",
-              calls == [11] and res.get("accepted") == 39, (calls, res))
+              calls == [40] and res.get("accepted") == 39, (calls, res))
         check("block 30 stays unverified for the lazy verifier",
               status.is_verified(30, branch_id(30)) is False)
         check("the old verified branch is saved for rollback",
@@ -424,7 +421,7 @@ def main():
                   {"output_dir": tmp, "dft_status": status},
                   env.chain) is True)
 
-    print("--- 4. a long rejoin verifies its last 30 before the reset ---")
+    print("--- 4. a long rejoin verifies from the tip until work beats ours ---")
     with tempfile.TemporaryDirectory() as tmp:
         status = DftStatus(tmp)
         for s in range(1, 4):
@@ -443,12 +440,13 @@ def main():
               res.get("reset") is True, res)
         check("the old stub is rolled back to the ancestor",
               env.chain.truncated == [1], env.chain.truncated)
-        check("CP2K checked only the last 30 blocks of the long branch",
-              [seq for seq, _p in calls] == list(range(71, 101)),
+        # Local verified work = 2 * 2^3 = 16; the branch tip (5^3 = 125)
+        # already beats it, so one block is verified before the switch.
+        check("CP2K checked the tip first and stopped at the threshold",
+              [seq for seq, _p in calls] == [100],
               [seq for seq, _p in calls][:5])
-        check("the verified tail is carried to the catch-up pass",
-              res.get("verified_tail")
-              == [(seq, branch_id(seq)) for seq in range(71, 101)],
+        check("the verified tip is carried to the catch-up pass",
+              res.get("verified_tail") == [(100, branch_id(100))],
               res.get("verified_tail", [])[:3])
 
     print("--- 5. a fake long branch cannot reset the chain ---")

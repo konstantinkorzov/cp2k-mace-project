@@ -22,6 +22,7 @@ import sys
 import requests
 
 from .. import chain
+from ..chain import finality
 from ..core import money
 from ..core.paths import project_root
 from . import file as wallet_file
@@ -255,9 +256,37 @@ def collect(root: str, name: str, password: str, confirmations: int,
         warnings.extend(index_warnings)
     else:
         index = {}
+    finality_policy = wallet_settings.dft_finality()
+    fin_info = {"policy": finality_policy, "status_file": False,
+                "head": tip, "final_height": 0,
+                "unverified_ahead": max(0, tip)}
+    if os.path.isdir(chain_dir):
+        try:
+            fin_info = finality.finality_info(element_dir, chain_dir,
+                                              policy=finality_policy)
+        except Exception as e:  # noqa: BLE001
+            warnings.append({"what": "dft_finality",
+                             "error": f"{type(e).__name__}: {e}"})
+    if (finality_policy != "off" and fin_info.get("unverified_ahead")
+            and os.path.isdir(chain_dir)):
+        warnings.append({
+            "what": "dft_finality",
+            "policy": finality_policy,
+            "final_height": fin_info.get("final_height"),
+            "head": fin_info.get("head"),
+            "unverified_ahead": fin_info.get("unverified_ahead"),
+            "message": ("coins from blocks above the locally CP2K-verified "
+                        "height are not final on this node"),
+        })
     if addresses and os.path.isdir(chain_dir):
         try:
-            balances = chain.balances(chain_dir, addresses, confirmations)
+            if finality_policy == "off":
+                balances = chain.balances(chain_dir, addresses, confirmations)
+            else:
+                balances = finality.balances_final(
+                    element_dir, chain_dir, addresses, confirmations,
+                    final_height=fin_info.get("final_height"),
+                    enforce=(finality_policy == "block"))
         except Exception as e:  # noqa: BLE001
             balances = {}
             warnings.append({"what": "balances",
@@ -272,10 +301,14 @@ def collect(root: str, name: str, password: str, confirmations: int,
         # unconfirmed on top
         txs = _mempool_rows(mempool, index, addresses) + txs
 
-    totals = {"available": 0.0, "pending": 0.0, "total": 0.0}
+    totals = {"available": 0.0, "pending": 0.0, "awaiting_dft": 0.0,
+              "total": 0.0}
     for b in balances.values():
         for key in totals:
             totals[key] += int(b.get(key) or 0)
+    if finality_policy != "block":
+        # warn/off: awaiting_dft is a subset of available, not a separate part
+        totals["total"] = totals["available"] + totals["pending"]
 
     # The mempool locks spent outputs and adds future inflows.
     locked = sum(t["sent"] for t in txs if t.get("mempool"))
@@ -283,7 +316,9 @@ def collect(root: str, name: str, password: str, confirmations: int,
     if locked or incoming:
         totals["available"] = max(0.0, totals["available"] - locked)
         totals["pending"] += incoming
-        totals["total"] = totals["available"] + totals["pending"]
+        totals["total"] = (totals["available"] + totals["pending"]
+                           + (totals["awaiting_dft"]
+                              if finality_policy == "block" else 0))
 
     return {"ok": True, "root": root, "element": element, "height": tip,
             "confirmations": int(confirmations),
@@ -299,6 +334,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
             "masters": _masters_info(masters, element),
             "mempool_count": len(mempool),
             "sync": sync_report,
+            "dft_finality": fin_info,
             "warnings": _unique_warnings(warnings)}
 
 
@@ -390,17 +426,28 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         if len(raw) != 32:
             return {"ok": False, "error": "preimage must be 32 bytes of hex"}
         secrets = {chain.htlc_hash(raw): str(preimage).strip().lower()}
+    finality_policy = wallet_settings.dft_finality()
+    max_utxo_height = None
+    fin_info = None
+    if finality_policy != "off":
+        fin_info = finality.finality_info(element_dir, chain_dir,
+                                          policy=finality_policy)
+        if finality_policy == "block":
+            max_utxo_height = int(fin_info["final_height"])
     tx = chain.build_wallet_transfer(wallet, chain_dir, to or "", amount,
                                      fee=fee, confirmations=confirmations,
                                      exclude=locked_utxos(
                                          masters, element, chain_dir,
                                          _mempool_cache(root)),
                                      to_policy=policy, secrets=secrets,
-                                     include=spend)
+                                     include=spend,
+                                     max_utxo_height=max_utxo_height)
     if tx is None:
         return {"ok": False,
                 "error": "not enough confirmed funds (part may be locked by "
-                         "unconfirmed transactions)"}
+                         "unconfirmed transactions" +
+                         (", or awaiting local CP2K verification"
+                          if finality_policy == "block" else "") + ")"}
 
     accepted_by = []
     attempts = []
@@ -419,10 +466,13 @@ def send(root: str, name: str, password: str, to: str, amount: int, fee: int,
         except Exception as e:  # noqa: BLE001
             attempts.append({"url": url, "error": str(e)})
 
-    return {"ok": bool(accepted_by), "txid": tx["txid"], "tx": tx,
-            "accepted_by": accepted_by, "attempts": attempts,
-            "element": element, "wallet": wallet.name,
-            "from": sorted(wallet.addresses())}
+    answer = {"ok": bool(accepted_by), "txid": tx["txid"], "tx": tx,
+              "accepted_by": accepted_by, "attempts": attempts,
+              "element": element, "wallet": wallet.name,
+              "from": sorted(wallet.addresses())}
+    if fin_info is not None:
+        answer["dft_finality"] = fin_info
+    return answer
 
 
 def change_password(root: str, name: str, old: str, new: str) -> dict:

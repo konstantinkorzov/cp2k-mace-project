@@ -80,6 +80,7 @@ class LazyVerifier:
         self._next_try: dict[int, float] = {}
         self._random_tried: set[int] = set()
         self._transient_tries: dict[int, int] = {}
+        self._blob_branch_tries: dict[str, int] = {}
         self._last_recover = 0.0
         self._logged_limit = 0
         self._blocks: list[dict] | None = None
@@ -228,6 +229,7 @@ class LazyVerifier:
         peers = list(self.peers() or [])
         random.SystemRandom().shuffle(peers)
         candidates = peers or ["local"]
+        blob_peers: list[str] = []
         try:
             with open(block["path"], "rb") as f:
                 data = f.read()
@@ -257,9 +259,14 @@ class LazyVerifier:
                 if ok:
                     source = peer
                     break
-                if not any(w.startswith("peer did not give blob")
-                           for w in why):
-                    break
+                if any(w.startswith("peer did not give blob")
+                       for w in why):
+                    # Try another peer first; if nobody serves the blob it is
+                    # a fault of the peers of this branch, not of the block.
+                    if peer != "local":
+                        blob_peers.append(peer)
+                    continue
+                break
         if ok:
             with self._state_lock:
                 self._transient_tries.pop(seq, None)
@@ -278,6 +285,11 @@ class LazyVerifier:
             log.event(f"[Verify] block {seq}: no free CP2K slot ({text}), "
                       f"retry in {self.BUSY_RETRY_SEC} s",
                       event="verify.busy", level="debug", seq=seq)
+            return
+        if self._is_blob_missing(why):
+            tip = blocks[-1] if blocks else block
+            branch_key = str(tip.get("block_id") or tip.get("seq") or "")
+            self._branch_blob_fault(seq, block, why, blob_peers, branch_key)
             return
         with self._state_lock:
             self._next_try[seq] = time.time() + self.backoff_sec
@@ -309,6 +321,58 @@ class LazyVerifier:
         """Was the block merely not tried because every CP2K slot was taken?"""
         text = " | ".join(str(w) for w in why or []).lower()
         return "busy" in text
+
+    @staticmethod
+    def _is_blob_missing(why) -> bool:
+        """Did every peer refuse to serve the state blob of this block?"""
+        text = " | ".join(str(w) for w in why or [])
+        return "peer did not give blob" in text
+
+    def _branch_blob_fault(self, seq: int, block: dict, why,
+                           blob_peers: list[str],
+                           branch_key: str | None = None) -> None:
+        """A state blob the peers will not serve: a PEER fault, counted by BRANCH.
+
+        The unverified window of one branch can be huge, so per-seq counters
+        never reach a verdict (an attacker withholds the blob of random old
+        blocks and the walk never tries one seq 12 times). Here the refusal is
+        charged to the branch (its tip id): the peers that withheld the blob
+        are quarantined through the wiring's `bad_peer` (a deadline), the
+        status records the failure, and after MAX_TRANSIENT_TRIES branch faults
+        the unverified tail is rolled back / the saved old branch restored.
+        """
+        text = "; ".join(str(w) for w in why)[:300]
+        try:
+            wiring = self.wiring()
+        except Exception:  # noqa: BLE001 - a broken wiring is not a verdict
+            wiring = None
+        bad = getattr(wiring, "bad_peer", None) if wiring is not None else None
+        if callable(bad):
+            for peer in blob_peers or []:
+                try:
+                    bad(peer, f"state blob not served for block {seq}")
+                except Exception as e:  # noqa: BLE001
+                    log.event(f"[Verify] ! bad_peer({peer}): {e}",
+                              event="verify.quarantine_failed", level="warn")
+        key = str(branch_key or block.get("block_id") or block.get("seq") or "")
+        tries_map = getattr(self, "_blob_branch_tries", None)
+        if tries_map is None:
+            tries_map = {}
+            self._blob_branch_tries = tries_map
+        with self._state_lock:
+            self._next_try[seq] = time.time() + self.backoff_sec
+            tries = int(tries_map.get(key, 0)) + 1
+            tries_map[key] = tries
+            self._random_tried.discard(int(seq))
+        if self.status is not None:
+            self.status.mark(seq, block.get("block_id"), False, source=None,
+                             reason=text)
+        log.event(f"[Verify] block {seq}: state blob not served ({text}) - "
+                  f"peer fault {tries}/{self.MAX_TRANSIENT_TRIES} for branch",
+                  event="verify.blob_missing", level="warn", seq=seq,
+                  branch_tries=tries, reason=text)
+        if tries >= self.MAX_TRANSIENT_TRIES:
+            self._recover(seq, f"{text} (branch blob faults {tries})")
 
     @staticmethod
     def _proven_lie(why) -> bool:
@@ -360,6 +424,8 @@ class LazyVerifier:
                         self._transient_tries.clear()
                         self._next_try.clear()
                         self._random_tried.clear()
+                        if hasattr(self, "_blob_branch_tries"):
+                            self._blob_branch_tries.clear()
                         self._blocks = None
                     log.event(f"[Verify] block {failed_seq} is not reproducible "
                               f"({text}): the new branch is discarded, the "
@@ -444,6 +510,8 @@ class LazyVerifier:
             with self._state_lock:
                 self._last_recover = now
                 self._transient_tries.pop(int(failed_seq), None)
+                if hasattr(self, "_blob_branch_tries"):
+                    self._blob_branch_tries.clear()
                 self._blocks = None          # the list just changed
             log.event(f"[Verify] block {failed_seq} is not reproducible ({text}): "
                       f"dropped {len(removed)} unverified block(s), head back to "

@@ -8,8 +8,21 @@ so the panel (web.py) can reuse the same data helpers without the CLI text.
 import os
 
 from .. import chain
+from ..chain import finality
 from ..core import money
+from . import settings as wallet_settings
 from .scan import _address_map, _output_value, _totals, _transactions
+
+
+def _balances(element_dir: str, addresses: set[str], confirmations: int) -> dict:
+    """Balances under the wallet's local DFT finality policy."""
+    policy = wallet_settings.dft_finality()
+    if policy == "off":
+        return chain.balances(element_dir, addresses, confirmations)
+    info = finality.finality_info(element_dir, element_dir, policy=policy)
+    return finality.balances_final(
+        element_dir, element_dir, addresses, confirmations,
+        final_height=info["final_height"], enforce=(policy == "block"))
 
 
 def show(wallet, element_dir: str, confirmations: int,
@@ -28,13 +41,15 @@ def show(wallet, element_dir: str, confirmations: int,
     for k in keys:
         print(f"  {k['address']}  (created {k['created_at']})")
 
-    bal = chain.balances(element_dir, addrs, confirmations)
+    bal = _balances(element_dir, addrs, confirmations)
     print("\nBalances:")
     if not bal:
         print("  (empty)")
     for a, b in bal.items():
+        extra = (f"  awaiting_dft {b['awaiting_dft']:>8.2f}"
+                 if b.get("awaiting_dft") else "")
         print(f"  {a[:16]}...  available {b['available']:>10.2f}  "
-              f"pending {b['pending']:>8.2f}  total {b['total']:>10.2f}")
+              f"pending {b['pending']:>8.2f}  total {b['total']:>10.2f}{extra}")
 
     print("\nTransactions:")
     rows = _transactions(element_dir, addrs)
@@ -58,33 +73,49 @@ def show_info(wallet, element: str, element_dir: str, confirmations: int) -> int
     print(f"  chain    : {element} (results/{element})")
     print(f"  height   : {max(0, chain.next_seq(element_dir) - 1)}")
     print(f"  addresses: {len(wallet.keys())}")
+    extra = (f"  awaiting_dft: {money.fmt(totals['awaiting_dft'])}"
+             if totals.get("awaiting_dft") else "")
     print(f"  available: {money.fmt(totals['available'])} {money.TICKER}"
           f"  pending: {money.fmt(totals['pending'])}"
-          f"  total: {money.fmt(totals['total'])}")
+          f"  total: {money.fmt(totals['total'])}{extra}")
     return 0
 
 
 def show_balance(wallet, element_dir: str, confirmations: int) -> int:
     totals = _totals(element_dir, wallet.addresses(), confirmations)
+    extra = (f" awaiting_dft={money.fmt(totals['awaiting_dft'])}"
+             if totals.get("awaiting_dft") else "")
     print(f"available={money.fmt(totals['available'])} "
           f"pending={money.fmt(totals['pending'])} "
-          f"total={money.fmt(totals['total'])} {money.TICKER}")
+          f"total={money.fmt(totals['total'])} {money.TICKER}{extra}")
     return 0
 
 
 def show_unspent(wallet, element_dir: str, confirmations: int) -> int:
     """Wallet outputs: how many confirmations and whether they are spendable now."""
     next_height = chain.next_seq(element_dir)
+    policy = wallet_settings.dft_finality()
+    final_h = None
+    if policy != "off":
+        final_h = finality.finality_info(element_dir, element_dir,
+                                         policy=policy)["final_height"]
     rows = []
     for (txid, vout), info in sorted(chain.utxo_set(element_dir).items()):
         if info["address"] not in wallet.addresses():
             continue
         need = chain.COINBASE_MATURITY if info.get("coinbase") else max(0, confirmations)
         ready = info["height"] + need <= next_height
+        dft_ok = final_h is None or int(info["height"]) <= int(final_h)
+        if not ready:
+            state = "waiting for confirmations"
+        elif dft_ok or policy == "warn":
+            state = "spendable"
+        else:
+            state = "confirmed, DFT not verified"
         rows.append(f"  {txid[:16]}...:{vout:<3} {money.fmt(info['value']):>14}  "
                     f"conf {max(0, next_height - 1 - info['height']):>3}  "
                     f"{info['address'][:16]}...  "
-                    + ("spendable" if ready else "waiting for confirmations")
+                    + state
                     + ("  coinbase" if info.get("coinbase") else ""))
     if not rows:
         print("  (no unspent outputs)")
@@ -144,11 +175,13 @@ def show_address(wallet, element_dir: str, address: str, confirmations: int) -> 
         print(f"  ours: key #{key['id']} (created {key['created_at']})")
     else:
         print("  ours: no (foreign address - chain balance only)")
-    bal = chain.balances(element_dir, {address}, confirmations).get(address)
+    bal = _balances(element_dir, {address}, confirmations).get(address)
     if bal:
+        extra = (f", awaiting_dft {money.fmt(bal['awaiting_dft'])}"
+                 if bal.get("awaiting_dft") else "")
         print(f"  available {money.fmt(bal['available'])}, "
               f"pending {money.fmt(bal['pending'])}, "
-              f"total {money.fmt(bal['total'])} {money.TICKER}")
+              f"total {money.fmt(bal['total'])}{extra} {money.TICKER}")
     else:
         print("  balance: empty")
     return 0

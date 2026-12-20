@@ -11,6 +11,8 @@ import os
 from typing import NamedTuple
 
 from .. import chain
+from ..chain import finality
+from . import settings as wallet_settings
 
 _scan_cache: dict[str, tuple] = {}
 
@@ -127,8 +129,20 @@ def _output_value(element_dir: str, txid: str, vout: int) -> int:
 
 
 def _totals(element_dir: str, addresses: set[str], confirmations: int) -> dict:
-    totals = {"available": 0, "pending": 0, "total": 0}
-    for b in chain.balances(element_dir, addresses, confirmations).values():
+    policy = wallet_settings.dft_finality()
+    if policy == "off":
+        bal = chain.balances(element_dir, addresses, confirmations).values()
+        totals = {"available": 0, "pending": 0, "total": 0}
+        for b in bal:
+            for k in totals:
+                totals[k] += int(b.get(k) or 0)
+        return totals
+    info = finality.finality_info(element_dir, element_dir, policy=policy)
+    bal = finality.balances_final(
+        element_dir, element_dir, addresses, confirmations,
+        final_height=info["final_height"], enforce=(policy == "block")).values()
+    totals = {"available": 0, "pending": 0, "awaiting_dft": 0, "total": 0}
+    for b in bal:
         for k in totals:
             totals[k] += int(b.get(k) or 0)
     return totals
