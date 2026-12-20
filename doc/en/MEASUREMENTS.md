@@ -509,3 +509,271 @@ no `Density non-zero on the edges of the unit cell` warning:
   seed sweeps for these systems and a vacuum-convergence check at cell + 2 A
   remain the next physics validation steps.
 
+
+
+### 18. Re-check of the Cu4 compact 3D SCF blocker at eps_scf = 1e-5
+(2026-12-19, CP2K 2024.3, cp2k-mace-cpu-312, 6 OMP)
+
+The old non-convergence note for compact Cu4 3D was at the `eps_scf = 1e-6`
+floor before the ladder. On the v31 production profile (`eps_scf = 1e-5`,
+OT DIIS + FULL_SINGLE_INVERSE, geom v8, nonce 12, dim 3, diameter 3.64 A,
+12 A cell) the baseline converged in **59 steps / 374 s** (6 OMP, ~6 s/step),
+last residual **8.58e-6**, E = **-192.16930705 Ha**, S**2 = 0, integrated spin
+0. The `_StallWatch` guard (the same one as in
+`template_compute.compute_with_runner`) did not fire on this trajectory:
+`conv` improved by more than 2% per step until the end. The 0.45 * 2700 =
+1215 s baseline phase of the production deadline covers 374 s with a wide
+margin; the ladder never reaches the fallback rungs.
+
+Conclusion: no consensus/profile change is needed for this class; the old TODO
+SCF-robustness item is closed for compact Cu4 3D. Still to do: run the full
+12-case canary at the 2700 s production deadline and check Cu5/multiplicity
+variants if any seed still fails.
+
+
+### 19. 2D/3D seed sweep Fe3/Al2O3 n=10/Fe2O3 n=10 and vacuum check (2026-12-19)
+
+**Structural sweep (no CP2K), 24 nonces x 2 dims per system.**
+All 144 draws passed: correct composition, one connected component (with v8
+chemistry), 2D strictly planar (`max|z| = 0`), effective vacuum
+`(cell - diameter)/2 >= 4.00 A`. Cells and spread:
+
+| system | dim | ok | cell med (min..max), A | pad min..max, A | zspan min..max, A | nearest neighbour, A |
+|---|---|---|---|---|---|---|
+| Fe3 | 2 | 24/24 | 12.0 (12.0..13.5) | 4.01..4.51 | 0 | 2.31..3.12 |
+| Fe3 | 3 | 24/24 | 12.0 (12.0..13.0) | 4.04..4.55 | 0.64..3.98 | 2.26..2.87 |
+| Al2O3 n=10 | 2 | 24/24 | 14.5 (14.0..15.5) | 4.00..4.24 | 0 | 1.63..1.64 |
+| Al2O3 n=10 | 3 | 24/24 | 13.5 (13.0..14.5) | 4.00..4.25 | 2.32..4.88 | 1.60..1.94 |
+| Fe2O3 n=10 | 2 | 24/24 | 14.5 (14.5..15.5) | 4.01..4.25 | 0 | 1.72..1.75 |
+| Fe2O3 n=10 | 3 | 24/24 | 13.5 (13.0..14.5) | 4.01..4.24 | 2.48..5.39 | 1.70..1.85 |
+
+Note: Fe3 dim=2 has `can_draw=True`; Al2O3/Fe2O3 n=10 dim=2 gave a connected 2D
+shape for all 24 seeds (unlike Al2O3 n=5, which is refused in 2D). Al2O3 n=10
+dim=2 generation is the most expensive (~2.3 s/seed), the rest are fractions of
+a second.
+
+**Vacuum check (dim3, nonce 8, production profile, final WFNs of the closed
+dim3 runs, 6 OMP).** Cell formula vs cell +2 A (same geometry, restarted from
+the final WFN):
+
+| system | cell, A | E(cell), Ha | E(cell+2), Ha | dE, meV | cell+2 convergence |
+|---|---|---|---|---|---|
+| Al2O3 n=10 | 13.0 -> 15.0 | -104.207820205 | -104.207595973 | +6.1 | 5 steps, converged |
+| Fe3 | 13.0 -> 15.0 | -370.255680034 | -370.2548584 | +22.4 | residual ~1.2e-5, energy stable ~0.03 meV |
+| Fe2O3 n=10 | 13.5 -> 15.5 | -589.923099992 | -589.9243006 | -32.7 | residual ~1.1e-5, energy stable ~0.03 meV |
+
+Al2O3 at +2 A is within ~6 meV. For Fe3 and Fe2O3 the 22-33 meV difference is
+much larger; it may combine a vacuum/grid correction with landing on a
+different SCF stationary solution (starting from a WFN in another cell).
+Still to do: restart from the cell+2 WFN back in the original cell (check
+whether E returns), a cell+4 A check and, for completeness, the 2D vacuum check
+at nonce 8; only then decide whether `box_padding=4 A` is enough for these
+systems.
+
+
+**Fe3/Fe2O3 follow-up (2026-12-19).**
+- Back-restart of `WFN(cell+2)` into the default cell: Fe3 converged to
+  `E = -370.25568216 Ha` (original `-370.25568003`, difference 0.06 meV),
+  Fe2O3 to `E = -589.92310590 Ha` (original `-589.92309999`, 0.16 meV). The
+  table difference above is therefore a cell/grid dependence of the energy,
+  not a different SCF stationary solution.
+- `cell + 4 A` (energy of the same converged WFN in the larger cell, 1 SCF
+  step; the +2 runs show re-optimisation changes it by <0.2 meV): Fe3
+  `-370.25492468 Ha` (+20.6 meV vs the formula cell), Fe2O3 `-589.92433652 Ha`
+  (-33.6 meV), Al2O3 `-104.20769083 Ha` (+3.5 meV). The sign and order match
+  the +2 A results (Fe3 +22.4, Fe2O3 -32.7, Al2O3 +6.1 meV).
+- Conclusion: at `box_padding = 4 A` the total energy of Fe3/Fe2O3 is offset
+  by ~20-34 meV from the larger cell (Al2O3 ~3.5-6 meV), which is already at
+  the 0.02 eV comparison tolerance; padding 4 A cannot be considered vacuum-
+  converged for the Fe systems. The 2D CP2K vacuum check for these systems has
+  not been run yet.
+
+
+### 20. Cell/vacuum effect on forces and HOMO-LUMO gap (2026-12-19)
+
+v31 deterministic gap pass (`DIAGONALIZATION`, `ADDED_MOS=8`, from the final
+default WFN) and forces after one SCF step from the same state at the formula
+cell (pad 4 A), `cell+2 A` (pad 5 A) and `cell+4 A` (pad 6 A), dim3 nonce 8:
+
+| system | gap(cell), eV | gap(+2), eV | d gap, meV | max abs(dF), eV/A: cell->+2 / +2->+4 |
+|---|---|---|---|---|
+| Fe3 | 0.3111 | 0.3108 | -0.31 | 0.727 / 0.232 |
+| Al2O3 n=10 | 0.0668 | 0.0670 | +0.16 | 0.208 / 0.111 |
+| Fe2O3 n=10 | 0.2029 | 0.2039 | +1.03 | 0.334 / 0.169 |
+
+- The gap is robust to vacuum: the +2 A change is <= 1 meV.
+- Forces depend noticeably on the cell: pad4 -> pad5 already changes components
+  by up to 0.2-0.7 eV/A; pad5 -> pad6 by another 0.11-0.23 eV/A (+2/+4 forces
+  for Fe came from a WFN not fully converged to 1e-5, but Al2O3 +2 was
+  converged). This cannot be ignored for training MACE on forces.
+- **Note:** the v31 deterministic gap for Al2O3 n=10 and Fe2O3 n=10
+  (0.0668 and 0.2029 eV) differs strongly from the old section 16 values
+  (0.173 and 0.429 eV), which were obtained with the old OT MO_CUBES /
+  parse_homo_lumo before v31. Literature comparison and dataset labels must use
+  the v31 values.
+- Limitation: the +2/+4 forces for Fe3/Fe2O3 were taken after one SCF step
+  from a WFN not fully converged to 1e-5; before any consensus change the same
+  measurement must be repeated from fully converged WFNs in each cell.
+
+**Updated (2026-12-20):** fully converged WFNs and the vacuum/grid separation are in section 21: the main contribution is the CUTOFF 400 Ry grid; at CUTOFF >= 600 the cell dependence drops to 1-6 meV / 0.03-0.07 eV/A rms.
+
+
+### 21. Vacuum vs grid: fully converged WFNs, CUTOFF 400/600/800, 2D (2026-12-20)
+
+Follow-up to section 20. Every 3D run was repeated from fully converged WFNs:
+SCF with `EPS_SCF 1e-5` (FULL_ALL rung first, then the production profile OT DIIS
++ FULL_SINGLE_INVERSE; the polish converges in 1 step, residual < 1e-5), forces
+from the final production-profile run, gap from the v31 deterministic pass. The
+geometries are the same 3D nonce 8 (section 16); `box_padding` 4/5/6 A gives
+cell, cell+2, cell+4 by the profile formula. 6 OMP; some runs shared the 6 cores,
+so step times are approximate. dE and dgap in meV, dF in eV/A (max component / rms).
+
+**A. Cell pad 4/5/6 at CUTOFF 400, fully converged WFNs** (dE to pad4):
+
+| system | pad4 E (Ha), gap eV | pad5 E, gap | pad6 E, gap | dE(p5), dE(p6) | p4->p5 max/rms | p5->p6 max/rms |
+|---|---|---|---|---|---|---|
+| Fe3 | -370.2556808405, 0.311104 | -370.2549137653, 0.313284 | -370.2549375230, 0.311442 | +20.87, +20.23 | 0.720 / 0.368 | 0.244 / 0.115 |
+| Al2O3 n=10 | -104.2078203236, 0.066818 | -104.2075960118, 0.066955 | -104.2076919285, 0.067071 | +6.10, +3.49 | 0.208 / 0.092 | 0.112 / 0.044 |
+| Fe2O3 n=10 | -589.9231013322, 0.202888 | -589.9243224695, 0.200904 | -589.9243596438, 0.202124 | -33.23, -34.24 | 0.339 / 0.149 | 0.169 / 0.055 |
+
+The fully converged forces confirm the section 20 picture (the pad5/pad6 numbers
+there were preliminary): at CUTOFF 400, growing the cell by 2 A changes the
+energy by 6-33 meV and forces by 0.21-0.72 eV/A (max) / 0.09-0.37 (rms).
+
+**B. CUTOFF 400/600/800 at pad4** (dE to 400):
+
+| system | 600 E (Ha), dE, gap | 800 E (Ha), dE, gap | 400->600 max/rms | 600->800 max/rms, dE |
+|---|---|---|---|---|
+| Fe3 | -370.2546861021, +27.07, 0.310293 | -370.2546701915, +27.50, 0.310430 | 0.473 / 0.308 | 0.050 / 0.031, -0.43 |
+| Al2O3 n=10 | -104.2076076686, +5.79, 0.066487 | -104.2074779744, +9.32, 0.066910 | 0.270 / 0.098 | 0.105 / 0.036, -3.53 |
+| Fe2O3 n=10 | -589.9228580984, +6.62, 0.201737 | -589.9226182119, +13.15, 0.201396 | 0.168 / 0.078 | 0.076 / 0.047, -6.53 |
+
+At a fixed cell the 400 Ry grid alone changes the energy by 6-27 meV and forces
+by 0.17-0.47 eV/A (max) / 0.08-0.31 (rms) - as large as the "vacuum" shift in A.
+REL_CUTOFF 50 -> 100 at CUTOFF 400 changes nothing: dE < 0.01 meV, maxdF <=
+0.001 eV/A, dgap <= 0.71 meV (all three systems).
+
+**C. Cell pad 4/5/6 at CUTOFF 600** (dE from pad4):
+
+| system | pad4 E, gap | pad5 E, gap, dE, max/rms | pad6 E, gap, dE, max/rms | p5->p6 max/rms, dE |
+|---|---|---|---|---|
+| Fe3 | -370.2546861021, 0.310293 | -370.2547452556, 0.310715, -1.61, 0.091 / 0.054 | -370.2546443703, 0.310551, +1.14, 0.069 / 0.036 | 0.093 / 0.052, +2.75 |
+| Al2O3 n=10 | -104.2076076686, 0.066487 | -104.2075123046, 0.066672, -2.59, 0.109 / 0.045 | -104.2073965888, 0.066664, -5.74, 0.149 / 0.058 | 0.166 / 0.070, -3.15 |
+| Fe2O3 n=10 | -589.9228580984, 0.201737 | -589.9226167443, 0.201233, +6.57, 0.122 / 0.070 | -589.9226668061, 0.201256, +5.21, 0.120 / 0.068 | 0.033 / 0.012, -1.36 |
+
+Cross-check: cut600 pad5/pad6 vs cut800 pad4 - Fe3 0.029-0.039 rms (max
+0.044-0.049), Al2O3 0.035-0.041 (0.083-0.100), Fe2O3 0.039-0.041 (0.061-0.066).
+The remaining scatter at 600 is the 600 Ry grid floor.
+
+**Conclusions.**
+1. The main error of the v31 profile is the CUTOFF 400 grid, not the vacuum: at
+   a fixed cell 400 -> 600 -> 800 gives 6-27 meV and up to 0.47 eV/A. Changing
+   the grid spacing with the cell size is exactly what produced the "vacuum"
+   shifts of sections 19-20; the conclusion "padding 4 A is not vacuum-converged
+   for Fe3/Fe2O3" belongs to 400 Ry and is withdrawn.
+2. At CUTOFF >= 600 the cell dependence drops to 1-6 meV and 0.03-0.07 eV/A rms
+   (max 0.07-0.17). Fe2O3 pad5 vs pad6 is 1.4 meV / 0.012 rms - vacuum converged
+   at pad 5; pad4 vs pad6 is 5.2 meV / 0.069 rms. cut600 pad5 and cut800 pad4
+   agree within 0.03-0.04 rms.
+3. The global gap is robust: <= 2.5 meV across all settings (Al2O3 0.0665-0.0671,
+   Fe3 0.3103-0.3133, Fe2O3 0.2009-0.2029 eV); at CUTOFF >= 600 the spread is
+   <= 0.5 meV. The Fe2O3 spin-resolved gap_alpha/beta move up to ~3 meV
+   (0.474-0.476 / 0.428-0.431).
+4. Cost (CP2K peak memory; grid points scale ~ cell^3 * cutoff^1.5): CUTOFF 600 =
+   1.84x, 800 = 2.83x; pad5 = 1.54x volume (13 -> 15 A), pad6 = 2.24x. Peak
+   memory: Fe2O3 n=10 - 3.7 GB (600, pad4), 5.8 GB (600, pad5), 8.2 GB (600,
+   pad6), 5.7 GB (800, pad4); Al2O3 n=10 - 3.3 / 4.9 / 7.1 / 4.8 GB; Fe3 -
+   3.3 / 4.9 / 7.1 / 5.1 GB. Fe3 pad4 step time (6 OMP, approximate, some runs
+   shared cores): ~10-13 s (400), ~11.5 s (600), ~19 s (800).
+5. 2D: the 2D geometries are v8 template draws (nonce 8, geom_version 8,
+   dim=2; pad4 cells: Fe3 12.0, Al2O3 n=10 14.0, Fe2O3 n=10 14.5 A; all atoms
+   in the z=0 plane). The 2D CP2K check was not finished: SCF from the atomic
+   guess did not converge in the available time. Fe3 2D (near-equilateral
+   triangle 2.64/2.65/2.69 A, mult 13): FULL_ALL 200 steps - residual 5.1e-5,
+   E = -370.297455 Ha (energy still drifting ~0.3 meV/step); production
+   profile 15 steps - 1.5e-4; a long run was stopped at ~step 78 (8e-5);
+   smear_prepare (3000 K, DIRECT_P_MIXING 0.05, 20 steps) + OT 40 steps -
+   1.1e-4. Al2O3 2D (cell 14, CUTOFF 600): FULL_ALL from atomic reached
+   E = -104.1791 Ha and residual 2e-4 (OT switched to SD at step 34), then the
+   residual grew to 2.4e-3 at step 41; the run was stopped by the SCF guard at
+   1043 s. Fe2O3 2D (cell 14.5, CUTOFF 600): residual 2.4e-3 after 13 steps,
+   E = -589.57 Ha (still descending). Conclusion: 2D clusters from the atomic
+   guess converge poorly with the consensus OT (small gap of Al2O3 0.067 eV,
+   near-symmetry of Fe3); the full production ladder (baseline 45% deadline ->
+   FULL_ALL -> smear -> CG) must be run on 2D templates. This is a separate
+   SCF robustness item; no 2D vacuum verdict yet.
+
+**Decided (2026-12-20): v32 - CUTOFF 600, rel_cutoff 50, box_padding 5.0 and a
+fresh genesis (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`,
+`BLOCK_VERSION = 32`, `PROTOCOL_VERSION = "v32"`); the `profile_valid` floor
+is now cutoff 600..800, box_padding 5..12. The block format and the v31 gap
+pass are unchanged; archive the v31 chain when the nodes update. The options
+below are the alternatives that were weighed:**
+- **Balanced v32: CUTOFF 600, rel_cutoff 50, box_padding 5.0** (grid 2.83x vs
+  v31; residual force scatter 0.03-0.07 rms, vacuum converged at pad 5). Fresh
+  genesis, archive the old chain.
+- **Max quality: CUTOFF 800 + box_padding 5.0** (4.35x).
+- **Minimal: CUTOFF 600 + box_padding 4.0** (1.84x) - acceptable, but for
+  Fe2O3 pad4 adds 5-7 meV / 0.07 rms vs pad5/6.
+- Keeping CUTOFF 400 for MACE force labels is not acceptable: 0.07-0.37 eV/A rms
+  of numerical noise.
+
+**v32 (2026-12-20): implementation and the 2D ladder.**
+- v32 profile: CUTOFF 600, rel_cutoff 50, box_padding 5.0; new genesis
+  (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`,
+  `BLOCK_VERSION = 32`, `PROTOCOL_VERSION = "v32"`); `profile_valid` floor -
+  cutoff 600..800, box_padding 5..12. The block format and the v31 gap pass
+  are unchanged; stale local profiles (400/4) are replaced by the release
+  profile on update.
+- `geometry_v8`: a homonuclear trimer (n=3, one element) whose sides differ by
+  less than 3 % is redrawn (the v7 rule). Census over 120 nonces for Cu/Fe/Au
+  2D/3D: before the rule 1-3 % near-equilateral (spread < 0.1 A) and ~20-27 %
+  near-isosceles; after 0/720. `test_geometry_v8` is now 48 checks.
+- 2D ladder (v32 profile, nonce-8 geom_v8 templates): Fe3 2D - the new scalene
+  trimer 2.613/2.730/3.813 A, pad5 cell 14.5 A, mult 13. Solo 6 OMP run:
+  baseline cancelled by the projection after 5 steps; `ot_diis_full` (FULL_ALL)
+  ran 89 steps in 1622 s of the 2700 s deadline, residual plateaued at
+  ~1.79e-4 and the energy (`-370.25888 Ha`) was still drifting (~1.8e-5 Ha/step);
+  the run was stopped at 1622 s, no 1e-5 convergence. Al2O3 2D (cell 16.5 A,
+  mult 1, 3 OMP alongside Fe3): baseline cancelled after 16 steps; FULL_ALL at
+  step 27 (1664 s) had residual 6.45e-4 and was stopped. Conclusion: 2D
+  clusters at 600 Ry/pad5 are harder than 3D - 42-45 s/step at 3 OMP (17 s for
+  Fe3 at 6 OMP), the baseline rung is cancelled by the projection and FULL_ALL
+  shows a long slow tail. v32 2D data are not confirmed yet; until the ladder
+  is tuned (cap the patient rung to a share of the deadline so smear/CG get a
+  turn; give 2D a larger budget or a better start) do not treat 2D labels as
+  ready.
+
+**Ladder and deadline tuning for v32 (2026-12-20).**
+- The worker template deadline rose 2700 -> 5400 s (`src/worker.json`,
+  `template_compute.DEADLINE_SEC`): the v32 profile (600 Ry, pad 5) is ~2.8x
+  heavier in grid points than v31; the old Fe3 3D (~1500 s) and Fe2O3 n=10
+  (~1650 s) closures at 400 Ry scale to ~4200-4700 s.
+- Patient rungs got a `patient_until` cap: `ot_diis_full` up to 0.65 of the
+  deadline (3510 s), `smear_finalize` up to 0.95; `smear_prepare` at 0.78 and
+  `smear_finalize` runs OT DIIS with the FULL_ALL preconditioner (a local
+  solver path; the final `consensus_polish` without overrides verifies the WFN
+  with the consensus profile). Reason: the live 2D Fe3 (nonce 8 v32, mult 13,
+  cell 14.5 A, 6 OMP) crawled with FULL_ALL at residual ~1.8e-4 (89 steps,
+  energy still drifting -1.8e-5 Ha/step), while `smear_prepare` (3000 K,
+  DIRECT_P 0.05, 20 steps) + OT DIIS FULL_ALL reached 1.2e-4 after 30 steps
+  and 1.6e-5 by step 45 (energy -370.2680 Ha); the smeared-density path
+  speeds the convergence markedly. `test_scf_ladder` is now 92 checks.
+
+**2D Fe3 on v32 (2026-12-20): convergence and vacuum.**
+- Nonce-8 template (geom v8, dim=2, scalene trimer 2.613/2.730/3.813 A, pad5
+  cell 14.5 A, mult 13, 6 OMP). Direct OT DIIS FULL_ALL from the atomic guess
+  crawled at residual ~1.8e-4 (89 steps, energy -370.2589 Ha, global gap
+  0.161 eV) - a different SCF solution. `smear_prepare` (3000 K, DIRECT_P_MIXING
+  0.05, 20 steps) + OT DIIS FULL_ALL (117 steps in 1968 s: 30 + 87) reached
+  **E = -370.26809205 Ha, gap = 0.424174 eV**, residual 9.13e-6 (step 87); the
+  consensus polish (FULL_SINGLE_INVERSE, eps 1e-5) converged in 4 steps
+  (9.78e-6), and the local 3-step check passes on that WFN in 1 step (8.72e-6).
+  The energy is 0.25 eV below the "direct" solution - the smeared density
+  reaches the ground state; this is why the v32 ladder runs `smear_finalize`
+  with OT DIIS + FULL_ALL and caps the patient rungs.
+- 2D Fe3 vacuum: pad5 (14.5 A) vs pad6 (16.5 A): E -370.26809205 ->
+  -370.26820807 Ha (dE = -3.16 meV), gap 0.424174 -> 0.424177 (dgap = 0.003
+  meV), max|dF| = 0.074, rms = 0.031 eV/A; z-components ~0.0006 eV/A (planar).
+- Still open: 2D Al2O3 n=10 and Fe2O3 n=10 on v32 (full ladder), the full
+  12-case canary at the 5400 s deadline.

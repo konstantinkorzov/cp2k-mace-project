@@ -77,6 +77,13 @@ def merge_config(release: dict, local: dict) -> dict:
     profile = out.get("cp2k_profile")
     if isinstance(profile, dict) and isinstance(profile.get("value"), dict):
         profile["value"] = consensus.normalize_profile(profile["value"])
+        if consensus.profile_valid(profile["value"]):
+            # A saved local profile from an older fork (for example cutoff
+            # 400 / padding 4 of v31) is outside the v32 envelope; keep the
+            # release default instead of breaking template issue on this node.
+            release_profile = (release.get("cp2k_profile") or {}).get("value")
+            if isinstance(release_profile, dict):
+                profile["value"] = dict(release_profile)
     return out
 
 
@@ -113,8 +120,17 @@ def main(argv: list[str] | None = None) -> int:
     loc_cfg = _read(args.local_config)
     rel_cfg = _read(cfg_path)
     if loc_cfg is not None and rel_cfg is not None:
+        stale_profile = False
+        local_profile = ((loc_cfg.get("cp2k_profile") or {}).get("value")
+                         if isinstance(loc_cfg.get("cp2k_profile"), dict) else None)
+        if isinstance(local_profile, dict):
+            stale_profile = bool(consensus.profile_valid(
+                consensus.normalize_profile(local_profile)))
         _write(cfg_path, merge_config(rel_cfg, loc_cfg))
         changed.append("src/config.json")
+        if stale_profile:
+            print("local cp2k_profile is outside the consensus envelope - "
+                  "the release default profile is used")
     wrk_path = os.path.join(root, "src", "worker.json")
     loc_wrk = _read(args.local_worker)
     rel_wrk = _read(wrk_path)

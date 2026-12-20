@@ -219,7 +219,7 @@ python3 src/worker/template_worker.py \
 появляется сама. `WEBUI_ALLOW_UPDATE=0` отключает её. На самом узле `make update` обновляет
 этот узел/контейнер локально (по умолчанию `SERVERS=local`, SSH-ключ не
 нужен); с машины оператора передайте явный `SERVERS="root@... ..."`
-(`UPDATE_TAG=v31.0.0`, `SSH_KEY=...`).
+(`UPDATE_TAG=v32.0.0`, `SSH_KEY=...`).
 
 Процессы, запущенные из панели, запоминаются в `results/panel_processes.json`
 (без паролей). Если панель перезапущена, пока мастер или воркер работают, они
@@ -397,7 +397,7 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
 | `auto_snapshot` | при старте строить UTXO-индекс из `/utxo/snapshot` пира вместо replay, только на блоке, CP2K-проверенном на этом узле; несовпадение → откат на replay; нужно 1000+ блоков |
 | `dim_policy` | `auto` (чередовать 3D/2D по высоте, откат в 3D, если 2D не влезает в ячейку) / `3d` / `2d`. Настройка узла, не консенсус: `dim` в хеше шаблона |
 | `template_geometry_version` | генератор для **новых** шаблонов: `8` (по умолчанию; компактный bounded sampler, ячейки ~12–15 Å) / `7` (scatter-сэмплер v30.1) / `9` (fragment-mode v9, opt-in: все узлы должны принимать 9). Пиры проверяют блоки с `geom_version` 7, 8 и 9 |
-| `cp2k_profile` | численный профиль CP2K в шаблонах v31 и заголовке блока; должен пройти `consensus.profile_valid` (PBE-D3(BJ), cutoff 400..800, rel_cutoff 50..100, eps_default ≤ 1e-10, eps_scf ≤ 1e-5, box_padding 4..12, min_cell_size 12..24, белый список OT-ключей или валидированный SMEAR-решатель: `smear_temperature` ≤ 300 K; энергия SMEAR включает −T·S). По умолчанию — `CP2K_PROFILE` консенсуса |
+| `cp2k_profile` | численный профиль CP2K в шаблонах v32 и заголовке блока; должен пройти `consensus.profile_valid` (PBE-D3(BJ), cutoff 600..800, rel_cutoff 50..100, eps_default ≤ 1e-10, eps_scf ≤ 1e-5, box_padding 5..12, min_cell_size 12..24, белый список OT-ключей или валидированный SMEAR-решатель: `smear_temperature` ≤ 300 K; энергия SMEAR включает −T·S). По умолчанию — `CP2K_PROFILE` консенсуса |
 | `system` | `{name, composition, atom_diameter}` — имя системы (`results/<name>` и `system` в заголовке), формульная единица, масштаб draw (`min_dist = diameter`, `max_dist = 2*diameter`; `atom_diameter` в заголовке — каноническое значение из нарисованной геометрии) |
 | `language` | `en` или `ru` (также `CP2K_LANG`; панель хранит cookie) |
 | `charge` | полный заряд системы, часть заголовка блока |
@@ -462,7 +462,7 @@ Worker → Settings.
 | `cp2k.omp_threads` | 0 | OMP-потоки на ранг (0 = авто cores/ranks) |
 | `cp2k.print_level` | `LOW` | подробность лога CP2K (`LOW`/`DEBUG`) |
 | `cp2k.cp2k_timeout_sec` | 86400 | таймаут одного production-прогона CP2K, с; поднять для медленно сходящихся систем |
-| `cp2k.template_deadline_sec` | 2700 | сколько может идти один шаблон (SCF-лестница + локальная проверка), с; после 5 шагов SCF воркер экстраполирует скорость и отменяет прогон, если не успевает; локальная политика |
+| `cp2k.template_deadline_sec` | 5400 | сколько может идти один шаблон (SCF-лестница + локальная проверка), с; после 5 шагов SCF воркер экстраполирует скорость и отменяет прогон, если не успевает; локальная политика |
 | `cp2k.max_scf` | 200 | лимит шагов SCF одного production-прогона; мастер проверяет за 3 (OT) / 6 (SMEAR) шага, больший лимит лишь даёт медленному прогону завершиться |
 | `cp2k.data_dir` | `""` | каталог с `BASIS_MOLOPT`, `GTH_POTENTIALS`, `dftd3.dat` (пусто = авто: `CP2K_DATA_DIR`, `/opt/cp2k/data`) |
 | `verbose_cp2k` | `true` | печатать шаги SCF по умолчанию (чекбокс Start переопределяет на один запуск) |
@@ -901,7 +901,7 @@ python3 test/check_project.py          # полная проверка (моду
 `attack_suite.py` — 89/89, `test_secure.py` — 20/20,
 `test_v301_service.py` — 54/54, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 43/43, `test_newborn_sync.py` — 37/37,
-`test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
+`test_push_sync.py` — 20/20, `test_scf_ladder.py` — 92/92,
 `test_docs.py` — 100%; `ruff check src test` чисто.
 `python3 test/check_project.py --no-cp2k` — `PASS=95 WARN=0 FAIL=0`
 (полный с CP2K: `PASS=101 WARN=0 FAIL=0`, ~5 мин в тестовом контейнере — основное время занимает реальный прогон Cu2 в CP2K).

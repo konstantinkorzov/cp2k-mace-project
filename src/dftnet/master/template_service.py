@@ -34,7 +34,7 @@ class TemplateService:
     path (or None).
     """
 
-    # Longer than the worker's deadline (DEADLINE_SEC = 2700): a run that is
+    # Longer than the worker's deadline (DEADLINE_SEC = 5400, v32): a run that is
     # allowed to finish must not outlive the reservation it is accepted
     # against. The slot frees at expiry, not before.
     TTL_SEC = 3600

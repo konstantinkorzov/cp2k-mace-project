@@ -182,6 +182,7 @@ def main():
     rg_values = []
     span_ranges = {}
     cu3_out = []
+    trimer_relative = []
     cells_max = 0.0
     bond_cutoff = 1.2 * g7.pair_length("Cu", "Cu", cfg)
     for dim in (2, 3):
@@ -220,6 +221,12 @@ def main():
                     v2 = pts[2] - pts[0]
                     cu3_out.append(float(np.linalg.norm(np.cross(v1, v2))
                                          / np.linalg.norm(v1)))
+                if n == 3:
+                    tri = sorted(float(np.linalg.norm(pts[i] - pts[j]))
+                                 for i, j in ((0, 1), (0, 2), (1, 2)))
+                    trimer_relative.append(min(
+                        (tri[1] - tri[0]) / tri[1],
+                        (tri[2] - tri[1]) / tri[2]))
             rg_values.extend(rgs)
             if spans:
                 span_ranges[(dim, n)] = max(spans) - min(spans)
@@ -244,6 +251,11 @@ def main():
     check("coverage: every size has shape diversity (span range >= 0.4 A)",
           all(v >= 0.4 for v in span_ranges.values()), span_ranges)
     check("coverage: all cells stay <= 17 A", cells_max <= 17.0, cells_max)
+    check("coverage: homonuclear trimers are scalene "
+          "(>= 3% between every two sides)",
+          bool(trimer_relative)
+          and min(trimer_relative) >= g8.TRIMER_SPLIT_MIN - 1e-9,
+          min(trimer_relative) if trimer_relative else None)
     check("coverage: 3D Cu3 is never a flat symmetric triangle "
           "(out-of-plane > 0.05 A)",
           bool(cu3_out) and min(cu3_out) > 0.05,

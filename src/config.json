@@ -13,16 +13,16 @@
   },
   "template_geometry_version": {
     "value": 8,
-    "help": "Which structure generator new templates use: 8 - the compact bounded sampler (geometry_v8, cells ~12-15 A, valence-aware chemistry, CuO n=2 bond ~1.8 A) - the v31 fork default; 7 - the v30.1 scatter sampler (geometry_v301, cells 19-31 A for Cu n=4-5, CuO n=2 stretched to 3.76 A); 9 - fragment-mode compact sampler (geometry_v9: independent v8 molecules at a van der Waals separation for multi-unit molecules such as (H2O)2/(CO2)2, v8 elsewhere; opt-in - all nodes must accept 9 before issuing it). A node setting, not consensus: a block carries its own geom_version and peers verify 7, 8 and 9."
+    "help": "Which structure generator new templates use: 8 - the compact bounded sampler (geometry_v8, cells ~12-15 A, valence-aware chemistry, CuO n=2 bond ~1.8 A) - the v32 fork default; 7 - the v30.1 scatter sampler (geometry_v301, cells 19-31 A for Cu n=4-5, CuO n=2 stretched to 3.76 A); 9 - fragment-mode compact sampler (geometry_v9: independent v8 molecules at a van der Waals separation for multi-unit molecules such as (H2O)2/(CO2)2, v8 elsewhere; opt-in - all nodes must accept 9 before issuing it). A node setting, not consensus: a block carries its own geom_version and peers verify 7, 8 and 9."
   },
   "cp2k_profile": {
     "value": {
-      "cutoff": 400,
+      "cutoff": 600,
       "rel_cutoff": 50,
       "eps_default": 1e-10,
       "eps_scf": 1e-05,
       "max_scf": 200,
-      "box_padding": 4.0,
+      "box_padding": 5.0,
       "min_cell_size": 12.0,
       "cell_padding_frac": 0.2,
       "cell_max_factor": 4.0,
@@ -33,7 +33,7 @@
       "ot_minimizer": "DIIS",
       "ot_preconditioner": "FULL_SINGLE_INVERSE"
     },
-    "help": "Numerical CP2K profile the master puts into v31 templates (and the block header). Must pass consensus.profile_valid: PBE-D3(BJ) Hamiltonian fixed, cutoff 400..800, rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5, box_padding 4..12, min_cell_size 12..24, whitelisted OT keys, or the validated SMEAR solver (smear_temperature <= 300 K; its total energy includes the electronic entropic term). Without this key the consensus default CP2K_PROFILE is used. A node setting, not consensus: the network validates every profile with profile_valid and peers recompute with the profile from the header."
+    "help": "Numerical CP2K profile the master puts into v32 templates (and the block header). Must pass consensus.profile_valid: PBE-D3(BJ) Hamiltonian fixed, cutoff 600..800, rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5, box_padding 5..12, min_cell_size 12..24, whitelisted OT keys, or the validated SMEAR solver (smear_temperature <= 300 K; its total energy includes the electronic entropic term). Without this key the consensus default CP2K_PROFILE is used. A node setting, not consensus: the network validates every profile with profile_valid and peers recompute with the profile from the header."
   },
   "system": {
     "value": {

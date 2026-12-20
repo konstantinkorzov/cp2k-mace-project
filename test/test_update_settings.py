@@ -38,7 +38,7 @@ def test_merge_config():
     print("--- config.json: release help/keys + local values ---")
     from dftnet.protocol import consensus
     full_release = dict(consensus.CP2K_PROFILE)
-    full_local = dict(full_release, cutoff=500, box_padding=4,
+    full_local = dict(full_release, cutoff=700, box_padding=5,
                       min_cell_size=12, cell_max_factor=4,
                       dftd3_r_cutoff=15)
     release = {
@@ -81,11 +81,11 @@ def test_merge_config():
           and merged["cluster"]["value"]["execution"]["omp_threads"] == 4
           and merged["cluster"]["value"]["execution"]["print_level"] == "LOW")
     prof = merged["cp2k_profile"]["value"]
-    check("local profile choice (cutoff 500) wins",
-          prof["cutoff"] == 500)
+    check("local profile choice (cutoff 700) wins",
+          prof["cutoff"] == 700)
     check("integer spellings of float profile fields become canonical floats",
           all(type(prof[k]) is float and prof[k] == v for k, v in (
-              ("box_padding", 4.0), ("min_cell_size", 12.0),
+              ("box_padding", 5.0), ("min_cell_size", 12.0),
               ("cell_max_factor", 4.0), ("dftd3_r_cutoff", 15.0))),
           prof)
     from dftnet.protocol import consensus
@@ -93,6 +93,18 @@ def test_merge_config():
           consensus.profile_valid(prof) == [], consensus.profile_valid(prof))
     check("a local-only key is kept",
           merged.get("local_only_key", {}).get("value") == "keep")
+    stale = dict(release)
+    stale_local = dict(local)
+    stale_local["cp2k_profile"] = {
+        "value": dict(full_release, cutoff=400, box_padding=4.0),
+        "help": "old"}
+    stale_merged = mls.merge_config(stale, stale_local)
+    stale_prof = stale_merged["cp2k_profile"]["value"]
+    check("a stale local profile outside the v32 envelope falls back "
+          "to the release profile",
+          stale_prof["cutoff"] == full_release["cutoff"]
+          and stale_prof["box_padding"] == full_release["box_padding"],
+          stale_prof)
 
 
 def test_merge_worker():

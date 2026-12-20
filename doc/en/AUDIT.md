@@ -43,17 +43,17 @@ python3 test/test_logs.py                 # logging / silent-except ratchet
 python3 test/test_types.py                # typing ratchet
 ```
 
-Expected on the current tree (v31 fork, 2026-12-19): `test_zero_trust`
+Expected on the current tree (v32 fork, 2026-12-20): `test_zero_trust`
 551 checks, `attack_suite` 89 checks, `test_secure` 20 checks,
-`test_reorg_window` 97, `test_scf_ladder` 89, `test_v301_service` 54,
+`test_reorg_window` 96, `test_scf_ladder` 92, `test_v301_service` 54,
 `test_v301_templates` 71, `test_v301_protocol` 53, `test_v301_block` 31,
-`test_newborn_sync` 37, `test_push_sync` 20, `test_branch_rollback` 43,
+`test_newborn_sync` 38, `test_work_gated_branch` 37, `test_local_finality` 17, `test_push_sync` 20, `test_branch_rollback` 43,
 `test_blob_recovery` 11, `test_snapshot_sync` 25, `test_v301_client` 38,
 `test_v301_runner` 18, `test_v301_compute` 21, `test_worker_status` 16,
-`test_v31_gap` 29, `test_docs` 100%, `check_project --no-cp2k` PASS=96 and
-`check_project` with CP2K PASS=103 (217 s in the test container); `ruff check
-src test` clean; the mypy ratchet in `test/test_types.py` passes at 46 errors
-<= 55 baseline (22 files).
+`test_v31_gap` 29, `test_docs` 100%, `check_project --no-cp2k` PASS=98 and
+`check_project` with CP2K PASS=105 (360.5 s, v32 profile, in the test container); `ruff check
+src test` clean; the mypy ratchet in `test/test_types.py` passes at 47 errors
+<= 55 baseline (23 files).
 
 ## Known residual risks (accepted or parked)
 

@@ -1,6 +1,62 @@
 # TODO
 
-## Open vulnerability: practical double spend via huge unverified prefix (2026-12-19, owner finding)
+## Physics follow-up: grid vs vacuum, v32 profile proposal (2026-12-20)
+
+Continuation of MEASUREMENTS sections 19-20 from fully converged WFNs (all 3D
+nonce-8 geometries, eps_scf 1e-5, production-profile polish 1 step, v31 gap
+pass; MEASUREMENTS section 21, artifacts in `logs/vac6_artifacts/`):
+
+- [x] Fully converged forces/gap at pad 4/5/6 (CUTOFF 400): section 21A. The
+  energy shifts stay (+20.9/+6.1/-33.2 meV at pad5) and forces change by
+  0.21-0.72 eV/A max / 0.09-0.37 rms.
+- [x] Grid vs vacuum: at a fixed cell CUTOFF 400->600->800 changes the energy
+  by 6-27 meV and forces by 0.17-0.47 max / 0.08-0.31 rms. REL_CUTOFF
+  50->100: no effect (dE < 0.01 meV, maxdF <= 0.001). At CUTOFF 600 the
+  pad 4/5/6 dependence drops to 1-6 meV / 0.03-0.07 rms (max 0.07-0.17);
+  Fe2O3 pad5 vs pad6 = 1.4 meV / 0.012 rms (vacuum converged at pad 5);
+  cut600 pad5 vs cut800 pad4 agree within 0.03-0.04 rms. Global gap <= 2.5 meV
+  across all settings (<= 0.5 meV at CUTOFF >= 600). Section 21B-D,G.
+  -> The earlier "padding 4 A is not vacuum-converged for Fe3/Fe2O3" was the
+  400 Ry grid: changing the cell size changes the grid spacing.
+- [x] v32 profile + fresh genesis (owner decision 2026-12-20, balanced option):
+  CUTOFF 600, rel_cutoff 50, box_padding 5.0; GENESIS_NONCE 2083236895,
+  GENESIS_TIME 2026-12-20T00:00:00Z, BLOCK_VERSION 32, PROTOCOL_VERSION
+  "v32"; profile floor cutoff 600..800, box_padding 5..12 (block format
+  unchanged). Code, config, tests (check_project --no-cp2k PASS=98) and docs
+  (ru+en) updated. The old v31 chain is not supported: archive it when the
+  nodes update.
+- [x] geometry_v8 symmetry: a homonuclear trimer (n=3, one element) whose
+  sides differ by less than 3 % is rejected and redrawn (the v7 rule).
+  Census 120 nonces Cu/Fe/Au 2D/3D: before 1-3 % near-equilateral and
+  20-27 % near-isosceles; after 0/720. Multiplicity rule unchanged: Fe3 13
+  follows the high-spin d-shell rule (CCSD(T) 13A' ground state), and the 2D
+  SCF plateau persisted on a scalene trimer, so multiplicity is not the
+  demonstrated cause. test_geometry_v8 48 checks.
+- [ ] 2D CP2K ladder at the v32 profile: not production-ready. Fe3 2D
+  (nonce-8 v32 draw: scalene 2.613/2.730/3.813 A, cell pad5 14.5 A, mult 13;
+  solo 6 OMP): baseline cancelled by the projection after 5 steps;
+  ot_diis_full (FULL_ALL) ran 89 steps in 1622 s of the 2700 s deadline,
+  residual plateaued at ~1.79e-4 with the energy still drifting ~1.8e-5 Ha
+  per step; the run was stopped at 1622 s without 1e-5 convergence.
+  Al2O3 2D (cell 16.5 A, mult 1, 3 OMP beside Fe3): baseline cancelled after
+  16 steps; FULL_ALL at step 27 (1664 s) had residual 6.45e-4; stopped.
+  Fe2O3 2D and the 2D pad 5/6 vacuum are not run.
+  Next (done 2026-12-20): worker deadline 2700 -> 5400 s (v32 grid 2.8x
+  heavier); patient rungs capped (`patient_until`: ot_diis_full 0.65,
+  smear_finalize 0.95), `smear_finalize` uses OT DIIS + FULL_ALL, phases
+  rebalanced (baseline 0.45, FULL_ALL 0.60/0.65, smear_prepare 0.78,
+  smear_finalize 0.93/0.95); test_scf_ladder 92. Live 2D Fe3 evidence:
+  smear_prepare (3000 K DIRECT_P 0.05) + OT FULL_ALL reached 1.6e-5 by
+  step 45 (energy -370.2680 Ha) from the stalled state; the direct
+  FULL_ALL path had plateaued at ~1.8e-4 for 30+ steps. DONE 2026-12-20:
+  2D Fe3 converged via smear_prepare + FULL_ALL OT: E = -370.26809205 Ha,
+  gap = 0.424174 eV, residual 9.13e-6 (direct FULL_ALL sat in a 0.25 eV
+  higher solution, gap 0.161 eV); consensus polish 4 steps, 3-step check
+  1 step. pad5 vs pad6: dE = -3.16 meV, dgap = 0.003 meV, max|dF| = 0.074 /
+  rms 0.031 eV/A. Still open: 2D Al2O3 n=10 and Fe2O3 n=10 on v32 (full
+  ladder), the full 12-case canary at the 5400 s deadline.
+
+## Fixed (local policy): practical double spend via huge unverified prefix (2026-12-19, owner finding)
 
 Owner found an attack missed by all audits. No PoW; branch work is `sum
 n_atoms^3` over CP2K-verified blocks. An attacker without 51% of the network
@@ -27,19 +83,51 @@ all audits missed it because they checked the algorithm's eventual correctness
 and existing invariants, not time-to-finality / practical attack cost /
 unverified-prefix activation / blob-withholding DoS.
 
-Fix directions (owner decision needed, changing consensus/activation rules):
-- [ ] Never switch/reset to or accept funds/tasks on a chain with an unverified
-  prefix above the common ancestor/finalized anchor; verify the whole segment
-  before activation (or require a verified checkpoint/trusted snapshot).
-- [ ] Bound the unverified window; reject/reset only after full CP2K (remove or
-  sharply tighten newborn/stale reset: `RESYNC_STALE_SEC=6h` makes any idle node
-  a target; reset bypasses work comparison).
-- [ ] Treat missing/unserved state blobs as a peer fault/quarantine/deadline,
-  not endless transient; cap lazy-verifier work over huge windows.
-- [ ] Revisit `n_atoms^3` work gate for early switch (attacker can choose 30
-  correct blocks with high n) and add confirmation/finality delay for spends.
-- [ ] Add regression/repro tests for the attack (fake huge prefix + 30 valid
-  tail; stale/newborn reset; blob withholding) and document in THREAT_MODEL.
+Agreed fix direction (owner decision 2026-12-19): LOCAL MASTER POLICY ONLY.
+No consensus/protocol/genesis change: block format, the `base` anchor
+(`TEMPLATE_WINDOW_BLOCKS=10`), the `n^3` work metric, deterministic gap and
+the v31 genesis stay as they are; existing blocks remain valid.
+
+- [x] Branch choice / switch: compare CP2K-VERIFIED work only, and only over
+  the segment above the common ancestor (the common prefix cancels). The
+  local side counts only its verified work (blocks this node verified when
+  accepting/mining). Verify the peer branch from the tip downward (e.g.
+  1030, 1029, ...) until its verified work exceeds ours above the ancestor,
+  then switch. The branch is immediately usable (mining, new blocks, tasks);
+  lazy verification continues to the end of the branch. `n^3` is a work
+  metric, not length: a longer but lighter branch never wins.
+- [x] Newborn/stale join: a chain with no finality (e.g. one own block after
+  genesis) is replaceable unconditionally once the peer branch wins by
+  verified work - no absolute reorg window. The reset path must compare work
+  the same way (the current reset bypasses work comparison).
+- [x] Proven lie during lazy verification: roll back to the saved old branch
+  (`branch_backup`), return valid transactions of discarded blocks to the
+  mempool (Bitcoin-like reorg), drop ones that are invalid on the restored
+  chain.
+- [x] Missing/unserved state blob = peer fault: count by branch, quarantine
+  the peer with a deadline (not an endless per-seq transient); bound the
+  unverified window per branch.
+- [x] Local money finality (local master/wallet policy, NOT consensus; no
+  global UTXO freeze): a UTXO is `final` only when its creating block and
+  ancestry up to the last locally verified anchor are CP2K-verified on THIS
+  node; until then it is "confirmed in a block, DFT not verified" and the
+  wallet does not credit/spend it (configurable warning/block). Other masters
+  decide for themselves; local `dft_status` is the local memory for this.
+  DONE 2026-12-19: `src/dftnet/chain/finality.py` (contiguous verified prefix
+  from `dft_status.json`), `wallet.json` `dft_finality=block|warn|off`
+  (default block), `available_utxos(max_utxo_height=...)`, `web.collect/send`,
+  CLI and `views` show `awaiting_dft`; `test/test_local_finality.py` (17).
+- [x] Regression/repro tests: new `test/test_work_gated_branch.py` (37 checks)
+  plus updated `test_reorg_window.py` (96) and `test_newborn_sync.py` (38):
+  fake huge prefix + 30 valid tail (provisional switch, saved old branch,
+  proven prefix lie -> rollback); newborn with one block joins only when the
+  peer verified work beats it; work compared above the common ancestor and
+  verified-only; longer-but-lighter branch loses with no CP2K; new node with
+  no history syncs structurally and verifies the tail newest-first; missing
+  blob = peer quarantine, counted by branch, tail dropped after the limit.
+- [x] Update audit briefs (AUDIT_PROMPT 2.8/5.9 invariant 13, production
+  1/5.8/7), WHITEPAPER/CONSENSUS and THREAT_MODEL.md after implementation
+  (DONE 2026-12-19, ru+en).
 
 ## v31 fork: deterministic gap, 2D/3D vacuum, fresh genesis (2026-12-19, owner decision)
 
@@ -116,9 +204,6 @@ Plan (protocol v31, fresh genesis):
   `check_project --no-cp2k` PASS=96 (85.4 s), offline all green; full CP2K
   `check_project` PASS=103 (217.3 s), gap pass 11.6 s for Cu2; audit prompts and
   AUDIT.md updated to v31 (test_v31_gap 29 checks, mypy 46 <= 55, ruff clean).
-- [ ] 6. Deploy v31 to clean nodes (213, 94) with no compatibility for old
-  blocks.
-
 Measurements (2026-12-19, cp2k-mace-cpu-312, CP2K 2024.3, 4 OMP threads):
 - block 114 OT run: 30-31 s; full diagonalization + ADDED_MOS 20
   (ENERGY_FORCE): 59.2 s; exact virtual spectrum above.
@@ -253,9 +338,6 @@ consensus, old blocks/chains need no support. Order of work:
      `d506ac21530c7eae456d15f1840f134a7692ef569790d21bbdac550fed57071b`
      (eps 1e-5, PROTOCOL_VERSION v30.2, geom 8 for new templates), chain
      integrity ok (1 block).
-   - [ ] Deploy (owner): publish the signed tag, update every node together;
-     on each node archive its old `results/<system>` before starting on the
-     new genesis.
    - Split stays: Hamiltonian/PBE-D3(BJ)/basis/potential/cell/WAVELET/
      charge/multiplicity = consensus; numerical profile (cutoff 400..800,
      rel_cutoff 50..100, eps_default <= 1e-10, eps_scf <= 1e-5,
@@ -382,8 +464,27 @@ consensus, old blocks/chains need no support. Order of work:
    Al2O3 n=10 and Fe2O3 n=10 closed 2026-12-17 (nonce 8, dim3; MEASUREMENTS
    section 16): Al2O3 baseline 660 s -> FULL_ALL 27 steps/233 s,
    E = -104.207820 Ha; Fe2O3 n=10 FULL_ALL 110+41 steps, E = -589.923101 Ha.
-   Open: systematic 2D/3D seed sweep for Fe3/Al2O3 n=10/Fe2O3 n=10, vacuum
-   convergence at cell + 2 A, and the deploy.
+   2D/3D seed sweep (2026-12-19): 24 nonce x 2 dim per system, 144/144 draws
+   valid (composition, connectivity, 2D planar, pad >= 4.00 A; cells: Fe3
+   12.0-13.5, Al2O3 n=10 13.0-15.5, Fe2O3 n=10 13.0-15.5 A).
+   Vacuum check (dim3 nonce 8, final WFNs): Al2O3 +6.1 meV (converged 5 steps);
+   Fe3 +22.4 meV and Fe2O3 -32.7 meV at cell+2. Back-restart of the cell+2 WFN
+   into the default cell returns to the original energy (0.06/0.16 meV), so
+   the shift is cell/grid, not an SCF state; cell+4 gives Fe3 +20.6, Fe2O3
+   -33.6, Al2O3 +3.5 meV. At box_padding=4 A the Fe total energies are offset
+   by ~20-34 meV (already at the 0.02 eV tolerance): padding 4 A is not
+   vacuum-converged for Fe3/Fe2O3. Open: choose a larger padding/cell rule
+   if energy accuracy matters, and run the 2D CP2K vacuum check.
+   Details: MEASUREMENTS section 19.
+   Follow-up 2026-12-19 (section 20): deterministic gap is vacuum-robust
+   (<=1 meV at +2 A: Fe3 0.3111, Al2O3 0.0668, Fe2O3 0.2029 eV; the old
+   section 16 Al2O3/Fe2O3 gaps 0.173/0.429 are obsolete OT-MO_CUBES artifacts).
+   Forces are NOT vacuum-converged at pad 4 A: max|dF| cell->+2 = 0.73/0.21/
+   0.33 eV/A (Fe3/Al2O3/Fe2O3), +2->+4 still 0.23/0.11/0.17 eV/A (Fe +2/+4
+   from partially converged WFN, Al2O3 +2 converged). Open: repeat forces from
+   fully converged WFNs at padding 4/5/6 A and decide a larger cell rule
+   (proposal: pad 5-6 A for Fe compounds) before changing consensus; 2D CP2K
+   vacuum still open.
 5. **Only then:** larger sizes, v8 chain decision, vdW/fragment mode,
    orthorhombic cell, monitoring/backups/CI/typing/Docker hygiene, challenge.
 
@@ -475,7 +576,15 @@ consensus, old blocks/chains need no support. Order of work:
     Residual after 4 steps is 0.004-0.012 for all three samplers: no new
     non-convergence introduced by v8 itself.  Table: doc/en|ru/MEASUREMENTS.md
     section 8.
-- [ ] **SCF convergence robustness (found during the vacuum check/benchmark).**
+- [~] **SCF convergence robustness (found during the vacuum check/benchmark).**
+  STATUS 2026-12-19: the old `eps_scf = 1e-6` blocker is closed by the v30.2
+  `eps_scf = 1e-5` floor + the ladder. Re-checked Cu4 compact 3D (v8, nonce 12,
+  dim 3): baseline OT DIIS/FULL_SINGLE_INVERSE converged in 59 steps / 374 s,
+  residual 8.58e-6, E = -192.16930705 Ha; the stall guard did not cancel;
+  1215 s baseline phase of the 2700 s deadline. CuO n=2, Fe3, Al2O3 n=10,
+  Fe2O3 n=10 were closed earlier (MEASUREMENTS 11/14/16). Remaining: run the
+  full 12-case canary at the 2700 s production deadline; check Cu5 and
+  multiplicity variants if a seed fails.
   Production OT DIIS 0.08 + FULL_SINGLE_INVERSE converges very slowly or
   stalls on open-shell/near-degenerate Cu clusters: Cu4 compact 3D did not
   reach EPS_SCF 1e-6 in 60 steps (residual 9e-5, SD phase, gap negative
@@ -567,7 +676,7 @@ consensus, old blocks/chains need no support. Order of work:
     together for v8 blocks to be accepted.
   - [x] Chain decision (2026-12-17): the v30.2 fork started from a new
     genesis with `template_geometry_version = 8`; the old v30.1 chain was
-    archived before the start (the owner published v30.1.13).
+    archived before the start.
   - [x] Orthorhombic cell for 2D: NOT POSSIBLE with the consensus Poisson
     solver. CP2K 2024.3 aborts in `ps_wavelet_create` with "Poisson solver
     for non cubic cells not yet implemented" (probe 2026-12-17: H2O n=3 in a
@@ -623,7 +732,7 @@ consensus, old blocks/chains need no support. Order of work:
   queue on corrupt JSON (the queue quarantine already moves a broken file
   aside).
 - [x] **CI on the production image (2026-12-17):** `production-image` job in
-  `.github/workflows/ci.yml` (pushes/manual) builds the Dockerfile (CP2K base
+  `.github/workflows/ci.yml` builds the Dockerfile (CP2K base
   pinned by digest) and runs the full `check_project` with CP2K inside;
   `scripts/cross_build_check.sh` computes the H2O n=3 v8 case on one build and
   runs the master 3-step acceptance on another, requiring |dE| <= 0.02 eV

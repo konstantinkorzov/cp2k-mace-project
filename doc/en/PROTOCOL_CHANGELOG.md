@@ -1,5 +1,27 @@
 # Protocol changelog
 
+## v32 - grid floor 600 Ry, padding 5 A, fresh genesis (2026-12-20)
+
+A clean fork: the v31 chain and old blocks are not supported.
+
+* New genesis: `GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`,
+  `BLOCK_VERSION = 32`, `PROTOCOL_VERSION = "v32"`.
+* Profile floor raised to the measured values: `cutoff` 400..800 -> **600..800 Ry**,
+  `box_padding` 4..12 -> **5..12 A**. Consensus default `CP2K_PROFILE`:
+  `cutoff = 600`, `box_padding = 5.0` (everything else unchanged: rel_cutoff 50,
+  eps_default 1e-10, eps_scf 1e-5, max_scf 200, OT DIIS + FULL_SINGLE_INVERSE,
+  PBE-D3(BJ)). Reason: on fully converged WFNs the v31 CUTOFF 400 grid changed
+  force components by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed cell; at 600 Ry
+  the pad 4/5/6 dependence drops to 0.03-0.07 eV/A rms, Fe2O3 is vacuum-converged
+  at pad 5, and the global HOMO-LUMO gap is stable to <= 0.5 meV at CUTOFF >= 600
+  (MEASUREMENTS section 21). The block format and the v31 deterministic gap pass
+  are unchanged.
+* Geometry v8: a homonuclear trimer (n=3, one element) whose three sides
+  differ by less than 3 % is rejected and redrawn with the next attempt seed,
+  restoring the v7 scalene-trimer rule (a near-equilateral Fe3 trimer with
+  mult 13 did not converge in OT). Other sizes and compounds keep their
+  draws byte-for-byte.
+
 ## v31 - deterministic gap, fresh genesis (2026-12-19)
 
 A clean fork: the old chain and old blocks are not supported.

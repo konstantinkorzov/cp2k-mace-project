@@ -45,7 +45,7 @@ DRAW_TOL_ANG = base.DRAW_TOL_ANG
 
 # Radius of the draw domain: R = factor * reference_bond * n^(1/dim).
 # For Cu (bond ~2.64 A) and n=2..5 this gives diameter <= ~5-7 A and cells
-# ~12-15 A with the network padding of 4 A per side.
+# ~12-15 A with the network padding of 5 A per side (v32; 4 A in v31).
 COMPACT_3D = 0.70
 COMPACT_2D = 0.62
 COMPACT_1D = 0.62
@@ -66,6 +66,17 @@ MAX_ATTEMPTS = 12
 COMPOUND_REPAIR_PASSES = 14
 COMPOUND_MAX_ATTEMPTS = 128
 COMPOUND_GROW_TRIES = 240
+# v32 (2026-12-20): a homonuclear trimer must not be near-symmetric. The
+# v7 sampler jitters a homonuclear trimer's bonds (>= 3% between every two
+# sides) so the doubly degenerate open-shell level of an equilateral
+# triangle never appears (geometry_v301.py: live Cu3 crawl). The v8 random
+# scatter had no such rule: ~1-3% of Cu/Fe/Au trimers came out
+# near-equilateral (bond spread < 0.1 A) and a live 2D Fe3 draw
+# (2.64/2.65/2.69 A, mult 13) did not converge in OT. Such a draw is
+# simply redrawn with the next attempt seed; other sizes and all
+# compounds keep their draws byte-for-byte.
+TRIMER_SPLIT_MIN = 0.03
+TRIMER_ATTEMPTS = 48
 # Chemical bond cutoff, as in geometry_v301 (1.2 * covalent-radii sum).
 BOND_CUTOFF = base.BOND_CUTOFF
 # Compounds may use a slightly stretched bond (up to 1.30 x covalent sum)
@@ -480,6 +491,16 @@ def _valid_draw(points, species, cfg, dim: int, radius: float,
     return len(_components(points, species, cfg, chem)) <= 1
 
 
+def _homonuclear_trimer_symmetric(points) -> bool:
+    """True when two sides of a homonuclear trimer are within 3 %."""
+    d = sorted(_distance(points[i], points[j])
+               for i, j in ((0, 1), (0, 2), (1, 2)))
+    if d[0] <= 1e-9:
+        return True
+    return ((d[1] - d[0]) < TRIMER_SPLIT_MIN * d[1]
+            or (d[2] - d[1]) < TRIMER_SPLIT_MIN * d[2])
+
+
 def _grow_compound(species: list[str], dim: int, cfg: dict, seed: int,
                     radius: float, axes: list[float], chem):
     """Valence-aware growth: add atoms bonded to the cluster already built.
@@ -638,7 +659,10 @@ def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarra
 
     if chem.metallic:
         # Metallic/elemental draws: the prototype path, byte-for-byte.
-        for attempt in range(MAX_ATTEMPTS):
+        homonuclear_trimer = (len(species) == 3
+                              and len(set(species)) == 1)
+        attempts = TRIMER_ATTEMPTS if homonuclear_trimer else MAX_ATTEMPTS
+        for attempt in range(attempts):
             radius = domain_radius(n_atoms, dim, cfg, species, chem)
             rng = random.Random(seed ^ (attempt * 0x9E3779B1))
             axes = _aspect_axes(dim, rng)
@@ -656,6 +680,10 @@ def generate_for_seed(seed: int, n_atoms: int, dim: int, cfg: dict) -> np.ndarra
                 continue
             if not _valid_draw(points, species, cfg, dim, radius, axes, chem):
                 last_error = RuntimeError("draw failed its own validity check")
+                continue
+            if homonuclear_trimer and _homonuclear_trimer_symmetric(points):
+                last_error = RuntimeError(
+                    "homonuclear trimer is near-symmetric")
                 continue
             return finish(points)
         raise RuntimeError(

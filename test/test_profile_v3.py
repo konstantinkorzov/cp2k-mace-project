@@ -49,10 +49,10 @@ def payable(seed_byte: int) -> str:
 
 WORKER = payable(0x22)
 ASSEMBLER = payable(0x11)
-PROFILE = dict(consensus.CP2K_PROFILE, cutoff=500, eps_scf=1e-7,
+PROFILE = dict(consensus.CP2K_PROFILE, eps_scf=1e-7,
                ot_preconditioner="FULL_ALL", ot_linesearch="3PNT",
                ot_energy_gap=0.05)
-SMEAR_PROFILE = dict(consensus.CP2K_PROFILE, cutoff=500, eps_scf=1e-5,
+SMEAR_PROFILE = dict(consensus.CP2K_PROFILE, eps_scf=1e-5,
                      scf_solver="SMEAR", smear_temperature=300.0,
                      mix_method="KERKER_MIXING", mix_alpha=0.05,
                      mix_beta=1.5, added_mos=16)
@@ -76,6 +76,9 @@ def profile_tests():
     bad = dict(consensus.CP2K_PROFILE, cutoff=300)
     check("cutoff below the floor is refused",
           any("cutoff" in x for x in consensus.profile_valid(bad)))
+    check("the v32 cutoff floor is 600 Ry (500 is refused)",
+          any("cutoff" in x for x in consensus.profile_valid(
+              dict(consensus.CP2K_PROFILE, cutoff=500))))
     bad = dict(consensus.CP2K_PROFILE, eps_scf=1e-4)
     check("eps_scf above the 1e-5 fork floor is refused",
           any("eps_scf" in x for x in consensus.profile_valid(bad)))
@@ -93,7 +96,7 @@ def profile_tests():
     bad = dict(consensus.CP2K_PROFILE, cell_padding_frac=0.05)
     check("changing the cell rule is refused",
           any("cell_padding_frac" in x for x in consensus.profile_valid(bad)))
-    bad = dict(consensus.CP2K_PROFILE, cutoff=400.0)
+    bad = dict(consensus.CP2K_PROFILE, cutoff=600.0)
     check("non-canonical numeric type is refused",
           any("not int" in x for x in consensus.profile_valid(bad)))
     bad = dict(consensus.CP2K_PROFILE, extra=1)
@@ -106,11 +109,11 @@ def profile_tests():
     bad = dict(consensus.CP2K_PROFILE, ot_preconditioner="NOPE")
     check("an unknown preconditioner is refused",
           any("ot_preconditioner" in x for x in consensus.profile_valid(bad)))
-    check("box padding may only grow",
+    check("box padding may only grow from the v32 5 A floor",
           consensus.profile_valid(dict(consensus.CP2K_PROFILE,
                                        box_padding=6.0)) == []
           and consensus.profile_valid(dict(consensus.CP2K_PROFILE,
-                                           box_padding=3.0)))
+                                           box_padding=4.0)))
 
     print("--- validated SMEAR solver profile ---")
     check("a complete SMEAR profile is valid",
@@ -171,7 +174,7 @@ def template_tests():
     check("template_profile returns the v3 profile",
           tpl.template_profile(t) == PROFILE)
     check("the profile is in the hash",
-          make(profile=dict(PROFILE, cutoff=600))["template_hash"]
+          make(profile=dict(PROFILE, cutoff=700))["template_hash"]
           != t["template_hash"])
     bad = dict(t, cp2k_params=dict(PROFILE, cutoff=300))
     check("a tampered/low profile fails template shape",
@@ -250,15 +253,15 @@ def service_tests():
           and out["template"]["cp2k_params"] == PROFILE
           and tpl.template_shape_problems(out["template"]) == [], out)
     check("the task_cfg carries the same profile",
-          out["cfg"].get("cutoff") == 500
+          out["cfg"].get("cutoff") == 600
           and out["cfg"].get("eps_scf") == 1e-7)
-    ints = dict(consensus.CP2K_PROFILE, box_padding=4,
+    ints = dict(consensus.CP2K_PROFILE, box_padding=5,
                 cell_max_factor=4, dftd3_r_cutoff=15)
     check("integer JSON spellings are refused as a canonical profile",
           consensus.profile_valid(ints) != [])
     fixed = consensus.normalize_profile(ints)
     check("normalize_profile makes the float fields canonical",
-          fixed["box_padding"] == 4.0 and type(fixed["box_padding"]) is float
+          fixed["box_padding"] == 5.0 and type(fixed["box_padding"]) is float
           and fixed["cell_max_factor"] == 4.0
           and fixed["dftd3_r_cutoff"] == 15.0
           and consensus.profile_valid(fixed) == []
@@ -271,7 +274,7 @@ def service_tests():
     fixed_out = svc_ints.issue(WORKER, roll=0)
     check("a master with integer-spelled config profile issues canonical floats",
           fixed_out.get("status") == "ok"
-          and fixed_out["template"]["cp2k_params"]["box_padding"] == 4.0
+          and fixed_out["template"]["cp2k_params"]["box_padding"] == 5.0
           and fixed_out["template"]["cp2k_params"]["dftd3_r_cutoff"] == 15.0
           and tpl.template_shape_problems(fixed_out["template"]) == [],
           fixed_out.get("reason") if fixed_out.get("status") != "ok"
@@ -342,7 +345,7 @@ def worker_tests():
     out = compute_fn(t, ["Cu", "Cu"], [[0, 0, 0], [2.0, 0, 0]])
     check("the template profile overrides the master task_cfg",
           out.get("state_path") == "/tmp/x.wfn"
-          and seen.get("cutoff") == 500 and seen.get("eps_scf") == 1e-7
+          and seen.get("cutoff") == 600 and seen.get("eps_scf") == 1e-7
           and seen.get("ot_preconditioner") == "FULL_ALL", seen)
 
 
@@ -367,7 +370,7 @@ def peer_tests():
         {"element": "Cu", "cutoff": 400, "eps_scf": 1e-6}, FakeChain, dft,
         header, element_dir="/tmp", expected_n=2, verify=verify)
     check("a peer verifies a block with the profile from its header",
-          captured.get("cutoff") == 500 and captured.get("eps_scf") == 1e-7
+          captured.get("cutoff") == 600 and captured.get("eps_scf") == 1e-7
           and captured.get("ot_preconditioner") == "FULL_ALL", captured)
 
 

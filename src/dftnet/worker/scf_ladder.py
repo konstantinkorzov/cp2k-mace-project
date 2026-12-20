@@ -2,7 +2,7 @@
 """Bounded-time solver ladder: find a stationary WFN for the consensus SCF.
 
 The consensus profile (``consensus.CP2K_PROFILE``: OT DIIS + FULL_SINGLE_INVERSE,
-PBE-D3(BJ), cutoff 400, eps_scf 1e-5) is unchanged and stays in the block header.
+PBE-D3(BJ), cutoff 600, eps_scf 1e-5) is unchanged and stays in the block header.
 The worker may only choose HOW it reaches a stationary state: the master (and
 the worker's own precheck) always verifies the submitted WFN with the consensus
 profile in ``RESTART_VERIFY_SCF`` steps.
@@ -55,17 +55,22 @@ SOLVER_KEYS = ("scf_solver", "ot_minimizer", "ot_preconditioner",
 # FULL_ALL OT is tried early: on CuO n=2 (mult 2) it reached residual 3.5e-4
 # by step 16 against 3.4e-3 for the consensus FULL_SINGLE_INVERSE (same state,
 # energy -63.96325 Ha).
+# v32 (2026-12-20): the deadline is 5400 s (grid 2.8x heavier) and the
+# patient FULL_ALL rung is capped (`patient_until`) so the smear/CG rungs
+# get time: live 2D Fe3 (mult 13) crawled with FULL_ALL at residual ~1.8e-4,
+# while a 3000 K smear preparation followed by FULL_ALL OT reached 1e-5.
 LADDER_STEPS: tuple[dict, ...] = (
-    # 45%: the old 60% share wasted too much of a 2700 s budget on large
+    # 45%: the old 60% share wasted too much of a deadline on large
     # open-shell/oxide systems that baseline cannot close (Fe2O3 n=5, CuO n=4,
-    # Al2O3 n=10), leaving FULL_ALL too little time; the quick canary (900 s)
-    # results stay the same at 0.45.
+    # Al2O3 n=10), leaving FULL_ALL too little time; the quick canary results
+    # stay the same at 0.45.
     {"name": "baseline", "overrides": {}, "phase": 0.45},
-    # FULL_ALL is the best fallback for open-shell/metal systems: it may use
-    # the rest of the FULL deadline if its own projection fits (2350 s was
-    # killed at the 85% phase cap for Fe2O3 just before convergence).
+    # FULL_ALL is the best fallback for open-shell/metal systems. It is patient
+    # up to 65% of the deadline: the Fe2O3 FULL_ALL rung was killed at the old
+    # 85% phase cap 43 s before its estimated finish, but a rung that crawls
+    # must leave time for the smear and CG fallbacks.
     {"name": "ot_diis_full", "overrides": {"ot_preconditioner": "FULL_ALL"},
-     "phase": 0.85, "patient": True},
+     "phase": 0.60, "patient": True, "patient_until": 0.65},
     # Preparation only: direct-P mixing is the stable choice here; Broyden
     # swings the total energy by several Ha on the near-degenerate CuO dimer
     # (CP2K 2024.3, non-periodic WAVELET). 3000 K smears the near-degenerate
@@ -76,16 +81,20 @@ LADDER_STEPS: tuple[dict, ...] = (
                    "mix_method": "DIRECT_P_MIXING",
                    "mix_alpha": 0.05,
                    "smear_temperature": 3000.0},
-     "max_scf": 20, "eps_scf": 1e-4, "preparation": True, "phase": 0.90},
-    {"name": "smear_finalize", "overrides": {}, "requires_wfn": True,
-     "phase": 0.97, "patient": True},
+     "max_scf": 20, "eps_scf": 1e-4, "preparation": True, "phase": 0.78},
+    # Consensus OT (DIIS + FULL_ALL: the preconditioner is numerical, the
+    # stationary state is verified with the consensus profile by the final
+    # polish) from the smeared density; patient up to 95% of the deadline.
+    {"name": "smear_finalize",
+     "overrides": {"ot_preconditioner": "FULL_ALL"}, "requires_wfn": True,
+     "phase": 0.93, "patient": True, "patient_until": 0.95},
     {"name": "ot_cg", "overrides": {"ot_minimizer": "CG",
                                     "ot_linesearch": "3PNT"},
-     "phase": 0.985},
+     "phase": 0.96},
     {"name": "ot_cg_full", "overrides": {"ot_minimizer": "CG",
                                          "ot_preconditioner": "FULL_ALL",
                                          "ot_linesearch": "2PNT"},
-     "phase": 0.995},
+     "phase": 0.98},
     {"name": "consensus_polish", "overrides": {}, "phase": 1.0,
      "requires_wfn": True},
 )

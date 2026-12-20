@@ -182,7 +182,7 @@ git -C /path/to/repo checkout <подписанный-тег>
 
 ```bash
 make update                                   # этот узел, SERVERS=local по умолчанию
-make update UPDATE_TAG=v31.0.0                # явный подписанный тег
+make update UPDATE_TAG=v32.0.0                # явный подписанный тег
 ```
 
 С машины оператора несколько узлов обновляются по SSH явным `SERVERS`:
@@ -245,11 +245,11 @@ make update SERVERS=root@213.189.217.111 SSH_KEY=/mnt/c/Users/papa/.ssh/chatbox_
 ### Публикация релиза одной командой
 
 ```bash
-scripts/publish.sh            # следующий патч в серии протокола (v31.0.0 -> v31.0.1)
-scripts/publish.sh v31.0.2    # явный тег (префикс v не обязателен)
+scripts/publish.sh            # следующий патч в серии протокола (v32.0.0 -> v32.0.1)
+scripts/publish.sh v32.0.2    # явный тег (префикс v не обязателен)
 scripts/publish.sh --dry-run  # показать, что будет создано и отправлено
-make publish ARGS="v31.0.2"  # то же через make
-# серия берётся из PROTOCOL_VERSION (v31 -> v31.0.x); RELEASE_SERIES переопределяет
+make publish ARGS="v32.0.2"  # то же через make
+# серия берётся из PROTOCOL_VERSION (v31 -> v32.0.x); RELEASE_SERIES переопределяет
 ```
 
 `main` — релизная ветка: обычный `git clone` получает текущий релиз

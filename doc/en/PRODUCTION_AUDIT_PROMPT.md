@@ -18,16 +18,17 @@ finding must carry evidence: file:line plus a reproducing command or script.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot: branch `v30.1`, fork `v31` (2026-12-19): new genesis
-  (`GENESIS_NONCE = 2083236894`, `GENESIS_TIME = 2026-12-18T00:00:00Z`),
-  `PROTOCOL_VERSION = "v31"`, `BLOCK_VERSION = 31`, `PROPS_VERSION = 2`.
+  Snapshot: branch `v30.1`, fork `v32` (2026-12-20): new genesis
+  (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
+  `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`
+  (v32 profile floor: cutoff 600 Ry, box_padding 5 A).
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
   8000, panel 8443. Live chain in `results/Cu`; if the chain directory is from
   another genesis, record the fact (a chain with another genesis is another
   network and must be archived before starting a fresh one).
-- What exists at the current revision (protocol `v31`): a template-based
+- What exists at the current revision (protocol `v32`): a template-based
   zero-trust network (genesis block 1 with 23 header fields + template blocks
   with 26), a master that re-runs CP2K from the submitted state with the exact
   template profile (3 SCF restart steps for OT, 6 for SMEAR), geometry
@@ -39,17 +40,19 @@ finding must carry evidence: file:line plus a reproducing command or script.
   updates (local settings merged across an update), health/metrics endpoints,
   backup/restore scripts, a runbook, and a MACE pipeline fed by accepted frames.
   Challenge/slashing is a parked design and out of the plan.
-- Reorg rule: only CP2K-verified work (`sum n_atoms^3`) ranks branches; the
-  deep pass checks the last 30 branch blocks first (ascending), then older
-  blocks at random; as soon as verified work strictly exceeds the active
-  chain's verified work the branch is applied early (only checked heights
-  marked verified) and verification continues in the lazy verifier (rest of
-  the tail newest-first, then random older) until every block is checked; the
-  old branch is saved in `rollback.json` and restored on a proven lie. The
-  newborn/stale reset path is separate (full-branch structural/money precheck
-  first, then proof prefix 1/8 blocks + last-30 CP2K window; the reset path
-  deliberately does not use early switch — only the full 30-block tail +
-  whole-branch precheck + byte binding).
+- Reorg and finality rule (local master policy, no consensus change): branches
+  are ranked only by CP2K-verified work (`sum n_atoms^3`) strictly above the
+  common ancestor; checked from the tip downward until a strict win, with no
+  absolute window and no separate newborn/stale reset (long/newborn/stale/adult
+  follow one work gate); cheap claimed-work gate, streaming structural precheck
+  of the whole branch without state blobs + byte binding, old branch in
+  `rollback.json`; missing blob = peer quarantine, lazy verifier counts per
+  branch. Wallet money is local policy `dft_finality` (`wallet.json`:
+  block/warn/off) over `dft_status.json`: a UTXO is final only with a
+  contiguously verified ancestry on THIS node (`chain/finality.py`,
+  `awaiting_dft`, `max_utxo_height`); the consensus UTXO set is unchanged.
+  Tests: `test_work_gated_branch` (37), `test_local_finality` (17),
+  `test_reorg_window` (96), `test_newborn_sync` (38).
 - Recent fixes (audit 2026-12-19; regressions in `attack_suite`): `netpolicy`
   unwraps IPv4-mapped/6to4/Teredo addresses; huge JSON integers and non-object
   tx `inputs`/`outputs` produce coded verdicts (not `OverflowError`/
@@ -84,18 +87,20 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `min(LUMO_a, LUMO_b) - max(HOMO_a, HOMO_b)`; `gap_alpha_ev`/`gap_beta_ev` are
   stored; `PEER_TOL_PROP` compares the deterministic fields. SMEAR profiles
   (fractional occupations) store no integer-occupation gap.
-- **Open vulnerability (owner finding 2026-12-19, not fixed):** practical
-  double spend through a huge unverified prefix. A branch with 30 correct
-  last blocks and a huge fake prefix from an ancestor/genesis can be accepted
-  by the newborn/stale reset (structural precheck without CP2K + 30 CP2K
-  blocks, then rollback to the ancestor and structural catch-up) or by the
-  early switch (only verified 30-block tail work compared by `n_atoms^3`,
-  the rest lazy). If the attacker withholds state blobs for the prefix,
-  `peer did not give blob` is transient: the random walk in `lazy_verify`
-  over a huge window with `backoff=300s` and `MAX_TRANSIENT_TRIES=12` per
-  seq can last practically forever; the old branch is restored only after a
-  proven lie. Assess as Blocker/High, give a numerical time-to-finality and
-  attack cost; see `doc/en/AUDIT_PROMPT.md` §2.8 and §5.9.
+- **Double spend through a huge unverified prefix (owner finding 2026-12-19)
+  is fixed by local master policy (no consensus change).** Only CP2K-verified
+  work above the common ancestor is compared, from the tip downward until a
+  strict win; no absolute window and no separate newborn/stale reset
+  (long/newborn/stale/adult follow one work gate); cheap claimed-work gate;
+  full structural precheck of a long branch without state blobs + byte binding;
+  old branch in `rollback.json`. A missing state blob is a peer quarantine; in
+  `lazy_verify` failures are counted per branch (tip `block_id`) and after
+  `MAX_TRANSIENT_TRIES` the branch is rolled back/restored. Wallet money is
+  local policy `dft_finality` (`wallet.json`: block/warn/off) over
+  `dft_status.json`: a UTXO is final only with a contiguously verified ancestry
+  on THIS node (`chain/finality.py`, `awaiting_dft`, `max_utxo_height`); the
+  consensus UTXO set is unchanged. See `doc/en/AUDIT_PROMPT.md` §2.8 and §5.9;
+  regressions `test_work_gated_branch` (37), `test_local_finality` (17).
 - Worker acceptance history is persisted in `results/workers_history.json`,
   fed by template blocks and rebuilt from chain headers if the file is missing.
 - Results with the CP2K WAVELET boundary warning (`Density non-zero on the
@@ -107,10 +112,11 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `scripts/update_remote.sh` (SSH key in a 0600 temp file, tag signature checked
   before roles stop, roles restored from the saved `/proc/<pid>/cmdline`).
 - Baseline checks (snapshot; re-run and record the real numbers):
-  `check_project` with CP2K - PASS=103, FAIL=0; `--no-cp2k` - PASS=96, FAIL=0;
+  `check_project` with CP2K - PASS=105 (360.5 s, v32 profile); `--no-cp2k` - PASS=98, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 20;
-  `test_reorg_window` 97; `test_scf_ladder` 89; `test_v301_service` 54;
-  `test_branch_rollback` 43; `test_newborn_sync` 37; `test_push_sync` 20;
+  `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 54;
+  `test_branch_rollback` 43; `test_newborn_sync` 38;
+  `test_work_gated_branch` 37; `test_local_finality` 17; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 38; `test_v301_runner` 18;
@@ -167,12 +173,14 @@ CP2K. In production all of this must hold at once:
 5. One work unit is paid once; state/blob is written exactly as verified.
 6. UTXO is integer, `forkid` binds every transaction to the chain, coinbase
    maturity is 30 blocks, `utxo_root` matches the set after every block.
-7. Fork choice uses CP2K-verified work; a reorg deep pass checks tail 30 first
-   then random older, switches early only when verified work exceeds ours, marks
-   only checked heights verified, and continues verification lazily to full
-   coverage with `rollback.json` restore on a proven lie; newborn/stale reset
-   keeps its proof + tail-30 gate and deliberately does not use early switch
-   (see §1).
+7. Fork choice uses only CP2K-verified work above the common ancestor,
+   checked from the tip downward until a strict win, with no absolute window
+   and no separate newborn/stale reset; a long branch passes a full structural
+   precheck without state blobs + byte binding, rollback only after a work win;
+   only checked heights are marked verified and lazy verification continues;
+   `rollback.json` restores on a proven lie; a missing blob is a peer quarantine
+   counted per branch; the wallet neither credits nor spends coins above the
+   locally verified prefix under `dft_finality=block` (see §1).
 8. Admin API is loopback or token-authenticated; transport off loopback is
    encrypted; `/submit-state` is ticket/loopback only; node transport keys are
    separate from wallet keys and not derived from wallet seeds.
@@ -200,12 +208,14 @@ CP2K. In production all of this must hold at once:
   path), HTLC claim/refund race; garbage shapes (non-object `inputs`/`outputs`
   -> `TX_SHAPE`, non-string `txid`, non-dict tx, huge JSON integers) must give a
   coded problem, not `OverflowError`/`AttributeError`/HTTP 500.
-- Fork choice/reorg: verified work only; tail-30 ascending then random older
-  (no prefix-from-ancestor order); early switch only on strictly greater
-  verified work; `verified_seqs` marks only checked heights; lazy verifier
-  continues tail remainder then random older to full coverage; old branch saved
-  before switch and restored on a proven lie; newborn/stale reset path proof and
-  tail-30 gate (deliberately no early switch); blob before rollback, index
+- Fork choice/reorg: only CP2K-verified work above the common ancestor; tip-down
+  verification; no absolute window and no separate newborn/stale reset (long,
+  newborn and adult follow one work gate); the cheap claimed-work gate refuses a
+  lighter branch with no CP2K; `verified_seqs` marks only checked heights and
+  lazy verification continues to full coverage; the old branch is saved before a
+  switch (`rollback.json`) and restored on a proven lie; a long branch passes a
+  full structural precheck without state blobs + byte binding before
+  CP2K/rollback; a missing blob is a peer quarantine counted per branch; index
   rebuild after rollback.
 - Quotas/history: template blocks feed `workers_history.json`; missing file
   backfilled from chain headers (`worker_address`); new-key pool cannot be reset
@@ -228,7 +238,7 @@ CP2K. In production all of this must hold at once:
   `n_occ + added_mos`, canonical WFN consistency; SMEAR preparation WFN never
   accepted as final.
 - WAVELET boundary warning rejection in worker, master and peer paths (CP2K
-  exit code 0 is not success); cell rule `box_padding >= 4`, `min_cell_size >= 12`.
+  exit code 0 is not success); cell rule `box_padding >= 5`, `min_cell_size >= 12`.
 - Tinted E/forces/observables, NaN/Inf, foreign species/geometry, `n_atoms` cap,
   isolated-atom map only in the first computed block; SMEAR energy includes
   -T*S and reports the profile temperature.
@@ -305,7 +315,7 @@ CP2K. In production all of this must hold at once:
 - Live chain audit: all headers/UTXO verify, dft status consistency, blobs in use,
   peers, no duplicate structures, panel sees adopted processes; old genesis chain
   archived safely (not deleted) before a fresh chain starts; protocol version of
-  all nodes matches (`v31`).
+  all nodes matches (`v32`).
 - Updates and observability: `make update` (SSH) checked on `--dry-run`/a
   signature failure/an unreachable server; roles do not stay stopped after a
   failure; the worker card shows the task master address (Task), final-check
@@ -336,17 +346,21 @@ command.
 
 ### 5.8 Practical finality and double spend
 
-- A branch/chain with an unverified prefix (newborn/stale reset or early
-  switch) must not become main/final for payments, tasks or transactions;
-  check every path (`sync.py::_verify_tail_before_reset`,
-  `_reset_to_ancestor`, `_reorg_from_peer_impl`, `precheck_branch` with
-  `check_states=False`, `lazy_verify._pick/_recover`, `branch_backup`).
-- Attacker without 51%: 30 correct last blocks + a huge structurally valid
-  fake prefix; missing state as endless transient; `n_atoms^3` choice;
-  quantify time-to-finality and minimum attack cost.
-- Do not activate/reset a chain or issue tasks/payments before the whole
-  segment above the ancestor/bounded finalized anchor is verified; bound the
-  unverified window and treat a missing state as a peer fault/quarantine.
+- Verify the work gate: verified-only work above the common ancestor, tip-down
+  verification, no absolute window/newborn-stale exceptions, cheap refusal of a
+  lighter branch, full structural precheck and byte binding before CP2K/rollback
+  (`sync.py::_reorg_from_peer_impl`, `_verify_tail_before_reset`,
+  `_reset_to_ancestor`).
+- Missing state blob is a peer fault/quarantine: check the branch reorg and
+  `lazy_verify.py` (count per tip `block_id`, `MAX_TRANSIENT_TRIES`, rollback or
+  restore); no endless per-seq transient.
+- Local money finality (`chain/finality.py`, `wallet.json` `dft_finality`,
+  `available_utxos(max_utxo_height=...)`, `web.collect/send`, `views`): coins
+  above the locally verified prefix are neither credited nor spent under
+  `block`; `status_file=False` leaves only genesis final; the consensus UTXO
+  rules are unchanged and other masters decide for themselves.
+- Quantify time-to-finality and attack cost for the chosen policy; push/initial
+  sync bypass; a proven lie restores the old branch.
 
 ## 7. Severity and the release criterion
 

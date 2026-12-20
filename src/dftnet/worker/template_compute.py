@@ -31,7 +31,12 @@ CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
 ENERGY_PROGRESS_TOL = 1.0e-4  # Ha: steady descent over the window is progress
 ESTIMATE_AFTER_STEPS = 5  # extrapolate the convergence speed from this many steps
 SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
-DEADLINE_SEC = 2700       # a template run that outlives this is abandoned
+# v32 (2026-12-20): 5400 s, not 2700. The CUTOFF 600 Ry / pad 5 A profile
+# costs ~2.8x the grid points of v31; the known heavy 3D closures (Fe3
+# ~1500 s, Fe2O3 n=10 ~1650 s at 400 Ry) scale to ~4200-4700 s. The
+# deadline only bounds the ceiling: the projection below cancels a run
+# that cannot finish early.
+DEADLINE_SEC = 5400       # a template run that outlives this is abandoned
 
 
 class _StallWatch:
@@ -70,6 +75,7 @@ class _StallWatch:
         self._run_started = time.monotonic()
         self._phase_deadline = self._deadline
         self._patient = False
+        self._patient_until: float | None = None
 
     def __getattr__(self, name):
         return getattr(self._logger, name)
@@ -85,18 +91,22 @@ class _StallWatch:
             frac = 1.0
         self._phase_deadline = self._deadline * frac
 
-    def set_patient(self, patient: bool) -> None:
+    def set_patient(self, patient: bool,
+                    patient_until: float | None = None) -> None:
         """Let this rung run as long as it can still finish by the deadline.
 
         A phase share is meant to reserve time for the fallback rungs. A
         productive rung whose projected finish is before the FULL deadline
-        (the 2700 s worker budget) should not be killed at 85% while the
-        remaining 15% is too short to start a fallback usefully: the
-        Fe2O3 FULL_ALL rung was cancelled 43 s before its estimated finish.
-        Patient rungs compare the projection with the full deadline; the
-        phase cap still stops every other rung.
+        should not be killed at its phase while the remaining time is too
+        short to start a fallback usefully: the Fe2O3 FULL_ALL rung was
+        cancelled 43 s before its estimated finish. Patient rungs compare
+        the projection with the full deadline (or `patient_until` of it,
+        v32: a capped patient rung leaves time for the smear/CG rungs);
+        the phase cap still stops every other rung.
         """
         self._patient = bool(patient)
+        self._patient_until = (None if patient_until is None
+                               else float(patient_until))
 
     def reset(self) -> None:
         """Start a new SCF ladder rung: same run deadline, fresh step stats."""
@@ -223,8 +233,14 @@ class _StallWatch:
         elapsed = max(max(0.0, time.monotonic() - self._run_started),
                       self._total_step_time)
         projected = elapsed + left_steps
-        limit = (self._deadline if self._patient
-                 else min(self._deadline, self._phase_deadline))
+        if self._patient:
+            if self._patient_until is None:
+                limit = self._deadline
+            else:
+                cap = max(0.0, min(1.0, float(self._patient_until)))
+                limit = min(self._deadline, self._deadline * cap)
+        else:
+            limit = min(self._deadline, self._phase_deadline)
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "

@@ -104,8 +104,8 @@ runs its own CP2K from that density and the template geometry, using **the exact
 - the consensus fixes the Hamiltonian (PBE-D3(BJ), basis/potential from the
   chain chemistry, WAVELET/PERIODIC NONE, cell/vacuum rule, charge, multiplicity
   rule) and a quality floor; the master may choose a numerical profile inside
-  `profile_valid` (cutoff 400..800, rel_cutoff 50..100, eps_default ≤ 1e-10,
-  eps_scf ≤ 1e-5, box_padding 4..12, min_cell_size 12..24, whitelisted OT keys,
+  `profile_valid` (cutoff 600..800, rel_cutoff 50..100, eps_default ≤ 1e-10,
+  eps_scf ≤ 1e-5, box_padding 5..12, min_cell_size 12..24, whitelisted OT keys,
   or a validated final SMEAR solver with `smear_temperature` ≤ 300 K);
 - the SCF must converge within **3 steps (`RESTART_VERIFY_SCF`)** for an OT
   profile, or **6 steps (`RESTART_VERIFY_SCF_SMEAR`)** for a SMEAR profile
@@ -137,7 +137,7 @@ Results whose CP2K log contains the WAVELET boundary warning (`Density non-zero
 on the edges of the unit cell: wrong results in WAVELET solver`) are rejected by
 the worker and by master/peer verification, even though CP2K exits with code 0:
 with a too-small cell the numbers are meaningless. The cell rule requires
-`box_padding ≥ 4 Å` and `min_cell_size ≥ 12 Å`.
+`box_padding ≥ 5 Å` and `min_cell_size ≥ 12 Å`.
 
 A worker cannot get paid for a number: a wrong state either fails to converge
 or produces different observables. A busy verifier does not destroy work: the
@@ -162,7 +162,8 @@ generator is selected by the block's `geom_version`:
   n=4–5; kept accepted for old v7 blocks);
 - **8** (`geometry_v8`) — the compact bounded sampler (default for new
   templates): atoms inside a bounded ball/ellipse, cells ~12–15 Å, covalent/
-  valence-aware chemistry, CuO n=2 bond ~1.8 Å;
+  valence-aware chemistry, CuO n=2 bond ~1.8 Å; homonuclear trimers are
+  kept scalene (≥3 % between sides, v32);
 - **9** (`geometry_v9`) — fragment-mode compact sampler (opt-in: all nodes must
   accept 9 before it is issued): independent v8 molecules at a van der Waals
   separation for multi-unit molecules such as (H₂O)₂/(CO₂)₂; v8 elsewhere.
@@ -243,28 +244,35 @@ next block links to it through `prev_id`.
 
 Rewriting K blocks requires K new `block_id`s, K new template draws and K new
 DFT runs: the geometry of each block is a draw of its own template hash, so
-changing the header breaks it. A branch is ranked by **CP2K-verified work**
-(`sum n_atoms^3` above the common ancestor) on this node; a claimed heavier
-branch must be re-verified before the chain is rolled back.
+changing the header breaks it.
 
-The reorg deep pass keeps the original verification order: the **last 30 branch
-blocks are checked first (ascending)**, then older blocks at random. Only the
-work of blocks that passed CP2K here is accumulated. As soon as this verified
-work strictly exceeds the active chain's verified work above the common
-ancestor, the branch is applied early; only the verified heights are marked
-verified and the rest stay structural. Verification does **not** stop at the
-switch: the lazy verifier continues with the rest of the tail window (newest
-first) and then random older blocks until every block is checked. The old
-verified branch is saved (`rollback.json`); a proven lie in a later unchecked
-block discards the fake branch and restores the old one without re-running
-CP2K. A tie keeps the first-seen branch.
+A branch is ranked only by **CP2K-verified work** (`sum n_atoms^3`) strictly
+**above the common ancestor**; our side counts only blocks verified here. The
+branch is verified from the **tip downward** (`remote, remote-1, ...`): once
+verified work strictly exceeds our verified work above the ancestor, the branch
+is applied (only checked heights marked verified) and the lazy verifier
+continues the rest of the branch to its end. If even the branch's whole claimed
+work is not above our verified work, no CP2K is spent (longer but lighter never
+wins). **There is no absolute reorg window and no separate newborn/stale reset:**
+a long branch, a newborn with one block and an adult chain follow one work gate
+(streaming structural/money precheck of the whole branch without state blobs,
+byte binding, then CP2K from the tip downward; rollback to the ancestor only
+after a work win). The old branch is saved (`rollback.json`); a proven lie in a
+later unchecked block discards the fake branch and restores the old one without
+re-running CP2K. A tie keeps the current branch.
 
-A long branch that joins a newborn or stale chain is handled by a separate
-reset path: the whole branch is structurally prechecked (headers, transactions,
-coinbase rules, UTXO, utxo_root, novelty and base window), then the peer must
-prove a structural prefix (1 block for a newborn chain, 8 for a stale one) and
-its last 30 blocks must pass CP2K before the reset; the reset then catches up
-structurally and verifies lazily.
+`peer did not give blob` is a peer fault: the branch is not applied and the peer
+is quarantined; the lazy verifier counts **per branch** (tip `block_id`) and
+after `MAX_TRANSIENT_TRIES` branch faults drops the unverified tail / restores
+the saved branch.
+
+**Local money finality** (not consensus): `dft_finality` in `src/wallet.json`
+(`block` default / `warn` / `off`). A UTXO is final for the wallet only when its
+creating block and the ancestry to genesis are contiguously CP2K-verified on
+THIS node (`chain/finality.py` over `dft_status.json`); above it is "confirmed,
+DFT not verified" (`awaiting_dft`), and under `block` is neither credited nor
+spent (`available_utxos(max_utxo_height=...)`). The consensus UTXO rules do not
+change: every master decides for itself.
 
 ### 5.4 Timing and size schedule
 
@@ -337,12 +345,12 @@ the chain if missing).
 Masters synchronise blocks with each other over HTTP, accept pushes, announce
 new heights and gossip peer addresses. A peer must prove its node key with a
 signed `/secure/hello`; candidate addresses are filtered against link-local
-and metadata ranges. Forks are ranked by verified work; the reorg deep pass
-checks the last 30 branch blocks first and older blocks at random, applies the
-branch as soon as the CP2K-verified work exceeds ours, and continues
-verification in the lazy verifier up to full coverage (a proven lie restores
-the saved old branch). Blocks are re-verified lazily and the unverified tail is
-dropped when a block is proven invalid.
+and metadata ranges. Forks are ranked by CP2K-verified work above
+the common ancestor; the branch is checked from the tip downward until a strict
+win and then applied, with the lazy verifier continuing to the branch end (a
+proven lie restores the saved old branch). Blocks are re-verified lazily and the
+unverified tail is dropped when a block is proven invalid. A missing state blob
+is a peer fault (quarantine, counted per branch).
 
 Workers register with a one-time challenge signed by their node key (or by the
 wallet key in legacy wallet mode), receive a session and send heartbeats every
@@ -416,7 +424,9 @@ emission is a protocol change.
 - A size draw can be much more expensive than another; the worker deadline
   cancels runs that stop making progress.
 - Reorg depth is bounded by the window and the fork search budget; the
-  newborn/stale reset is a separate, narrower path.
+  there is no absolute reorg window: a long branch, a newborn and an adult chain
+  follow one work gate (verified work above the common ancestor, tip-down);
+  only search/download budgets and deadlines bound it.
 - The chain is tied to one chemistry per system: changing basis, potential or
   charge starts another chain with another genesis.
 - `v9` (fragment mode) is opt-in: it must be enabled on all nodes together
@@ -426,15 +436,15 @@ emission is a protocol change.
 
 | Constant | Value |
 |---|---|
-| `PROTOCOL_VERSION` | `"v31"` |
-| `BLOCK_VERSION` | 31 |
+| `PROTOCOL_VERSION` | `"v32"` |
+| `BLOCK_VERSION` | 32 |
 | `TX_VERSION` | 8 |
 | `TEMPLATE_VERSION` | 3 (one format: `geom_version` + full `cp2k_params` in the hash) |
 | `GEOM_VERSION` (genesis) | 5 |
 | `GEOM_VERSION_V301` | 7 (scatter sampler, accepted) |
 | `GEOM_VERSION_V8` | 8 (compact bounded sampler, default new templates) |
 | `GEOM_VERSION_V9` | 9 (fragment-mode compact sampler, opt-in) |
-| `cp2k_profile` floor | PBE-D3(BJ); cutoff 400..800; rel_cutoff 50..100; eps_default ≤ 1e-10; eps_scf ≤ 1e-5; box_padding 4..12; min_cell_size 12..24; SMEAR temperature ≤ 300 K |
+| `cp2k_profile` floor | PBE-D3(BJ); cutoff 600..800; rel_cutoff 50..100; eps_default ≤ 1e-10; eps_scf ≤ 1e-5; box_padding 5..12; min_cell_size 12..24; SMEAR temperature ≤ 300 K |
 | `COINBASE_MATURITY` | 30 blocks |
 | `COINBASE_VALUE` / `REWARD_VALUE` | 50 000 000 / 25 000 000 base units |
 | `MAX_TASK_ATOMS` | 2000 |
@@ -443,4 +453,4 @@ emission is a protocol change.
 | size quota | `min(80, round(10 * s^1.5))` |
 | target block time | 600 s, epoch 10 blocks, +1 atom step, 15 % margin |
 | state verification | SCF convergence within 3 steps (OT) / 6 (SMEAR) |
-| fork choice | CP2K-verified work `sum n_atoms^3`; tail 30 first, then random older; early switch when verified work > ours |
+| fork choice | CP2K-verified work `sum n_atoms^3` above the common ancestor; tip-down verification; early switch when verified work > ours; no absolute window or newborn/stale exceptions |

@@ -226,7 +226,7 @@ as the repository owner (`setpriv`), so new files are not root-owned. Log:
 `WEBUI_ALLOW_UPDATE=0` disables it. On the node itself `make update` updates
 this node/container locally (`SERVERS=local` by default, no SSH key); from
 the operator machine pass explicit `SERVERS="root@... ..."` (options
-`UPDATE_TAG=v31.0.0`, `SSH_KEY=...`).
+`UPDATE_TAG=v32.0.0`, `SSH_KEY=...`).
 
 Processes started from the panel are remembered in
 `results/panel_processes.json` (no passwords). If the panel is restarted while
@@ -408,7 +408,7 @@ python3 -c "import sys; sys.path.insert(0,'src'); import config_loader; \
 | `auto_snapshot` | at startup build the UTXO index from a peer `/utxo/snapshot` instead of replaying, only at a block CP2K-verified on this node; mismatch falls back to replay; needs 1000+ blocks |
 | `dim_policy` | `auto` (alternate 3D/2D by height, fall back to 3D if 2D does not fit the cell) / `3d` / `2d`. Node setting, not consensus: `dim` is in the template hash |
 | `template_geometry_version` | generator for **new** templates: `8` (default; compact bounded sampler, cells ~12–15 Å) / `7` (v30.1 scatter sampler) / `9` (fragment-mode v9, opt-in: all nodes must accept 9). Peers verify blocks with `geom_version` 7, 8 and 9 |
-| `cp2k_profile` | numerical CP2K profile written into v31 templates and the block header; must pass `consensus.profile_valid` (PBE-D3(BJ), cutoff 400..800, rel_cutoff 50..100, eps_default ≤ 1e-10, eps_scf ≤ 1e-5, box_padding 4..12, min_cell_size 12..24, whitelisted OT keys, or validated SMEAR solver: `smear_temperature` ≤ 300 K; SMEAR energy includes −T·S). Default: consensus `CP2K_PROFILE` |
+| `cp2k_profile` | numerical CP2K profile written into v32 templates and the block header; must pass `consensus.profile_valid` (PBE-D3(BJ), cutoff 600..800, rel_cutoff 50..100, eps_default ≤ 1e-10, eps_scf ≤ 1e-5, box_padding 5..12, min_cell_size 12..24, whitelisted OT keys, or validated SMEAR solver: `smear_temperature` ≤ 300 K; SMEAR energy includes −T·S). Default: consensus `CP2K_PROFILE` |
 | `system` | `{name, composition, atom_diameter}` — system name (`results/<name>` and header `system`), formula unit, draw scale (`min_dist = diameter`, `max_dist = 2*diameter`; header `atom_diameter` is the canonical draw-derived value) |
 | `language` | `en` or `ru` (also `CP2K_LANG`; panel stores the cookie) |
 | `charge` | total system charge, part of the block header |
@@ -473,7 +473,7 @@ on the Worker tab → Settings.
 | `cp2k.omp_threads` | 0 | OMP threads per rank (0 = auto cores/ranks) |
 | `cp2k.print_level` | `LOW` | CP2K log verbosity (`LOW`/`DEBUG`) |
 | `cp2k.cp2k_timeout_sec` | 86400 | timeout of one production CP2K run, seconds; raise for slowly converging systems |
-| `cp2k.template_deadline_sec` | 2700 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early if it cannot finish; local policy |
+| `cp2k.template_deadline_sec` | 5400 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early if it cannot finish; local policy |
 | `cp2k.max_scf` | 200 | SCF step limit of one production run; the master verifies in 3 (OT) / 6 (SMEAR) steps, a bigger limit only lets a slow run finish |
 | `cp2k.data_dir` | `""` | directory with `BASIS_MOLOPT`, `GTH_POTENTIALS`, `dftd3.dat` (empty = auto: `CP2K_DATA_DIR`, `/opt/cp2k/data`) |
 | `verbose_cp2k` | `true` | print SCF steps by default (Start checkbox overrides for one run) |
@@ -917,7 +917,7 @@ Expected on the current tree: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 89/89, `test_secure.py` — 20/20,
 `test_v301_service.py` — 54/54, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 43/43, `test_newborn_sync.py` — 37/37,
-`test_push_sync.py` — 20/20, `test_scf_ladder.py` — 89/89,
+`test_push_sync.py` — 20/20, `test_scf_ladder.py` — 92/92,
 `test_docs.py` — 100%; `ruff check src test` clean.
 `python3 test/check_project.py --no-cp2k` — `PASS=95 WARN=0 FAIL=0`
 (full with CP2K: `PASS=101 WARN=0 FAIL=0`, ~5 min in the test container — the real Cu2 CP2K run dominates).

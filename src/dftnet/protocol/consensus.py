@@ -82,11 +82,17 @@ import re
 # a deterministic diagonalization pass, not by the random-start OT eigensolver
 # for unoccupied orbitals; dft.json props_version = 2 carries the global
 # open-shell gap. The new genesis and block version discard the old chain.
-BLOCK_VERSION = 31
-# The protocol as a whole: the v31 block format plus the template rules
+# v32 (2026-12-20): the grid floor rose from 400 Ry to 600 Ry and the vacuum
+# padding from 4 A to 5 A. On fully converged WFNs the v31 profile (CUTOFF 400)
+# changed force components by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed cell;
+# at 600 Ry the pad 4/5/6 dependence is 0.03-0.07 eV/A rms and the global gap is
+# stable to <= 0.5 meV (MEASUREMENTS section 21). New genesis, block version 32;
+# the v31 chain is not supported (profile floor: cutoff >= 600, box_padding >= 5).
+BLOCK_VERSION = 32
+# The protocol as a whole: the v32 block format plus the template rules
 # (mandatory template fields from block 2 on, the v30.1 sampler, geom_version 7).
 # Shown by the panel and served by /chain/height so two nodes can compare.
-PROTOCOL_VERSION = "v31"
+PROTOCOL_VERSION = "v32"
 # ---------- genesis ----------
 # Block 1 is a special block, as in Bitcoin: one rule in code, not a block each
 # node computes and not an artifact per element. A CP2K run is not
@@ -100,8 +106,8 @@ PROTOCOL_VERSION = "v31"
 # system/composition/chemistry come from config, so Cu and Al2O3 get different
 # block_ids under the same rule and the same protocol version. A different
 # genesis (any of these fields changed) is another network.
-GENESIS_NONCE = 2083236894       # fixed forever; the value is the anchor, not a search result
-GENESIS_TIME = 1797552000        # 2026-12-18T00:00:00Z, fixed for every system (v31 fork)
+GENESIS_NONCE = 2083236895       # fixed forever; the value is the anchor, not a search result
+GENESIS_TIME = 1797724800        # 2026-12-20T00:00:00Z, fixed for every system (v32 fork)
 GENESIS_CP2K_VERSION = "genesis"  # the block was not produced by a local CP2K
 # The genesis is dated in the past, and a fresh network may build its first
 # real block much later. The usual "+1 day after the previous block" bound
@@ -337,7 +343,11 @@ MIN_ATOM_DISTANCE_ANG = MIN_DIAMETER_ANG
 # of sums, i.e. the numbers themselves, while threads change only the order
 # inside blocked operations.
 CP2K_PROFILE = {
-    "cutoff": 400,
+    # v32 (2026-12-20): 600 Ry, not 400. On fully converged WFNs the 400 Ry grid
+    # changed force components by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed
+    # cell; at 600 Ry the cell dependence is 0.03-0.07 eV/A rms and the global
+    # gap is stable to <= 0.5 meV (MEASUREMENTS section 21).
+    "cutoff": 600,
     "rel_cutoff": 50,
     "eps_default": 1.0e-10,
     # v30.2 fork: the consensus convergence floor is 1e-5 (was 1e-6). The
@@ -348,9 +358,11 @@ CP2K_PROFILE = {
     # supported.
     "eps_scf": 1.0e-5,
     "max_scf": 200,
-    # Vacuum: 4 A per side, and a 12 A floor. A 20 A floor cost 4.6x more
-    # per SCF step on a 5-atom cluster with the same numbers (v22).
-    "box_padding": 4.0,
+    # Vacuum: 5 A per side (v32; 4 A in v31), and a 12 A floor. At 600 Ry
+    # Fe2O3 is vacuum-converged at pad 5 (pad5 vs pad6: 1.4 meV / 0.012 rms),
+    # while pad 4 still differs by 5-7 meV / 0.07 rms (MEASUREMENTS section 21).
+    # A 20 A floor cost 4.6x more per SCF step on a 5-atom cluster (v22).
+    "box_padding": 5.0,
     "min_cell_size": 12.0,
     # Cell = cluster diameter + 2*padding, and padding is at least a fraction
     # of the diameter: the wavefunction at the edges must decay, not hit the
@@ -421,12 +433,12 @@ PROFILE_CHOICES = {
 }
 # key -> (python type, low, high, low_inclusive)
 PROFILE_RANGES = {
-    "cutoff": (int, 400, 800, True),
+    "cutoff": (int, 600, 800, True),
     "rel_cutoff": (int, 50, 100, True),
     "eps_default": (float, 0.0, 1.0e-10, False),
     "eps_scf": (float, 0.0, 1.0e-5, False),
     "max_scf": (int, 1, 2000, True),
-    "box_padding": (float, 4.0, 12.0, True),
+    "box_padding": (float, 5.0, 12.0, True),
     "min_cell_size": (float, 12.0, 24.0, True),
     "ot_energy_gap": (float, 0.0, 1.0, True),
     # SMEAR final solver (K): the renderer emits FIXED_MAGNETIC_MOMENT -1
@@ -454,13 +466,13 @@ PROFILE_ALLOWED = frozenset(PROFILE_REQUIRED) | frozenset(PROFILE_OPTIONAL)
 def profile_valid(params) -> list[str]:
     """Why a CP2K profile is outside the consensus envelope ([] is valid).
 
-    Every block in the v30.2 fork carries a complete CP2K profile in its
+    Every block in the v32 fork carries a complete CP2K profile in its
     template hash and header. The consensus fixes the Hamiltonian and the
-    quality floor (cutoff >= 400, rel_cutoff >= 50, eps_default <= 1e-10,
-    eps_scf <= 1e-5, vacuum/cell formula, PBE-D3(BJ)); the master may raise
-    quality or change the solver path inside these bounds. Types are part of
-    the canonical representation: ``400.0`` and ``400`` are different headers
-    and different block ids.
+    quality floor (cutoff >= 600, rel_cutoff >= 50, eps_default <= 1e-10,
+    eps_scf <= 1e-5, box_padding >= 5 A, vacuum/cell formula, PBE-D3(BJ));
+    the master may raise quality or change the solver path inside these
+    bounds. Types are part of the canonical representation: ``600.0`` and
+    ``600`` are different headers and different block ids.
     """
     if not isinstance(params, dict) or not params:
         return ["cp2k_params is not a non-empty object"]

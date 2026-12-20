@@ -40,7 +40,8 @@ a growing one is). A state that still fails is reported as an SCF failure, so
 the master requeues the task instead of rejecting the upload.
 
 Local stopping policy: `cp2k.template_deadline_sec` in `worker.json` (default
-2700 s; env `WORKER_TEMPLATE_DEADLINE` wins; editable in the panel Worker tab)
+5400 s since v32 - the 600 Ry / pad 5 profile costs ~2.8x the v31 grid;
+env `WORKER_TEMPLATE_DEADLINE` wins; editable in the panel Worker tab)
 bounds one template run, including the local 3-step check. Every 5 SCF steps
 (5, 10, 15, ...) the worker re-extrapolates the average log-decay of the
 convergence measure from the first step to the current one to `eps_scf`; if the

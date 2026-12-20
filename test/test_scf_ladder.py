@@ -164,10 +164,18 @@ def main():
           smear["overrides"].get("mix_method") == "DIRECT_P_MIXING"
           and float(smear["overrides"].get("smear_temperature") or 0) == 3000.0
           and float(smear["overrides"].get("mix_alpha") or 0) == 0.05, smear)
-    check("a consensus OT finalize follows the smear preparation",
+    check("a consensus OT finalize (FULL_ALL preconditioner) follows the "
+          "smear preparation",
           names.index("smear_finalize") == names.index("smear_prepare") + 1
-          and not finalize["overrides"]
+          and finalize["overrides"].get("ot_preconditioner") == "FULL_ALL"
+          and not finalize.get("preparation")
           and finalize.get("requires_wfn"), finalize)
+    check("the final consensus polish has no solver overrides",
+          not sl.LADDER_STEPS[-1]["overrides"])
+    check("patient rungs are capped so fallbacks keep time",
+          float(sl.LADDER_STEPS[names.index("ot_diis_full")]
+                .get("patient_until") or 1.0) <= 0.70
+          and float(finalize.get("patient_until") or 1.0) <= 0.95)
     check("FULL_ALL OT is an early rung before CG variants",
           "ot_diis_full" in names and names.index("ot_diis_full")
           < names.index("ot_cg")
@@ -274,6 +282,21 @@ def main():
         conv *= 0.8
     check("a patient rung is not killed by its phase if it fits the deadline",
           not ev7.is_set() and not quiet7.warns, quiet7.warns)
+    ev8 = threading.Event()
+    quiet8 = Quiet()
+    w8 = _StallWatch(quiet8, ev8, eps_scf=1e-6, deadline_sec=1000.0,
+                     estimate_steps=5)
+    w8._run_started = time.monotonic() - 400.0
+    w8.set_patient(True, 0.6)  # a patient rung capped at 600 s
+    w8.set_phase(0.5)
+    w8.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        w8.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("a patient rung is stopped at its patient_until cap",
+          ev8.is_set() and getattr(ev8, "reason", "") == "estimate",
+          quiet8.warns)
 
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")
@@ -371,7 +394,7 @@ def main():
               and checks[0].get("scf_solver") == "OT", checks[:1])
         check("the stall watch is reset between rungs", logger.resets == 1)
         check("each rung gets its deadline phase",
-              logger.phases[:2] == [0.45, 0.85], logger.phases)
+              logger.phases[:2] == [0.45, 0.60], logger.phases)
         lrows = [json.loads(x) for x in
                  open(rcfg["scf_stats_file"], encoding="utf-8") if x.strip()]
         check("both attempts and the final result are recorded",
@@ -468,13 +491,14 @@ def main():
               len(checks2) == 1 and calls2[2]["cfg"].get("scf_solver")
               == "SMEAR", checks2)
         fin = calls2[3]["cfg"]
-        check("the finalize rung is consensus OT from the smeared WFN",
+        check("the finalize rung is OT DIIS (FULL_ALL preconditioner) "
+              "from the smeared WFN",
               fin.get("scf_solver", ci.CP2K_PARAMS["scf_solver"]) == "OT"
               and fin.get("ot_minimizer", ci.CP2K_PARAMS["ot_minimizer"])
               == "DIIS"
               and fin.get("ot_preconditioner",
                           ci.CP2K_PARAMS["ot_preconditioner"])
-              == "FULL_SINGLE_INVERSE"
+              == "FULL_ALL"
               and float(fin.get("eps_scf") or 0) == 1e-6
               and calls2[3]["restart"] == wfn, calls2[3])
         check("the local 3-step check runs on the consensus OT result",

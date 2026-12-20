@@ -456,7 +456,8 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         strategy = str(step.get("name") or f"step{index + 1}")
         set_patient = getattr(logger, "set_patient", None)
         if callable(set_patient):
-            set_patient(bool(step.get("patient")))
+            set_patient(bool(step.get("patient")),
+                        step.get("patient_until"))
         set_phase = getattr(logger, "set_phase", None)
         if callable(set_phase):
             set_phase(step.get("phase"))

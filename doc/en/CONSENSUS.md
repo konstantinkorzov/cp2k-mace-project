@@ -49,8 +49,8 @@ Canonical JSON fields:
   (the head at issue time is the normal choice).
 - `worker_address` receives the fixed worker reward.
 - `cp2k_params` must pass `consensus.profile_valid`: the Hamiltonian and cell
-  rules are fixed; cutoff 400..800, rel_cutoff 50..100, eps_default <= 1e-10,
-  eps_scf <= 1e-5, box_padding 4..12, min_cell_size 12..24 and whitelisted OT
+  rules are fixed; cutoff 600..800, rel_cutoff 50..100, eps_default <= 1e-10,
+  eps_scf <= 1e-5, box_padding 5..12, min_cell_size 12..24 and whitelisted OT
   keys are bounded. The optional final SMEAR solver is bounded too
   (`scf_solver: SMEAR`, temperature <= 300 K, mixer/alpha/beta/added_mos
   ranges; fixed magnetic moment = integer per-spin electron counts from
@@ -157,3 +157,23 @@ built deterministically from the node config (system, composition, chemistry,
 charge, multiplicity, atom diameter); a different config or element gives another
 genesis, hence another network. A chain is not continued from a chain with
 another genesis: a peer with a different genesis is ignored as a foreign chain.
+
+## Fork choice and finality (local master policy)
+
+A branch is ranked only by CP2K-verified work (`sum n_atoms^3`) and only **above
+the common ancestor**; the common prefix cancels and our side counts only blocks
+verified here. Verification goes from the **tip downward** until a strict win;
+the branch is then applied and the lazy verifier continues to its end; a proven
+lie restores the saved old branch (`rollback.json`). A longer but lighter branch
+is refused by a cheap gate without CP2K. There is no absolute reorg window and
+no separate newborn/stale reset: a long branch, a newborn with one block and an
+adult chain follow one work gate (full structural precheck without state blobs,
+byte binding, CP2K from the tip downward, rollback only after a work win). A
+missing state blob is a peer fault: quarantine, counted per branch (tip
+`block_id`), after the limit the branch is rolled back/restored.
+
+**Wallet money** is not consensus but local policy `dft_finality` in
+`src/wallet.json` (`block`/`warn`/`off`): a UTXO is final when its creating block
+and the ancestry to genesis are contiguously CP2K-verified on THIS node
+(`dft_status.json`); above it is `awaiting_dft`, and under `block` coins are
+neither credited nor spent. The consensus UTXO set is unchanged.

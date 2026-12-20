@@ -80,15 +80,16 @@ chains are not supported.
 
 The consensus accepts any `cp2k_params` that passes `consensus.profile_valid`:
 the functional (PBE-D3(BJ)), basis/potential, cell formula and D3 data are
-fixed; cutoff >= 400 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
-eps_scf <= 1e-5 (the consensus floor since v30.2; was 1e-6), box_padding >= 4 (<= 12),
+fixed; cutoff >= 600 (<= 800), rel_cutoff >= 50 (<= 100), eps_default <= 1e-10,
+eps_scf <= 1e-5 (the consensus floor since v30.2; was 1e-6), box_padding >= 5 (<= 12)
+(v32 fork: cutoff 600 Ry and padding 5 A; the v31 floor was 400 / 4),
 min_cell_size >= 12 (<= 24), OT minimizer/preconditioner/linesearch/energy_gap
 are bounded/whitelisted. An optional final SMEAR solver is part of the same
 profile: `scf_solver: "SMEAR"` requires `smear_temperature` (0..300 K),
 `mix_method` (one of the CP2K enum values), `mix_alpha` (0..1), `added_mos`
 (1..64), plus `mix_beta` for Kerker/Broyden/Pulay and `mix_nbroyden` for
 Broyden/Pulay; no mixed OT/SMEAR key sets. The cell formula keeps at least
-`box_padding` (4 A) and `min_cell_size` (12 A); CP2K's WAVELET warning that
+`box_padding` (5 A) and `min_cell_size` (12 A); CP2K's WAVELET warning that
 the density is non-zero on the cell edge (wrong results) is rejected by the
 worker and by master/peer verification (`wavelet_boundary_warning`).
 The v31 verification keeps OT for energy/forces/density and the occupied
@@ -298,7 +299,7 @@ Automatic adoption is deliberately not implemented.
 
 ## Current constants
 
-Current wire constants: `PROTOCOL_VERSION` = `"v31"`, `BLOCK_VERSION` = 31,
+Current wire constants: `PROTOCOL_VERSION` = `"v32"`, `BLOCK_VERSION` = 32,
 `TX_VERSION` = 8,
 `GEOM_VERSION` = 5 (genesis), `GEOM_VERSION_V301` = 7 (v30.1 scatter template
 sampler), `GEOM_VERSION_V8` = 8 (compact bounded template sampler),
@@ -316,7 +317,11 @@ validate.
   species-aware hosts; bond lengths of homonuclear clusters are jittered (first
   bond ±3 %, two bonds to two bonded hosts 3-7 % from the host-host distance)
   so a homonuclear trimer is always scalene. 8 is the compact sampler
-  (`geometry_v8`): the draw is confined to a bounded 3D ball or 2D ellipse
+  (`geometry_v8`): the draw is confined to a bounded 3D ball or 2D ellipse;
+  since v32 a homonuclear trimer drawn by v8 is rejected and redrawn unless
+  its three sides differ by at least 3 % (the same symmetry-breaking rule as
+  v7; an equilateral homonuclear trimer has a degenerate open-shell level and
+  makes the OT SCF crawl).
   (radius ~0.6-0.7 × reference bond × n^(1/dim)), so the CP2K cell is ~12-15 Å
   for Cu n=2..5 with the same network cell padding (the padding formula is
   unchanged). The v8 draw is valence-aware for compounds: integer oxidation
