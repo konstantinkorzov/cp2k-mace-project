@@ -110,6 +110,18 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             return False, ["missing/invalid state_sha256"]
 
         n_atoms = int(header.get("n_atoms") or 0)
+        if seq == 1:
+            # Block 1 is the consensus genesis: a branch block 1 must be THIS
+            # network's genesis even when its structure came from precheck
+            # (audit 2026-12-20, A-3).
+            gid = str(cfg.get("genesis_id") or "")
+            if not gid:
+                try:
+                    gid = str(chain_mod.forkid(element_dir) or "")
+                except Exception:  # noqa: BLE001 - stand-in chain in tests
+                    gid = ""
+            if gid and str(header.get("block_id") or "") != gid:
+                return False, ["block 1 is not this network's genesis"]
         if structure_checked:
             # Even a branch block whose full structure was checked by
             # precheck_branch must carry a self-consistent header and the

@@ -75,6 +75,22 @@ CONVERT_MAX_BYTES = 8 * 1024 * 1024
 # state: a large wfn goes as a stream through /submit-state. A 96 MB envelope
 # buffered before authentication is a memory DoS (audit 6, F3).
 CONVERT_MAX_BYTES_BIG = 12 * 1024 * 1024
+# /chain/push and /chain/push/block carry a block zip plus an ENCRYPTED-capable
+# state (uncompressed wfn up to max_state = 6 MiB). The JSON envelope escapes
+# non-UTF-8 bytes as \\udcXX and base64-encodes the ciphertext: measured
+# expansion is ~5.1x, so a 6 MiB state needs ~32 MiB on the wire. The old 8 MiB
+# cap rejected every large state with HTTP 413 (audit 2026-12-20, A-1).
+CONVERT_MAX_BYTES_PUSH = 40 * 1024 * 1024
+
+
+def envelope_cap(path: str) -> int:
+    """Envelope byte cap for one route (see CONVERT_MAX_BYTES*)."""
+    p = str(path or "").rstrip("/")
+    if p.endswith("/submit-result"):
+        return CONVERT_MAX_BYTES_BIG
+    if p == "/chain/push" or p.startswith("/chain/push/"):
+        return CONVERT_MAX_BYTES_PUSH
+    return CONVERT_MAX_BYTES
 
 
 class SecureASGIMiddleware:
@@ -126,8 +142,7 @@ class SecureASGIMiddleware:
             return await self.app(scope, receive, send)
 
         # ---- request decryption (with a cap before reading the whole body)
-        cap = (CONVERT_MAX_BYTES_BIG if path.rstrip("/").endswith("/submit-result")
-               else CONVERT_MAX_BYTES)
+        cap = envelope_cap(path)
         declared = headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > cap:
             return await _reply(send, 413, {"detail": "envelope too large"})

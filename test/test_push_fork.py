@@ -12,6 +12,7 @@ verify them with CP2K before switching.
 No network, no CP2K. Run: python3 test/test_push_fork.py
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -24,9 +25,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
 
 import _v301_chain as v301  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
 
 from dftnet import chain  # noqa: E402
 from dftnet.master import forks, push  # noqa: E402
+from dftnet.master.http import chain_routes  # noqa: E402
 from dftnet.protocol import crypto, pq  # noqa: E402
 
 TOTAL = 0
@@ -210,6 +213,114 @@ def receiver_tests(tmp):
     check("a broken header chain is rejected",
           ans3.get("ok") is False and "breaks the chain" in ans3.get("reason", ""),
           ans3)
+
+    # A-2: attacker headers from another IP must not erase honest staging;
+    # stale stages are swept by TTL and every stage is cleared on restart.
+    local_s = make_chain(tmp, "stage_local", [2, 2])
+    honest = make_chain(tmp, "stage_honest", [4, 2, 2])
+    attacker = make_chain(tmp, "stage_attacker", [6, 2, 2])
+    sync_s = receiver(local_s)
+    ah = sync_s.push_headers(header_payload(local_s, honest), "10.0.0.5")
+    honest_stage = sync_s._stage_dir(ah["tip"])
+    b2h, s2h = block_and_state(honest, 2, tmp)
+    sync_s.push_candidate_block(2, ah["tip"], push.build_bundle(b2h, s2h),
+                                "10.0.0.5")
+    at = sync_s.push_headers(header_payload(local_s, attacker),
+                             "198.51.100.77")
+    check("A-2: attacker headers do not erase another sender's staging",
+          at.get("ok") and at.get("better") and os.path.isdir(honest_stage),
+          (at, os.path.isdir(honest_stage)))
+    attacker_stage = sync_s._stage_dir(at["tip"])
+    meta = sync_s._read_meta(attacker_stage) or {}
+    meta["updated_at"] = 100.0
+    sync_s._write_meta(attacker_stage, meta)
+    swept = sync_s._sweep_candidates(
+        now=100.0 + push.PUSH_FORK_TTL_SEC + 1)
+    check("A-2: an expired staging directory is swept by TTL",
+          swept >= 1 and not os.path.exists(attacker_stage), swept)
+    receiver(local_s)  # a fresh process clears all staged uploads at startup
+    check("A-2: staging is cleared on startup",
+          not os.path.exists(honest_stage) or not os.listdir(sync_s._cand_root()),
+          sync_s._cand_root())
+
+    # A-2: busy/budget failure keeps the completed stage for retry
+    local_b = make_chain(tmp, "busy_local", [2, 2])
+    branch_b = make_chain(tmp, "busy_branch", [4, 2, 2])
+    busy_done = threading.Event()
+
+    def busy_reorg(peer, ancestor, remote, *, fetch_block=None, fetch_blob=None):
+        busy_done.set()
+        return {"accepted": 0, "errors": [], "busy": True}
+
+    sync_b = receiver(local_b, run_fork_reorg=busy_reorg)
+    ab = sync_b.push_headers(header_payload(local_b, branch_b), "10.0.0.5")
+    stage_b = sync_b._stage_dir(ab["tip"])
+    for seq in (2, 3, 4):
+        bb, sb = block_and_state(branch_b, seq, tmp)
+        sync_b.push_candidate_block(seq, ab["tip"], push.build_bundle(bb, sb),
+                                    "10.0.0.5")
+    busy_done.wait(3.0)
+    check("A-2: a busy verifier keeps the staged branch for retry",
+          wait_for(lambda: sync_b._fork_running is False)
+          and os.path.isdir(stage_b), stage_b)
+
+    # A-3: a pushed branch with a foreign genesis is rejected before staging
+    evil = os.path.join(tmp, "evil_Cu")
+    v301.write_genesis(evil, name="Cu", charge=1)
+    v301.append_block(evil, worker=WORKER, assembler=ASSEMBLER, n=6,
+                      nonce=555)
+    evil_blocks = chain.list_blocks(evil)
+    evil_headers = [chain.read_header(b["path"]) for b in evil_blocks]
+    victim = make_chain(tmp, "victim_cu", [2, 2])
+    sync_e = receiver(victim)
+    evil_payload = {
+        "element": "Cu", "forkid": chain.forkid(victim), "ancestor": 0,
+        "height": len(evil_headers), "head": evil_blocks[-1]["block_id"],
+        "headers": evil_headers,
+    }
+    re = sync_e.push_headers(evil_payload, "198.51.100.66")
+    check("A-3: a pushed branch with another genesis is rejected",
+          re.get("ok") is False
+          and "genesis" in str(re.get("reason") or "")
+          and not os.path.exists(sync_e._cand_root()), re)
+
+    # A-4: /chain/push/headers refuses NaN/Infinity JSON on parse
+    def reject_json_equals_false():
+        return {"ok": True}
+
+    stub = []
+    chain_routes.use(chain_routes.ChainContext(
+        cfg={"element": "Cu"}, chain=chain, blobs=None, mempool=None,
+        mempool_lock=None, client_ip=lambda _r: "10.0.0.5",
+        is_loopback=lambda _r: False, ip_rate_ok=lambda *a, **k: True,
+        bytes_rate_ok=lambda *a, **k: True, local_head=lambda: (1, "x"),
+        read_per_min=lambda: 120, start_sync=lambda *a: False,
+        tr=lambda s: s, trf=lambda s, **k: str(s).format(**k),
+        push_headers=lambda payload, ip: stub.append((payload, ip))
+        or {"ok": True}))
+
+    class _Req:
+        headers = {}
+
+        def __init__(self, raw):
+            self.raw = raw
+
+        async def body(self):
+            return self.raw
+
+    def route_call(raw):
+        try:
+            return asyncio.run(chain_routes.chain_push_headers(_Req(raw))), None
+        except HTTPException as e:
+            return None, e
+
+    _, err_nan = route_call(b'{"element":"Cu","ancestor":NaN}')
+    check("A-4: /chain/push/headers refuses NaN on parse",
+          err_nan is not None and err_nan.status_code == 400, err_nan)
+    ans_ok, err_ok = route_call(b'{"element":"Cu","ancestor":1}')
+    check("A-4: a normal headers body reaches the handler",
+          err_ok is None and ans_ok and ans_ok.get("ok")
+          and stub and stub[0][1] == "10.0.0.5", (ans_ok, err_ok))
 
     # the normal reorg path is triggered once staging is complete
     called = threading.Event()

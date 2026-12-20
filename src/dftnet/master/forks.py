@@ -670,6 +670,16 @@ def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
         return {"ok": False, "reason": "fork is deeper than the candidate window"}
     if ancestor > 0 and local_by_seq.get(ancestor) is None:
         return {"ok": False, "reason": f"ancestor {ancestor} is not on our chain"}
+    if ancestor == 0:
+        # The identity of a chain is its block 1. A pushed branch from height 0
+        # must start with THIS node's genesis: a spoofed payload.forkid must not
+        # make another network's genesis rank as our branch (audit 2026-12-20,
+        # A-3).
+        first = headers[0] if isinstance(headers, list) and headers else None
+        if (not isinstance(first, dict)
+                or str(first.get("block_id") or "") != str(ours or "")
+                or str(first.get("seq")) != "1"):
+            return {"ok": False, "reason": "block 1 is not this network's genesis"}
     window, prev_time = reorg.branch_time_context(cfg, chain, ancestor)
     ancestor_time = prev_time
     compact: list[dict] = []

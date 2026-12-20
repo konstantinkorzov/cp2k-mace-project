@@ -5,6 +5,7 @@ Tests of transport encryption (offline, no network).
     python3 test/test_secure.py
 """
 
+import asyncio
 import json
 import os
 import sys
@@ -141,6 +142,59 @@ def main():
     check("template worker routes require encryption off loopback",
           "/get-template" in required
           and "/submit-template-result" in required, required)
+
+    # A-1: a 2 MB binary state/bundle on /chain/push/block must survive the
+    # envelope: the old 8 MiB cap rejected it with 413 before decryption.
+    srv_seed = b"\x33" * 32
+    srv_pub = secure.transport_public(srv_seed)
+    bundle = b"PK" + os.urandom(2000) + os.urandom(2_000_000)
+    env_push = secure.seal_request(
+        a, srv_pub, "POST", "/chain/push/block",
+        query={"seq": "2", "tip": "a" * 64}, body=bundle)
+    wire = json.dumps(env_push).encode("utf-8")
+    box = {}
+
+    async def push_inner(scope, receive, send):
+        got = b""
+        while True:
+            msg = await receive()
+            got += msg.get("body", b"")
+            if not msg.get("more_body"):
+                break
+        box["body"] = got
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def push_roundtrip():
+        mw = transport_http.SecureASGIMiddleware(
+            push_inner, seed_provider=lambda: srv_seed, require=True)
+        msgs = []
+
+        async def receive():
+            return {"type": "http.request", "body": wire, "more_body": False}
+
+        async def send(msg):
+            msgs.append(msg)
+
+        scope = {"type": "http", "method": "POST", "path": "/chain/push/block",
+                 "headers": [(b"x-secure", b"1"),
+                             (b"content-type", b"application/json"),
+                             (b"content-length", str(len(wire)).encode())],
+                 "client": ("198.51.100.9", 5555),
+                 "query_string": b"seq=2&tip=" + b"a" * 64}
+        await mw(scope, receive, send)
+        return next((m["status"] for m in msgs
+                     if m["type"] == "http.response.start"), None)
+
+    status = asyncio.run(push_roundtrip())
+    check("A-1: a 2 MB state through /chain/push/block reaches the route",
+          status == 200 and box.get("body") == bundle,
+          (status, len(wire), len(box.get("body") or b"")))
+    check("A-1: the push envelope cap is above the old 8 MiB limit",
+          transport_http.envelope_cap("/chain/push/block")
+          >= transport_http.CONVERT_MAX_BYTES_PUSH
+          and len(wire) > transport_http.CONVERT_MAX_BYTES,
+          (len(wire), transport_http.envelope_cap("/chain/push/block")))
 
     ok = sum(1 for _n, passed in RESULTS if passed)
     print(f"\nTOTAL: {ok}/{len(RESULTS)}")

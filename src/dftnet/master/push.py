@@ -52,6 +52,9 @@ PUSH_RETRY_SEC = max(5, int(os.environ.get("MASTER_PUSH_RETRY_SEC") or 30))
 # The receiver ranks them with the same work rule and verifies with CP2K
 # before switching (see PushSync.push_headers / push_candidate_block).
 PUSH_FORK_MAX_BYTES = 512 * 1024 * 1024
+# Incomplete staged branches are abandoned uploads: keep them long enough for
+# a slow sender to resume, but never forever (audit 2026-12-20, A-2).
+PUSH_FORK_TTL_SEC = max(60, int(os.environ.get("MASTER_PUSH_FORK_TTL_SEC") or 600))
 _TIP_RE = re.compile(r"[0-9a-f]{64}")
 
 
@@ -363,6 +366,9 @@ class PushSync:
         # move again after this block. get-task pauses so a long CP2K run is not
         # made stale by the next pushed block.
         self._syncing_until = 0.0
+        # A restart has no upload threads and no reorg worker: staging left
+        # from the previous process is garbage (audit 2026-12-20, A-2).
+        self._clear_candidates_on_start()
 
     # ------------------------------------------------------------- receiver
     def allowed(self, client_ip: str, local_height: int) -> bool:
@@ -438,8 +444,70 @@ class PushSync:
                 if not os.path.isfile(os.path.join(stage, "blocks",
                                                    f"{seq}.zip"))]
 
-    def _remove_other_candidates(self, keep_tip: str) -> None:
+    @staticmethod
+    def _entry_age(meta: dict, stage: str, now: float) -> float:
+        """Age of one staging directory from meta or its mtime."""
+        for key in ("updated_at", "created_at"):
+            value = meta.get(key)
+            if type(value) in (int, float):
+                return max(0.0, now - float(value))
+        try:
+            return max(0.0, now - os.path.getmtime(stage))
+        except OSError:
+            return 0.0
+
+    def _clear_candidates_on_start(self) -> int:
+        """Drop every staged branch on process start (no owner thread yet)."""
         root = self._cand_root()
+        try:
+            names = os.listdir(root)
+        except OSError as e:
+            log.event(f"[Push] no candidate staging to clean in {root}: {e}",
+                      event="push.candidate_clear_empty", level="debug")
+            return 0
+        removed = 0
+        for name in names:
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            removed += 1
+        if removed:
+            log.event(f"[Push] cleared {removed} staged push candidate(s) at start",
+                      event="push.candidates_cleared", level="info",
+                      count=removed)
+        return removed
+
+    def _sweep_candidates(self, now: float | None = None) -> int:
+        """Remove staged branches older than PUSH_FORK_TTL_SEC."""
+        root = self._cand_root()
+        now = time.time() if now is None else float(now)
+        try:
+            names = os.listdir(root)
+        except OSError as e:
+            log.event(f"[Push] ! cannot list candidates {root}: {e}",
+                      event="push.candidate_list_failed", level="debug")
+            return 0
+        removed = 0
+        for name in names:
+            stage = os.path.join(root, name)
+            with self._fork_lock:
+                if self._fork_running and self._fork_tip == name:
+                    continue
+            meta = self._read_meta(stage) or {}
+            age = self._entry_age(meta, stage, now)
+            if age <= PUSH_FORK_TTL_SEC:
+                continue
+            shutil.rmtree(stage, ignore_errors=True)
+            removed += 1
+            log.event(f"[Push] staged branch {name[:12]} expired "
+                      f"({age:.0f} s > {PUSH_FORK_TTL_SEC} s) - removed",
+                      event="push.candidate_expired", level="info",
+                      age=int(age), ttl=PUSH_FORK_TTL_SEC)
+        return removed
+
+    def _remove_other_candidates(self, keep_tip: str, client_ip: str | None = None,
+                                 now: float | None = None) -> None:
+        """Drop our older staging only; never an active foreign sender's."""
+        root = self._cand_root()
+        now = time.time() if now is None else float(now)
         try:
             names = os.listdir(root)
         except OSError as e:
@@ -449,7 +517,13 @@ class PushSync:
         for name in names:
             if name == str(keep_tip):
                 continue
-            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+            stage = os.path.join(root, name)
+            meta = self._read_meta(stage) or {}
+            same_sender = (client_ip is not None
+                           and str(meta.get("ip") or "") == str(client_ip))
+            stale = self._entry_age(meta, stage, now) > PUSH_FORK_TTL_SEC
+            if same_sender or stale:
+                shutil.rmtree(stage, ignore_errors=True)
 
     def push_headers(self, payload: dict, client_ip: str) -> dict:
         """A pushing peer announces a competing branch (headers only).
@@ -496,25 +570,29 @@ class PushSync:
             if self._fork_running and self._fork_tip != tip:
                 return {"ok": True, "better": True, "busy": True,
                         "reason": "another branch is being verified"}
-            self._remove_other_candidates(tip)
+            self._remove_other_candidates(tip, client_ip)
             stage = self._stage_dir(tip)
             meta = self._read_meta(stage)
+            if meta is not None and str(meta.get("ip") or "") != str(client_ip):
+                return {"ok": False, "reason": "branch belongs to another sender"}
             if meta is not None and (
                     int(meta.get("ancestor") or -1) != ancestor
                     or int(meta.get("remote") or -1) != remote
                     or meta.get("headers") != headers):
                 shutil.rmtree(stage, ignore_errors=True)
                 meta = None
+            now = time.time()
             if meta is None:
                 meta = {
                     "tip": tip, "ancestor": ancestor, "remote": remote,
                     "ip": str(client_ip), "peer": peer, "headers": headers,
-                    "created_at": time.time(),
+                    "created_at": now, "updated_at": now,
                 }
                 os.makedirs(stage, exist_ok=True)
                 self._write_meta(stage, meta)
-            elif str(meta.get("ip") or "") != str(client_ip):
-                return {"ok": False, "reason": "branch belongs to another sender"}
+            else:
+                meta["updated_at"] = now
+                self._write_meta(stage, meta)
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
         if not need and not verifying:
@@ -556,6 +634,8 @@ class PushSync:
             return {"ok": False, "reason": "branch metadata is broken"}
         expected = headers[seq - ancestor - 1]
         block_path = os.path.join(stage, "blocks", f"{seq}.zip")
+        meta["updated_at"] = time.time()
+        self._write_meta(stage, meta)
         if os.path.isfile(block_path):
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
@@ -587,6 +667,16 @@ class PushSync:
             return {"ok": False, "reason": "block does not match the announced branch"}
         if block_id_of(header) != header.get("block_id"):
             return {"ok": False, "reason": "block_id does not match the header"}
+        if seq == 1:
+            want = str(self.cfg.get("genesis_id") or "")
+            if not want:
+                try:
+                    want = str(chain_mod.forkid(self.cfg["output_dir"]) or "")
+                except Exception:  # noqa: BLE001 - stand-in chain in tests
+                    want = ""
+            if want and str(header.get("block_id") or "") != want:
+                return {"ok": False,
+                        "reason": "block 1 is not the consensus genesis"}
         if str(header.get("prev_id") or "") != str(
                 expected.get("prev_id") or ""):
             return {"ok": False, "reason": "prev_id does not match the announced branch"}
@@ -637,6 +727,7 @@ class PushSync:
         peer = str(meta.get("peer") or "push")
         ancestor = int(meta.get("ancestor") or 0)
         remote = int(meta.get("remote") or 0)
+        keep = False
         try:
             if self.run_fork_reorg is None:
                 log.event(f"[Push] {peer}: fork branch {ancestor + 1}..{remote} "
@@ -649,22 +740,41 @@ class PushSync:
             result = self.run_fork_reorg(
                 peer, ancestor, remote,
                 fetch_block=fetch_block, fetch_blob=fetch_blob) or {}
+            keep = bool(result.get("busy") or result.get("budget_exceeded"))
+            errors = result.get("errors") or []
+            if not keep and any(": system:" in str(err) for err in errors):
+                # Local CP2K/OOM/timeout is not a verdict on the branch:
+                # keep the expensive upload so a retry does not re-send it.
+                keep = True
             log.event(f"[Push] {peer}: fork branch {ancestor + 1}..{remote} "
                       f"checked, applied {result.get('accepted', 0)}, "
-                      f"errors {result.get('errors') or []}",
+                      f"errors {errors}",
                       event="push.fork_done", peer=peer, ancestor=ancestor,
                       height=remote, result={
                           "accepted": result.get("accepted"),
-                          "errors": result.get("errors") or [],
+                          "errors": errors,
                           "not_heavier": bool(result.get("not_heavier")),
                           "busy": bool(result.get("busy")),
+                          "kept": keep,
                       })
         except Exception as e:  # noqa: BLE001
             log.event(f"[Push] ! fork branch {ancestor + 1}..{remote} from "
                       f"{peer}: {e}", event="push.fork_error", level="warn",
                       peer=peer)
         finally:
-            shutil.rmtree(stage, ignore_errors=True)
+            if keep:
+                meta["updated_at"] = time.time()
+                try:
+                    self._write_meta(stage, meta)
+                except OSError as exc:
+                    log.event(f"[Push] ! cannot touch kept staging {stage}: {exc}",
+                              event="push.fork_keep_meta_failed", level="debug")
+                log.event(f"[Push] staging for branch {ancestor + 1}..{remote} "
+                          f"kept for retry (TTL {PUSH_FORK_TTL_SEC} s)",
+                          event="push.fork_stage_kept", level="info",
+                          peer=peer, ttl=PUSH_FORK_TTL_SEC)
+            else:
+                shutil.rmtree(stage, ignore_errors=True)
             with self._fork_lock:
                 if self._fork_tip == tip:
                     self._fork_running = False
@@ -812,6 +922,7 @@ class PushSync:
             self._wake.wait(timeout=PUSH_RETRY_SEC)
             self._wake.clear()
             try:
+                self._sweep_candidates()
                 self._round()
             except Exception as e:  # noqa: BLE001
                 log.event(f"[Push] ! round: {e}", event="push.error", level="warn")

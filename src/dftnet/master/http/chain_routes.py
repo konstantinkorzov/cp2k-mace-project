@@ -25,6 +25,11 @@ from .body_limit import BodyTimeout, BodyTooLarge, read_body_limited
 TXID_RE = re.compile(r"[0-9a-f]{64}")
 
 
+def _reject_json_constant(value):
+    """Refuse NaN/Infinity: they are not JSON and must not reach consensus."""
+    raise ValueError(f"non-finite JSON constant: {value}")
+
+
 class ChainContext:
     """What the chain routes need; wired once at start-up.
 
@@ -376,7 +381,7 @@ async def chain_push_headers(request: Request = None):  # type: ignore[assignmen
     if not body:
         raise HTTPException(status_code=400, detail="empty push")
     try:
-        payload = json.loads(body)
+        payload = json.loads(body, parse_constant=_reject_json_constant)
     except Exception:  # noqa: BLE001
         raise HTTPException(status_code=400, detail="push body is not JSON")
     if not isinstance(payload, dict):

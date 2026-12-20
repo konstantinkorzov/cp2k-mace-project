@@ -97,6 +97,12 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
     """
     element_dir = cfg["output_dir"]
     start = int(ancestor) + 1
+    genesis_id = cfg.get("genesis_id")
+    if not genesis_id:
+        try:
+            genesis_id = chain.forkid(element_dir)
+        except Exception:  # noqa: BLE001 - stand-in chain without identity
+            genesis_id = None
     utxo = chain.utxo_set(element_dir, before_seq=start)
     prev = chain.previous_hash(element_dir, start)
     td = tempfile.mkdtemp(prefix="precheck_")
@@ -134,6 +140,7 @@ def precheck_branch(cfg: dict, chain: Any, peer: str, ancestor: int,
                                    expected_prev=prev, utxo=utxo,
                                    prev_time=prev_time, time_window=window,
                                    forkid=forkid if seq > 1 else None,
+                                   genesis_id=genesis_id,
                                    require_state=False,
                                    allowed_bases=(set(base_window)
                                                   if base_window else None),
