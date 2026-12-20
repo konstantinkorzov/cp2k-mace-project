@@ -744,7 +744,7 @@ def _peer_budget_error(seq: int, peer: str) -> BaseException:
                                  peer=PEER_VERIFY_PER_PEER))
 
 
-def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
+def _peer_wiring(*, charge: bool = True, fetch_blob=None) -> peer_blocks.PeerBlockWiring:
     """Accepting a foreign block: the master's callbacks (see peer_blocks).
 
     Built per call, so a test that replaces `_fetch_blob` or `_bad_peer` affects
@@ -752,7 +752,7 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     """
     wiring = peer_blocks.PeerBlockWiring(
         cfg=CONFIG, chain_lock=_STATE.chain_lock, bad_peer=_bad_peer,
-        fetch_blob=FETCH_BLOB, blobs=_BLOBS, verify_busy=verification.Busy,
+        fetch_blob=fetch_blob or FETCH_BLOB, blobs=_BLOBS, verify_busy=verification.Busy,
         tol_prop=PEER_TOL_PROP, tol_force_ev_ang=PEER_TOL_FORCE_EV_ANG,
         slot=VERIFY_SLOTS.take, cp2k_run=cp2k_runner.verify_state_from_wfn,
         budget_ok=_PEER_BUDGET.allow_block if charge else None,
@@ -761,10 +761,10 @@ def _peer_wiring(*, charge: bool = True) -> peer_blocks.PeerBlockWiring:
     return wiring
 
 
-def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
-    """Switch to a peer branch (see dftnet.master.sync): hashes, physics, apply."""
+def reorg_from_peer(peer: str, ancestor: int, remote: int, *, fetch_block=None, fetch_blob=None):
+    """Switch to a branch (see sync): hashes, physics, apply (staged or HTTP)."""
     peer = peer_liveness.normalize(peer)
-    wiring = _peer_wiring(charge=False)
+    wiring = _peer_wiring(charge=False, fetch_blob=fetch_blob)
     res = sync.reorg_from_peer(
         peer, ancestor, remote, cfg=CONFIG, busy=BUSY, chain_lock=_STATE.chain_lock,
         bad_peer=_bad_peer, local_head=LOCAL_HEAD,
@@ -778,7 +778,7 @@ def reorg_from_peer(peer: str, ancestor: int, remote: int) -> dict:
         block_max_bytes=_block_max_bytes(), max_blocks=REORG_MAX_BLOCKS,
         max_bytes=REORG_MAX_BYTES, deadline_sec=REORG_DEADLINE_SEC,
         deep_deadline_sec=REORG_DEEP_DEADLINE_SEC,
-        tr=tr, trf=trf, fetch_blob=FETCH_BLOB)
+        tr=tr, trf=trf, fetch_blob=fetch_blob or FETCH_BLOB, fetch_block=fetch_block)
     if res.get("accepted") or res.get("reset"):
         canonical = {int(b["seq"]): str(b["block_id"])
                      for b in chain_mod.list_blocks(CONFIG["output_dir"])}
@@ -838,7 +838,7 @@ PUSH = push_mod.PushSync(
     cfg=CONFIG, client=_peer_client, local_head=LOCAL_HEAD,
     peer_wiring=_peer_wiring, busy=BUSY, verify_busy=verification.Busy,
     budget_error=_PeerVerifyBudget, prune_mempool=_prune_mempool,
-    block_max_bytes=_block_max_bytes)
+    block_max_bytes=_block_max_bytes, run_fork_reorg=reorg_from_peer)
 
 
 # =====================================================================
@@ -927,6 +927,7 @@ chain_routes.use(chain_routes.ChainContext(
     peers_per_min=lambda: LIMITS.peers_per_min, is_peer_alive=PEER_LOOP.is_alive,
     last_ok=PEER_LOOP.liveness.last_ok, forks=forks.app_forks(),
     push_allowed=PUSH.allowed, push_block=PUSH.push_block,
+    push_headers=PUSH.push_headers, push_candidate_block=PUSH.push_candidate_block,
     block_max_bytes=_block_max_bytes))
 
 

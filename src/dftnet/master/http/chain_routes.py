@@ -41,7 +41,8 @@ class ChainContext:
                  peers_per_min=None, is_peer_alive=None,
                  last_ok=None, sig_rate_ok=None, sig_per_min=None,
                  forks=None, push_allowed=None, push_block=None,
-                 block_max_bytes=None) -> None:
+                 block_max_bytes=None, push_headers=None,
+                 push_candidate_block=None) -> None:
         self.cfg = cfg
         self.chain = chain
         self.blobs = blobs
@@ -77,6 +78,8 @@ class ChainContext:
         # of a block. Optional so the route module runs without a master store.
         self.push_allowed = push_allowed
         self.push_block = push_block
+        self.push_headers = push_headers
+        self.push_candidate_block = push_candidate_block
         self.block_max_bytes = block_max_bytes
 
 
@@ -344,6 +347,70 @@ async def chain_push(seq: int = 0, height: int = 0,
         raise HTTPException(status_code=503, detail="push is not configured")
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(_CTX.push_block, seq, body, client, height)
+
+
+@app.post("/chain/push/headers")
+async def chain_push_headers(request: Request = None):  # type: ignore[assignment]
+    """A pushing peer announces a competing branch (see master.push).
+
+    A node behind NAT cannot be fetched from, so its branch headers arrive
+    over the push channel. The receiver validates them and ranks the branch
+    against its CP2K-verified work; only a branch worth a deep check is then
+    staged block by block at /chain/push/block.
+    """
+    if request is None:
+        raise HTTPException(status_code=400, detail="bad request")
+    client = _CTX.client_ip(request)
+    if not _CTX.ip_rate_ok("push", client, _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many pushes: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    if _CTX.push_headers is None:
+        raise HTTPException(status_code=503, detail="push is not configured")
+    try:
+        body = await read_body_limited(request, 1024 * 1024, 30.0)
+    except BodyTimeout:
+        raise HTTPException(status_code=408, detail="push body read timeout")
+    except BodyTooLarge:
+        raise HTTPException(status_code=413, detail="push body too large")
+    if not body:
+        raise HTTPException(status_code=400, detail="empty push")
+    try:
+        payload = json.loads(body)
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail="push body is not JSON")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="push body is not an object")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_CTX.push_headers, payload, client)
+
+
+@app.post("/chain/push/block")
+async def chain_push_candidate_block(seq: int = 0, tip: str = "",
+                                     request: Request = None):  # type: ignore[assignment]
+    """One block + state of a pushed competing branch (staging only)."""
+    if request is None or seq < 1 or not re.fullmatch(r"[0-9a-f]{64}", str(tip or "")):
+        raise HTTPException(status_code=400, detail="bad branch block")
+    client = _CTX.client_ip(request)
+    if not _CTX.ip_rate_ok("push", client, _CTX.read_per_min()):
+        raise HTTPException(status_code=429,
+                            detail=_CTX.trf("too many pushes: at most {n} "
+                                       "per minute", n=_CTX.read_per_min()))
+    if _CTX.push_candidate_block is None:
+        raise HTTPException(status_code=503, detail="push is not configured")
+    cap = int(_CTX.block_max_bytes() if _CTX.block_max_bytes
+              else 8 * 1024 * 1024)
+    try:
+        body = await read_body_limited(request, cap, 60.0)
+    except BodyTimeout:
+        raise HTTPException(status_code=408, detail="push body read timeout")
+    except BodyTooLarge:
+        raise HTTPException(status_code=413, detail="push body too large")
+    if not body:
+        raise HTTPException(status_code=400, detail="empty push")
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(
+        _CTX.push_candidate_block, seq, tip, body, client)
 
 
 @app.post("/chain/announce")

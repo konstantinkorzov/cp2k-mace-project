@@ -287,6 +287,7 @@ def step_offline_tests():
                           ("test_peer_rekey.py", 60),
                           ("test_worker_rekey.py", 120),
                           ("test_push_sync.py", 60),
+                          ("test_push_fork.py", 60),
                           ("test_peer_exchange.py", 120),
                           ("test_newborn_sync.py", 60),
                           ("test_reorg_window.py", 120),

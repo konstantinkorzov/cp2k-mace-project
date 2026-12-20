@@ -560,7 +560,8 @@ def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
                       local: int, block_max_bytes: int, fetch_blob: Callable,
                       bad_peer: Callable, requeue_orphan_txs: Callable | None,
                       tr: Callable, trf: Callable, proof_blocks: int = 1,
-                      why: str = "branch") -> dict:
+                      why: str = "branch",
+                      fetch_block: Callable | None = None) -> dict:
     """Apply a long branch that already won by verified work (the join path).
 
     Called after `_verify_tail_before_reset` verified the peer branch from its
@@ -578,12 +579,13 @@ def _reset_to_ancestor(peer: str, ancestor: int, remote: int, *, cfg: dict,
         return {"accepted": 0, "errors": [], "reset": True,
                 "ancestor": int(ancestor)}
     element_dir = cfg["output_dir"]
+    fetch = fetch_block or peer_http.fetch_block
     prefix: list[tuple[int, bytes]] = []
     for seq in range(int(ancestor) + 1,
                      int(ancestor) + 1 + max(1, int(proof_blocks))):
         if seq > int(remote):
             break
-        data = peer_http.fetch_block(peer, seq, limit_bytes=block_max_bytes)
+        data = fetch(peer, seq, limit_bytes=block_max_bytes)
         if data is None:
             log.event(f"[Sync] {peer}: {why} chain kept - block {seq} was not "
                       f"downloaded", event=f"sync.{why}_kept", level="warn",
@@ -738,7 +740,8 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                               deep_deadline_sec: float | None = None,
                               fetch_blob=None, max_bytes: int | None = None,
                               bad_peer=None, tr, trf,
-                              local_verified: int | None = None) -> dict:
+                              local_verified: int | None = None,
+                              fetch_block: Callable | None = None) -> dict:
     """Verify a long branch from its tip downward until its work beats ours.
 
     The WHOLE branch is structurally prechecked first (headers, transactions,
@@ -759,6 +762,7 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
     deadline keeps our chain untouched.
     """
     element_dir = cfg["output_dir"]
+    fetch = fetch_block or peer_http.fetch_block
     first = max(int(ancestor) + 1, int(remote) - RECENT_WINDOW + 1)
     deep_deadline = (float(deep_deadline_sec)
                      if deep_deadline_sec is not None else None)
@@ -774,8 +778,7 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
             if deep_deadline is not None and time.time() - started > deep_deadline:
                 raise RuntimeError(trf("branch deep check {sec} s exceeded",
                                        sec=deep_deadline))
-            data = peer_http.fetch_block(peer, seq,
-                                         limit_bytes=block_max_bytes)
+            data = fetch(peer, seq, limit_bytes=block_max_bytes)
             if data is None:
                 raise RuntimeError(trf("block {seq} was not downloaded",
                                        seq=seq))
@@ -873,8 +876,7 @@ def _verify_tail_before_reset(peer: str, ancestor: int, remote: int, *,
                     return {"accepted": 0, "budget_exceeded": True,
                             "errors": [tr("peer block recompute budget "
                                           "exhausted")]}
-            data = peer_http.fetch_block(peer, seq,
-                                         limit_bytes=block_max_bytes)
+            data = fetch(peer, seq, limit_bytes=block_max_bytes)
             if data is None:
                 return {"accepted": 0,
                         "errors": [trf("block {seq} was not downloaded",
@@ -1035,7 +1037,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
                           deadline_sec: float, tr, trf, fetch_blob,
                           branch_check=None, store_block=None,
                           charge_branch=None,
-                          deep_deadline_sec: float | None = None) -> dict:
+                          deep_deadline_sec: float | None = None,
+                          fetch_block: Callable | None = None) -> dict:
     """Switch to a peer branch in THREE passes: hashes, physics, apply.
 
     Pass 1 (fast): download the branch and check everything that is a hash or a
@@ -1061,6 +1064,7 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
     move, only the lock window did.
     """
     element_dir = cfg["output_dir"]
+    fetch = fetch_block or peer_http.fetch_block
     log.event(f"[Reorg] branch of {peer} is heavier: common ancestor {ancestor}, "
               f"catching up to {remote}",
               event="sync.branch_heavier", peer=peer, ancestor=ancestor, height=remote)
@@ -1087,7 +1091,8 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
             block_max_bytes=block_max_bytes, branch_check=branch_check,
             charge_branch=charge_branch, deep_deadline_sec=deep_deadline_sec,
             fetch_blob=fetch_blob, max_bytes=max_bytes, bad_peer=bad_peer,
-            tr=tr, trf=trf, local_verified=local_verified)
+            tr=tr, trf=trf, local_verified=local_verified,
+            fetch_block=fetch)
         if not tail.get("ok"):
             return tail
         if not tail.get("better"):
@@ -1103,7 +1108,7 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
             local=int(local_now), block_max_bytes=block_max_bytes,
             fetch_blob=fetch_blob, bad_peer=bad_peer,
             requeue_orphan_txs=requeue_orphan_txs, tr=tr, trf=trf,
-            proof_blocks=1)
+            proof_blocks=1, fetch_block=fetch)
         _candidate_done(cfg, peer=peer, ancestor=int(ancestor),
                         remote=int(remote))
         res["verified_tail"] = tail.get("verified_tail") or []
@@ -1112,7 +1117,7 @@ def _reorg_from_peer_impl(peer: str, ancestor: int, remote: int, *, cfg, busy,
     branch = []
     total_bytes = 0
     for seq in range(ancestor + 1, remote + 1):
-        data = peer_http.fetch_block(peer, seq, limit_bytes=block_max_bytes)
+        data = fetch(peer, seq, limit_bytes=block_max_bytes)
         if data is None:
             bad_peer(peer, trf("block {seq} was not downloaded", seq=seq))
             return {"accepted": 0,

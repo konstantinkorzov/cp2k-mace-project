@@ -26,6 +26,8 @@ import hashlib
 import io
 import json
 import os
+import re
+import shutil
 import tempfile
 import threading
 import time
@@ -35,7 +37,8 @@ from urllib.parse import urlparse
 from .. import chain as chain_mod
 from ..core import durable, log
 from ..protocol import consensus
-from . import peer_http
+from ..protocol.hashing import block_id_of
+from . import forks, peer_http
 from . import peers as peer_liveness
 
 BLOCK_ENTRY = "block.zip"
@@ -44,6 +47,12 @@ STATE_ENTRY = "state.wfn"
 # the same heights periodically. The receiver answers with its height, so a
 # retry starts exactly where it stopped.
 PUSH_RETRY_SEC = max(5, int(os.environ.get("MASTER_PUSH_RETRY_SEC") or 30))
+# A pushing node behind NAT may be on a divergent (heavier) branch: it sends
+# its headers, then the branch blocks + states into a private staging area.
+# The receiver ranks them with the same work rule and verifies with CP2K
+# before switching (see PushSync.push_headers / push_candidate_block).
+PUSH_FORK_MAX_BYTES = 512 * 1024 * 1024
+_TIP_RE = re.compile(r"[0-9a-f]{64}")
 
 
 def build_bundle(block_bytes: bytes, state_bytes: bytes) -> bytes:
@@ -137,6 +146,186 @@ def _is_loopback_peer(url: str) -> bool:
     return host in ("127.0.0.1", "::1", "localhost")
 
 
+def push_fork(peer: str, *, element: str, local_height: int, local_head: str,
+              local_by_seq: dict, header_of, local_forkid: str, info: dict,
+              fetch_header, bundle_for, post_headers, post_bundle) -> dict:
+    """Resolve a divergent peer branch over the push channel (sender side).
+
+    When the receiver's head is on another branch, a block-by-block push can
+    never extend it: the receiver answers "block does not extend our head" and
+    the sender (often behind NAT, unreachable by pull) had no way to tell it
+    about its heavier branch. Here the sender finds the common ancestor from
+    the receiver's public headers, announces its own branch headers, and - only
+    if the receiver ranks the branch as worth a deep check - pushes the branch
+    blocks + states into the receiver's staging area. The receiver verifies
+    them with CP2K and switches by the local work rule; this function never
+    sends a reset or asks the receiver to trust a header claim.
+    """
+    info = info or {}
+    try:
+        remote = int(info.get("height") or 0)
+    except (TypeError, ValueError):
+        return {"ok": False, "pushed": 0, "reason": f"{peer}: bad height"}
+    if str(info.get("element") or "") != str(element):
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: element {info.get('element')} != {element}"}
+    peer_head = str(info.get("head_sha256") or "")
+    if peer_head and str(peer_head) == str(local_head):
+        return {"ok": True, "pushed": 0, "fork": "same", "height": remote}
+    peer_fid = str(info.get("forkid") or "")
+    if peer_fid and local_forkid and peer_fid != local_forkid:
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: another genesis ({peer_fid[:16]}...)"}
+    if int(local_height) <= 0:
+        return {"ok": True, "pushed": 0, "fork": "same", "height": remote}
+    top = min(int(local_height), remote)
+    if top <= 0:
+        return {"ok": False, "pushed": 0, "reason": f"{peer}: empty peer chain"}
+    probe = fetch_header(peer, top)
+    if not probe:
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: no /chain/header for the fork"}
+    ancestor = None
+    floor = max(0, top - forks.FORK_MAX_HEADERS)
+    for seq in range(top, floor, -1):
+        header = probe if seq == top else fetch_header(peer, seq)
+        if header and str(header.get("block_id") or "") == str(
+                local_by_seq.get(seq) or ""):
+            ancestor = seq
+            break
+    if ancestor is None:
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: no common ancestor within the fork window"}
+    span = int(local_height) - int(ancestor)
+    if span <= 0:
+        return {"ok": True, "pushed": 0, "fork": "same", "height": remote}
+    if span > forks.FORK_MAX_HEADERS:
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: branch {span} blocks > "
+                          f"{forks.FORK_MAX_HEADERS} (push fork limit)"}
+    headers = []
+    for seq in range(int(ancestor) + 1, int(local_height) + 1):
+        header = header_of(seq)
+        if not isinstance(header, dict):
+            return {"ok": False, "pushed": 0,
+                    "reason": f"block {seq} header is not readable"}
+        headers.append(header)
+    if str(headers[-1].get("block_id") or "") != str(local_head):
+        return {"ok": False, "pushed": 0,
+                "reason": "local tip header does not match the announced head"}
+    payload = {
+        "element": str(element), "forkid": str(local_forkid or ""),
+        "ancestor": int(ancestor), "height": int(local_height),
+        "head": str(local_head), "headers": headers,
+    }
+    try:
+        ans = post_headers(peer, payload)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "pushed": 0, "reason": f"{peer}: {e}"}
+    if not isinstance(ans, dict):
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: bad headers answer"}
+    if not ans.get("ok"):
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: {ans.get('reason') or 'branch refused'}"}
+    if ans.get("same") or not ans.get("better"):
+        return {"ok": True, "pushed": 0, "fork": "lighter", "height": remote,
+                "ancestor": int(ancestor),
+                "work": ans.get("work"),
+                "local_verified": ans.get("local_verified")}
+    if ans.get("busy") or ans.get("verifying"):
+        return {"ok": True, "pushed": 0, "fork": "verifying",
+                "height": int(local_height), "ancestor": int(ancestor)}
+    need = ans.get("need")
+    if not isinstance(need, list):
+        need = list(range(int(ancestor) + 1, int(local_height) + 1))
+    try:
+        need = sorted({int(x) for x in need
+                       if int(ancestor) < int(x) <= int(local_height)})
+    except (TypeError, ValueError):
+        return {"ok": False, "pushed": 0,
+                "reason": f"{peer}: bad branch block list"}
+    tip = str(ans.get("tip") or headers[-1].get("block_id") or "")
+    pushed = 0
+    for seq in need:
+        data = bundle_for(seq)
+        if not data:
+            return {"ok": False, "pushed": pushed,
+                    "reason": f"block {seq} is not readable"}
+        log.event(f"[Push] {peer}: sending branch block {seq}...",
+                  event="push.fork_sending", peer=peer, seq=seq)
+        try:
+            res = post_bundle(peer, seq, tip, data)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "pushed": pushed, "reason": f"{peer}: {e}"}
+        if not (res or {}).get("ok"):
+            return {"ok": False, "pushed": pushed,
+                    "reason": str((res or {}).get("reason") or "refused")}
+        pushed += 1
+    return {"ok": True, "pushed": pushed, "fork": "verifying",
+            "height": int(local_height), "ancestor": int(ancestor)}
+
+
+def staged_block_reader(stage: str):
+    """Block reader for a pushed branch staged under `stage` (see sync.reorg)."""
+    def _fetch_block(_peer, seq, limit_bytes=None):
+        path = os.path.join(stage, "blocks", f"{int(seq)}.zip")
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return None
+        if limit_bytes is not None and len(data) > int(limit_bytes):
+            return None
+        return data
+    return _fetch_block
+
+
+def staged_blob_fetcher(stage: str, element_dir: str):
+    """State fetcher for a pushed branch: copies a staged state into blobs/.
+
+    The receiver verifies the sha256 again before publishing it to the normal
+    blob directory; nothing is fetched over HTTP from the pusher (it may be
+    behind NAT).
+    """
+    def _fetch_blob(_peer, sha, n_atoms=None):
+        sha = str(sha or "")
+        if not _TIP_RE.fullmatch(sha):
+            return None
+        src = os.path.join(stage, "states", f"{sha}.wfn")
+        if not os.path.isfile(src):
+            return None
+        limit = consensus.max_state_bytes(int(n_atoms or 2))
+        try:
+            if os.path.getsize(src) > limit:
+                return None
+        except OSError:
+            log.event(f"[Push] ! cannot stat staged state {src}",
+                      event="push.fork_state_stat", level="debug")
+            return None
+        dst = os.path.join(chain_mod.blobs_dir(element_dir), f"{sha}.wfn")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.exists(dst):
+            return dst
+        part = dst + ".pushfork.part"
+        try:
+            shutil.copyfile(src, part)
+            if chain_mod.state_digest(part, limit) != sha:
+                raise ValueError("staged state sha256 does not match")
+            durable.atomic_replace(part, dst)
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Push] ! staged state {sha[:12]} was not published: {e}",
+                      event="push.fork_state_failed", level="debug")
+            try:
+                if os.path.exists(part):
+                    os.remove(part)
+            except OSError as exc:
+                log.event(f"[Push] ! cannot remove {part}: {exc}",
+                          event="push.fork_state_cleanup", level="debug")
+            return None
+        return dst
+    return _fetch_blob
+
 class PushSync:
     """The push worker and the receiver of one pushed block.
 
@@ -148,7 +337,8 @@ class PushSync:
     def __init__(self, *, cfg: dict, client, local_head, peer_wiring, busy,
                  verify_busy, budget_error, prune_mempool, sync_stage=None,
                  block_max_bytes, timeout: float = 1800.0,
-                 max_state: int = 6 * 1024 * 1024) -> None:
+                 max_state: int = 6 * 1024 * 1024,
+                 run_fork_reorg=None) -> None:
         self.cfg = cfg
         self.client = client
         self.local_head = local_head
@@ -164,6 +354,11 @@ class PushSync:
         self._wake = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
+        self.run_fork_reorg = run_fork_reorg
+        self._fork_lock = threading.RLock()
+        self._fork_running = False
+        self._fork_tip: str | None = None
+        self._last_fork: dict[str, tuple] = {}
         # While a sender pushes a sequence (height > seq), the chain head will
         # move again after this block. get-task pauses so a long CP2K run is not
         # made stale by the next pushed block.
@@ -178,6 +373,302 @@ class PushSync:
     def is_syncing(self) -> bool:
         """A multi-block push is in flight: do not hand out a long task."""
         return time.time() < float(self._syncing_until or 0.0)
+
+    # ------------------------------------------------------ pushed branch
+    def _cand_root(self) -> str:
+        return os.path.join(os.path.abspath(str(self.cfg["output_dir"])),
+                            "push_candidates")
+
+    def _stage_dir(self, tip: str) -> str:
+        return os.path.join(self._cand_root(), str(tip))
+
+    @staticmethod
+    def _meta_path(stage: str) -> str:
+        return os.path.join(stage, "meta.json")
+
+    def _read_meta(self, stage: str) -> dict | None:
+        try:
+            with open(self._meta_path(stage), encoding="utf-8") as f:
+                meta = json.load(f)
+            return meta if isinstance(meta, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def _atomic_write(path: str, data: bytes) -> None:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + f".tmp-{os.getpid()}-{threading.get_ident()}"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        try:
+            durable.atomic_replace(tmp, path)
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Push] ! cannot publish {path}: {e}",
+                      event="push.atomic_write_failed", level="debug")
+            try:
+                os.remove(tmp)
+            except OSError as exc:
+                log.event(f"[Push] ! cannot remove {tmp}: {exc}",
+                          event="push.temp_cleanup_failed", level="debug")
+            raise
+
+    def _write_meta(self, stage: str, meta: dict) -> None:
+        self._atomic_write(self._meta_path(stage),
+                           json.dumps(meta, ensure_ascii=False).encode("utf-8"))
+
+    @staticmethod
+    def _stage_size(stage: str) -> int:
+        total = 0
+        try:
+            for root, _dirs, files in os.walk(stage):
+                for name in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, name))
+                    except OSError as e:
+                        log.event(f"[Push] ! cannot stat {name}: {e}",
+                                  event="push.stage_stat_failed", level="debug")
+                        continue
+        except OSError as e:
+            log.event(f"[Push] ! cannot measure stage {stage}: {e}",
+                      event="push.stage_size_failed", level="debug")
+        return total
+
+    def _missing_seqs(self, stage: str, ancestor: int, remote: int) -> list[int]:
+        return [seq for seq in range(int(ancestor) + 1, int(remote) + 1)
+                if not os.path.isfile(os.path.join(stage, "blocks",
+                                                   f"{seq}.zip"))]
+
+    def _remove_other_candidates(self, keep_tip: str) -> None:
+        root = self._cand_root()
+        try:
+            names = os.listdir(root)
+        except OSError as e:
+            log.event(f"[Push] ! cannot list candidates {root}: {e}",
+                      event="push.candidate_list_failed", level="debug")
+            return
+        for name in names:
+            if name == str(keep_tip):
+                continue
+            shutil.rmtree(os.path.join(root, name), ignore_errors=True)
+
+    def push_headers(self, payload: dict, client_ip: str) -> dict:
+        """A pushing peer announces a competing branch (headers only).
+
+        The headers pass the same validation as a pulled branch; the work is
+        compared with the CP2K-verified work of this node above the common
+        ancestor. Only a branch worth a deep check is staged; the answer
+        lists the branch blocks this node still needs.
+        """
+        if not isinstance(payload, dict):
+            return {"ok": False, "reason": "bad payload"}
+        if str(payload.get("element") or "") != str(self.cfg.get("element") or ""):
+            return {"ok": False, "reason": "element mismatch"}
+        try:
+            ancestor = int(str(payload.get("ancestor")))
+            remote = int(str(payload.get("height")))
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad branch bounds"}
+        headers = payload.get("headers")
+        if not isinstance(headers, list) or not headers:
+            return {"ok": False, "reason": "no branch headers"}
+        peer_head = str(payload.get("head") or "")
+        forkid = str(payload.get("forkid") or "")
+        local, local_head = self.local_head()
+        if peer_head and str(peer_head) == str(local_head):
+            return {"ok": True, "same": True, "better": False}
+        peer = self._peer_label(client_ip)
+        observed = forks.observe_supplied_headers(
+            cfg=self.cfg, chain=chain_mod, peer=peer, ancestor=ancestor,
+            remote=remote, peer_head=peer_head, headers=headers,
+            expected_forkid=forkid, dft_status=self.cfg.get("dft_status"))
+        if not observed.get("ok"):
+            return {"ok": False,
+                    "reason": observed.get("reason") or "branch refused"}
+        if observed.get("same") or not observed.get("better"):
+            return {"ok": True, "better": False,
+                    "ancestor": ancestor, "remote": remote,
+                    "work": observed.get("work"),
+                    "local_verified": observed.get("local_verified")}
+        tip = str(observed.get("tip_block_id") or "")
+        if not _TIP_RE.fullmatch(tip):
+            return {"ok": False, "reason": "bad branch tip"}
+        with self._fork_lock:
+            if self._fork_running and self._fork_tip != tip:
+                return {"ok": True, "better": True, "busy": True,
+                        "reason": "another branch is being verified"}
+            self._remove_other_candidates(tip)
+            stage = self._stage_dir(tip)
+            meta = self._read_meta(stage)
+            if meta is not None and (
+                    int(meta.get("ancestor") or -1) != ancestor
+                    or int(meta.get("remote") or -1) != remote
+                    or meta.get("headers") != headers):
+                shutil.rmtree(stage, ignore_errors=True)
+                meta = None
+            if meta is None:
+                meta = {
+                    "tip": tip, "ancestor": ancestor, "remote": remote,
+                    "ip": str(client_ip), "peer": peer, "headers": headers,
+                    "created_at": time.time(),
+                }
+                os.makedirs(stage, exist_ok=True)
+                self._write_meta(stage, meta)
+            elif str(meta.get("ip") or "") != str(client_ip):
+                return {"ok": False, "reason": "branch belongs to another sender"}
+            need = self._missing_seqs(stage, ancestor, remote)
+            verifying = bool(self._fork_running and self._fork_tip == tip)
+        if not need and not verifying:
+            verifying = self._start_fork_reorg(tip)
+        return {"ok": True, "better": True, "ancestor": ancestor,
+                "remote": remote, "tip": tip, "need": need,
+                "verifying": verifying or not need,
+                "work": observed.get("work"),
+                "local_verified": observed.get("local_verified")}
+
+    def push_candidate_block(self, seq: int, tip: str, body: bytes,
+                             client_ip: str) -> dict:
+        """One branch block + state pushed into the staging area.
+
+        The receiver checks that the block is the announced header of this
+        branch (block_id, prev_id, state sha256) and stores it privately; the
+        chain is not touched. When every branch block is staged, the normal
+        reorg path verifies them with CP2K and switches only if the verified
+        work beats the local one.
+        """
+        if not _TIP_RE.fullmatch(str(tip or "")):
+            return {"ok": False, "reason": "bad tip"}
+        stage = self._stage_dir(tip)
+        meta = self._read_meta(stage)
+        if meta is None:
+            return {"ok": False, "reason": "unknown branch"}
+        if str(meta.get("ip") or "") != str(client_ip):
+            return {"ok": False, "reason": "branch belongs to another sender"}
+        try:
+            ancestor = int(str(meta.get("ancestor")))
+            remote = int(str(meta.get("remote")))
+            seq = int(seq)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad branch metadata"}
+        if seq <= ancestor or seq > remote:
+            return {"ok": False, "reason": "sequence outside the branch"}
+        headers = meta.get("headers")
+        if not isinstance(headers, list) or len(headers) != remote - ancestor:
+            return {"ok": False, "reason": "branch metadata is broken"}
+        expected = headers[seq - ancestor - 1]
+        block_path = os.path.join(stage, "blocks", f"{seq}.zip")
+        if os.path.isfile(block_path):
+            need = self._missing_seqs(stage, ancestor, remote)
+            verifying = bool(self._fork_running and self._fork_tip == tip)
+            if not need and not verifying:
+                verifying = self._start_fork_reorg(tip)
+            return {"ok": True, "seq": seq, "duplicate": True,
+                    "received": remote - ancestor - len(need),
+                    "total": remote - ancestor, "need": need,
+                    "complete": not need, "verifying": verifying or not need}
+        block_bytes, state_bytes = unpack_bundle(
+            body, max_block=self.block_max_bytes(), max_state=self.max_state)
+        if block_bytes is None or state_bytes is None:
+            return {"ok": False, "reason": "bad or oversized push bundle"}
+        try:
+            header, _dft, _txs, _names = chain_mod.read_block_bytes(block_bytes)
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "reason": f"unreadable block: {e}"}
+        try:
+            block_seq = int(header.get("seq") or 0)
+            n_atoms = int(header.get("n_atoms") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "bad block header"}
+        if not 1 <= n_atoms <= consensus.MAX_N_ATOMS:
+            return {"ok": False, "reason": "n_atoms outside the consensus range"}
+        if block_seq != seq:
+            return {"ok": False, "reason": "sequence mismatch"}
+        if str(header.get("block_id") or "") != str(
+                expected.get("block_id") or ""):
+            return {"ok": False, "reason": "block does not match the announced branch"}
+        if block_id_of(header) != header.get("block_id"):
+            return {"ok": False, "reason": "block_id does not match the header"}
+        if str(header.get("prev_id") or "") != str(
+                expected.get("prev_id") or ""):
+            return {"ok": False, "reason": "prev_id does not match the announced branch"}
+        sha = str(header.get("state_sha256") or "")
+        if not sha or hashlib.sha256(state_bytes).hexdigest() != sha:
+            return {"ok": False, "reason": "state does not match its sha256"}
+        if str(header.get("state_path") or "") != f"blobs/{sha}.wfn":
+            return {"ok": False, "reason": "state_path does not match state_sha256"}
+        if len(state_bytes) > consensus.max_state_bytes(n_atoms):
+            return {"ok": False, "reason": "state is too large for this system"}
+        if (self._stage_size(stage) + len(block_bytes) + len(state_bytes)
+                > PUSH_FORK_MAX_BYTES):
+            return {"ok": False, "reason": "staged branch exceeds the push budget"}
+        state_path = os.path.join(stage, "states", f"{sha}.wfn")
+        try:
+            if not os.path.isfile(state_path):
+                self._atomic_write(state_path, state_bytes)
+            self._atomic_write(block_path, block_bytes)
+        except OSError as e:
+            return {"ok": False, "reason": f"cannot store the branch block: {e}"}
+        with self._fork_lock:
+            need = self._missing_seqs(stage, ancestor, remote)
+            verifying = bool(self._fork_running and self._fork_tip == tip)
+        if not need and not verifying:
+            verifying = self._start_fork_reorg(tip)
+        return {"ok": True, "seq": seq,
+                "received": remote - ancestor - len(need),
+                "total": remote - ancestor, "need": need,
+                "complete": not need, "verifying": verifying or not need}
+
+    def _start_fork_reorg(self, tip: str) -> bool:
+        with self._fork_lock:
+            if self._fork_running:
+                return self._fork_tip == tip
+            stage = self._stage_dir(tip)
+            meta = self._read_meta(stage)
+            if meta is None:
+                return False
+            self._fork_running = True
+            self._fork_tip = tip
+        t = threading.Thread(target=self._fork_reorg_worker,
+                             args=(tip, stage, meta), daemon=True,
+                             name="push-fork-reorg")
+        t.start()
+        return True
+
+    def _fork_reorg_worker(self, tip: str, stage: str, meta: dict) -> None:
+        peer = str(meta.get("peer") or "push")
+        ancestor = int(meta.get("ancestor") or 0)
+        remote = int(meta.get("remote") or 0)
+        try:
+            if self.run_fork_reorg is None:
+                log.event(f"[Push] {peer}: fork branch {ancestor + 1}..{remote} "
+                          f"staged, but no reorg callback is configured",
+                          event="push.fork_no_reorg", level="warn", peer=peer)
+                return
+            fetch_block = staged_block_reader(stage)
+            fetch_blob = staged_blob_fetcher(stage,
+                                             str(self.cfg["output_dir"]))
+            result = self.run_fork_reorg(
+                peer, ancestor, remote,
+                fetch_block=fetch_block, fetch_blob=fetch_blob) or {}
+            log.event(f"[Push] {peer}: fork branch {ancestor + 1}..{remote} "
+                      f"checked, applied {result.get('accepted', 0)}, "
+                      f"errors {result.get('errors') or []}",
+                      event="push.fork_done", peer=peer, ancestor=ancestor,
+                      height=remote, result={
+                          "accepted": result.get("accepted"),
+                          "errors": result.get("errors") or [],
+                          "not_heavier": bool(result.get("not_heavier")),
+                          "busy": bool(result.get("busy")),
+                      })
+        except Exception as e:  # noqa: BLE001
+            log.event(f"[Push] ! fork branch {ancestor + 1}..{remote} from "
+                      f"{peer}: {e}", event="push.fork_error", level="warn",
+                      peer=peer)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+            with self._fork_lock:
+                if self._fork_tip == tip:
+                    self._fork_running = False
+                    self._fork_tip = None
 
     def push_block(self, seq: int, body: bytes, client_ip: str,
                    height: int = 0) -> dict:
@@ -329,32 +820,142 @@ class PushSync:
         client = self.client()
         if client is None:
             return
-        local, _head = self.local_head()
+        local, head = self.local_head()
         if local <= 0:
             return
         blocks = {int(b["seq"]): b["path"]
                   for b in chain_mod.list_blocks(self.cfg["output_dir"])}
-        for peer in list(self.cfg.get("peers") or []):
-            peer = peer_liveness.normalize(peer)
+        for raw_peer in list(self.cfg.get("peers") or []):
+            peer = peer_liveness.normalize(raw_peer)
             if _is_loopback_peer(peer):
                 continue
             try:
-                res = push_blocks(
-                    peer, element=self.cfg["element"], local_height=local,
-                    get_height=lambda p: self._height(p, client),
-                    bundle=lambda s: self._bundle(blocks.get(s)),
-                    post_bundle=lambda p, s, d: self._post(p, s, d, client,
-                                                           height=local))
+                info = self._height(peer, client)
             except Exception as e:  # noqa: BLE001
-                res = {"ok": False, "pushed": 0, "reason": str(e)}
-            if res.get("pushed"):
+                log.event(f"[Push] {peer}: not pushed ({e})",
+                          event="push.failed", level="warn", peer=peer,
+                          reason=str(e))
+                continue
+            if str((info or {}).get("element") or "") != str(self.cfg["element"]):
+                log.event(f"[Push] {peer}: not pushed (element "
+                          f"{(info or {}).get('element')} != "
+                          f"{self.cfg['element']})", event="push.failed",
+                          level="warn", peer=peer, reason="element mismatch")
+                continue
+            try:
+                remote = int((info or {}).get("height") or 0)
+            except (TypeError, ValueError):
+                remote = 0
+            res: dict = {"ok": True, "pushed": 0, "height": remote}
+            if remote < local:
+                try:
+                    res = push_blocks(
+                        peer, element=self.cfg["element"], local_height=local,
+                        get_height=lambda p, _i=info: _i,
+                        bundle=lambda s: self._bundle(blocks.get(s)),
+                        post_bundle=lambda p, s, d: self._post(
+                            p, s, d, client, height=local))
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "pushed": 0, "reason": str(e)}
+            peer_head = str((info or {}).get("head_sha256") or "")
+            divergent = bool(peer_head and peer_head != str(head))
+            refusal = (not res.get("ok")) and any(
+                text in str(res.get("reason") or "")
+                for text in ("does not extend our head", "not the next block",
+                             "sequence mismatch"))
+            need_fork = refusal or (
+                res.get("ok") and not res.get("pushed")
+                and remote >= local and divergent)
+            if need_fork:
+                try:
+                    res = self._push_fork(peer, client, info, local, head,
+                                          blocks)
+                except Exception as e:  # noqa: BLE001
+                    res = {"ok": False, "pushed": 0, "reason": str(e)}
+            if res.get("pushed") and not res.get("fork"):
                 log.event(f"[Push] {peer}: sent {res['pushed']} block(s), height "
                           f"{res.get('height')}", event="push.sent", peer=peer,
                           blocks=res["pushed"], height=res.get("height"))
+            fork_state = res.get("fork")
+            if fork_state:
+                sig = (fork_state, res.get("height") or res.get("ancestor"))
+                if self._last_fork.get(peer) != sig:
+                    self._last_fork[peer] = sig
+                    log.event(f"[Push] {peer}: fork {fork_state} "
+                              f"(ancestor {res.get('ancestor')}, height "
+                              f"{res.get('height')})", event="push.fork_status",
+                              level="info", peer=peer, state=fork_state,
+                              ancestor=res.get("ancestor"),
+                              height=res.get("height"))
+            elif res.get("ok"):
+                self._last_fork.pop(peer, None)
             if not res.get("ok"):
                 log.event(f"[Push] {peer}: not pushed ({res.get('reason')})",
                           event="push.failed", level="warn", peer=peer,
                           reason=res.get("reason"))
+                self._last_fork.pop(peer, None)
+
+    def _push_fork(self, peer: str, client, info: dict, local: int, head: str,
+                   blocks: dict) -> dict:
+        local_blocks = chain_mod.list_blocks(self.cfg["output_dir"])
+        local_by_seq = {int(b["seq"]): str(b.get("block_id") or "")
+                        for b in local_blocks}
+        try:
+            own_forkid = str(chain_mod.forkid(self.cfg["output_dir"]) or "")
+        except Exception:  # noqa: BLE001
+            own_forkid = str(self.cfg.get("genesis_id") or "")
+
+        def fetch_header(_peer: str, seq: int):
+            """Header of a peer block for the ancestor search."""
+            return peer_http.fetch_header(_peer, seq, timeout=10, client=client)
+
+        def header_of(seq: int):
+            """Full local header of one branch block."""
+            path = blocks.get(int(seq))
+            if not path:
+                return None
+            try:
+                return chain_mod.read_header(path)
+            except Exception:  # noqa: BLE001
+                return None
+
+        def post_headers(_peer: str, payload: dict) -> dict:
+            """Announce our branch headers; the answer says what to send."""
+            try:
+                r = peer_http.post(f"{_peer}/chain/push/headers",
+                                   json_body=payload, timeout=60, client=client)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "reason": str(e)}
+            if r.status_code != 200:
+                return {"ok": False,
+                        "reason": f"HTTP {r.status_code}: {r.text[:120]}"}
+            try:
+                ans = r.json()
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "reason": "bad answer"}
+            return ans if isinstance(ans, dict) else {"ok": False,
+                                                      "reason": "bad answer"}
+
+        def post_bundle(_peer: str, seq: int, tip: str, data: bytes) -> dict:
+            """Push one staged branch block + state to the receiver."""
+            r = client.post(
+                f"{_peer}/chain/push/block?seq={int(seq)}&tip={tip}",
+                data=data, timeout=self.timeout)
+            if r.status_code != 200:
+                return {"ok": False,
+                        "reason": f"HTTP {r.status_code}: {r.text[:120]}"}
+            try:
+                return json.loads(r.content or b"{}")
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "reason": "bad answer"}
+
+        return push_fork(
+            peer, element=self.cfg["element"], local_height=local,
+            local_head=head, local_by_seq=local_by_seq, header_of=header_of,
+            local_forkid=own_forkid, info=info,
+            fetch_header=fetch_header,
+            bundle_for=lambda s: self._bundle(blocks.get(s)),
+            post_headers=post_headers, post_bundle=post_bundle)
 
     def _height(self, peer: str, client) -> dict:
         r = peer_http.get(f"{peer}/chain/height", client=client, timeout=10)

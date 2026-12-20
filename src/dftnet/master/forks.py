@@ -603,10 +603,19 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
               event="sync.fork_ranked", peer=peer, work=work,
               local_verified=local_verified, provisional=provisional,
               better=better)
+    tip = str(peer_head or headers[-1]["block_id"])
+    if not better:
+        # A branch lighter than our CP2K-verified work is ignored outright:
+        # remembering it only polluted the panel/forks.json with candidates
+        # that can never win (and dropped any earlier stale entry for it).
+        app_forks().forget(element_dir, tip_block_id=tip)
+        return {"ok": True, "ancestor": int(ancestor), "work": work,
+                "local_work": local_work, "local_verified": local_verified,
+                "provisional_work": provisional, "better": False,
+                "candidate": None}
     candidate = app_forks().record(element_dir, str(forkid), {
         "peer": peer, "ancestor": int(ancestor), "tip_seq": int(remote),
-        "tip_block_id": str(peer_head or headers[-1]["block_id"]),
-        "work": work, "local_work": local_work,
+        "tip_block_id": tip, "work": work, "local_work": local_work,
         "local_verified": local_verified, "provisional_work": provisional,
         "headers": headers, "status": "seen",
     }, now=now)
@@ -614,3 +623,115 @@ def observe_peer_tip(*, cfg: dict, chain: Any, peer: str, remote: int,
             "local_work": local_work, "local_verified": local_verified,
             "provisional_work": provisional, "better": better,
             "candidate": candidate}
+
+
+def observe_supplied_headers(*, cfg: dict, chain: Any, peer: str,
+                             ancestor: int, remote: int, peer_head: str,
+                             headers: list, expected_forkid: str | None = None,
+                             now: float | None = None,
+                             dft_status: Any = None) -> dict:
+    """Rank a branch whose headers were supplied by a PUSHING peer.
+
+    A node behind NAT cannot be fetched from, so the sender carries its
+    headers over the push channel. The receiver trusts nothing: every header
+    is validated exactly as in `observe_peer_tip` (seq/prev_id chain, header
+    fields, time window against the branch's own history, block_id), the
+    ancestor must be a block of OUR chain, and the branch work is compared with
+    the work THIS node verified with CP2K. `better` only says "worth a deep
+    check": CP2K verification of the pushed blocks still decides a switch.
+    """
+    element_dir = cfg["output_dir"]
+    local_blocks = chain.list_blocks(element_dir)
+    local_by_seq = {int(b["seq"]): str(b["block_id"]) for b in local_blocks}
+    local_height = max(local_by_seq) if local_by_seq else 0
+    if peer_head and str(peer_head) == local_by_seq.get(local_height, ""):
+        return {"ok": True, "same": True}
+    ours = chain.forkid(element_dir)
+    peer_id = str(expected_forkid or "")
+    if peer_id and ours and peer_id != ours:
+        return {"ok": False, "reason": "another genesis - ignored"}
+    forkid = ours or peer_id
+    if not forkid:
+        return {"ok": False, "reason": "chain has no identity yet"}
+    try:
+        ancestor = int(ancestor)
+        remote = int(remote)
+    except (TypeError, ValueError):
+        return {"ok": False, "reason": "bad branch bounds"}
+    if ancestor < 0 or remote <= ancestor:
+        return {"ok": False, "reason": "bad branch bounds"}
+    if not isinstance(headers, list) or len(headers) != remote - ancestor:
+        return {"ok": False,
+                "reason": "header list does not match the branch length"}
+    if remote - ancestor > FORK_MAX_HEADERS:
+        return {"ok": False,
+                "reason": f"branch {remote - ancestor} blocks > {FORK_MAX_HEADERS}"}
+    if local_height - ancestor > FORK_MAX_HEADERS:
+        return {"ok": False, "reason": "fork is deeper than the candidate window"}
+    if ancestor > 0 and local_by_seq.get(ancestor) is None:
+        return {"ok": False, "reason": f"ancestor {ancestor} is not on our chain"}
+    window, prev_time = reorg.branch_time_context(cfg, chain, ancestor)
+    ancestor_time = prev_time
+    compact: list[dict] = []
+    prev = local_by_seq.get(ancestor) if ancestor else ZERO_HASH
+    now_sec = int(time.time() if now is None else now)
+    for offset, header in enumerate(headers):
+        seq = ancestor + 1 + offset
+        if not isinstance(header, dict):
+            return {"ok": False, "reason": f"header {seq} is not an object"}
+        hseq = header.get("seq")
+        if type(hseq) is not int or hseq != seq or str(
+                header.get("prev_id") or "") != str(prev):
+            return {"ok": False, "reason": f"header {seq} breaks the chain"}
+        try:
+            problems = validate_header(
+                header, expected_seq=seq, expected_system=cfg.get("element"),
+                prev_time=prev_time, time_window=window, now_sec=now_sec)
+            if problems:
+                return {"ok": False, "reason": f"header {seq}: {problems[0]}",
+                        "problems": problems[:3]}
+            if block_id_of(header) != header.get("block_id"):
+                return {"ok": False,
+                        "reason": f"header {seq}: block_id does not match"}
+        except Exception as e:  # noqa: BLE001 - a bad peer header is a verdict
+            return {"ok": False,
+                    "reason": f"header {seq}: {type(e).__name__}: {e}"}
+        compact.append(_compact(header))
+        created = parse_block_time(header.get("created_at"))
+        if created is not None:
+            prev_time = created
+            window = (window + [created])[-consensus.V17_MTP_WINDOW:]
+        prev = str(header["block_id"])
+    if peer_head and str(compact[-1]["block_id"]) != str(peer_head):
+        return {"ok": False,
+                "reason": "tip header does not match the announced head"}
+    work = headers_work(compact, ancestor_time)
+    status = dft_status if dft_status is not None else cfg.get("dft_status")
+    local_verified, provisional = segment_work(
+        chain, element_dir, ancestor, status)
+    local_work = local_verified + provisional
+    better = branch_is_better(work, local_verified)
+    log.event(f"[Fork] {peer}: claimed {work}, our verified {local_verified} "
+              f"(+{provisional} provisional) - "
+              f"{'worth a deep check' if better else 'kept ours'}",
+              event="sync.fork_ranked", peer=peer, work=work,
+              local_verified=local_verified, provisional=provisional,
+              better=better)
+    tip = str(compact[-1]["block_id"])
+    if not better:
+        # Lighter than our CP2K-verified work: ignore, do not remember.
+        app_forks().forget(element_dir, tip_block_id=tip)
+        return {"ok": True, "ancestor": ancestor, "remote": remote,
+                "tip_block_id": tip, "work": work, "local_work": local_work,
+                "local_verified": local_verified,
+                "provisional_work": provisional, "better": False}
+    app_forks().record(element_dir, str(forkid), {
+        "peer": peer, "ancestor": ancestor, "tip_seq": remote,
+        "tip_block_id": tip, "work": work, "local_work": local_work,
+        "local_verified": local_verified, "provisional_work": provisional,
+        "headers": compact, "status": "seen",
+    }, now=now)
+    return {"ok": True, "ancestor": ancestor, "remote": remote,
+            "tip_block_id": tip, "work": work, "local_work": local_work,
+            "local_verified": local_verified,
+            "provisional_work": provisional, "better": better}

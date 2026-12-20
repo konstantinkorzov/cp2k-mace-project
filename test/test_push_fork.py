@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Push sync of a competing branch: header announcement, staging, work gate.
+
+A node behind NAT cannot be fetched from, so when its branch diverged from the
+receiver's chain the block-by-block push was refused forever ("does not extend
+our head") and the receiver never learned about the heavier branch. The sender
+now announces its branch headers over the push channel; the receiver validates
+them like a pulled branch, ranks them against its CP2K-verified work, accepts
+the branch blocks + states into a staging area and lets the normal reorg path
+verify them with CP2K before switching.
+
+No network, no CP2K. Run: python3 test/test_push_fork.py
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "test")]
+
+import _v301_chain as v301  # noqa: E402
+
+from dftnet import chain  # noqa: E402
+from dftnet.master import forks, push  # noqa: E402
+from dftnet.protocol import crypto, pq  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+ASSEMBLER = payable(0x11)
+WORKER = payable(0x22)
+
+
+def make_chain(base: str, name: str, sizes):
+    d = os.path.join(base, name)
+    v301.write_genesis(d, name="Cu")
+    for i, n in enumerate(sizes, start=2):
+        v301.append_block(d, worker=WORKER, assembler=ASSEMBLER, n=n,
+                          nonce=10 + i)
+    return d
+
+
+def header_payload(local_dir, branch_dir, ancestor=1):
+    _, local_head = chain.local_head(local_dir)
+    _, branch_head = chain.local_head(branch_dir)
+    headers = []
+    for block in chain.list_blocks(branch_dir):
+        if int(block["seq"]) > ancestor:
+            headers.append(chain.read_header(block["path"]))
+    return {
+        "element": "Cu",
+        "forkid": chain.forkid(local_dir),
+        "ancestor": ancestor,
+        "height": len(headers) + ancestor,
+        "head": branch_head,
+        "headers": headers,
+    }
+
+
+def block_and_state(branch_dir, seq, raw_dir):
+    found = [b for b in chain.list_blocks(branch_dir)
+             if int(b["seq"]) == int(seq)][0]
+    with open(found["path"], "rb") as f:
+        block_bytes = f.read()
+    header = chain.read_header(found["path"])
+    raw = os.path.join(raw_dir, f"state-{seq}.wfn")
+    chain.materialize_blob(branch_dir, header["state_path"], raw,
+                           max_bytes=1 << 20)
+    with open(raw, "rb") as f:
+        state_bytes = f.read()
+    return block_bytes, state_bytes
+
+
+def receiver(local_dir, run_fork_reorg=None):
+    return push.PushSync(
+        cfg={"output_dir": local_dir, "element": "Cu"}, client=None,
+        local_head=lambda: chain.local_head(local_dir), peer_wiring=lambda: None,
+        busy=threading.Event(), verify_busy=RuntimeError,
+        budget_error=RuntimeError, prune_mempool=lambda *a: None,
+        block_max_bytes=lambda: 1 << 20, run_fork_reorg=run_fork_reorg)
+
+
+def wait_for(pred, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def receiver_tests(tmp):
+    print("--- receiver: announce + stage + work gate ---")
+    local_dir = make_chain(tmp, "local", [2, 2])          # height 3, work 16
+    branch_dir = make_chain(tmp, "branch", [4, 2, 2])     # height 4, work 80
+    sync = receiver(local_dir)
+    payload = header_payload(local_dir, branch_dir)
+
+    ans = sync.push_headers(payload, "10.0.0.5")
+    check("a heavier branch is ranked worth a deep check",
+          ans.get("ok") and ans.get("better") is True, ans)
+    check("the receiver asks for every branch block",
+          ans.get("need") == [2, 3, 4], ans)
+    check("the branch is staged under the tip",
+          os.path.isfile(os.path.join(sync._stage_dir(ans["tip"]), "meta.json")))
+
+    # another sender cannot feed the stage of this branch
+    b2, s2 = block_and_state(branch_dir, 2, tmp)
+    body2 = push.build_bundle(b2, s2)
+    bad = sync.push_candidate_block(2, ans["tip"], body2, "10.0.0.9")
+    check("another sender cannot stage blocks for the branch",
+          bad.get("ok") is False and "another sender" in bad.get("reason", ""),
+          bad)
+
+    # a block that is not the announced header is refused
+    bad_block, _ = block_and_state(local_dir, 2, tmp)
+    wrong = sync.push_candidate_block(2, ans["tip"],
+                                      push.build_bundle(bad_block, s2), "10.0.0.5")
+    check("a block from another branch is refused",
+          wrong.get("ok") is False
+          and "does not match the announced branch" in wrong.get("reason", ""),
+          wrong)
+
+    # a state that does not match its sha256 is refused
+    wrong_state = sync.push_candidate_block(
+        2, ans["tip"], push.build_bundle(b2, b"not the state" * 20), "10.0.0.5")
+    check("a state that does not match its sha256 is refused",
+          wrong_state.get("ok") is False
+          and "does not match its sha256" in wrong_state.get("reason", ""),
+          wrong_state)
+
+    progress = []
+    for seq in (2, 3):
+        b, s = block_and_state(branch_dir, seq, tmp)
+        r = sync.push_candidate_block(seq, ans["tip"], push.build_bundle(b, s),
+                                      "10.0.0.5")
+        progress.append(r)
+    dup = sync.push_candidate_block(2, ans["tip"], body2, "10.0.0.5")
+    check("a duplicate staged block is acknowledged",
+          dup.get("duplicate") is True and dup.get("complete") is False, dup)
+    b, s = block_and_state(branch_dir, 4, tmp)
+    progress.append(sync.push_candidate_block(
+        4, ans["tip"], push.build_bundle(b, s), "10.0.0.5"))
+    check("the branch blocks are staged in order",
+          all(r.get("ok") for r in progress)
+          and progress[-1].get("received") == 3
+          and progress[-1].get("complete") is True, progress)
+    check("staging alone does not change the chain",
+          chain.local_head(local_dir)[0] == 3)
+
+    # branch lighter than our verified work: refused before any staging
+    heavy_local = make_chain(tmp, "heavy", [4, 4, 4])     # work 192
+    light_branch = make_chain(tmp, "light", [2, 2])
+    light_tip = chain.local_head(light_branch)[1]
+    # a stale lighter candidate from an older run must be dropped, not kept
+    forks.app_forks().record(heavy_local, chain.forkid(heavy_local), {
+        "peer": "http://p", "ancestor": 1, "tip_seq": 3,
+        "tip_block_id": light_tip, "work": 16, "local_work": 192,
+        "local_verified": 192, "headers": [], "status": "seen",
+    })
+    sync2 = receiver(heavy_local)
+    ans2 = sync2.push_headers(header_payload(heavy_local, light_branch),
+                              "10.0.0.5")
+    check("a lighter branch is refused before any block is staged",
+          ans2.get("ok") and ans2.get("better") is False
+          and not os.path.exists(sync2._cand_root()), ans2)
+    check("a lighter branch is ignored, not remembered (and a stale entry is dropped)",
+          forks.app_forks().list(heavy_local) == [],
+          forks.app_forks().list(heavy_local))
+
+    light_headers = {int(b["seq"]): chain.read_header(b["path"])
+                     for b in chain.list_blocks(light_branch)}
+    pulled = forks.observe_peer_tip(
+        cfg={"output_dir": heavy_local, "element": "Cu"}, chain=chain,
+        peer="http://p:8000", remote=3, peer_head=light_tip,
+        fetch_header=lambda _p, seq: light_headers.get(int(seq)))
+    check("pull observation also ignores a lighter branch",
+          pulled.get("ok") and pulled.get("better") is False
+          and pulled.get("candidate") is None
+          and forks.app_forks().list(heavy_local) == [], pulled)
+
+    # a broken prev chain is rejected
+    broken = json.loads(json.dumps(payload))
+    broken["headers"][1]["prev_id"] = "00" * 32
+    broken["headers"][1]["block_id"] = "11" * 32
+    ans3 = sync2.push_headers(broken, "10.0.0.5")
+    check("a broken header chain is rejected",
+          ans3.get("ok") is False and "breaks the chain" in ans3.get("reason", ""),
+          ans3)
+
+    # the normal reorg path is triggered once staging is complete
+    called = threading.Event()
+    seen = {}
+
+    def fake_reorg(peer, ancestor, remote, *, fetch_block=None, fetch_blob=None):
+        seen.update({"peer": peer, "ancestor": ancestor, "remote": remote,
+                     "blocks": [seq for seq in (2, 3, 4)
+                                if fetch_block("p", seq) is not None]})
+        called.set()
+        return {"accepted": 3, "errors": []}
+
+    local2 = make_chain(tmp, "local2", [2, 2])
+    branch2 = make_chain(tmp, "branch2", [4, 2, 2])
+    sync3 = receiver(local2, run_fork_reorg=fake_reorg)
+    ans4 = sync3.push_headers(header_payload(local2, branch2), "10.0.0.5")
+    stage = sync3._stage_dir(ans4["tip"])
+    for seq in (2, 3, 4):
+        b, s = block_and_state(branch2, seq, tmp)
+        sync3.push_candidate_block(seq, ans4["tip"], push.build_bundle(b, s),
+                                   "10.0.0.5")
+    check("the receiver triggers the reorg after the last branch block",
+          called.wait(3.0), seen)
+    check("the reorg receives the full staged branch",
+          seen.get("ancestor") == 1 and seen.get("remote") == 4
+          and seen.get("blocks") == [2, 3, 4], seen)
+    check("the staging directory is removed after the check",
+          wait_for(lambda: not os.path.exists(stage)), stage)
+
+
+def sender_tests():
+    print("--- sender: ancestor + headers + branch blocks ---")
+    local_by_seq = {1: "g", 2: "a2", 3: "a3", 4: "a4"}
+    headers = {
+        1: {"seq": 1, "block_id": "g"},
+        2: {"seq": 2, "prev_id": "g", "block_id": "a2"},
+        3: {"seq": 3, "prev_id": "a2", "block_id": "a3"},
+        4: {"seq": 4, "prev_id": "a3", "block_id": "a4"},
+    }
+    peer_headers = {1: {"block_id": "g"}, 2: {"block_id": "other2"},
+                    3: {"block_id": "other3"}}
+
+    def common(fetch_header):
+        return dict(element="Cu", local_height=4,
+                    local_head="a4", local_by_seq=local_by_seq,
+                    header_of=lambda s: headers.get(s), local_forkid="f" * 64,
+                    info={"element": "Cu", "height": 3,
+                          "head_sha256": "other3", "forkid": "f" * 64},
+                    fetch_header=fetch_header,
+                    bundle_for=lambda s: f"B{s}".encode(),
+                    post_headers=lambda p, payload: {
+                        "ok": True, "better": True, "need": [2, 3, 4],
+                        "tip": "a4"},
+                    post_bundle=lambda p, seq, tip, data: {"ok": True})
+
+    sent = []
+    calls = common(lambda p, s: peer_headers.get(s))
+    base_post = calls["post_headers"]
+    calls["post_headers"] = lambda p, payload: (
+        sent.append(("headers", payload)) or base_post(p, payload))
+    bundles = []
+    calls["post_bundle"] = lambda p, seq, tip, data: (
+        bundles.append((seq, tip, data)) or {"ok": True})
+    res = push.push_fork("http://p:8000", **calls)
+    check("the sender finds the ancestor and pushes the branch blocks",
+          res.get("ok") and res.get("fork") == "verifying"
+          and [b[0] for b in bundles] == [2, 3, 4], (res, bundles))
+    check("the announced payload carries the branch headers",
+          sent and sent[0][1].get("ancestor") == 1
+          and len(sent[0][1].get("headers") or []) == 3, sent)
+
+    calls2 = common(lambda p, s: peer_headers.get(s))
+    calls2["post_headers"] = lambda p, payload: {
+        "ok": True, "better": True, "verifying": True, "need": []}
+    blocks = []
+    calls2["post_bundle"] = lambda *a: blocks.append(a) or {"ok": True}
+    res2 = push.push_fork("http://p:8000", **calls2)
+    check("a branch already being verified is not pushed again",
+          res2.get("ok") and res2.get("fork") == "verifying" and not blocks,
+          (res2, blocks))
+
+    calls3 = common(lambda p, s: peer_headers.get(s))
+    calls3["post_headers"] = lambda p, payload: {"ok": True, "better": False}
+    res3 = push.push_fork("http://p:8000", **calls3)
+    check("a lighter branch is not pushed",
+          res3.get("ok") and res3.get("fork") == "lighter"
+          and res3.get("pushed") == 0, res3)
+
+    calls4 = common(lambda p, s: {"block_id": "x" * 64})
+    res4 = push.push_fork("http://p:8000", **calls4)
+    check("no common ancestor stops the fork push",
+          res4.get("ok") is False
+          and "no common ancestor" in res4.get("reason", ""), res4)
+
+    calls5 = common(lambda p, s: peer_headers.get(s))
+    calls5["info"] = dict(calls5["info"], forkid="e" * 64)
+    res5 = push.push_fork("http://p:8000", **calls5)
+    check("another genesis is never adopted",
+          res5.get("ok") is False and "another genesis" in res5.get("reason", ""),
+          res5)
+
+    calls6 = common(lambda p, s: peer_headers.get(s))
+    calls6["post_bundle"] = lambda p, seq, tip, data: (
+        {"ok": True} if seq != 3 else {"ok": False, "reason": "bad block"})
+    res6 = push.push_fork("http://p:8000", **calls6)
+    check("a refusal stops the branch push",
+          res6.get("ok") is False and res6.get("pushed") == 1
+          and "bad block" in res6.get("reason", ""), res6)
+
+
+def main():
+    push.forks.app_forks().reset()
+    tmp = tempfile.mkdtemp(prefix="push_fork_")
+    try:
+        receiver_tests(tmp)
+        sender_tests()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
