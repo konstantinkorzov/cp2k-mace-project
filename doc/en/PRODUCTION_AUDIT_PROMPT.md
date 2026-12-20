@@ -22,6 +22,26 @@ finding must carry evidence: file:line plus a reproducing command or script.
   (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
   `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`
   (v32 profile floor: cutoff 600 Ry, box_padding 5 A).
+  What v32 includes: profile floor cutoff 600..800 Ry and box_padding 5..12 A
+  (400/4 are rejected; a stale local profile is replaced by the release profile
+  in `scripts/merge_local_settings.py`); `geometry_v8` redraws a homonuclear
+  trimer whose sides differ by < 3 % (the v7 rule); the default template
+  deadline is 5400 s (`worker.json`, `template_compute.DEADLINE_SEC`); patient
+  rungs are capped by `patient_until` (`ot_diis_full` 0.65, `smear_finalize`
+  0.95), `smear_finalize` runs OT DIIS + FULL_ALL and the final
+  `consensus_polish` has no override; the block format and the v31 deterministic
+  gap pass are unchanged. MEASUREMENTS section 21 explains the grid floor.
+- Live node state at the snapshot (2026-12-20): the old v30.2 chain is archived
+  (`results/archive/Cu-v30.2-2026-12-20`), the v32 genesis is seeded (block 1
+  `13c66b58...`), panel + master + worker `tpl1` are running; end-to-end run:
+  the Cu4 2D template was computed by the worker in 436.3 s (local 3-step check
+  passed in 1 step), the master returned PASS (E -5230.781797 eV, gap 1.1705
+  eV) and block 2 was written with the worker payout. On a fresh chain the
+  `chain_stalled` alert stays on until the head time catches up with the clock
+  (600 s per block) - this is expected. The signed release tag `v32.0.0` may
+  not be published at the snapshot (the signing key needs a passphrase); if no
+  tag exists, record that you audit the HEAD of branch `v30.1` and treat the
+  missing tag as an open release item, not a code finding.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
@@ -121,8 +141,11 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 38; `test_v301_runner` 18;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 29;
+  `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
+  `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
+  `test_update_settings` 17; `test_genesis` 22;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
-  `test/test_types.py` (snapshot: 46 errors <= 55 baseline, 22 files).
+  `test/test_types.py` (snapshot: 47 errors <= 55 baseline, 23 files).
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Use the default **Cu** system in `src/config.json`: the offline suite builds
@@ -247,6 +270,14 @@ CP2K. In production all of this must hold at once:
 - Worker SCF ladder: phase deadlines, `max_scf` continuation, flat-tail vs
   divergence, SMEAR prep never submitted, final consensus profile applied,
   stats JSONL bounded.
+- v32 profile and ladder: `profile_valid` rejects cutoff < 600 and box_padding
+  < 5; a stale local `cp2k_profile` (400/4) is replaced by the release profile
+  during settings merge; `geometry_v8` never emits near-equilateral homonuclear
+  trimers (sides differ by >= 3 %); `patient_until` must stop a patient rung at
+  its share of the deadline (0.65 for `ot_diis_full`, 0.95 for
+  `smear_finalize`) so the smear/CG rungs get time; `smear_finalize` uses
+  FULL_ALL and the final `consensus_polish` uses the consensus profile without
+  overrides; the local 3-step precheck stays consensus.
 - Reproducibility: the same block/profile/state yields the same E/forces/
   observables within tolerances; the v31 deterministic gap pass
   (`DIAGONALIZATION` from the converged WFN) gives the same global and spin
@@ -404,8 +435,11 @@ held, what was not checked and why, release checklist and three first fixes.
 - [ ] Signed release tag published; the panel update path and `make update` /
       `scripts/update_remote.sh` (signature, settings merge, roles restart and
       restoration, failures not masked) verified.
-- [ ] The v31 deterministic gap pass is verified: global formula, repeatability,
-      no random `ot_eigensolver`, SMEAR stores no invented gap.
+- [ ] The v32 profile is verified: floor 600 Ry / 5 A (400/4 rejected), fresh
+      v32 genesis, scalene geometry_v8 trimers, 5400 s ladder/deadline with
+      patient_until and smear_finalize FULL_ALL.
+- [ ] The deterministic gap pass (v31, kept in v32) is verified: global formula,
+      repeatability, no random `ot_eigensolver`, SMEAR stores no invented gap.
 - [ ] Metrics/health/alerts and runbook exist; disk/log limits set.
 - [ ] Known accepted risks recorded in docs.
 

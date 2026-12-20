@@ -9,7 +9,11 @@
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`, ветка `v30.1`. Пол профиля v32 —
 > cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была сошедшейся
-> для сил, MEASUREMENTS section 21). Проверьте реальный
+> для сил, MEASUREMENTS section 21). Изменения v32 и чек-лист — §2.9. Живая
+> цепь v30.2 заархивирована, на живом узле засеян генезис v32; подписанный тег
+> `v32.0.0` на момент снимка мог ещё не быть опубликован (ключ с парольной
+> фразой) — если тега нет, фиксируйте, что аудируете HEAD ветки `v30.1`.
+> Проверьте реальный
 > HEAD (`git log -1`), состояние дерева и числа сами; этот бриф не является
 > доказательством.
 
@@ -80,7 +84,9 @@ repro (файл:строка плюс команда или скрипт).
   valence-aware кластер (химия степеней окисления: без O-O в оксидах и Na-Na в
   солях), v9 оставляет v8 для одной формульной единицы и размещает независимые
   молекулы на ван-дер-ваальсовом расстоянии для многоединичных молекулярных
-  систем. `atom_diameter` заголовка выводится из нарисованной структуры
+  систем. С v32 `geometry_v8` перерисовывает гомоядерный тример (n=3, один
+  элемент), у которого стороны различаются менее чем на 3 % (правило v7).
+  `atom_diameter` заголовка выводится из нарисованной структуры
   (`draw_diameter`), а `system.atom_diameter` в конфиге задаёт масштаб draw.
   Результаты с WAVELET boundary warning CP2K (`Density non-zero on the edges of
   the unit cell`, печатается при коде выхода 0!) отвергаются воркером и
@@ -97,7 +103,10 @@ repro (файл:строка плюс команда или скрипт).
   Консенсусный профиль по умолчанию `CP2K_PROFILE`: cutoff 600 (пол v32; был 400),
   rel_cutoff 50, eps_default 1e-10, eps_scf 1e-5 (пол v30.2; был 1e-6),
   max_scf 200, box_padding 5.0 (пол v32; был 4.0), min_cell_size 12.0, OT DIIS + FULL_SINGLE_INVERSE. Пиры
-  проверяют `profile_valid` и пересчитывают с профилем заголовка.
+  проверяют `profile_valid` и пересчитывают с профилем заголовка. В v32 пол
+  поднят до cutoff >= 600 и box_padding >= 5 (400/4 отвергаются; устаревший
+  локальный `cp2k_profile` заменяется профилем релиза в
+  `scripts/merge_local_settings.py`); формат блока и gap-проход v31 не менялись.
 - **Приём:** форма/хеш шаблона и выплата, окно base, draw для `geom_version`
   блока, квота размера, новизна структуры (`NOVELTY_DELTA_ANG = 0.1 Å`),
   детерминированная мультиплетность (`protocol/spin.py`), CP2K от сданного
@@ -109,11 +118,14 @@ repro (файл:строка плюс команда или скрипт).
   другого выхода с остатком плюс комиссии сборщику (если адрес воркера
   совпадает со сборщиком, блок несёт два таких выхода на него: награду и
   остаток).
-- **Физика воркера:** локальная SCF-лестница (baseline OT DIIS -> OT DIIS
-  FULL_ALL -> SMEAR-подготовка -> варианты OT CG -> consensus polish, у каждой
-  ступени своя доля дедлайна шаблона; для SMEAR-профиля шаблона — локальная
-  OT FULL_ALL подготовка, затем точный SMEAR) никогда не меняет финальный профиль
-  блока; финальное состояние всегда проверяется `restart_verify_steps(cfg)` =
+- **Физика воркера (v32):** локальная SCF-лестница (дедлайн по умолчанию
+  5400 с; фазы 0.45/0.60/0.78/0.93/0.96/0.98/1.0: baseline OT DIIS ->
+  OT DIIS FULL_ALL с `patient_until` 0.65 -> SMEAR-подготовка ->
+  `smear_finalize` (OT DIIS + FULL_ALL, `patient_until` 0.95) -> варианты
+  OT CG -> consensus polish без override; для SMEAR-профиля шаблона —
+  локальная OT FULL_ALL подготовка, затем точный SMEAR) никогда не меняет
+  финальный профиль блока; финальное состояние всегда проверяется
+  `restart_verify_steps(cfg)` =
   3 OT / 6 SMEAR; WFN с лишними SMEAR-столбцами — только подготовка, он должен
   отвергаться как финальный результат.
 - **Деньги:** UTXO, целые базовые единицы (`1 DFT = 1 000 000`), гибридные
@@ -432,6 +444,39 @@ repro (файл:строка плюс команда или скрипт).
   тратит монеты выше локально проверенного префикса при `dft_finality=block`;
   дать количественную оценку времени до окончательности при выбранной политике.
 
+### 2.9 v32: сетка 600 Ry, padding 5 A, лестница 5400 с (2026-12-20)
+
+- **Зачем.** На полностью сошедшихся WFN профиль v31 (CUTOFF 400 Ry) при
+  фиксированной ячейке менял энергию на 6-27 мэВ и силы на 0.17-0.47 эВ/A
+  (rms 0.08-0.31); при 600 Ry зависимость от ячейки pad 4/5/6 падает до 1-6 мэВ
+  / 0.03-0.07 эВ/A rms, Fe2O3 вакуумно сошёлся на pad 5, глобальный gap
+  устойчив (<= 0.5 мэВ). Подробности и таблицы — MEASUREMENTS section 21.
+- **Что изменено (проверить в коде):**
+  - `consensus.CP2K_PROFILE`: cutoff 600, box_padding 5.0; `profile_valid`:
+    cutoff 600..800, box_padding 5..12 (400/4 отвергаются); `src/config.json`
+    по умолчанию 600/5.0; `scripts/merge_local_settings.py` заменяет устаревший
+    локальный профиль (400/4) профилем релиза.
+  - `GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`,
+    `BLOCK_VERSION = 32`, `PROTOCOL_VERSION = "v32"`; формат блока и v31
+    gap-проход не менялись.
+  - `geometry_v8`: гомоядерный тример (n=3, один элемент) со сторонами,
+    различающимися менее чем на 3 %, перерисовывается (правило v7); после
+    исправления 0/720 почти симметричных в переписи 120 nonce Cu/Fe/Au 2D/3D.
+  - Лестница воркера: `template_deadline_sec` по умолчанию 5400 с (`worker.json`,
+    `template_compute.DEADLINE_SEC`); фазы `LADDER_STEPS` 0.45/0.60/0.78/0.93/
+    0.96/0.98/1.0; `patient_until` 0.65 (`ot_diis_full`) и 0.95
+    (`smear_finalize`); `smear_finalize` — OT DIIS + FULL_ALL; локальная
+    3-шаговая проверка и `consensus_polish` — консенсусный профиль.
+- **Аудитору:** проверить, что старые 400/4-профили отвергаются на всех путях
+  (мастер, воркер, пиры, `merge_local_settings`), что `patient_until` реально
+  останавливает patient-ступень (а не только `phase`), что `smear_finalize` с
+  FULL_ALL не позволяет принять нестационарный WFN (локальная проверка
+  консенсусная), что генезис/хеши/формат блоков не изменились сверх версии, и
+  что `geometry_v8` гарантирует разносторонний тример детерминированно.
+- **Снимок тестов:** `test_scf_ladder` 92, `test_geometry_v8` 48,
+  `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
+  PASS=98, полный с CP2K PASS=105 (360.5 с на профиле v32).
+
 ## 3. Где смотреть
 
 - Репозиторий в WSL: `~/cp2k-mace-project-zerotrust`; запускайте всё в
@@ -468,10 +513,14 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
   `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
+  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
+  `test/test_genesis.py` (22),
   `test/check_project.py --no-cp2k` (PASS=98) и полный с CP2K (PASS=105, 360.5 с на профиле v32),
   `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
-  (снимок: 46 ошибок <= 55 baseline, 22 файла).
+  (снимок: 47 ошибок <= 55 baseline, 23 файла).
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -624,7 +673,10 @@ repro (файл:строка плюс команда или скрипт).
 - SCF-лестница: фазовые дедлайны, продолжение при `max_scf`, плоский хвост vs
   расходимость, SMEAR-подготовка никогда не сдаётся, финальный профиль
   консенсуса применяется, JSONL-статистика ограничена; провал локальной проверки
-  сообщается как SCF-ошибка до загрузки.
+  сообщается как SCF-ошибка до загрузки. В v32: `profile_valid` отвергает
+  cutoff < 600 и box_padding < 5; `patient_until` ограничивает patient-ступень
+  долей дедлайна (0.65/0.95); `smear_finalize` — FULL_ALL, `consensus_polish`
+  без override; дефолтный дедлайн 5400 с (`template_compute.DEADLINE_SEC`).
 - Различия сборок CPU/ядра: допуски; маркер `.verified.json` не доверяется слепо
   в `verify_chain(deep=False)`.
 - Кодированные вердикты: отказы результата/геометрии/шаблона несут стабильные
@@ -775,16 +827,19 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Снимок на момент написания (v31 fork, 2026-12-19): `test_zero_trust` 551
+Снимок на момент написания (v32 fork, 2026-12-20): `test_zero_trust` 551
 проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
 `test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
-`test_worker_status` 16, `test_v31_gap` 29, `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
+`test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
+`test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
+`test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
+`test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
 `check_project --no-cp2k` PASS=98, полный с CP2K PASS=105 (360.5 с, профиль v32), `ruff`
-чисто; ratchet mypy в `test/test_types.py` (46 ошибок <= 55 baseline, 22 файла).
+чисто; ratchet mypy в `test/test_types.py` (47 ошибок <= 55 baseline, 23 файла).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый

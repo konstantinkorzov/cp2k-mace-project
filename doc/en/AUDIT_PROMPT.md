@@ -9,7 +9,11 @@
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`, branch `v30.1`. The v32 profile
 > floor is cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not
-> converged for forces, MEASUREMENTS section 21). Verify the real
+> converged for forces, MEASUREMENTS section 21). v32 changes and checklist:
+> section 2.9. The live v30.2 chain is archived and the live node has the v32
+> genesis; the signed tag `v32.0.0` may not be published at the snapshot (the
+> signing key needs a passphrase) - if no tag exists, record that you audit the
+> HEAD of branch `v30.1`. Verify the real
 > HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
 > not evidence.
 
@@ -78,7 +82,9 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   and homonuclear bond jitter to break symmetric trimers, v8 grows a compact
   valence-aware cluster (oxidation-state chemistry: no O-O in oxides, no Na-Na
   in salts), v9 keeps v8 for one formula unit and places independent molecules
-  at a van der Waals separation for multi-unit molecular systems.
+  at a van der Waals separation for multi-unit molecular systems. Since v32
+  `geometry_v8` redraws a homonuclear trimer (n=3, one element) whose sides
+  differ by less than 3 % (the v7 rule).
   `atom_diameter` in the header is derived from the drawn structure
   (`draw_diameter`), the config `system.atom_diameter` sets the draw scale.
   Results with the CP2K WAVELET boundary warning (`Density non-zero on the edges
@@ -96,7 +102,11 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   -T*S). Consensus default `CP2K_PROFILE`: cutoff 600 (v32 floor; was 400),
   rel_cutoff 50, eps_default 1e-10, eps_scf 1e-5 (v30.2 floor; was 1e-6),
   max_scf 200, box_padding 5.0 (v32 floor; was 4.0), min_cell_size 12.0, OT DIIS + FULL_SINGLE_INVERSE. Peers
-  validate with `profile_valid` and recompute with the header profile.
+  validate with `profile_valid` and recompute with the header profile. In v32
+  the floor is cutoff >= 600 and box_padding >= 5 (400/4 are rejected; a stale
+  local `cp2k_profile` is replaced by the release profile in
+  `scripts/merge_local_settings.py`); the block format and the v31 gap pass are
+  unchanged.
 - **Acceptance:** template shape/hash/payout, base window, draw for the block's
   `geom_version`, size quota, structure novelty (`NOVELTY_DELTA_ANG = 0.1 Å`),
   deterministic multiplicity (`protocol/spin.py`), CP2K from the submitted state
@@ -108,11 +118,13 @@ avoid the DFT check, freeze the network or destroy data with bounded cost.
   one other output with the remainder plus fees to the assembler (when the
   worker address is also the assembler, the block carries two such outputs to
   it: reward + remainder).
-- **Worker physics:** the local SCF ladder (baseline OT DIIS -> OT DIIS FULL_ALL
-  -> SMEAR preparation -> OT CG variants -> consensus polish, each with a phase
-  share of the template deadline; a template SMEAR profile uses local OT FULL_ALL
-  prep then exact SMEAR) never changes the final block profile; the final state
-  is always checked with `restart_verify_steps(cfg)` = 3 OT / 6 SMEAR; a WFN
+- **Worker physics (v32):** the local SCF ladder (default deadline 5400 s;
+  phases 0.45/0.60/0.78/0.93/0.96/0.98/1.0: baseline OT DIIS -> OT DIIS FULL_ALL
+  with `patient_until` 0.65 -> SMEAR preparation -> `smear_finalize` (OT DIIS +
+  FULL_ALL, `patient_until` 0.95) -> OT CG variants -> consensus polish without
+  overrides; a template SMEAR profile uses local OT FULL_ALL prep then exact
+  SMEAR) never changes the final block profile; the final state is always
+  checked with `restart_verify_steps(cfg)` = 3 OT / 6 SMEAR; a WFN
   with extra SMEAR columns is a preparation only and must be rejected as a final
   result.
 - **Money:** UTXO, integer base units (`1 DFT = 1 000 000` units), hybrid
@@ -433,6 +445,39 @@ round-5 regressions).
   nor spends coins above the locally verified prefix under `dft_finality=block`;
   quantify time-to-finality for the chosen policy.
 
+### 2.9 v32: 600 Ry grid, 5 A padding, 5400 s ladder (2026-12-20)
+
+- **Why.** On fully converged WFNs the v31 profile (CUTOFF 400 Ry) changed the
+  energy by 6-27 meV and forces by 0.17-0.47 eV/A (rms 0.08-0.31) at a fixed
+  cell; at 600 Ry the pad 4/5/6 dependence drops to 1-6 meV / 0.03-0.07 eV/A rms,
+  Fe2O3 is vacuum-converged at pad 5, and the global gap is stable to <= 0.5 meV.
+  Details and tables: MEASUREMENTS section 21.
+- **What changed (verify in code):**
+  - `consensus.CP2K_PROFILE`: cutoff 600, box_padding 5.0; `profile_valid`:
+    cutoff 600..800, box_padding 5..12 (400/4 are rejected); `src/config.json`
+    defaults to 600/5.0; `scripts/merge_local_settings.py` replaces a stale local
+    profile (400/4) with the release profile.
+  - `GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`,
+    `BLOCK_VERSION = 32`, `PROTOCOL_VERSION = "v32"`; the block format and the
+    v31 gap pass are unchanged.
+  - `geometry_v8`: a homonuclear trimer (n=3, one element) whose sides differ by
+    less than 3 % is redrawn (the v7 rule); after the fix 0/720 near-symmetric in
+    a 120-nonce census over Cu/Fe/Au 2D/3D.
+  - Worker ladder: `template_deadline_sec` defaults to 5400 s (`worker.json`,
+    `template_compute.DEADLINE_SEC`); `LADDER_STEPS` phases 0.45/0.60/0.78/0.93/
+    0.96/0.98/1.0; `patient_until` 0.65 (`ot_diis_full`) and 0.95
+    (`smear_finalize`); `smear_finalize` runs OT DIIS + FULL_ALL; the local
+    3-step check and `consensus_polish` use the consensus profile.
+- **Auditor:** verify that old 400/4 profiles are rejected on every path
+  (master, worker, peers, `merge_local_settings`), that `patient_until` really
+  stops a patient rung (not only `phase`), that `smear_finalize` with FULL_ALL
+  cannot submit a non-stationary WFN (the local check is consensus), that the
+  genesis/hashes/block format changed only by the version, and that
+  `geometry_v8` guarantees a scalene trimer deterministically.
+- **Test snapshot:** `test_scf_ladder` 92, `test_geometry_v8` 48,
+  `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
+  PASS=98, full with CP2K PASS=105 (360.5 s at the v32 profile).
+
 ## 3. Where to look
 
 - Repository in WSL: `~/cp2k-mace-project-zerotrust`; run everything in the
@@ -469,10 +514,14 @@ round-5 regressions).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
   `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
+  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
+  `test/test_genesis.py` (22),
   `test/check_project.py --no-cp2k` (PASS=98) and full with CP2K (PASS=105, 360.5 s at the v32 profile),
   `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 46 errors <= 55 baseline, 22 files).
+  (snapshot: 47 errors <= 55 baseline, 23 files).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -620,7 +669,11 @@ round-5 regressions).
   under the lock); timeout/busy must not lose paid work.
 - SCF ladder: phase deadlines, `max_scf` continuation, flat-tail vs divergence,
   SMEAR prep never submitted, final consensus profile applied, stats JSONL
-  bounded; a failed local check is reported as SCF failure before upload.
+  bounded; a failed local check is reported as SCF failure before upload. In
+  v32: `profile_valid` rejects cutoff < 600 and box_padding < 5; `patient_until`
+  caps a patient rung at its share of the deadline (0.65/0.95);
+  `smear_finalize` uses FULL_ALL and `consensus_polish` has no overrides; the
+  default deadline is 5400 s (`template_compute.DEADLINE_SEC`).
 - Kernel/CPU build differences: tolerances; `.verified.json` marker not trusted
   blindly by `verify_chain(deep=False)`.
 - Coded verdicts: result/geometry/template rejections carry stable codes
@@ -766,16 +819,19 @@ python3 test/test_types.py
 ruff check src test
 ```
 
-Snapshot at the time of writing (v31 fork, 2026-12-19): `test_zero_trust`
+Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
 551 checks, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
 `test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 54,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
-`test_worker_status` 16, `test_v31_gap` 29, `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
+`test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
+`test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
+`test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
+`test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
 `check_project --no-cp2k` PASS=98, full with CP2K PASS=105 (360.5 s, v32 profile), `ruff`
-clean; mypy ratchet in `test/test_types.py` (46 errors <= 55 baseline, 22 files).
+clean; mypy ratchet in `test/test_types.py` (47 errors <= 55 baseline, 23 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if

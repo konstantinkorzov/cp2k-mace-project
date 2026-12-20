@@ -32,7 +32,8 @@ pass; MEASUREMENTS section 21, artifacts in `logs/vac6_artifacts/`):
   follows the high-spin d-shell rule (CCSD(T) 13A' ground state), and the 2D
   SCF plateau persisted on a scalene trimer, so multiplicity is not the
   demonstrated cause. test_geometry_v8 48 checks.
-- [ ] 2D CP2K ladder at the v32 profile: not production-ready. Fe3 2D
+- [~] 2D CP2K ladder at the v32 profile: Fe3 2D done; Al2O3/Fe2O3 and the
+  full canary still open. Fe3 2D
   (nonce-8 v32 draw: scalene 2.613/2.730/3.813 A, cell pad5 14.5 A, mult 13;
   solo 6 OMP): baseline cancelled by the projection after 5 steps;
   ot_diis_full (FULL_ALL) ran 89 steps in 1622 s of the 2700 s deadline,
@@ -86,7 +87,8 @@ pass; MEASUREMENTS section 21, artifacts in `logs/vac6_artifacts/`):
   Owner action: `ssh-add ~/.ssh/release_ed25519` (or run `bash scripts/publish.sh`
   interactively), then check the node update path (the panel offers the signed
   tag; `panel_update.sh` verifies `allowed_signers`).
-- [ ] Operational note: a fresh chain at height >= 2 shows the `chain_stalled`
+- [x] Operational note (documented in RUNBOOK section 3): a fresh chain at
+  height >= 2 shows the `chain_stalled`
   alert until the head time catches up (`BLOCK_TIME_CATCH_UP_SEC = 600 s` per
   block; the v32 genesis is ~8.4 h behind the clock) - expected, not a fault
   (RUNBOOK section 3).
@@ -230,7 +232,8 @@ Plan (protocol v31, fresh genesis):
   `PROPS_VERSION=2`; TEMPLATE_VERSION stays 3 (template shape unchanged);
   FORMAT/CONSENSUS/WHITEPAPER/PROTOCOL_CHANGELOG updated. Fresh chain and old
   chain archive on nodes still pending step 6.
-- [~] 5. Code and tests: cp2k_input/observables/cp2k_log/cp2k_verify/
+- [x] 5. Code and tests (closed 2026-12-20; superseded by the v32 fork):
+  cp2k_input/observables/cp2k_log/cp2k_verify/
   acceptance/peer_blocks/template service/worker; regression fixtures for blocks
   114/120, global gap, repeatability and the WAVELET sweep; update docs and
   audit prompts; run `make test`.
@@ -239,6 +242,8 @@ Plan (protocol v31, fresh genesis):
   `check_project --no-cp2k` PASS=96 (85.4 s), offline all green; full CP2K
   `check_project` PASS=103 (217.3 s), gap pass 11.6 s for Cu2; audit prompts and
   AUDIT.md updated to v31 (test_v31_gap 29 checks, mypy 46 <= 55, ruff clean).
+  CLOSED 2026-12-20: superseded by the v32 fork; current snapshot: check_project
+  with CP2K PASS=105 (360.5 s), --no-cp2k PASS=98, mypy 47 <= 55, ruff clean.
 Measurements (2026-12-19, cp2k-mace-cpu-312, CP2K 2024.3, 4 OMP threads):
 - block 114 OT run: 30-31 s; full diagonalization + ADDED_MOS 20
   (ENERGY_FORCE): 59.2 s; exact virtual spectrum above.
@@ -612,6 +617,12 @@ consensus, old blocks/chains need no support. Order of work:
     non-convergence introduced by v8 itself.  Table: doc/en|ru/MEASUREMENTS.md
     section 8.
 - [~] **SCF convergence robustness (found during the vacuum check/benchmark).**
+  REMAINING (2026-12-20): the full 12-case `scf_canary` at the 5400 s deadline
+  (never run end-to-end on the v32 profile) and, if a seed fails, Cu5 and
+  multiplicity variants. Everything else is closed: the v30.2 `eps_scf = 1e-5`
+  floor, the SCF ladder, the v32 deadline (5400 s), the patient caps and the
+  smear finalize tuning; 2D Fe3 converged (E -370.26809205 Ha, gap 0.424174 eV,
+  9.13e-6). History below.
   STATUS 2026-12-19: the old `eps_scf = 1e-6` blocker is closed by the v30.2
   `eps_scf = 1e-5` floor + the ladder. Re-checked Cu4 compact 3D (v8, nonce 12,
   dim 3): baseline OT DIIS/FULL_SINGLE_INVERSE converged in 59 steps / 374 s,
@@ -658,7 +669,8 @@ consensus, old blocks/chains need no support. Order of work:
     WFN and the consensus OT can read it. Still open: measure the canary set on
     the production corpus and decide whether the ladder rungs/budgets need
     tuning or whether a consensus-level profile/multiplicity change is needed.
-  - [~] First CP2K v8 compound validation (2026-12-16): H2O n=3, CO2 n=3,
+  - [x] First CP2K v8 compound validation (2026-12-16; closed 2026-12-20):
+    H2O n=3, CO2 n=3,
     CH4 n=5, NaCl n=2, MgO n=2 and Al2O3 n=5 converged with cell 12.0 A
     (E = -467.1548, -1022.6947, -217.2570, -1709.3416, -2154.4385,
     -1416.3574 eV; 19/34/23/7/19/12 SCF steps; NaCl, MgO and Al2O3 needed the
@@ -671,6 +683,10 @@ consensus, old blocks/chains need no support. Order of work:
     per-rung deadline phases. See MEASUREMENTS section 9; still open: CuO
     degenerate-case strategy (symmetry breaking or smearing finalization), Fe
     multiplicity check, and only then larger sizes and the chain decision.
+    CLOSED 2026-12-20: CuO n=2 converges on the v30.2 eps_scf=1e-5 floor (and
+    the validated SMEAR profile covers it); Fe multiplicity is the deterministic
+    high-spin rule in protocol/spin.py (test_multiplicity_policy); larger sizes
+    and the v8 chain decision were done in the v30.2/v31/v32 forks.
   - [x] Universal chemistry for the v8 sampler (Cu/Au/Fe + Al2O3, MgO,
     NaCl, Fe2O3, CuO, molecular monomers). New `protocol/chemistry.py`:
     integer oxidation states from the formula (neutral search over common
@@ -763,9 +779,9 @@ consensus, old blocks/chains need no support. Order of work:
   instead of bare `os.replace` in 23 write sites: blocks, genesis, dft status,
   novelty index, verified marker, blobs, frames, mempool, forks, push,
   templates queue, branch backup, wallet files/sync/remote, worker status and
-  outbox. Test `test_durable.py` (4 checks). Still open: backup of the template
-  queue on corrupt JSON (the queue quarantine already moves a broken file
-  aside).
+  outbox. Test `test_durable.py` (4 checks). A corrupt template queue is
+  quarantined as `queue.json.broken-<ts>` (test_v301_audit) and
+  `scripts/backup.sh` includes the whole `results/` (the worker outbox too).
 - [x] **CI on the production image (2026-12-17):** `production-image` job in
   `.github/workflows/ci.yml` builds the Dockerfile (CP2K base
   pinned by digest) and runs the full `check_project` with CP2K inside;
@@ -781,8 +797,9 @@ consensus, old blocks/chains need no support. Order of work:
   by digest in Makefile/Dockerfile; the live node cp2k-mace-cpu runs with
   RestartPolicy=unless-stopped and LogDriver=local (max-size=50m,
   max-file=5). The test container cp2k-mace-cpu-312 stays restart=no.
-- [ ] **Challenge/slashing:** parked design in `doc/en|ru/CHALLENGE.md`; not in the
-  current protocol.
+- [~] **Challenge/slashing (parked by design, accepted risk; not a prerequisite
+  for the production audit):** design in `doc/en|ru/CHALLENGE.md`; not in the
+  current protocol (recorded in AUDIT/THREAT_MODEL).
 
 ## Known operational notes
 
