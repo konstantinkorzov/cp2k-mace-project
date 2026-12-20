@@ -11,6 +11,8 @@ from typing import Any
 
 import numpy as np
 
+from ..protocol import consensus
+
 # ============================================================
 # Physical observables from the CP2K log
 # ============================================================
@@ -28,7 +30,7 @@ import numpy as np
 # None of this adds an SCF step: the numbers come from the same run the master
 # already uses to certify the submitted density.
 
-PROPS_VERSION = 2
+PROPS_VERSION = consensus.PROPS_VERSION
 # v2: `homo_lumo_gap_ev` is the GLOBAL gap from the deterministic diagonalization
 # spectrum: min(unocc_a, unocc_b) - max(occ_a, occ_b); spin-resolved gaps are
 # stored as gap_alpha_ev / gap_beta_ev. OT's random virtual eigensolver is not

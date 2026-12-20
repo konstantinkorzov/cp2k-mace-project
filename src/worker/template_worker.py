@@ -260,6 +260,9 @@ def main() -> int:
         template_runner.run()
     except KeyboardInterrupt:
         logger.info("Template worker stopped by the user")
+    except Exception as exc:  # noqa: BLE001 - the loop must not die on one offer
+        logger.error(f"Template loop crashed: {type(exc).__name__}: {exc}")
+        return 1
     finally:
         wstatus.clear()
     return 0

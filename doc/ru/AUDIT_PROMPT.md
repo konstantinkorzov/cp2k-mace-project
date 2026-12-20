@@ -11,8 +11,8 @@
 > cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была сошедшейся
 > для сил, MEASUREMENTS section 21). Изменения v32 и чек-лист — §2.9. Живая
 > цепь v30.2 заархивирована, на живом узле засеян генезис v32; подписанный тег
-> `v32.0.0` на момент снимка мог ещё не быть опубликован (ключ с парольной
-> фразой) — если тега нет, фиксируйте, что аудируете HEAD ветки `v30.1`.
+> `v32.0.0` опубликован (8171d38), исправления аудита 2026-12-20 идут после него
+> (перед раскаткой нужен следующий подписанный тег).
 > Проверьте реальный
 > HEAD (`git log -1`), состояние дерева и числа сами; этот бриф не является
 > доказательством.
@@ -23,6 +23,9 @@
 Вы аудируете **реализацию**, а не дизайн. Задача — найти дыры и расхождения, а не
 подтвердить, что всё хорошо. Для каждой находки уровня High нужен исполняемый
 repro (файл:строка плюс команда или скрипт).
+
+В отчёте прямо ответьте на вопрос: **готов ли проект к production**?
+(`Go` / `Go с оговорками` / `No-Go` — с обоснованием.)
 
 Аудируйте **текущий HEAD целиком**. Не доверяйте этому брифу: читайте код,
 проверяйте константы и число тестов сами; числа ниже — снимок и устаревают.
@@ -477,6 +480,46 @@ repro (файл:строка плюс команда или скрипт).
   `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
   PASS=98, полный с CP2K PASS=105 (360.5 с на профиле v32).
 
+### 2.10 Исправления аудита 2026-12-20 (HEAD d595323): Go с оговорками
+
+- **Вердикт аудитора:** `Go с оговорками`; Blocker/High нет, 2 Medium
+  (A-1, A-2), 1 Low (A-3), 2 Info (A-4, A-5). Отчёт —
+  `C:/papa/AI/audit_report_zerotrust_2026-12-20_d595323.md`.
+- **A-1 (Medium, TTL резерва < дедлайна):** `TemplateService.TTL_SEC` был
+  3600 с при `DEADLINE_SEC = 5400` (v32): тяжёлый честный прогон терял слот.
+  Теперь `TTL_SEC = 6000`; регрессия `test_v301_service` (59): `TTL_SEC >
+  DEADLINE_SEC`, заявка старше `TTL_SEC - 1` держит слот, старше `TTL_SEC + 1`
+  освобождает.
+- **A-2 (Medium, нерисуемый шаблон от чужого мастера):** `RuntimeError`
+  генератора геометрии (например, Fe2O3 n=5 dim=2 gv=8) больше не роняет
+  воркер: `TemplateClient.run_once` → `bad_template` (лог `template.draw_failed`),
+  `TemplateRunner.run` превращает падение цикла в `error`-ответ и продолжает
+  (`worker.cycle_failed`), `template_worker` — последний перехват;
+  `RuntimeError` добавлен в `template_geometry_problems` (v8/v9/v301),
+  `templates.issue_check`/`result_geometry_problems` и `TemplateService.accept`;
+  `/get-template` при сбое `issue` отвечает 503, не 500. Регрессии:
+  `test_v301_client` (41), `test_v301_runner` (19), `test_v301_route` (19).
+- **A-3 (Low, флейк `test_pidstate.js`):** обработчик SIGTERM в `PY_GROUP`
+  вызывал `print()`, пока главный поток мог держать блокировку stdout внутри
+  `print("READY")` → `RuntimeError: reentrant call`, и тест терял вердикт; плюс
+  гонка `exit`. Теперь обработчик пишет через `os.write` + `os._exit`, тесты
+  слушают `close`; 30/30 прогонов чистые.
+- **A-5 (Info):** `PROPS_VERSION = 2` перенесён в `protocol/consensus.py`
+  (`worker/observables.py` его реэкспортирует).
+- **B-1 (найдено живьём при работе над отчётом; писатели настроек панели):**
+  переключение языка панели (`i18n.saveConfigLang`) и пресет элемента
+  (`presets.applyElementPreset`) переписывали `src/config.json` обычным
+  `JSON.stringify`: `5.0`/`1e-05` становились `5`/`0.00001`, пропадал
+  завершающий перевод строки (`test_config_text.js` падал). Оба теперь пишут
+  через `configJsonText` (пресет — tmp+rename); `test_config_text.js`
+  проверяет оба писателя.
+- **A-4 (Info, без изменения кода):** оценка time-to-finality и стоимости
+  реорга на живой цепи v32 записана в MEASUREMENTS section 22 (проверенная
+  работа 136 atom^3; блок 2 — 72; один честный CP2K-блок n=5 (125) перевешивает
+  блоки 2–3, n=6 (216) — ветку от генезиса; локальные блоки финальны сразу,
+  пирские — после ленивой 3-шаговой проверки; `dft_finality=block` не защищает
+  от реорга).
+
 ## 3. Где смотреть
 
 - Репозиторий в WSL: `~/cp2k-mace-project-zerotrust`; запускайте всё в
@@ -504,14 +547,14 @@ repro (файл:строка плюс команда или скрипт).
 - Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (89),
   `test/test_secure.py` (20), `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
+  `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
   `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
   `test/test_blob_recovery.py` (11),
   `test/test_newborn_sync.py` (38), `test/test_push_sync.py` (20),
   `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
-  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
-  `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
+  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (41),
+  `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
   `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
@@ -829,11 +872,11 @@ ruff check src test
 
 Снимок на момент написания (v32 fork, 2026-12-20): `test_zero_trust` 551
 проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
-`test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 54,
+`test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 59,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
-`test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
+`test_v301_client` 41, `test_v301_runner` 19, `test_v301_compute` 21,
 `test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,

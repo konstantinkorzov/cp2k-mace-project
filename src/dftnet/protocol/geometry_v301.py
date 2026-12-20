@@ -765,7 +765,7 @@ def template_geometry_problems(template: dict, geometry, species,
             return [rc.problem(
                 rc.BLOCK_GEOMETRY,
                 f"template: the geometry is not its draw (off by {worst:.3g} A)")]
-    except (TypeError, ValueError, KeyError, OverflowError) as e:
+    except (TypeError, ValueError, KeyError, OverflowError, RuntimeError) as e:
         return [rc.problem(rc.BLOCK_GEOMETRY,
                            f"template: the structure cannot be drawn: {e}")]
     return []

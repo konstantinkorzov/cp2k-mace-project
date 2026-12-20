@@ -188,12 +188,19 @@ async def get_template(request: Request, worker_id: str | None = None,
         except Exception:  # noqa: BLE001 - a missing client IP is not fatal
             ip = None
     issue_for_request = getattr(_CTX.service, "issue_for_request", None)
-    if issue_for_request is not None:
-        out = await _in_thread(issue_for_request, address,
-                               str(worker_id or ""), trusted=trusted, ip=ip)
-    else:
-        out = await _in_thread(_CTX.service.issue, address, None,
-                               str(worker_id or ""))
+    try:
+        if issue_for_request is not None:
+            out = await _in_thread(issue_for_request, address,
+                                   str(worker_id or ""), trusted=trusted, ip=ip)
+        else:
+            out = await _in_thread(_CTX.service.issue, address, None,
+                                   str(worker_id or ""))
+    except Exception as e:  # noqa: BLE001 - an issue crash is not HTTP 500
+        log.event(f"[Master] ! template issue crashed: "
+                  f"{type(e).__name__}: {e}",
+                  event="template.issue_failed", level="error")
+        raise _CTX.http_error(
+            503, "the master could not issue a template") from e
     if out.get("status") == "ok":
         return {"status": "ok", "template": out["template"],
                 "cfg": out.get("cfg") or {}}

@@ -36,8 +36,9 @@ class TemplateService:
 
     # Longer than the worker's deadline (DEADLINE_SEC = 5400, v32): a run that is
     # allowed to finish must not outlive the reservation it is accepted
-    # against. The slot frees at expiry, not before.
-    TTL_SEC = 3600
+    # against. The slot frees at expiry, not before. 6000 s leaves a margin
+    # over the 5400 s worker deadline (audit 2026-12-20, A-1).
+    TTL_SEC = 6000
     # A verification runs minutes WITHOUT the lock: a request only waits this
     # long for a short commit, then gets "busy" instead of hanging.
     LOCK_WAIT_SEC = 0.5
@@ -480,7 +481,8 @@ class TemplateService:
                 out, prep = self._accept_begin(body, worker_id)
             finally:
                 self._lock.release()
-        except (OverflowError, TypeError, ValueError, KeyError) as e:
+        except (OverflowError, TypeError, ValueError, KeyError,
+                RuntimeError) as e:
             log.event(f"[Templates] ! the result was rejected by a cheap check: "
                       f"{type(e).__name__}: {e}",
                       event="template.accept_internal", level="error")
@@ -500,7 +502,8 @@ class TemplateService:
                 geom_problems, mine = templates_mod.result_geometry_problems(
                     template, result["geometry"], result["species"],
                     charge=self.charge, multiplicity=multiplicity)
-            except (OverflowError, TypeError, ValueError, KeyError) as e:
+            except (OverflowError, TypeError, ValueError, KeyError,
+                    RuntimeError) as e:
                 with self._lock:
                     self._preparing.discard(key)
                 return {"status": "rejected",

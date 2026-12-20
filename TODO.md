@@ -1,5 +1,45 @@
 # TODO
 
+## Audit 2026-12-20 (HEAD d595323): Go with caveats - findings fixed
+
+Auditor verdict: `Go with caveats` (no Blocker/High; 2 Medium, 1 Low, 2 Info).
+Report: `C:/papa/AI/audit_report_zerotrust_2026-12-20_d595323.md` (repros in
+`audit_repros_2026-12-20_d595323/`).
+
+- [x] A-1 (Medium) offer TTL vs worker deadline: `TemplateService.TTL_SEC` was
+  3600 s < `DEADLINE_SEC = 5400` (v32), so a heavy honest run lost its slot.
+  Now `TTL_SEC = 6000`; regression `test_v301_service` (59): TTL > deadline,
+  age TTL-1 holds the slot, TTL+1 releases it.
+- [x] A-2 (Medium) a foreign master could kill the worker with a shape-valid
+  but undrawable template (Fe2O3 n=5 dim=2 gv=8 -> RuntimeError uncaught):
+  `TemplateClient.run_once` returns `bad_template` (logged `template.draw_failed`),
+  `TemplateRunner.run` turns a crashing cycle into an `error` answer and
+  continues (`worker.cycle_failed`), `template_worker` has a last-resort catch;
+  `RuntimeError` added to `template_geometry_problems` (v8/v9/v301),
+  `templates.issue_check`/`result_geometry_problems` and `TemplateService.accept`;
+  `/get-template` answers 503 instead of HTTP 500 on an issue crash. Regressions:
+  `test_v301_client` (41), `test_v301_runner` (19), `test_v301_route` (19).
+- [x] A-3 (Low) `test_pidstate.js` flake: the PY_GROUP SIGTERM handler called
+  `print()` while the main thread could hold the stdout lock inside
+  `print("READY")` -> `RuntimeError: reentrant call`, and the group test listened
+  to `exit`. The handler now uses `os.write` + `os._exit`; tests listen to
+  `close`. 30/30 clean runs.
+- [x] B-1 (found live while fixing the audit; panel config writers): switching
+  the panel language (`i18n.saveConfigLang`) and the element preset
+  (`presets.applyElementPreset`) rewrote `src/config.json` with plain
+  `JSON.stringify`, turning profile floats `5.0`/`1e-05` into `5`/`0.00001` and
+  dropping the trailing newline (`test_config_text.js` failed on the tree,
+  mtime 15:18). Both now use `configJsonText` (the preset writes tmp+rename);
+  `test_config_text.js` covers both writers. The live file was restored.
+- [x] A-5 (Info) `PROPS_VERSION = 2` moved to `protocol/consensus.py`
+  (`worker/observables.py` re-exports it), as the brief states.
+- [~] A-4 (Info, no code change) time-to-finality and reorg cost on the live
+  v32 chain recorded in MEASUREMENTS section 22: verified work 136 atom^3 (above
+  block 2: 72); one honest CP2K block n=5 (125) outweighs blocks 2-3, n=6 (216)
+  the genesis branch; local blocks are final at once, peer blocks after the lazy
+  3-step check (~97 s/step Cu2 under load); `dft_finality=block` is not a reorg
+  protection.
+
 ## Physics follow-up: grid vs vacuum, v32 profile proposal (2026-12-20)
 
 Continuation of MEASUREMENTS sections 19-20 from fully converged WFNs (all 3D
@@ -81,12 +121,10 @@ pass; MEASUREMENTS section 21, artifacts in `logs/vac6_artifacts/`):
   17/17, `test_wallet_mempool` PASS. Docker hygiene verified on the live node:
   `RestartPolicy=unless-stopped`, `LogDriver=local` max-size 50m / max-file 5;
   CP2K base image pinned by digest in `Makefile`/`Dockerfile`.
-- [ ] Signed release tag `v32.0.0`: `scripts/publish.sh --dry-run` ok (would
-  sign v32.0.0 at 0010add and push v30.1/main/tag), but signing needs the
-  passphrase of `~/.ssh/release_ed25519` (no ssh-agent/askpass in the session).
-  Owner action: `ssh-add ~/.ssh/release_ed25519` (or run `bash scripts/publish.sh`
-  interactively), then check the node update path (the panel offers the signed
-  tag; `panel_update.sh` verifies `allowed_signers`).
+- [x] Signed release tag `v32.0.0` (owner, 2026-12-20): published at `8171d38`
+  (local tag, origin tag, origin/v30.1, origin/main); the panel sees local v32.0.0
+  = remote v32.0.0. The audit-fix commits after it need the next signed tag
+  (`bash scripts/publish.sh` -> v32.0.1) before the production rollout.
 - [x] Operational note (documented in RUNBOOK section 3): a fresh chain at
   height >= 2 shows the `chain_stalled`
   alert until the head time catches up (`BLOCK_TIME_CATCH_UP_SEC = 600 s` per

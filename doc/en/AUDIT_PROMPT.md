@@ -11,9 +11,9 @@
 > floor is cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not
 > converged for forces, MEASUREMENTS section 21). v32 changes and checklist:
 > section 2.9. The live v30.2 chain is archived and the live node has the v32
-> genesis; the signed tag `v32.0.0` may not be published at the snapshot (the
-> signing key needs a passphrase) - if no tag exists, record that you audit the
-> HEAD of branch `v30.1`. Verify the real
+> genesis; the signed tag `v32.0.0` is published (8171d38) and the audit fixes
+> of 2026-12-20 come after it (a next signed tag is needed before rollout).
+> Verify the real
 > HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
 > not evidence.
 
@@ -23,6 +23,9 @@ You are an independent security and correctness auditor of distributed systems.
 You audit the **implementation**, not the design. Your job is to find holes and
 discrepancies, not to confirm that everything is fine. Every High finding needs
 an executable repro (file:line plus a command or script).
+
+In the report answer directly: **is the project ready for production?**
+(`Go` / `Go with caveats` / `No-Go` - with the rationale.)
 
 Audit the **current HEAD as a whole**. Do not trust this brief: read the code,
 check constants and test counts yourself; the numbers below are a snapshot and
@@ -478,6 +481,45 @@ round-5 regressions).
   `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
   PASS=98, full with CP2K PASS=105 (360.5 s at the v32 profile).
 
+### 2.10 Audit 2026-12-20 fixes (HEAD d595323): Go with caveats
+
+- **Auditor verdict:** `Go with caveats`; no Blocker/High, 2 Medium (A-1, A-2),
+  1 Low (A-3), 2 Info (A-4, A-5). Report:
+  `C:/papa/AI/audit_report_zerotrust_2026-12-20_d595323.md`.
+- **A-1 (Medium, offer TTL < deadline):** `TemplateService.TTL_SEC` was 3600 s
+  while `DEADLINE_SEC = 5400` (v32), so a heavy honest run lost its slot. Now
+  `TTL_SEC = 6000`; regression `test_v301_service` (59): TTL > deadline, age
+  TTL-1 holds the slot, TTL+1 releases it.
+- **A-2 (Medium, undrawable template from a foreign master):** the geometry
+  generator's `RuntimeError` (e.g. Fe2O3 n=5 dim=2 gv=8) no longer kills the
+  worker: `TemplateClient.run_once` returns `bad_template` (logged
+  `template.draw_failed`), `TemplateRunner.run` turns a crashing cycle into an
+  `error` answer and continues (`worker.cycle_failed`), `template_worker` has a
+  last-resort catch; `RuntimeError` added to `template_geometry_problems`
+  (v8/v9/v301), `templates.issue_check`/`result_geometry_problems` and
+  `TemplateService.accept`; `/get-template` answers 503 instead of HTTP 500 on
+  an issue crash. Regressions: `test_v301_client` (41), `test_v301_runner` (19),
+  `test_v301_route` (19).
+- **A-3 (Low, `test_pidstate.js` flake):** the PY_GROUP SIGTERM handler called
+  `print()` while the main thread could hold the stdout lock inside
+  `print("READY")` -> `RuntimeError: reentrant call`, and the test lost its
+  verdict; plus the `exit` race. The handler now uses `os.write` + `os._exit`
+  and the tests listen to `close`; 30/30 clean runs.
+- **A-5 (Info):** `PROPS_VERSION = 2` moved to `protocol/consensus.py`
+  (`worker/observables.py` re-exports it).
+- **B-1 (found live while working on the report; panel settings writers):**
+  switching the panel language (`i18n.saveConfigLang`) and the element preset
+  (`presets.applyElementPreset`) rewrote `src/config.json` with plain
+  `JSON.stringify`: `5.0`/`1e-05` became `5`/`0.00001` and the trailing
+  newline was lost (`test_config_text.js` failed). Both now write through
+  `configJsonText` (the preset uses tmp+rename); `test_config_text.js` covers
+  both writers.
+- **A-4 (Info, no code change):** the time-to-finality and reorg-cost estimate
+  on the live v32 chain is in MEASUREMENTS section 22 (verified work 136
+  atom^3; above block 2: 72; one honest CP2K block n=5 (125) outweighs blocks
+  2-3, n=6 (216) the genesis branch; local blocks are final at once, peer blocks
+  after the lazy 3-step check; `dft_finality=block` is not a reorg protection).
+
 ## 3. Where to look
 
 - Repository in WSL: `~/cp2k-mace-project-zerotrust`; run everything in the
@@ -505,14 +547,14 @@ round-5 regressions).
 - Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (89),
   `test/test_secure.py` (20), `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
-  `test/test_v301_service.py` (54), `test/test_v301_protocol.py` (53),
+  `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
   `test/test_audit_fixes.py` (12), `test/test_branch_rollback.py` (43),
   `test/test_blob_recovery.py` (11),
   `test/test_newborn_sync.py` (38), `test/test_push_sync.py` (20),
   `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
-  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (38),
-  `test/test_v301_runner.py` (18), `test/test_v301_compute.py` (21),
+  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (41),
+  `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
   `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
@@ -821,11 +863,11 @@ ruff check src test
 
 Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
 551 checks, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
-`test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 54,
+`test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 59,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
-`test_v301_client` 38, `test_v301_runner` 18, `test_v301_compute` 21,
+`test_v301_client` 41, `test_v301_runner` 19, `test_v301_compute` 21,
 `test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,

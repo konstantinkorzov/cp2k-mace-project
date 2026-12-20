@@ -246,6 +246,27 @@ def main():
           and req.consumed <= template_routes.MAX_BODY_BYTES + 512 * 1024,
           (err, req.consumed))
 
+    print("--- /get-template: an issue crash is a 503, not HTTP 500 ---")
+    service2 = FakeService()
+    seen2: dict = {}
+
+    def crashing_issue(worker_address, roll=None, worker_id=None):
+        raise RuntimeError("could not draw compact cluster n=5, dim=2")
+
+    service2.issue = crashing_issue
+    wire(True, service2, seen2)
+    try:
+        asyncio.run(template_routes.get_template(FakeRequest(b"{}"),
+                                                 worker_id="w1",
+                                                 session="s1"))
+        err = None
+    except HTTPException as exc:
+        err = exc
+    except Exception as exc:  # noqa: BLE001 - an unhandled error would be 500
+        err = exc
+    check("an issue crash is a coded 503, not HTTP 500",
+          isinstance(err, HTTPException) and err.status_code == 503, err)
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

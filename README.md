@@ -915,7 +915,7 @@ python3 test/check_project.py          # full check (modules + a real Cu2 run)
 
 Expected on the current tree: `test_zero_trust.py` — 551/551,
 `attack_suite.py` — 89/89, `test_secure.py` — 20/20,
-`test_v301_service.py` — 54/54, `test_reorg_window.py` — 97/97,
+`test_v301_service.py` — 59/59, `test_reorg_window.py` — 97/97,
 `test_branch_rollback.py` — 43/43, `test_newborn_sync.py` — 37/37,
 `test_push_sync.py` — 20/20, `test_scf_ladder.py` — 92/92,
 `test_docs.py` — 100%; `ruff check src test` clean.

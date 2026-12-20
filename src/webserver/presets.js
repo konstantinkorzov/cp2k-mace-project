@@ -8,6 +8,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { configJsonText } = require('./config_text');
+
 const ELEMENTS_PATH = path.join(__dirname, '..', 'elements.json');
 
 function loadElements() {
@@ -43,10 +45,15 @@ function applyElementPreset(configPath, element) {
     const prev = cfg.system;
     const help = (prev && typeof prev === 'object' && prev.help) ? prev.help : '';
     cfg.system = { value: preset, help };
-    fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n');
+    // configJsonText keeps the tracked-file spelling canonical (profile floats
+    // as 5.0 / 1e-05, trailing newline) - the same reason as in reqHandler.js
+    // (found live 2026-12-20).
+    const tmp = configPath + '.tmp';
+    fs.writeFileSync(tmp, configJsonText(cfg), 'utf8');
     // the panel runs as root in the container while the project is a bind
     // mount owned by the user
-    try { if (owner) fs.chownSync(configPath, owner.uid, owner.gid); } catch (e) { /* ignore */ }
+    try { if (owner) fs.chownSync(tmp, owner.uid, owner.gid); } catch (e) { /* ignore */ }
+    fs.renameSync(tmp, configPath);
     return preset;
 }
 

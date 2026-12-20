@@ -194,7 +194,7 @@ def issue_check(template: dict, *, counts: dict | None,
             f"{consensus.size_slots(n_atoms, max(1, int(formula_size)))})"))
     try:
         mine = template_fingerprint(template, charge, multiplicity)
-    except (TypeError, ValueError, KeyError) as e:
+    except (TypeError, ValueError, KeyError, OverflowError, RuntimeError) as e:
         problems.append(rc.problem(
             rc.BLOCK_GEOMETRY, f"template: the structure cannot be drawn: {e}"))
         return problems, None
@@ -363,7 +363,8 @@ def result_geometry_problems(template: dict, geometry, species, *,
     try:
         mine = fingerprint.fingerprint_of(geometry, species,
                                           int(charge), int(multiplicity))
-    except (TypeError, ValueError, KeyError, OverflowError) as e:
+    except (TypeError, ValueError, KeyError, OverflowError,
+            RuntimeError) as e:
         return [rc.problem(rc.BLOCK_GEOMETRY,
                            f"result: no fingerprint: {e}")], None
     return [], mine

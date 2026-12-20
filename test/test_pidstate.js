@@ -102,7 +102,7 @@ py.stdout.on('data', (chunk) => {
     }());
 });
 
-py.on('exit', () => {
+py.on('close', () => {
     if (!done && !zombieSeen) {
         check('python3 created a zombie', false, 'no pid on stdout');
         finish();
@@ -127,13 +127,16 @@ if child == 0:                     # default SIGTERM: dies with the group
 def stop(*_):
     time.sleep(0.3)                # the child received the same signal
     pid, _st = os.waitpid(child, os.WNOHANG)
+    # os.write + os._exit: the signal may arrive while the main thread holds
+    # the stdout buffer lock inside print("READY"); a reentrant print() raises
+    # RuntimeError and the test loses its verdict (audit 2026-12-20, A-3).
     if pid == child:
-        print("REAPED", flush=True)
-        sys.exit(0)
-    print("ALIVE", flush=True)     # only the parent was signalled
+        os.write(1, b"REAPED\n")
+        os._exit(0)
+    os.write(1, b"ALIVE\n")        # only the parent was signalled
     os.kill(child, signal.SIGKILL)
     os.waitpid(child, 0)
-    sys.exit(1)
+    os._exit(1)
 signal.signal(signal.SIGTERM, stop)
 print("READY", flush=True)
 time.sleep(300)
@@ -176,7 +179,13 @@ function groupKillTest() {
                       text.includes('REAPED'), text.trim());
             }
         });
-        group.on('exit', () => {
+        // 'close' fires after the stdio streams are closed, so the last
+        // stdout chunk (REAPED) cannot lose a race with 'exit' (A-3).
+        group.on('close', () => {
+            if (!verdict && text.includes('REAPED')) {
+                verdict = true;
+                check('a stopped worker takes its CP2K with it', true);
+            }
             if (!verdict) done('the leader exited without a verdict: ' + text.trim());
             else done();
         });
@@ -239,6 +248,6 @@ function subtreeTest() {
                 done();
             }, 1200);
         });
-        tree.on('exit', () => { if (!sent) done('the leader exited without pids'); });
+        tree.on('close', () => { if (!sent) done('the leader exited without pids'); });
     });
 }

@@ -44,10 +44,10 @@ python3 test/test_types.py                # ratchet типизации
 
 Ожидается на текущем дереве (форк `v32`, 2026-12-20): `test_zero_trust` 551
 проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
-`test_scf_ladder` 92, `test_v301_service` 54, `test_v301_templates` 71,
+`test_scf_ladder` 92, `test_v301_service` 59, `test_v301_templates` 71,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_newborn_sync` 38, `test_work_gated_branch` 37, `test_local_finality` 17,
 `test_push_sync` 20, `test_branch_rollback` 43, `test_blob_recovery` 11,
-`test_snapshot_sync` 25, `test_v301_client` 38, `test_v301_runner` 18,
+`test_snapshot_sync` 25, `test_v301_client` 41, `test_v301_runner` 19,
 `test_v301_compute` 21, `test_worker_status` 16, `test_v31_gap` 29,
 `test_docs` 100%, `check_project --no-cp2k` PASS=98 и `check_project` с CP2K
 PASS=105 (360.5 с, профиль v32, в тестовом контейнере); `ruff check src test` чисто; ratchet
@@ -72,6 +72,24 @@ mypy в `test/test_types.py` проходит на 47 ошибках <= 55 basel
   даёт глобальный gap `min(LUMO_a, LUMO_b) - max(HOMO_a, HOMO_b)` и
   `gap_alpha_ev`/`gap_beta_ev` (`props_version = 2`). Старые блоки 114/120 с
   артефактами случайного `ot_eigensolver` не поддерживаются (новый генезис).
+
+## Аудит 2026-12-20 (HEAD d595323): Go с оговорками
+
+Независимый аудит по `PRODUCTION_AUDIT_PROMPT.md` на HEAD `d595323` (ветка
+`v30.1`, форк v32): **Go с оговорками**, Blocker/High нет; 2 Medium, 1 Low,
+2 Info. Полный отчёт — `C:/papa/AI/audit_report_zerotrust_2026-12-20_d595323.md`.
+Исправлено и покрыто регрессиями (подробно — §2.10 в `AUDIT_PROMPT.md`):
+A-1 `TemplateService.TTL_SEC = 6000` (> дедлайна 5400 с, `test_v301_service`
+59); A-2 `RuntimeError` нерисуемого шаблона → `bad_template` в клиенте,
+`error`-ответ в цикле, 503 на `/get-template`, без падения воркера
+(`test_v301_client` 41, `test_v301_runner` 19, `test_v301_route` 19); A-3
+устранена гонка `test_pidstate.js` (os.write + `close`, 30/30); A-5
+`PROPS_VERSION` в `protocol/consensus.py`. A-4 (оценка time-to-finality и
+стоимости реорга на живой цепи) записан в MEASUREMENTS section 22. Живьём при
+работе над отчётом найдено и исправлено B-1: переключение языка панели и пресет
+элемента переписывали `src/config.json` обычным `JSON.stringify` (профиль
+`5.0`/`1e-05` → `5`/`0.00001`, без финального перевода строки); оба используют
+`configJsonText`, `test_config_text.js` проверяет оба писателя.
 
 ## Как аудировать
 

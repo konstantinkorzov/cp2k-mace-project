@@ -369,6 +369,22 @@ def run(tmp):
     check("a legacy record is still delivered with its hash",
           out.get("status") == "queued" and len(box) == 0)
 
+    print("--- an undrawable template from a foreign master is a verdict ---")
+    bad = tpl.make_template(system="Fe2O3", composition={"Fe": 2, "O": 3},
+                            dim=2, n_atoms=5, nonce=7, base_id=BASE,
+                            worker_address=WORKER, geom_version=8)
+    check("the undrawable template still passes the shape check",
+          tpl.template_shape_problems(bad) == [],
+          tpl.template_shape_problems(bad))
+    hb = Harness(bad, state_path=state)
+    out = hb.client().run_once()
+    check("an undrawable template is bad_template, compute is not called",
+          out.get("status") == "bad_template" and not hb.computed, out)
+    probs = draw.template_geometry_problems(
+        bad, [[0.0, 0.0, 0.0]] * 5, ["Fe", "Fe", "Fe", "Fe", "O"])
+    check("template_geometry_problems returns a problem, not a RuntimeError",
+          bool(probs), probs)
+
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -11,6 +11,12 @@ defensible answer: **can this ship, what blocks it, and what must be done**.
 Vulnerabilities are part of the answer, not the whole of it: operations, data,
 upgrades, observability and process count too.
 
+**The main question of the report:** is the project ready for production?
+Answer directly - `Go` (can ship), `Go with caveats` (can ship after the listed
+conditions) or `No-Go` (cannot ship) - and justify it. With no Blocker/High but
+open Medium/Low findings the verdict is `Go with caveats` with an explicit list
+of what must be fixed before release.
+
 The audit is read-only with respect to the repository and the live chain. Every
 finding must carry evidence: file:line plus a reproducing command or script.
 
@@ -39,9 +45,18 @@ finding must carry evidence: file:line plus a reproducing command or script.
   eV) and block 2 was written with the worker payout. On a fresh chain the
   `chain_stalled` alert stays on until the head time catches up with the clock
   (600 s per block) - this is expected. The signed release tag `v32.0.0` may
-  not be published at the snapshot (the signing key needs a passphrase); if no
-  tag exists, record that you audit the HEAD of branch `v30.1` and treat the
-  missing tag as an open release item, not a code finding.
+  is published (8171d38); the audit fixes of 2026-12-20 come after it and need
+  the next signed tag (`v32.0.1`) before rollout; if no tag points at HEAD,
+  record it as an open release item, not a code finding.
+- Audit 2026-12-20 (HEAD `d595323`): verdict `Go with caveats`, no Blocker/High,
+  2 Medium (A-1 offer TTL 3600 s < 5400 s deadline; A-2 an undrawable template
+  killed the worker / gave HTTP 500), 1 Low (`test_pidstate.js` flake), 2 Info
+  (A-4 time-to-finality/reorg cost estimate; A-5 `PROPS_VERSION` location).
+  Fixes: section 2.10 of `AUDIT_PROMPT` and the top of TODO: `TTL_SEC = 6000`,
+  RuntimeError caught in the client/loop/verdicts and 503 on `/get-template`,
+  `PROPS_VERSION` in `protocol/consensus.py`, race-free test. Verify these
+  regressions (`test_v301_service` 59, `test_v301_client` 41,
+  `test_v301_runner` 19, `test_v301_route` 19, `test_pidstate.js` 30/30).
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
@@ -134,12 +149,12 @@ finding must carry evidence: file:line plus a reproducing command or script.
 - Baseline checks (snapshot; re-run and record the real numbers):
   `check_project` with CP2K - PASS=105 (360.5 s, v32 profile); `--no-cp2k` - PASS=98, FAIL=0;
   `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 20;
-  `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 54;
+  `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 59;
   `test_branch_rollback` 43; `test_newborn_sync` 38;
   `test_work_gated_branch` 37; `test_local_finality` 17; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
-  `test_snapshot_sync` 25; `test_v301_client` 38; `test_v301_runner` 18;
+  `test_snapshot_sync` 25; `test_v301_client` 41; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 29;
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
@@ -419,6 +434,8 @@ an owner and a plan, and the baseline checks are green on the release commit.
 ID | Severity | Area | Where | Scenario | Fact | Expected | Repro | Fix
 ```
 
+The first line of the report is the direct answer to the main question: is
+the project ready for production (`Go` / `Go with caveats` / `No-Go`).
 Sections: verdict (Go/No-Go), summary table, findings, what was verified and
 held, what was not checked and why, release checklist and three first fixes.
 

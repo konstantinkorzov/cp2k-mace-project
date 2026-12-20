@@ -45,11 +45,11 @@ python3 test/test_types.py                # typing ratchet
 
 Expected on the current tree (v32 fork, 2026-12-20): `test_zero_trust`
 551 checks, `attack_suite` 89 checks, `test_secure` 20 checks,
-`test_reorg_window` 96, `test_scf_ladder` 92, `test_v301_service` 54,
+`test_reorg_window` 96, `test_scf_ladder` 92, `test_v301_service` 59,
 `test_v301_templates` 71, `test_v301_protocol` 53, `test_v301_block` 31,
 `test_newborn_sync` 38, `test_work_gated_branch` 37, `test_local_finality` 17, `test_push_sync` 20, `test_branch_rollback` 43,
-`test_blob_recovery` 11, `test_snapshot_sync` 25, `test_v301_client` 38,
-`test_v301_runner` 18, `test_v301_compute` 21, `test_worker_status` 16,
+`test_blob_recovery` 11, `test_snapshot_sync` 25, `test_v301_client` 41,
+`test_v301_runner` 19, `test_v301_compute` 21, `test_worker_status` 16,
 `test_v31_gap` 29, `test_docs` 100%, `check_project --no-cp2k` PASS=98 and
 `check_project` with CP2K PASS=105 (360.5 s, v32 profile, in the test container); `ruff check
 src test` clean; the mypy ratchet in `test/test_types.py` passes at 47 errors
@@ -74,6 +74,24 @@ src test` clean; the mypy ratchet in `test/test_types.py` passes at 47 errors
   `min(LUMO_a, LUMO_b) - max(HOMO_a, HOMO_b)` and `gap_alpha_ev`/`gap_beta_ev`
   (`props_version = 2`). Old blocks 114/120 with random-`ot_eigensolver`
   artifacts are not supported (new genesis).
+
+## Audit 2026-12-20 (HEAD d595323): Go with caveats
+
+Independent audit per `PRODUCTION_AUDIT_PROMPT.md` on HEAD `d595323` (branch
+`v30.1`, v32 fork): **Go with caveats**, no Blocker/High; 2 Medium, 1 Low,
+2 Info. Full report: `C:/papa/AI/audit_report_zerotrust_2026-12-20_d595323.md`.
+Fixed with regressions (details in section 2.10 of `AUDIT_PROMPT.md`): A-1
+`TemplateService.TTL_SEC = 6000` (> the 5400 s deadline, `test_v301_service`
+59); A-2 `RuntimeError` of an undrawable template → `bad_template` in the
+client, `error` answer in the loop, 503 on `/get-template`, the worker no
+longer dies (`test_v301_client` 41, `test_v301_runner` 19, `test_v301_route`
+19); A-3 `test_pidstate.js` race fixed (os.write + `close`, 30/30); A-5
+`PROPS_VERSION` in `protocol/consensus.py`. A-4 (time-to-finality and reorg
+cost on the live chain) is recorded in MEASUREMENTS section 22. Found live while
+working on the report and fixed (B-1): the panel language switch and the
+element preset rewrote `src/config.json` with plain `JSON.stringify` (profile
+`5.0`/`1e-05` -> `5`/`0.00001`, no trailing newline); both now use
+`configJsonText`, and `test_config_text.js` covers both writers.
 
 ## How to audit
 

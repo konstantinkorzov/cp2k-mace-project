@@ -93,6 +93,33 @@ def service(*, verify, assemble, rules=None, queue=None):
 
 
 
+def ttl_tests():
+    """The offer reservation outlives the worker deadline (audit 2026-12-20, A-1)."""
+    print("--- offer reservation TTL outlives the v32 worker deadline ---")
+    from dftnet.worker import template_compute as tc
+    check("TemplateService.TTL_SEC is longer than the worker deadline",
+          TemplateService.TTL_SEC > tc.DEADLINE_SEC,
+          (TemplateService.TTL_SEC, tc.DEADLINE_SEC))
+    check("TemplateService.TTL_SEC leaves a margin over the deadline",
+          TemplateService.TTL_SEC >= tc.DEADLINE_SEC + 300,
+          (TemplateService.TTL_SEC, tc.DEADLINE_SEC))
+    svc, _h = service(verify=lambda one: {"valid": True},
+                      assemble=lambda item: "/tmp/x")
+    svc.cfg = {"element": "Cu", "composition": {"Cu": 1}}
+    out = svc.issue(WORKER, roll=0)
+    check("an offer reserves its size slot",
+          out.get("status") == "ok" and svc.reservations() != {}, out)
+    key = next(iter(svc._issued))
+    svc._issued[key]["at"] = time.time() - (TemplateService.TTL_SEC - 1)
+    svc.reservations()
+    check("an offer younger than TTL_SEC still holds its slot",
+          svc.reservations() != {}, svc.reservations())
+    svc._issued[key]["at"] = time.time() - (TemplateService.TTL_SEC + 1)
+    svc.reservations()
+    check("an offer older than TTL_SEC releases its slot",
+          svc.reservations() == {}, svc.reservations())
+
+
 def malformed_template_tests():
     """A non-integer n_atoms is a coded rejection, not an unhandled exception (B-5)."""
     print("--- malformed template n_atoms is a coded rejection ---")
@@ -304,6 +331,7 @@ def main():
         reservation_cap_tests()
         large_template_tests()
         size_fallback_tests()
+        ttl_tests()
         lock_tests()
         pending_tests()
     finally:

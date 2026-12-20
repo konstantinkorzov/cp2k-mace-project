@@ -395,6 +395,11 @@ PROFILE_KEYS = tuple(sorted(CP2K_PROFILE))
 # total energy are still printed and are deterministic).
 GAP_DIAG_ADDED_MOS = 8
 GAP_DIAG_MAX_SCF = 1
+# dft.json schema version of the physical observables (v31 gap pass; v32 keeps
+# it): props_version = 2 - the global open-shell gap and spin-resolved gaps
+# come from the deterministic diagonalization pass. Protocol data, defined
+# here (audit 2026-12-20, A-5; worker.observables re-exports it).
+PROPS_VERSION = 2
 
 # Execution, NOT physics: how many MPI ranks and OMP threads, which print_level.
 # These numbers are neither in the profile nor in the block header (protocol

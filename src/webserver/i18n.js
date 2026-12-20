@@ -8,6 +8,8 @@
 const fs = require('fs');
 const path = require('path');
 
+const { configJsonText } = require('./config_text');
+
 const FILE = path.join(__dirname, '..', 'locales', 'ru.json');
 const CONFIG = path.join(__dirname, '..', 'config.json');
 const LANGS = ['en', 'ru'];
@@ -56,23 +58,26 @@ function configLang() {
     }
 }
 
-function saveConfigLang(lang) {
+function saveConfigLang(lang, configPath = CONFIG) {
     // The cookie controls this panel; the file controls the master, worker and
     // the next panel start. Keep them in sync, or the panel is Russian while
-    // the master still prints English.
+    // the master still prints English. configJsonText keeps the tracked-file
+    // spelling canonical: a plain JSON.stringify wrote box_padding 5 instead
+    // of 5.0 and 0.00001 instead of 1e-05, breaking test_config_text.js
+    // (found live 2026-12-20 when the panel language was switched).
     try {
-        const raw = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+        const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
         const entry = raw && raw.language;
         if (entry && typeof entry === 'object' && 'value' in entry) {
             entry.value = lang;
         } else {
             raw.language = { value: lang, help: '' };
         }
-        const st = fs.statSync(CONFIG);
-        const tmp = CONFIG + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), 'utf8');
+        const st = fs.statSync(configPath);
+        const tmp = configPath + '.tmp';
+        fs.writeFileSync(tmp, configJsonText(raw), 'utf8');
         try { fs.chownSync(tmp, st.uid, st.gid); } catch (e) { /* not root */ }
-        fs.renameSync(tmp, CONFIG);
+        fs.renameSync(tmp, configPath);
     } catch (e) {
         // The cookie still changes the panel; the file is simply not writable.
     }
@@ -111,4 +116,4 @@ function install(app) {
     });
 }
 
-module.exports = { install, t, catalog, langOf, LANGS };
+module.exports = { install, t, catalog, langOf, LANGS, saveConfigLang };

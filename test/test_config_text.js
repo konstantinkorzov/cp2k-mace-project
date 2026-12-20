@@ -57,6 +57,34 @@ check('worker.json round-trip is byte-identical too',
         path.join(ROOT, 'src', 'worker.json'), 'utf8')))
     === fs.readFileSync(path.join(ROOT, 'src', 'worker.json'), 'utf8'));
 
+// Every panel writer must keep the tracked spelling, not only onSaveConfig:
+// the language switch and the element preset used plain JSON.stringify and
+// corrupted src/config.json live on 2026-12-20.
+const os = require('os');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-writers-'));
+try {
+    const i18n = require('../src/webserver/i18n');
+    const presets = require('../src/webserver/presets');
+    const one = path.join(tmp, 'config.json');
+    fs.writeFileSync(one, raw, 'utf8');
+    i18n.saveConfigLang('ru', one);
+    const langText = fs.readFileSync(one, 'utf8');
+    check('saveConfigLang keeps the canonical spelling',
+        configJsonText(JSON.parse(langText)) === langText
+        && JSON.parse(langText).language.value === 'ru',
+        langText.slice(0, 200));
+    const two = path.join(tmp, 'config2.json');
+    fs.writeFileSync(two, raw, 'utf8');
+    presets.applyElementPreset(two, 'Cu');
+    const presetText = fs.readFileSync(two, 'utf8');
+    check('applyElementPreset keeps the canonical spelling',
+        configJsonText(JSON.parse(presetText)) === presetText
+        && JSON.parse(presetText).system.value.name === 'Cu',
+        presetText.slice(0, 200));
+} finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+}
+
 console.log('');
 console.log(`RESULT: ${failed ? 'FAIL' : 'PASS'} (${failed} failed)`);
 process.exit(failed ? 1 : 0);

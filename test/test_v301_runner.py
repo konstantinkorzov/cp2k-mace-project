@@ -223,6 +223,25 @@ def main():
         missing = True
     check("a runner without upload_state is refused", missing)
 
+    print("--- a crashing cycle does not stop the loop ---")
+    sleeps3 = []
+    runner3 = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                             posts=[live], compute=compute,
+                             upload_state=uploads(live))
+    calls3 = {"n": 0}
+
+    def boom():
+        calls3["n"] += 1
+        raise RuntimeError("could not draw compact cluster n=5, dim=2")
+
+    runner3.cycle = boom
+    answers = runner3.run(cycles=2, sleep=sleeps3.append)
+    check("a crashing cycle becomes an error answer and the loop continues",
+          len(answers) == 2
+          and all(a.get("status") == "error" for a in answers)
+          and calls3["n"] == 2 and len(sleeps3) == 2,
+          (answers, sleeps3))
+
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
     return 0 if not FAILED else 1

@@ -223,7 +223,15 @@ class TemplateClient:
                           f"rejected locally: {reason[:200]}",
                           event="template.rejected_local", level="warn")
                 return {"status": "rejected_local", "reason": reason}
-        species, points = geometry.expected_template_geometry(template)
+        try:
+            species, points = geometry.expected_template_geometry(template)
+        except Exception as e:  # noqa: BLE001 - a foreign offer is a verdict
+            log.event(f"[Worker] template "
+                      f"{str(template.get('template_hash'))[:12]}... "
+                      f"cannot be drawn: {type(e).__name__}: {e}",
+                      event="template.draw_failed", level="warn")
+            return {"status": "bad_template",
+                    "problems": [f"the structure cannot be drawn: {e}"]}
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")
         if not state_path:

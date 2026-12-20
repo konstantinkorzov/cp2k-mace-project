@@ -777,3 +777,20 @@ below are the alternatives that were weighed:**
   meV), max|dF| = 0.074, rms = 0.031 eV/A; z-components ~0.0006 eV/A (planar).
 - Still open: 2D Al2O3 n=10 and Fe2O3 n=10 on v32 (full ladder), the full
   12-case canary at the 5400 s deadline.
+
+### 22. Audit 2026-12-20 (HEAD d595323): time-to-finality and reorg cost on the live v32 chain
+
+Estimate per the auditor report section 5.9 (Info A-4, not a defect). Live chain
+`results/Cu`: height 4, v32 genesis `13c66b58...`, `dft_status` verified 1-4.
+- Verified work `sum n_atoms^3` above genesis: 4^3+2^3+4^3 = **136 atom^3**;
+  above block 2: 72; above block 3: 64; from the head: 0.
+- A local block is final for the wallet at once (`source=local`); a peer block
+  becomes final after the lazy CP2K check (3 restart steps with the header
+  profile) and a contiguous verified prefix from genesis (`chain/finality.py`).
+  On the loaded container one Cu2 check step is ~97 s, the gap pass ~43 s; for
+  n>=5 at 600 Ry it is minutes per block.
+- Reorg cost: from block 2/3 - one honest CP2K block n=5 (125 > 72/64); from
+  genesis - one n=6 (216 > 136) or two n=5. At the start of the chain (small n)
+  a 1-3 block reorg costs one or two honest CP2K runs; it grows quickly with n^3.
+- Boundary: `dft_finality=block` protects the wallet only for coins in locally
+  verified blocks and is not a reorg protection.

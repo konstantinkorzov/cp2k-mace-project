@@ -21,6 +21,7 @@ those callables.
 import functools
 import time
 
+from ..core import log
 from . import masters as worker_masters
 from . import template_http as wire
 from .template_client import Outbox, TemplateClient
@@ -128,9 +129,16 @@ class TemplateRunner:
         answers: list = []
         delay = BACKOFF_MIN_SEC
         while cycles is None or len(answers) < cycles:
-            answer = self.cycle()
+            try:
+                answer = self.cycle()
+            except Exception as e:  # noqa: BLE001 - one bad offer is not fatal
+                log.event(f"[Worker] cycle failed: {type(e).__name__}: {e}",
+                          event="worker.cycle_failed", level="error")
+                answer = {"status": "error",
+                          "reason": f"{type(e).__name__}: {e}"}
             answers.append(answer)
-            if answer.get("status") in BUSY_OR_UNREACHABLE:
+            if (answer.get("status") in BUSY_OR_UNREACHABLE
+                    or answer.get("status") == "error"):
                 sleep(delay)
                 delay = min(BACKOFF_MAX_SEC, delay * 2)
             else:
