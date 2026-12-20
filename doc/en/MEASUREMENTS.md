@@ -800,3 +800,37 @@ Estimate per the auditor report section 5.9 (Info A-4, not a defect). Live chain
   a 1-3 block reorg costs one or two honest CP2K runs; it grows quickly with n^3.
 - Boundary: `dft_finality=block` protects the wallet only for coins in locally
   verified blocks and is not a reorg protection.
+
+## 22. Paper metrics (2026-12-21)
+
+Measurements for a paper are written as NDJSON next to the chain, not parsed
+out of log sentences: `dftnet/core/metrics.py` appends one line per event to
+`<output_dir>/metrics.jsonl` (`results/<system>/metrics.jsonl` on a master).
+The writer never fails a request and reads no config or environment; the
+caller passes the directory.
+
+Events:
+- `verify.result` - worker result acceptance (`verification.py`): scope, ok,
+  code, n_atoms, solver, elapsed_sec (whole check), cp2k_sec (the restart
+  itself), scf_steps, scf_converged, state_bytes, nao, reason;
+- `verify.peer` - block recomputation from a peer (`peer_blocks.py`): scope
+  (peer/branch), seq, peer, ok, elapsed_sec, cp2k_sec, scf_steps, solver;
+- `block` - every written block (`blocks.py`): seq, n_atoms, work = n^3,
+  interval_sec from the neighbouring `created_at`, geom_version, template_hash;
+- `submit` - every `/submit-template-result` outcome (`template_service.py`):
+  status, code, n_atoms, elapsed_sec.
+
+The worker already writes `results/scf_stats.jsonl` (`scf.attempt` /
+`scf.result` rows; `solver` was added to both). `scripts/paper_metrics.py`
+(stdlib only) aggregates all of it and the chain zips into a Markdown report:
+
+```
+python3 scripts/paper_metrics.py --results results --md paper/metrics_report.md
+```
+
+The report has the chain table (blocks, sizes, interval, blob size, work),
+worker full-run times, verification restarts per solver, the per-size overhead
+ratio (median restart / median full run) and submission outcomes. The restart
+numbers start accumulating when a master with this code runs: a node that is
+not restarted yet writes no `metrics.jsonl`. `test/test_metrics.py` covers the
+sink, a `verify.result` refusal and the report aggregation.

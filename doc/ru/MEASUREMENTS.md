@@ -792,3 +792,37 @@ height 4, генезис v32 `13c66b58…`, `dft_status` verified 1–4.
   быстро растёт.
 - Граница: `dft_finality=block` защищает кошелёк только монетами в локально
   проверенных блоках и не является защитой от реорга.
+
+## 22. Метрики для статьи (2026-12-21)
+
+Измерения для статьи пишутся NDJSON-файлом рядом с цепью, а не парсятся из
+человеческих строк лога: `dftnet/core/metrics.py` добавляет одну строку на
+событие в `<output_dir>/metrics.jsonl` (у мастера это
+`results/<system>/metrics.jsonl`). Запись никогда не роняет запрос, не читает
+config и окружение — каталог передаёт вызывающий.
+
+События:
+- `verify.result` — приёмка результата воркера (`verification.py`): scope, ok,
+  code, n_atoms, solver, elapsed_sec (вся проверка), cp2k_sec (сам рестарт),
+  scf_steps, scf_converged, state_bytes, nao, reason;
+- `verify.peer` — пересчёт блока пира (`peer_blocks.py`): scope (peer/branch),
+  seq, peer, ok, elapsed_sec, cp2k_sec, scf_steps, solver;
+- `block` — каждый записанный блок (`blocks.py`): seq, n_atoms, work = n³,
+  interval_sec по соседним `created_at`, geom_version, template_hash;
+- `submit` — исход каждого `/submit-template-result` (`template_service.py`):
+  status, code, n_atoms, elapsed_sec.
+
+Воркер уже пишет `results/scf_stats.jsonl` (строки `scf.attempt` /
+`scf.result`; в обе добавлено поле `solver`). `scripts/paper_metrics.py`
+(только stdlib) собирает всё это и zip-блоки цепи в Markdown-отчёт:
+
+```
+python3 scripts/paper_metrics.py --results results --md paper/metrics_report.md
+```
+
+В отчёте: таблица цепи (блоки, размеры, интервал, размер state-блоба, работа),
+времена полных прогонов воркера, рестарты верификации по солверам,
+отношение накладных расходов по размерам (медиана рестарта / медиана полного
+прогона) и исходы подач. Цифры рестартов копятся с момента запуска мастера с
+этим кодом: незапущенный узел `metrics.jsonl` не пишет. `test/test_metrics.py`
+покрывает запись, отказ `verify.result` и агрегацию отчёта.

@@ -15,11 +15,13 @@ import functools
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from .. import chain as chain_mod
 from ..core import log
+from ..core import metrics
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol.block import validate_header
@@ -276,6 +278,7 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             # not converge and ANY peer block is rejected - a two-master network
             # never syncs. materialize_blob returns the uncompressed path.
             try:
+                t_run = time.perf_counter()
                 res = acceptance.peer_recompute(
                     cfg, chain_mod, dft, header, element_dir=element_dir,
                     expected_n=n_atoms,
@@ -286,6 +289,21 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, [f"state blob: {e}"]
             except ctx.verify_busy as busy:
                 return False, [f"busy: {busy}"]
+            # Paper metrics: one restart of CP2K from the block's own state.
+            profile = header.get("cp2k_params")
+            solver = ""
+            if isinstance(profile, dict):
+                solver = str(profile.get("scf_solver") or "").upper()
+            scf_run = res.get("scf") if isinstance(res.get("scf"), dict) else {}
+            metrics.record(element_dir, "verify.peer",
+                           scope=("peer" if write else "branch"), seq=seq,
+                           peer=str(peer), n_atoms=n_atoms,
+                           solver=solver or None, ok=bool(res.get("ok")),
+                           elapsed_sec=round(time.perf_counter() - t_run, 3),
+                           cp2k_sec=res.get("elapsed"),
+                           scf_steps=scf_run.get("steps", res.get("scf_steps")),
+                           scf_converged=scf_run.get("converged"),
+                           reason=(str(res.get("reason") or "")[:200] or None))
             if not res.get("ok"):
                 if res.get("system"):
                     # A killed CP2K (OOM/SIGKILL) or a timeout is the local

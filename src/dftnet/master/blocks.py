@@ -20,11 +20,12 @@ import time
 from typing import Any
 
 from .. import chain
-from ..core import durable, log
+from ..core import durable, log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol import geometry as geometry_mod
 from ..protocol import template as job_template
+from ..protocol.block import parse_block_time
 from ..worker import cp2k
 from . import acceptance, states
 
@@ -276,6 +277,35 @@ def reward_address(worker_address):
     return worker_address
 
 
+def _record_block(cfg: dict, chain_mod: Any, seq: int, n_atoms: int, *,
+                  template_hash: str | None = None,
+                  geom_version: int | None = None) -> None:
+    """Append one block metric line: size, work and the interval from the previous block.
+
+    The interval is what the timing schedule is judged by (target 600 s), so it
+    is derived from the consensus `created_at` of the two neighbouring headers.
+    A metrics failure must not fail the block that was already written.
+    """
+    interval_sec = None
+    try:
+        headers = chain_mod.list_blocks(cfg["output_dir"])
+        current = next((b for b in headers
+                        if int(b.get("seq") or 0) == int(seq)), None)
+        previous = next((b for b in headers
+                         if int(b.get("seq") or 0) == int(seq) - 1), None)
+        cur_t = parse_block_time(current.get("created_at")) if current else None
+        prev_t = parse_block_time(previous.get("created_at")) if previous else None
+        if cur_t is not None and prev_t is not None:
+            interval_sec = int(cur_t) - int(prev_t)
+    except Exception as e:  # noqa: BLE001 - metrics are diagnostics, not consensus
+        log.event(f"[Metrics] block interval unavailable for block {seq}: {e}",
+                  event="metrics.block_failed", level="debug", seq=seq)
+    metrics.record(cfg.get("output_dir") or "", "block", seq=int(seq),
+                   n_atoms=int(n_atoms), work=int(n_atoms) ** 3,
+                   interval_sec=interval_sec, geom_version=geom_version,
+                   template_hash=(str(template_hash) if template_hash else None))
+
+
 def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
                          registered_workers, info, tr, inline_max_bytes,
                          multiplicity, drain_mempool, blob_mark_used,
@@ -385,6 +415,7 @@ def write_verified_block(*, cfg, chain_mod, wallet, task_data, payload, verdict,
               + ")",
               event="block.written", block=os.path.basename(path), emission=int(total),
               worker_share=int(worker_share) if worker_address else 0)
+    _record_block(cfg, chain_mod, int(seq), n_atoms)
     if mem_txs:
         # Mempool commit - only here: the block is already verified and on disk.
         mempool_commit(mem_txs)
@@ -515,6 +546,9 @@ def write_template_block(*, cfg, chain_mod, wallet, template, payload, verdict,
               f"(worker {worker_share:d} -> {str(worker_address)[:12]}...)",
               event="block.written", block=os.path.basename(path),
               emission=int(total), worker_share=int(worker_share))
+    _record_block(cfg, chain_mod, int(seq), n_atoms,
+                  template_hash=str(template.get("template_hash") or ""),
+                  geom_version=job_template.template_geometry_version(template))
     if mem_txs:
         mempool_commit(mem_txs)
         log.event(f"[Master] mempool transactions included into the block: "

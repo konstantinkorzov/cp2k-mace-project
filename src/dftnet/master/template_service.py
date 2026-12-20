@@ -18,6 +18,7 @@ import threading
 import time
 
 from ..core import log
+from ..core import metrics
 from ..core import reasons as rc
 from ..protocol import consensus, crypto
 from ..protocol import template as job
@@ -464,6 +465,26 @@ class TemplateService:
             geom_version=self.geometry_version())
 
     def accept(self, body, worker_id: str) -> dict:
+        """Accept one result and record its outcome for the paper metrics.
+
+        The real work is `_accept_impl`; this wrapper only times the call and
+        appends one "submit" line (status, code, size). It never changes the
+        answer and a metrics failure never fails the request.
+        """
+        started = time.perf_counter()
+        out = self._accept_impl(body, worker_id)
+        template = body.get("template") if isinstance(body, dict) else None
+        tpl = template if isinstance(template, dict) else {}
+        tpl_hash = tpl.get("template_hash")
+        metrics.record(str(self.cfg.get("output_dir") or ""), "submit",
+                       status=str((out or {}).get("status") or ""),
+                       code=(out or {}).get("code"),
+                       n_atoms=tpl.get("n_atoms"),
+                       template_hash=(str(tpl_hash) if tpl_hash else None),
+                       elapsed_sec=round(time.perf_counter() - started, 3))
+        return out
+
+    def _accept_impl(self, body, worker_id: str) -> dict:
         """Accept one result: cheap checks, geometry/CP2K outside the lock.
 
         Shape, base window and the offered-size window are checked under the

@@ -32,6 +32,7 @@ import numpy as np
 
 from .. import chain as chain_mod
 from ..chain import genesis as genesis_mod
+from ..core import metrics
 from ..core import reasons as rc
 from ..protocol import consensus, geometry
 from ..worker import cp2k as cp2k_runner
@@ -97,11 +98,25 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     t0 = time.perf_counter()
     struct_id = task.get("struct_id", "?")
     n_atoms = int(task["n_atoms"])
+    out_dir = str(cfg.get("output_dir") or "")
+    solver = str(cfg.get("scf_solver") or "OT").upper()
+    # Paper metrics: filled as the verification advances, so a refusal at any
+    # stage still records how far it went and how long it took.
+    seen: dict = {}
+
+    def _metric(ok: bool, code: int, reason: str = "") -> None:
+        metrics.record(out_dir, "verify.result", scope="accept", ok=ok,
+                       code=int(code), struct_id=str(struct_id),
+                       n_atoms=n_atoms, solver=solver,
+                       reason=(reason[:200] or None),
+                       elapsed_sec=round(time.perf_counter() - t0, 3),
+                       **seen)
 
     def _fail(reason, code=rc.INVALID_PAYLOAD, **extra):
         res = {"valid": False, "reason": reason, "code": code,
                "elapsed": time.perf_counter() - t0}
         res.update(extra)
+        _metric(False, code, str(reason))
         print(f"  [Master] FAIL {struct_id}: {reason}")
         return res
 
@@ -161,6 +176,8 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         if not head["ok"]:
             return _fail(trf("state syntax: {reason}", reason=head["reason"]),
                         code=rc.STATE_SYNTAX)
+        seen["state_bytes"] = head.get("size")
+        seen["nao"] = head.get("nao")
 
         expected_nao = NAO_TOTAL.get((cfg["element"], n_atoms))
         if expected_nao and head["nao"] != expected_nao:
@@ -178,11 +195,18 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
                 reason = ctx.quota_reason() if ctx.quota_reason else "quota"
                 return _fail(reason, quota=True, code=rc.QUOTA)
 
+        t_cp2k = time.perf_counter()
         res = cp2k_runner.verify_state_from_wfn(
             coords, wfn_path, run_cfg,
             project=f"verify_{struct_id}",
             compute_gap=True,
         )
+        seen["cp2k_sec"] = round(time.perf_counter() - t_cp2k, 3)
+        scf_res = res.get("scf") if isinstance(res.get("scf"), dict) else {}
+        seen["scf_steps"] = scf_res.get("steps", res.get("scf_steps"))
+        seen["scf_converged"] = (bool(res.get("scf_converged"))
+                                 if res.get("scf_converged") is not None
+                                 else scf_res.get("converged"))
         if not res.get("ok"):
             restart = res.get("restart") or {}
             if res.get("system"):
@@ -240,10 +264,12 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
                               e_bind=e_bind, tol_energy_ev=ctx.tol_energy_ev,
                               scf_limit=cp2k_runner.restart_verify_steps(run_cfg))
 
-        return acceptance.verdict_payload(res, head, info, issued,
-                                          checked_sha256, e_iso, e_bind,
-                                          time.perf_counter() - t0,
-                                          e_iso_map=iso_map)
+        verdict = acceptance.verdict_payload(res, head, info, issued,
+                                             checked_sha256, e_iso, e_bind,
+                                             time.perf_counter() - t0,
+                                             e_iso_map=iso_map)
+        _metric(True, 0)
+        return verdict
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

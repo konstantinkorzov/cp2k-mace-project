@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Aggregate the measurements used in the paper from a node's files.
+
+Stdlib only; run on the host or inside the container:
+
+    python3 scripts/paper_metrics.py --results results --md paper/metrics_report.md
+    python3 scripts/paper_metrics.py --results results --json paper/metrics.json
+
+Inputs (all optional, missing ones are reported as n/a):
+  * results/scf_stats.jsonl    worker full runs: scf.attempt / scf.result rows
+                               (elapsed_sec, scf_steps, n_atoms, strategy, solver)
+  * results/*/metrics.jsonl    master metrics written by dftnet.core.metrics:
+                               verify.result (worker result acceptance),
+                               verify.peer (block recomputation),
+                               block (interval, size, work), submit (status)
+  * results/*/blocks/*.zip     chain headers (seq, n_atoms, created_at,
+                               geom_version, cp2k_params) - the fallback source
+                               of chain statistics, independent of metrics.jsonl
+  * results/*/blobs/<sha>.wfn  state blob sizes
+
+The report is plain Markdown with the tables that go into Section VII
+(Implementation and Preliminary Evaluation) of the conference paper.
+"""
+
+import argparse
+import calendar
+import glob
+import json
+import os
+import statistics
+import time
+import zipfile
+
+
+def load_jsonl(path):
+    """Read a JSONL/NDJSON file; malformed lines are skipped."""
+    rows = []
+    if not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                rows.append(obj)
+    return rows
+
+
+def stats(values):
+    """count/min/mean/median/max of numeric values (None-safe)."""
+    vals = sorted(float(v) for v in values if isinstance(v, (int, float)))
+    if not vals:
+        return {"count": 0, "min": None, "mean": None, "median": None,
+                "max": None}
+    return {
+        "count": len(vals),
+        "min": round(vals[0], 3),
+        "mean": round(sum(vals) / len(vals), 3),
+        "median": round(statistics.median(vals), 3),
+        "max": round(vals[-1], 3),
+    }
+
+
+def _created_ts(value):
+    """Parse a consensus block time ('YYYY-MM-DDTHH:MM:SSZ') to epoch seconds."""
+    if isinstance(value, (int, float)):
+        return int(value)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
+    except ValueError:
+        return None
+
+
+def chain_blocks(results_dir):
+    """Headers of every block of every system chain, ordered by seq per system."""
+    out = []
+    for blocks_dir in sorted(glob.glob(os.path.join(results_dir, "*", "blocks"))):
+        system_dir = os.path.dirname(blocks_dir)
+        rows = []
+        for path in sorted(glob.glob(os.path.join(blocks_dir, "*.zip"))):
+            try:
+                with zipfile.ZipFile(path) as z:
+                    header = json.loads(z.read("header.json"))
+            except (OSError, KeyError, ValueError):
+                continue
+            seq = int(header.get("seq") or 0)
+            if seq <= 1:
+                continue            # genesis has no calculation
+            n_atoms = int(header.get("n_atoms") or 0)
+            profile = header.get("cp2k_params")
+            profile = profile if isinstance(profile, dict) else {}
+            sha = str(header.get("state_sha256") or "")
+            blob = os.path.join(system_dir, "blobs", sha + ".wfn")
+            rows.append({
+                "seq": seq,
+                "n_atoms": n_atoms,
+                "work": n_atoms ** 3,
+                "created_at": header.get("created_at"),
+                "geom_version": header.get("geom_version"),
+                "solver": str(profile.get("scf_solver") or "OT").upper(),
+                "blob_bytes": (os.path.getsize(blob)
+                               if sha and os.path.exists(blob) else None),
+            })
+        rows.sort(key=lambda r: r["seq"])
+        prev = None
+        for row in rows:
+            cur = _created_ts(row.get("created_at"))
+            if prev is not None and cur is not None and cur >= prev:
+                row["interval_sec"] = cur - prev
+            prev = cur if cur is not None else prev
+        out.extend(rows)
+    return out
+
+
+def summarize(results_dir):
+    """Build the full paper metrics structure from a results directory."""
+    scf = load_jsonl(os.path.join(results_dir, "scf_stats.jsonl"))
+    master_metrics = []
+    for path in sorted(glob.glob(os.path.join(results_dir, "*", "metrics.jsonl"))):
+        master_metrics.extend(load_jsonl(path))
+
+    blocks = chain_blocks(results_dir)
+    worker_runs = [r for r in scf if r.get("event") == "scf.result"]
+    worker_att = [r for r in scf if r.get("event") == "scf.attempt"]
+
+    verify_accept = [r for r in master_metrics if r.get("event") == "verify.result"]
+    verify_peer = [r for r in master_metrics if r.get("event") == "verify.peer"]
+    submit = [r for r in master_metrics if r.get("event") == "submit"]
+    block_events = [r for r in master_metrics if r.get("event") == "block"]
+
+    by_n_worker = {}
+    for row in worker_runs:
+        by_n_worker.setdefault(str(row.get("n_atoms")), []).append(row)
+
+    by_n_verify = {}
+    for row in verify_accept + verify_peer:
+        if row.get("cp2k_sec") is not None:
+            by_n_verify.setdefault(str(row.get("n_atoms")), []).append(row)
+
+    sizes = {}
+    for row in blocks:
+        sizes[str(row["n_atoms"])] = sizes.get(str(row["n_atoms"]), 0) + 1
+
+    submit_status = {}
+    reject_codes = {}
+    for row in submit:
+        st = str(row.get("status") or "?")
+        submit_status[st] = submit_status.get(st, 0) + 1
+        if st not in ("queued", "accepted", "ok"):
+            code = row.get("code")
+            if code is not None:
+                reject_codes[str(code)] = reject_codes.get(str(code), 0) + 1
+
+    return {
+        "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sources": {
+            "scf_rows": len(scf),
+            "master_metric_rows": len(master_metrics),
+            "chain_blocks": len(blocks),
+        },
+        "chain": {
+            "blocks": len(blocks),
+            "sizes": sizes,
+            "work_sum": sum(r["work"] for r in blocks),
+            "interval_sec": stats([r.get("interval_sec") for r in blocks]),
+            "blob_bytes": stats([r.get("blob_bytes") for r in blocks]),
+            "n_atoms": stats([r["n_atoms"] for r in blocks]),
+        },
+        "worker": {
+            "runs": len(worker_runs),
+            "converged": sum(1 for r in worker_runs
+                             if r.get("outcome") == "converged"),
+            "elapsed_sec": stats([r.get("elapsed_sec") for r in worker_runs]),
+            "attempts": stats([r.get("attempts") for r in worker_runs]),
+            "by_n": {
+                n: {
+                    "runs": len(rows),
+                    "converged": sum(1 for r in rows
+                                     if r.get("outcome") == "converged"),
+                    "elapsed_sec": stats([r.get("elapsed_sec") for r in rows]),
+                    "attempts": stats([r.get("attempts") for r in rows]),
+                } for n, rows in sorted(by_n_worker.items(),
+                                        key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)
+            },
+            "attempt_outcomes": _counts(worker_att, "outcome"),
+            "attempt_strategies": _counts(worker_att, "strategy"),
+        },
+        "verify_accept": _verify_block(verify_accept),
+        "verify_peer": _verify_block(verify_peer),
+        "submit": {
+            "total": len(submit),
+            "status": submit_status,
+            "reject_codes": reject_codes,
+        },
+        "block_events": {
+            "count": len(block_events),
+            "interval_sec": stats([r.get("interval_sec") for r in block_events]),
+        },
+        "overhead": _overhead(by_n_worker, by_n_verify),
+    }
+
+
+def _counts(rows, key):
+    out = {}
+    for row in rows:
+        value = str(row.get(key) or "?")
+        out[value] = out.get(value, 0) + 1
+    return out
+
+
+def _verify_block(rows):
+    ok = sum(1 for r in rows if r.get("ok"))
+    return {
+        "runs": len(rows),
+        "ok": ok,
+        "success_rate": (round(100.0 * ok / len(rows), 1) if rows else None),
+        "elapsed_sec": stats([r.get("elapsed_sec") for r in rows]),
+        "cp2k_sec": stats([r.get("cp2k_sec") for r in rows
+                           if r.get("cp2k_sec") is not None]),
+        "scf_steps": stats([r.get("scf_steps") for r in rows
+                            if isinstance(r.get("scf_steps"), (int, float))]),
+        "by_solver": {
+            str(sv): {
+                "runs": len([r for r in rows if str(r.get("solver")) == sv]),
+                "ok": len([r for r in rows
+                           if str(r.get("solver")) == sv and r.get("ok")]),
+            }
+            for sv in sorted({str(r.get("solver")) for r in rows
+                              if r.get("solver")})
+        },
+        "codes": _counts([r for r in rows if not r.get("ok")], "code"),
+    }
+
+
+def _overhead(by_n_worker, by_n_verify):
+    """Median worker full run vs median CP2K verification restart, per size."""
+    out = {}
+    for n, rows in sorted(by_n_worker.items(),
+                          key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+        full = stats([r.get("elapsed_sec") for r in rows])["median"]
+        ver_rows = by_n_verify.get(n) or []
+        ver = stats([r.get("cp2k_sec") for r in ver_rows])["median"]
+        ratio = (round(ver / full, 4) if full and ver else None)
+        out[n] = {"worker_median_sec": full,
+                  "verify_median_sec": ver,
+                  "ratio": ratio}
+    return out
+
+
+def _fmt(v, digits=1):
+    if v is None:
+        return "n/a"
+    if isinstance(v, float):
+        return f"{v:.{digits}f}"
+    return str(v)
+
+
+def _row(label, st, digits=1):
+    return (f"| {label} | {st['count']} | {_fmt(st['min'], digits)} | "
+            f"{_fmt(st['mean'], digits)} | {_fmt(st['median'], digits)} | "
+            f"{_fmt(st['max'], digits)} |")
+
+
+def render_markdown(data):
+    """Render the report as Markdown tables ready to paste into the paper."""
+    lines = [
+        "# Paper metrics report",
+        "",
+        f"Generated: {data['generated_at']}  ",
+        f"Inputs: {data['sources']['scf_rows']} SCF rows, "
+        f"{data['sources']['master_metric_rows']} master metric rows, "
+        f"{data['sources']['chain_blocks']} chain blocks.",
+        "",
+        "## Chain",
+        "",
+        f"- computed blocks: **{data['chain']['blocks']}**",
+        f"- sizes (n_atoms -> blocks): **{data['chain']['sizes']}**",
+        f"- verified work sum(n^3): **{data['chain']['work_sum']}**",
+        "",
+        "| Quantity | count | min | mean | median | max |",
+        "|---|---|---|---|---|---|",
+        _row("Block interval (s)", data["chain"]["interval_sec"]),
+        _row("State blob size (bytes)", data["chain"]["blob_bytes"], 0),
+        _row("Cluster size n_atoms", data["chain"]["n_atoms"], 2),
+        "",
+        "## Worker full runs (scf.result)",
+        "",
+        f"Runs: **{data['worker']['runs']}**, converged: "
+        f"**{data['worker']['converged']}**.",
+        "",
+        "| Quantity | count | min | mean | median | max |",
+        "|---|---|---|---|---|---|",
+        _row("Full run wall time (s)", data["worker"]["elapsed_sec"]),
+        _row("Attempts per run", data["worker"]["attempts"], 2),
+        "",
+        "| n_atoms | runs | converged | mean s | median s | max s |",
+        "|---|---|---|---|---|---|",
+    ]
+    for n, st in data["worker"]["by_n"].items():
+        el = st["elapsed_sec"]
+        lines.append(f"| {n} | {st['runs']} | {st['converged']} | "
+                     f"{_fmt(el['mean'])} | {_fmt(el['median'])} | "
+                     f"{_fmt(el['max'])} |")
+    lines += [
+        "",
+        f"Attempt outcomes: `{data['worker']['attempt_outcomes']}`  ",
+        f"Attempt strategies: `{data['worker']['attempt_strategies']}`",
+        "",
+        "## Master verification: worker result acceptance (verify.result)",
+        "",
+        f"Runs: **{data['verify_accept']['runs']}**, ok: "
+        f"**{data['verify_accept']['ok']}** "
+        f"({_fmt(data['verify_accept']['success_rate'])}%).",
+        "",
+        "| Quantity | count | min | mean | median | max |",
+        "|---|---|---|---|---|---|",
+        _row("Verify wall time (s)", data["verify_accept"]["elapsed_sec"]),
+        _row("CP2K restart time (s)", data["verify_accept"]["cp2k_sec"]),
+        _row("SCF steps to converge", data["verify_accept"]["scf_steps"], 2),
+        "",
+        f"By solver: `{data['verify_accept']['by_solver']}`  ",
+        f"Failure codes: `{data['verify_accept']['codes']}`",
+        "",
+        "## Master verification: block recomputation (verify.peer)",
+        "",
+        f"Runs: **{data['verify_peer']['runs']}**, ok: "
+        f"**{data['verify_peer']['ok']}** "
+        f"({_fmt(data['verify_peer']['success_rate'])}%).",
+        "",
+        "| Quantity | count | min | mean | median | max |",
+        "|---|---|---|---|---|---|",
+        _row("Verify wall time (s)", data["verify_peer"]["elapsed_sec"]),
+        _row("CP2K restart time (s)", data["verify_peer"]["cp2k_sec"]),
+        _row("SCF steps to converge", data["verify_peer"]["scf_steps"], 2),
+        "",
+        f"By solver: `{data['verify_peer']['by_solver']}`  ",
+        f"Failure codes: `{data['verify_peer']['codes']}`",
+        "",
+        "## Verification overhead per size",
+        "",
+        "Median CP2K restart time divided by median worker full-run time for the",
+        "same n_atoms (different machines possible - state the hardware in the paper).",
+        "",
+        "| n_atoms | worker median s | verify median s | ratio |",
+        "|---|---|---|---|",
+    ]
+    for n, st in data["overhead"].items():
+        lines.append(f"| {n} | {_fmt(st['worker_median_sec'])} | "
+                     f"{_fmt(st['verify_median_sec'])} | "
+                     f"{_fmt(st['ratio'], 4)} |")
+    lines += [
+        "",
+        "## Submissions (submit)",
+        "",
+        f"Total: **{data['submit']['total']}**; status: "
+        f"`{data['submit']['status']}`  ",
+        f"Rejection codes: `{data['submit']['reject_codes']}`",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    """CLI entry point."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--results", default="results",
+                        help="results directory (default: results)")
+    parser.add_argument("--md", default=None,
+                        help="write the Markdown report here (default: stdout)")
+    parser.add_argument("--json", dest="json_out", default=None,
+                        help="also write the raw metrics as JSON")
+    args = parser.parse_args(argv)
+
+    data = summarize(args.results)
+    report = render_markdown(data)
+    if args.md:
+        os.makedirs(os.path.dirname(os.path.abspath(args.md)), exist_ok=True)
+        with open(args.md, "w", encoding="utf-8") as f:
+            f.write(report)
+    else:
+        print(report)
+    if args.json_out:
+        with open(args.json_out, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
