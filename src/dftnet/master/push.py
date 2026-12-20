@@ -402,8 +402,10 @@ class PushSync:
         try:
             label = peer_liveness.normalize(self._peer_label(client_ip))
             return bool(self.bad_peers.bad(label))
-        except Exception:  # noqa: BLE001 - broken book must not open the path
-            return False
+        except Exception as e:  # noqa: BLE001 - fail closed, not open
+            log.event(f"[Push] ! quarantine book failed for {client_ip}: {e}",
+                      event="push.quarantine_check_failed", level="debug")
+            return True
 
     # ------------------------------------------------------ pushed branch
     def _cand_root(self) -> str:
@@ -753,12 +755,15 @@ class PushSync:
         if os.path.isfile(block_path):
             need = self._missing_seqs(stage, ancestor, remote)
             verifying = bool(self._fork_running and self._fork_tip == tip)
-            if not need and not verifying:
+            retry_at = float(meta.get("next_retry_at") or 0.0)
+            waiting = bool(not need and not verifying and time.time() < retry_at)
+            if not need and not verifying and not waiting:
                 verifying = self._start_fork_reorg(tip)
             return {"ok": True, "seq": seq, "duplicate": True,
                     "received": remote - ancestor - len(need),
                     "total": remote - ancestor, "need": need,
-                    "complete": not need, "verifying": verifying or not need}
+                    "complete": not need,
+                    "verifying": verifying or waiting or not need}
         block_bytes, state_bytes = unpack_bundle(
             body, max_block=self.block_max_bytes(), max_state=self.max_state)
         if block_bytes is None or state_bytes is None:

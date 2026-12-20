@@ -297,8 +297,11 @@ def receiver_tests(tmp):
     payload_b2 = header_payload(local_b2, branch_b2)
     ab2 = sync_b2.push_headers(payload_b2, "10.0.0.5")
     stage_b2 = sync_b2._stage_dir(ab2["tip"])
+    body2_b2 = None
     for seq in (2, 3, 4):
         bb, sb = block_and_state(branch_b2, seq, tmp)
+        if seq == 2:
+            body2_b2 = push.build_bundle(bb, sb)
         sync_b2.push_candidate_block(seq, ab2["tip"], push.build_bundle(bb, sb),
                                      "10.0.0.5")
     check("A-2: budget_exceeded keeps staging",
@@ -309,6 +312,11 @@ def receiver_tests(tmp):
     check("A-2: repeated headers during cooldown do not rerun reorg/precheck",
           re2.get("ok") and re2.get("verifying") and len(budget_calls) == 1,
           (re2, budget_calls))
+    dup2 = sync_b2.push_candidate_block(2, ab2["tip"], body2_b2, "10.0.0.5")
+    check("A-1: a duplicate block upload also honors the retry cooldown",
+          dup2.get("ok") and dup2.get("duplicate")
+          and dup2.get("verifying") and len(budget_calls) == 1,
+          (dup2, budget_calls))
     meta2 = sync_b2._read_meta(stage_b2) or {}
     meta2["next_retry_at"] = time.time() - 1
     sync_b2._write_meta(stage_b2, meta2)

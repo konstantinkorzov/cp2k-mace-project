@@ -11,8 +11,8 @@
 > cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была сошедшейся
 > для сил, MEASUREMENTS section 21). Изменения v32 и чек-лист — §2.9. Живая
 > цепь v30.2 заархивирована, на живом узле засеян генезис v32; подписанный тег
-> `v32.0.0` опубликован (8171d38), исправления аудита 2026-12-20 идут после него
-> (перед раскаткой нужен следующий подписанный тег).
+> `v32.0.3` опубликован (85a8a11), исправления аудита 2026-12-20
+> (5975f13 и далее) идут после него (перед раскаткой нужен следующий подписанный тег).
 > Проверьте реальный
 > HEAD (`git log -1`), состояние дерева и числа сами; этот бриф не является
 > доказательством.
@@ -341,7 +341,7 @@ repro (файл:строка плюс команда или скрипт).
   `snapshot_sync.maybe_apply` ловит исключение `apply_snapshot` одного пира и
   пробует следующего.
 - **A-14 (Info, доки):** бриф синхронизирован с HEAD; числа ниже обновлены
-  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
+  (`attack_suite` 89, `test_secure` 24, `test_snapshot_sync` 25).
 - **A-15 (Info, пиннинг + env-прокси):** `install_pinned_requests` ставит
   `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY игнорируются),
   а `PinnedHTTPAdapter.proxy_manager_for` бросает `ValueError`, поэтому
@@ -440,7 +440,7 @@ repro (файл:строка плюс команда или скрипт).
     не меняется.
 - **Регрессии:** `test/test_work_gated_branch.py` (37), `test/test_local_finality.py`
   (17), обновлённые `test/test_reorg_window.py` (96) и
-  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=98.
+  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=99.
 - **Аудитору:** проверить, что ни один путь (reorg, reset, push, sync,
   `sync_from_peer`) не активирует ветку без проверенной работы выше предка; что
   missing blob карантинится и считается по ветке; что кошелёк не зачисляет и не
@@ -478,7 +478,7 @@ repro (файл:строка плюс команда или скрипт).
   что `geometry_v8` гарантирует разносторонний тример детерминированно.
 - **Снимок тестов:** `test_scf_ladder` 92, `test_geometry_v8` 48,
   `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
-  PASS=98, полный с CP2K PASS=105 (360.5 с на профиле v32).
+  PASS=99, полный с CP2K PASS=106 (360.5 с на профиле v32).
 
 ### 2.10 Исправления аудита 2026-12-20 (HEAD d595323): Go с оговорками
 
@@ -545,7 +545,8 @@ repro (файл:строка плюс команда или скрипт).
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Тесты: `test/test_zero_trust.py` (551 проверка), `test/attack_suite.py` (89),
-  `test/test_secure.py` (20), `test/test_reorg_window.py` (96),
+  `test/test_secure.py` (24), `test/test_push_fork.py` (42),
+  `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
@@ -555,15 +556,15 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (41),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
   `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
   `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=98) и полный с CP2K (PASS=105, 360.5 с на профиле v32),
+  `test/check_project.py --no-cp2k` (PASS=99) и полный с CP2K (PASS=106, 360.5 с на профиле v32),
   `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
-  (снимок: 47 ошибок <= 55 baseline, 23 файла).
+  (снимок: 49 ошибок <= 55 baseline, 23 файла).
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -871,18 +872,18 @@ ruff check src test
 ```
 
 Снимок на момент написания (v32 fork, 2026-12-20): `test_zero_trust` 551
-проверка, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
+проверка, `attack_suite` 89, `test_secure` 24, `test_reorg_window` 96,
 `test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 59,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 41, `test_v301_runner` 19, `test_v301_compute` 21,
-`test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
+`test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=98, полный с CP2K PASS=105 (360.5 с, профиль v32), `ruff`
-чисто; ratchet mypy в `test/test_types.py` (47 ошибок <= 55 baseline, 23 файла).
+`check_project --no-cp2k` PASS=99, полный с CP2K PASS=106 (360.5 с, профиль v32), `ruff`
+чисто; ratchet mypy в `test/test_types.py` (49 ошибок <= 55 baseline, 23 файла).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый

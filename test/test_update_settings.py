@@ -171,6 +171,44 @@ def test_cli_roundtrip():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_profile_message():
+    print("--- CLI: stale_profile message matches profile_valid ---")
+    from dftnet.protocol import consensus
+    tmp = tempfile.mkdtemp(prefix="merge-msg-")
+    try:
+        src = os.path.join(ROOT, "src")
+        for name, prof, expect_msg, expect_cut in (
+                ("valid", dict(consensus.CP2K_PROFILE, cutoff=650), False, 650),
+                ("stale", dict(consensus.CP2K_PROFILE, cutoff=400,
+                               box_padding=4.0), True,
+                 consensus.CP2K_PROFILE["cutoff"])):
+            work = os.path.join(tmp, name)
+            os.makedirs(os.path.join(work, "src"))
+            shutil.copy(os.path.join(src, "config.json"),
+                        os.path.join(work, "src", "config.json"))
+            shutil.copy(os.path.join(src, "worker.json"),
+                        os.path.join(work, "src", "worker.json"))
+            loc = os.path.join(tmp, name + ".json")
+            with open(loc, "w", encoding="utf-8") as f:
+                json.dump({"cp2k_profile": {"value": prof}}, f)
+            out = subprocess.run(
+                [sys.executable,
+                 os.path.join(SCRIPTS, "merge_local_settings.py"),
+                 "--release-root", work, "--local-config", loc],
+                capture_output=True, text=True)
+            merged = json.load(open(os.path.join(work, "src", "config.json"),
+                                    encoding="utf-8"))
+            cut = merged["cp2k_profile"]["value"]["cutoff"]
+            said = "outside the consensus envelope" in (out.stdout or "")
+            check(f"CLI: {name} local profile reports stale={expect_msg} "
+                  f"and keeps cutoff {expect_cut}",
+                  out.returncode == 0 and said is expect_msg
+                  and cut == expect_cut,
+                  (out.returncode, out.stdout, cut))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_update_script():
     print("--- panel_update.sh knows the settings files ---")
     with io.open(os.path.join(SCRIPTS, "panel_update.sh"),
@@ -191,6 +229,7 @@ def main():
     test_merge_config()
     test_merge_worker()
     test_cli_roundtrip()
+    test_profile_message()
     test_update_script()
     print()
     print(f"RESULT: {'PASS' if FAILED == 0 else 'FAIL'} ({TOTAL - FAILED}/{TOTAL})")

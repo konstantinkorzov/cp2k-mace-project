@@ -11,8 +11,9 @@
 > floor is cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not
 > converged for forces, MEASUREMENTS section 21). v32 changes and checklist:
 > section 2.9. The live v30.2 chain is archived and the live node has the v32
-> genesis; the signed tag `v32.0.0` is published (8171d38) and the audit fixes
-> of 2026-12-20 come after it (a next signed tag is needed before rollout).
+> genesis; the signed tag `v32.0.3` is published (85a8a11) and the audit fixes
+> of 2026-12-20 (5975f13 and later) come after it (a next signed tag is needed
+> before rollout).
 > Verify the real
 > HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
 > not evidence.
@@ -341,7 +342,7 @@ these fixes and for the same crash class in other verdict functions.
   `snapshot_sync.maybe_apply` catches an exception from one peer's
   `apply_snapshot` and tries the next peer.
 - **A-14 (Info, docs):** the brief now matches HEAD; counts below are updated
-  (`attack_suite` 89, `test_secure` 20, `test_snapshot_sync` 25).
+  (`attack_suite` 89, `test_secure` 24, `test_snapshot_sync` 25).
 - **A-15 (Info, pinned session + env proxy):** `install_pinned_requests` sets
   `Session.trust_env = False` (HTTP_PROXY/HTTPS_PROXY/ALL_PROXY are ignored)
   and `PinnedHTTPAdapter.proxy_manager_for` raises `ValueError`, so an env or
@@ -441,7 +442,7 @@ round-5 regressions).
     is unchanged.
 - **Regressions:** `test/test_work_gated_branch.py` (37), `test/test_local_finality.py`
   (17), updated `test/test_reorg_window.py` (96) and
-  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=98.
+  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=99.
 - **Auditor:** verify no path (reorg, reset, push, sync, `sync_from_peer`)
   activates a branch without verified work above the ancestor; that a missing
   blob is quarantined and counted per branch; that the wallet neither credits
@@ -479,7 +480,7 @@ round-5 regressions).
   `geometry_v8` guarantees a scalene trimer deterministically.
 - **Test snapshot:** `test_scf_ladder` 92, `test_geometry_v8` 48,
   `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
-  PASS=98, full with CP2K PASS=105 (360.5 s at the v32 profile).
+  PASS=99, full with CP2K PASS=106 (360.5 s at the v32 profile).
 
 ### 2.10 Audit 2026-12-20 fixes (HEAD d595323): Go with caveats
 
@@ -545,7 +546,8 @@ round-5 regressions).
   `chain/{blocks,verify,novelty,schedule,utxo_commit,utxo_trie,index*,queries,
   files_views}.py`.
 - Tests: `test/test_zero_trust.py` (551 checks), `test/attack_suite.py` (89),
-  `test/test_secure.py` (20), `test/test_reorg_window.py` (96),
+  `test/test_secure.py` (24), `test/test_push_fork.py` (42),
+  `test/test_reorg_window.py` (96),
   `test/test_scf_ladder.py` (92), `test/test_v301_templates.py` (71),
   `test/test_v301_service.py` (59), `test/test_v301_protocol.py` (53),
   `test/test_v301_block.py` (31), `test/test_v301_audit.py` (12),
@@ -555,15 +557,15 @@ round-5 regressions).
   `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (41),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
-  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (29),
+  `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
   `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
   `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=98) and full with CP2K (PASS=105, 360.5 s at the v32 profile),
+  `test/check_project.py --no-cp2k` (PASS=99) and full with CP2K (PASS=106, 360.5 s at the v32 profile),
   `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 47 errors <= 55 baseline, 23 files).
+  (snapshot: 49 errors <= 55 baseline, 23 files).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -862,18 +864,18 @@ ruff check src test
 ```
 
 Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
-551 checks, `attack_suite` 89, `test_secure` 20, `test_reorg_window` 96,
+551 checks, `attack_suite` 89, `test_secure` 24, `test_reorg_window` 96,
 `test_scf_ladder` 92, `test_v301_templates` 71, `test_v301_service` 59,
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
 `test_v301_client` 41, `test_v301_runner` 19, `test_v301_compute` 21,
-`test_worker_status` 16, `test_v31_gap` 29, `test_geometry_v8` 48,
+`test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=98, full with CP2K PASS=105 (360.5 s, v32 profile), `ruff`
-clean; mypy ratchet in `test/test_types.py` (47 errors <= 55 baseline, 23 files).
+`check_project --no-cp2k` PASS=99, full with CP2K PASS=106 (360.5 s, v32 profile), `ruff`
+clean; mypy ratchet in `test/test_types.py` (49 errors <= 55 baseline, 23 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if
