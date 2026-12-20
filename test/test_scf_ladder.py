@@ -298,6 +298,36 @@ def main():
           ev8.is_set() and getattr(ev8, "reason", "") == "estimate",
           quiet8.warns)
 
+    print("--- early abandonment of a non-converging template ---")
+    ev9 = threading.Event()
+    quiet9 = Quiet()
+    w9 = _StallWatch(quiet9, ev9, eps_scf=1e-5, deadline_sec=5400.0,
+                     estimate_steps=100)
+    w9.reset()
+    # Residual oscillates/grows while the energy keeps drifting down
+    # (the live Cu4 FULL_ALL trajectory, 2026-12-20).
+    for i, cv in enumerate([1.89e-3, 1.90e-3, 1.91e-3, 1.97e-3, 2.05e-3,
+                            2.12e-3, 2.19e-3, 2.25e-3, 2.30e-3, 2.34e-3], 1):
+        w9.info(f"  | {i:4d}   {cv:.3e}    {-192.1 - i * 0.003:.8f}    "
+                "-3.00e-03   27.0")
+    check("ten SCF steps without residual progress abandon the template",
+          ev9.is_set() and getattr(ev9, "reason", "") == "no_convergence"
+          and any("no convergence progress" in x for x in quiet9.warns),
+          quiet9.warns)
+    check("no_convergence is not recoverable by the ladder",
+          not sl.clear_recoverable_cancel(ev9))
+    ev10 = threading.Event()
+    quiet10 = Quiet()
+    w10 = _StallWatch(quiet10, ev10, eps_scf=1e-5, deadline_sec=5400.0,
+                      estimate_steps=100)
+    w10.reset()
+    cv = 3.0e-2
+    for i in range(1, 15):
+        w10.info(f"  | {i:4d}   {cv:.3e}    -192.00000000    -1.00e-03   27.0")
+        cv *= 0.8
+    check("a steadily improving SCF is not abandoned",
+          not ev10.is_set() and not quiet10.warns, quiet10.warns)
+
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")
     stats = os.path.join(tmp, "stats.jsonl")
@@ -432,6 +462,34 @@ def main():
         ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
         check("an expired deadline stops the ladder",
               not ok and len(calls) == 1, (ok, len(calls)))
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+    calls_nc = []
+
+    def fake_no_conv(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls_nc.append(dict(cfg))
+        cancel = kw.get("cancel")
+        if cancel is not None:
+            cancel.reason = "no_convergence"
+            cancel.set()
+        return {"error": True, "cancelled": True,
+                "cancel_reason": "no_convergence", "rc": -1,
+                "wfn_path": None}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_no_conv
+    worker_runner.cp2k_verify.verify_state_from_wfn = fake_verify
+    try:
+        logger = FakeLogger()
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_expired = False
+        ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
+        check("a no_convergence stop abandons the template without fallback rungs",
+              not ok and len(calls_nc) == 1
+              and str((data or {}).get("cancel_reason")) == "no_convergence",
+              (ok, len(calls_nc), data))
     finally:
         worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify

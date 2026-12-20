@@ -441,7 +441,10 @@ The final state is always checked against the template profile. A state that
 fails the local check is reported as an SCF failure instead of being uploaded
 and rejected. A run that reaches `max_scf` is continued from its state with
 `max_scf` doubled; a flat SCF tail is not treated as divergence unless the
-residual is growing.
+residual is growing. If the residual does not improve on the best value of the
+current rung (by at least 1%) for ten consecutive SCF steps, the worker cancels
+the calculation (`reason=no_convergence`), abandons the template without trying
+the remaining ladder rungs and requests a new template from the master.
 
 ### 5.3 Rejected outcomes
 

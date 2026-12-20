@@ -50,3 +50,10 @@ deadline, it cancels early (`reason=estimate`) instead of spending the
 remaining time on a run that cannot be submitted. A non-falling average is left
 to the stall/plateau guard, since the OT SD phase can wobble before DIIS
 resumes.
+
+Independently of the deadline, if the residual does not improve on the best
+value seen in the current rung (by at least 1%) for 10 consecutive SCF steps,
+the worker cancels CP2K (`reason=no_convergence`), abandons this template
+without trying the remaining ladder rungs, and requests a new template from
+the master. The early stop prevents a non-converging template from consuming
+the whole deadline in meaningless SCF iterations.

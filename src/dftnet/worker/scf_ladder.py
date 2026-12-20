@@ -123,6 +123,9 @@ SMEAR_PROFILE_STEPS: tuple[dict, ...] = (
 # Do not start another rung with less time than this left in the deadline.
 MIN_REMAINING_SEC = 30.0
 # A non-convergence refusal that another strategy may fix.
+# `no_convergence` (ten SCF steps without residual improvement) is
+# intentionally absent: such a template is abandoned and the worker asks the
+# master for a new task instead of trying the remaining ladder rungs.
 RECOVERABLE_CANCEL = ("scf_stall", "scf_plateau", "estimate", "diverged")
 
 STATS_ENV = "WORKER_SCF_STATS_FILE"

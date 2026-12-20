@@ -382,6 +382,11 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 msg = ("SCF convergence stalled: the run was cancelled "
                        "by the worker's SCF guard")
                 kind = "scf"
+            elif why == "no_convergence":
+                msg = ("SCF showed no convergence progress for 10 steps: "
+                       "the template is abandoned so a new task can be "
+                       "requested")
+                kind = "scf"
             elif why == "estimate":
                 msg = ("cancelled: the SCF is projected to miss the "
                        "worker deadline")

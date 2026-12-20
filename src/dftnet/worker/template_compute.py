@@ -28,6 +28,13 @@ _STEP_RE = re.compile(
     r"(?:\s+-?[0-9.eE+-]+\s+([0-9.]+))?")
 STALL_STEPS = 25          # SCF steps at one energy with the threshold unmet
 CONV_STALL_STEPS = 15     # steps without a 2% improvement of conv
+# A single template attempt that shows no convergence progress for this many
+# SCF steps is abandoned: the worker stops CP2K, does not try further ladder
+# rungs for this template, and requests a new template from the master. The
+# residual must improve by at least 1% relative to the best value seen in
+# this rung to count as progress, so an oscillating plateau is detected.
+NO_PROGRESS_STEPS = 10
+NO_PROGRESS_FACTOR = 0.99
 ENERGY_PROGRESS_TOL = 1.0e-4  # Ha: steady descent over the window is progress
 ESTIMATE_AFTER_STEPS = 5  # extrapolate the convergence speed from this many steps
 SCF_POST_CHECK_STEPS = 3  # the local 3-step check runs after the SCF: same cost
@@ -54,11 +61,17 @@ class _StallWatch:
                  conv_steps: int = CONV_STALL_STEPS,
                  eps_scf: float = DEFAULT_EPS_SCF,
                  deadline_sec: float = DEADLINE_SEC,
-                 estimate_steps: int = ESTIMATE_AFTER_STEPS) -> None:
+                 estimate_steps: int = ESTIMATE_AFTER_STEPS,
+                 no_progress_steps: int = NO_PROGRESS_STEPS,
+                 no_progress_factor: float = NO_PROGRESS_FACTOR) -> None:
         self._logger = logger
         self._cancel = cancel
         self._stall = max(3, int(stall_steps))
         self._conv_stall = max(5, int(conv_steps))
+        self._no_progress_limit = max(2, int(no_progress_steps))
+        self._no_progress_factor = float(no_progress_factor)
+        self._best_conv: float | None = None
+        self._steps_without_progress = 0
         self._last_energy = None
         self._same = 0
         self._last_conv = None
@@ -116,6 +129,8 @@ class _StallWatch:
         self._no_progress = 0
         self._energies = []
         self._first_conv = None
+        self._best_conv = None
+        self._steps_without_progress = 0
         self._steps_seen = 0
         self._total_step_time = 0.0
         self._last_line_at = time.monotonic()
@@ -156,6 +171,32 @@ class _StallWatch:
             self._total_step_time += max(0.0, step_time)
             if self._first_conv is None and conv > 0:
                 self._first_conv = conv
+            # Early abandonment: if the residual does not improve on the best
+            # value seen in this rung for NO_PROGRESS_STEPS SCF steps, this
+            # template is not converging (a live Cu4 run oscillated around
+            # 2e-3 for hours while the deadline was 5400 s). Stop CP2K and
+            # let the worker ask the master for a new template.
+            if conv > self._eps and conv > 0:
+                if (self._best_conv is None
+                        or conv < self._best_conv * self._no_progress_factor):
+                    self._best_conv = conv
+                    self._steps_without_progress = 1
+                else:
+                    self._steps_without_progress += 1
+                    if (self._steps_without_progress >= self._no_progress_limit
+                            and not self._cancel.is_set()):
+                        self._logger.warning(
+                            f"SCF shows no convergence progress for "
+                            f"{self._steps_without_progress} steps "
+                            f"(best conv {self._best_conv:.2e}, now "
+                            f"{conv:.2e}) - abandoning this template and "
+                            f"requesting a new task")
+                        setattr(self._cancel, "reason", "no_convergence")
+                        self._cancel.set()
+                        return
+            else:
+                self._best_conv = conv if conv > 0 else self._best_conv
+                self._steps_without_progress = 0
             # A converged run is real progress; a conv that stops improving
             # (the live Cu4 sat at 9e-5 for 60+ steps while the energy crawled
             # down by 3e-6 per step) is a stuck run even when nothing worsens.
@@ -325,7 +366,7 @@ def compute_with_runner(run_task, cfg, logger,
         if not ok or data.get("error"):
             kind = data.get("reason_kind")
             reason = str(getattr(cancel, "reason", "") or "")
-            if reason in ("scf_stall", "scf_plateau"):
+            if reason in ("scf_stall", "scf_plateau", "no_convergence"):
                 kind = "scf"
             return {"error": str(data.get("message") or "the run failed"),
                     "reason_kind": kind}
