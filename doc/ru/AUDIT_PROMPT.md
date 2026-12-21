@@ -5,10 +5,10 @@
 
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
-> **Снимок (2026-12-21):** ветка `v30.1`, последний подписанный тег `v32.0.9`
-> (`0cc44fc fix(audit): bound metrics and harden shell, report and worker
-> helpers`); `v32.0.8` — коммит фичи метрик (`7daab2f`). HEAD может быть на один
-> или несколько неподписанных коммитов впереди `v32.0.9` (фиксы аудита
+> **Снимок (2026-12-21):** ветка `v30.1`, последний подписанный тег `v32.0.10`
+> (`186c6c7 fix(wallet): query masters concurrently so wallet info fits the
+> panel timeout`); `v32.0.8` — коммит фичи метрик (`7daab2f`). HEAD может быть на один
+> или несколько неподписанных коммитов впереди `v32.0.10` (фиксы аудита
 > 2026-12-21); проверьте реальный HEAD и фиксируйте неподписанный HEAD как
 > открытый релизный пункт. Форк `v32` (2026-12-20): генезис
 > (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
@@ -25,7 +25,7 @@
 > `no_convergence` в текущем коде **нет**); `v32.0.6` установка Docker в
 > `run.sh` для разных дистрибутивов; `v32.0.5` переписанная
 > документация/whitepaper; `v32.0.4` дедупликация мастер-URL воркера и сброс
-> устаревшей базы после реорга. Подписанные теги до `v32.0.9` опубликованы;
+> устаревшей базы после реорга. Подписанные теги до `v32.0.10` опубликованы;
 > проверьте тег на HEAD и фиксируйте открытый релизный пункт, если его нет.
 > Проверьте реальный HEAD (`git log -1`), состояние дерева и числа сами; этот
 > бриф не является доказательством.
@@ -582,7 +582,7 @@ repro (файл:строка плюс команда или скрипт).
   `<output_dir>/metrics.jsonl` (только каталог цепи мастера; тайминги SCF
   воркера берутся из `results/scf_stats.jsonl`);
   `scripts/paper_metrics.py` агрегирует `scf_stats.jsonl`, `metrics.jsonl`,
-  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 25
+  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 26
   проверок. В v32.0.9 уже исправлены границы полей/строк, ротация 32 MiB и
   валидация `template_hash`/`n_atoms`; проверяйте фиксы и обходы, а не только
   старый repro. Проверьте: писатель никогда не бросает исключений и не блокирует
@@ -641,7 +641,7 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (25), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (26), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),

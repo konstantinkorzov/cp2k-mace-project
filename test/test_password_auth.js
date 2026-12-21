@@ -52,12 +52,18 @@ check('/api without a session gets 401',
     api.status === 401 && !api.nextCalled, JSON.stringify(api));
 const login = runMiddleware('/login');
 check('/login remains public', login.nextCalled, JSON.stringify(login));
+const lang = runMiddleware('/lang/ru');
+check('/lang without a session is redirected to /login',
+    lang.redirect === '/login' && !lang.nextCalled, JSON.stringify(lang));
 
 const indexSrc = fs.readFileSync(path.join(AUTH_DIR, 'index.js'), 'utf8');
 const mid = indexSrc.indexOf('app.use(auth.middleware)');
 const reg = indexSrc.indexOf('auth.register(app)');
+const i18n = indexSrc.indexOf("require('./i18n').install(app)");
 check('auth.middleware is mounted before auth.register',
     mid >= 0 && reg >= 0 && mid < reg, `middleware=${mid} register=${reg}`);
+check('i18n routes are mounted after auth.middleware and before auth.register',
+    i18n > mid && i18n < reg, `middleware=${mid} i18n=${i18n} register=${reg}`);
 
 const authSrc = fs.readFileSync(path.join(AUTH_DIR, 'auth.js'), 'utf8');
 const start = authSrc.indexOf("app.post('/password'");

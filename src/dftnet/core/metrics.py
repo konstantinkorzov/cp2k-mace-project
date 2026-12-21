@@ -40,6 +40,20 @@ def metrics_path(out_dir: str) -> str:
     return os.path.join(out_dir, METRICS_FILE)
 
 
+def _text(value: Any, limit: int = METRICS_MAX_STR) -> str:
+    """Bounded UTF-8-safe text: lone surrogates become replacement chars."""
+    try:
+        text = value if isinstance(value, str) else str(value)
+    except Exception:  # noqa: BLE001 - a metric field must never raise
+        return "<unprintable>"
+    text = text[:limit]
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        text = text.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
 def _safe(value: Any) -> Any:
     """JSON-friendly, bounded copy of one field (numbers, strings, bools, None)."""
     if value is None or isinstance(value, bool):
@@ -47,26 +61,21 @@ def _safe(value: Any) -> Any:
     if isinstance(value, int):
         if -10**18 <= value <= 10**18:
             return value
-        try:
-            return str(value)[:METRICS_MAX_STR]
-        except ValueError:
-            return "integer too large"
+        return _text(value)
     if isinstance(value, float):
-        return value if math.isfinite(value) else str(value)[:64]
+        return value if math.isfinite(value) else _text(value, 64)
     if isinstance(value, str):
-        return value[:METRICS_MAX_STR]
-    try:
-        return str(value)[:METRICS_MAX_STR]
-    except Exception:  # noqa: BLE001 - a metric field must never raise
-        return "<unprintable>"
+        return _text(value)
+    return _text(value)
 
 
 def record(out_dir: str, event: str, **fields: Any) -> bool:
     """Append one metric record to `<out_dir>/metrics.jsonl` (never raises).
 
     Args:
-        out_dir: the node output directory (the master chain directory or the
-            worker results root); the caller passes it explicitly.
+        out_dir: the master chain output directory (the worker's SCF numbers
+            live in results/scf_stats.jsonl and are not written here); the
+            caller passes it explicitly.
         event: stable name, e.g. "verify.result", "verify.peer", "block".
         **fields: numeric or string measurements; None fields are omitted.
 
@@ -75,23 +84,24 @@ def record(out_dir: str, event: str, **fields: Any) -> bool:
     """
     if not out_dir or not event:
         return False
-    stamp = time.time()
-    row: dict[str, Any] = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)),
-        "ts_unix": round(stamp, 3),
-        "event": str(event)[:METRICS_MAX_STR],
-    }
-    for key, value in fields.items():
-        if value is not None:
-            row[str(key)[:64]] = _safe(value)
-    line = json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False)
-    if len(line.encode("utf-8")) > METRICS_MAX_LINE_BYTES:
-        row = {"ts": row["ts"], "ts_unix": row["ts_unix"],
-               "event": row["event"], "truncated": True}
+    try:
+        stamp = time.time()
+        row: dict[str, Any] = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)),
+            "ts_unix": round(stamp, 3),
+            "event": _text(event),
+        }
+        for key, value in fields.items():
+            if value is not None:
+                row[_text(key, 64)] = _safe(value)
         line = json.dumps(row, ensure_ascii=False, sort_keys=True,
                           allow_nan=False)
-    path = metrics_path(out_dir)
-    try:
+        if len(line.encode("utf-8")) > METRICS_MAX_LINE_BYTES:
+            row = {"ts": row["ts"], "ts_unix": row["ts_unix"],
+                   "event": row["event"], "truncated": True}
+            line = json.dumps(row, ensure_ascii=False, sort_keys=True,
+                              allow_nan=False)
+        path = metrics_path(out_dir)
         with _LOCK:
             os.makedirs(out_dir, exist_ok=True)
             try:
@@ -109,7 +119,7 @@ def record(out_dir: str, event: str, **fields: Any) -> bool:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         return True
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, TypeError, UnicodeError) as e:
         # Metrics are diagnostics: a broken path must not fail the node.
         log.event(f"[Metrics] cannot write {event}: {e}",
                   event="metrics.write_failed", level="debug")

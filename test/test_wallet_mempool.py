@@ -16,6 +16,8 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), os.path.join(ROOT, "test")]
@@ -93,6 +95,46 @@ def test_remote_mempool():
         remote.requests.get = saved
 
 
+def test_remote_bodies_parallel():
+    """Many by-id bodies are fetched in parallel, within a small time budget."""
+    print("\n--- remote mempool bodies: parallel by-id fetch ---")
+    lock = threading.Lock()
+    state = {"active": 0, "max_active": 0, "calls": 0}
+    txids = [f"{i:064x}" for i in range(16)]
+
+    def fake_get(url, timeout=None):
+        if "/tx/by-id/" in url:
+            with lock:
+                state["calls"] += 1
+                state["active"] += 1
+                state["max_active"] = max(state["max_active"], state["active"])
+            time.sleep(0.1)
+            with lock:
+                state["active"] -= 1
+            tid = url.rsplit("/", 1)[-1]
+            return _Resp(200, {"txid": tid,
+                               "tx": {"txid": tid, "type": "transfer",
+                                      "inputs": [], "outputs": []}})
+        return _Resp(404, {})
+
+    saved = remote.requests.get
+    remote.requests.get = fake_get
+    try:
+        t0 = time.monotonic()
+        cache = {}
+        out, used = remote._remote_bodies("http://remote:8000", txids,
+                                          cache, len(txids))
+        elapsed = time.monotonic() - t0
+        check("by-id bodies are fetched concurrently",
+              len(out) == len(txids) and used == len(txids)
+              and state["max_active"] >= 2,
+              (len(out), used, state["max_active"]))
+        check("parallel fetch stays below sequential time",
+              elapsed < 0.8, round(elapsed, 3))
+    finally:
+        remote.requests.get = saved
+
+
 def main():
     relax()
     tmp = tempfile.mkdtemp(prefix="wallet_mempool_")
@@ -146,6 +188,7 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     test_remote_mempool()
+    test_remote_bodies_parallel()
 
     print()
     print("=" * 60)

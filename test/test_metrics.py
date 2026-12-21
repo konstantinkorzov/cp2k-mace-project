@@ -78,6 +78,11 @@ def main():
               isinstance(bounded.get("n_atoms"), str)
               and len(bounded["n_atoms"]) <= metrics.METRICS_MAX_STR
               and bounded.get("ratio") == "nan", str(bounded)[:200])
+        ok_sur = metrics.record(tmp, "unit.surrogate", text="\ud800bad")
+        sur = rows(metrics.metrics_path(tmp))[-1]
+        check("lone surrogate is sanitized and record never raises",
+              ok_sur is True and isinstance(sur.get("text"), str),
+              str(sur)[:200])
 
         # 1c. the metrics file rotates at the cap instead of growing forever
         rot = os.path.join(tmp, "rotate")

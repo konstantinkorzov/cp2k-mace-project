@@ -23,6 +23,8 @@ from .scan import OutputRef
 # panel polls the wallet every 5 s, and one request per pending tx per poll
 # would eat the master's read budget.
 BODY_FETCH_MAX = 64
+BODY_FETCH_WORKERS = 8       # parallel /tx/by-id requests
+BODY_FETCH_TOTAL_SEC = 6.0   # total budget for one wallet view
 CACHE_TTL_SEC = 3600
 CACHE_MAX = 256
 
@@ -94,27 +96,55 @@ def _save_cache(path: str | None, cache: dict) -> None:
 
 
 def _remote_bodies(url: str, txids, cache: dict,
-                   budget: int) -> tuple[list[dict], int]:
-    """Bodies of a remote mempool: the cached ones, then new ones by id.
+                   budget: int, deadline: float | None = None
+                   ) -> tuple[list[dict], int]:
+    """Bodies of a remote mempool: cached ones, then new ones by id in parallel.
 
-    Returns (bodies, how many were fetched). `budget` caps one wallet view so a
-    large pool cannot turn one panel poll into hundreds of requests.
+    Returns (bodies, how many were attempted). `budget` caps one wallet view so
+    a large pool cannot turn one panel poll into hundreds of requests; a slow
+    master is bounded by BODY_FETCH_TOTAL_SEC (the panel command deadline is
+    20 s, so 64 sequential 3 s timeouts would break it again).
     """
+    from concurrent.futures import ThreadPoolExecutor, wait
+
     out: list[dict] = []
-    fetched = 0
+    missing: list[str] = []
+    limit = max(0, int(budget))
     for tid in [str(t) for t in (txids or [])]:
         hit = cache.get(tid)
         if hit is not None:
             out.append(hit["tx"])
             continue
-        if fetched >= max(0, int(budget)):
+        if len(missing) >= limit or tid in missing:
             continue
-        tx = _fetch_body(url, tid)
-        fetched += 1
-        if tx:
-            cache[tid] = {"tx": tx, "at": time.time()}
-            out.append(tx)
-    return out, fetched
+        missing.append(tid)
+    if not missing:
+        return out, 0
+    if deadline is None:
+        deadline = time.monotonic() + BODY_FETCH_TOTAL_SEC
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return out, len(missing)
+    pool = ThreadPoolExecutor(
+        max_workers=max(1, min(BODY_FETCH_WORKERS, len(missing))))
+    try:
+        futures = {pool.submit(_fetch_body, url, tid): tid
+                   for tid in missing}
+        done, pending = wait(futures, timeout=remaining)
+        for fut in done:
+            tid = futures[fut]
+            try:
+                tx = fut.result()
+            except Exception:  # noqa: BLE001 - one body must not lose the view
+                tx = {}
+            if tx:
+                cache[tid] = {"tx": tx, "at": time.time()}
+                out.append(tx)
+        for fut in pending:
+            fut.cancel()
+    finally:
+        pool.shutdown(wait=False)
+    return out, len(missing)
 
 
 def _mempool(masters: list[str] | None, element: str | None = None,
@@ -176,9 +206,11 @@ def _mempool(masters: list[str] | None, element: str | None = None,
         fetched = []
     out = {}
     budget = BODY_FETCH_MAX
+    deadline = time.monotonic() + BODY_FETCH_TOTAL_SEC
     for url, (bodies, txids) in zip(live, fetched):
         if not bodies and txids:
-            bodies, used = _remote_bodies(url, txids, cache, budget)
+            bodies, used = _remote_bodies(url, txids, cache, budget,
+                                          deadline=deadline)
             budget -= used
         for tx in bodies:
             tid = tx.get("txid") or chain.txid_of(tx)

@@ -51,17 +51,18 @@ app.use(express.urlencoded({ extended: false, limit: '16kb' }));
 app.set('view engine', 'ejs');
 app.set('views', path.join(__dirname, 'views'));
 
-// Panel language: English by default, Russian from the `lang` cookie.
-// Must be installed before the routes so every view gets res.locals.T.
-require('./i18n').install(app);
-
 // Panel authentication: without sign-in only /login and /favicon.ico are available.
 // The password (scrypt hash) lives in results/webui.db, see src/webadmin.py.
 auth.init();
 // The session check must run BEFORE every route except /login: otherwise
 // GET/POST /password was public and could change the password and issue a
-// session cookie without sign-in (audit 2026-12-21, A-1).
+// session cookie without sign-in (audit 2026-12-21, A-1), and /lang/:lang
+// could rewrite src/config.json without a session (A-4).
 app.use(auth.middleware);
+// Panel language: English by default, Russian from the `lang` cookie. Installed
+// AFTER auth.middleware (so /lang is protected) and BEFORE auth.register (so
+// the login page still gets res.locals.T).
+require('./i18n').install(app);
 auth.register(app);
 
 // JSON API - already after the session check.
