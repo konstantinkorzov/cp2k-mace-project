@@ -313,12 +313,13 @@ def _verify_block(rows):
                             if isinstance(r.get("scf_steps"), (int, float))]),
         "by_solver": {
             str(sv): {
-                "runs": len([r for r in rows if str(r.get("solver")) == sv]),
+                "runs": len([r for r in rows
+                             if str(r.get("solver") or "OT") == sv]),
                 "ok": len([r for r in rows
-                           if str(r.get("solver")) == sv and r.get("ok")]),
+                           if str(r.get("solver") or "OT") == sv
+                           and r.get("ok")]),
             }
-            for sv in sorted({str(r.get("solver")) for r in rows
-                              if r.get("solver")})
+            for sv in sorted({str(r.get("solver") or "OT") for r in rows})
         },
         "codes": _counts([r for r in rows if not r.get("ok")], "code"),
     }

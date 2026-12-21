@@ -295,16 +295,19 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
                 return False, [f"busy: {busy}"]
             # Paper metrics: one restart of CP2K from the block's own state.
             profile = header.get("cp2k_params")
-            solver = ""
+            solver = "OT"
             if isinstance(profile, dict):
-                solver = str(profile.get("scf_solver") or "").upper()
+                solver = str(profile.get("scf_solver") or "OT").upper()
             scf_run = res.get("scf") if isinstance(res.get("scf"), dict) else {}
+            cp2k_sec = res.get("elapsed")
+            if isinstance(cp2k_sec, (int, float)):
+                cp2k_sec = round(float(cp2k_sec), 3)
             metrics.record(element_dir, "verify.peer",
                            scope=("peer" if write else "branch"), seq=seq,
                            peer=str(peer), n_atoms=n_atoms,
-                           solver=solver or None, ok=bool(res.get("ok")),
+                           solver=solver, ok=bool(res.get("ok")),
                            elapsed_sec=round(time.perf_counter() - t_run, 3),
-                           cp2k_sec=res.get("elapsed"),
+                           cp2k_sec=cp2k_sec,
                            scf_steps=scf_run.get("steps", res.get("scf_steps")),
                            scf_converged=scf_run.get("converged"),
                            reason=(str(res.get("reason") or "")[:200] or None))
