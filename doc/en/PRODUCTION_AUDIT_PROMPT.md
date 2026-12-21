@@ -59,8 +59,11 @@ verdict.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot (2026-12-21): branch `v30.1`, HEAD `7daab2f`, signed tag `v32.0.8`
-  (`7daab2f feat(metrics): NDJSON paper metrics and the report aggregator`).
+  Snapshot (2026-12-21): branch `v30.1`, latest signed tag `v32.0.9`
+  (`0cc44fc fix(audit): bound metrics and harden shell, report and worker
+  helpers`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
+  one or more untagged commits ahead of `v32.0.9` (fixes to the 2026-12-21
+  audit); verify the real HEAD and record untagged HEAD as an open release item.
   Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600..800 Ry
@@ -73,9 +76,15 @@ verdict.
   no-override `consensus_polish`, and the v31 deterministic gap pass.
   Changes after v32.0.0 that must be inspected as recent code (not only
   re-checked from old reports):
+  - `v32.0.9` (`0cc44fc`): metrics field/line bounds, 32 MiB rotation and
+    untrusted `template_hash`/`n_atoms` validation; strict JSON in
+    `paper_metrics.py`; `run.sh` trap cleanup and bounded `sg` re-exec;
+    `update_remote.sh` saves/restores all roles; concurrent hello in
+    `dedupe_masters`; ruff clean. Verify fixes and look for bypasses.
   - `v32.0.8` (`7daab2f`): append-only NDJSON metrics (`src/dftnet/core/metrics.py`,
-    `scripts/paper_metrics.py`, `test/test_metrics.py` 24 checks) written to
-    `<output_dir>/metrics.jsonl`; check failure isolation, thread/process
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 25 checks) written to
+    `<output_dir>/metrics.jsonl` (master chain directory only; worker SCF timings
+    come from `results/scf_stats.jsonl`); check failure isolation, thread/process
     concurrency, file growth/rotation, path handling, absence of secrets and
     robustness of the report aggregator against malformed input.
   - `v32.0.7` (`d8603aa`): revert of `f6f622f` — the 10-step
@@ -190,7 +199,7 @@ verdict.
   `scripts/update_remote.sh` (SSH key in a 0600 temp file, tag signature checked
   before roles stop, roles restored from the saved `/proc/<pid>/cmdline`).
 - Baseline checks (snapshot; re-run and record the real numbers):
-  `check_project` with CP2K - PASS=107 (v32 profile); `--no-cp2k` - PASS=100, FAIL=0 (re-run; v32.0.8 added test_metrics);
+  `check_project` with CP2K - PASS=108 (v32 profile); `--no-cp2k` - PASS=101, FAIL=0 (re-run; v32.0.9 added the password-auth node test);
   `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 24;
   `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 59;
   `test_branch_rollback` 43; `test_newborn_sync` 38;
@@ -199,7 +208,7 @@ verdict.
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
-  `test_metrics` 24;
+  `test_metrics` 25;
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 19; `test_genesis` 22;

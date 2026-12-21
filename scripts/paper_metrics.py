@@ -78,15 +78,61 @@ def stats(values):
     }
 
 
+def _safe_int(value, default: int = 0, maximum: int | None = None) -> int:
+    """Parse an untrusted integer field without raising on bad/huge values."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        result = value
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            return default
+        try:
+            result = int(value)
+        except (OverflowError, ValueError):
+            return default
+    elif isinstance(value, str):
+        if not value or len(value) > 20:
+            return default
+        try:
+            result = int(value)
+        except (ValueError, OverflowError):
+            return default
+    else:
+        return default
+    if maximum is not None and (result < 0 or result > maximum):
+        return default
+    return result
+
+
+def _n_key(value) -> int:
+    """Sort key for n_atoms strings: non-numeric/huge keys sort as 0."""
+    text = str(value)
+    if not text.isdigit() or len(text) > 18:
+        return 0
+    try:
+        return int(text)
+    except ValueError:
+        return 0
+
+
 def _created_ts(value):
     """Parse a consensus block time ('YYYY-MM-DDTHH:MM:SSZ') to epoch seconds."""
+    if isinstance(value, bool):
+        return None
     if isinstance(value, (int, float)):
-        return int(value)
-    if not isinstance(value, str) or not value:
+        if isinstance(value, float) and not math.isfinite(value):
+            return None
+        try:
+            result = int(value)
+        except (OverflowError, ValueError):
+            return None
+        return result if abs(result) <= 10 ** 12 else None
+    if not isinstance(value, str) or not value or len(value) > 64:
         return None
     try:
         return calendar.timegm(time.strptime(value, "%Y-%m-%dT%H:%M:%SZ"))
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -105,14 +151,21 @@ def chain_blocks(results_dir):
                 continue
             if not isinstance(header, dict):
                 continue
-            seq = int(header.get("seq") or 0)
+            seq = _safe_int(header.get("seq"), 0, maximum=10 ** 9)
             if seq <= 1:
                 continue            # genesis has no calculation
-            n_atoms = int(header.get("n_atoms") or 0)
+            n_atoms = _safe_int(header.get("n_atoms"), 0, maximum=10_000)
             profile = header.get("cp2k_params")
             profile = profile if isinstance(profile, dict) else {}
             sha = str(header.get("state_sha256") or "")
+            if len(sha) > 128 or "/" in sha or "\\" in sha or ".." in sha:
+                sha = ""
             blob = os.path.join(system_dir, "blobs", sha + ".wfn")
+            try:
+                blob_bytes = (os.path.getsize(blob)
+                              if sha and os.path.exists(blob) else None)
+            except OSError:
+                blob_bytes = None
             rows.append({
                 "seq": seq,
                 "n_atoms": n_atoms,
@@ -120,8 +173,7 @@ def chain_blocks(results_dir):
                 "created_at": header.get("created_at"),
                 "geom_version": header.get("geom_version"),
                 "solver": str(profile.get("scf_solver") or "OT").upper(),
-                "blob_bytes": (os.path.getsize(blob)
-                               if sha and os.path.exists(blob) else None),
+                "blob_bytes": blob_bytes,
             })
         rows.sort(key=lambda r: r["seq"])
         prev = None
@@ -202,7 +254,7 @@ def summarize(results_dir):
                     "elapsed_sec": stats([r.get("elapsed_sec") for r in rows]),
                     "attempts": stats([r.get("attempts") for r in rows]),
                 } for n, rows in sorted(by_n_worker.items(),
-                                        key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0)
+                                        key=lambda kv: _n_key(kv[0]))
             },
             "attempt_outcomes": _counts(worker_att, "outcome"),
             "attempt_strategies": _counts(worker_att, "strategy"),
@@ -258,7 +310,7 @@ def _overhead(by_n_worker, by_n_verify):
     """Median worker full run vs median CP2K verification restart, per size."""
     out = {}
     for n, rows in sorted(by_n_worker.items(),
-                          key=lambda kv: int(kv[0]) if kv[0].isdigit() else 0):
+                          key=lambda kv: _n_key(kv[0])):
         full = stats([r.get("elapsed_sec") for r in rows])["median"]
         ver_rows = by_n_verify.get(n) or []
         ver = stats([r.get("cp2k_sec") for r in ver_rows])["median"]

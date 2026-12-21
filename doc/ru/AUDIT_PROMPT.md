@@ -5,20 +5,27 @@
 
 > Скопируйте этот файл аудитору целиком. Отчёт должен быть на русском языке.
 
-> **Снимок (2026-12-21):** ветка `v30.1`, HEAD `7daab2f`, подписанный тег
-> `v32.0.8` (`7daab2f feat(metrics): NDJSON paper metrics and the report
-> aggregator`). Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
-> `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
-> `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол профиля cutoff 600 Ry и
-> box_padding 5 A (сетка v31 CUTOFF 400 не была сошедшейся для сил,
-> MEASUREMENTS section 20). Изменения v32 и чек-лист — §2.9.
+> **Снимок (2026-12-21):** ветка `v30.1`, последний подписанный тег `v32.0.9`
+> (`0cc44fc fix(audit): bound metrics and harden shell, report and worker
+> helpers`); `v32.0.8` — коммит фичи метрик (`7daab2f`). HEAD может быть на один
+> или несколько неподписанных коммитов впереди `v32.0.9` (фиксы аудита
+> 2026-12-21); проверьте реальный HEAD и фиксируйте неподписанный HEAD как
+> открытый релизный пункт. Форк `v32` (2026-12-20): генезис
+> (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
+> `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол
+> профиля cutoff 600 Ry и box_padding 5 A (сетка v31 CUTOFF 400 не была
+> сошедшейся для сил, MEASUREMENTS section 20). Изменения v32 и чек-лист —
+> §2.9.
 > Новый код после v32.0.0 — это **новая поверхность аудита** (не только
-> источник регрессий): `v32.0.8` NDJSON-метрики (`src/dftnet/core/metrics.py`,
-> `scripts/paper_metrics.py`, `test/test_metrics.py`); `v32.0.7` revert `f6f622f`
-> (10-шагового правила `no_convergence` в текущем коде **нет**); `v32.0.6`
-> установка Docker в `run.sh` для разных дистрибутивов; `v32.0.5` переписанная
+> источник регрессий): `v32.0.9` (границы полей/строк метрик и ротация, строгий
+> JSON отчёта, `trap` и защита от цикла `sg` в `run.sh`, восстановление всех
+> ролей при обновлении, конкурентный hello); `v32.0.8` NDJSON-метрики
+> (`src/dftnet/core/metrics.py`, `scripts/paper_metrics.py`,
+> `test/test_metrics.py`); `v32.0.7` revert `f6f622f` (10-шагового правила
+> `no_convergence` в текущем коде **нет**); `v32.0.6` установка Docker в
+> `run.sh` для разных дистрибутивов; `v32.0.5` переписанная
 > документация/whitepaper; `v32.0.4` дедупликация мастер-URL воркера и сброс
-> устаревшей базы после реорга. Подписанные теги до `v32.0.8` опубликованы;
+> устаревшей базы после реорга. Подписанные теги до `v32.0.9` опубликованы;
 > проверьте тег на HEAD и фиксируйте открытый релизный пункт, если его нет.
 > Проверьте реальный HEAD (`git log -1`), состояние дерева и числа сами; этот
 > бриф не является доказательством.
@@ -488,7 +495,7 @@ repro (файл:строка плюс команда или скрипт).
     не меняется.
 - **Регрессии:** `test/test_work_gated_branch.py` (37), `test/test_local_finality.py`
   (17), обновлённые `test/test_reorg_window.py` (96) и
-  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=100.
+  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=101.
 - **Аудитору:** проверить, что ни один путь (reorg, reset, push, sync,
   `sync_from_peer`) не активирует ветку без проверенной работы выше предка; что
   missing blob карантинится и считается по ветке; что кошелёк не зачисляет и не
@@ -526,7 +533,7 @@ repro (файл:строка плюс команда или скрипт).
   что `geometry_v8` гарантирует разносторонний тример детерминированно.
 - **Снимок тестов:** `test_scf_ladder` 92, `test_geometry_v8` 48,
   `test_profile_v3` 49, `test_update_settings` 19, `check_project --no-cp2k`
-  PASS=100, полный с CP2K PASS=107 (v32.0.8; перезапустите).
+  PASS=101, полный с CP2K PASS=108 (v32.0.9; перезапустите).
 
 ### 2.10 Исправления аудита 2026-12-20 (HEAD d595323): Go с оговорками
 
@@ -572,10 +579,13 @@ repro (файл:строка плюс команда или скрипт).
 
 - **v32.0.8 `7daab2f` — NDJSON-метрики и агрегатор отчёта.**
   `src/dftnet/core/metrics.py` дописывает по одному JSON-объекту в строку в
-  `<output_dir>/metrics.jsonl` (каталог цепи мастера и корень results воркера);
+  `<output_dir>/metrics.jsonl` (только каталог цепи мастера; тайминги SCF
+  воркера берутся из `results/scf_stats.jsonl`);
   `scripts/paper_metrics.py` агрегирует `scf_stats.jsonl`, `metrics.jsonl`,
-  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 24
-  проверок. Проверьте: писатель никогда не бросает исключений и не блокирует
+  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 25
+  проверок. В v32.0.9 уже исправлены границы полей/строк, ротация 32 MiB и
+  валидация `template_hash`/`n_atoms`; проверяйте фиксы и обходы, а не только
+  старый repro. Проверьте: писатель никогда не бросает исключений и не блокирует
   запрос/блок; блокировка в пуле потоков и между процессами (несколько потоков
   верификаторов и разные роли пишут в один файл); рост файла/исчерпание диска;
   утечку ключей, платёжных секретов, путей или пользовательских данных в
@@ -631,11 +641,11 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (24), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (25), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=100) и полный с CP2K (PASS=107, профиль v32; перезапустите),
+  `test/check_project.py --no-cp2k` (PASS=101) и полный с CP2K (PASS=108, профиль v32; перезапустите),
   `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
   (снимок: 53 ошибки <= 55 baseline, 25 файлов).
@@ -956,7 +966,7 @@ ruff check src test
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 19, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=100, полный с CP2K PASS=107 (профиль v32; перезапустите), `ruff`
+`check_project --no-cp2k` PASS=101, полный с CP2K PASS=108 (профиль v32; перезапустите), `ruff`
 чисто; ratchet mypy в `test/test_types.py` (53 ошибки <= 55 baseline, 25 файлов).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).

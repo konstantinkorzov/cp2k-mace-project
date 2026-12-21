@@ -345,7 +345,7 @@ def step_offline_tests():
                   "test_mace_report.js", "test_verifybar.js",
                   "test_update.js", "test_known_masters.js", "test_panel_boot.js",
                   "test_peer_rekey.js", "test_worker_rekey.js",
-                  "test_config_text.js")
+                  "test_config_text.js", "test_password_auth.js")
     if not shutil.which("node"):
         for name in node_tests:
             step(name, "SKIP", "node not found")

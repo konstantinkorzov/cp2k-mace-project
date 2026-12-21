@@ -5,20 +5,25 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot (2026-12-21):** branch `v30.1`, HEAD `7daab2f`, signed tag
-> `v32.0.8` (`7daab2f feat(metrics): NDJSON paper metrics and the report
-> aggregator`). Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
+> **Snapshot (2026-12-21):** branch `v30.1`, latest signed tag `v32.0.9`
+> (`0cc44fc fix(audit): bound metrics and harden shell, report and worker
+> helpers`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
+> one or more untagged commits ahead of `v32.0.9` (fixes to the 2026-12-21
+> audit); verify the real HEAD and record untagged HEAD as an open release
+> item. Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
 > `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600 Ry and
 > box_padding 5 A (the v31 CUTOFF 400 grid was not converged for forces,
 > MEASUREMENTS section 20). v32 changes and checklist: section 2.9.
 > Recent code after v32.0.0 that is a **new audit surface** (not only a source
-> of regressions): `v32.0.8` NDJSON metrics (`src/dftnet/core/metrics.py`,
+> of regressions): `v32.0.9` (metrics field/line bounds and rotation, strict
+> JSON report, `run.sh` trap and sg guard, all-role update restore, concurrent
+> hello); `v32.0.8` NDJSON metrics (`src/dftnet/core/metrics.py`,
 > `scripts/paper_metrics.py`, `test/test_metrics.py`); `v32.0.7` revert of
 > `f6f622f` (the 10-step `no_convergence` worker guard is **not** in current
 > code); `v32.0.6` cross-distribution Docker installation in `run.sh`;
 > `v32.0.5` documentation/whitepaper rewrite; `v32.0.4` worker dedupe of master
-> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.8` are
+> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.9` are
 > published; verify the tag on HEAD and record an open release item if none.
 > Verify the real HEAD (`git log -1`), the tree state and the numbers yourself;
 > this brief is not evidence.
@@ -488,7 +493,7 @@ round-5 regressions).
     is unchanged.
 - **Regressions:** `test/test_work_gated_branch.py` (37), `test/test_local_finality.py`
   (17), updated `test/test_reorg_window.py` (96) and
-  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=100.
+  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=101.
 - **Auditor:** verify no path (reorg, reset, push, sync, `sync_from_peer`)
   activates a branch without verified work above the ancestor; that a missing
   blob is quarantined and counted per branch; that the wallet neither credits
@@ -526,7 +531,7 @@ round-5 regressions).
   `geometry_v8` guarantees a scalene trimer deterministically.
 - **Test snapshot:** `test_scf_ladder` 92, `test_geometry_v8` 48,
   `test_profile_v3` 49, `test_update_settings` 19, `check_project --no-cp2k`
-  PASS=100, full with CP2K PASS=107 (v32.0.8; re-run).
+  PASS=101, full with CP2K PASS=108 (v32.0.9; re-run).
 
 ### 2.10 Audit 2026-12-20 fixes (HEAD d595323): Go with caveats
 
@@ -571,10 +576,13 @@ round-5 regressions).
 
 - **v32.0.8 `7daab2f` — NDJSON metrics and report aggregator.**
   `src/dftnet/core/metrics.py` appends one JSON object per line to
-  `<output_dir>/metrics.jsonl` (master chain dir and worker results root);
+  `<output_dir>/metrics.jsonl` (the master chain directory only; the worker's
+  SCF timings come from `results/scf_stats.jsonl`);
   `scripts/paper_metrics.py` aggregates `scf_stats.jsonl`, `metrics.jsonl`,
-  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 24
-  checks. Audit: the writer never raises or blocks a request/block; locking in a
+  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 25
+  checks. Already fixed in v32.0.9: field/line bounds, 32 MiB rotation and
+  untrusted `template_hash`/`n_atoms` validation; verify the fixes and look for
+  bypasses, not only the old repro. Audit: the writer never raises or blocks a request/block; locking in a
   thread pool and across processes (multiple verifier threads and separate
   roles append to the same file); file growth/disk exhaustion; whether metrics
   can leak keys, payout secrets, paths or user data; malformed/hostile JSONL in
@@ -629,11 +637,11 @@ round-5 regressions).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (24), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (25), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=100) and full with CP2K (PASS=107, v32 profile; re-run),
+  `test/check_project.py --no-cp2k` (PASS=101) and full with CP2K (PASS=108, v32 profile; re-run),
   `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
   (snapshot: 53 errors <= 55 baseline, 25 files).
@@ -945,7 +953,7 @@ Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 19, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=100, full with CP2K PASS=107 (v32 profile; re-run), `ruff`
+`check_project --no-cp2k` PASS=101, full with CP2K PASS=108 (v32 profile; re-run), `ruff`
 clean; mypy ratchet in `test/test_types.py` (53 errors <= 55 baseline, 25 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).

@@ -306,11 +306,14 @@ ensure_docker_group
 if ! docker_accessible; then
     echo ">>> Docker daemon not accessible for current user."
     echo ">>> Trying to activate 'docker' group in current session..."
-    if command -v sg &>/dev/null; then
+    # Re-exec via `sg docker` at most once: when the daemon is down, every
+    # re-exec would fail the same way and loop forever (audit 2026-12-21, A-4).
+    if [[ "${DOCKER_SG_REEXEC:-0}" != "1" ]] && command -v sg &>/dev/null; then
         printf -v RE_EXEC '%q ' "$0" "${ORIG_ARGS[@]}"
-        exec sg docker -c "$RE_EXEC"
+        exec sg docker -c "DOCKER_SG_REEXEC=1 $RE_EXEC"
     fi
-    echo "ERROR: Please log out and log back in (or run 'newgrp docker'), then rerun this script."
+    echo "ERROR: Docker daemon is not accessible (or 'docker' group is still inactive)."
+    echo "  Start the daemon and log out and back in (or run 'newgrp docker'), then rerun this script."
     exit 1
 fi
 

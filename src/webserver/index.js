@@ -58,8 +58,11 @@ require('./i18n').install(app);
 // Panel authentication: without sign-in only /login and /favicon.ico are available.
 // The password (scrypt hash) lives in results/webui.db, see src/webadmin.py.
 auth.init();
-auth.register(app);
+// The session check must run BEFORE every route except /login: otherwise
+// GET/POST /password was public and could change the password and issue a
+// session cookie without sign-in (audit 2026-12-21, A-1).
 app.use(auth.middleware);
+auth.register(app);
 
 // JSON API - already after the session check.
 app.use(express.json({ limit: '8mb' }));

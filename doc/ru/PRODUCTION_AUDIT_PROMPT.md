@@ -60,8 +60,12 @@ JavaScript панели, инструменты метрик/отчётов, п�
 
 - Репозиторий: `/home/papa/cp2k-mace-project-zerotrust` (git); проверьте ветку,
   HEAD и чистоту дерева. Если дерево грязное — укажите, что именно аудировали.
-  Снимок (2026-12-21): ветка `v30.1`, HEAD `7daab2f`, подписанный тег `v32.0.8`
-  (`7daab2f feat(metrics): NDJSON paper metrics and the report aggregator`).
+  Снимок (2026-12-21): ветка `v30.1`, последний подписанный тег `v32.0.9`
+  (`0cc44fc fix(audit): bound metrics and harden shell, report and worker
+  helpers`); `v32.0.8` — коммит фичи метрик (`7daab2f`). HEAD может быть на один
+  или несколько неподписанных коммитов впереди `v32.0.9` (фиксы аудита
+  2026-12-21); проверьте реальный HEAD и фиксируйте неподписанный HEAD как
+  открытый релизный пункт.
   Форк `v32` (2026-12-20): генезис (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
   `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; пол профиля cutoff 600..800 Ry и
@@ -75,11 +79,17 @@ JavaScript панели, инструменты метрик/отчётов, п�
   gap-проход v31.
   Изменения после v32.0.0, которые надо проверять как новый код (а не только
   перепроверять по старым отчётам):
+  - `v32.0.9` (`0cc44fc`): границы полей/строк метрик, ротация 32 MiB и
+    валидация `template_hash`/`n_atoms`; строгий JSON в `paper_metrics.py`;
+    `trap`-очистка и ограниченный re-exec `sg` в `run.sh`; восстановление всех
+    ролей в `update_remote.sh`; конкурентный hello в `dedupe_masters`; ruff
+    чист. Проверяйте фиксы и обходы.
   - `v32.0.8` (`7daab2f`): append-only NDJSON-метрики (`src/dftnet/core/metrics.py`,
-    `scripts/paper_metrics.py`, `test/test_metrics.py` 24 проверок) в
-    `<output_dir>/metrics.jsonl`; проверьте изоляцию сбоев, потокобезопасность и
-    межпроцессную запись, рост/ротацию файла, пути, отсутствие секретов и
-    устойчивость агрегатора отчётов к некорректному вводу.
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 25 проверок) в
+    `<output_dir>/metrics.jsonl` (только каталог цепи мастера; тайминги SCF
+    воркера — из `results/scf_stats.jsonl`); проверьте изоляцию сбоев,
+    потокобезопасность и межпроцессную запись, рост/ротацию файла, пути,
+    отсутствие секретов и устойчивость агрегатора отчётов к некорректному вводу.
   - `v32.0.7` (`d8603aa`): revert `f6f622f` — 10-шагового правила
     `no_convergence` в текущем коде **нет**; не сообщайте о его отсутствии как о
     дефекте.
@@ -193,7 +203,7 @@ JavaScript панели, инструменты метрик/отчётов, п�
   подпись тега проверяется до остановки ролей, роли восстанавливаются по
   сохранённому `/proc/<pid>/cmdline`).
 - Базовые проверки (снимок; перезапустите и зафиксируйте реальные числа):
-  `check_project` с CP2K — PASS=107 (профиль v32); `--no-cp2k` — PASS=100, FAIL=0 (перезапустите; в v32.0.8 добавлен test_metrics);
+  `check_project` с CP2K — PASS=108 (профиль v32); `--no-cp2k` — PASS=101, FAIL=0 (перезапустите; в v32.0.9 добавлен node-тест авторизации /password);
   `test_zero_trust` 551 проверка; `attack_suite` 89; `test_secure` 24;
   `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 59;
   `test_branch_rollback` 43; `test_newborn_sync` 38;
@@ -202,7 +212,7 @@ JavaScript панели, инструменты метрик/отчётов, п�
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
-  `test_metrics` 24; `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
+  `test_metrics` 25; `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 19; `test_genesis` 22;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в

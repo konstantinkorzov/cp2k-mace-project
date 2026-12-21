@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import tempfile
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "scripts")]
@@ -222,6 +223,9 @@ def main():
             f.write('{"event":"scf.result","n_atoms":2,"elapsed_sec":'
                     + "9" * 500 + '}\n')
             f.write('{"event":"scf.result","n_atoms":2,"elapsed_sec":NaN}\n')
+            f.write(json.dumps({"event": "scf.result",
+                                "n_atoms": "9" * 5000,
+                                "elapsed_sec": 1.0}) + "\n")
             f.write('not json\n')
         with open(os.path.join(bad, "Cu", "metrics.jsonl"), "w",
                   encoding="utf-8") as f:
@@ -229,13 +233,25 @@ def main():
                     '"elapsed_sec":' + "7" * 500 + '}\n')
             f.write('{"event":"submit","status":"rejected","code":'
                     + "8" * 500 + '}\n')
+        blocks_dir = os.path.join(bad, "Cu", "blocks")
+        os.makedirs(blocks_dir, exist_ok=True)
+        for name, header in (
+                ("2.zip", {"seq": "two"}),
+                ("3.zip", {"seq": 3, "n_atoms": "8" * 5000,
+                           "created_at": 1e400, "geom_version": 8,
+                           "cp2k_params": {}})):
+            with zipfile.ZipFile(os.path.join(blocks_dir, name), "w") as z:
+                z.writestr("header.json", json.dumps(header))
         data_bad = paper_metrics.summarize(bad)
         check("aggregator survives huge ints and NaN",
-              data_bad["worker"]["runs"] == 2
-              and data_bad["worker"]["elapsed_sec"]["count"] == 0
+              data_bad["worker"]["runs"] == 3
+              and data_bad["worker"]["elapsed_sec"]["count"] == 1
               and data_bad["verify_accept"]["runs"] == 1
               and data_bad["verify_accept"]["elapsed_sec"]["count"] == 0,
               str(data_bad["worker"]["elapsed_sec"]))
+        check("chain headers with bad seq/created_at/n_atoms are skipped safely",
+              data_bad["chain"]["blocks"] == 1,
+              str(data_bad["chain"]))
         json_out = os.path.join(tmp, "bad.json")
         md_out = os.path.join(tmp, "bad.md")
         rc_main = paper_metrics.main(["--results", bad, "--md", md_out,

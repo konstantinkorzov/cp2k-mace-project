@@ -175,10 +175,21 @@ function register(app) {
     });
 
     app.get('/password', (req, res) => {
+        if (!current(req)) return res.redirect('/login');
         res.render('pages/password', { error: null, ok: null });
     });
 
     app.post('/password', async (req, res) => {
+        if (!current(req)) {
+            return res.status(401).render('pages/login',
+                { error: 'sign-in required' });
+        }
+        const ip = req.ip || 'unknown';
+        if (tooManyAttempts(ip)) {
+            return res.status(429).render('pages/password', {
+                error: 'too many attempts - wait a minute', ok: null,
+            });
+        }
         const body = req.body || {};
         const oldP = String(body.old_password || '');
         const newP = String(body.new_password || '');
@@ -190,7 +201,11 @@ function register(app) {
 
         const out = await runAdmin(['passwd', '--root', RESULTS_DIR, '--name', 'admin'],
                                    { WEBUI_OLD_PASSWORD: oldP, WEBUI_NEW_PASSWORD: newP });
-        if (!out.ok) return render(out.error || 'could not change the password', null);
+        if (!out.ok) {
+            noteAttempt(ip);
+            return render(out.error || 'could not change the password', null);
+        }
+        attempts.delete(ip);
 
         // after a password change old sessions are invalid
         sessions.clear();

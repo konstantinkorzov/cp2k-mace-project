@@ -83,6 +83,14 @@ def _hello_key(url: str, http) -> str | None:
     return key or None
 
 
+def _hello_keys(urls: list[str], http) -> list[str | None]:
+    """Signed transport keys of several URLs, fetched concurrently."""
+    if not urls:
+        return []
+    with ThreadPoolExecutor(max_workers=max(1, min(16, len(urls)))) as pool:
+        return list(pool.map(lambda u: _hello_key(u, http), urls))
+
+
 def _is_self(url: str, http) -> bool:
     """Does this address answer with OUR transport key?"""
     own = selfinfo.identity()
@@ -109,8 +117,7 @@ def dedupe_masters(masters: list[str], logger, http=None) -> list[str]:
     # Query the signed hello of every URL concurrently: a dead address costs
     # its 5 s timeout in parallel, not one after another (up to 32 * 5 s in
     # the old sequential loop; audit 2026-12-21, A-5).
-    with ThreadPoolExecutor(max_workers=max(1, min(16, len(urls)))) as pool:
-        hello_keys = list(pool.map(lambda u: _hello_key(u, http), urls))
+    hello_keys = _hello_keys(urls, http)
     kept: list[str] = []
     keys: dict[str, int] = {}
     dropped: list[str] = []
@@ -138,9 +145,12 @@ def dedupe_masters(masters: list[str], logger, http=None) -> list[str]:
 def drop_self(masters: list[str], logger, http=None) -> list[str]:
     """Remove our own address from the master list (by identity, not spelling)."""
     http = requests if http is None else http
-    if not selfinfo.identity() or not masters:
+    own = selfinfo.identity()
+    urls = list(masters)
+    if not own or not urls:
         return []
-    dropped = [u for u in list(masters) if _is_self(u, http)]
+    keys = _hello_keys(urls, http)
+    dropped = [u for u, key in zip(urls, keys) if key and key == own]
     if dropped:
         masters[:] = [u for u in masters if u not in dropped]
         logger.warning("Dropped my own address from the master list: "
@@ -155,8 +165,6 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     The worker does not listen on a port: it can learn about other masters only
     by asking those it already knows.
     """
-    from concurrent.futures import ThreadPoolExecutor
-
     global _SELF_CHECKED
 
     http = requests if http is None else http
@@ -197,6 +205,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
     added: list[str] = []
     if len(alive) < MIN_ALIVE_MASTERS:
         sources = alive or list(masters)[:2]
+        candidates: list[str] = []
         for src in sources:
             urls = []
             if not netpolicy.fetch_allowed(src):
@@ -215,13 +224,22 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
                 continue
             for raw in urls:
                 u = str(raw).strip().rstrip("/")
-                if (not u or u in masters or u in added
-                        or len(masters) + len(added) >= MAX_MASTERS):
+                if (not u or u in masters or u in added or u in candidates
+                        or len(masters) + len(added) + len(candidates)
+                        >= MAX_MASTERS):
                     continue
                 if not netpolicy.fetch_allowed(u):
                     logger.warning(f"Rejected master address from gossip: {u!r}")
                     continue
-                if _is_self(u, http):
+                candidates.append(u)
+        # Check all gossip candidates against our own key concurrently: a
+        # sequential hello per candidate blocked one refresh for up to ~80 s
+        # (audit 2026-12-21, A-3).
+        if candidates:
+            own = selfinfo.identity()
+            keys = _hello_keys(candidates, http)
+            for u, key in zip(candidates, keys):
+                if own and key and key == own:
                     logger.info(f"Ignored gossip with my own address: {u}")
                     continue
                 added.append(u)
