@@ -128,7 +128,13 @@ def _encode(value, out: bytearray) -> None:
             out += struct.pack("<q", float_units(value))
         return
     if isinstance(value, str):
-        raw = value.encode("utf-8")
+        try:
+            raw = value.encode("utf-8")
+        except UnicodeEncodeError:
+            # JSON allows "\ud800"; such a string has no UTF-8 and therefore no
+            # canonical bytes. A WireError lets callers turn it into a verdict
+            # instead of an unhandled UnicodeEncodeError (audit 2026-12-21, A-2).
+            raise WireError("str: not valid UTF-8 (lone surrogate)") from None
         out.append(0x05)
         out += _varint(len(raw))
         out += raw
@@ -154,7 +160,12 @@ def _encode(value, out: bytearray) -> None:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise WireError(f"map key must be a string: {key!r}")
-            items.append((key.encode("utf-8"), item))
+            try:
+                key_bytes = key.encode("utf-8")
+            except UnicodeEncodeError:
+                raise WireError(
+                    "map key: not valid UTF-8 (lone surrogate)") from None
+            items.append((key_bytes, item))
         items.sort(key=lambda pair: pair[0])
         out.append(0x08)
         out += _varint(len(items))

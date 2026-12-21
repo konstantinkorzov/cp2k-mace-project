@@ -34,21 +34,28 @@ import zipfile
 
 
 def load_jsonl(path):
-    """Read a JSONL/NDJSON file; malformed lines are skipped."""
+    """Read a JSONL/NDJSON file; malformed lines and non-files are skipped.
+
+    A directory named metrics.jsonl or a non-UTF-8/binary file must not abort
+    the whole report: such a source counts as empty (audit 2026-12-21, A-3).
+    """
     rows = []
-    if not os.path.exists(path):
+    if not os.path.isfile(path):
         return rows
-    with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                obj = json.loads(line)
-            except (ValueError, OverflowError, RecursionError, TypeError):
-                continue
-            if isinstance(obj, dict):
-                rows.append(obj)
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except (ValueError, OverflowError, RecursionError, TypeError):
+                    continue
+                if isinstance(obj, dict):
+                    rows.append(obj)
+    except OSError:
+        return rows
     return rows
 
 

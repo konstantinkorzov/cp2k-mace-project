@@ -323,6 +323,7 @@ def step_offline_tests():
                           ("test_durable.py", 60),
                           ("test_backup.py", 60),
                           ("test_blob_ops.py", 60),
+                          ("test_audit_2026_12_21.py", 60),
                           ("test_metrics.py", 60),
                           ("test_update_settings.py", 60)):
         script = os.path.join(TEST, name)

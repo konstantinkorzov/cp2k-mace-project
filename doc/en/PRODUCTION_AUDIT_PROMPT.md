@@ -401,7 +401,8 @@ CP2K. In production all of this must hold at once:
   seed/file, password change, wallet backup/restore, rename/delete; no secrets in
   git/logs/process args.
 - Reward-address mode needs no wallet; wallet keys are never transport keys.
-- Panel password policy (12 chars), session cookie, CSRF, login rate limit,
+- Panel password policy (8 chars; wallet password 12 chars), session cookie,
+  CSRF, login rate limit,
   static files and report page path confinement; update script runs as repo
   owner, verifies tag before stopping roles, merges local settings, restarts
   detached; `make update`/`scripts/update_remote.sh` invokes the same

@@ -51,6 +51,7 @@ from ..protocol.tx import (
     witness_problems,
     witness_public_key,
 )
+from ..protocol.wire import WireError
 from . import index as chain_index
 from . import novelty, utxo_commit, utxo_trie
 from . import schedule as chain_schedule
@@ -414,9 +415,17 @@ def _dft_problems(header: dict, dft: dict, deep: bool = True) -> list[str]:
             problems.append(rc.problem(
                 rc.DFT_DIAMETER,
                 f"dft.json: atom_diameter {got_d} != header {want_d}"))
-    if dft_sha256(dft) != header.get("dft_sha256"):
+    try:
+        dsha = dft_sha256(dft)
+    except WireError as e:
+        # Garbage that has no canonical bytes (e.g. a JSON lone surrogate or a
+        # non-JSON Python value) is a coded problem, not an exception.
         problems.append(rc.problem(rc.DFT_NUMBER,
-                                   "dft_sha256 does not match dft.json"))
+                                   f"dft.json cannot be hashed: {e}"))
+    else:
+        if dsha != header.get("dft_sha256"):
+            problems.append(rc.problem(
+                rc.DFT_NUMBER, "dft_sha256 does not match dft.json"))
     if deep:
         try:
             expect = geometry_for_header(header)

@@ -138,7 +138,11 @@ def accept_peer_block(peer: str, seq: int, head: str, block_bytes: bytes, *,
             if not isinstance(_txs, list) or tx_root_of(_txs) != header.get(
                     "tx_root"):
                 return False, ["tx_root does not match the block transactions"]
-            if dft_sha256(dft) != header.get("dft_sha256"):
+            try:
+                dsha = dft_sha256(dft)
+            except ValueError as e:
+                return False, [f"dft.json cannot be hashed: {e}"]
+            if dsha != header.get("dft_sha256"):
                 return False, ["dft_sha256 does not match dft.json"]
             # Money rules do not become optional just because the block was
             # structurally prechecked: a forged coinbase (10^9 units) or a

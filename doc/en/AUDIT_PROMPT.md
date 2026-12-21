@@ -839,7 +839,8 @@ round-5 regressions).
   roles, roles restored from the saved `/proc/<pid>/cmdline` only after a
   successful `panel_update.sh`, non-zero exit code on any server failure,
   secrets/key never printed to logs.
-- Panel: session/CSRF/password policy (12 chars), XSS escaping, static file
+- Panel: session/CSRF/password policy (8 chars; wallet password 12 chars),
+  XSS escaping, static file
   scope, `PANEL_BIND` default and TLS; no secrets in logs or git.
 
 ### 5.5 Availability and limits

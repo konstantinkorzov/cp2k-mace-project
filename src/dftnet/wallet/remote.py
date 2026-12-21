@@ -7,6 +7,7 @@ leak into the selected wallet.
 """
 
 import json
+import math
 import os
 import time
 
@@ -71,8 +72,14 @@ def _load_cache(path: str | None) -> dict:
     for tid, rec in items.items():
         if not isinstance(rec, dict) or not isinstance(rec.get("tx"), dict):
             continue
-        at = float(rec.get("at") or 0)
-        if now - at <= CACHE_TTL_SEC:
+        try:
+            at = float(rec.get("at") or 0)
+        except (TypeError, ValueError, OverflowError) as e:
+            # A damaged timestamp must not take the whole wallet view down.
+            applog.event(f"mempool cache record dropped: {e}",
+                         event="wallet.cache_bad", level="debug")
+            continue
+        if math.isfinite(at) and now - at <= CACHE_TTL_SEC:
             out[str(tid)] = {"tx": rec["tx"], "at": at}
     return out
 
@@ -242,7 +249,9 @@ def _clean_mempool_tx(tx) -> tuple[str, dict] | None:
     if not isinstance(tid, str) or not tid:
         try:
             tid = chain.txid_of(tx)
-        except Exception:  # noqa: BLE001 - malformed body has no identity
+        except Exception as e:  # noqa: BLE001 - malformed body has no identity
+            applog.event(f"mempool body has no txid: {e}",
+                         event="wallet.mempool_bad", level="debug")
             return None
     if not isinstance(tid, str) or not tid:
         return None
@@ -270,7 +279,10 @@ def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
             for i in inputs:
                 if not isinstance(i, dict) or i.get("coinbase"):
                     continue
-                key = (i.get("txid"), int(i.get("vout", -1)))
+                itid = i.get("txid")
+                if not isinstance(itid, str):
+                    continue
+                key = (itid, int(i.get("vout", -1)))
                 ref = index.get(key)
                 if ref is not None and ref.value:
                     total_in += ref.value
@@ -286,10 +298,12 @@ def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
                 "fee": int(max(0, total_in - total_out)),
                 "confirmations": 0, "mempool": True,
             })
-        except (TypeError, ValueError, AttributeError, OverflowError):
+        except (TypeError, ValueError, AttributeError, OverflowError) as e:
             # One malformed mempool row must not break the whole wallet view.
+            applog.event(f"mempool row skipped: {e}",
+                         event="wallet.mempool_row", level="debug", txid=tid)
             continue
-    rows.sort(key=lambda r: r["txid"])
+    rows.sort(key=lambda r: str(r["txid"]))
     return rows
 
 
@@ -325,7 +339,7 @@ def locked_utxos(masters: list[str] | None,
                  element_dir: str | None = None,
                  cache_path: str | None = None) -> set[tuple[str, int]]:
     """Outputs already spent in mempools: they must not be spent again."""
-    locked = set()
+    locked: set[tuple[str, int]] = set()
     identity = chain.forkid(element_dir) if element_dir else None
     for tx in _mempool(masters, element, identity, cache_path).values():
         try:
@@ -335,8 +349,13 @@ def locked_utxos(masters: list[str] | None,
             for i in inputs:
                 if not isinstance(i, dict) or i.get("coinbase"):
                     continue
-                locked.add((i.get("txid"), int(i.get("vout", -1))))
-        except (TypeError, ValueError, AttributeError, OverflowError):
+                itid = i.get("txid")
+                if not isinstance(itid, str):
+                    continue
+                locked.add((itid, int(i.get("vout", -1))))
+        except (TypeError, ValueError, AttributeError, OverflowError) as e:
+            applog.event(f"mempool lock skipped: {e}",
+                         event="wallet.lock_skip", level="debug")
             continue
     return locked
 
