@@ -10,42 +10,20 @@
 
 ## Abstract
 
-Density functional theory (DFT) is the workhorse of modern computational
-materials science, chemistry and biophysics: it supplies the energies, forces
-and electronic observables on which structure prediction, reaction modelling
-and machine-learned interatomic potentials depend. Yet a single converged DFT
-calculation can consume hundreds of core-hours, and the aggregate cost of the
-millions of calculations required for statistically meaningful datasets
-exceeds the resources of any single laboratory. Two consequences follow.
-First, most published calculations are expensive to re-run and therefore
-rarely reproduced independently; numerical settings (basis, cut-off,
-integration grid, smearing, cell) are often under-documented, so the same
-nominal level of theory can yield different numbers in different hands.
-Second, the data that do exist are dispersed across private archives and
-supplementary material rather than accumulated in a single, citable,
-append-only record.
-
-This paper describes CP2K-MACE, a permissionless network that turns that
-record into an **immutable, decentralized, open blockchain database of DFT
-calculations**, extended by independent, mutually distrusting nodes on
-ordinary computers, clusters and supercomputers. A calculation is proposed by
-a *master* as an unsigned template; a *worker* performs the calculation with
-CP2K and submits the resulting electronic state; the master does not trust the
-submitted numbers but re-runs CP2K from the state itself and commits only
-verified results into a UTXO blockchain. A cryptographic commitment binds the
-geometry (drawn deterministically from the template hash), the numerical
-profile, the payout address and the chain position of every calculation, so
-neither a worker can forge a result nor a master can steal the worker's
-reward. Fork choice is governed by CP2K-verified work, and every block is
-independently re-checkable by any participant from its header and state file
-alone. To align incentives, the protocol issues a native cryptocurrency: a
-worker is paid the fixed block subsidy for each accepted calculation and
-community members may purchase coins on the open market, funding further
-mining. The accumulated verified results form a training corpus for the MACE
-interatomic potential, which can in turn propose and pre-screen new structures
-for the database. We give the full protocol, its threat model and security
-argument, the economic design, and the expected practical impact for MACE-based
-materials modelling.
+CP2K-MACE is a permissionless network that builds an **immutable,
+decentralized database of density functional theory calculations**, extended
+by mutually distrusting nodes on ordinary computers, clusters and
+supercomputers. A calculation is proposed by a *master* as an unsigned
+template whose hash binds the geometry, the CP2K numerical profile, the payout
+address and the base block; a *worker* returns the electronic state; the
+master re-runs CP2K from that state and commits only verified results to a
+UTXO blockchain. Because fork choice ranks branches by CP2K-verified work and
+every block is re-checkable from its header and state file, neither a worker
+can forge a result nor a master can steal the reward or rewrite history
+without repeating real DFT work. A native cryptocurrency pays workers for
+verified calculations, and the accumulated corpus trains the MACE
+interatomic potential. We describe the protocol, its security analysis, the
+economic design and its application to MACE-based materials modelling.
 
 **Keywords:** density functional theory · blockchain · decentralized
 computing · verifiable computation · reproducibility · machine-learned
