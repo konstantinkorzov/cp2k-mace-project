@@ -5,18 +5,23 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot:** fork `v32` (2026-12-20): new genesis (`GENESIS_NONCE = 2083236895`,
+> **Snapshot (2026-12-21):** branch `v30.1`, HEAD `7daab2f`, signed tag
+> `v32.0.8` (`7daab2f feat(metrics): NDJSON paper metrics and the report
+> aggregator`). Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
-> `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`, branch `v30.1`. The v32 profile
-> floor is cutoff 600 Ry and box_padding 5 A (the v31 CUTOFF 400 grid was not
-> converged for forces, MEASUREMENTS section 20). v32 changes and checklist:
-> section 2.9. The live v30.2 chain is archived and the live node has the v32
-> genesis; the signed tag `v32.0.3` is published (85a8a11) and the audit fixes
-> of 2026-12-20 (5975f13 and later) come after it (a next signed tag is needed
-> before rollout).
-> Verify the real
-> HEAD (`git log -1`), the tree state and the numbers yourself; this brief is
-> not evidence.
+> `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600 Ry and
+> box_padding 5 A (the v31 CUTOFF 400 grid was not converged for forces,
+> MEASUREMENTS section 20). v32 changes and checklist: section 2.9.
+> Recent code after v32.0.0 that is a **new audit surface** (not only a source
+> of regressions): `v32.0.8` NDJSON metrics (`src/dftnet/core/metrics.py`,
+> `scripts/paper_metrics.py`, `test/test_metrics.py`); `v32.0.7` revert of
+> `f6f622f` (the 10-step `no_convergence` worker guard is **not** in current
+> code); `v32.0.6` cross-distribution Docker installation in `run.sh`;
+> `v32.0.5` documentation/whitepaper rewrite; `v32.0.4` worker dedupe of master
+> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.8` are
+> published; verify the tag on HEAD and record an open release item if none.
+> Verify the real HEAD (`git log -1`), the tree state and the numbers yourself;
+> this brief is not evidence.
 
 ## 0. Role
 
@@ -39,6 +44,42 @@ third-party hosts or the live servers, and run destructive checks on local
 fixtures only. Record the exact HEAD (`git rev-parse --short HEAD`), branch,
 date and container/image in the report.
 
+### Breadth-first mandate (read before anything else)
+
+Sections §2.1–§2.10, previous audit reports and the list of known fixed issues
+are a **historical changelog and regression anchors, not the audit scope**. An
+audit that mainly re-verifies parameters already discussed in earlier reports
+and returns variations of earlier findings is a failed audit.
+
+- Start from assets, components, entry points, routes, files, processes and
+operator actions of the current HEAD, not from the previous report's findings.
+- Read the code delta since the previous audited tag first (`git log`, `git
+diff`) and inspect rarely reviewed surfaces: new features (metrics v32.0.8,
+report aggregator), shell/update scripts (`run.sh`, `update_remote.sh`,
+`panel_update.sh`), panel JavaScript, error/recovery paths, concurrency and
+races, file permissions and resource limits.
+- Treat every previous fix and every "verified" claim as a hypothesis to check
+**once** with concrete evidence. Spend **at most 25%** of the effort on
+regressions of known findings; spend **at least 75%** on a fresh breadth-first
+search for vulnerabilities nobody has reported before.
+- Build a **coverage matrix**: every checklist area (§5.1–§5.9) × attack classes
+(forgery, authentication/authorisation, replay, resource exhaustion,
+race/concurrency, crash/restart/recovery, secrets/keys, supply chain,
+operator/UI/update). For every cell state: tested (with command), finding, or
+not tested (with reason and residual risk).
+- Formulate and test **at least 8 new candidate hypotheses** per audit in at
+least **5 distinct subsystems**, including at least **3 hypotheses in areas
+where previous reports recorded no findings**. Record rejected hypotheses too;
+a clean, genuinely tested area is a valid result.
+- Hunt for real exploit chains, state-machine violations and cross-component
+interactions, not for spelling or for a deeper discussion of a parameter that
+earlier audits already discussed. Ask how an attacker, a broken peer, a lost
+key, a restarted process or a mistaken operator crosses a trust boundary end
+to end.
+- Separate: new findings (not in previous reports), regressions of known fixes,
+verified-clean areas, and areas not checked. Without a section of genuinely new
+hypotheses the audit is incomplete regardless of the verdict.
+
 ## 1. Project goal
 
 A decentralised network of scientific DFT calculations on ordinary PCs, clusters
@@ -56,6 +97,11 @@ actually implemented (not merely designed); can a participant steal coins,
 avoid the DFT check, freeze the network or destroy data with bounded cost.
 
 ## 2. Current protocol snapshot (verify it in code)
+
+> **§2.1–§2.10 below are a historical changelog and a regression checklist, not
+the audit scope.** They exist so that fixes are not re-broken; do not let them
+consume the audit. New surfaces, new code after the previous audited tag and
+independent hypotheses from §0 take priority.
 
 - **Protocol version:** `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`,
   `TX_VERSION = 8`, `TEMPLATE_VERSION = 3`, `PROPS_VERSION = 2`. Constants live in
@@ -442,7 +488,7 @@ round-5 regressions).
     is unchanged.
 - **Regressions:** `test/test_work_gated_branch.py` (37), `test/test_local_finality.py`
   (17), updated `test/test_reorg_window.py` (96) and
-  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=99.
+  `test/test_newborn_sync.py` (38), `check_project --no-cp2k` PASS=100.
 - **Auditor:** verify no path (reorg, reset, push, sync, `sync_from_peer`)
   activates a branch without verified work above the ancestor; that a missing
   blob is quarantined and counted per branch; that the wallet neither credits
@@ -480,7 +526,7 @@ round-5 regressions).
   `geometry_v8` guarantees a scalene trimer deterministically.
 - **Test snapshot:** `test_scf_ladder` 92, `test_geometry_v8` 48,
   `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
-  PASS=99, full with CP2K PASS=106 (360.5 s at the v32 profile).
+  PASS=100, full with CP2K PASS=107 (v32.0.8; re-run).
 
 ### 2.10 Audit 2026-12-20 fixes (HEAD d595323): Go with caveats
 
@@ -499,7 +545,7 @@ round-5 regressions).
   last-resort catch; `RuntimeError` added to `template_geometry_problems`
   (v8/v9/v301), `templates.issue_check`/`result_geometry_problems` and
   `TemplateService.accept`; `/get-template` answers 503 instead of HTTP 500 on
-  an issue crash. Regressions: `test_v301_client` (41), `test_v301_runner` (19),
+  an issue crash. Regressions: `test_v301_client` (42), `test_v301_runner` (19),
   `test_v301_route` (19).
 - **A-3 (Low, `test_pidstate.js` flake):** the PY_GROUP SIGTERM handler called
   `print()` while the main thread could hold the stdout lock inside
@@ -520,6 +566,31 @@ round-5 regressions).
   atom^3; above block 2: 72; one honest CP2K block n=5 (125) outweighs blocks
   2-3, n=6 (216) the genesis branch; local blocks are final at once, peer blocks
   after the lazy 3-step check; `dft_finality=block` is not a reorg protection).
+
+### 2.11 Recent code after v32.0.0 to inspect as new surface (2026-12-21)
+
+- **v32.0.8 `7daab2f` — NDJSON metrics and report aggregator.**
+  `src/dftnet/core/metrics.py` appends one JSON object per line to
+  `<output_dir>/metrics.jsonl` (master chain dir and worker results root);
+  `scripts/paper_metrics.py` aggregates `scf_stats.jsonl`, `metrics.jsonl`,
+  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 17
+  checks. Audit: the writer never raises or blocks a request/block; locking in a
+  thread pool and across processes (multiple verifier threads and separate
+  roles append to the same file); file growth/disk exhaustion; whether metrics
+  can leak keys, payout secrets, paths or user data; malformed/hostile JSONL in
+  `paper_metrics.py`, symlink/path handling, report output overwrite; whether
+  instrumentation changes verdicts or error codes.
+- **v32.0.7 `d8603aa` — revert of `f6f622f`.** The 10-step `no_convergence`
+  guard is absent by design; verify no half-reverted references remain.
+- **v32.0.6 `12bb320` — `run.sh` Docker installation across distributions.**
+  `/etc/os-release` parsing, apt/dnf/yum/pacman/zypper branches, stale apt source
+  cleanup, `$SUDO` handling, quoting of codenames/URLs, privilege escalation
+  and failure modes. Audit as shell code, not only by running `--help`.
+- **v32.0.4 `8f67f2b` — worker master URL dedupe and stale-base drop after a
+  reorg.** Check alias dedupe against signed hello, identity collisions and
+  result-drop conditions.
+- **v32.0.5 `847eba2` — documentation/whitepaper rewrite.** Code-vs-docs
+  discrepancies are Info unless they mislead an operator into an unsafe action.
 
 ## 3. Where to look
 
@@ -555,14 +626,14 @@ round-5 regressions).
   `test/test_blob_recovery.py` (11),
   `test/test_newborn_sync.py` (38), `test/test_push_sync.py` (20),
   `test/test_work_gated_branch.py` (37), `test/test_local_finality.py` (17),
-  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (41),
+  `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (17), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
   `test/test_genesis.py` (22),
-  `test/check_project.py --no-cp2k` (PASS=99) and full with CP2K (PASS=106, 360.5 s at the v32 profile),
+  `test/check_project.py --no-cp2k` (PASS=100) and full with CP2K (PASS=107, v32 profile; re-run),
   `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
   (snapshot: 49 errors <= 55 baseline, 23 files).
@@ -869,12 +940,12 @@ Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
 `test_v301_protocol` 53, `test_v301_block` 31, `test_v301_audit` 12,
 `test_audit_fixes` 12, `test_branch_rollback` 43, `test_newborn_sync` 38,
 `test_push_sync` 20, `test_lazy_parallel` 22, `test_snapshot_sync` 25,
-`test_v301_client` 41, `test_v301_runner` 19, `test_v301_compute` 21,
+`test_v301_client` 42, `test_v301_runner` 19, `test_v301_compute` 21,
 `test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
 `test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
-`check_project --no-cp2k` PASS=99, full with CP2K PASS=106 (360.5 s, v32 profile), `ruff`
+`check_project --no-cp2k` PASS=100, full with CP2K PASS=107 (v32 profile; re-run), `ruff`
 clean; mypy ratchet in `test/test_types.py` (49 errors <= 55 baseline, 23 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).
@@ -897,13 +968,25 @@ Repro: exact command/script and output
 Fix: minimal change + regression test
 ```
 
-Summary: verdict (Go/No-Go), HEAD commit/branch/date and container/image,
-table of findings by severity, what was actually run (commands and numbers),
-what was not checked and why, and the three things to fix first.
+Required sections: verdict (Go/No-Go); HEAD commit/branch/date and
+container/image; **coverage matrix** (checklist area × attack class:
+tested/finding/not tested + reason); **A. New findings** (not in previous
+reports); **B. Regressions and verification of known fixes**; **C. Hypotheses
+tested with no finding** (commands and results, including the >= 8 fresh
+hypotheses across >= 5 subsystems); **D. Not checked** and why; summary table;
+what was actually run (commands and numbers); the three things to fix first.
+State explicitly which new files/subsystems (including v32.0.8 metrics and
+v32.0.6 scripts) were inspected.
 
 ## 8. Done
 
 - Every section of §5 covered or explicitly marked "not checked, reason".
+- Coverage matrix complete; at least 8 fresh hypotheses across >= 5 subsystems
+  (>= 3 outside previous reports) documented with commands and outcomes; new
+  code since the previous audited tag (including v32.0.8 metrics and v32.0.6
+  `run.sh`) inspected.
+- New findings are separated from regressions; the report does not merely
+  re-verify old parameters.
 - Every High/Blocker has an executable repro.
 - Invariants verified by reading code, not only tests; tests checked for
   tautology/gaps.

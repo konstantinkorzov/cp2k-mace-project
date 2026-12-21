@@ -20,43 +20,86 @@ of what must be fixed before release.
 The audit is read-only with respect to the repository and the live chain. Every
 finding must carry evidence: file:line plus a reproducing command or script.
 
+### Breadth-first mandate (read before anything else)
+
+Previous audits, this brief's history notes and the list "what is already
+checked and holds" are **orientation and regression anchors, not the audit
+scope**. An audit that mainly re-verifies parameters already discussed in
+earlier reports and returns variations of earlier findings is a failed audit.
+
+- Start from the assets, components, entry points, files, processes and operator
+actions of the current HEAD, not from the previous report's table of findings.
+- Inspect the code delta since the previous audited tag first (`git log`, `git
+diff`) together with un-reviewed or rarely reviewed surfaces: shell/update
+scripts, panel JavaScript, metrics/report tooling, error and recovery paths,
+concurrency/races, file permissions and resources.
+- Treat every previous fix and every "already checked" claim as a hypothesis to
+verify **once** with concrete evidence. Spend **at most 25%** of the effort on
+regressions of known findings; spend **at least 75%** on fresh breadth-first
+search for vulnerabilities nobody has reported before.
+- Build a **coverage matrix**: every checklist area (§5.1–§5.7) × attack classes
+(forgery, authentication/authorisation, replay, resource exhaustion,
+race/concurrency, crash/restart/recovery, secrets/keys, supply chain,
+operator/UI/update). For every cell state: tested (with command), finding, or
+not tested (with reason and residual risk).
+- Formulate and test **at least 8 new candidate hypotheses** per audit in at
+least **5 distinct subsystems**, including at least **3 hypotheses in areas
+where previous reports recorded no findings**. Record rejected hypotheses too;
+a clean, genuinely tested area is a valid result.
+- Hunt for real exploit chains and state-machine violations, not for cosmetic
+wording or for a deeper discussion of a parameter that earlier audits already
+discussed. Ask how an attacker, a broken peer, a lost key, a restarted process
+or a mistaken operator crosses a trust boundary end to end.
+- Separate clearly: new findings (not in previous reports), regressions of
+known fixes, verified-clean areas, and areas not checked. If the report has no
+section of genuinely new hypotheses, it is incomplete regardless of the
+verdict.
+
 ## 1. Project state (verify it yourself; numbers drift)
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot: branch `v30.1`, fork `v32` (2026-12-20): new genesis
-  (`GENESIS_NONCE = 2083236895`, `GENESIS_TIME = 2026-12-20T00:00:00Z`),
-  `PROTOCOL_VERSION = "v32"`, `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`
-  (v32 profile floor: cutoff 600 Ry, box_padding 5 A).
-  What v32 includes: profile floor cutoff 600..800 Ry and box_padding 5..12 A
-  (400/4 are rejected; a stale local profile is replaced by the release profile
-  in `scripts/merge_local_settings.py`); `geometry_v8` redraws a homonuclear
-  trimer whose sides differ by < 3 % (the v7 rule); the default template
-  deadline is 5400 s (`worker.json`, `template_compute.DEADLINE_SEC`); patient
-  rungs are capped by `patient_until` (`ot_diis_full` 0.65, `smear_finalize`
-  0.95), `smear_finalize` runs OT DIIS + FULL_ALL and the final
-  `consensus_polish` has no override; the block format and the v31 deterministic
-  gap pass are unchanged. MEASUREMENTS section 20 explains the grid floor.
-- Live node state at the snapshot (2026-12-20): the old v30.2 chain is archived
-  (`results/archive/Cu-v30.2-2026-12-20`), the v32 genesis is seeded (block 1
-  `13c66b58...`), panel + master + worker `tpl1` are running; end-to-end run:
-  the Cu4 2D template was computed by the worker in 436.3 s (local 3-step check
-  passed in 1 step), the master returned PASS (E -5230.781797 eV, gap 1.1705
-  eV) and block 2 was written with the worker payout. On a fresh chain the
-  `chain_stalled` alert stays on until the head time catches up with the clock
-  (600 s per block) - this is expected. The signed release tag `v32.0.0` may
-  is published (8171d38); the audit fixes of 2026-12-20 come after it and need
-  the next signed tag (`v32.0.1`) before rollout; if no tag points at HEAD,
-  record it as an open release item, not a code finding.
-- Audit 2026-12-20 (HEAD `d595323`): verdict `Go with caveats`, no Blocker/High,
-  2 Medium (A-1 offer TTL 3600 s < 5400 s deadline; A-2 an undrawable template
-  killed the worker / gave HTTP 500), 1 Low (`test_pidstate.js` flake), 2 Info
-  (A-4 time-to-finality/reorg cost estimate; A-5 `PROPS_VERSION` location).
-  Fixes: section 2.10 of `AUDIT_PROMPT` and the top of TODO: `TTL_SEC = 6000`,
-  RuntimeError caught in the client/loop/verdicts and 503 on `/get-template`,
-  `PROPS_VERSION` in `protocol/consensus.py`, race-free test. Verify these
-  regressions (`test_v301_service` 59, `test_v301_client` 41,
-  `test_v301_runner` 19, `test_v301_route` 19, `test_pidstate.js` 30/30).
+  Snapshot (2026-12-21): branch `v30.1`, HEAD `7daab2f`, signed tag `v32.0.8`
+  (`7daab2f feat(metrics): NDJSON paper metrics and the report aggregator`).
+  Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
+  `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
+  `BLOCK_VERSION = 32`, `PROPS_VERSION = 2`; profile floor cutoff 600..800 Ry
+  and box_padding 5..12 A (400/4 are rejected; a stale local profile is
+  replaced by the release profile in `scripts/merge_local_settings.py`).
+  v32 includes `geometry_v8` scalene-trimer redraw (sides differ by >= 3 %),
+  the 5400 s template deadline (`worker.json`, `template_compute.DEADLINE_SEC`),
+  patient rungs capped by `patient_until` (`ot_diis_full` 0.65,
+  `smear_finalize` 0.95), `smear_finalize` OT DIIS + FULL_ALL, the consensus
+  no-override `consensus_polish`, and the v31 deterministic gap pass.
+  Changes after v32.0.0 that must be inspected as recent code (not only
+  re-checked from old reports):
+  - `v32.0.8` (`7daab2f`): append-only NDJSON metrics (`src/dftnet/core/metrics.py`,
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 17 checks) written to
+    `<output_dir>/metrics.jsonl`; check failure isolation, thread/process
+    concurrency, file growth/rotation, path handling, absence of secrets and
+    robustness of the report aggregator against malformed input.
+  - `v32.0.7` (`d8603aa`): revert of `f6f622f` — the 10-step
+    `no_convergence` worker guard is **not** in current code; do not report its
+    absence as a defect.
+  - `v32.0.6` (`12bb320`): `run.sh` Docker installation across distributions
+    (detection from `/etc/os-release`, apt/dnf/yum/pacman/zypper, stale apt
+    source cleanup); audit shell quoting, privilege and fallback paths.
+  - `v32.0.5` (`847eba2`): documentation/whitepaper rewrite (docs vs code).
+  - `v32.0.4` (`8f67f2b`): worker dedupe of master URL aliases and dropping
+    stale-base results after a reorg.
+- Operational state (containers, live nodes, chain height, head, roles, peers)
+  changes between sessions: observe and record it yourself; do not trust the
+  examples in this brief. A fresh chain keeps the `chain_stalled` alert on
+  until the head time catches up with the clock (600 s per block) - expected.
+  Verify the signed tag on HEAD (`git tag --points-at HEAD`, signature, publish
+  state); if no signed tag points at HEAD, record an open release item, not a
+  code finding.
+- Previous audits are history, not the task list. The last reports of
+  2026-12-20 (e.g. HEAD `d595323`: `Go with caveats`, 2 Medium A-1/A-2, 1 Low,
+  2 Info; see section 2.10 of `AUDIT_PROMPT` and `doc/en/AUDIT.md`) may be read
+  only to identify regressions. Confirm such regressions with concrete commands
+  (`test_v301_service`, `test_v301_client`, `test_v301_runner`, `test_v301_route`,
+  `test_pidstate.js`), then spend the bulk of the effort on new surfaces.
 - Test container: `cp2k-mace-cpu-312`, project at `/workspace` (bind mount of
   the same directory), Python 3.12, CP2K 2024.3.
 - Live container (if present): `cp2k-mace-cpu`, CP2K 2026.2, master on port
@@ -147,15 +190,16 @@ finding must carry evidence: file:line plus a reproducing command or script.
   `scripts/update_remote.sh` (SSH key in a 0600 temp file, tag signature checked
   before roles stop, roles restored from the saved `/proc/<pid>/cmdline`).
 - Baseline checks (snapshot; re-run and record the real numbers):
-  `check_project` with CP2K - PASS=105 (360.5 s, v32 profile); `--no-cp2k` - PASS=98, FAIL=0;
-  `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 20;
+  `check_project` with CP2K - PASS=107 (v32 profile); `--no-cp2k` - PASS=100, FAIL=0 (re-run; v32.0.8 added test_metrics);
+  `test_zero_trust` 551 checks; `attack_suite` 89; `test_secure` 24;
   `test_reorg_window` 96; `test_scf_ladder` 92; `test_v301_service` 59;
   `test_branch_rollback` 43; `test_newborn_sync` 38;
   `test_work_gated_branch` 37; `test_local_finality` 17; `test_push_sync` 20;
   `test_v301_templates` 71; `test_v301_protocol` 53; `test_v301_block` 31;
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
-  `test_snapshot_sync` 25; `test_v301_client` 41; `test_v301_runner` 19;
-  `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 29;
+  `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
+  `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
+  `test_metrics` 17;
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 17; `test_genesis` 22;
@@ -366,6 +410,10 @@ CP2K. In production all of this must hold at once:
   signature failure/an unreachable server; roles do not stay stopped after a
   failure; the worker card shows the task master address (Task), final-check
   logs are bounded and contain no secrets.
+- Metrics (v32.0.8): the `metrics.jsonl` writer never fails a request or a
+  block, lines are not interleaved in the thread pool, file growth is bounded or
+  rotated, no keys/secrets/sensitive paths appear in metrics; `scripts/paper_metrics.py`
+  tolerates malformed rows and paths and does not follow external symlinks.
 
 ### 5.7 Process, dependencies, documentation
 
@@ -378,17 +426,20 @@ CP2K. In production all of this must hold at once:
   (explicit `ALLOWED_SIGNERS_FILE`, `~/.config/cp2k/allowed_signers`, else repo
   `allowed_signers`); analyze force-push/old-tag attacks.
 
-## 6. What is already checked and holds
+## 6. What is already checked and holds (regression anchors only)
 
 Template payout binding, master CP2K rerun with exact profile (3 OT / 6 SMEAR),
 hybrid signatures, UTXO commitment and snapshots, template draw/novelty/quotas,
 WAVELET boundary rejection, worker SCF ladder and SMEAR preparation, early-switch
 reorg with lazy continuation and rollback, worker history backfill, signed
 updates with local settings merge, encrypted transport, wallet encryption, MACE
-dataset derivation from verified blocks, worker observability (task master
-address, verification progress) and the one-command `make update`. Do not
-reopen without a concrete counterexample; if a claim is false, show the
-command.
+derivation from verified blocks, worker observability (task master address,
+verification progress) and the one-command `make update` are regression
+anchors. Verify a claim once with concrete evidence; if it holds, move on. Do
+not turn this list into the whole audit and do not reopen it without a
+concrete counterexample - but absence of a counterexample here is not proof
+that the rest of the system is safe. New code and never-audited surfaces (see
+§0 breadth-first mandate and the coverage matrix) have priority.
 
 ### 6.1 Practical finality and double spend
 
@@ -436,11 +487,21 @@ ID | Severity | Area | Where | Scenario | Fact | Expected | Repro | Fix
 
 The first line of the report is the direct answer to the main question: is
 the project ready for production (`Go` / `Go with caveats` / `No-Go`).
-Sections: verdict (Go/No-Go), summary table, findings, what was verified and
-held, what was not checked and why, release checklist and three first fixes.
+Required sections: verdict (Go/No-Go); coverage matrix (checklist area × attack
+class: tested/finding/not tested + reason); **A. New findings** (not present in
+previous reports); **B. Regressions and verification of known fixes**;
+**C. Hypotheses tested with no finding** (commands and results, including the
+at least 8 fresh hypotheses across 5 subsystems); **D. Not checked** and why;
+summary table; release checklist; three first fixes. State explicitly which new
+files/subsystems (including the v32.0.8 metrics code) were inspected.
 
 ## 10. Acceptance checklist (Go / No-Go)
 
+- [ ] The report contains a completed coverage matrix and at least 8 fresh
+      candidate hypotheses across >= 5 subsystems (>= 3 outside previous
+      reports) with commands and outcomes; new code since the previous audited
+      tag (including v32.0.8 metrics and v32.0.6 `run.sh`) was inspected.
+- [ ] New findings are separated from regressions of earlier fixes.
 - [ ] No Blocker/High open, including a practical double spend through an
       unverified prefix / lazy-verification window.
 - [ ] `check_project` (CP2K) green on the release commit; `attack_suite` green;
@@ -464,4 +525,7 @@ held, what was not checked and why, release checklist and three first fixes.
 
 Be direct and evidence-driven. Do not report style preferences as risks. Do not
 attack third-party hosts. Do not include secrets or private keys in the report.
-If something could not be checked, say so explicitly rather than guessing.
+If something could not be checked, say so explicitly rather than guessing. Do
+not pad the report with a deeper retelling of earlier audits: a short,
+evidence-backed sweep of a new attack surface is worth more than pages about an
+already-fixed parameter.
