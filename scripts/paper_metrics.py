@@ -136,6 +136,9 @@ def _created_ts(value):
         return None
 
 
+MAX_HEADER_BYTES = 1024 * 1024   # a hostile block header cannot exhaust RAM
+
+
 def chain_blocks(results_dir):
     """Headers of every block of every system chain, ordered by seq per system."""
     out = []
@@ -145,9 +148,17 @@ def chain_blocks(results_dir):
         for path in sorted(glob.glob(os.path.join(blocks_dir, "*.zip"))):
             try:
                 with zipfile.ZipFile(path) as z:
-                    header = json.loads(z.read("header.json"))
+                    info = z.getinfo("header.json")
+                    if info.file_size > MAX_HEADER_BYTES:
+                        continue
+                    with z.open("header.json") as member:
+                        raw = member.read(MAX_HEADER_BYTES + 1)
+                    if len(raw) > MAX_HEADER_BYTES:
+                        continue
+                    header = json.loads(raw)
             except (OSError, KeyError, ValueError, TypeError,
-                    AttributeError, OverflowError):
+                    AttributeError, OverflowError, EOFError,
+                    zipfile.BadZipFile, RuntimeError, NotImplementedError):
                 continue
             if not isinstance(header, dict):
                 continue

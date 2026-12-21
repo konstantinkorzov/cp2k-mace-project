@@ -59,10 +59,10 @@ verdict.
 
 - Repository: `/home/papa/cp2k-mace-project-zerotrust` (git); verify the branch,
   HEAD and whether the tree is clean. If it is not clean, say what you audited.
-  Snapshot (2026-12-21): branch `v30.1`, latest signed tag `v32.0.10`
-  (`186c6c7 fix(wallet): query masters concurrently so wallet info fits the
-  panel timeout`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
-  one or more untagged commits ahead of `v32.0.10` (fixes to the 2026-12-21
+  Snapshot (2026-12-21): branch `v30.1`, latest signed tag `v32.0.11`
+  (`a36ec17 docs(whitepaper): shorten abstracts and keep details in the
+  introduction`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
+  one or more untagged commits ahead of `v32.0.11` (fixes to the 2026-12-21
   audit); verify the real HEAD and record untagged HEAD as an open release item.
   Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
   `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
@@ -84,7 +84,7 @@ verdict.
     `update_remote.sh` saves/restores all roles; concurrent hello in
     `dedupe_masters`; ruff clean. Verify fixes and look for bypasses.
   - `v32.0.8` (`7daab2f`): append-only NDJSON metrics (`src/dftnet/core/metrics.py`,
-    `scripts/paper_metrics.py`, `test/test_metrics.py` 26 checks) written to
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 27 checks) written to
     `<output_dir>/metrics.jsonl` (master chain directory only; worker SCF timings
     come from `results/scf_stats.jsonl`); check failure isolation, thread/process
     concurrency, file growth/rotation, path handling, absence of secrets and
@@ -210,7 +210,7 @@ verdict.
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
-  `test_metrics` 26;
+  `test_metrics` 27;
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
   `test_update_settings` 19; `test_genesis` 22;

@@ -5,10 +5,10 @@
 
 > Copy this file into the auditor as is. The report must be in Russian.
 
-> **Snapshot (2026-12-21):** branch `v30.1`, latest signed tag `v32.0.10`
-> (`186c6c7 fix(wallet): query masters concurrently so wallet info fits the
-> panel timeout`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
-> one or more untagged commits ahead of `v32.0.10` (fixes to the 2026-12-21
+> **Snapshot (2026-12-21):** branch `v30.1`, latest signed tag `v32.0.11`
+> (`a36ec17 docs(whitepaper): shorten abstracts and keep details in the
+> introduction`); `v32.0.8` is the metrics feature commit (`7daab2f`). HEAD may be
+> one or more untagged commits ahead of `v32.0.11` (fixes to the 2026-12-21
 > audit); verify the real HEAD and record untagged HEAD as an open release
 > item. Fork `v32` (2026-12-20): genesis (`GENESIS_NONCE = 2083236895`,
 > `GENESIS_TIME = 2026-12-20T00:00:00Z`), `PROTOCOL_VERSION = "v32"`,
@@ -23,7 +23,7 @@
 > `f6f622f` (the 10-step `no_convergence` worker guard is **not** in current
 > code); `v32.0.6` cross-distribution Docker installation in `run.sh`;
 > `v32.0.5` documentation/whitepaper rewrite; `v32.0.4` worker dedupe of master
-> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.10` are
+> URL aliases and stale-base drop after reorg. Signed tags up to `v32.0.11` are
 > published; verify the tag on HEAD and record an open release item if none.
 > Verify the real HEAD (`git log -1`), the tree state and the numbers yourself;
 > this brief is not evidence.
@@ -579,7 +579,7 @@ round-5 regressions).
   `<output_dir>/metrics.jsonl` (the master chain directory only; the worker's
   SCF timings come from `results/scf_stats.jsonl`);
   `scripts/paper_metrics.py` aggregates `scf_stats.jsonl`, `metrics.jsonl`,
-  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 26
+  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 27
   checks. Already fixed in v32.0.9: field/line bounds, 32 MiB rotation and
   untrusted `template_hash`/`n_atoms` validation; verify the fixes and look for
   bypasses, not only the old repro. Audit: the writer never raises or blocks a request/block; locking in a
@@ -637,7 +637,7 @@ round-5 regressions).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (26), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (27), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
   `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),

@@ -247,6 +247,12 @@ def main():
                            "cp2k_params": {}})):
             with zipfile.ZipFile(os.path.join(blocks_dir, name), "w") as z:
                 z.writestr("header.json", json.dumps(header))
+        with open(os.path.join(blocks_dir, "4.zip"), "wb") as f:
+            f.write(b"not a zip at all")
+        with zipfile.ZipFile(os.path.join(blocks_dir, "5.zip"), "w") as z:
+            big_pad = "x" * (paper_metrics.MAX_HEADER_BYTES + 100)
+            z.writestr("header.json",
+                       '{"seq":5,"n_atoms":2,"pad":"' + big_pad + '"}')
         data_bad = paper_metrics.summarize(bad)
         check("aggregator survives huge ints and NaN",
               data_bad["worker"]["runs"] == 3
@@ -255,6 +261,9 @@ def main():
               and data_bad["verify_accept"]["elapsed_sec"]["count"] == 0,
               str(data_bad["worker"]["elapsed_sec"]))
         check("chain headers with bad seq/created_at/n_atoms are skipped safely",
+              data_bad["chain"]["blocks"] == 1,
+              str(data_bad["chain"]))
+        check("bad zip and oversized header.json are skipped safely",
               data_bad["chain"]["blocks"] == 1,
               str(data_bad["chain"]))
         json_out = os.path.join(tmp, "bad.json")

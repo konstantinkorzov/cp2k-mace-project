@@ -191,11 +191,16 @@ def _mempool(masters: list[str] | None, element: str | None = None,
             r = requests.get(url + "/tx/mempool?full=1", timeout=3)
             if r.status_code != 200:
                 return [], []
-            data = r.json() or {}
+            data = r.json()
+            if not isinstance(data, dict):
+                return [], []
             bodies = data.get("txs")
             if isinstance(bodies, list):
                 return bodies, []
-            return [], list(data.get("txids") or [])
+            txids = data.get("txids")
+            if not isinstance(txids, list):
+                return [], []
+            return [], [t for t in txids if isinstance(t, str) and t]
         except Exception:  # noqa: BLE001
             return [], []
 
@@ -213,10 +218,35 @@ def _mempool(masters: list[str] | None, element: str | None = None,
                                           deadline=deadline)
             budget -= used
         for tx in bodies:
-            tid = tx.get("txid") or chain.txid_of(tx)
-            out[tid] = tx
+            clean = _clean_mempool_tx(tx)
+            if clean is not None:
+                tid, body = clean
+                out[tid] = body
     _save_cache(cache_path, cache)
     return out
+
+
+def _clean_mempool_tx(tx) -> tuple[str, dict] | None:
+    """Validate one hostile/foreign mempool body before it reaches the UI."""
+    if not isinstance(tx, dict):
+        return None
+    inputs = tx.get("inputs")
+    outputs = tx.get("outputs")
+    if not isinstance(inputs, list) or not isinstance(outputs, list):
+        return None
+    if not all(isinstance(i, dict) for i in inputs):
+        return None
+    if not all(isinstance(o, dict) for o in outputs):
+        return None
+    tid = tx.get("txid")
+    if not isinstance(tid, str) or not tid:
+        try:
+            tid = chain.txid_of(tx)
+        except Exception:  # noqa: BLE001 - malformed body has no identity
+            return None
+    if not isinstance(tid, str) or not tid:
+        return None
+    return tid, tx
 
 
 def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
@@ -224,29 +254,41 @@ def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
     """Unconfirmed transactions touching wallet addresses."""
     rows = []
     for tid, tx in txs.items():
-        received = sum(int(o.get("value") or 0)
-                       for o in tx.get("outputs", [])
-                       if chain.output_owners(o) & addresses)
-        sent = 0.0
-        total_in = 0.0
-        for i in tx.get("inputs", []):
-            if i.get("coinbase"):
+        try:
+            if not isinstance(tid, str) or not isinstance(tx, dict):
                 continue
-            key = (i.get("txid"), int(i.get("vout", -1)))
-            ref = index.get(key)
-            if ref is not None and ref.value:
-                total_in += ref.value
-            if ref is not None and ref.value and (ref.owners & addresses):
-                sent += ref.value
-        if not received and not sent:
+            outputs = tx.get("outputs")
+            inputs = tx.get("inputs")
+            if not isinstance(outputs, list) or not isinstance(inputs, list):
+                continue
+            received = sum(int(o.get("value") or 0)
+                           for o in outputs
+                           if isinstance(o, dict)
+                           and chain.output_owners(o) & addresses)
+            sent = 0.0
+            total_in = 0.0
+            for i in inputs:
+                if not isinstance(i, dict) or i.get("coinbase"):
+                    continue
+                key = (i.get("txid"), int(i.get("vout", -1)))
+                ref = index.get(key)
+                if ref is not None and ref.value:
+                    total_in += ref.value
+                if ref is not None and ref.value and (ref.owners & addresses):
+                    sent += ref.value
+            if not received and not sent:
+                continue
+            total_out = sum(int(o.get("value") or 0) for o in outputs
+                            if isinstance(o, dict))
+            rows.append({
+                "block": None, "type": tx.get("type"), "txid": tid,
+                "received": int(received), "sent": int(sent),
+                "fee": int(max(0, total_in - total_out)),
+                "confirmations": 0, "mempool": True,
+            })
+        except (TypeError, ValueError, AttributeError, OverflowError):
+            # One malformed mempool row must not break the whole wallet view.
             continue
-        total_out = sum(int(o.get("value") or 0) for o in tx.get("outputs", []))
-        rows.append({
-            "block": None, "type": tx.get("type"), "txid": tid,
-            "received": int(received), "sent": int(sent),
-            "fee": int(max(0, total_in - total_out)),
-            "confirmations": 0, "mempool": True,
-        })
     rows.sort(key=lambda r: r["txid"])
     return rows
 
@@ -286,10 +328,16 @@ def locked_utxos(masters: list[str] | None,
     locked = set()
     identity = chain.forkid(element_dir) if element_dir else None
     for tx in _mempool(masters, element, identity, cache_path).values():
-        for i in tx.get("inputs", []):
-            if i.get("coinbase"):
+        try:
+            inputs = tx.get("inputs") if isinstance(tx, dict) else None
+            if not isinstance(inputs, list):
                 continue
-            locked.add((i.get("txid"), int(i.get("vout", -1))))
+            for i in inputs:
+                if not isinstance(i, dict) or i.get("coinbase"):
+                    continue
+                locked.add((i.get("txid"), int(i.get("vout", -1))))
+        except (TypeError, ValueError, AttributeError, OverflowError):
+            continue
     return locked
 
 

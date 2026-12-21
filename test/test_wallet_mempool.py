@@ -135,6 +135,44 @@ def test_remote_bodies_parallel():
         remote.requests.get = saved
 
 
+def test_hostile_mempool():
+    """A hostile/broken master mempool answer must not crash the wallet view."""
+    print("\n--- hostile mempool responses are ignored ---")
+    saved = remote.requests.get
+    try:
+        def fake_get(url, timeout=None, **_kw):
+            if url.endswith("/tx/mempool?full=1"):
+                return _Resp(200, {"txs": "not-a-list", "txids": {"x": 1}})
+            return _Resp(404, {})
+
+        remote.requests.get = fake_get
+        got = remote._mempool(["http://evil:8000"], "Cu", None)
+        check("non-dict/non-list mempool payload is ignored", got == {}, got)
+
+        def fake_bad_tx(url, timeout=None, **_kw):
+            if url.endswith("/tx/mempool?full=1"):
+                return _Resp(200, {"txs": [
+                    None,
+                    {"txid": ["not", "hashable"], "inputs": "bad",
+                     "outputs": {"x": 1}},
+                    {"txid": {"a": 1}, "inputs": [None], "outputs": [None]},
+                ]})
+            return _Resp(404, {})
+
+        remote.requests.get = fake_bad_tx
+        got2 = remote._mempool(["http://evil:8000"], "Cu", None)
+        check("malformed mempool transactions are dropped", got2 == {}, got2)
+    finally:
+        remote.requests.get = saved
+    bad = {"t": {"inputs": "bad", "outputs": [None]}}
+    try:
+        rows = remote._mempool_rows(bad, {}, set())
+        rows_ok = rows == []
+    except Exception as e:  # noqa: BLE001
+        rows_ok, rows = False, repr(e)
+    check("_mempool_rows tolerates malformed rows", rows_ok, rows)
+
+
 def main():
     relax()
     tmp = tempfile.mkdtemp(prefix="wallet_mempool_")
@@ -189,6 +227,7 @@ def main():
 
     test_remote_mempool()
     test_remote_bodies_parallel()
+    test_hostile_mempool()
 
     print()
     print("=" * 60)
