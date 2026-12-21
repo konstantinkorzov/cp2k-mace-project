@@ -27,6 +27,7 @@ from ..protocol.block import validate_header
 from ..protocol.hashing import dft_sha256, tx_root_of, txid_of
 from . import acceptance, frames
 from . import blocks as block_assembly
+from . import memory as memory_mod
 
 
 @dataclass(frozen=True)
@@ -424,6 +425,10 @@ class PeerBlockWiring:
             once, so its blocks must not be charged again (`charge=False`).
         budget_error: `(seq, peer)` - the exception raised when the budget is out.
         timeout_sec: hard cap on one recomputation.
+        memory_probe: zero-argument callable returning free RAM bytes (None -
+            the system probe `memory.available_bytes`): a node without the
+            headroom for the run raises `verify_busy` instead of starting a
+            CP2K the kernel would kill.
     """
 
     cfg: dict
@@ -440,17 +445,29 @@ class PeerBlockWiring:
     budget_error: Callable[..., BaseException]
     timeout_sec: float
     dft_status: Any = None
+    memory_probe: Callable[[], int | None] | None = None
 
     def peer_run(self, peer: str, seq: int, coords, raw_wfn: str,
                  run_cfg: dict, *, charge: bool = True) -> dict:
-        """One CP2K recomputation of a peer block: shared slot, then the budget.
+        """One CP2K recomputation of a peer block: slot, memory, budget, run.
 
-        The same slot as worker acceptance: two 6.5 GB runs at once kill the node
-        (audits 10/19). Inside the slot the budget is checked, so a peer cannot
-        bypass the node-wide limit; charge=False is a block of a branch whose
-        budget was already paid in one go.
+        The same slot as worker acceptance: two multi-GB runs at once kill the
+        node (audits 10/19). Inside the slot the free memory is checked before
+        the budget is charged: the node's own worker CP2K shares the same RAM,
+        and a run without headroom is answered busy (raise `verify_busy`) so
+        the caller retries soon and the peer is not blamed (live 2026-12-21).
+        `charge=False` is a block of a branch whose budget was already paid in
+        one go.
         """
         with self.slot():
+            n_atoms = len(coords) if coords is not None else 0
+            mem_ok, mem_need, mem_free = memory_mod.fits(
+                n_atoms, run_cfg.get("cutoff"), self.memory_probe)
+            if not mem_ok:
+                raise self.verify_busy(
+                    f"not enough free memory to verify block {seq}: "
+                    f"{max(0, int(mem_free or 0)) // (1024 * 1024)} MB free, "
+                    f"{int(mem_need) // (1024 * 1024)} MB needed")
             if charge and self.budget_ok is not None and not self.budget_ok(peer):
                 raise self.budget_error(seq, peer)
             return self.cp2k_run(

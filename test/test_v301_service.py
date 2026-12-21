@@ -6,6 +6,7 @@ Offline: the verifier and the block writer are injected, no CP2K and no HTTP.
 Run: python3 test/test_v301_service.py
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -317,6 +318,139 @@ def offer_limit_tests():
           out.get("status") == "rejected" and svc.reservations() == {}, out)
 
 
+def admission_tests():
+    """Memory admission and the quota refund of a local system failure."""
+    from dftnet.master import memory as memory_mod
+    from dftnet.master import peer_blocks
+    from dftnet.master import quotas
+
+    print("--- memory admission and quota refund ---")
+    need = memory_mod.needed_bytes(4, 600)
+    check("a 4-atom 600 Ry verification needs several GB",
+          need > 3 * memory_mod.GiB, need)
+    ok_high, _n, _f = memory_mod.fits(4, 600, lambda: 16 * memory_mod.GiB)
+    ok_low, _n, _f = memory_mod.fits(4, 600, lambda: need // 2)
+    ok_unknown, _n, _f = memory_mod.fits(4, 600, lambda: None)
+    check("enough free RAM admits the run, too little refuses it",
+          ok_high and not ok_low)
+    check("an unknown memory probe admits instead of blocking", ok_unknown)
+    check("a higher cutoff needs more memory",
+          memory_mod.needed_bytes(4, 800) > need)
+
+    lim = quotas.Limits(verify_hour=1, ready_hour=1, total_hour=1,
+                        per_ip_hour=1, new_ready=1, new_verify=1,
+                        new_total=1, new_ip=1)
+    q = quotas.QuotaState()
+    reg = {"w1": {"ip": "10.0.0.7"}}
+
+    def hist(_worker):
+        return False
+
+    t0 = 1000.0
+    first = quotas.allow_for(q, "w1", "ready", registered_workers=reg,
+                             history=hist, limits=lim, now=t0)
+    blocked = quotas.allow_for(q, "w1", "ready", registered_workers=reg,
+                               history=hist, limits=lim, now=t0 + 1)
+    back = quotas.refund_for(q, "w1", "ready", registered_workers=reg,
+                             history=hist, since=t0 - 1, until=t0 + 1)
+    again = quotas.allow_for(q, "w1", "ready", registered_workers=reg,
+                             history=hist, limits=lim, now=t0 + 2)
+    check("a charged attempt is refunded (worker, IP, node, new-key pools)",
+          first and not blocked and back and again,
+          (first, blocked, back, again))
+    check("a refund outside the charge window does nothing",
+          not quotas.refund_for(q, "w1", "ready", registered_workers=reg,
+                                history=hist, since=t0 - 10, until=t0 - 9))
+
+    # A local CP2K failure (OOM/SIGKILL) inside verify_state_payload.
+    tmp = tempfile.mkdtemp(prefix="v301_admit_")
+    try:
+        out_dir = os.path.join(tmp, "Cu")
+        os.makedirs(os.path.join(out_dir, "incoming"), exist_ok=True)
+        wfn = os.path.join(tmp, "state.wfn")
+        with open(wfn, "wb") as f:
+            f.write(b"state")
+        cfg = {"output_dir": out_dir, "element": "Cu", "scf_solver": "OT",
+               "composition": {"Cu": 1}, "formula_size": 1}
+        payload = {"geometry": [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+                   "species": ["Cu", "Cu"], "state_sha256": "ab" * 32,
+                   "worker_id": "w1"}
+        saved = (ver.cp2k_runner.verify_state_from_wfn,
+                 ver.cp2k_runner.parse_wfn_header,
+                 ver.acceptance.state_file,
+                 ver.chain_mod.sha256_file)
+        calls = {"quota": 0, "refund": []}
+        ver.NAO_TOTAL.clear()
+        try:
+            ver.cp2k_runner.parse_wfn_header = lambda path: {
+                "ok": True, "nao": 50, "size": 5}
+            ver.acceptance.state_file = lambda raw, incoming, **kw: (wfn, None)
+            ver.chain_mod.sha256_file = lambda path: "ab" * 32
+            ver.cp2k_runner.verify_state_from_wfn = lambda *a, **k: {
+                "ok": False, "system": True,
+                "reason": "CP2K exited with code -9 before SCF convergence"}
+            ctx = ver.VerificationContext(
+                tr=lambda s: s, trf=lambda s, **kw: s,
+                inline_max_bytes=1024, tol_energy_ev=0.02,
+                quota_ok=lambda w, k: (calls.__setitem__(
+                    "quota", calls["quota"] + 1) or True),
+                quota_refund=lambda w, k, since, until: calls["refund"].append(
+                    (w, k, since <= until)),
+                memory_probe=lambda: 64 * memory_mod.GiB)
+            v = ver.verify_state_payload(
+                cfg, {"struct_id": "t1", "n_atoms": 2}, payload, None,
+                "ready", ctx=ctx)
+        finally:
+            (ver.cp2k_runner.verify_state_from_wfn,
+             ver.cp2k_runner.parse_wfn_header,
+             ver.acceptance.state_file,
+             ver.chain_mod.sha256_file) = saved
+            ver.NAO_TOTAL.clear()
+        check("an OOM-killed verification is busy, not a rejection",
+              v.get("valid") is False and v.get("busy") is True, v)
+        check("a system failure returns the charged acceptance token",
+              calls["quota"] == 1
+              and calls["refund"] == [("w1", "ready", True)], calls)
+
+        calls["quota"] = 0
+        calls["refund"] = []
+        ctx_low = ver.VerificationContext(
+            tr=lambda s: s, trf=lambda s, **kw: s,
+            inline_max_bytes=1024, tol_energy_ev=0.02,
+            quota_ok=lambda w, k: (calls.__setitem__(
+                "quota", calls["quota"] + 1) or True),
+            quota_refund=lambda *a: calls["refund"].append(a),
+            memory_probe=lambda: 1 * memory_mod.GiB)
+        v_low = ver.verify_state_payload(
+            cfg, {"struct_id": "t2", "n_atoms": 2}, payload, None,
+            "ready", ctx=ctx_low)
+        check("no memory headroom answers busy before the quota is charged",
+              v_low.get("busy") is True and calls["quota"] == 0
+              and calls["refund"] == [], (v_low, calls))
+
+        print("--- peer verification memory admission ---")
+        called = []
+        wiring = peer_blocks.PeerBlockWiring(
+            cfg={}, chain_lock=None, bad_peer=lambda *a: None,
+            fetch_blob=lambda *a: None, blobs=None, verify_busy=ver.Busy,
+            tol_prop={}, tol_force_ev_ang=0.02,
+            slot=contextlib.nullcontext,
+            cp2k_run=lambda *a, **k: called.append(1),
+            budget_ok=None, budget_error=lambda *a: RuntimeError("budget"),
+            timeout_sec=60, memory_probe=lambda: 1 * memory_mod.GiB)
+        raised = None
+        try:
+            wiring.peer_run("http://p", 77,
+                            [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]],
+                            "wfn", {"cutoff": 600})
+        except ver.Busy as busy:
+            raised = busy
+        check("a peer block is not recomputed without memory headroom",
+              raised is not None and not called, (raised, called))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="v301_service_")
     try:
@@ -334,6 +468,7 @@ def main():
         ttl_tests()
         lock_tests()
         pending_tests()
+        admission_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

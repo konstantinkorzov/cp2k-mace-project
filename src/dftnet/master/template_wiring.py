@@ -41,7 +41,8 @@ def install(cfg: dict, chain, state, quota, slots, blobs, drain_mempool,
     verify_ctx = verification.VerificationContext(
         tr=tr, trf=trf, inline_max_bytes=inline_max_bytes,
         tol_energy_ev=tol_energy_ev, quota_ok=quota.ok,
-        quota_reason=quota.reason_text)
+        quota_reason=quota.reason_text,
+        quota_refund=getattr(quota, "refund", None))
 
     def verify(result: dict) -> dict:
         """CP2K check of a submitted template result (the master's own run)."""

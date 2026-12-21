@@ -108,7 +108,7 @@
           "max_registered_workers": "How many workers the master keeps in memory. Raise it for a cluster (e.g. 1000+): each worker is a record with a key and sessions.",
           "max_workers_per_address": "How many workers one wallet may run on this master. Each worker is a separate process with its own node key; they all pay to the same address. 0 - no per-wallet cap (the node limit max_registered_workers still applies).",
           "reg_limit_per_ip": "Registration requests (challenge+register) per minute from one IP. Behind NAT all cluster nodes share one IP - raise it on a cluster.",
-          "verify_max_concurrent": "How many CP2K verifications run at once. 0 - auto: min(cores/8, RAM_GB/7). One verification at n=2 takes ~6.5 GB.",
+          "verify_max_concurrent": "How many CP2K verifications run at once. 0 - auto: min(cores/8, RAM_GB/7). A verification run takes 3-5 GB at the 600 Ry grid (4-10 atoms); a run starts only when free RAM covers it, otherwise the master answers 503 busy.",
           "verify_quota_per_hour": "Hourly quota of normal acceptances per worker (own tasks). Each acceptance is a CP2K run on the master.",
           "ready_quota_per_hour": "Hourly quota of ready acceptances per worker (frames computed for another master).",
           "ready_quota_total_per_hour": "Hourly acceptance budget of the whole node (both paths) - the main CPU limiter. Raise it together with the hardware.",

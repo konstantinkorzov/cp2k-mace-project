@@ -113,6 +113,45 @@ class QuotaState:
             self._remember(key, hits, ip, ip_hits, total, new_total, new_ip, now)
             return True
 
+    def refund(self, worker_id: str, kind: str, *, trusted: bool, ip: str,
+               since: float, until: float) -> bool:
+        """Return the attempt charged in [since, until] (a system failure).
+
+        `allow` charged the worker window, the IP window, the node total and
+        (for a new key) the Sybil pools with the same timestamp; one entry in
+        that interval is removed from each of them. Used when the master's
+        own CP2K dies (OOM/SIGKILL, timeout): that is not a verdict on the
+        block, so the worker must not lose its hourly token for it. Returns
+        True when the worker's token was found and returned.
+        """
+        key = f"{kind}:{worker_id}"
+        ip = str(ip or "")
+        with self._lock:
+            def _drop(entries: list[float]) -> bool:
+                for i, t in enumerate(entries):
+                    if since <= t <= until:
+                        entries.pop(i)
+                        return True
+                return False
+
+            hits = self._hits.get(key, [])
+            if not _drop(hits):
+                return False
+            total = self._total
+            _drop(total)
+            ip_hits = self._ip_hits.get(ip, []) if ip else []
+            if ip_hits:
+                _drop(ip_hits)
+            new_total = self._new_total
+            new_ip = self._new_ip.get(ip, []) if ip else []
+            if not trusted:
+                _drop(new_total)
+                if new_ip:
+                    _drop(new_ip)
+            self._remember(key, hits, ip, ip_hits, total, new_total, new_ip,
+                           time.time())
+            return True
+
     def _remember(self, key: str, hits: list[float], ip: str,
                   ip_hits: list[float], total: list[float],
                   new_total: list[float], new_ip: list[float],
@@ -185,6 +224,22 @@ def allow_for(quota: QuotaState, worker_id: str, kind: str, *,
     return quota.allow(wid, kind, trusted=bool(history(wid)), ip=ip,
                        limits=limits, now=now)
 
+
+def refund_for(quota: QuotaState, worker_id: str, kind: str, *,
+               registered_workers: dict, history, since: float,
+               until: float) -> bool:
+    """Undo one charged acceptance attempt (`QuotaState.refund` wired).
+
+    The address and the Sybil history predicate are resolved the same way
+    `allow_for` resolves them, so the refund touches exactly the windows the
+    charge did: worker, IP, node total and, for a new key, the Sybil pools.
+    """
+    wid = str(worker_id)
+    ip = str((registered_workers.get(wid) or {}).get("ip") or "")
+    return quota.refund(wid, kind, trusted=bool(history(wid)), ip=ip,
+                        since=since, until=until)
+
+
 def reason_text(limits: Limits, trf, lang: str | None = None) -> str:
     """The operator-facing reason for a refused acceptance, from live limits."""
     return trf(
@@ -218,6 +273,13 @@ class Bound:
         return allow_for(self.quota, worker_id, kind,
                          registered_workers=self.registered_workers,
                          history=self.history, limits=self.limits())
+
+    def refund(self, worker_id: str, kind: str, since: float,
+               until: float) -> bool:
+        """Return the acceptance token charged for a local system failure."""
+        return refund_for(self.quota, worker_id, kind,
+                          registered_workers=self.registered_workers,
+                          history=self.history, since=since, until=until)
 
     def reason_text(self, lang: str | None = None) -> str:
         """The text shown when `ok` refused the attempt."""

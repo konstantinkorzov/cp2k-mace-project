@@ -103,7 +103,7 @@ def cgroup_memory_bytes() -> int | None:
     """Container memory limit (cgroup v2, then v1), if set.
 
     /proc/meminfo in a container shows HOST RAM, so auto-concurrency on a node
-    with a 4 GB limit started N runs of 6.5 GB each and died on OOM
+    with a 4 GB limit started N runs of several GB each and died on OOM
     (audit 19, L-07).
     """
     for path in ("/sys/fs/cgroup/memory.max",
@@ -127,9 +127,12 @@ def cgroup_memory_bytes() -> int | None:
 def auto_concurrency() -> int:
     """How many CP2K checks to run at once when not set.
 
-    One check at n=2 takes ~6.5 GB RSS and a noticeable share of cores, so
-    "as many as fit into memory" is a bad heuristic: take the minimum of RAM
-    headroom (7 GB per run) and CPU (8 cores per run).
+    A verification run takes 3-5 GB RSS at the v32 600 Ry grid (4-10 atoms,
+    MEASUREMENTS section 20) and a noticeable share of cores, so "as many as
+    fit into memory" is a bad heuristic: take the minimum of RAM headroom
+    (7 GB per run) and CPU (8 cores per run). This only bounds the master's
+    own runs; the live free-RAM admission in `master.memory` also accounts
+    for the node's local worker CP2K before every run.
     """
     cores = os.cpu_count() or 1
     ram_gb = 0

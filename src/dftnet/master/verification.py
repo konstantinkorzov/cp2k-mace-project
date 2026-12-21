@@ -37,6 +37,7 @@ from ..core import reasons as rc
 from ..protocol import consensus, geometry
 from ..worker import cp2k as cp2k_runner
 from . import acceptance
+from . import memory as memory_mod
 from . import states as state_files
 
 # Expected nao per (element, n_atoms), learned from accepted states. A mismatch
@@ -63,6 +64,13 @@ class VerificationContext:
         tol_energy_ev: tolerance of the telemetry comparison (worker claim vs run).
         quota_ok: acceptance quota check `(worker_id, kind) -> bool`; None skips it.
         quota_reason: the sentence to show when the quota refuses.
+        quota_refund: `(worker_id, kind, since, until) -> bool` returns the
+            acceptance token charged for an attempt when the master's own
+            CP2K fails (OOM/SIGKILL, timeout) - that is not a verdict on the
+            block and must not cost the worker its hourly quota.
+        memory_probe: zero-argument callable returning free RAM bytes (None -
+            the system probe `memory.available_bytes`); a node without the
+            headroom for the run answers busy before the quota is charged.
     """
 
     tr: Callable
@@ -71,6 +79,8 @@ class VerificationContext:
     tol_energy_ev: float
     quota_ok: Optional[Callable] = None
     quota_reason: Optional[Callable] = None
+    quota_refund: Optional[Callable] = None
+    memory_probe: Optional[Callable] = None
 
     def __call__(self, cfg: dict, task: dict, payload: dict,
                  issued: dict | None = None,
@@ -149,6 +159,20 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
     run_cfg = dict(cfg)
     run_cfg["species"] = cfg_species
 
+    # Free RAM first: a verification next to the node's own worker CP2K went
+    # over the limit on 8 GB nodes and the kernel killed one of the two runs
+    # (live 2026-12-21). No headroom -> busy, before the quota is charged and
+    # before any state file is unpacked.
+    mem_ok, mem_need, mem_free = memory_mod.fits(
+        n_atoms, run_cfg.get("cutoff"), ctx.memory_probe)
+    if not mem_ok:
+        return {"valid": False, "busy": True,
+                "reason": trf("not enough free memory to verify: {free} MB "
+                              "free, {need} MB needed",
+                              free=max(0, int(mem_free or 0)) // (1024 * 1024),
+                              need=int(mem_need) // (1024 * 1024)),
+                "elapsed": time.perf_counter() - t0}
+
     max_bytes = consensus.max_state_bytes(n_atoms)
     workdir = tempfile.mkdtemp(prefix="wfn_recv_")
     try:
@@ -189,11 +213,14 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
 
         # The acceptance quota is charged HERE - after all cheap checks and before
         # the CP2K run: it used to burn on garbage geometry (audit 13, H-1).
+        charged = None
+        w_id = str(payload.get("worker_id") or "")
         if quota_kind and ctx.quota_ok is not None:
-            w_id = str(payload.get("worker_id") or "")
+            charge_from = time.time()
             if not ctx.quota_ok(w_id, quota_kind):
                 reason = ctx.quota_reason() if ctx.quota_reason else "quota"
                 return _fail(reason, quota=True, code=rc.QUOTA)
+            charged = (charge_from, time.time())
 
         t_cp2k = time.perf_counter()
         res = cp2k_runner.verify_state_from_wfn(
@@ -210,10 +237,27 @@ def verify_state_payload(cfg: dict, task: dict, payload: dict,
         if not res.get("ok"):
             restart = res.get("restart") or {}
             if res.get("system"):
-                # Local machine failure (OOM/timeout/CP2K missing): not a
-                # verdict on the block; the worker keeps it for another master.
-                code = rc.BLOCK_STATE
-            elif res.get("boundary_warning"):
+                # A local machine failure (OOM/SIGKILL, timeout, CP2K missing)
+                # is not a verdict on the block: the answer is busy (503) and
+                # the acceptance token charged above is returned. A foreign
+                # worker is a "new key" with 2/hour until its first accepted
+                # block here - two OOM kills used to burn the whole hour and
+                # its next honest attempt got QUOTA (live 2026-12-21).
+                verdict = _fail(
+                    res.get("reason") or tr("state not accepted"),
+                    code=rc.BLOCK_STATE,
+                    state={"submitted": head, "sysinfo": res.get("sysinfo"),
+                           "scf": res.get("scf"), "restart": res.get("restart")})
+                verdict["busy"] = True
+                if charged is not None and ctx.quota_refund is not None:
+                    try:
+                        ctx.quota_refund(w_id, quota_kind,
+                                         charged[0], charged[1])
+                    except Exception as e:  # noqa: BLE001 - keep the busy verdict
+                        _metric(False, rc.BLOCK_STATE,
+                                f"quota refund failed: {e}")
+                return verdict
+            if res.get("boundary_warning"):
                 code = rc.GEOMETRY_MISMATCH
             elif restart.get("warnings") or (
                     restart.get("configured") and not restart.get("read_ok")):
