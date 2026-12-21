@@ -249,8 +249,17 @@ def collect(root: str, name: str, password: str, confirmations: int,
     chain_dir, sync_report = _sync_view(root, element, element_dir, masters)
     if sync_report.get("ok"):
         tip = max(tip, int(sync_report.get("height") or 0))
-    mempool = _mempool(masters, element, chain.forkid(chain_dir),
-                       _mempool_cache(root))
+    # Mempool and master liveness are independent of each other: fetch them
+    # together so one unreachable master does not add its timeout twice to a
+    # panel call that has a command deadline (2026-12-21 wallet incident).
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        mempool_f = pool.submit(_mempool, masters, element,
+                                chain.forkid(chain_dir),
+                                _mempool_cache(root))
+        masters_f = pool.submit(_masters_info, masters, element)
+        mempool = mempool_f.result()
+        masters_report = masters_f.result()
     if mempool:
         index, index_warnings = _outputs_index(chain_dir)
         warnings.extend(index_warnings)
@@ -331,7 +340,7 @@ def collect(root: str, name: str, password: str, confirmations: int,
                 "transactions": txs,
             },
             "chains": list_chains(root)["chains"],
-            "masters": _masters_info(masters, element),
+            "masters": masters_report,
             "mempool_count": len(mempool),
             "sync": sync_report,
             "dft_finality": fin_info,

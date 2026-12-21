@@ -128,39 +128,61 @@ def _mempool(masters: list[str] | None, element: str | None = None,
     not enough: two chains of Cu have their own genesis and their own UTXO, so a
     master of another forkid is skipped as well (audit 6e0b05f, M-01).
     """
-    out = {}
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [str(u).rstrip("/") for u in (masters or []) if str(u).strip()]
+    if not urls:
+        return {}
     cache = _load_cache(cache_path)
-    budget = BODY_FETCH_MAX
-    for url in masters or []:
-        url = str(url).rstrip("/")
-        if not url:
-            continue
-        if element is not None or forkid is not None:
-            remote = _master_chain(url) or {}
+    # Phase 1: liveness/identity of every master in parallel. A dead master
+    # costs one 3 s timeout, not one per master and not an extra mempool
+    # timeout after it (the wallet panel has a 20 s command deadline).
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
+        identities = list(ex.map(_master_chain, urls))
+    live: list[str] = []
+    for url, remote in zip(urls, identities):
+        # An unanswered /chain/height does not prove the mempool endpoint is
+        # dead (old masters and test peers may omit it): keep the URL and let
+        # the short mempool request decide. A foreign element/forkid is skipped.
+        if remote is not None and (element is not None or forkid is not None):
             if element is not None and remote.get("element") not in (None, element):
                 continue
             remote_id = remote.get("forkid")
             if forkid is not None and remote_id and remote_id != forkid:
                 continue
+        live.append(url)
+
+    def _one(url: str):
         try:
             # full=1 gives the bodies in one reply to a LOOPBACK client (the
             # panel next to the master). A remote master answers with txids
             # only, and that is enough: the bodies are fetched by id below, so
             # the wallet does not need a master on ITS host.
-            r = requests.get(url + "/tx/mempool?full=1", timeout=5)
+            r = requests.get(url + "/tx/mempool?full=1", timeout=3)
             if r.status_code != 200:
-                continue
+                return [], []
             data = r.json() or {}
             bodies = data.get("txs")
-            if not isinstance(bodies, list):
-                bodies, used = _remote_bodies(url, data.get("txids") or [],
-                                              cache, budget)
-                budget -= used
-            for tx in bodies:
-                tid = tx.get("txid") or chain.txid_of(tx)
-                out[tid] = tx
+            if isinstance(bodies, list):
+                return bodies, []
+            return [], list(data.get("txids") or [])
         except Exception:  # noqa: BLE001
-            continue
+            return [], []
+
+    if live:
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(live)))) as ex:
+            fetched = list(ex.map(_one, live))
+    else:
+        fetched = []
+    out = {}
+    budget = BODY_FETCH_MAX
+    for url, (bodies, txids) in zip(live, fetched):
+        if not bodies and txids:
+            bodies, used = _remote_bodies(url, txids, cache, budget)
+            budget -= used
+        for tx in bodies:
+            tid = tx.get("txid") or chain.txid_of(tx)
+            out[tid] = tx
     _save_cache(cache_path, cache)
     return out
 
@@ -200,21 +222,26 @@ def _mempool_rows(txs: dict, index: dict[tuple[str, int], OutputRef],
 def _masters_info(masters: list[str] | None,
                   element: str | None = None) -> list[dict]:
     """Live masters of the selected chain (masters of other elements ignored)."""
-    out = []
-    for url in masters or []:
-        url = str(url).rstrip("/")
-        if not url:
-            continue
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [str(u).rstrip("/") for u in (masters or []) if str(u).strip()]
+    if not urls:
+        return []
+
+    def _one(url: str) -> dict:
         try:
             r = requests.get(url + "/chain/height", timeout=3)
             h = r.json() if r.status_code == 200 else None
             if element is not None and h and h.get("element") not in (None, element):
-                continue
-            out.append({"url": url, "ok": bool(h),
-                        "height": (h or {}).get("height")})
+                return {"skip": True}
+            return {"url": url, "ok": bool(h),
+                    "height": (h or {}).get("height")}
         except Exception:  # noqa: BLE001
-            out.append({"url": url, "ok": False, "height": None})
-    return out
+            return {"url": url, "ok": False, "height": None}
+
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
+        rows = list(ex.map(_one, urls))
+    return [row for row in rows if not row.get("skip")]
 
 
 

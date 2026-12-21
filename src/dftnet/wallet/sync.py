@@ -203,12 +203,16 @@ def ensure_view(root: str, system: str, masters, *,
     where = view_dir(root, system)
     os.makedirs(os.path.join(where, "blocks"), exist_ok=True)
 
+    from concurrent.futures import ThreadPoolExecutor
+
+    urls = [str(u).rstrip("/") for u in (masters or []) if str(u).strip()]
     targets = []
-    for url in masters or []:
-        info = _master_height(url, system)
-        if info:
-            targets.append((int(info["height"]), info.get("forkid"),
-                            str(url).rstrip("/")))
+    if urls:
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(urls)))) as ex:
+            infos = list(ex.map(lambda u: _master_height(u, system), urls))
+        for url, info in zip(urls, infos):
+            if info:
+                targets.append((int(info["height"]), info.get("forkid"), url))
     local = _blocks_in(local_dir) if local_dir and os.path.isdir(local_dir) else []
     local_by_seq = {int(b["seq"]): b for b in local}
     local_height = max(local_by_seq) if local_by_seq else 0
