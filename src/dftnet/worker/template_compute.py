@@ -240,23 +240,32 @@ class _StallWatch:
         elapsed = max(max(0.0, time.monotonic() - self._run_started),
                       self._total_step_time)
         projected = elapsed + left_steps
+        # Phase shares (and a patient rung's cap) only say when a fallback
+        # should ideally start. They must NEVER kill a run whose projected
+        # finish still fits the FULL deadline: live 2026-12-21 a Cu4 baseline
+        # with 7 steps left was cancelled at its 45% phase share (2430 s of
+        # 5400 s, projected 2567 s), throwing away 30 minutes of CP2K.
+        phase_cap = self._deadline
         if self._patient:
-            if self._patient_until is None:
-                limit = self._deadline
-            else:
+            if self._patient_until is not None:
                 cap = max(0.0, min(1.0, float(self._patient_until)))
-                limit = min(self._deadline, self._deadline * cap)
+                phase_cap = min(self._deadline, self._deadline * cap)
         else:
-            limit = min(self._deadline, self._phase_deadline)
+            phase_cap = min(self._deadline, self._phase_deadline)
         self._logger.info(
             f"SCF projection after {n} steps: conv {self._first_conv:.2e} -> "
             f"{conv:.2e}, ~{remaining:.0f} more steps, "
             f"estimated {projected:.0f} s of the "
-            f"{self._deadline:.0f} s deadline (phase {limit:.0f} s)")
-        if projected > limit:
+            f"{self._deadline:.0f} s deadline (phase {phase_cap:.0f} s)")
+        if phase_cap < projected <= self._deadline:
+            self._logger.info(
+                f"SCF projection is past its phase share ({phase_cap:.0f} s) "
+                f"but still fits the {self._deadline:.0f} s deadline - "
+                f"continuing")
+        if projected > self._deadline:
             self._logger.warning(
                 f"SCF is projected to miss the deadline ({projected:.0f} s > "
-                f"{limit:.0f} s: conv {conv:.2e} -> "
+                f"{self._deadline:.0f} s: conv {conv:.2e} -> "
                 f"{self._eps:.1e}, {remaining:.0f} more steps at "
                 f"{avg_step:.1f} s/step, {elapsed:.0f} s already spent) - "
                 f"cancelling the run")

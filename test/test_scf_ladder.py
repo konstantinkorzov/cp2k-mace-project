@@ -215,10 +215,11 @@ def main():
     class Quiet:
         def __init__(self):
             self.warns = []
+            self.infos = []
             self.phases = []
 
-        def info(self, *a, **k):
-            pass
+        def info(self, message="", *a, **k):
+            self.infos.append(str(message))
 
         def warning(self, message, *a, **k):
             self.warns.append(str(message))
@@ -250,9 +251,8 @@ def main():
     for i in range(1, 6):
         w5.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
         conv *= 0.8
-    check("a rung stops at its phase share before the full deadline",
-          ev5.is_set() and getattr(ev5, "reason", "") == "estimate",
-          quiet5.warns)
+    check("a rung past its phase share keeps running while it fits the deadline",
+          not ev5.is_set() and not quiet5.warns, quiet5.warns)
     # same trajectory with the full deadline is not cancelled (~890 < 1000)
     ev6 = threading.Event()
     quiet6 = Quiet()
@@ -294,9 +294,44 @@ def main():
     for i in range(1, 6):
         w8.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
         conv *= 0.8
-    check("a patient rung is stopped at its patient_until cap",
-          ev8.is_set() and getattr(ev8, "reason", "") == "estimate",
-          quiet8.warns)
+    check("a patient rung past patient_until keeps running while it fits the deadline",
+          not ev8.is_set() and not quiet8.warns, quiet8.warns)
+
+    # A run projected past the FULL deadline is still cancelled early, even
+    # when the phase share is long gone (the fallback needs the remaining time).
+    ev9 = threading.Event()
+    quiet9 = Quiet()
+    w9 = _StallWatch(quiet9, ev9, eps_scf=1e-6, deadline_sec=1000.0,
+                     estimate_steps=5)
+    w9._run_started = time.monotonic() - 950.0
+    w9.set_phase(0.5)
+    w9.reset()
+    conv = 0.1
+    for i in range(1, 6):
+        w9.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("a projection past the full deadline is cancelled",
+          ev9.is_set() and getattr(ev9, "reason", "") == "estimate"
+          and any("> 1000 s" in w for w in quiet9.warns), quiet9.warns)
+
+    # Regression for live 2026-12-21: Cu4 baseline, 25 steps, 1820 s spent,
+    # 72.8 s/step, conv 3.57e-02 -> 6.85e-05, projected ~2567 s of 5400 s,
+    # phase 45% = 2430 s. The run MUST continue (7 steps left).
+    ev10 = threading.Event()
+    quiet10 = Quiet()
+    w10 = _StallWatch(quiet10, ev10, eps_scf=1e-5, deadline_sec=5400.0,
+                      estimate_steps=5)
+    w10._run_started = time.monotonic() - 1820.0
+    w10.set_phase(0.45)
+    w10.reset()
+    conv = 3.57e-2
+    for i in range(1, 26):
+        w10.info(f"  | {i:4d}   {conv:.3e}    -191.96{i:05d}    -1.00e-05   72.8")
+        conv *= 0.7707
+    check("live Cu4: 7 steps left of 5400 s is NOT cancelled by the 2430 s phase",
+          not ev10.is_set() and not quiet10.warns
+          and any("still fits the 5400 s deadline" in m
+                  for m in quiet10.infos), (quiet10.warns, quiet10.infos[-3:]))
 
     print("--- structured failure statistics ---")
     tmp = tempfile.mkdtemp(prefix="scf-ladder-")

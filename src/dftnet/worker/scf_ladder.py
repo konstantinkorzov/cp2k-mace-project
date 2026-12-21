@@ -26,8 +26,13 @@ Every rung is element-agnostic and is tried inside the same template deadline:
   * consensus_polish- ... the consensus OT profile from the prepared WFN
                       (the final state must pass the consensus 3-step check).
 
-Each rung also has a cumulative `phase` share of the template deadline, so the
-baseline cannot consume the whole budget before the fallbacks get a chance.
+Each rung also carries a cumulative `phase` share of the template deadline
+(and a patient rung may carry `patient_until`). These are SOFT expectations
+shown in the projection log, not kill switches: a run is cancelled early only
+when its projected finish exceeds the FULL deadline. A rung that is past its
+phase share but still fits the deadline is allowed to finish - a live Cu4 run
+on 2026-12-21 was killed at 2430 s (45% phase) with 7 steps left and a 2567 s
+projection of 5400 s.
 
 A rung is skipped if the previous run left no WFN where it requires one, or if
 the remaining deadline is too short. Every attempt writes one JSON line to
