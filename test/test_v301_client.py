@@ -3,8 +3,9 @@
 
 compute/upload/submit are fakes; this covers the protocol, the promise that a
 finished result is not recomputed when a master is busy, unreachable or has
-lost the session, and the cross-master delivery: each master gets its own
-state upload, a kept result is uploaded again on the next cycle.
+lost the session, the cross-master delivery (each master gets its own state
+upload), the paced re-upload of a failed state and the kept upload cache
+of a master that already has the state.
 
 Run: python3 test/test_v301_client.py
 """
@@ -274,6 +275,47 @@ def run(tmp):
     check("a state that was not stored keeps the result",
           out.get("status") == "unreachable" and not h.submitted
           and len(client.outbox) == 1)
+
+    print("--- a failed state upload is paced, not hammered ---")
+    h = Harness(template, answer={"status": "queued"}, state_path=state)
+    tries = []
+
+    def refuse_upload(path):
+        tries.append(path)
+        return ""
+
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute, upload_state=refuse_upload,
+                            submit=h.submit)
+    out1 = client.run_once()
+    out2 = client.run_once()
+    check("a failed upload is not retried inside the master's window",
+          len(tries) == 1 and len(client.outbox) == 1
+          and not h.submitted and out1.get("kept") and out2.get("kept"),
+          (tries, out1, out2))
+    client._upload_wait.clear()
+    client.run_once()
+    check("after the upload retry window the upload is tried again",
+          len(tries) == 2, tries)
+
+    h = Harness(template, answer={"status": "rejected", "code": 1009,
+                                  "reason": "closed size"}, state_path=state)
+    client = h.client()
+    out1 = client.run_once()
+    out2 = client.run_once()
+    check("a non-final refusal keeps the uploaded state on the master",
+          out1.get("kept") and out2.get("kept")
+          and len(h.uploaded) == 1 and len(client.outbox) == 1,
+          (out1, out2, h.uploaded))
+
+    h = Harness(template, answer={"status": "rejected", "code": 4023,
+                                  "reason": "no state file"},
+                state_path=state)
+    client = h.client()
+    client.run_once()
+    client.run_once()
+    check("a master that lost the state gets a fresh upload",
+          len(h.uploaded) == 2 and len(client.outbox) == 1, h.uploaded)
 
     h = Harness(template, answer={"status": "auth", "reason": "session gone"},
                 state_path=state)

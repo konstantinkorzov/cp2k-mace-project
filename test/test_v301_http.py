@@ -131,6 +131,26 @@ def main():
           enc2.calls and enc2.calls[0][3] == th.SUBMIT_TIMEOUT_SEC
           and enc2.calls[0][3] > 60 and enc2.calls[1][3] == 7, enc2.calls)
 
+    class HintResp:
+        status_code = 429
+        text = '{"detail": "slow down"}'
+        headers = {"Retry-After": "12"}
+
+    class HintHttp:
+        def post(self, url, params=None, json=None, timeout=None):
+            return HintResp()
+
+    worker_client.CLIENT = HintHttp()
+    try:
+        live = th.http_post("http://m:8000/", timeout=7,
+                            params={"worker_id": "w1", "session": "s1"})
+        out = live("/get-template", {"worker_address": "dft1q"})
+    finally:
+        worker_client.CLIENT = old_client
+    check("http_post passes the Retry-After header as retry_after",
+          out.get("status") == "busy" and out.get("retry_after") == 12.0,
+          out)
+
     print("--- HTTP answers ---")
     check("a 200 object is the answer",
           th.answer_from_http(200, '{"status": "ok", "template": {}}')
@@ -156,6 +176,14 @@ def main():
     check("a 429 is busy (temporary), not a rejection",
           th.answer_from_http(429, '{"detail": "slow down"}')["status"]
           == "busy")
+    hinted = th.answer_from_http(429, '{"detail": "slow down"}',
+                                 retry_after="11")
+    check("a Retry-After header becomes the retry_after hint",
+          hinted.get("status") == "busy"
+          and hinted.get("retry_after") == 11.0, hinted)
+    check("a non-numeric Retry-After is ignored",
+          "retry_after" not in th.answer_from_http(
+              429, '{}', retry_after="later"))
 
     print("--- the streamed state upload ---")
     from dftnet.worker import client as client_mod

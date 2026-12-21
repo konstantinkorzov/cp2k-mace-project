@@ -27,10 +27,11 @@ class SecureError(RuntimeError):
 
 
 class SecureResponse:
-    def __init__(self, status: int, body: bytes):
+    def __init__(self, status: int, body: bytes, headers: dict | None = None):
         self.status_code = status
         self.content = body
-        self.headers: dict[str, str] = {}
+        self.headers: dict[str, str] = {
+            str(k): str(v) for k, v in (headers or {}).items()}
 
     @property
     def text(self) -> str:
@@ -137,7 +138,9 @@ class SecureClient:
             # reloaded trust store. Without it a running worker kept sealing to
             # the old key long after the pin had been re-pinned.
             self.clear_peer_cache(base)
-            return SecureResponse(r.status_code, r.content)
+            return SecureResponse(
+                r.status_code, r.content,
+                headers=dict(getattr(r, "headers", None) or {}))
         return self._open(base, r.json(), path, env.get("ts"))
 
     def _open(self, base: str, env: dict, path: str, ts) -> SecureResponse:
@@ -188,4 +191,6 @@ class SecureClient:
             data=fileobj, timeout=timeout,
             headers={"Content-Type": "application/octet-stream"},
             allow_redirects=False)
-        return SecureResponse(r.status_code, r.content)
+        return SecureResponse(
+            r.status_code, r.content,
+            headers=dict(getattr(r, "headers", None) or {}))

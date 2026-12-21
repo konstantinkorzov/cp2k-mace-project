@@ -119,12 +119,26 @@ class TemplateRunner:
             self.on_auth(str(answer.get("master") or ""))
         return answer
 
+    def _retry_hint(self, answer: dict) -> float:
+        """The master's Retry-After hint in seconds (0 when it gave none)."""
+        raw = answer.get("retry_after")
+        if raw is None:
+            return 0.0
+        try:
+            return max(0.0, min(float(raw), BACKOFF_MAX_SEC))
+        except (TypeError, ValueError):
+            return 0.0
+
     def run(self, *, cycles: int | None = None, sleep=time.sleep) -> list:
         """Run `cycles` steps (None - for ever), backing off while nobody takes.
 
-        The backoff is reset by any answer that is not busy/unreachable, so a
-        master that is merely syncing costs a few seconds, not the maximum.
-        An auth answer is answered by a re-registration, not by a long wait.
+        Waiting is what the masters' answers ask for: a settled result
+        (queued/duplicate) continues at once; busy/unreachable/error and a
+        KEPT result (the outbox still holds it - even after a non-final
+        refusal) back off exponentially, never below the master's own
+        Retry-After hint. An auth answer is answered by a re-registration,
+        not by a long wait. A refused offer or a dropped result is one
+        minimum pause, so a rejecting master is not polled in a tight loop.
         """
         answers: list = []
         delay = BACKOFF_MIN_SEC
@@ -137,10 +151,16 @@ class TemplateRunner:
                 answer = {"status": "error",
                           "reason": f"{type(e).__name__}: {e}"}
             answers.append(answer)
-            if (answer.get("status") in BUSY_OR_UNREACHABLE
-                    or answer.get("status") == "error"):
-                sleep(delay)
+            status = answer.get("status")
+            if status in ("queued", "duplicate", "auth"):
+                delay = BACKOFF_MIN_SEC
+                continue
+            hint = self._retry_hint(answer)
+            if (status in BUSY_OR_UNREACHABLE or status == "error"
+                    or answer.get("kept")):
+                sleep(max(delay, hint))
                 delay = min(BACKOFF_MAX_SEC, delay * 2)
             else:
+                sleep(max(BACKOFF_MIN_SEC, hint))
                 delay = BACKOFF_MIN_SEC
         return answers

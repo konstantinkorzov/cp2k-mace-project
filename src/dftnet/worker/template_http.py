@@ -15,14 +15,29 @@ RESULT_FIELDS = ("template", "geometry", "species", "state_sha256",
                  "energy_ev", "forces_ev_ang", "e_isolated_atom")
 
 
-def answer_from_http(status_code: int, text: str) -> dict:
+def _retry_after_seconds(value) -> float | None:
+    """A Retry-After header as seconds (None when absent or not a number)."""
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if seconds != seconds or seconds < 0:
+        return None
+    return min(seconds, 3600.0)
+
+
+def answer_from_http(status_code: int, text: str, retry_after=None) -> dict:
     """Map one master answer to the client's vocabulary.
 
     200 + object: the answer as is. 503: busy (the client keeps the result and
     tries the next master). 401/403: auth - the session is gone (a master
     restart), so the client keeps the result and registers again. Anything
     else: rejected, with the route's detail (a dict with reason/code, or a
-    sentence) when there is one.
+    sentence) when there is one. A 429/503 with a Retry-After header carries
+    the master's wait as `retry_after` seconds: the runner honours it instead
+    of asking again inside the rate window.
     """
     try:
         parsed = json.loads(text or "")
@@ -38,8 +53,12 @@ def answer_from_http(status_code: int, text: str) -> dict:
     if status_code in (429, 503):
         # 429 is this node's rate limit, 503 its busy verifier: both are
         # temporary and another master may take the result now.
-        return {"status": "busy", "code": int(status_code),
-                "reason": "master is busy"}
+        out = {"status": "busy", "code": int(status_code),
+               "reason": "master is busy"}
+        hint = _retry_after_seconds(retry_after)
+        if hint is not None:
+            out["retry_after"] = hint
+        return out
     detail = parsed.get("detail") if isinstance(parsed, dict) else None
     if status_code in (401, 403):
         if isinstance(detail, dict):
@@ -61,6 +80,15 @@ def answer_from_http(status_code: int, text: str) -> dict:
 # "unreachable", and the retry could meet a chain whose floor had already
 # moved (live 2026-12-16). The upload timeout is the same order of magnitude.
 SUBMIT_TIMEOUT_SEC = 1800.0
+
+
+def _retry_after_header(answer) -> str | None:
+    """The Retry-After value of one HTTP response (None when it has none)."""
+    headers = getattr(answer, "headers", None) or {}
+    for key, value in headers.items():
+        if str(key).lower() == "retry-after":
+            return str(value)
+    return None
 
 
 def http_post(base_url: str, timeout: float = 60.0, params=None,
@@ -95,7 +123,8 @@ def http_post(base_url: str, timeout: float = 60.0, params=None,
                 RuntimeError, ValueError) as e:
             return {"status": "unreachable",
                     "reason": f"{type(e).__name__}: {e}"}
-        return answer_from_http(answer.status_code, answer.text)
+        return answer_from_http(answer.status_code, answer.text,
+                                retry_after=_retry_after_header(answer))
 
     return post
 

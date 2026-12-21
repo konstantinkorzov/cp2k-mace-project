@@ -18,6 +18,7 @@ callables returning dicts (the HTTP client maps its exceptions to
 
 import json
 import os
+import time
 
 from ..core import durable, log
 from ..core import reasons as rc
@@ -136,6 +137,11 @@ class TemplateClient:
     # this many cycles the result is dropped so the worker asks for fresh work
     # instead of retrying for ever.
     BASE_RETRY_LIMIT = 12
+    # A failed state upload is not retried to the same master before its rate
+    # windows pass: the master allows one ticket per 6 s and one state per
+    # 10 s per worker, and a retry inside them is answered 429 (the worker
+    # kept the result and asked again 5 s later - live 2026-12-21).
+    UPLOAD_RETRY_SEC = 12.0
 
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
                  submit, outbox: Outbox | None = None, masters=None,
@@ -152,6 +158,9 @@ class TemplateClient:
         # (master, template_hash) -> state sha: the master keeps the file on
         # disk, so a busy/unreachable retry must not push it again.
         self._uploads: dict[tuple[str, str], str] = {}
+        # (master, template_hash) -> epoch seconds: a failed upload is not
+        # repeated before the master's ticket/state rate windows have passed.
+        self._upload_wait: dict[tuple[str, str], float] = {}
         self._refusals: dict[str, int] = {}
         # The master that answered the last fetch: the worker card names the
         # address the running task was taken from (not a template hash).
@@ -170,7 +179,7 @@ class TemplateClient:
         for record in self.outbox.items():
             answer = self._submit(record)
             last = answer
-            if answer.get("status") in KEEP:
+            if answer.get("status") in KEEP or answer.get("kept"):
                 break       # the next kept result waits for the same masters
         return last
 
@@ -282,12 +291,21 @@ class TemplateClient:
             last = answer
         return last
 
+    def _forget_upload(self, template_hash: str) -> None:
+        """Drop the upload cache and pacing of one result (settled/dropped)."""
+        for key in [k for k in self._uploads if k[1] == template_hash]:
+            self._uploads.pop(key, None)
+        for key in [k for k in self._upload_wait if k[1] == template_hash]:
+            self._upload_wait.pop(key, None)
+
     def _uploaded(self, record: dict, index: int) -> str:
         """The state hash for this master: upload now, or the legacy one.
 
         An empty string means the state is not where this master can see it;
         the caller skips that master instead of submitting a result it would
-        have to reject.
+        have to reject. A failed upload is paced: the master answers 429
+        inside its 6 s ticket / 10 s state windows, so the same state is not
+        offered to the same master again before both pass.
         """
         path = record.get("state_path")
         upload = self._upload_for(index)
@@ -298,15 +316,20 @@ class TemplateClient:
             cached = self._uploads.get(key)
             if isinstance(cached, str) and len(cached) == 64:
                 return cached
+            if time.time() < float(self._upload_wait.get(key) or 0.0):
+                return ""
             try:
                 sha = upload(str(path))
             except (OSError, TimeoutError, RuntimeError) as e:
+                self._upload_wait[key] = time.time() + self.UPLOAD_RETRY_SEC
                 log.event(f"[Worker] the state is not uploaded: {e}",
                           event="template.state_upload_failed", level="warn")
                 return ""
             if isinstance(sha, str) and len(sha) == 64:
                 self._uploads[key] = sha
+                self._upload_wait.pop(key, None)
                 return sha
+            self._upload_wait[key] = time.time() + self.UPLOAD_RETRY_SEC
             return ""
         sha = record.get("state_sha256")
         return sha if isinstance(sha, str) and len(sha) == 64 else ""
@@ -324,6 +347,7 @@ class TemplateClient:
         path = record.get("state_path")
         if path and not os.path.exists(str(path)):
             self.outbox.pop(template_hash)
+            self._forget_upload(template_hash)
             log.event(f"[Worker] template {template_hash[:12]}...: the local "
                       f"state is gone - dropped", event="template.state_missing",
                       level="error", path=str(path))
@@ -346,6 +370,7 @@ class TemplateClient:
             answer = dict(answer, master=master)
             if status in SETTLED:
                 self.outbox.pop(template_hash)
+                self._forget_upload(template_hash)
                 self._refusals.pop(template_hash, None)
                 log.event(f"[Worker] template {template_hash[:12]}... is "
                           f"{status}", event="template.result_settled",
@@ -356,16 +381,18 @@ class TemplateClient:
                 all_stale = False
                 continue
             code = answer.get("code")
-            # The state file is still on a master that refused for a stale
-            # base: do not re-upload it on every retry and hit the 10 s state
-            # rate limit (429). After other refusals the master may have
-            # trimmed the upload, so upload again next cycle.
-            if code != rc.TEMPLATE_BASE:
+            # The master stores the uploaded state on its own disk: a refusal
+            # for another reason (stale base, closed size, quota) does not
+            # remove it, and re-uploading on every retry only hits the 6 s
+            # ticket and 10 s state rate windows (live 2026-12-21). Only a
+            # master that says the state itself is missing gets a fresh
+            # upload; a trimmed state comes back as BLOCK_STATE next time.
+            if code == rc.BLOCK_STATE:
                 self._uploads.pop((master, template_hash), None)
             if code not in FINAL_REJECT:
-                # This master refuses (a lagging chain, a closed size, a trimmed
-                # upload) but another one may not: keep the paid result and ask
-                # the next master. Only a proved-invalid result is dropped.
+                # This master refuses (a lagging chain, a closed size, a state
+                # it lost) but another one may not: keep the paid result and
+                # ask the next master. Only a proved-invalid result is dropped.
                 last = answer
                 refusal = answer
                 if code != rc.TEMPLATE_BASE:
@@ -374,6 +401,7 @@ class TemplateClient:
             # Rejected for good (stale base, duplicate structure, a bad run):
             # a retry would pay for CP2K again and could never be accepted.
             self.outbox.pop(template_hash)
+            self._forget_upload(template_hash)
             self._refusals.pop(template_hash, None)
             log.event(f"[Worker] template {template_hash[:12]}... is dropped: "
                       f"{answer.get('reason')}", event="template.result_dropped",
@@ -389,10 +417,8 @@ class TemplateClient:
                 # 2026-12-20 on 91.201.54.219: the worker sat 11 minutes on a
                 # stale template after its master switched branches).
                 self.outbox.pop(template_hash)
+                self._forget_upload(template_hash)
                 self._refusals.pop(template_hash, None)
-                for key in list(self._uploads):
-                    if key[1] == template_hash:
-                        self._uploads.pop(key, None)
                 log.event(f"[Worker] template {template_hash[:12]}... is "
                           f"dropped: template base is stale on every master",
                           event="template.result_dropped", level="warn",
@@ -402,6 +428,7 @@ class TemplateClient:
             tries = self._refusals.get(template_hash, 0) + 1
             if tries >= self.BASE_RETRY_LIMIT:
                 self.outbox.pop(template_hash)
+                self._forget_upload(template_hash)
                 self._refusals.pop(template_hash, None)
                 log.event(f"[Worker] template {template_hash[:12]}... is "
                           f"dropped after {tries} refused cycles: "
@@ -415,7 +442,9 @@ class TemplateClient:
                   f"{last.get('status')}", event="template.result_kept",
                   level="warn", outcome=last.get("status"),
                   reason=last.get("reason"))
-        return last
+        # kept=True tells the runner this cycle made no progress: the result
+        # is still in the outbox, so the loop must back off, not spin.
+        return dict(last, kept=True)
 
 
 def _as_list(value) -> list:

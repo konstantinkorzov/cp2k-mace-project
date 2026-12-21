@@ -200,6 +200,41 @@ def main():
                      BACKOFF_MIN_SEC * 4], sleeps)
     check("the delay is capped", BACKOFF_MAX_SEC >= BACKOFF_MIN_SEC * 4)
 
+    print("--- a kept result backs off instead of spinning ---")
+    # Live 2026-12-21: a non-final refusal (floor/quota) kept the paid result,
+    # its answer status was "rejected" (not "busy"), and the old loop reset
+    # the delay to 5 s and hammered the masters' 6 s/10 s upload windows.
+    kept_post = Post({"/get-template": {"status": "ok",
+                                        "template": template(333),
+                                        "cfg": {"element": "Cu"}},
+                      "/submit-state": {"status": "ok",
+                                        "sha256": "cd" * 32},
+                      "/submit-template-result": {
+                          "status": "rejected", "code": 1009,
+                          "reason": "n=3 is below the floor"}})
+    kept_sleeps = []
+    kept_runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                                 posts=[kept_post], compute=compute,
+                                 upload_state=uploads(kept_post))
+    kept_answers = kept_runner.run(cycles=3, sleep=kept_sleeps.append)
+    check("a kept non-final refusal is marked kept",
+          all(a.get("kept") and a.get("status") == "rejected"
+              for a in kept_answers), kept_answers)
+    check("a kept result backs off from the minimum instead of spinning",
+          kept_sleeps == [BACKOFF_MIN_SEC, BACKOFF_MIN_SEC * 2,
+                          BACKOFF_MIN_SEC * 4], kept_sleeps)
+
+    hinted = Post({"/get-template": {"status": "busy",
+                                     "reason": "verifying",
+                                     "retry_after": 30}})
+    hint_sleeps = []
+    hint_runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
+                                 posts=[hinted], compute=compute,
+                                 upload_state=uploads(hinted))
+    hint_runner.run(cycles=1, sleep=hint_sleeps.append)
+    check("a master's Retry-After hint is waited out",
+          hint_sleeps == [30.0], hint_sleeps)
+
     sleeps = []
     runner = TemplateRunner(worker_address=WORKER, worker_id="w1",
                             posts=[live], compute=compute,
