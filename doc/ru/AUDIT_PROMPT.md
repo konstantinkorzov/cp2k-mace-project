@@ -525,7 +525,7 @@ repro (файл:строка плюс команда или скрипт).
   консенсусная), что генезис/хеши/формат блоков не изменились сверх версии, и
   что `geometry_v8` гарантирует разносторонний тример детерминированно.
 - **Снимок тестов:** `test_scf_ladder` 92, `test_geometry_v8` 48,
-  `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
+  `test_profile_v3` 49, `test_update_settings` 19, `check_project --no-cp2k`
   PASS=100, полный с CP2K PASS=107 (v32.0.8; перезапустите).
 
 ### 2.10 Исправления аудита 2026-12-20 (HEAD d595323): Go с оговорками
@@ -574,7 +574,7 @@ repro (файл:строка плюс команда или скрипт).
   `src/dftnet/core/metrics.py` дописывает по одному JSON-объекту в строку в
   `<output_dir>/metrics.jsonl` (каталог цепи мастера и корень results воркера);
   `scripts/paper_metrics.py` агрегирует `scf_stats.jsonl`, `metrics.jsonl`,
-  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 17
+  zip-блоки и размеры блобов в Markdown/JSON; `test/test_metrics.py` — 24
   проверок. Проверьте: писатель никогда не бросает исключений и не блокирует
   запрос/блок; блокировка в пуле потоков и между процессами (несколько потоков
   верификаторов и разные роли пишут в один файл); рост файла/исчерпание диска;
@@ -631,14 +631,14 @@ repro (файл:строка плюс команда или скрипт).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (17), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (24), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
-  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
+  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),
   `test/check_project.py --no-cp2k` (PASS=100) и полный с CP2K (PASS=107, профиль v32; перезапустите),
   `test/test_docs.py` (100%),
   `ruff check src test` чисто, ratchet mypy в `test/test_types.py`
-  (снимок: 49 ошибок <= 55 baseline, 23 файла).
+  (снимок: 53 ошибки <= 55 baseline, 25 файлов).
 
 ## 4. Инварианты, которые должны выполняться (не находки; нарушения — да)
 
@@ -954,10 +954,10 @@ ruff check src test
 `test_v301_client` 42, `test_v301_runner` 19, `test_v301_compute` 21,
 `test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
-`test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
+`test_profile_v3` 49, `test_update_settings` 19, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
 `check_project --no-cp2k` PASS=100, полный с CP2K PASS=107 (профиль v32; перезапустите), `ruff`
-чисто; ratchet mypy в `test/test_types.py` (49 ошибок <= 55 baseline, 23 файла).
+чисто; ratchet mypy в `test/test_types.py` (53 ошибки <= 55 baseline, 25 файлов).
 `attack_suite`, `test_secure` и `test_snapshot_sync` гоняются отдельно от
 `check_project` (`make test`).
 Перезапустите и зафиксируйте реальные числа; для находки о правиле нужен новый

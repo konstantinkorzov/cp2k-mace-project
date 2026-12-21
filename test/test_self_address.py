@@ -16,6 +16,8 @@ No network. Run: python3 test/test_self_address.py
 
 import os
 import sys
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
@@ -220,6 +222,34 @@ def main():
     check("a later alias of a kept master is dropped too",
           dropped2 == [ALIAS_URL] and lst2 == [PEER_URL, NEW_URL],
           (dropped2, lst2))
+
+    print("--- 7. hello checks are fetched concurrently ---")
+
+    class SlowAliasHttp:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+
+        def get(self, url, params=None, timeout=None, **_kw):
+            if url.endswith("/secure/hello"):
+                with self.lock:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+                time.sleep(0.15)
+                with self.lock:
+                    self.active -= 1
+                return Resp(secure.hello_payload(OTHER))
+            return Resp({}, 404)
+
+    slow = SlowAliasHttp()
+    urls = [f"http://10.0.0.{i}:8000" for i in range(1, 7)]
+    t0 = time.monotonic()
+    dropped3 = wm.dedupe_masters(list(urls), Log(), slow)
+    elapsed = time.monotonic() - t0
+    check("hello checks run concurrently, not one 5 s timeout at a time",
+          slow.max_active >= 2 and len(dropped3) == 5 and elapsed < 0.8,
+          (slow.max_active, len(dropped3), round(elapsed, 3)))
 
     print(f"\nRESULT: {TOTAL - FAILED}/{TOTAL} PASS")
     return 0 if FAILED == 0 else 1

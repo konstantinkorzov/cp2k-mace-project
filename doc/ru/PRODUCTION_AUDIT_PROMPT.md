@@ -76,7 +76,7 @@ JavaScript панели, инструменты метрик/отчётов, п�
   Изменения после v32.0.0, которые надо проверять как новый код (а не только
   перепроверять по старым отчётам):
   - `v32.0.8` (`7daab2f`): append-only NDJSON-метрики (`src/dftnet/core/metrics.py`,
-    `scripts/paper_metrics.py`, `test/test_metrics.py` 17 проверок) в
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 24 проверок) в
     `<output_dir>/metrics.jsonl`; проверьте изоляцию сбоев, потокобезопасность и
     межпроцессную запись, рост/ротацию файла, пути, отсутствие секретов и
     устойчивость агрегатора отчётов к некорректному вводу.
@@ -202,11 +202,11 @@ JavaScript панели, инструменты метрик/отчётов, п�
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
-  `test_metrics` 17; `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
+  `test_metrics` 24; `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
-  `test_update_settings` 17; `test_genesis` 22;
+  `test_update_settings` 19; `test_genesis` 22;
   `test_docs` 100%; `ruff check src test` чисто; ratchet mypy/типов — в
-  `test/test_types.py` (снимок: 47 ошибок <= 55 baseline, 23 файла).
+  `test/test_types.py` (снимок: 53 ошибки <= 55 baseline, 25 файлов).
 - Команда для запусков:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Используйте систему по умолчанию **Cu** в `src/config.json`: офлайн-набор

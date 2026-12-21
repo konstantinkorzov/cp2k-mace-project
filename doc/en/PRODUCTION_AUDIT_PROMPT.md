@@ -74,7 +74,7 @@ verdict.
   Changes after v32.0.0 that must be inspected as recent code (not only
   re-checked from old reports):
   - `v32.0.8` (`7daab2f`): append-only NDJSON metrics (`src/dftnet/core/metrics.py`,
-    `scripts/paper_metrics.py`, `test/test_metrics.py` 17 checks) written to
+    `scripts/paper_metrics.py`, `test/test_metrics.py` 24 checks) written to
     `<output_dir>/metrics.jsonl`; check failure isolation, thread/process
     concurrency, file growth/rotation, path handling, absence of secrets and
     robustness of the report aggregator against malformed input.
@@ -199,12 +199,12 @@ verdict.
   `test_v301_audit` 12; `test_audit_fixes` 12; `test_lazy_parallel` 22;
   `test_snapshot_sync` 25; `test_v301_client` 42; `test_v301_runner` 19;
   `test_v301_compute` 21; `test_worker_status` 16; `test_v31_gap` 30;
-  `test_metrics` 17;
+  `test_metrics` 24;
   `test_geometry_v8` 48; `test_geometry_v8_chemistry` 61;
   `test_geometry_v8_dispatch` 38; `test_geometry_v9` 34; `test_profile_v3` 49;
-  `test_update_settings` 17; `test_genesis` 22;
+  `test_update_settings` 19; `test_genesis` 22;
   `test_docs` 100%; `ruff check src test` clean; mypy/type ratchet in
-  `test/test_types.py` (snapshot: 47 errors <= 55 baseline, 23 files).
+  `test/test_types.py` (snapshot: 53 errors <= 55 baseline, 25 files).
 - Command line for your runs:
   `wsl bash -lc "docker exec cp2k-mace-cpu-312 bash -lc 'cd /workspace && ...'"`.
   Use the default **Cu** system in `src/config.json`: the offline suite builds

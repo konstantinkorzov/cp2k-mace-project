@@ -7,13 +7,18 @@ Each record is one JSON object per line in `<output_dir>/metrics.jsonl`:
     {"ts": "2026-12-21T00:00:00Z", "ts_unix": 1797..., "event": "verify.result",
      "scope": "accept", "ok": false, "code": 4029, ...}
 
+The writer is used by the master (acceptance, verification, block assembly);
+the worker's SCF measurements live in `results/scf_stats.jsonl`, not here.
 The writer never raises: a metrics failure must not fail a request or a block.
 The path is passed by the caller (the module reads no config and no
 environment); the file is opened for appending under a module lock so a
 thread pool of verifiers cannot interleave one line through another.
+Field values and line length are bounded and the file is rotated at
+METRICS_MAX_BYTES, so attacker-controlled fields cannot exhaust the disk.
 """
 
 import json
+import math
 import os
 import threading
 import time
@@ -22,6 +27,11 @@ from typing import Any
 from . import log
 
 METRICS_FILE = "metrics.jsonl"
+# Rotate the active file at 32 MiB into metrics.jsonl.1 (one backup): the
+# total metrics storage is bounded by ~64 MiB per node output directory.
+METRICS_MAX_BYTES = 32 * 1024 * 1024
+METRICS_MAX_STR = 256
+METRICS_MAX_LINE_BYTES = 4096
 _LOCK = threading.Lock()
 
 
@@ -31,10 +41,24 @@ def metrics_path(out_dir: str) -> str:
 
 
 def _safe(value: Any) -> Any:
-    """JSON-friendly copy of one field: numbers, strings, bools, None or str."""
-    if value is None or isinstance(value, (bool, int, float, str)):
+    """JSON-friendly, bounded copy of one field (numbers, strings, bools, None)."""
+    if value is None or isinstance(value, bool):
         return value
-    return str(value)
+    if isinstance(value, int):
+        if -10**18 <= value <= 10**18:
+            return value
+        try:
+            return str(value)[:METRICS_MAX_STR]
+        except ValueError:
+            return "integer too large"
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)[:64]
+    if isinstance(value, str):
+        return value[:METRICS_MAX_STR]
+    try:
+        return str(value)[:METRICS_MAX_STR]
+    except Exception:  # noqa: BLE001 - a metric field must never raise
+        return "<unprintable>"
 
 
 def record(out_dir: str, event: str, **fields: Any) -> bool:
@@ -55,16 +79,34 @@ def record(out_dir: str, event: str, **fields: Any) -> bool:
     row: dict[str, Any] = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stamp)),
         "ts_unix": round(stamp, 3),
-        "event": str(event),
+        "event": str(event)[:METRICS_MAX_STR],
     }
     for key, value in fields.items():
         if value is not None:
-            row[key] = _safe(value)
-    line = json.dumps(row, ensure_ascii=False, sort_keys=True)
+            row[str(key)[:64]] = _safe(value)
+    line = json.dumps(row, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    if len(line.encode("utf-8")) > METRICS_MAX_LINE_BYTES:
+        row = {"ts": row["ts"], "ts_unix": row["ts_unix"],
+               "event": row["event"], "truncated": True}
+        line = json.dumps(row, ensure_ascii=False, sort_keys=True,
+                          allow_nan=False)
+    path = metrics_path(out_dir)
     try:
         with _LOCK:
             os.makedirs(out_dir, exist_ok=True)
-            with open(metrics_path(out_dir), "a", encoding="utf-8") as f:
+            try:
+                rotate = os.path.exists(path) and os.path.getsize(path) >= int(
+                    METRICS_MAX_BYTES)
+            except OSError:
+                rotate = False
+            if rotate:
+                backup = path + ".1"
+                try:
+                    os.replace(path, backup)
+                except OSError:
+                    with open(path, "w", encoding="utf-8"):
+                        pass
+            with open(path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         return True
     except (OSError, ValueError) as e:

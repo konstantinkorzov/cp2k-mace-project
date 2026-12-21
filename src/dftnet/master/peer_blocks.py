@@ -20,8 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from .. import chain as chain_mod
-from ..core import log
-from ..core import metrics
+from ..core import log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus
 from ..protocol.block import validate_header

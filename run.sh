@@ -455,6 +455,16 @@ fi
 # same as for any env-file; do not share the daemon with untrusted users.
 NODE_ENV_FILE=""
 ENV_FILE_FLAG=""
+cleanup_node_env_file() {
+    if [[ -n "${NODE_ENV_FILE:-}" ]]; then
+        rm -f "$NODE_ENV_FILE"
+    fi
+}
+# Remove the 0600 credentials file on EVERY exit path (error, set -e, SIGINT),
+# not only after a successful docker run.
+trap cleanup_node_env_file EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 for var in MASTER_REWARD_ADDRESS WORKER_REWARD_ADDRESS \
            MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
            WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \

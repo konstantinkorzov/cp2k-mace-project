@@ -525,7 +525,7 @@ round-5 regressions).
   genesis/hashes/block format changed only by the version, and that
   `geometry_v8` guarantees a scalene trimer deterministically.
 - **Test snapshot:** `test_scf_ladder` 92, `test_geometry_v8` 48,
-  `test_profile_v3` 49, `test_update_settings` 17, `check_project --no-cp2k`
+  `test_profile_v3` 49, `test_update_settings` 19, `check_project --no-cp2k`
   PASS=100, full with CP2K PASS=107 (v32.0.8; re-run).
 
 ### 2.10 Audit 2026-12-20 fixes (HEAD d595323): Go with caveats
@@ -573,7 +573,7 @@ round-5 regressions).
   `src/dftnet/core/metrics.py` appends one JSON object per line to
   `<output_dir>/metrics.jsonl` (master chain dir and worker results root);
   `scripts/paper_metrics.py` aggregates `scf_stats.jsonl`, `metrics.jsonl`,
-  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 17
+  block zips and blob sizes into Markdown/JSON; `test/test_metrics.py` has 24
   checks. Audit: the writer never raises or blocks a request/block; locking in a
   thread pool and across processes (multiple verifier threads and separate
   roles append to the same file); file growth/disk exhaustion; whether metrics
@@ -629,14 +629,14 @@ round-5 regressions).
   `test/test_lazy_parallel.py` (22), `test/test_v301_client.py` (42),
   `test/test_v301_runner.py` (19), `test/test_v301_compute.py` (21),
   `test/test_worker_status.py` (16), `test/test_v31_gap.py` (30),
-  `test/test_metrics.py` (17), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
+  `test/test_metrics.py` (24), `test/test_geometry_v8.py` (48), `test/test_geometry_v8_chemistry.py` (61),
   `test/test_geometry_v8_dispatch.py` (38), `test/test_geometry_v9.py` (34),
-  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (17),
+  `test/test_profile_v3.py` (49), `test/test_update_settings.py` (19),
   `test/test_genesis.py` (22),
   `test/check_project.py --no-cp2k` (PASS=100) and full with CP2K (PASS=107, v32 profile; re-run),
   `test/test_docs.py` (100%),
   `ruff check src test` clean, mypy ratchet in `test/test_types.py`
-  (snapshot: 49 errors <= 55 baseline, 23 files).
+  (snapshot: 53 errors <= 55 baseline, 25 files).
 
 ## 4. Invariants that must hold (not findings; violations are)
 
@@ -943,10 +943,10 @@ Snapshot at the time of writing (v32 fork, 2026-12-20): `test_zero_trust`
 `test_v301_client` 42, `test_v301_runner` 19, `test_v301_compute` 21,
 `test_worker_status` 16, `test_v31_gap` 30, `test_geometry_v8` 48,
 `test_geometry_v8_chemistry` 61, `test_geometry_v8_dispatch` 38,
-`test_profile_v3` 49, `test_update_settings` 17, `test_genesis` 22,
+`test_profile_v3` 49, `test_update_settings` 19, `test_genesis` 22,
 `test_work_gated_branch` 37, `test_local_finality` 17, `test_docs` 100%,
 `check_project --no-cp2k` PASS=100, full with CP2K PASS=107 (v32 profile; re-run), `ruff`
-clean; mypy ratchet in `test/test_types.py` (49 errors <= 55 baseline, 23 files).
+clean; mypy ratchet in `test/test_types.py` (53 errors <= 55 baseline, 25 files).
 `attack_suite`, `test_secure` and `test_snapshot_sync` are run separately from
 `check_project` (`make test`).
 Re-run and record the real numbers; a finding about a rule needs a new repro; if

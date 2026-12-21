@@ -17,11 +17,11 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [os.path.join(ROOT, "src"), ROOT, os.path.join(ROOT, "scripts")]
 
+import paper_metrics  # noqa: E402
+
 from dftnet.core import metrics  # noqa: E402
 from dftnet.core import reasons as rc  # noqa: E402
 from dftnet.master import verification as ver  # noqa: E402
-
-import paper_metrics  # noqa: E402
 
 TOTAL = 0
 FAILED = 0
@@ -64,6 +64,58 @@ def main():
         check("timestamp present",
               isinstance(first.get("ts"), str) and first["ts"].endswith("Z")
               and isinstance(first.get("ts_unix"), float))
+
+        # 1b. untrusted/oversized field values are bounded, non-finite floats too
+        metrics.record(tmp, "unit.bounded", template_hash="a" * 100000,
+                       n_atoms=10 ** 100, ratio=float("nan"))
+        bounded = rows(metrics.metrics_path(tmp))[-1]
+        check("long metric strings are truncated",
+              isinstance(bounded.get("template_hash"), str)
+              and len(bounded["template_hash"]) <= metrics.METRICS_MAX_STR,
+              str(bounded)[:200])
+        check("huge ints and non-finite floats are bounded",
+              isinstance(bounded.get("n_atoms"), str)
+              and len(bounded["n_atoms"]) <= metrics.METRICS_MAX_STR
+              and bounded.get("ratio") == "nan", str(bounded)[:200])
+
+        # 1c. the metrics file rotates at the cap instead of growing forever
+        rot = os.path.join(tmp, "rotate")
+        old_max = metrics.METRICS_MAX_BYTES
+        metrics.METRICS_MAX_BYTES = 300
+        try:
+            for i in range(20):
+                metrics.record(rot, "unit.rot", pad="x" * 200, i=i)
+            rpath = metrics.metrics_path(rot)
+            check("metrics.jsonl rotates at the size cap",
+                  os.path.exists(rpath + ".1") and os.path.exists(rpath)
+                  and os.path.getsize(rpath)
+                  < metrics.METRICS_MAX_BYTES + metrics.METRICS_MAX_LINE_BYTES,
+                  (os.path.exists(rpath + ".1"),
+                   os.path.getsize(rpath) if os.path.exists(rpath) else -1))
+        finally:
+            metrics.METRICS_MAX_BYTES = old_max
+
+        # 1d. TemplateService.accept writes only validated identity fields
+        from dftnet.master.template_service import TemplateService
+        svc = object.__new__(TemplateService)
+        svc.cfg = {"output_dir": os.path.join(tmp, "svc")}
+        svc._accept_impl = lambda body, worker_id: {
+            "status": "rejected", "code": rc.TEMPLATE_SHAPE}
+        out_bad = svc.accept(
+            {"template": {"template_hash": "a" * 200000,
+                          "n_atoms": 10 ** 200}}, "w1")
+        srows = rows(metrics.metrics_path(svc.cfg["output_dir"]))
+        check("accept metrics ignore invalid untrusted identity",
+              out_bad.get("status") == "rejected" and len(srows) == 1
+              and srows[0].get("template_hash") is None
+              and srows[0].get("n_atoms") is None, str(srows)[:300])
+        good_hash = "ab" * 32
+        svc.accept({"template": {"template_hash": good_hash,
+                                "n_atoms": 4}}, "w1")
+        srows = rows(metrics.metrics_path(svc.cfg["output_dir"]))
+        check("accept metrics keep valid hash and n_atoms",
+              len(srows) == 2 and srows[-1].get("template_hash") == good_hash
+              and srows[-1].get("n_atoms") == 4, str(srows[-1]))
 
         # 2. a broken output path never raises
         blocker = os.path.join(tmp, "blocker")
@@ -161,6 +213,46 @@ def main():
         check("markdown report has sections",
               "## Worker full runs" in md and "## Verification overhead" in md
               and "| 2 | 110.0 | 6.5 | 0.0591 |" in md)
+
+        # 5. malformed / huge / non-finite metrics never crash the aggregator
+        bad = os.path.join(tmp, "badres")
+        os.makedirs(os.path.join(bad, "Cu"), exist_ok=True)
+        with open(os.path.join(bad, "scf_stats.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"event":"scf.result","n_atoms":2,"elapsed_sec":'
+                    + "9" * 500 + '}\n')
+            f.write('{"event":"scf.result","n_atoms":2,"elapsed_sec":NaN}\n')
+            f.write('not json\n')
+        with open(os.path.join(bad, "Cu", "metrics.jsonl"), "w",
+                  encoding="utf-8") as f:
+            f.write('{"event":"verify.result","ok":true,"n_atoms":2,'
+                    '"elapsed_sec":' + "7" * 500 + '}\n')
+            f.write('{"event":"submit","status":"rejected","code":'
+                    + "8" * 500 + '}\n')
+        data_bad = paper_metrics.summarize(bad)
+        check("aggregator survives huge ints and NaN",
+              data_bad["worker"]["runs"] == 2
+              and data_bad["worker"]["elapsed_sec"]["count"] == 0
+              and data_bad["verify_accept"]["runs"] == 1
+              and data_bad["verify_accept"]["elapsed_sec"]["count"] == 0,
+              str(data_bad["worker"]["elapsed_sec"]))
+        json_out = os.path.join(tmp, "bad.json")
+        md_out = os.path.join(tmp, "bad.md")
+        rc_main = paper_metrics.main(["--results", bad, "--md", md_out,
+                                      "--json", json_out])
+        strict_text = open(json_out, encoding="utf-8").read()
+
+        def _reject_constant(value):
+            raise ValueError(value)
+
+        try:
+            parsed = json.loads(strict_text, parse_constant=_reject_constant)
+            strict_ok = isinstance(parsed, dict)
+        except ValueError:
+            strict_ok = False
+        check("--json output is strict JSON without NaN/Infinity",
+              rc_main == 0 and strict_ok and "Infinity" not in strict_text,
+              strict_text[:200])
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

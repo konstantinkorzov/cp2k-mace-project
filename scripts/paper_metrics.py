@@ -26,6 +26,7 @@ import argparse
 import calendar
 import glob
 import json
+import math
 import os
 import statistics
 import time
@@ -44,7 +45,7 @@ def load_jsonl(path):
                 continue
             try:
                 obj = json.loads(line)
-            except ValueError:
+            except (ValueError, OverflowError, RecursionError, TypeError):
                 continue
             if isinstance(obj, dict):
                 rows.append(obj)
@@ -52,15 +53,26 @@ def load_jsonl(path):
 
 
 def stats(values):
-    """count/min/mean/median/max of numeric values (None-safe)."""
-    vals = sorted(float(v) for v in values if isinstance(v, (int, float)))
+    """count/min/mean/median/max of finite numeric values (None-safe)."""
+    vals = []
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        try:
+            f = float(v)
+        except (OverflowError, ValueError):
+            continue
+        if math.isfinite(f):
+            vals.append(f)
+    vals.sort()
     if not vals:
         return {"count": 0, "min": None, "mean": None, "median": None,
                 "max": None}
+    mean = sum(vals) / len(vals)
     return {
         "count": len(vals),
         "min": round(vals[0], 3),
-        "mean": round(sum(vals) / len(vals), 3),
+        "mean": round(mean, 3) if math.isfinite(mean) else None,
         "median": round(statistics.median(vals), 3),
         "max": round(vals[-1], 3),
     }
@@ -88,7 +100,10 @@ def chain_blocks(results_dir):
             try:
                 with zipfile.ZipFile(path) as z:
                     header = json.loads(z.read("header.json"))
-            except (OSError, KeyError, ValueError):
+            except (OSError, KeyError, ValueError, TypeError,
+                    AttributeError, OverflowError):
+                continue
+            if not isinstance(header, dict):
                 continue
             seq = int(header.get("seq") or 0)
             if seq <= 1:
@@ -387,8 +402,14 @@ def main(argv=None):
     else:
         print(report)
     if args.json_out:
+        try:
+            text = json.dumps(data, ensure_ascii=False, indent=2,
+                              sort_keys=True, allow_nan=False)
+        except ValueError:
+            text = json.dumps({}, ensure_ascii=False, indent=2,
+                              sort_keys=True, allow_nan=False)
         with open(args.json_out, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write(text)
     return 0
 
 

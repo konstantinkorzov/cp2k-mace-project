@@ -17,8 +17,7 @@ import secrets
 import threading
 import time
 
-from ..core import log
-from ..core import metrics
+from ..core import log, metrics
 from ..core import reasons as rc
 from ..protocol import consensus, crypto
 from ..protocol import template as job
@@ -476,11 +475,21 @@ class TemplateService:
         template = body.get("template") if isinstance(body, dict) else None
         tpl = template if isinstance(template, dict) else {}
         tpl_hash = tpl.get("template_hash")
+        # Metrics accept only validated values from an untrusted body: a huge
+        # string in `template_hash` or a huge `n_atoms` must never reach the
+        # on-disk metrics file, even for a rejected request (audit 2026-12-21,
+        # A-1).
+        if not (isinstance(tpl_hash, str) and len(tpl_hash) == 64
+                and all(c in "0123456789abcdef" for c in tpl_hash)):
+            tpl_hash = None
+        raw_n = tpl.get("n_atoms")
+        n_atoms = (raw_n if type(raw_n) is int
+                   and 0 <= raw_n <= consensus.MAX_TASK_ATOMS else None)
         metrics.record(str(self.cfg.get("output_dir") or ""), "submit",
                        status=str((out or {}).get("status") or ""),
                        code=(out or {}).get("code"),
-                       n_atoms=tpl.get("n_atoms"),
-                       template_hash=(str(tpl_hash) if tpl_hash else None),
+                       n_atoms=n_atoms,
+                       template_hash=tpl_hash,
                        elapsed_sec=round(time.perf_counter() - started, 3))
         return out
 

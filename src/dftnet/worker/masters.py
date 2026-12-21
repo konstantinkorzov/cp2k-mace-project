@@ -7,6 +7,7 @@ No CP2K and no task state live here.
 
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlsplit
 
 import requests
@@ -102,13 +103,18 @@ def dedupe_masters(masters: list[str], logger, http=None) -> list[str]:
     non-loopback one (local RPC is preferred on the same host).
     """
     http = requests if http is None else http
-    if len(masters) < 2:
+    urls = list(masters)
+    if len(urls) < 2:
         return []
+    # Query the signed hello of every URL concurrently: a dead address costs
+    # its 5 s timeout in parallel, not one after another (up to 32 * 5 s in
+    # the old sequential loop; audit 2026-12-21, A-5).
+    with ThreadPoolExecutor(max_workers=max(1, min(16, len(urls)))) as pool:
+        hello_keys = list(pool.map(lambda u: _hello_key(u, http), urls))
     kept: list[str] = []
     keys: dict[str, int] = {}
     dropped: list[str] = []
-    for url in list(masters):
-        key = _hello_key(url, http)
+    for url, key in zip(urls, hello_keys):
         if key and key in keys:
             idx = keys[key]
             old = kept[idx]

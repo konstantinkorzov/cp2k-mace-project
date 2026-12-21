@@ -122,11 +122,10 @@ set -uo pipefail
 docker exec -w /workspace "$CONTAINER" bash -c '
     : > /tmp/cp2k_update_roles.txt
     for pat in "^python3 src/master/main.py" "^python3 src/worker/template_worker.py"; do
-        pid=$(pgrep -f "$pat" 2>/dev/null | head -n 1 || true)
-        if [ -n "$pid" ]; then
+        for pid in $(pgrep -f "$pat" 2>/dev/null || true); do
             tr "\0" " " < "/proc/$pid/cmdline" >> /tmp/cp2k_update_roles.txt || true
             echo >> /tmp/cp2k_update_roles.txt
-        fi
+        done
     done
 '
 if [ -n "${UPDATE_TAG:-}" ]; then
@@ -147,7 +146,15 @@ if [ "$rc" -eq 0 ]; then
                     pat="^python3 src/worker/template_worker.py"; log="logs/worker.log" ;;
                 *) continue ;;
             esac
-            if pgrep -f "$pat" >/dev/null 2>&1; then
+            # Restore every saved role whose exact argv is not running: a
+            # second worker on the same node must not be skipped just because
+            # the panel already restored the first one of the same kind.
+            found=0
+            for pid in $(pgrep -f "$pat" 2>/dev/null || true); do
+                cur=$(tr "\0" " " < "/proc/$pid/cmdline" 2>/dev/null || true)
+                if [ "$cur" = "$line" ]; then found=1; break; fi
+            done
+            if [ "$found" = 1 ]; then
                 echo "role running: $pat"
                 continue
             fi
