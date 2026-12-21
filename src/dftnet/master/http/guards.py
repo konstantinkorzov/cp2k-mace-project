@@ -10,7 +10,13 @@ import os
 from typing import Any
 
 from .app import app
-from .body_limit import TEMPLATE_BODY_MAX_BYTES, BodyTimeout, BodyTooLarge, read_body_limited
+from .body_limit import (
+    TEMPLATE_BODY_MAX_BYTES,
+    TEMPLATE_STATUS_BODY_MAX_BYTES,
+    BodyTimeout,
+    BodyTooLarge,
+    read_body_limited,
+)
 
 ADMIN_LOOPBACK = ("127.0.0.1", "::1", "localhost")
 
@@ -31,6 +37,7 @@ def admin_allowed(host: str, token: str | None = None) -> bool:
 
 BODY_GUARD_PATHS = ("/register-worker", "/state-ticket", "/submit-result",
                     "/submit-template-result", "/get-template",
+                    "/template-status",
                     "/tx/submit", "/chain/announce", "/admin")
 
 # Body limits per route: the guard uses these before any parsing. The inline
@@ -48,6 +55,8 @@ def body_limit_bytes(path: str | None = None) -> int:
         return SUBMIT_RESULT_MAX_BYTES
     if tail.endswith("/submit-template-result") or tail.endswith("/get-template"):
         return TEMPLATE_BODY_MAX_BYTES
+    if tail.endswith("/template-status"):
+        return TEMPLATE_STATUS_BODY_MAX_BYTES
     if tail.endswith("/tx/submit"):
         return TX_SUBMIT_MAX_BYTES
     return JSON_BODY_MAX_BYTES

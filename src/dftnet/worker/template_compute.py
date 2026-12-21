@@ -54,9 +54,11 @@ class _StallWatch:
                  conv_steps: int = CONV_STALL_STEPS,
                  eps_scf: float = DEFAULT_EPS_SCF,
                  deadline_sec: float = DEADLINE_SEC,
-                 estimate_steps: int = ESTIMATE_AFTER_STEPS) -> None:
+                 estimate_steps: int = ESTIMATE_AFTER_STEPS,
+                 on_step=None) -> None:
         self._logger = logger
         self._cancel = cancel
+        self._on_step = on_step
         self._stall = max(3, int(stall_steps))
         self._conv_stall = max(5, int(conv_steps))
         self._last_energy = None
@@ -154,6 +156,11 @@ class _StallWatch:
             self._last_line_at = now
             self._steps_seen += 1
             self._total_step_time += max(0.0, step_time)
+            if self._on_step is not None:
+                try:
+                    self._on_step()
+                except Exception as e:  # noqa: BLE001 - keep counting steps
+                    self._logger.info(f"SCF step hook failed: {e}")
             if self._first_conv is None and conv > 0:
                 self._first_conv = conv
             # A converged run is real progress; a conv that stops improving
@@ -260,7 +267,8 @@ class _StallWatch:
 def compute_with_runner(run_task, cfg, logger,
                         deadline_sec: float | None = None,
                         stall_steps: int = STALL_STEPS,
-                        estimate_steps: int = ESTIMATE_AFTER_STEPS):
+                        estimate_steps: int = ESTIMATE_AFTER_STEPS,
+                        relevance=None):
     """Build `compute(template, species, points)` over a worker's run_task.
 
     cfg is the physics of the offer: a dict, or a callable returning it (the
@@ -311,9 +319,14 @@ def compute_with_runner(run_task, cfg, logger,
             eps_scf = float(run_cfg.get("eps_scf") or DEFAULT_EPS_SCF)
         except (TypeError, ValueError):
             eps_scf = DEFAULT_EPS_SCF
+        monitor = None
+        if relevance is not None:
+            from .relevance import RelevanceMonitor
+            monitor = RelevanceMonitor(template, relevance, logger, cancel)
         watch = _StallWatch(logger, cancel, stall_steps, eps_scf=eps_scf,
                             deadline_sec=deadline,
-                            estimate_steps=estimate_steps)
+                            estimate_steps=estimate_steps,
+                            on_step=(monitor.step if monitor else None))
         guarded = dict(run_cfg) if isinstance(run_cfg, dict) else run_cfg
         if isinstance(guarded, dict):
             guarded["scf_guard_progress"] = True
@@ -321,6 +334,8 @@ def compute_with_runner(run_task, cfg, logger,
             ok, data = run_task(task, guarded, watch, cancel=cancel)
         finally:
             timer.cancel()
+            if monitor is not None:
+                monitor.stop()
         data = data or {}
         if not ok or data.get("error"):
             kind = data.get("reason_kind")

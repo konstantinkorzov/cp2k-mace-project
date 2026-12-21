@@ -30,9 +30,17 @@ from dftnet.worker import (  # noqa: E402
 )
 from dftnet.worker import masters as worker_masters  # noqa: E402
 from dftnet.worker import status as worker_status  # noqa: E402
+from dftnet.worker.relevance import (  # noqa: E402
+    RELEVANCE_STATUS_TIMEOUT_SEC,
+    ask_masters,
+)
 from dftnet.worker.template_client import Outbox  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
-from dftnet.worker.template_http import http_post, state_uploader  # noqa: E402
+from dftnet.worker.template_http import (  # noqa: E402
+    http_post,
+    state_uploader,
+    template_status,
+)
 from dftnet.worker.template_runner import TemplateRunner  # noqa: E402
 
 
@@ -198,7 +206,17 @@ def main() -> int:
         return runner._local_cfg(raw, runner.PROJECT_ROOT, results_root,
                                  worker_cfg=local)
 
-    raw_compute = compute_with_runner(runner.run_task, get_cfg, logger)
+    def check_relevance(template: dict) -> dict:
+        """Ask every known master whether this template is still worth CP2K."""
+        def ask(master: str, tpl: dict) -> dict:
+            post = http_post(
+                master, timeout=RELEVANCE_STATUS_TIMEOUT_SEC,
+                params=functools.partial(auth_params, master))
+            return template_status(post, tpl)
+        return ask_masters(template, list(masters), ask)
+
+    raw_compute = compute_with_runner(runner.run_task, get_cfg, logger,
+                                      relevance=check_relevance)
 
     def compute(template, species, points):
         """Run one draw and show it on the worker card while CP2K works."""

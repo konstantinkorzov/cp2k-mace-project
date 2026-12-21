@@ -19,7 +19,7 @@ import time
 
 from ..core import log, metrics
 from ..core import reasons as rc
-from ..protocol import consensus, crypto
+from ..protocol import consensus, crypto, fingerprint
 from ..protocol import template as job
 from . import templates as templates_mod
 
@@ -129,6 +129,79 @@ class TemplateService:
             return {"pending": len(self.queue),
                     "active": sum(int(v) for v in self._reserved.values()),
                     "verifying": len(self._pending)}
+
+    def template_relevance(self, template_hash: str, base_id: str,
+                           n_atoms: int) -> dict:
+        """Is a template still worth computing on the fresh chain view?
+
+        Mirrors the cheap acceptance gates of `/submit-template-result`: the
+        base window (TEMPLATE_WINDOW_BLOCKS blocks of head), the size floor,
+        the offered size window and the size quota over chain + queue +
+        verifying results. The O(n^2) geometry draw and fingerprint are NOT
+        run here; the duplicate check uses the fingerprint stored when this
+        master issued the template (when it knows the offer).
+        Returns {"status": "ok", "relevant": bool, "code", "reason", "head",
+        "height"} or {"status": "busy"} while the node is syncing/verifying.
+        """
+        n = int(n_atoms)
+        template_hash = str(template_hash or "")
+        base_id = str(base_id or "")
+        snapshot = self.rules() or {}
+        if snapshot.get("syncing"):
+            return {"status": "busy",
+                    "reason": "master is syncing with peers"}
+        if not snapshot.get("tail_verified", True):
+            return {"status": "busy",
+                    "reason": "master is verifying the tail of the chain"}
+        head_id = str(snapshot.get("head_id") or "")
+        if not head_id:
+            return {"status": "busy", "reason": "the chain has no head"}
+        height = max(0, int(snapshot.get("block_seq") or 1) - 1)
+
+        def _answer(relevant: bool, code: int = rc.OK,
+                    reason: str = "") -> dict:
+            return {"status": "ok", "relevant": relevant, "code": int(code),
+                    "reason": reason, "head": head_id, "height": height}
+
+        allowed = set(snapshot.get("allowed_bases") or ())
+        if base_id not in allowed:
+            return _answer(
+                False, rc.TEMPLATE_BASE,
+                f"template: base {base_id[:12]}... is not an ancestor within "
+                f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks of head "
+                f"{head_id[:12]}...")
+        floor_n = int(snapshot.get("floor_n") or 2)
+        formula = max(1, int(snapshot.get("formula_size") or 1))
+        max_open = floor_n + 2 * formula
+        if n < floor_n:
+            return _answer(False, rc.QUOTA,
+                           f"template: n={n} is below the floor {floor_n}")
+        if n > max_open:
+            return _answer(False, rc.N_ATOMS_OUT_OF_RANGE,
+                           f"template: n={n} is above the offered size "
+                           f"window ({floor_n}..{max_open})")
+        with self._lock:
+            self._prune()
+            counts = {int(k): int(v)
+                      for k, v in (snapshot.get("counts") or {}).items()}
+            for size, held in self._queue_counts().items():
+                counts[size] = counts.get(size, 0) + held
+            for size, held in self._pending_counts().items():
+                counts[size] = counts.get(size, 0) + held
+            item = self._issued.get(template_hash)
+            mine = item.get("fingerprint") if isinstance(item, dict) else None
+        if not templates_mod.size_quota_open(n, counts, formula):
+            return _answer(False, rc.QUOTA,
+                           f"template: size n={n} is closed (quota "
+                           f"{consensus.size_slots(n, formula)})")
+        if mine is not None:
+            hit = fingerprint.duplicate_of(
+                mine, list(snapshot.get("known") or ()))
+            if hit is not None:
+                return _answer(False, rc.TEMPLATE_DUPLICATE,
+                               f"template: n={n} draws a structure already "
+                               f"known")
+        return _answer(True, rc.OK, "")
 
     def _queue_counts(self) -> dict:
         """Size counts of results accepted but not yet in a block.

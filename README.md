@@ -646,6 +646,7 @@ the panel uses the environment-value options `--password-env`/`--phrase-env`.
 | `POST /get-template` | ask any master for a template (session required) |
 | `POST /submit-state` | streaming upload of `-RESTART.wfn` with a one-time ticket or loopback; returns `sha256` |
 | `POST /submit-template-result` | submit template + state hash (session required) |
+| `POST /template-status` | is this template still worth computing: stale base, floor, quota (session required, read-only) |
 | `GET /heartbeat` | worker heartbeat (session required) |
 | `POST /state-ticket` | one-time state upload ticket (encrypted request) |
 | `GET /queue-status` | template pool summary: queued results, live offers, workers |

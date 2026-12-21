@@ -115,6 +115,16 @@ def fetch_template(post, worker_address: str) -> dict:
     return _ask(post, "/get-template", {"worker_address": str(worker_address)})
 
 
+def template_status(post, template: dict) -> dict:
+    """Ask a master whether this template is still worth computing."""
+    template = template if isinstance(template, dict) else {}
+    n_atoms = template.get("n_atoms")
+    body = {"template_hash": str(template.get("template_hash") or ""),
+            "base_id": str(template.get("base_id") or ""),
+            "n_atoms": int(n_atoms) if type(n_atoms) is int else 0}
+    return _ask(post, "/template-status", body)
+
+
 def submit_result(post, record: dict, masters=None) -> dict:
     """Submit one finished result (only the fields the protocol knows).
 

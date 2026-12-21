@@ -635,6 +635,7 @@ python3 src/wallet/webwallet.py tx --txid <txid> --master http://127.0.0.1:8000
 | `POST /get-template` | запросить шаблон у любого мастера (нужна сессия) |
 | `POST /submit-state` | потоковая загрузка `-RESTART.wfn` по одноразовому тикету или с loopback; ответ — `sha256` |
 | `POST /submit-template-result` | сдать шаблон + хеш состояния (нужна сессия) |
+| `POST /template-status` | актуален ли ещё шаблон: устаревший base, floor, квота (нужна сессия, только чтение) |
 | `GET /heartbeat` | heartbeat воркера (нужна сессия) |
 | `POST /state-ticket` | одноразовый тикет загрузки состояния (шифрованный запрос) |
 | `GET /queue-status` | сводка пула шаблонов: очередь результатов, живые офферы, воркеры |

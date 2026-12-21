@@ -17,8 +17,15 @@ from fastapi import HTTPException, Request
 
 from ...core import log
 from ...core import reasons as rc
+from ...protocol import consensus
 from .app import app
-from .body_limit import TEMPLATE_BODY_MAX_BYTES, BodyTimeout, BodyTooLarge, read_body_limited
+from .body_limit import (
+    TEMPLATE_BODY_MAX_BYTES,
+    TEMPLATE_STATUS_BODY_MAX_BYTES,
+    BodyTimeout,
+    BodyTooLarge,
+    read_body_limited,
+)
 
 MAX_BODY_BYTES = TEMPLATE_BODY_MAX_BYTES
 
@@ -211,3 +218,65 @@ async def get_template(request: Request, worker_id: str | None = None,
         "reason": out.get("reason") or "no template can be offered",
         "code": out.get("code"),
     })
+
+
+@app.post("/template-status")
+async def template_status(request: Request, worker_id: str | None = None,
+                          session: str | None = None):
+    """Is this template still worth computing? (read-only, cheap)
+
+    The worker asks every master it knows while CP2K runs. A stale base (the
+    chain moved more than TEMPLATE_WINDOW_BLOCKS blocks), a floor above the
+    size or a closed quota means acceptance would reject the result, so the
+    worker can stop the run early. No state changes and no geometry is drawn:
+    only the fresh rules snapshot is read. Session required, like the other
+    template routes.
+    """
+    if _CTX is None or not _CTX.enabled:
+        raise _disabled()
+    _auth_or_401(worker_id, session)
+    _CTX.rate_limit("template-status", str(worker_id), _CTX.rate_sec)
+    try:
+        raw = await read_body_limited(
+            request, TEMPLATE_STATUS_BODY_MAX_BYTES, 10.0)
+    except BodyTimeout:
+        raise _CTX.http_error(408, "body read timeout")
+    except BodyTooLarge:
+        raise _CTX.http_error(413, "the request is larger than the limit")
+    try:
+        body = _strict_loads(raw) if raw else {}
+    except (UnicodeDecodeError, ValueError):
+        raise _CTX.http_error(400, "the body is not JSON")
+    if not isinstance(body, dict):
+        raise _CTX.http_error(400, "the body is not an object")
+    template_hash = body.get("template_hash")
+    base_id = body.get("base_id")
+    n_atoms = body.get("n_atoms")
+    if (not isinstance(template_hash, str) or not template_hash
+            or len(template_hash) > 128
+            or not isinstance(base_id, str) or not base_id
+            or len(base_id) > 128
+            or type(n_atoms) is not int
+            or not (1 <= n_atoms <= consensus.MAX_TASK_ATOMS)):
+        raise _CTX.http_error(400, {
+            "status": "rejected", "code": rc.TEMPLATE_SHAPE,
+            "reason": "template-status needs template_hash, base_id and n_atoms"})
+    check = getattr(_CTX.service, "template_relevance", None)
+    if check is None:
+        raise _disabled()
+    try:
+        out = await _in_thread(check, template_hash, base_id, n_atoms)
+    except Exception as e:  # noqa: BLE001 - a probe must not become HTTP 500
+        log.event(f"[Master] ! template status crashed: "
+                  f"{type(e).__name__}: {e}",
+                  event="template.status_failed", level="error")
+        raise _CTX.http_error(
+            503, "the master could not check the template") from e
+    if out.get("status") == "busy":
+        raise _CTX.http_error(503, out.get("reason") or "master is busy")
+    return {"status": "ok",
+            "relevant": bool(out.get("relevant")),
+            "code": out.get("code") or rc.OK,
+            "reason": str(out.get("reason") or ""),
+            "head": str(out.get("head") or ""),
+            "height": out.get("height")}

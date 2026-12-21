@@ -389,6 +389,10 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             elif why == "deadline":
                 msg = "cancelled: the run deadline expired"
                 kind = "system"
+            elif why == "template_stale":
+                msg = ("cancelled: the template is no longer relevant on the "
+                       "masters (stale base or closed size)")
+                kind = "system"
             else:
                 msg = "cancelled: the master head moved"
                 kind = "system"

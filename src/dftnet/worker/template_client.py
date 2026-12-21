@@ -235,7 +235,9 @@ class TemplateClient:
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")
         if not state_path:
-            return {"status": "failed", "reason": "the run produced no state"}
+            return {"status": "failed",
+                    "reason": str(made.get("error")
+                                  or "the run produced no state")}
         # The state hash is minted by the upload of the master that answers:
         # the record keeps the local file, so the next cycle re-uploads it
         # instead of paying for CP2K again.

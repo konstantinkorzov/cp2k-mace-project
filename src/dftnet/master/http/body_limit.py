@@ -9,6 +9,7 @@ import asyncio
 import time
 
 TEMPLATE_BODY_MAX_BYTES = 4 * 1024 * 1024
+TEMPLATE_STATUS_BODY_MAX_BYTES = 64 * 1024   # /template-status: 3 short fields
 
 
 class BodyTooLarge(ValueError):
