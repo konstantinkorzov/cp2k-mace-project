@@ -356,6 +356,14 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
     else:
         steps = (scf_ladder.LADDER_STEPS if ladder_on
                  else scf_ladder.LADDER_STEPS[:1])
+        if ladder_on:
+            # Worker-local history: a class that rarely converges on baseline
+            # while FULL_ALL succeeds starts with FULL_ALL (no consensus change
+            # - the submitted state is still checked with the consensus profile).
+            steps, adaptive_note = scf_ladder.choose_ladder(
+                steps, base_cfg, ctx)
+            if adaptive_note:
+                logger.info(adaptive_note)
 
     def _run_once(run_cfg: dict, restart_wfn: str | None = None,
                   force: bool = False):

@@ -46,6 +46,7 @@ import os
 import threading
 import time
 
+from ..core import log as applog
 from .cp2k_input import CP2K_PARAMS
 
 # Solver keys that a rung may override. They are numerical/path settings: the
@@ -127,6 +128,204 @@ SMEAR_PROFILE_STEPS: tuple[dict, ...] = (
 
 # Do not start another rung with less time than this left in the deadline.
 MIN_REMAINING_SEC = 30.0
+
+# --- adaptive first rung ----------------------------------------------------
+# The ladder is ordered for the average case. A class that repeatedly fails
+# baseline while FULL_ALL succeeds should not pay for baseline every time: the
+# worker reads its own results/scf_stats.jsonl and, when the recorded history
+# of THIS class is clear enough, starts with ot_diis_full instead.
+#
+# Rows written from version 2 on have correct cancellation semantics (the
+# projection cancels only past the full deadline, 2026-12-21); old cancelled
+# rows were killed by phase shares and are ignored, so the old bug cannot
+# poison the policy. System failures (OOM, rc=-9, deadline expiry) are
+# ignored too: they say nothing about the solver.
+ADAPTIVE_STATS_VERSION = 2
+ADAPTIVE_ALT = "ot_diis_full"
+ADAPTIVE_WINDOW = 40             # last N informative attempts per class
+ADAPTIVE_MIN_BASELINE = 4        # baseline informative attempts needed
+ADAPTIVE_MAX_BASELINE_RATE = 0.35
+ADAPTIVE_MIN_ALT = 2             # ot_diis_full informative attempts needed
+ADAPTIVE_MIN_ALT_RATE = 0.50
+ADAPTIVE_ALT_MARGIN = 0.15       # alt must beat baseline by this much
+ADAPTIVE_TAIL_BYTES = 512 * 1024  # read the tail of a large stats file
+ADAPTIVE_SWITCH_ENV = "WORKER_ADAPTIVE_LADDER"
+
+
+def adaptive_enabled(cfg: dict | None = None) -> bool:
+    """Worker-local switch: WORKER_ADAPTIVE_LADDER, then cfg, default on."""
+    raw = os.environ.get(ADAPTIVE_SWITCH_ENV)
+    if raw is None:
+        raw = (cfg or {}).get("adaptive_ladder")
+    if raw is None:
+        return True
+    return str(raw).strip().lower() not in ("0", "false", "off", "no", "")
+
+
+def _read_stats_rows(path: str, max_bytes: int = ADAPTIVE_TAIL_BYTES) -> list:
+    """Read the tail of a JSONL stats file; bad lines and IO errors are skipped."""
+    rows: list = []
+    if not path:
+        return rows
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            start = max(0, size - max(0, int(max_bytes)))
+            f.seek(start)
+            data = f.read()
+    except OSError as e:
+        applog.event(f"scf stats are not readable for the adaptive ladder: {e}",
+                     event="scf.stats_read_failed", level="debug", path=path)
+        return rows
+    if start > 0:
+        nl = data.find(b"\n")
+        data = data[nl + 1:] if nl >= 0 else b""
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except (ValueError, OverflowError, RecursionError):
+            applog.event("scf stats line skipped by the adaptive ladder",
+                         event="scf.stats_bad_line", level="debug")
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+    return rows
+
+
+def _row_informative(row: dict) -> bool:
+    """Did the solver (not the machine or an old phase cap) decide the attempt?"""
+    if row.get("event") != "scf.attempt":
+        return False
+    outcome = row.get("outcome")
+    if outcome in ("converged", "prepared"):
+        return True
+    if outcome == "failed":
+        return str(row.get("reason_kind") or "") not in ("system", "task")
+    if outcome == "cancelled":
+        try:
+            version = int(row.get("stats_version") or 0)
+        except (TypeError, ValueError):
+            version = 0
+        if version < ADAPTIVE_STATS_VERSION:
+            return False     # pre-fix rows: phase-share kills, not a slow solver
+        return str(row.get("reason_kind") or "") not in ("system", "task")
+    return False
+
+
+def _composition_key(value) -> tuple:
+    """Stable composition tuple for comparing config and stats rows."""
+    if not isinstance(value, dict):
+        return ()
+    out = []
+    for key, count in value.items():
+        try:
+            n = int(count)
+        except (TypeError, ValueError):
+            n = 0
+        if n > 0:
+            out.append((str(key), n))
+    return tuple(sorted(out))
+
+
+def _class_key(values: dict) -> tuple:
+    """The class an attempt belongs to (composition included)."""
+    try:
+        n_atoms = int(values.get("n_atoms") or 0)
+    except (TypeError, ValueError):
+        n_atoms = 0
+    try:
+        dim = int(values.get("dim") or 3)
+    except (TypeError, ValueError):
+        dim = 3
+    try:
+        multiplicity = int(values.get("multiplicity") or 0)
+    except (TypeError, ValueError):
+        multiplicity = 0
+    try:
+        charge = int(values.get("charge") or 0)
+    except (TypeError, ValueError):
+        charge = 0
+    return (str(values.get("system") or values.get("element") or ""),
+            _composition_key(values.get("composition")),
+            n_atoms, dim, multiplicity, charge,
+            str(values.get("solver") or "OT").upper())
+
+
+def _success_rate(rows: list) -> tuple:
+    if not rows:
+        return 0, 0.0
+    ok = sum(1 for row in rows
+             if row.get("outcome") in ("converged", "prepared"))
+    return ok, ok / float(len(rows))
+
+
+def choose_ladder(steps, cfg: dict | None, context: dict | None,
+                  stats_path: str | None = None):
+    """Maybe move ot_diis_full first using the worker's own history.
+
+    Returns (steps, note). `steps` keeps every rung: the chosen one is moved
+    to the front and the rest keep their order (baseline becomes second).
+    The default order is untouched unless the class has enough informative
+    attempts and the evidence is clear:
+      baseline: n >= 4, success <= 35%;
+      ot_diis_full: n >= 2, success >= 50%, and better than baseline by >= 15
+      percentage points.
+    """
+    steps = tuple(steps or ())
+    if not adaptive_enabled(cfg):
+        return steps, ""
+    names = [str(step.get("name") or "") for step in steps]
+    if "baseline" not in names or ADAPTIVE_ALT not in names:
+        return steps, ""
+    rows = _read_stats_rows(stats_path or stats_path_of(cfg))
+    if not rows:
+        return steps, ""
+    ctx = dict(context or {})
+    ctx.setdefault("solver", str((cfg or {}).get("scf_solver") or "OT"))
+    key = _class_key(ctx)
+    base_rows = []
+    alt_rows = []
+    for row in rows:
+        if not _row_informative(row):
+            continue
+        if _class_key(row) != key:
+            continue
+        strat = str(row.get("strategy") or "")
+        if strat == "baseline":
+            base_rows.append(row)
+        elif strat == ADAPTIVE_ALT:
+            alt_rows.append(row)
+    base_rows = base_rows[-ADAPTIVE_WINDOW:]
+    alt_rows = alt_rows[-ADAPTIVE_WINDOW:]
+    b_ok, b_rate = _success_rate(base_rows)
+    a_ok, a_rate = _success_rate(alt_rows)
+    if len(base_rows) < ADAPTIVE_MIN_BASELINE:
+        return steps, ""
+    if b_rate > ADAPTIVE_MAX_BASELINE_RATE:
+        return steps, ""
+    if len(alt_rows) < ADAPTIVE_MIN_ALT:
+        return steps, ""
+    if a_rate < ADAPTIVE_MIN_ALT_RATE:
+        return steps, ""
+    if a_rate < b_rate + ADAPTIVE_ALT_MARGIN:
+        return steps, ""
+    alt = steps[names.index(ADAPTIVE_ALT)]
+    rest = tuple(step for i, step in enumerate(steps)
+                 if i != names.index(ADAPTIVE_ALT))
+    note = (f"SCF ladder: adaptive first rung '{ADAPTIVE_ALT}' for "
+            f"{key[0]} n={key[2]} dim={key[3]} mult={key[4]} "
+            f"(baseline {b_ok}/{len(base_rows)} converged, "
+            f"{ADAPTIVE_ALT} {a_ok}/{len(alt_rows)})")
+    return (alt,) + rest, note
+
+
+def stats_path_of(cfg: dict | None) -> str:
+    """stats_path without the env override (kept as one name for callers)."""
+    return stats_path(cfg or {})
 # A non-convergence refusal that another strategy may fix.
 RECOVERABLE_CANCEL = ("scf_stall", "scf_plateau", "estimate", "diverged")
 
@@ -234,6 +433,7 @@ def record_attempt(cfg: dict, context: dict, *, strategy: str, step: int,
     row = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "event": "scf.attempt",
+        "stats_version": ADAPTIVE_STATS_VERSION,
         **dict(context or {}),
         "strategy": str(strategy),
         "solver": str((cfg or {}).get("scf_solver") or "OT").upper(),
@@ -258,6 +458,7 @@ def record_result(cfg: dict, context: dict, *, outcome: str,
     row = {
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "event": "scf.result",
+        "stats_version": ADAPTIVE_STATS_VERSION,
         **dict(context or {}),
         "outcome": str(outcome),
         "strategy": str(strategy or ""),

@@ -73,6 +73,198 @@ def out_stub():
     }
 
 
+
+def _adaptive_row(strategy, outcome, *, version=2, reason_kind="",
+                  reason="", system="Cu", composition=None, n=4, dim=3,
+                  mult=1, charge=0, solver="OT", ts="2026-12-21T00:00:00Z"):
+    """One synthetic scf.attempt row for the adaptive-ladder tests."""
+    return {"ts": ts, "event": "scf.attempt", "stats_version": version,
+            "system": system, "composition": composition or {system: 1},
+            "n_atoms": n, "dim": dim, "multiplicity": mult, "charge": charge,
+            "solver": solver, "strategy": strategy, "outcome": outcome,
+            "reason": reason, "reason_kind": reason_kind}
+
+
+def adaptive_tests(tmp):
+    print("--- adaptive first rung from scf_stats.jsonl ---")
+    base_cfg = {"output_dir": os.path.join(tmp, "adaptive", "Cu"),
+                "scf_solver": "OT"}
+    os.makedirs(os.path.dirname(base_cfg["output_dir"]), exist_ok=True)
+    stats = os.path.join(os.path.dirname(base_cfg["output_dir"]),
+                         "scf_stats.jsonl")
+    base_cfg["scf_stats_file"] = stats
+    ctx = {"system": "Cu", "composition": {"Cu": 1}, "n_atoms": 4,
+           "dim": 3, "multiplicity": 1, "charge": 0, "solver": "OT"}
+    steps = sl.LADDER_STEPS
+
+    def judge(rows, cfg=None, context=None, stat_path=None):
+        with open(stat_path or stats, "w", encoding="utf-8") as f:
+            for row in rows:
+                f.write(json.dumps(row) + "\n")
+        return sl.choose_ladder(steps, cfg or base_cfg,
+                                context or ctx, stats_path=stat_path)
+
+    # 1. baseline 0/4, FULL_ALL 3/4 -> FULL_ALL first, all rungs kept.
+    rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf",
+                           reason="cancelled: the SCF is projected to miss "
+                                  "the worker deadline")] * 4
+            + [_adaptive_row("ot_diis_full", "converged")] * 3
+            + [_adaptive_row("ot_diis_full", "cancelled", reason_kind="scf")])
+    picked, note = judge(rows)
+    names = [s["name"] for s in picked]
+    check("baseline failures + FULL_ALL wins switch the first rung",
+          names[0] == "ot_diis_full" and names[1] == "baseline"
+          and sorted(names) == sorted(s["name"] for s in steps)
+          and "adaptive first rung 'ot_diis_full'" in note
+          and "n=4 dim=3 mult=1" in note, (names, note))
+    check("the chosen rung keeps its overrides",
+          picked[0]["overrides"].get("ot_preconditioner") == "FULL_ALL",
+          picked[0])
+
+    # 2. baseline healthy -> untouched.
+    rows = ([_adaptive_row("baseline", "converged")] * 5
+            + [_adaptive_row("ot_diis_full", "converged")] * 3)
+    picked, note = judge(rows)
+    check("a healthy baseline stays first",
+          [s["name"] for s in picked] == [s["name"] for s in steps]
+          and note == "", (picked[0]["name"], note))
+
+    # 3. too few baseline samples -> no switch.
+    rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf")] * 3
+            + [_adaptive_row("ot_diis_full", "converged")] * 4)
+    picked, note = judge(rows)
+    check("fewer than 4 baseline attempts do not switch",
+          picked[0]["name"] == "baseline" and note == "", note)
+
+    # 4. too few FULL_ALL samples -> no switch.
+    rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf")] * 5
+            + [_adaptive_row("ot_diis_full", "converged")])
+    picked, note = judge(rows)
+    check("one FULL_ALL attempt is not enough evidence",
+          picked[0]["name"] == "baseline" and note == "", note)
+
+    # 5. FULL_ALL weak -> no switch.
+    rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf")] * 5
+            + [_adaptive_row("ot_diis_full", "converged")]
+            + [_adaptive_row("ot_diis_full", "cancelled", reason_kind="scf")] * 3)
+    picked, note = judge(rows)
+    check("a weak FULL_ALL record does not switch",
+          picked[0]["name"] == "baseline" and note == "", note)
+
+    # 6. system failures and old phase-share cancels are ignored.
+    rows = ([_adaptive_row("baseline", "failed", reason_kind="system",
+                           reason="CP2K error (rc=-9)")] * 6
+            + [_adaptive_row("baseline", "cancelled", version=1,
+                             reason_kind="scf",
+                             reason="cancelled: the SCF is projected to "
+                                    "miss the worker deadline")] * 6
+            + [_adaptive_row("ot_diis_full", "converged")] * 4)
+    picked, note = judge(rows)
+    check("OOM and pre-fix phase cancellations do not count as baseline failures",
+          picked[0]["name"] == "baseline" and note == "",
+          [s["name"] for s in picked[:2]])
+
+    # 7. real solver failures on new rows do count (failed scf).
+    rows = ([_adaptive_row("baseline", "failed", reason_kind="scf",
+                           reason="state is not stationary")] * 4
+            + [_adaptive_row("ot_diis_full", "converged")] * 2)
+    picked, note = judge(rows)
+    check("new-version solver failures switch the first rung",
+          picked[0]["name"] == "ot_diis_full" and note, note)
+
+    # 8. another class (n, dim, mult, composition, solver) does not leak.
+    for label, other in (
+            ("n", dict(n=5)), ("dim", dict(dim=2)), ("mult", dict(mult=2)),
+            ("composition", dict(composition={"Cu": 2})),
+            ("solver", dict(solver="SMEAR"))):
+        rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf",
+                               **other)] * 6
+                + [_adaptive_row("ot_diis_full", "converged", **other)] * 4)
+        picked, note = judge(rows)
+        check(f"stats of another {label} do not affect this class",
+              picked[0]["name"] == "baseline" and note == "",
+              (label, note))
+
+    # 9. switch off by env.
+    rows = ([_adaptive_row("baseline", "cancelled", reason_kind="scf")] * 6
+            + [_adaptive_row("ot_diis_full", "converged")] * 4)
+    os.environ[sl.ADAPTIVE_SWITCH_ENV] = "0"
+    try:
+        picked, note = judge(rows)
+    finally:
+        os.environ.pop(sl.ADAPTIVE_SWITCH_ENV, None)
+    check("WORKER_ADAPTIVE_LADDER=0 keeps the old order",
+          picked[0]["name"] == "baseline" and note == "", note)
+
+    # 10. missing / corrupt / truncated stats never raise.
+    missing = os.path.join(tmp, "adaptive", "missing.jsonl")
+    picked, note = sl.choose_ladder(steps, base_cfg, ctx,
+                                    stats_path=missing)
+    check("a missing stats file keeps baseline",
+          picked[0]["name"] == "baseline" and note == "", note)
+    corrupt = os.path.join(tmp, "adaptive", "corrupt.jsonl")
+    with open(corrupt, "wb") as f:
+        f.write(b"\xff\xfe not json\n{\"event\": \"scf.attempt\"\n")
+        f.write((json.dumps(_adaptive_row("ot_diis_full", "converged")) + "\n").encode())
+    try:
+        picked, note = sl.choose_ladder(steps, base_cfg, ctx,
+                                        stats_path=corrupt)
+        ok = picked[0]["name"] == "baseline"
+    except Exception as e:  # noqa: BLE001
+        ok, note = False, f"{type(e).__name__}: {e}"
+    check("a corrupt stats file is skipped without raising", ok, note)
+
+    # 11. the runner picks the adaptive first rung and logs the reason.
+    stats_run = os.path.join(tmp, "adaptive", "runner_stats.jsonl")
+    with open(stats_run, "w", encoding="utf-8") as f:
+        for row in ([_adaptive_row("baseline", "cancelled", reason_kind="scf",
+                                   n=2)] * 4
+                    + [_adaptive_row("ot_diis_full", "converged", n=2)] * 3):
+            f.write(json.dumps(row) + "\n")
+    wfn = os.path.join(tmp, "adaptive", "state.wfn")
+    with open(wfn, "wb") as f:
+        f.write(b"wfn")
+    calls = []
+    orig_run = worker_runner.cp2k_runner.run_dft_for_single_structure
+    orig_verify = worker_runner.cp2k_verify.verify_state_from_wfn
+
+    def fake_run(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls.append(dict(cfg))
+        out = out_stub()
+        out["wfn_path"] = wfn
+        return out
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_run
+    worker_runner.cp2k_verify.verify_state_from_wfn = (
+        lambda coords, path, cfg, **kw: {"ok": True})
+    try:
+        task = {"struct_id": "tadaptive", "n_atoms": 2, "dim": 3,
+                "geometry": [[0, 0, 0], [2.5, 0, 0]],
+                "species": ["Cu", "Cu"], "seed": None}
+        rcfg = {"element": "Cu", "composition": {"Cu": 1},
+                "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+                "output_dir": os.path.join(tmp, "adaptive", "Cu"),
+                "hartree_to_ev": 27.211, "hartree_bohr_to_ev_ang": 51.422,
+                "cp2k_timeout_sec": 60, "verbose_cp2k": False,
+                "scf_stats_file": stats_run}
+        logger = FakeLogger()
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_expired = False
+        ok, data = worker_runner.run_task(task, rcfg, logger, cancel=cancel)
+        check("run_task starts with FULL_ALL when the class history says so",
+              ok and calls
+              and calls[0].get("ot_preconditioner") == "FULL_ALL",
+              (ok, calls[:1]))
+        check("the adaptive choice is logged",
+              any("adaptive first rung 'ot_diis_full'" in msg
+                  for kind, msg in logger.lines if kind == "info"),
+              [m for k, m in logger.lines if k == "info"][:3])
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+
 def main():
     print("--- solver profile and CP2K input rungs ---")
     base = {"element": "Cu", "species": ["Cu", "Cu"], "output_dir": "/tmp",
@@ -657,6 +849,8 @@ def main():
               t.get("geom_version"))
         check(f"{case['system']} draw is repeatable",
               species == species2 and (points == points2).all())
+
+    adaptive_tests(tmp)
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")
