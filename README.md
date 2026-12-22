@@ -540,6 +540,7 @@ edits it on the Wallet tab).
 | `MASTER_HOST`, `MASTER_PORT` | run.sh / container | primary master address for the worker |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_TEMPLATE_DEADLINE` | worker | local stopping limits (seconds); not consensus |
 | `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL` | worker | local CP2K execution (override `worker.json`) |
+| `WORKER_MASTER_QUARANTINE_FAILS`, `WORKER_MASTER_QUARANTINE_SEC` | worker | after this many failed pings a master is quarantined for this many seconds (default 3 and 300): the worker stops asking it, registering on it and uploading states |
 | `CP2K_CMD`, `CP2K_DATA_DIR` | worker | CP2K executable and data directory |
 | `MASTER_PEERS` | master | comma-separated peers |
 | `MASTER_RESULTS_DIR` | master | results directory |

@@ -15,6 +15,7 @@ with fake CP2K and verification functions.
 Run: python3 test/test_worker_resume.py
 """
 
+import io
 import json
 import os
 import shutil
@@ -543,6 +544,148 @@ def background_refresh_tests():
           len(calls) == seen, (len(calls), seen))
 
 
+def quarantine_tests():
+    print("--- dead masters are quarantined for five minutes ---")
+    from dftnet.worker import masters as wm
+
+    old_fails = wm.MASTER_QUARANTINE_FAILS
+    old_sec = wm.MASTER_QUARANTINE_SEC
+    old_allowed = wm.netpolicy.fetch_allowed
+    wm._MASTER_STATE.clear()
+    wm.MASTER_QUARANTINE_FAILS = 3
+    wm.MASTER_QUARANTINE_SEC = 300
+    wm.netpolicy.fetch_allowed = lambda url: True
+
+    class Resp:
+        def __init__(self, status):
+            self.status_code = status
+
+        def json(self):
+            return {}
+
+    class Http:
+        def __init__(self):
+            self.dead = {"http://dead:8000"}
+            self.calls = []
+
+        def get(self, url, params=None, timeout=None, allow_redirects=False,
+                **kw):
+            self.calls.append((url, timeout))
+            if url.endswith("/chain/height"):
+                if any(url.startswith(d) for d in self.dead):
+                    raise OSError("connection timed out")
+                return Resp(200)
+            return Resp(404)
+
+    class Log:
+        def __init__(self):
+            self.warnings = []
+
+        def warning(self, message, *args, **kwargs):
+            self.warnings.append(str(message))
+
+        def info(self, message, *args, **kwargs):
+            pass
+
+    masters = ["http://good:8000", "http://dead:8000"]
+    http = Http()
+    log = Log()
+    try:
+        for _ in range(3):
+            wm.refresh_masters(masters, log, http)
+        check("a master failing 3 pings is quarantined for 5 minutes",
+              wm.is_quarantined("http://dead:8000")
+              and not wm.is_quarantined("http://good:8000")
+              and wm.usable_masters(masters) == ["http://good:8000"]
+              and any("quarantined" in w for w in log.warnings),
+              (wm._MASTER_STATE, log.warnings))
+        http.calls.clear()
+        wm.refresh_masters(masters, log, http)
+        pings = [u for u, _t in http.calls if u.endswith("/chain/height")]
+        check("a quarantined master is not pinged",
+              not any("dead" in u for u in pings)
+              and any("good" in u for u in pings), pings)
+
+        # The cooldown is over: one fresh trial, not an immediate re-ban.
+        st = wm._MASTER_STATE["http://dead:8000"]
+        st["down_until"] = time.time() - 1
+        http.calls.clear()
+        wm.refresh_masters(masters, log, http)
+        pings = [u for u, _t in http.calls if u.endswith("/chain/height")]
+        check("after the cooldown the master is tried again once",
+              any("dead" in u for u in pings)
+              and not wm.is_quarantined("http://dead:8000")
+              and wm._MASTER_STATE["http://dead:8000"]["fails"] == 1,
+              (pings, wm._MASTER_STATE.get("http://dead:8000")))
+        http.dead.clear()
+        wm.refresh_masters(masters, log, http)
+        check("a recovered master clears its failure count",
+              not wm.is_quarantined("http://dead:8000")
+              and wm._MASTER_STATE["http://dead:8000"]["fails"] == 0
+              and wm.usable_masters(masters) == masters,
+              wm._MASTER_STATE.get("http://dead:8000"))
+    finally:
+        wm.MASTER_QUARANTINE_FAILS = old_fails
+        wm.MASTER_QUARANTINE_SEC = old_sec
+        wm.netpolicy.fetch_allowed = old_allowed
+        wm._MASTER_STATE.clear()
+
+
+def fast_timeout_tests(tmp):
+    print("--- state upload fails fast on an unreachable master ---")
+    from dftnet.transport.client import (
+        TICKET_TIMEOUT,
+        SecureClient,
+        SecureResponse,
+    )
+
+    sc = SecureClient(b"k" * 32, os.path.join(tmp, "trust-fast.json"))
+    seen = {}
+
+    class TicketResp:
+        status_code = 200
+        content = b'{"ticket":"t1"}'
+
+        def json(self):
+            return {"ticket": "t1"}
+
+        def raise_for_status(self):
+            pass
+
+    def fake_request(method, url, params=None, json_body=None, body=None,
+                     timeout=None):
+        seen["timeout"] = timeout
+        return TicketResp()
+
+    sc.request = fake_request
+
+    class PostHttp:
+        def __init__(self):
+            self.timeout = None
+
+        def post(self, url, params=None, json=None, data=None, timeout=None,
+                 headers=None, allow_redirects=None):
+            self.timeout = timeout
+            sha = "ab" * 32
+            return SecureResponse(200, (
+                '{"sha256":"' + sha + '"}').encode("utf-8"))
+
+    sc._http = PostHttp()
+    res = sc.upload_state(
+        "http://127.0.0.1:8000",
+        {"worker_id": "w1", "session": "s1", "struct_id": "t1"},
+        io.BytesIO(b"state"), timeout=1800)
+    check("the ticket request uses the short 5 s timeout",
+          0 < float(seen.get("timeout") or 0) <= TICKET_TIMEOUT,
+          seen)
+    check("the state stream has a short connect timeout and a long read",
+          isinstance(sc._http.timeout, tuple)
+          and 0 < sc._http.timeout[0] <= TICKET_TIMEOUT
+          and sc._http.timeout[1] == 1800,
+          sc._http.timeout)
+    check("the upload still returns the 200 answer", res.status_code == 200)
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="worker_resume_")
     try:
@@ -552,6 +695,8 @@ def main():
         restart_print_tests(tmp)
         launcher_tests(tmp)
         background_refresh_tests()
+        quarantine_tests()
+        fast_timeout_tests(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

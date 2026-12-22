@@ -528,6 +528,7 @@ Worker → Settings; там же блок «Оборудование» с авт
 | `MASTER_HOST`, `MASTER_PORT` | run.sh / container | основной адрес мастера для воркера |
 | `WORKER_CP2K_TIMEOUT`, `WORKER_TEMPLATE_DEADLINE` | worker | локальные ограничители (с); не консенсус |
 | `WORKER_LAUNCHER`, `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`, `WORKER_RESTART_EACH_SCF` | worker | локальное исполнение CP2K (важнее `worker.json`) |
+| `WORKER_MASTER_QUARANTINE_FAILS`, `WORKER_MASTER_QUARANTINE_SEC` | worker | после стольких неудачных пингов мастер уходит в карантин на столько секунд (по умолчанию 3 и 300): воркер перестаёт спрашивать его, регистрироваться и грузить state |
 | `CP2K_CMD`, `CP2K_DATA_DIR` | worker | исполняемый файл и данные CP2K |
 | `MASTER_PEERS` | master | пиры через запятую |
 | `MASTER_RESULTS_DIR` | master | каталог результатов |

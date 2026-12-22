@@ -26,6 +26,11 @@ class SecureError(RuntimeError):
     pass
 
 
+# A ticket request is tiny; an unreachable master must not hold the worker for
+# the 30 s default timeout (or the 1800 s state-upload read timeout).
+TICKET_TIMEOUT = 5.0
+
+
 class SecureResponse:
     def __init__(self, status: int, body: bytes, headers: dict | None = None):
         self.status_code = status
@@ -179,16 +184,19 @@ class SecureClient:
         self._check_url(url)
         parts = urlsplit(url)
         base = f"{parts.scheme}://{parts.netloc}"
-        ticket_r = self.request("POST", base + "/state-ticket", params=params)
+        ticket_r = self.request(
+            "POST", base + "/state-ticket", params=params,
+            timeout=min(TICKET_TIMEOUT, float(timeout or TICKET_TIMEOUT)))
         ticket_r.raise_for_status()
         ticket = str((ticket_r.json() or {}).get("ticket") or "")
         if not ticket:
             raise SecureError("master did not issue a ticket")
+        connect = min(TICKET_TIMEOUT, float(timeout or TICKET_TIMEOUT))
         r = self._http.post(
             base + "/submit-state",
             params={"ticket": ticket, "worker_id": params.get("worker_id"),
                     "struct_id": params.get("struct_id")},
-            data=fileobj, timeout=timeout,
+            data=fileobj, timeout=(connect, timeout),
             headers={"Content-Type": "application/octet-stream"},
             allow_redirects=False)
         return SecureResponse(

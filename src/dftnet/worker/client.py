@@ -103,7 +103,7 @@ def _upload_state(base_url: str, session: str, worker_id: str,
                             "struct_id": struct_id},
                     data=f,
                     headers={"Content-Type": "application/octet-stream"},
-                    timeout=timeout)
+                    timeout=(5, timeout))
         if r.status_code != 200:
             logger.warning(f"master did not accept the state: HTTP {r.status_code} "
                            f"{r.text[:200]}")

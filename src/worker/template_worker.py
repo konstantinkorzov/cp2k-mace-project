@@ -146,10 +146,15 @@ def main() -> int:
         with lock:
             return dict(sessions.get(master) or {})
 
+    def usable_network_masters() -> list[str]:
+        """Masters not in the 5-minute quarantine (all when none is usable)."""
+        active = worker_masters.usable_masters(masters)
+        return active or list(masters)
+
     def ensure_sessions() -> None:
         """Register with every master that has no session (fresh or dropped)."""
         with lock:
-            missing = [m for m in masters if m not in sessions]
+            missing = [m for m in usable_network_masters() if m not in sessions]
         for master in missing:
             try:
                 one = client.register_once(master, worker_name, reward,
@@ -215,7 +220,7 @@ def main() -> int:
                 master, timeout=RELEVANCE_STATUS_TIMEOUT_SEC,
                 params=functools.partial(auth_params, master))
             return template_status(post, tpl)
-        return ask_masters(template, list(masters), ask)
+        return ask_masters(template, usable_network_masters(), ask)
 
     raw_compute = compute_with_runner(runner.run_task, get_cfg, logger,
                                       relevance=check_relevance)
@@ -268,29 +273,38 @@ def main() -> int:
     # the template and the CP2K run already paid for it (resumed on start).
     pending = PendingJob(os.path.join(
         templates_dir, f"job-{_safe_name(worker_name)}.json"))
+    initial_masters = usable_network_masters()
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
         posts=[http_post(m, params=functools.partial(auth_params, m))
-               for m in masters],
+               for m in initial_masters],
         compute=compute, outbox=outbox,
-        upload_state=[uploader_for(m) for m in masters],
-        masters=masters, ensure=ensure_sessions, on_auth=forget_session,
+        upload_state=[uploader_for(m) for m in initial_masters],
+        masters=initial_masters, ensure=ensure_sessions,
+        on_auth=forget_session,
         profile_check=profile_policy.make_check(worker_cfg),
         pending=pending, relevance=check_relevance)
 
     def refresh_masters_now() -> None:
-        """Ping masters, learn new ones (get_masters/peers), adopt the list."""
+        """Ping masters, learn new ones (get_masters/peers), adopt the list.
+
+        Quarantined masters stay in `masters` for the cooldown, but the
+        transports (fetch, submit, state upload) only see the usable ones,
+        so a dead address costs no connect timeout on every cycle.
+        """
         with refresh_lock:
-            before = list(masters)
             worker_masters.refresh_masters(masters, logger, client._http())
-            if masters != before:
+            active = usable_network_masters()
+            current = list(getattr(template_runner.client, "masters", [])
+                           or [])
+            if active != current:
                 template_runner.reconfigure(
-                    masters=masters,
+                    masters=active,
                     posts=[http_post(m, params=functools.partial(auth_params, m))
-                           for m in masters],
-                    upload_state=[uploader_for(m) for m in masters])
-                logger.info(f"Masters after discovery: {len(masters)}: "
-                            + ", ".join(masters))
+                           for m in active],
+                    upload_state=[uploader_for(m) for m in active])
+                logger.info(f"Masters after discovery: {len(active)}: "
+                            + ", ".join(active))
 
     template_runner.refresh = refresh_masters_now
     box["runner"] = template_runner

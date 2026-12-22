@@ -65,6 +65,14 @@ MAX_MASTERS = 32         # how many master addresses the worker keeps
 # (get_masters): the worker is a client without a port, it cannot learn
 MIN_ALIVE_MASTERS = int(os.environ.get("WORKER_MIN_ALIVE_MASTERS") or 3)
 MASTER_ALIVE_SEC = int(os.environ.get("WORKER_MASTER_ALIVE_SEC") or 180)
+# After this many failed pings a master is quarantined for five minutes: the
+# worker stops asking it for work, registering on it and uploading states
+# instead of paying a connect timeout on every cycle (mirrors the master's
+# peer quarantine). One success clears the counter.
+MASTER_QUARANTINE_FAILS = int(
+    os.environ.get("WORKER_MASTER_QUARANTINE_FAILS") or 3)
+MASTER_QUARANTINE_SEC = int(
+    os.environ.get("WORKER_MASTER_QUARANTINE_SEC") or 300)
 GOSSIP_PER_MASTER = 8    # how many addresses to ask one master for
 
 
@@ -74,8 +82,23 @@ _MASTER_STATE: dict[str, dict] = {}
 _SELF_CHECKED = False
 
 
+def is_quarantined(url: str, now: float | None = None) -> bool:
+    """Is this master in its post-failure quarantine window?"""
+    now = time.time() if now is None else now
+    st = _MASTER_STATE.get(str(url)) or {}
+    return float(st.get("down_until") or 0.0) > now
+
+
+def usable_masters(masters: list[str], now: float | None = None) -> list[str]:
+    """The masters not currently quarantined (order is kept)."""
+    now = time.time() if now is None else now
+    return [u for u in (masters or []) if not is_quarantined(u, now)]
+
+
 def _master_is_alive(url: str, now: float | None = None) -> bool:
     now = time.time() if now is None else now
+    if is_quarantined(url, now):
+        return False
     st = _MASTER_STATE.get(str(url)) or {}
     last = float(st.get("last_ok") or 0.0)
     return bool(last) and (now - last) <= MASTER_ALIVE_SEC
@@ -218,6 +241,17 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         drop_self(masters, logger, http)
     dedupe_masters(masters, logger, http)
     now = time.time()
+    # Quarantined masters are not pinged at all: the cooldown is the time to
+    # leave them alone. When it expires the next refresh gives a fresh trial.
+    to_ping = []
+    for url in masters:
+        st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
+        if float(st.get("down_until") or 0.0) > now:
+            continue
+        if st.get("down_until"):
+            st["down_until"] = 0.0
+            st["fails"] = 0
+        to_ping.append(url)
 
     def ping(url):
         if not netpolicy.fetch_allowed(url):
@@ -231,15 +265,22 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         return url, ok
 
     alive = []
-    with ThreadPoolExecutor(max_workers=max(1, min(8, len(masters)))) as ex:
-        for url, ok in ex.map(ping, masters):
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(to_ping)))) as ex:
+        for url, ok in ex.map(ping, to_ping):
             st = _MASTER_STATE.setdefault(url, {"last_ok": 0.0, "fails": 0})
             if ok:
                 st["last_ok"] = now
                 st["fails"] = 0
+                st["down_until"] = 0.0
                 alive.append(url)
             else:
                 st["fails"] = int(st.get("fails") or 0) + 1
+                if st["fails"] >= MASTER_QUARANTINE_FAILS:
+                    st["down_until"] = now + MASTER_QUARANTINE_SEC
+                    logger.warning(
+                        f"Master {url} is quarantined for "
+                        f"{MASTER_QUARANTINE_SEC} s after "
+                        f"{st['fails']} failed ping(s)")
     alive.sort(key=lambda u: -float(
         (_MASTER_STATE.get(u) or {}).get("last_ok") or 0.0))
     dead = [u for u in masters if u not in alive]
@@ -248,7 +289,7 @@ def refresh_masters(masters: list[str], logger, http=None) -> list[str]:
         masters[:] = ordered
     added: list[str] = []
     if len(alive) < MIN_ALIVE_MASTERS:
-        sources = alive or list(masters)[:2]
+        sources = alive or [u for u in masters if not is_quarantined(u, now)][:2]
         candidates: list[str] = []
         for src in sources:
             urls = []
