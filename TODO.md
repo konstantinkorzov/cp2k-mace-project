@@ -825,12 +825,32 @@ consensus, old blocks/chains need no support. Order of work:
     non-convergence introduced by v8 itself.  Table: doc/en|ru/MEASUREMENTS.md
     section 8.
 - [~] **SCF convergence robustness (found during the vacuum check/benchmark).**
-  REMAINING (2026-12-20): the full 12-case `scf_canary` at the 5400 s deadline
-  (never run end-to-end on the v32 profile) and, if a seed fails, Cu5 and
-  multiplicity variants. Everything else is closed: the v30.2 `eps_scf = 1e-5`
-  floor, the SCF ladder, the v32 deadline (5400 s), the patient caps and the
-  smear finalize tuning; 2D Fe3 converged (E -370.26809205 Ha, gap 0.424174 eV,
-  9.13e-6). History below.
+  REMAINING (2026-12-22): fix the three failing canary seeds (below). The full
+  12-case `scf_canary` at the 5400 s deadline on the v32 profile and the Cu5 /
+  multiplicity diagnostics are DONE (CP2K 2024.3, cp2k-mace-cpu-312,
+  MEASUREMENTS section 23; artifacts in `C:/papa/AI/scf_canary_v32_5400_full/`
+  and `C:/papa/AI/scf_diag_v32_5400/`): 9/12 ok. PASS: Cu3 dim3 (baseline 36
+  steps, 561 s), Cu4 dim2 (baseline 49 steps failed the 3-step check;
+  eps=1e-6 retry 8 steps; 1609 s), Au3 dim2 (71 steps, 1624 s), MgO n2
+  (41 steps, 478 s), CuO n2 (baseline 48 steps + eps=1e-6 retry, 1009 s),
+  NaCl n2 (41 steps), H2O n3 (19 steps), CO2 n3 (39 steps), CH4 n5 (16 steps).
+  FAIL at 5400 s: Fe n=3 dim=3 mult=13, Al2O3 n=5 dim=3 mult=1, Fe2O3 n=5
+  dim=3 mult=11.
+  Diagnostics: Cu n=5 dim=3 (nonce 13, mult=2, cell 15 A) PASSED in 2051 s
+  (baseline 85 steps to 9.6e-6 + eps=1e-6 retry 11 steps, E = -6537.912331 eV);
+  multiplicity variants on the same canary geometries FAILED at 5400 s too:
+  Fe3 mult=1 and Fe2O3 n=5 mult=1 -> high-spin multiplicity is not the cause.
+  Observed bottlenecks for the next fix: (1) baseline often needs >200 SCF
+  steps; `max_scf=200` cuts it near convergence (Fe2O3 n=5 reached conv
+  1.2e-5 at step 200), and the max_scf=400 retry restarts from its WFN at
+  residual ~1e-4 where the 5-step projection can cancel it (Fe2O3: 6841 s >
+  5400 at 5123 s); (2) the Al2O3 eps=1e-6 retry ran 3699 s on a ~2e-6 plateau
+  while `_StallWatch` still uses the profile eps=1e-5 (threshold 10*eps=1e-4),
+  so the stall guard does not act on the retry floor; (3) the projection
+  after 5 steps of a restart can kill a rung that needs only a few more steps;
+  (4) the divergence detector stops legitimately divergent rungs (Fe3 FULL_ALL
+  step 68, Al2O3 FULL_ALL/smear_finalize step 17, Fe2O3 mult=1 smear_prepare).
+  History below.
   STATUS 2026-12-19: the old `eps_scf = 1e-6` blocker is closed by the v30.2
   `eps_scf = 1e-5` floor + the ladder. Re-checked Cu4 compact 3D (v8, nonce 12,
   dim 3): baseline OT DIIS/FULL_SINGLE_INVERSE converged in 59 steps / 374 s,

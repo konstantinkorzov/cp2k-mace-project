@@ -826,3 +826,48 @@ python3 scripts/paper_metrics.py --results results --md paper/metrics_report.md
 прогона) и исходы подач. Цифры рестартов копятся с момента запуска мастера с
 этим кодом: незапущенный узел `metrics.jsonl` не пишет. `test/test_metrics.py`
 покрывает запись, отказ `verify.result` и агрегацию отчёта.
+## 23. Полный v32 SCF-canary на 5400 с и диагностика провалов (2026-12-21/22)
+
+Окружение: CP2K 2024.3, cp2k-mace-cpu-312 (6 CPU, OMP 6), consensus-профиль
+v32 CUTOFF 600 / rel_cutoff 50 / eps_scf 1e-5 / D3(BJ), SCF-лестница воркера
+(дедлайн 5400 с), production v8 сэмплер с фиксированными nonce canary;
+последовательно. Зависание хоста во время кейса NaCl раздуло его время в
+логе (44621 с), но не SCF-работу.
+
+| # | кейс | итог | последний ранг / попытки | время, с |
+|---:|---|---|---|---:|
+| 1 | Cu n=3 dim=3 mult=2 | PASS | baseline 36 шагов | 561 |
+| 2 | Cu n=4 dim=2 mult=1 | PASS | baseline 49 шагов, 3-шаговый check не прошёл; retry eps=1e-6 8 шагов | 1609 |
+| 3 | Fe n=3 dim=3 mult=13 | FAIL | 7 рангов; consensus_polish хвост ~4.5e-5, проекция 5431 с > 5400 | 4325 |
+| 4 | Au n=3 dim=2 mult=2 | PASS | baseline 71 шаг | 1624 |
+| 5 | MgO n=2 dim=3 mult=1 | PASS | baseline 41 шаг | 478 |
+| 6 | Al2O3 n=5 dim=3 mult=1 | FAIL | baseline (retry eps=1e-6 3699 с), дивергенция FULL_ALL, дивергенция smear_finalize, ot_cg; дедлайн | 5328 |
+| 7 | Fe2O3 n=5 dim=3 mult=11 | FAIL | baseline 200 шагов (conv 1.2e-5), retry max_scf=400 отменён проекцией на 5123 с; FULL_ALL отменён; дедлайн | 5401 |
+| 8 | CuO n=2 dim=3 mult=2 | PASS | baseline 48 шагов, 3-шаговый check не прошёл; retry eps=1e-6 10 шагов | 1009 |
+| 9 | NaCl n=2 dim=2 mult=1 | PASS | baseline 41 шаг | (зависание хоста) |
+| 10 | H2O n=3 dim=3 mult=1 | PASS | baseline 19 шагов | 358 |
+| 11 | CO2 n=3 dim=3 mult=1 | PASS | baseline 39 шагов | 1015 |
+| 12 | CH4 n=5 dim=3 mult=1 | PASS | baseline 16 шагов | 365 |
+
+Итог: 9/12. Дополнительные пробы: Cu n=5 dim=3 (nonce 13, mult=2, cell
+15 A) PASS за 2051 с (baseline 85 шагов до 9.6e-6, retry eps=1e-6 11 шагов,
+E = -6537.912331 эВ); Fe3 mult=1 (тот же шаблон, геометрия и профиль) FAIL
+на 5400 с и Fe2O3 n=5 mult=1 FAIL на 5400 с по той же схеме baseline ->
+retry -> FULL_ALL/CG/smear. Снижение multiplicity до 1 эти seed'ы не
+спасает: причина провала не в высокоспиновой multiplicity.
+
+Механика провалов (по логам):
+- baseline может требовать >200 шагов SCF; `max_scf=200` обрывает его около
+  сходимости (Fe2O3: conv 1.23e-5 на шаге 200, 4976 с);
+- retry max_scf=400 перезапускает CP2K с WFN с residual ~1e-4, и проекция
+  после 5 шагов его отменяет (Fe2O3: 6841 с > 5400 на 5123 с);
+- в retry eps=1e-6 stall guard по-прежнему сравнивает с eps шаблона 1e-5
+  (`conv > 10*eps` = 1e-4), поэтому плато ~2e-6 не считается застреванием
+  (Al2O3: 3699 с в baseline retry);
+- проекция после 5 шагов рестарта может убить ранг, которому осталось
+  несколько шагов (smear_finalize Al2O3/Fe3);
+- детектор дивергенции корректно останавливает реально разошедшиеся ранги
+  (Fe3 FULL_ALL шаг 68, Al2O3 FULL_ALL/smear_finalize шаг 17, Fe2O3 mult=1
+  smear_prepare).
+Артефакты диагностики: `C:/papa/AI/scf_canary_v32_5400_full/`,
+`C:/papa/AI/scf_diag_v32_5400/`.

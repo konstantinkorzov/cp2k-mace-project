@@ -834,3 +834,48 @@ ratio (median restart / median full run) and submission outcomes. The restart
 numbers start accumulating when a master with this code runs: a node that is
 not restarted yet writes no `metrics.jsonl`. `test/test_metrics.py` covers the
 sink, a `verify.result` refusal and the report aggregation.
+## 23. Full v32 SCF canary at 5400 s and failure diagnostics (2026-12-21/22)
+
+Environment: CP2K 2024.3, cp2k-mace-cpu-312 (6 CPU, OMP 6), consensus v32
+profile CUTOFF 600 / rel_cutoff 50 / eps_scf 1e-5 / D3(BJ), the worker SCF
+ladder (deadline 5400 s), production v8 geometry sampler with the canary's
+fixed nonces; run sequentially. A host suspend during the NaCl case inflated
+its wall log time (44621 s), not its SCF work.
+
+| # | case | result | final rung / attempts | elapsed, s |
+|---:|---|---|---|---:|
+| 1 | Cu n=3 dim=3 mult=2 | PASS | baseline 36 steps | 561 |
+| 2 | Cu n=4 dim=2 mult=1 | PASS | baseline 49 steps, 3-step check failed; eps=1e-6 retry 8 steps | 1609 |
+| 3 | Fe n=3 dim=3 mult=13 | FAIL | 7 rungs; consensus_polish tail ~4.5e-5, projection 5431 s > 5400 | 4325 |
+| 4 | Au n=3 dim=2 mult=2 | PASS | baseline 71 steps | 1624 |
+| 5 | MgO n=2 dim=3 mult=1 | PASS | baseline 41 steps | 478 |
+| 6 | Al2O3 n=5 dim=3 mult=1 | FAIL | baseline (eps=1e-6 retry 3699 s), FULL_ALL divergence, smear finalize divergence, ot_cg; deadline | 5328 |
+| 7 | Fe2O3 n=5 dim=3 mult=11 | FAIL | baseline 200 steps (conv 1.2e-5), max_scf=400 retry cancelled by projection at 5123 s; FULL_ALL cancelled; deadline | 5401 |
+| 8 | CuO n=2 dim=3 mult=2 | PASS | baseline 48 steps, 3-step check failed; eps=1e-6 retry 10 steps | 1009 |
+| 9 | NaCl n=2 dim=2 mult=1 | PASS | baseline 41 steps | (host suspend) |
+| 10 | H2O n=3 dim=3 mult=1 | PASS | baseline 19 steps | 358 |
+| 11 | CO2 n=3 dim=3 mult=1 | PASS | baseline 39 steps | 1015 |
+| 12 | CH4 n=5 dim=3 mult=1 | PASS | baseline 16 steps | 365 |
+
+Result: 9/12. The two extra probes: Cu n=5 dim=3 (nonce 13, mult=2, cell
+15 A) PASSED in 2051 s (baseline 85 steps to 9.6e-6, eps=1e-6 retry 11 steps,
+E = -6537.912331 eV); Fe3 mult=1 (same template, geometry and profile) FAILED
+at 5400 s and Fe2O3 n=5 mult=1 FAILED at 5400 s with the same baseline ->
+retry -> FULL_ALL/CG/smear pattern. Lowering the multiplicity to 1 does not
+make these seeds converge: the failure is not caused by the high-spin
+multiplicity.
+
+Observed failure mechanics (verified in the logs):
+- baseline can need >200 SCF steps; `max_scf=200` cuts it near convergence
+  (Fe2O3: conv 1.23e-5 at step 200, elapsed 4976 s);
+- the max_scf=400 retry restarts CP2K from the WFN with residual ~1e-4 and
+  the projection after 5 steps cancels it (Fe2O3: 6841 s > 5400 at 5123 s);
+- in the eps=1e-6 retry the stall guard still compares against the template
+  profile eps=1e-5 (`conv > 10*eps` = 1e-4), so the ~2e-6 plateau is not
+  treated as a stall (Al2O3: 3699 s in baseline retry);
+- the projection after 5 steps of a restart can cancel a rung that needs a
+  few more steps (Al2O3/Fe3 smear_finalize);
+- the divergence detector stops rungs that genuinely diverge (Fe3 FULL_ALL
+  step 68, Al2O3 FULL_ALL/smear_finalize step 17, Fe2O3 mult=1 smear_prepare).
+Diagnosing artifacts: `C:/papa/AI/scf_canary_v32_5400_full/`,
+`C:/papa/AI/scf_diag_v32_5400/`.
