@@ -63,15 +63,27 @@ Order from simple to complex:
    - test Cu, Fe, Al2O3, NaCl, CuO, H2O/CO2: same code path, no hard-coded
      element lists. These are O(1) fixes that unblock everything else.
 
-2. [ ] **Validation (`mace_pipeline/validate.py`), generic.** Do this before
-   adding more compute: RMSE E/F by system, size and config type; formation
-   energy per species; geometry sanity (fragmented / too close / connectivity
-   / 2D-3D); optional bulk lattice/cohesive checks where periodic bulk is the
-   target (Cu benchmark from the paper: PBE-D3BJ 3.597 A / -3.962 eV, PBE
-   3.651 A / -3.44 eV); comparison with the 2017 archive for any element
-   (relative energies, gap, magnetic moment, geometry; no forces in archive);
-   diversity stats: distinct fingerprints, number of isomers kept per
-   size/composition.
+2. [x] **Validation (`mace_pipeline/validate.py`), generic.** DONE 2026-12-22:
+   chain dataset stats (composition mismatch/non-formula/no-species/missing
+   forces/bad geometry issues; per-size multiplicity, dims, sane/fragmented/
+   too_close, distinct fingerprints, E/binding/gap ranges); model RMSE E/F by
+   size and config_type on train/valid extxyz (lazy mace/torch, skipped
+   cleanly if absent); reference comparison with the 2017 archive for a pure
+   element (compact per-symbol cache, binding diff range, gap, magnetic
+   moment match, geometry dRMS); optional FCC bulk lattice/cohesive check
+   with Cu benchmarks. CLI: `--element`, `--reference`, `--no-reference`,
+   `--model`, `--xyz`, `--bulk`, `--bulk-a0`, `--json-out`. Tests
+   `test_mace_validation.py` 17/17, added to `check_project`. Cu run: 109
+   frames, 109 distinct fingerprints, 0 issues; valid RMSE E 31.4 meV/atom,
+   F 122.1 meV/A; reference binding diff -0.785..-0.272 eV/atom, mag 5/5;
+   bulk a=3.631 A, Ecoh=-4.468 eV/atom (vs PBE-D3BJ 3.597/-3.962).
+   - RMSE E/F by system, size and config type; formation energy per species;
+     geometry sanity (fragmented / too close / connectivity / 2D-3D);
+     optional bulk lattice/cohesive checks (Cu benchmark from the paper:
+     PBE-D3BJ 3.597 A / -3.962 eV, PBE 3.651 A / -3.44 eV); comparison with
+     the 2017 archive for any element (relative energies, gap, magnetic
+     moment, geometry; no forces in archive); diversity stats: distinct
+     fingerprints, number of isomers kept per size/composition.
 
 3. [ ] **Unbiased, diversity-driven search instead of a single BFGS
    (`mace_pipeline/search.py`).** Currently 20 random starts + BFGS with

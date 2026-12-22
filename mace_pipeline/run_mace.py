@@ -40,10 +40,10 @@ sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "light"))
 
-from dftnet import chain as chain_mod  # noqa: E402
 from dftnet.protocol import geometry_v301 as chain_geometry  # noqa: E402
 from dftnet.protocol import geometry_v8 as compact_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
+from chain_frames import read_blocks  # noqa: E402
 import find_minimum                 # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
@@ -120,49 +120,6 @@ def load_config(path: str) -> dict:
         if cfg.get(key) and not os.path.isabs(cfg[key]):
             cfg[key] = os.path.normpath(os.path.join(base, cfg[key]))
     return cfg
-
-
-def read_blocks(element: str, results_dir: str) -> list[dict]:
-    element_dir = os.path.join(results_dir, element)
-    frames = []
-    for b in chain_mod.list_blocks(element_dir):
-        try:
-            header, dft, _txs, _names = chain_mod.read_block(b["path"])
-        except Exception as e:  # noqa: BLE001
-            print(f"  ! block {b['name']}: {e}")
-            continue
-        geom = dft.get("geometry")
-        energy = dft.get("energy_ev")
-        if not geom or energy is None:
-            continue
-        frames.append({
-            "geometry": geom,
-            "energy": float(energy),
-            "forces": dft.get("forces_ev_ang"),
-            # composition matters: a mono-element fallback silently turns a
-            # compound block into the wrong structure
-            "species": dft.get("species"),
-            "composition": header.get("composition"),
-            "charge": header.get("charge", dft.get("charge")),
-            "dim": header.get("dim"),
-            "system": header.get("system"),
-            "multiplicity": dft.get("multiplicity"),
-            "seed": dft.get("geometry_seed"),
-            # binding per atom is peer-verified; the E_iso map lives in block 1
-            "binding_per_atom": dft.get("e_binding_per_atom_ev"),
-            "e_iso_map": dft.get("e_isolated_atom"),
-            # electronic structure of the DFT frame: MACE itself predicts only
-            # energy/forces, so the report shows these chain values by size
-            "gap": dft.get("homo_lumo_gap_ev"),
-            "gap_alpha_ev": dft.get("gap_alpha_ev"),
-            "gap_beta_ev": dft.get("gap_beta_ev"),
-            "mag": dft.get("magnetic_moment"),
-            # the chain's own bond scale: random starts for sizes the chain does
-            # not have must grow with the same diameter, not with a guess
-            "diameter": header.get("atom_diameter"),
-            "seq": b["seq"],
-        })
-    return frames
 
 
 def formation_energies(frames: list[dict], element: str, log=print,

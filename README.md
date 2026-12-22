@@ -889,6 +889,16 @@ chain DFT frame, MACE−DFT per atom, CP2K(min) E/n, and the HOMO-LUMO gap and
 magnetic moment. A "minimum" is the best of the starts, not a proof of the
 global one; a row where BFGS hit the step limit is marked.
 
+**Validation.** `python3 mace_pipeline/validate.py --element <system>`
+checks the chain dataset (composition consistency, geometry sanity, per-size
+multiplicity/dims, distinct fingerprints), evaluates the fine-tuned model on
+`<system>_valid.xyz` (RMSE E/F by size and config type), compares our frames
+with the 2017 reference archive (`--reference`, compact cache per element;
+binding/gap/magnetic moment/geometry) and optionally runs an FCC bulk
+lattice/cohesive check (`--bulk`, with the Cu PBE-D3BJ/PBE benchmarks from
+Yang et al., JCTC 2025). `--json-out path` saves the full report; model and
+reference sections are skipped cleanly when unavailable.
+
 **Electronic structure of the final minimum.** MACE predicts only energy and
 forces. With `final_dft.enabled` (off by default; `--final-dft` enables it)
 the pipeline runs one CP2K single point of the same consensus profile on each
