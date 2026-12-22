@@ -8,7 +8,6 @@
     "restart_each_scf": 10,
     "cp2k_timeout_sec": 86400,
     "template_deadline_sec": 5400,
-    "max_scf": 200,
     "data_dir": "",
     "preset": "auto"
   },

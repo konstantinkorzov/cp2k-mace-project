@@ -374,7 +374,7 @@ python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
 
 Настройки исполнения — из `src/worker.json` (env важнее: `CP2K_CMD`,
 `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`,
-`WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`, `WORKER_TEMPLATE_DEADLINE`). Воркер
+`WORKER_CP2K_TIMEOUT`, `WORKER_TEMPLATE_DEADLINE`). Воркер
 **не слушает порт**; он клиент. Регистрируется с одноразовым nonce-доказательством
 (ключ узла, или ключ кошелька в старом режиме), получает сессию, шлёт
 `GET /heartbeat` каждые 30 с и просит шаблоны у любого мастера из списка.
@@ -476,15 +476,20 @@ Worker → Settings; там же блок «Оборудование» с авт
 | `cp2k.preset` | `auto` | имя пресета железа из панели (`auto`/`desktop`/`gpu`/`cluster`, информативно — воркер читает только числа) |
 | `cp2k.cp2k_timeout_sec` | 86400 | таймаут одного production-прогона CP2K, с; поднять для медленно сходящихся систем |
 | `cp2k.template_deadline_sec` | 5400 | сколько может идти один шаблон (SCF-лестница + локальная проверка), с; после 5 шагов SCF воркер экстраполирует скорость и отменяет прогон раньше только если прогноз больше этого полного дедлайна (ранг, вышедший за фазовую долю, но укладывающийся в дедлайн, продолжается); локальная политика |
-| `cp2k.max_scf` | 200 | лимит шагов SCF одного production-прогона; мастер проверяет за 3 (OT) / 6 (SMEAR) шага, больший лимит лишь даёт медленному прогону завершиться |
 | `cp2k.data_dir` | `""` | каталог с `BASIS_MOLOPT`, `GTH_POTENTIALS`, `dftd3.dat` (пусто = авто: `CP2K_DATA_DIR`, `/opt/cp2k/data`) |
 | `verbose_cp2k` | `true` | печатать шаги SCF по умолчанию (чекбокс Start переопределяет на один запуск) |
 | `results_dir` | `results` | куда воркер пишет кадры, логи и состояния относительно корня проекта |
 
-У воркера есть локальные лимиты профиля (`WORKER_ALLOWED_MINIMIZERS`,
-`WORKER_MAX_CUTOFF`, `WORKER_MAX_BOX_PADDING`, `WORKER_MAX_MIN_CELL`,
-`WORKER_MAX_PROFILE_SCF`): профиль шаблона вне их отвергается локально до CP2K;
-профиль шаблона воркер никогда не меняет. `WORKER_SCF_LADDER=0` отключает
+`max_scf` в профиле шаблона — устаревшие консенсусные данные для формата
+блока; это не ограничитель воркера: production-прогон ограничен дедлайном
+шаблона (проекцией), stall/divergence-защитой и больше ничем (CP2K получает
+служебный неограничивающий MAX_SCF). После WFN-рестарта проекция не
+применяется первые 15 шагов SCF, а stall-guard использует eps_scf текущей
+попытки (1e-6 в retry, а не 1e-5 из профиля). У воркера есть локальные
+лимиты профиля (`WORKER_ALLOWED_MINIMIZERS`, `WORKER_MAX_CUTOFF`,
+`WORKER_MAX_BOX_PADDING`, `WORKER_MAX_MIN_CELL`): профиль шаблона вне их
+отвергается локально до CP2K; профиль шаблона воркер никогда не меняет.
+`WORKER_SCF_LADDER=0` отключает
 ступени лестницы; `WORKER_ADAPTIVE_LADDER=0` отключает адаптивный первый ранг
 (по умолчанию включён: воркер читает `results/scf_stats.jsonl` и для класса
 начинает с `ot_diis_full` вместо `baseline`, если его собственная чистая
@@ -521,7 +526,7 @@ Worker → Settings; там же блок «Оборудование» с авт
 | `WORKER_RESULTS_DIR` | worker, run.sh | корень результатов |
 | `WORKER_MASTERS` | worker, run.sh | список мастеров через запятую |
 | `MASTER_HOST`, `MASTER_PORT` | run.sh / container | основной адрес мастера для воркера |
-| `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`, `WORKER_TEMPLATE_DEADLINE` | worker | локальные ограничители (с, шаги SCF); не консенсус |
+| `WORKER_CP2K_TIMEOUT`, `WORKER_TEMPLATE_DEADLINE` | worker | локальные ограничители (с); не консенсус |
 | `WORKER_LAUNCHER`, `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`, `WORKER_RESTART_EACH_SCF` | worker | локальное исполнение CP2K (важнее `worker.json`) |
 | `CP2K_CMD`, `CP2K_DATA_DIR` | worker | исполняемый файл и данные CP2K |
 | `MASTER_PEERS` | master | пиры через запятую |

@@ -2939,7 +2939,6 @@ const WORKER_DEFAULTS = {
     restart_each_scf: 10,
     cp2k_timeout_sec: 86400,
     template_deadline_sec: 5400,
-    max_scf: 200,
     data_dir: '',
   },
   verbose_cp2k: true,
@@ -3004,11 +3003,6 @@ const WORKER_META = {
       'on this worker. After 5 SCF steps the worker extrapolates the ' +
       'convergence rate and cancels early when the run cannot finish before ' +
       'this deadline. Local policy, not consensus.',
-  },
-  'cp2k.max_scf': {
-    label: 'Max SCF',
-    help: 'SCF step limit of one production run on this worker. The master ' +
-      'verifies with 3 steps (OT) or 6 (SMEAR), so a bigger limit only lets a slow run finish.',
   },
   'cp2k.data_dir': {
     label: 'CP2K data directory',

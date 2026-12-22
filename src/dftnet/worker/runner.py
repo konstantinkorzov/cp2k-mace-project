@@ -108,14 +108,15 @@ WORKER_CONFIG_NAME = "worker.json"
 # Defaults; the operator may raise them per worker (worker.json, env wins) for
 # a slowly converging system (TODO section 8).
 LOCAL_CP2K_TIMEOUT = 86400
-MAX_LOCAL_SCF = 10_000
 # How often CP2K dumps -RESTART.wfn during SCF: a stopped worker resumes from
 # the last dump instead of losing the whole template run. 0 keeps CP2K's own
 # default (QS_SCF 20); this is local I/O, not consensus.
 LOCAL_RESTART_EACH_SCF = 10
 # The master accepts a state only if the SCF from it converges in 3 steps. Do
 # the same check here before uploading; on failure continue the SCF from this
-# state with eps_scf/10 and max_scf*2 (one retry by default).
+# state with eps_scf/10 (one retry by default). max_scf is not a worker limit:
+# a production SCF is bounded by the template deadline/projection (and the
+# stall/divergence guards), never by a step count.
 SCF_PRECHECK_RETRIES = 1
 SCF_PRECHECK_FACTOR = 0.1
 _SYMBOL_RE = re.compile(r"^[A-Z][a-z]?$")
@@ -185,7 +186,6 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                           ("print_level", "WORKER_PRINT_LEVEL"),
                           # stopping rules of a slow run (TODO section 8)
                           ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
-                          ("max_scf", "WORKER_MAX_SCF"),
                           # whole template run (SCF + local check) deadline
                           ("template_deadline_sec", "WORKER_TEMPLATE_DEADLINE"),
                           # periodic -RESTART.wfn dump for a crash resume
@@ -205,22 +205,17 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                 cfg[key] = text
             else:
                 number = int(value)
-                if key in ("cp2k_timeout_sec", "max_scf",
+                if key in ("cp2k_timeout_sec",
                            "template_deadline_sec") and number <= 0:
                     raise ValueError(value)
                 cfg[key] = number
         except (TypeError, ValueError):
             print(f"[Worker] ! worker.json -> cp2k.{key}={value!r} - skipping")
-    # Limits of a slow run (TODO section 8): a stopping rule, not physics. Env wins,
-    # then worker.json -> cp2k, then the default; max_scf falls
-    # back to the master's profile value carried by the task. The block keeps
-    # the profile and the master re-runs the state with RESTART_VERIFY_SCF = 3,
-    # so a bigger local limit changes neither the block nor the acceptance - it
-    # only lets a slowly converging system finish.
+    # Limits of a slow run (TODO section 8): a stopping rule, not physics.
+    # Env wins, then worker.json -> cp2k, then the default. There is no SCF
+    # step limit: the template deadline and its projection stop a slow run.
     cfg.setdefault("cp2k_timeout_sec", LOCAL_CP2K_TIMEOUT)
     cfg.setdefault("restart_each_scf", LOCAL_RESTART_EACH_SCF)
-    if int(cfg.get("max_scf") or 0) > MAX_LOCAL_SCF:
-        cfg["max_scf"] = MAX_LOCAL_SCF
     cfg["output_dir"] = out_dir
     cfg["failed_ids_file"] = os.path.join(out_dir, f"{element}_failed_ids.txt")
     if verbose is not None:
@@ -347,7 +342,6 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                 f"dim={dim}, seed={used_seed}, element {cfg['element']}")
 
     base_eps = float(cfg.get("eps_scf") or 1e-6)
-    base_max_scf = int(cfg.get("max_scf") or 200)
     base_cfg = dict(cfg)
     # A killed run may have left its periodic wavefunction dump. The project
     # name is derived from the template, so state files that exist here belong
@@ -511,9 +505,10 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         overrides = dict(step.get("overrides") or {})
         step_base = dict(base_cfg)
         step_base.update(overrides)
-        step_max_scf = int(step.get("max_scf") or base_max_scf)
+        # Only the smearing preparation rung carries its own small max_scf
+        # (it is a bounded density guess, not a result run).
+        step_max_scf = step.get("max_scf")
         step_eps = float(step.get("eps_scf") or base_eps)
-        attempt_max_scf = step_max_scf
         attempt_eps = step_eps
         preparation = bool(step.get("preparation"))
         current_restart: str | None = best_wfn if index > 0 else resume_wfn
@@ -527,10 +522,20 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         for attempt in range(1 if preparation else SCF_PRECHECK_RETRIES + 1):
             run_cfg = dict(step_base)
             run_cfg["eps_scf"] = attempt_eps
-            run_cfg["max_scf"] = attempt_max_scf
+            if step_max_scf is not None:
+                run_cfg["max_scf"] = int(step_max_scf)
+            else:
+                run_cfg.pop("max_scf", None)
+            restart_for_attempt = current_restart if attempt == 0 else wfn_path
+            set_eps = getattr(logger, "set_eps", None)
+            if callable(set_eps):
+                set_eps(attempt_eps)
+            if restart_for_attempt:
+                grace = getattr(logger, "restart_grace", None)
+                if callable(grace):
+                    grace()
             attempt_res, spent, problem = _run_once(
-                run_cfg,
-                restart_wfn=(current_restart if attempt == 0 else wfn_path),
+                run_cfg, restart_wfn=restart_for_attempt,
                 force=bool(force or attempt > 0))
             elapsed += spent
             step_res = attempt_res
@@ -557,18 +562,6 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                         if str(problem.get("cancel_reason") or "") == "deadline":
                             step_problem = problem
                     break
-                if (problem.get("nonconverged") and attempt_res is not None
-                        and attempt < SCF_PRECHECK_RETRIES):
-                    cand = attempt_res.get("wfn_path")
-                    if cand and os.path.exists(str(cand)):
-                        wfn_path = cand
-                        best_wfn = cand
-                        attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
-                        logger.warning(
-                            f"Run {struct_id}: SCF did not converge in "
-                            f"{attempt_res.get('scf_steps')} steps; continuing "
-                            f"from the state with max_scf={attempt_max_scf}")
-                        continue
                 break
             if preparation:
                 # Preparation-only WFN: never accepted, never prechecked with
@@ -617,11 +610,9 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
                                 "message": f"state is not stationary: {reason}"}
                 break
             attempt_eps = step_eps * (SCF_PRECHECK_FACTOR ** (attempt + 1))
-            attempt_max_scf = step_max_scf * (2 ** (attempt + 1))
             logger.warning(
                 f"Run {struct_id}: local restart check failed ({reason}); "
-                f"continuing from the state with eps_scf="
-                f"{attempt_eps:.1e}, max_scf={attempt_max_scf}")
+                f"continuing from the state with eps_scf={attempt_eps:.1e}")
         step_elapsed = time.time() - step_started
         if step_converged:
             outcome, record_reason, record_kind = "converged", "", ""
@@ -644,7 +635,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
             ladder_size=len(steps), outcome=outcome,
             reason=record_reason, reason_kind=record_kind,
             scf_steps=(step_res or {}).get("scf_steps"),
-            elapsed_sec=step_elapsed, max_scf=attempt_max_scf,
+            elapsed_sec=step_elapsed, max_scf=step_max_scf,
             eps_scf=attempt_eps)
         if step_converged:
             converged = True

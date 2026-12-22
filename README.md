@@ -385,7 +385,7 @@ python3 src/worker/template_worker.py --name worker1 --reward-address dft1... \
 
 Execution settings come from `src/worker.json` (env wins: `CP2K_CMD`,
 `WORKER_LAUNCHER`, `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL`,
-`WORKER_RESTART_EACH_SCF`, `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`,
+`WORKER_RESTART_EACH_SCF`, `WORKER_CP2K_TIMEOUT`,
 `WORKER_TEMPLATE_DEADLINE`). The
 worker **does not listen on a port**; it is a client. It registers with a
 one-time nonce proof (node key, or the wallet key in wallet mode), gets a
@@ -489,15 +489,20 @@ its next start.
 | `cp2k.preset` | `auto` | panel hardware preset name (`auto`/`desktop`/`gpu`/`cluster`, informational — the worker reads only the numbers) |
 | `cp2k.cp2k_timeout_sec` | 86400 | timeout of one production CP2K run, seconds; raise for slowly converging systems |
 | `cp2k.template_deadline_sec` | 5400 | how long one template run (SCF ladder + local check) may take, seconds; after 5 SCF steps the worker extrapolates the rate and cancels early only if the projected finish exceeds this full deadline (a rung past its phase share but within the deadline continues); local policy |
-| `cp2k.max_scf` | 200 | SCF step limit of one production run; the master verifies in 3 (OT) / 6 (SMEAR) steps, a bigger limit only lets a slow run finish |
 | `cp2k.data_dir` | `""` | directory with `BASIS_MOLOPT`, `GTH_POTENTIALS`, `dftd3.dat` (empty = auto: `CP2K_DATA_DIR`, `/opt/cp2k/data`) |
 | `verbose_cp2k` | `true` | print SCF steps by default (Start checkbox overrides for one run) |
 | `results_dir` | `results` | where this worker keeps frames, logs and state files, relative to the project root |
 
-The worker also has local profile limits (`WORKER_ALLOWED_MINIMIZERS`,
-`WORKER_MAX_CUTOFF`, `WORKER_MAX_BOX_PADDING`, `WORKER_MAX_MIN_CELL`,
-`WORKER_MAX_PROFILE_SCF`): a template profile outside them is refused locally
-before CP2K; the worker never changes the template profile. `WORKER_SCF_LADDER=0`
+`max_scf` in a template profile is legacy consensus data kept for the block
+format; it is not a worker stopping rule: a production run is limited by the
+template deadline (projection), the stall/divergence guards and nothing else
+(CP2K gets a non-binding internal MAX_SCF). After a WFN restart the projection
+is skipped for the first 15 SCF steps, and the stall guard uses the eps_scf of
+the current attempt (the 1e-6 retry, not the 1e-5 profile). The worker also
+has local profile limits (`WORKER_ALLOWED_MINIMIZERS`, `WORKER_MAX_CUTOFF`,
+`WORKER_MAX_BOX_PADDING`, `WORKER_MAX_MIN_CELL`): a template profile outside
+them is refused locally before CP2K; the worker never changes the template
+profile. `WORKER_SCF_LADDER=0`
 disables the ladder fallbacks; `WORKER_ADAPTIVE_LADDER=0` disables the adaptive
 first rung (default on: the worker reads `results/scf_stats.jsonl` and starts
 a class with `ot_diis_full` instead of `baseline` when its own clean history
@@ -533,7 +538,7 @@ edits it on the Wallet tab).
 | `WORKER_RESULTS_DIR` | worker, run.sh | results root override |
 | `WORKER_MASTERS` | worker, run.sh | comma-separated master list |
 | `MASTER_HOST`, `MASTER_PORT` | run.sh / container | primary master address for the worker |
-| `WORKER_CP2K_TIMEOUT`, `WORKER_MAX_SCF`, `WORKER_TEMPLATE_DEADLINE` | worker | local stopping limits (seconds, SCF steps); not consensus |
+| `WORKER_CP2K_TIMEOUT`, `WORKER_TEMPLATE_DEADLINE` | worker | local stopping limits (seconds); not consensus |
 | `WORKER_MPI_RANKS`, `WORKER_OMP_THREADS`, `WORKER_PRINT_LEVEL` | worker | local CP2K execution (override `worker.json`) |
 | `CP2K_CMD`, `CP2K_DATA_DIR` | worker | CP2K executable and data directory |
 | `MASTER_PEERS` | master | comma-separated peers |

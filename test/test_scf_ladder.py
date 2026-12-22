@@ -265,6 +265,85 @@ def adaptive_tests(tmp):
         worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
 
 
+
+def deadline_policy_tests():
+    print("--- max_scf removed, restart grace, eps sync ---")
+    from dftnet.worker.template_compute import (
+        _StallWatch, compute_with_runner, RESTART_PROJECTION_GRACE)
+
+    class Q:
+        def __init__(self):
+            self.warns = []
+            self.infos = []
+
+        def info(self, message="", *a, **k):
+            self.infos.append(str(message))
+
+        def warning(self, message="", *a, **k):
+            self.warns.append(str(message))
+
+    coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
+    base = {"element": "Cu", "species": ["Cu", "Cu"], "output_dir": "/tmp",
+            "hartree_to_ev": 27.211}
+    text = ci.render_cp2k_input("p", coords, base)
+    check("a production run without max_scf gets the non-binding CP2K ceiling",
+          f"MAX_SCF {ci.SCF_STEP_CEILING}" in text
+          and ci.SCF_STEP_CEILING >= 100_000,
+          [ln.strip() for ln in text.splitlines() if "MAX_SCF" in ln])
+    check("an explicit max_scf (preparation/verification) is still honored",
+          "MAX_SCF 20" in ci.render_cp2k_input("p", coords, base, max_scf=20))
+
+    seen = {}
+
+    def fake_run_task(task, cfg, logger, cancel=None):
+        seen.update(cfg)
+        return False, {"error": True, "message": "probe"}
+
+    tmpl = {"template_hash": "ab" * 32, "n_atoms": 2,
+            "cp2k_params": {"eps_scf": 1e-5, "max_scf": 200}}
+    compute_with_runner(fake_run_task, {"output_dir": "/tmp", "element": "Cu"},
+                        Q(), deadline_sec=30)(tmpl, ["Cu", "Cu"], coords)
+    check("the legacy template-profile max_scf is not passed to the run",
+          "max_scf" not in seen, seen.get("max_scf"))
+    with open(os.path.join(ROOT, "src", "worker.json"), encoding="utf-8") as f:
+        wj = json.load(f)
+    check("worker.json no longer has the obsolete max_scf setting",
+          "max_scf" not in wj.get("cp2k", {}), wj.get("cp2k"))
+
+    # After a WFN restart the residual jumps: 5-step projection must not cancel.
+    ev = threading.Event()
+    q = Q()
+    w = _StallWatch(q, ev, eps_scf=1e-5, deadline_sec=100.0,
+                    estimate_steps=5)
+    w._run_started = time.monotonic() - 90.0
+    w.restart_grace()
+    check("restart_grace skips at least ESTIMATE_AFTER_STEPS windows",
+          RESTART_PROJECTION_GRACE >= 10, RESTART_PROJECTION_GRACE)
+    conv = 0.1
+    for i in range(1, 6):
+        w.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("no projection cancel in the first 5 steps after a WFN restart",
+          not ev.is_set() and not q.warns, q.warns)
+    for i in range(6, 26):
+        w.info(f"  | {i:4d}   {conv:.3e}    -100.00000000    -1.00e-03   10.0")
+        conv *= 0.8
+    check("projection applies again after the restart grace",
+          ev.is_set() and getattr(ev, "reason", "") == "estimate",
+          (getattr(ev, "reason", ""), q.warns))
+
+    ev2 = threading.Event()
+    q2 = Q()
+    w2 = _StallWatch(q2, ev2, eps_scf=1e-5, deadline_sec=100000.0,
+                     estimate_steps=1000)
+    w2.set_eps(1e-6)
+    for i in range(1, 17):
+        w2.info(f"  | {i:4d}   2.000e-05    -100.00000000    -0.00e+00   1.0")
+    check("set_eps makes the stall guard use the attempt eps (1e-6 retry)",
+          ev2.is_set() and getattr(ev2, "reason", "") == "scf_stall",
+          (getattr(ev2, "reason", ""), q2.warns))
+
+
 def main():
     print("--- solver profile and CP2K input rungs ---")
     base = {"element": "Cu", "species": ["Cu", "Cu"], "output_dir": "/tmp",
@@ -851,6 +930,7 @@ def main():
               species == species2 and (points == points2).all())
 
     adaptive_tests(tmp)
+    deadline_policy_tests()
 
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
           f"({TOTAL - FAILED}/{TOTAL})")

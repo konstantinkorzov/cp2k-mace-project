@@ -327,5 +327,5 @@ master is up, and waits with "busy" while the master syncs the chain.
 - A second master and peers: [run scenarios](../../README.md#run-scenarios) in the README.
 - Slowly converging systems: `cp2k.cp2k_timeout_sec`, `cp2k.max_scf` and
   `cp2k.template_deadline_sec` in `src/worker.json` and `WORKER_CP2K_TIMEOUT` /
-  `WORKER_MAX_SCF` / `WORKER_TEMPLATE_DEADLINE` — see the
+  `WORKER_TEMPLATE_DEADLINE` — see the
   [parameter reference](../../README.md#parameter-reference).

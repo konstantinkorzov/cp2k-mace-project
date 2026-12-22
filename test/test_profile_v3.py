@@ -297,11 +297,9 @@ def worker_tests():
     check("a profile inside local limits is accepted",
           profile_policy.profile_problems(
               t, limits={"max_cutoff": 600, "max_box_padding": 8.0,
-                         "max_profile_scf": 400,
                          "allowed_minimizers": ("DIIS",)}) == [])
     why = profile_policy.profile_problems(
         t, limits={"max_cutoff": 450, "max_box_padding": 4.0,
-                   "max_profile_scf": 100,
                    "allowed_minimizers": ("CG",)})
     check("local limits reject a too-expensive profile",
           len(why) >= 3, why)

@@ -43,7 +43,7 @@ usage() {
     echo "  WORKER_REWARD_ADDRESS            start a worker, paying its block reward here"
     echo "  (legacy wallets: MASTER_WALLET/MASTER_PASSWORD, WORKER_WALLET/WORKER_PASSWORD)"
     echo "  WORKER_MASTERS                   comma-separated masters (default: the master above)"
-    echo "  WORKER_NAME, WORKER_RESULTS_DIR, WORKER_CP2K_TIMEOUT, WORKER_MAX_SCF   optional"
+    echo "  WORKER_NAME, WORKER_RESULTS_DIR, WORKER_CP2K_TIMEOUT   optional"
     echo "  WEBUI_ADMIN_PASSWORD            admin password when the panel database is created"
     echo ""
     echo "Without credentials the container starts the panel only: create the wallets"
@@ -471,7 +471,7 @@ trap 'exit 143' TERM
 for var in MASTER_REWARD_ADDRESS WORKER_REWARD_ADDRESS \
            MASTER_WALLET MASTER_PASSWORD WORKER_WALLET WORKER_PASSWORD \
            WORKER_MASTERS WORKER_NAME WORKER_RESULTS_DIR \
-           WORKER_CP2K_TIMEOUT WORKER_MAX_SCF WEBUI_ADMIN_PASSWORD \
+           WORKER_CP2K_TIMEOUT WEBUI_ADMIN_PASSWORD \
            WEBUI_ALLOW_UPDATE; do
     if [[ -n "${!var:-}" ]]; then
         if [[ -z "$NODE_ENV_FILE" ]]; then

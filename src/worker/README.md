@@ -34,8 +34,9 @@ master.
 Before uploading, the worker repeats the master's 3-step stationarity check
 locally (`cp2k_verify.verify_state_from_wfn`); on failure it continues the SCF
 from the same state with `eps_scf/10` and `max_scf*2` (one retry), then submits
-only a state that passes. A run that exhausts `max_scf` is continued from its
-state with `max_scf*2`; a flat residual tail is not treated as divergence (only
+only a state that passes. There is no SCF step limit: the template deadline
+(projection) and the stall/divergence guards stop a run; after a WFN restart
+the projection has a 15-step grace. A flat residual tail is not treated as divergence (only
 a growing one is). A state that still fails is reported as an SCF failure, so
 the master requeues the task instead of rejecting the upload.
 

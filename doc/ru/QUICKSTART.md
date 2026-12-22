@@ -321,5 +321,5 @@ python3 src/worker/template_worker.py \
 - Второй мастер и пиры: [сценарии запуска](../../README_RU.md#сценарии-запуска) в README.
 - Медленно сходящиеся системы: `cp2k.cp2k_timeout_sec`, `cp2k.max_scf` и
   `cp2k.template_deadline_sec` в `src/worker.json` и `WORKER_CP2K_TIMEOUT` /
-  `WORKER_MAX_SCF` / `WORKER_TEMPLATE_DEADLINE` — см.
+  `WORKER_TEMPLATE_DEADLINE` — см.
   [справочник параметров](../../README_RU.md#справочник-параметров).

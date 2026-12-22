@@ -131,6 +131,13 @@ CP2K_PARAMS = {
 }
 
 
+# CP2K syntax requires MAX_SCF; it is NOT a convergence budget for a
+# production worker run (the deadline projection, the stall guard and the
+# template deadline stop the run). Set far above anything that can finish
+# inside the deadline; preparation/verification paths pass explicit values.
+SCF_STEP_CEILING = 1_000_000
+
+
 # Print blocks specific to the role. MO_CUBES in a diagnostic run prints
 # occupied eigenvalues only (NLUMO 0) and never writes cubes.
 MO_CUBES_BLOCK = """      &MO_CUBES
@@ -525,7 +532,15 @@ def render_cp2k_input(
 
     ignore_kw = "IGNORE_CONVERGENCE_FAILURE T" if ignore_convergence else ""
     if max_scf is None:
-        max_scf = int(_num(cfg, "max_scf"))
+        # max_scf is no longer a worker stopping rule (the deadline
+        # projection/stall guards bound a production SCF). CP2K still needs a
+        # numeric MAX_SCF keyword: a run without an explicit max_scf (the
+        # preparation/verification paths pass one explicitly) gets this
+        # non-binding ceiling instead of the legacy consensus profile value.
+        raw_max = cfg.get("max_scf") if isinstance(cfg, dict) else None
+        max_scf = (int(_num(cfg, "max_scf"))
+                   if raw_max not in (None, "", 0)
+                   else SCF_STEP_CEILING)
 
     scf_solver_block = (_gap_solver_block() if gap_diagonalization
                         else _scf_solver_block(cfg, n_atoms=len(coords)))

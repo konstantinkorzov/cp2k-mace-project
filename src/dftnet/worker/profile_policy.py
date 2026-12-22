@@ -42,8 +42,6 @@ def local_limits(worker_cfg: dict | None = None) -> dict:
                                 "max_box_padding", 0.0),
         "max_min_cell_size": pick("WORKER_MAX_MIN_CELL",
                                   "max_min_cell_size", 0.0),
-        "max_profile_scf": int(pick("WORKER_MAX_PROFILE_SCF",
-                                    "max_profile_scf", 0)),
         "allowed_minimizers": minimizers,
     }
 
@@ -69,10 +67,6 @@ def profile_problems(template: dict, *, limits: dict | None = None,
             and _number(params.get("min_cell_size")) > lim["max_min_cell_size"]):
         bad.append(f"min_cell_size {params.get('min_cell_size')} > local limit "
                    f"{lim['max_min_cell_size']}")
-    if (lim.get("max_profile_scf")
-            and int(params.get("max_scf") or 0) > lim["max_profile_scf"]):
-        bad.append(f"max_scf {params.get('max_scf')} > local limit "
-                   f"{lim['max_profile_scf']}")
     allowed = lim.get("allowed_minimizers") or ()
     if allowed and str(params.get("ot_minimizer") or "").upper() not in allowed:
         bad.append(f"minimizer {params.get('ot_minimizer')!r} is not in the "
