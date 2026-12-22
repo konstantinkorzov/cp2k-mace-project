@@ -169,6 +169,8 @@ def run_find_minimum(
             "best_local_index": best_local_idx,
             "n_structures_in_group": len(indices),
             "output_file": out_n,
+            "geometry": positions.tolist(),
+            "species": list(best_atoms.get_chemical_symbols()),
             # how many DIFFERENT minima the starts reached, and the gap to the
             # next one (None - only one minimum was found at this size)
             "distinct": len(distinct),

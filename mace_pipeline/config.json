@@ -13,10 +13,10 @@
   "eval_interval": 5,
   "energy_weight": 1.0,
   "forces_weight": 10.0,
-  "_search": "n_atoms: auto = sizes from the chain + extra_sizes above (extra_sizes=0 by default: MACE outside the trained sizes dissociates clusters into separate atoms, so extrapolated minima are not physical); keep extra_sizes>0 only to inspect the extrapolation band. A number or a list is allowed. count - starts per size: first geometries from the chain (chain_starts), the rest are random. chain_starts=false - random starts only.",
+  "_search": "n_atoms: auto = sizes from the chain + extra_sizes above (extrapolation band: the whole point of a machine-learning potential is sizes DFT cannot reach). A number or a list is allowed; for large nanoparticles set n_atoms=[13, 55, 147] (and raise max_n). count - starts per size: first geometries from the chain (chain_starts), the rest are random. chain_starts=false - random starts only.",
   "search": {
     "n_atoms": "auto",
-    "extra_sizes": 0,
+    "extra_sizes": 3,
     "max_n": 12,
     "count": 20,
     "chain_starts": true,
@@ -27,6 +27,14 @@
     "steps": 200
   },
   "html_name": "structures.html",
+  "_extrapolation_model": "Which potential relaxes sizes ABOVE the training data (the extrapolation band): foundation - the pretrained MACE-MP-0 from foundation_model (it stays physical for larger clusters); finetuned - the dataset model (on a tiny cluster dataset it collapses outside the trained sizes: Cu n=8 went to 1.49 A, n=9-10 to 0.01-0.65 A). The report marks extrapolated rows.",
+  "extrapolation_model": "foundation",
+  "_final_dft": "One CP2K single point (same consensus profile) on each MACE minimum up to max_atoms: gives the true HOMO-LUMO gap, magnetic moment and energy of the FINAL geometry. MACE itself has no electronic-structure head. Opt-in (enabled=false by default or --final-dft): a 600 Ry Quickstep run with the gap pass takes minutes to tens of minutes per size on CPU, and is not affordable at all for large nanoparticles. Cached by geometry hash in output_dir/dft_final.",
+  "final_dft": {
+    "enabled": false,
+    "max_atoms": 8,
+    "timeout_sec": 7200
+  },
   "E0s": "average",
   "_multiplicity": "per_size - each size gets its own ground spin state (electron parity: Cu2/Cu4 singlet, Cu3/Cu5 doublet); auto - one per model, drops whole sizes; a number - only that state.",
   "multiplicity": "per_size",

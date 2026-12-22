@@ -82,7 +82,7 @@ def test_sizes():
     check("an explicit number is honoured",
           selection.search_sizes(frames, {"n_atoms": 4}, log=quiet) == [4])
     default = selection.search_sizes(frames, {"n_atoms": "auto"}, log=quiet)
-    check("no extra sizes by default: dataset only, no extrapolation",
+    check("default extra_sizes=0: dataset only, no extrapolation",
           default == [2, 3, 4, 5], default)
 
 
@@ -97,6 +97,10 @@ def test_health():
     frag = selection.cluster_health(apart, ["Cu"] * 3)
     check("separate atoms are flagged as fragmented",
           frag["fragmented"] and not frag["sane"], frag)
+    dime = [[0.0, 0.0, 0.0], [2.23, 0.0, 0.0]]
+    d = selection.cluster_health(dime, ["Cu"] * 2)
+    check("a relaxed Cu2 dimer (2.23 A) is sane",
+          d["sane"] and not d["too_close"], d)
     close = [[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [2.4, 0.0, 0.0]]
     short = selection.cluster_health(close, ["Cu"] * 3)
     check("an unphysical short bond is flagged",
@@ -154,7 +158,11 @@ def test_page():
              "second_gap_ev": 0.012, "delta2_ev": 0.002, "extrapolated": True,
              "converged": False, "dft_best_per_atom": None,
              "dft_best_gap": 0.31, "dft_best_mag": 1.0,
-             "geometry_issues": ["fragmented"]},
+             "geometry_issues": ["fragmented"],
+             "final_dft": True, "final_e_per_atom": -5.1,
+             "final_gap": 0.47, "final_gap_alpha": 0.47,
+             "final_gap_beta": 1.40, "final_mag": 0.9,
+             "final_s2": 0.75, "model": "foundation"},
         ]
         html = xyz_to_html.structure_to_html(
             xyz, os.path.join(tmp, "p.html"), summary=summary, note="test note")
@@ -174,8 +182,13 @@ def test_page():
               and "HOMO-LUMO gap (DFT" in text
               and "Magnetic moment (DFT" in text)
         check("the DFT gap value reaches the info panel",
-              "1.2500 eV" in text and "0.3100 eV" in text,
+              "1.2500 eV" in text and "0.4700 eV" in text,
               "DFT gap missing")
+        check("the CP2K final single point is used for gap and moment",
+              "HOMO-LUMO gap (CP2K on this minimum)" in text
+              and "Magnetic moment (CP2K on this minimum)" in text
+              and "CP2K(min) E/n" in text
+              and "MACE-MP-0" in text, "final CP2K columns missing")
         check("the geometry warning is shown", "fragmented" in text)
         check("the info panel is selectable (panel events are enabled)",
               "pointer-events: auto; user-select: text" in text

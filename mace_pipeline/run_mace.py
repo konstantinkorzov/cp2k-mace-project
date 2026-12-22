@@ -26,6 +26,10 @@ import random
 import subprocess
 import sys
 
+import numpy as np
+
+from ase.calculators.calculator import Calculator, all_changes
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(HERE)
 SRC = os.path.join(PROJECT_ROOT, "src")
@@ -35,10 +39,74 @@ sys.path.insert(0, os.path.join(HERE, "light"))
 
 from dftnet import chain as chain_mod  # noqa: E402
 from dftnet.protocol import geometry_v301 as chain_geometry  # noqa: E402
+from dftnet.protocol import geometry_v8 as compact_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
 import find_minimum                 # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
+
+
+class ShiftedEnergyCalculator(Calculator):
+    """Formation-energy scale for a foundation model (its own isolated atom).
+
+    MACE-MP-0 predicts absolute energies (its own E0s per element), while the
+    dataset and the report use the formation energy E - sum(n_i E_i). The
+    wrapper subtracts the isolated-atom references of the SAME model from the
+    energy (energy, free_energy) and the per-atom energies; forces, stress and
+    every geometric prediction are untouched.
+    """
+
+    implemented_properties = ["energy", "free_energy", "forces",
+                              "energies", "stress"]
+
+    def __init__(self, base, e_iso_by_symbol: dict):
+        super().__init__()
+        self._base = base
+        self._e_iso = {str(k): float(v) for k, v in e_iso_by_symbol.items()}
+        self.results = {}
+
+    def calculate(self, atoms=None, properties=("energy",),
+                  system_changes=all_changes):
+        self._base.calculate(atoms, properties, system_changes)
+        res = dict(self._base.results)
+        syms = atoms.get_chemical_symbols()
+        per_atom = np.array([self._e_iso.get(s, 0.0) for s in syms],
+                            dtype=float)
+        shift = float(per_atom.sum())
+        if "energy" in res:
+            res["energy"] = float(res["energy"]) - shift
+        if "free_energy" in res:
+            res["free_energy"] = float(res["free_energy"]) - shift
+        if "energies" in res:
+            res["energies"] = np.asarray(res["energies"], dtype=float) - per_atom
+        self.results = res
+
+
+def foundation_isolated_energies(base_calc, species) -> dict:
+    """Isolated-atom energy of every species with the same foundation model."""
+    from ase import Atoms
+    out = {}
+    for sym in sorted(set(str(s) for s in species)):
+        atom = Atoms(sym, positions=[[0.0, 0.0, 0.0]])
+        atom.calc = base_calc
+        out[sym] = float(atom.get_potential_energy())
+    return out
+
+
+def _set_mace_threads() -> None:
+    """Keep torch from oversubscribing the CPU on small clusters.
+
+    MACE on a 2-10 atom cluster is faster with 2 threads than with 6 (measured
+    on the 6-core container: 0.05 s vs 0.14 s per evaluation; the thread
+    overhead dominates the tiny graph). MACE_THREADS overrides the default.
+    """
+    try:
+        import torch
+        want = int(os.environ.get("MACE_THREADS") or 2)
+        if want > 0:
+            torch.set_num_threads(min(want, os.cpu_count() or want))
+    except Exception:  # noqa: BLE001 - torch is optional outside the pipeline
+        pass
 
 
 def load_config(path: str) -> dict:
@@ -363,23 +431,38 @@ def build_starts(element: str, sizes: list[int], frames: list[dict],
 
 def _random_starts(element: str, n: int, dim: int, need: int, seed: int,
                    diameter: float, min_d: float, max_d: float) -> list:
-    """Bonded random clusters (the chain's generator), scatter as a fallback.
+    """Compact bonded clusters (v8 sampler), then grown, scatter last.
 
-    Uniform points in a box fall apart at larger n: atoms further apart than
-    the interaction cutoff feel no force, BFGS stops at step 0 and the report
-    gets a "minimum" of separated atoms. The chain's generator places every
-    atom within [diameter, 2*diameter] of a neighbour, so a start is a real
-    cluster of the same bond scale the model was trained on.
+    Uniform points in a box fall apart: atoms further apart than the MACE
+    cutoff (~6 A) feel no force, BFGS stops at step 0 and the report gets a
+    "minimum" of separated atoms. The v301 scatter sampler (the chain's old
+    generator) did the same for n > 7 (d_max 17-29 A for n=8..13); it is kept
+    only as a last fallback. The v8 compact bounded sampler places every atom
+    in a real cluster (Cu n=8: d_min 2.25, d_max 5.7 A; n=20: 2.26..9.0), and
+    the old grown generator is the second choice.
     """
     from ase import Atoms
     cfg = {"composition": {element: 1}, "atom_diameter": diameter}
-    try:
-        coords = [chain_geometry.generate_for_seed(
-            seed + 17 * n + i, n, dim, cfg) for i in range(need)]
-    except Exception:  # noqa: BLE001 - old behaviour is better than no starts
-        return generate_cluster(element, n, dim, need, min_d, max_d,
-                                seed + 17 * n)
-    return [Atoms(symbols=[element] * n, positions=c) for c in coords]
+    coords_list = []
+    for i in range(need):
+        s = seed + 17 * n + i
+        coords = None
+        for make in (
+            lambda: compact_geometry.generate_for_seed(s, n, dim, cfg),
+            lambda: chain_geometry.generate_grown_cluster(n, dim, cfg, s,
+                                                          [element] * n),
+            lambda: chain_geometry.generate_for_seed(s, n, dim, cfg),
+        ):
+            try:
+                coords = make()
+                break
+            except Exception:  # noqa: BLE001 - try the next generator
+                continue
+        if coords is None:
+            return generate_cluster(element, n, dim, need, min_d, max_d,
+                                    seed + 17 * n)
+        coords_list.append(coords)
+    return [Atoms(symbols=[element] * n, positions=c) for c in coords_list]
 
 
 def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
@@ -438,6 +521,11 @@ def build_summary(results: dict, chain_frames: list[dict],
         ref = dft_best.get(int(n)) or {}
         fr = ref.get("frame") or {}
         dft_e = ref.get("energy")
+        final = r.get("final") if isinstance(r.get("final"), dict) else {}
+        final_ok = bool(final.get("ok")) and final.get("energy_ev") is not None
+        final_e = (r.get("final_e_per_atom")
+                   if final_ok and r.get("final_e_per_atom") is not None
+                   else (final.get("formation_per_atom_ev") if final_ok else None))
         rows.append({
             "n": int(n),
             "energy": energy,
@@ -451,6 +539,7 @@ def build_summary(results: dict, chain_frames: list[dict],
             "geometry_issues": list(r.get("geometry_issues") or []),
             "sane": bool(r.get("sane", True)),
             "extrapolated": int(n) > data_max,
+            "model": r.get("model") or "trained",
             "dft_best": dft_e,
             "dft_best_per_atom": (dft_e / n) if dft_e is not None else None,
             "dft_best_seq": fr.get("seq"),
@@ -458,11 +547,29 @@ def build_summary(results: dict, chain_frames: list[dict],
             "dft_best_gap_alpha": fr.get("gap_alpha_ev"),
             "dft_best_gap_beta": fr.get("gap_beta_ev"),
             "dft_best_mag": fr.get("mag"),
+            # CP2K single point on the final geometry (when within max_atoms)
+            "final_dft": final_ok,
+            "final_e_per_atom": final_e,
+            "final_gap": final.get("gap") if final_ok else None,
+            "final_gap_alpha": final.get("gap_alpha_ev") if final_ok else None,
+            "final_gap_beta": final.get("gap_beta_ev") if final_ok else None,
+            "final_mag": final.get("mag") if final_ok else None,
+            "final_spin": final.get("mulliken_total_spin") if final_ok else None,
+            "final_s2": final.get("s2") if final_ok else None,
+            "final_error": (final.get("error") if final and not final_ok
+                            else None),
         })
     by_n = {row["n"]: row for row in rows}
     for row in rows:
         n = row["n"]
-        if n - 1 in by_n and n + 1 in by_n:
+        # A second difference across a MODEL switch (dataset model -> foundation
+        # model) would compare two different energy scales: leave it empty.
+        same_model = (n - 1 in by_n and n + 1 in by_n
+                      and by_n[n - 1].get("model") == row.get("model")
+                      and by_n[n + 1].get("model") == row.get("model")
+                      and all(by_n[k].get("sane", True)
+                              for k in (n - 1, n, n + 1)))
+        if same_model:
             row["delta2_ev"] = (by_n[n + 1]["energy"] - 2 * row["energy"]
                                 + by_n[n - 1]["energy"])
         else:
@@ -494,7 +601,16 @@ def main():
                          "absolute total energy; auto = formation when complete")
     ap.add_argument("--split", default=None, choices=["group", "random"],
                     help="group: split by seed so duplicates do not leak into valid")
+    ap.add_argument("--final-dft", dest="final_dft", action="store_true",
+                    default=None,
+                    help="force the CP2K single point on each MACE minimum "
+                         "(electronic structure of the final geometry)")
+    ap.add_argument("--no-final-dft", dest="final_dft", action="store_false",
+                    help="skip the final CP2K single point")
+    ap.add_argument("--final-dft-max", type=int, default=None,
+                    help="override final_dft.max_atoms (sizes above it are skipped)")
     args = ap.parse_args()
+    _set_mace_threads()
 
     cfg = load_config(args.config)
     if args.element:
@@ -524,7 +640,7 @@ def main():
     if not frames:
         print("[x] No frames with geometry/energy - nothing to train on")
         return 1
-    formation_energies(frames, element)
+    iso_map = formation_energies(frames, element)
     print(f"Frames from the blockchain: {len(frames)} (blocks {frames[0]['seq']}..{frames[-1]['seq']})")
 
     os.makedirs(cfg["output_dir"], exist_ok=True)
@@ -581,30 +697,125 @@ def main():
     if not sizes:
         print("[x] Could not determine sizes for the search")
         return 1
-    starts = build_starts(element, sizes, chain_frames, search)
-    if not starts:
-        print("[x] Could not generate starting structures")
-        return 1
-    start_xyz = os.path.join(cfg["output_dir"], f"{element}_start.xyz")
-    write(start_xyz, starts, format="extxyz")
-    print(f"Starting structures: {len(starts)} → {start_xyz}")
-
-    calc = MACECalculator(model_paths=model, device=cfg["device"])
+    data_max = max((len(fr["geometry"]) for fr in chain_frames), default=0)
+    trained_sizes = [n for n in sizes if n <= data_max]
+    extra_sizes = [n for n in sizes if n > data_max]
     best_xyz = os.path.join(cfg["output_dir"], f"{element}_best.xyz")
     logfile = os.path.join(cfg["output_dir"], f"{element}_bfgs.log")
-    results = find_minimum.run_find_minimum(
-        calc=calc, xyz_path=start_xyz, output_xyz=best_xyz, logfile=logfile,
-        fmax=float(search["fmax"]), steps=int(search["steps"]),
-    )
+    # all-optimized accumulates across groups; start it clean for this run
+    all_opt = f"{os.path.splitext(best_xyz)[0]}_all_optimized{os.path.splitext(best_xyz)[1]}"
+    if os.path.exists(all_opt):
+        try:
+            os.remove(all_opt)
+        except OSError:
+            pass
+    results = {}
+
+    def run_group(group_sizes, calc_obj, label, start_name, model_label):
+        starts = build_starts(element, group_sizes, chain_frames, search)
+        if not starts:
+            print(f"  ! no starting structures for {group_sizes} ({label})")
+            return {}
+        start_xyz = os.path.join(cfg["output_dir"], start_name)
+        write(start_xyz, starts, format="extxyz")
+        print(f"Starting structures: {len(starts)} → {start_xyz} ({label})")
+        res = find_minimum.run_find_minimum(
+            calc=calc_obj, xyz_path=start_xyz, output_xyz=best_xyz,
+            logfile=logfile, fmax=float(search["fmax"]),
+            steps=int(search["steps"]),
+        )
+        for n in res:
+            res[n]["model"] = model_label
+        return res
+
+    calc_trained = None
+    if trained_sizes:
+        calc_trained = MACECalculator(model_paths=model, device=cfg["device"])
+        results.update(run_group(trained_sizes, calc_trained,
+                                 "dataset model", f"{element}_start.xyz",
+                                 "trained"))
+
+    if extra_sizes:
+        # Extrapolation is the point of the potential, but the dataset model
+        # is only valid inside the trained sizes (Cu n=8 collapsed to 1.49 A,
+        # n=9-10 to 0.01-0.65 A). The extrapolation band uses the pretrained
+        # MACE-MP-0 foundation model, shifted to the same formation-energy
+        # scale (its own isolated atom), unless the operator asks otherwise.
+        ext_mode = str(cfg.get("extrapolation_model") or "foundation").lower()
+        ext_path = str(cfg.get("foundation_model") or "").strip()
+        ext_calc = None
+        ext_label = "trained"
+        if ext_mode == "foundation" and ext_path:
+            try:
+                base_calc = MACECalculator(model_paths=ext_path,
+                                           device=cfg["device"],
+                                           default_dtype="float32")
+                species = sorted({
+                    str(s) for fr in chain_frames
+                    for s in (fr.get("species") or [element] * len(fr["geometry"]))})
+                e_iso = foundation_isolated_energies(base_calc, species or [element])
+                ext_calc = ShiftedEnergyCalculator(base_calc, e_iso)
+                ext_label = "foundation"
+                print(f"  extrapolation sizes {extra_sizes}: foundation model "
+                      f"{os.path.basename(ext_path)} (E_iso {e_iso})")
+            except Exception as e:  # noqa: BLE001 - fall back to the dataset model
+                print(f"  ! foundation extrapolation model unavailable: {e}")
+        if ext_calc is None:
+            if calc_trained is None:
+                calc_trained = MACECalculator(model_paths=model,
+                                              device=cfg["device"])
+            ext_calc = calc_trained
+        results.update(run_group(extra_sizes, ext_calc, "extrapolation",
+                                 f"{element}_start_extrap.xyz", ext_label))
+
     for n, r in sorted(results.items()):
         print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "
               f"minima {r.get('distinct', '?')}")
+
+    # Final electronic structure: MACE has no gap/spin head; one CP2K single
+    # point (consensus profile) on the relaxed geometry gives the correct
+    # HOMO-LUMO gap, magnetic moment and energy for the FINAL cluster. Sizes
+    # above final_dft.max_atoms are skipped (a 600 Ry Quickstep run is not
+    # affordable for large nanoparticles).
+    fd_cfg = cfg.get("final_dft") if isinstance(cfg.get("final_dft"), dict) else {}
+    fd_enabled = bool(fd_cfg.get("enabled", False))
+    if args.final_dft is True:
+        fd_enabled = True
+    if args.final_dft is False:
+        fd_enabled = False
+    fd_max = (args.final_dft_max if args.final_dft_max is not None
+              else int(fd_cfg.get("max_atoms", 12)))
+    fd_timeout = int(fd_cfg.get("timeout_sec", 7200))
+    if fd_enabled and results:
+        try:
+            import final_dft as final_dft_mod
+            fd_dir = os.path.join(cfg["output_dir"], "dft_final")
+            for n in sorted(results):
+                r = results[n]
+                if int(n) > int(fd_max):
+                    continue
+                geom = r.get("geometry")
+                if not geom:
+                    continue
+                species = r.get("species") or [element] * len(geom)
+                frames_n = [fr for fr in chain_frames
+                            if len(fr["geometry"]) == len(geom)]
+                mult = final_dft_mod.size_multiplicity(species, frames_n)
+                data = final_dft_mod.compute_final_dft(
+                    geom, species, mult, element, fd_dir,
+                    max_atoms=fd_max, timeout_sec=fd_timeout,
+                    iso_map=iso_map)
+                if data is not None:
+                    r["final"] = data
+                    if data.get("ok") and data.get("formation_per_atom_ev") is not None:
+                        r["final_e_per_atom"] = data["formation_per_atom_ev"]
+        except Exception as e:  # noqa: BLE001 - the report is still useful
+            print(f"  ! final CP2K step skipped: {e}")
 
     # The page shows ONE best structure per size (the per-size minima), not
     # every relaxed start: ten dimers with slightly different energies were the
     # old output and said nothing. The summary table adds E/n, the gap to the
     # next isomer and the comparison with the chain's own DFT frames.
-    data_max = max((len(fr["geometry"]) for fr in chain_frames), default=0)
     summary = build_summary(results, chain_frames, data_max, target_mode)
     minima_xyz = merge_minima(best_xyz, sorted(results))
     html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))

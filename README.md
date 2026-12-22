@@ -866,22 +866,39 @@ MIT) so the 3D scene works without the internet.
 
 **Dataset, search and the report.** Training keeps each size's own ground
 state (`multiplicity: "per_size"`). The search covers the chain's sizes plus
-`search.extra_sizes` above them (default 0: no extrapolation). MACE outside
-the trained sizes dissociates a cluster into separate atoms, a lower-energy
-unphysical state; `extra_sizes > 0` is for inspecting that band and is marked
-**extrapolation**. A relaxed geometry is also checked with the chain's bond
-range (0.85..2.0 of the covalent-radii sum): a fragmented or collapsed
-structure ("atoms too close") is flagged, and a sane minimum is preferred to
-a lower-energy broken one. Starts are the chain's own clusters plus bonded
-random ones (the chain's generator — uniform points fall apart and BFGS stops
-at step 0 with separated atoms). `search.count` is starts per size. The page
-shows one best structure per size and a table: E, E/n, d_min, fmax, starts,
-distinct minima, gap to the next isomer, Δ²E (peaks = magic numbers), the best
-DFT frame of the same size, MACE−DFT per atom, and the DFT HOMO-LUMO gap and
-magnetic moment of that frame (MACE predicts only energy and forces; the same
-values are shown in the structure info panel, labelled as DFT). A "minimum"
-is the best of the starts, not a proof of the global one; a row where BFGS hit
-the step limit is marked.
+`search.extra_sizes` above them (default 3): the extrapolation band is the
+point of a machine-learning potential (DFT cannot reach large nanoparticles),
+so `search.n_atoms` also accepts a list such as `[13, 55, 147]` (raise
+`max_n`). The dataset fine-tuned model is valid only inside the trained sizes
+(on the tiny Cu set it collapsed at n=8..10 to 0.01-1.49 A); the extrapolation
+band is relaxed with the pretrained foundation model (`extrapolation_model:
+"foundation"`, its energy shifted to the formation-energy scale with its own
+isolated atom) and its rows are marked **extrapolation** / **MACE-MP-0**. A
+relaxed geometry is checked with a chemical-bond window (0.7..1.5 of the
+covalent-radii sum): fragmented or collapsed minima are flagged and a sane
+one is preferred. Starts are the chain's own clusters plus bonded random ones
+(the chain's generator). `search.count` is starts per size. The page shows
+one best structure per size and a table: E, E/n, d_min, fmax, starts, distinct
+minima, gap to the next isomer, Δ²E (peaks = magic numbers), the best chain
+DFT frame, MACE−DFT per atom, CP2K(min) E/n, and the HOMO-LUMO gap and
+magnetic moment. A "minimum" is the best of the starts, not a proof of the
+global one; a row where BFGS hit the step limit is marked.
+
+**Electronic structure of the final minimum.** MACE predicts only energy and
+forces. With `final_dft.enabled` (off by default; `--final-dft` enables it)
+the pipeline runs one CP2K single point of the same consensus profile on each
+MACE minimum up to `final_dft.max_atoms` (default 8): that gives the true
+HOMO-LUMO gap, magnetic moment, S² and energy of the FINAL geometry (cached by
+geometry hash in `dft_final/`; `--final-dft` / `--no-final-dft` /
+`--final-dft-max N` override the config). One 600 Ry run with the gap pass
+takes minutes to tens of minutes per size on CPU, so it is opt-in. Above
+`max_atoms` the CP2K run is skipped and the gap and magnetic moment fall back
+to the best chain DFT frame of that size. For large nanoparticles (hundreds to
+thousands of atoms) a full CP2K single point is not feasible; there the report
+leaves electronic structure as n/a or chain data — energy and forces are what
+MACE provides (see Yang et al., J. Chem. Theory Comput. 2025, 21, 8601, which
+studies Cu/Ag nanoparticles of 100-10,000 atoms with the same PBE-D3BJ /
+DZVP-MOLOPT / GTH / gamma-point setup).
 
 **By default it works without the internet.** The image contains the pretrained
 **MACE-MP-0 (small)** (`/opt/mace-models/mace-mp-0-small.model`, 32.6 MB);

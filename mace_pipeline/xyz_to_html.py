@@ -100,7 +100,7 @@ def _num(value, digits=3, dash="-"):
 def _svg_energy_curve(summary, width=430, height=150):
     """E/n against n: the curve whose limit is the cohesive energy."""
     pts = [(s["n"], s["energy_per_atom"]) for s in summary
-           if s.get("energy_per_atom") is not None]
+           if s.get("energy_per_atom") is not None and s.get("sane", True)]
     if len(pts) < 2:
         return ""
     pad_l, pad_r, pad_t, pad_b = 52, 12, 12, 24
@@ -177,11 +177,15 @@ def _summary_block(summary, note=""):
     """The report above the gallery: one row per size, plus the two curves."""
     if not summary:
         return ""
+    has_final = any(s.get("final_dft") for s in summary)
+    final_head = ("<th>CP2K(min) E/n</th>"
+                  "<th>MACE−CP2K(min), meV/atom</th>") if has_final else ""
     head = ("<tr><th class='l'>n</th><th>E, eV</th><th>E/n, eV</th>"
             "<th>d<sub>min</sub>, Å</th><th>f<sub>max</sub></th>"
             "<th>starts</th><th>minima</th><th>ΔE₂, meV</th>"
             "<th>Δ²E, meV</th><th>DFT E/n</th>"
             "<th>MACE−DFT, meV/atom</th>"
+            + final_head +
             "<th>gap<sub>DFT</sub>, eV</th><th>μ<sub>DFT</sub>, μB</th>"
             "<th class='l'></th></tr>")
     rows = []
@@ -195,13 +199,31 @@ def _summary_block(summary, note=""):
         flags = []
         if s.get("extrapolated"):
             flags.append("<span class='flag-x'>extrapolation</span>")
+        if s.get("model") == "foundation":
+            flags.append("<span class='flag-x'>MACE-MP-0</span>")
         if s.get("converged") is False:
             flags.append("<span class='flag-x'>BFGS not converged</span>")
         for issue in (s.get("geometry_issues") or []):
             flags.append(f"<span class='flag-x'>{issue}</span>")
+        if s.get("final_error"):
+            flags.append("<span class='flag-x'>CP2K(min) failed</span>")
         flag = " ".join(flags)
-        dft_gap = s.get("dft_best_gap")
-        dft_mag = s.get("dft_best_mag")
+        # Electronic structure of the FINAL geometry (CP2K single point) when
+        # computed; otherwise the best chain DFT frame of that size.
+        dft_gap = s.get("final_gap")
+        if dft_gap is None:
+            dft_gap = s.get("dft_best_gap")
+        dft_mag = s.get("final_mag")
+        if dft_mag is None:
+            dft_mag = s.get("dft_best_mag")
+        final_cells = ""
+        if has_final:
+            fe = s.get("final_e_per_atom")
+            mace_final = None
+            if fe is not None and s.get("energy_per_atom") is not None:
+                mace_final = (s["energy_per_atom"] - fe) * 1000.0
+            final_cells = (f"<td>{_num(fe, 4)}</td>"
+                           f"<td>{_num(mace_final, 1)}</td>")
         rows.append(
             "<tr>"
             f"<td class='l'>{s.get('n')}</td>"
@@ -215,6 +237,7 @@ def _summary_block(summary, note=""):
             f"<td>{_num(d2 * 1000.0 if d2 is not None else None, 1)}</td>"
             f"<td>{_num(dft, 4)}</td>"
             f"<td>{_num(delta, 1)}</td>"
+            + final_cells +
             f"<td>{_num(dft_gap, 3)}</td>"
             f"<td>{_num(dft_mag, 3)}</td>"
             f"<td class='l'>{flag}</td>"
@@ -223,10 +246,12 @@ def _summary_block(summary, note=""):
     return (
         "<h3>Minima by size</h3>"
         + (f"<div class='note'>{note}</div>" if note else "")
-        + "<div class='note'>DFT columns: the best chain frame of that size "
-          "(the same energy scale as E). MACE predicts only energy and "
-          "forces, so the HOMO-LUMO gap and the magnetic moment come from "
-          "that DFT frame.</div>"
+        + "<div class='note'>DFT E/n is the best chain frame of that size "
+          "(the same energy scale as E). Gap and magnetic moment: CP2K "
+          "single point on the MACE minimum when computed (n <= final_dft.max_atoms), "
+          "otherwise the best chain DFT frame of that size. MACE itself "
+          "predicts only energy and forces. Extrapolated rows (n > dataset "
+          "maximum) are relaxed with the foundation MACE-MP-0 model.</div>"
         + f"<table>{head}{''.join(rows)}</table>"
         + (f"<div class='charts'>{charts}</div>" if charts else "")
     )
@@ -264,16 +289,30 @@ def generate_html(structures, output_path, summary=None, note=""):
             info_lines.append(f"<b>Min distance:</b> {dists['min']:.4f} Å")
             info_lines.append(f"<b>Max distance:</b> {dists['max']:.4f} Å")
             
+        row = summary_by_n.get(s["n_atoms"], {})
+
         if s["energy"] is not None:
-            info_lines.append(f"<b>Energy:</b> {s['energy']:.6f} eV")
+            info_lines.append(f"<b>Energy (MACE):</b> {s['energy']:.6f} eV")
+        if row.get("final_e_per_atom") is not None:
+            info_lines.append(
+                f"<b>CP2K single point (same geometry):</b> "
+                f"{row['final_e_per_atom']:.4f} eV/atom")
 
         if s["be_per_atom"] is not None:
             info_lines.append(f"<b>Binding energy:</b> {s['be_per_atom']:.4f} eV/atom")
 
         if s["gap"] is not None:
             info_lines.append(f"<b>HOMO-LUMO gap:</b> {s['gap']:.4f} eV")
+        elif row.get("final_gap") is not None:
+            spin = ""
+            ga = row.get("final_gap_alpha")
+            gb = row.get("final_gap_beta")
+            if ga is not None and gb is not None and abs(ga - gb) > 1e-3:
+                spin = f" (α {ga:.3f}, β {gb:.3f})"
+            info_lines.append(
+                f"<b>HOMO-LUMO gap (CP2K on this minimum):</b> "
+                f"{row['final_gap']:.4f} eV{spin}")
         else:
-            row = summary_by_n.get(s["n_atoms"], {})
             dft_gap = row.get("dft_best_gap")
             if dft_gap is not None:
                 spin = ""
@@ -290,8 +329,14 @@ def generate_html(structures, output_path, summary=None, note=""):
 
         if s["mag"] is not None:
             info_lines.append(f"<b>Magnetic moment:</b> {s['mag']:.4f} μB")
+        elif row.get("final_mag") is not None:
+            extra = ""
+            if row.get("final_s2") is not None:
+                extra = f" (S²={row['final_s2']:.3f})"
+            info_lines.append(
+                f"<b>Magnetic moment (CP2K on this minimum):</b> "
+                f"{row['final_mag']:.4f} μB{extra}")
         else:
-            row = summary_by_n.get(s["n_atoms"], {})
             dft_mag = row.get("dft_best_mag")
             if dft_mag is not None:
                 info_lines.append(
@@ -301,10 +346,13 @@ def generate_html(structures, output_path, summary=None, note=""):
                 info_lines.append(
                     "<b>Magnetic moment:</b> <span style='color:#888;'>n/a</span>")
 
-        row = summary_by_n.get(s["n_atoms"], {})
         for issue in (row.get("geometry_issues") or []):
             info_lines.append(
                 f"<b style='color:#ff9966;'>Geometry warning:</b> {issue}")
+        if row.get("final_error"):
+            info_lines.append(
+                "<b style='color:#ff9966;'>CP2K final check failed:</b> "
+                f"{row['final_error']}")
 
         js_structures.append({
             "atoms": atoms_list,

@@ -18,9 +18,10 @@ DEFAULT_MAX_N = 12
 # but a relaxed physical minimum can sit slightly below 0.85 (Cu2 is 2.23 A
 # = 0.845 of 2.64 A) and non-bonded atoms of a tetrahedron are further than
 # 2.0 (diagonal 4.1 A). So the health check uses its own, wider limits:
-# below 0.7*(ri+rj) is a collapsed short contact, above 1.5*(ri+rj) the pair
-# is not a chemical bond (a disconnected set of atoms is not a cluster).
-BOND_MIN_FACTOR = 0.7
+# below 0.8*(ri+rj) is a collapsed short contact (the trained Cu7 model gave
+# 1.90 A = 0.72 with a huge overbinding), above 1.5*(ri+rj) the pair is not a
+# chemical bond (a disconnected set of atoms is not a cluster).
+BOND_MIN_FACTOR = 0.8
 BOND_MAX_FACTOR = 1.5
 
 
@@ -180,11 +181,11 @@ def cluster_health(coords, species=None, radii: dict | None = None) -> dict:
     """Physical sanity of a relaxed cluster: fragmentation and short contacts.
 
     The bond graph uses a chemical-bond window: a pair is bonded when
-    0.7*(ri+rj) <= d <= 1.5*(ri+rj) (0.7 rejects a collapsed short contact,
+    0.8*(ri+rj) <= d <= 1.5*(ri+rj) (0.8 rejects a collapsed short contact,
     Cu2 at 2.23 A = 0.845 of the radii sum stays valid; 1.5 rejects separate
     atoms of a dissociated minimum). Every atom needs at least one bonded
     partner (a single connected component) and no pair may be closer than
-    0.7*(ri+rj). A fragmented geometry is what MACE gives above the trained
+    0.8*(ri+rj). A fragmented geometry is what MACE gives above the trained
     sizes (separate atoms); an over-short bond is a model collapse into a
     region the DFT frames never visited. Returns
     {sane, fragmented, too_close, min_dist, min_pair_factor, bonds}.
