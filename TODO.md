@@ -85,9 +85,22 @@ Order from simple to complex:
      moment, geometry; no forces in archive); diversity stats: distinct
      fingerprints, number of isomers kept per size/composition.
 
-3. [ ] **Unbiased, diversity-driven search instead of a single BFGS
-   (`mace_pipeline/search.py`).** Currently 20 random starts + BFGS with
-   fmax=0.05. Add:
+3. [x] **Unbiased, diversity-driven search instead of a single BFGS
+   (`mace_pipeline/search.py`).** DONE 2026-12-22: BFGS tight fmax 0.015
+   eV/A; `global_moves` per start: basin hopping (rattle/isotropic scale),
+   Langevin NVT MD annealing (md_steps at 500-1500 K) then BFGS quench,
+   configuration exchange with found isomers, species swap for compounds
+   (composition/charge preserved), Metropolis walk; no symmetry/template
+   starts; all relaxed candidates saved to `_all_optimized.xyz`, all distinct
+   isomers by consensus fingerprint (`NOVELTY_DELTA_ANG`) to `_isomers.xyz`
+   and `_n<N>_isomers.xyz`; sane minimum preferred; optional process-pool
+   `workers > 1` from picklable calc spec (MACE/EMT/LJ); config keys fmax,
+   global_moves, md_steps, md_temperature_min/max, md_friction, rattle_sigma,
+   scale_min/max, species_swap_prob, exchange_prob, workers. Tests
+   `test_mace_search.py` 17/17 (serial/parallel EMT deterministic, compound
+   composition, dedupe) added to check_project; MACE integration smoke test
+   n=2,3 serial and workers=2 passes. Not yet run at full count for n=2..10
+   with the new default moves.
    - tight fmax 0.01-0.02 eV/A for geometry work (0.05 can leave bond-length
      error ~0.01-0.03 A);
    - many starts, all unbiased: the chain's own frames, fresh seed draws of

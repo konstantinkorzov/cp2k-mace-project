@@ -44,7 +44,7 @@ from dftnet.protocol import geometry_v301 as chain_geometry  # noqa: E402
 from dftnet.protocol import geometry_v8 as compact_geometry  # noqa: E402
 import cache_frames                 # noqa: E402
 from chain_frames import read_blocks  # noqa: E402
-import find_minimum                 # noqa: E402
+import search as minima_search      # noqa: E402
 import selection                    # noqa: E402
 import xyz_to_html                  # noqa: E402
 
@@ -704,16 +704,24 @@ def main():
     extra_sizes = [n for n in sizes if n > data_max]
     best_xyz = os.path.join(cfg["output_dir"], f"{element}_best.xyz")
     logfile = os.path.join(cfg["output_dir"], f"{element}_bfgs.log")
-    # all-optimized accumulates across groups; start it clean for this run
-    all_opt = f"{os.path.splitext(best_xyz)[0]}_all_optimized{os.path.splitext(best_xyz)[1]}"
-    if os.path.exists(all_opt):
-        try:
-            os.remove(all_opt)
-        except OSError:
-            pass
+    # all-optimized/isomers accumulate across groups; start them clean
+    for suffix in ("_all_optimized.xyz", "_isomers.xyz"):
+        p = f"{os.path.splitext(best_xyz)[0]}{suffix}"
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
     results = {}
 
-    def run_group(group_sizes, calc_obj, label, start_name, model_label):
+    def size_multiplicity(n: int) -> int:
+        counts = Counter(int(fr["multiplicity"]) for fr in chain_frames
+                         if len(fr["geometry"]) == n
+                         and fr.get("multiplicity") is not None)
+        return max(counts, key=lambda k: (counts[k], -k)) if counts else 0
+
+    def run_group(group_sizes, calc_obj, label, start_name, model_label,
+                  calc_spec=None):
         starts = build_starts(element, group_sizes, chain_frames, search,
                               system=system_info)
         if not starts:
@@ -722,21 +730,27 @@ def main():
         start_xyz = os.path.join(cfg["output_dir"], start_name)
         write(start_xyz, starts, format="extxyz")
         print(f"Starting structures: {len(starts)} → {start_xyz} ({label})")
-        res = find_minimum.run_find_minimum(
+        res = minima_search.run_search(
             calc=calc_obj, xyz_path=start_xyz, output_xyz=best_xyz,
-            logfile=logfile, fmax=float(search["fmax"]),
-            steps=int(search["steps"]),
+            logfile=logfile, settings=search,
+            charge=int(system_info["charge"]),
+            multiplicity_by_size={int(n): size_multiplicity(int(n))
+                                  for n in group_sizes},
+            calc_spec=calc_spec, log=print,
         )
         for n in res:
             res[n]["model"] = model_label
         return res
 
     calc_trained = None
+    spec_trained = None
     if trained_sizes:
         calc_trained = MACECalculator(model_paths=model, device=cfg["device"])
+        spec_trained = {"kind": "mace", "model_paths": model,
+                        "device": cfg["device"], "default_dtype": "float64"}
         results.update(run_group(trained_sizes, calc_trained,
                                  "dataset model", f"{element}_start.xyz",
-                                 "trained"))
+                                 "trained", calc_spec=spec_trained))
 
     if extra_sizes:
         # Extrapolation is the point of the potential, but the dataset model
@@ -747,6 +761,7 @@ def main():
         ext_mode = str(cfg.get("extrapolation_model") or "foundation").lower()
         ext_path = str(cfg.get("foundation_model") or "").strip()
         ext_calc = None
+        ext_spec = None
         ext_label = "trained"
         if ext_mode == "foundation" and ext_path:
             try:
@@ -760,6 +775,10 @@ def main():
                 e_iso = foundation_isolated_energies(
                     base_calc, species or system_info["species"])
                 ext_calc = ShiftedEnergyCalculator(base_calc, e_iso)
+                ext_spec = {"kind": "mace", "model_paths": ext_path,
+                            "device": cfg["device"],
+                            "default_dtype": "float32",
+                            "shift_e_iso": e_iso}
                 ext_label = "foundation"
                 print(f"  extrapolation sizes {extra_sizes}: foundation model "
                       f"{os.path.basename(ext_path)} (E_iso {e_iso})")
@@ -769,9 +788,14 @@ def main():
             if calc_trained is None:
                 calc_trained = MACECalculator(model_paths=model,
                                               device=cfg["device"])
+                spec_trained = {"kind": "mace", "model_paths": model,
+                                "device": cfg["device"],
+                                "default_dtype": "float64"}
             ext_calc = calc_trained
+            ext_spec = spec_trained
         results.update(run_group(extra_sizes, ext_calc, "extrapolation",
-                                 f"{element}_start_extrap.xyz", ext_label))
+                                 f"{element}_start_extrap.xyz", ext_label,
+                                 calc_spec=ext_spec))
 
     for n, r in sorted(results.items()):
         print(f"  n={n}: E={r['energy']:.6f} eV, fmax={r['fmax']:.4f}, "

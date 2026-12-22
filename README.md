@@ -889,6 +889,18 @@ chain DFT frame, MACE−DFT per atom, CP2K(min) E/n, and the HOMO-LUMO gap and
 magnetic moment. A "minimum" is the best of the starts, not a proof of the
 global one; a row where BFGS hit the step limit is marked.
 
+**Search (`mace_pipeline/search.py`).** Starts are relaxed with BFGS to a tight
+`search.fmax` (default 0.015 eV/A). Then `search.global_moves` unbiased moves
+explore around each start without templates: basin hopping (rattle/isotropic
+scale), Langevin NVT annealing `md_steps` at `md_temperature_min..max` K
+(500-1500 K) followed by BFGS, configuration exchange with another found
+isomer, and (for compounds only) a species swap preserving composition/charge.
+Every relaxed candidate is kept in `<system>_best_all_optimized.xyz`, all
+distinct isomers (consensus fingerprint, `NOVELTY_DELTA_ANG`) in
+`<system>_best_isomers.xyz` and `<system>_best_n<N>_isomers.xyz`; the report
+still shows the lowest-energy sane one. `search.workers > 1` runs starts in a
+process pool from a picklable calculator spec (MACE or ASE test calculators).
+
 **Validation.** `python3 mace_pipeline/validate.py --element <system>`
 checks the chain dataset (composition consistency, geometry sanity, per-size
 multiplicity/dims, distinct fingerprints), evaluates the fine-tuned model on

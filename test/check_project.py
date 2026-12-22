@@ -307,6 +307,7 @@ def step_offline_tests():
                           ("test_lazy_parallel.py", 120),
                           ("test_mace_selection.py", 60),
                           ("test_mace_validation.py", 60),
+                          ("test_mace_search.py", 90),
                           ("test_self_address.py", 60),
                           ("test_tx_gossip.py", 120),
                           ("test_tx_pull.py", 120),
