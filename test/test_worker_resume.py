@@ -505,6 +505,44 @@ def launcher_tests(tmp):
           picked.get("launcher") == "mpirun", picked)
 
 
+def background_refresh_tests():
+    print("--- masters are refreshed in the background during a long run ---")
+    from dftnet.worker import masters as worker_masters
+
+    class Log:
+        def __init__(self):
+            self.warnings = []
+
+        def warning(self, message, *args, **kwargs):
+            self.warnings.append(str(message))
+
+    log = Log()
+    calls = []
+
+    def refresh():
+        calls.append(time.time())
+        if len(calls) == 1:
+            raise RuntimeError("gossip failed")
+
+    job = worker_masters.BackgroundRefresh(refresh, 0.05, log)
+    job.start()
+    deadline = time.time() + 2.0
+    while time.time() < deadline and job.runs < 2:
+        time.sleep(0.02)
+    job.close()
+    runs_after = job.runs
+    seen = len(calls)
+    time.sleep(0.15)
+    check("the background refresh runs during the long run",
+          runs_after >= 2 and seen >= 2, (runs_after, seen))
+    check("a refresh failure is logged, not fatal and retried",
+          runs_after >= 2
+          and any("Masters refresh during the run failed" in w
+                  for w in log.warnings), log.warnings)
+    check("close() stops the thread and makes no further calls",
+          len(calls) == seen, (len(calls), seen))
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="worker_resume_")
     try:
@@ -513,6 +551,7 @@ def main():
         run_task_resume_tests(tmp)
         restart_print_tests(tmp)
         launcher_tests(tmp)
+        background_refresh_tests()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

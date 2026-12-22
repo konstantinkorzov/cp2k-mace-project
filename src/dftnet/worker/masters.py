@@ -6,8 +6,10 @@ No CP2K and no task state live here.
 """
 
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Callable
 from urllib.parse import urlsplit
 
 import requests
@@ -16,6 +18,48 @@ from ..core import log, netpolicy
 from ..transport import secure, selfinfo
 
 PEER_REFRESH_SEC = 60    # how often to ping masters and refresh the list
+
+
+class BackgroundRefresh:
+    """Call `refresh()` every `every_sec` in a daemon thread.
+
+    A CP2K template run blocks the worker's main loop for minutes; without
+    this thread the worker never learns about masters found by gossip (or
+    registrations on them) until the run is over. `close()` stops and joins
+    the thread so no refresh or list reconfiguration races the submission
+    that follows the run.
+    """
+
+    def __init__(self, refresh: Callable[[], None], every_sec: float,
+                 logger) -> None:
+        self._refresh = refresh
+        self._every = max(0.05, float(every_sec))
+        self._logger = logger
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._loop, daemon=True,
+                                        name="masters-refresh")
+        self.runs = 0
+
+    def start(self) -> "BackgroundRefresh":
+        """Start the daemon thread (returns self)."""
+        self._thread.start()
+        return self
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._every):
+            try:
+                self._refresh()
+                self.runs += 1
+            except Exception as e:  # noqa: BLE001 - CP2K must keep running
+                self._logger.warning(
+                    f"Masters refresh during the run failed: "
+                    f"{type(e).__name__}: {e}")
+
+    def close(self) -> None:
+        """Stop the thread and wait for an in-flight refresh to finish."""
+        self._stop.set()
+        if self._thread.is_alive():
+            self._thread.join()
 MAX_MASTERS = 32         # how many master addresses the worker keeps
 # Below this number of live masters the worker asks them for more
 # (get_masters): the worker is a client without a port, it cannot learn

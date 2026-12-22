@@ -172,6 +172,18 @@ def service_tests():
     answer = svc.template_relevance(th, base, n)
     check("a tail-verifying master answers busy, not stale",
           answer.get("status") == "busy", answer)
+    # After a reorg the base can leave the window while the new tail is still
+    # being verified: the worker must hear stale, not busy (live 2026-12-22).
+    holder["rules"]["allowed_bases"] = {OTHER}
+    holder["rules"]["head_id"] = OTHER
+    holder["rules"]["block_seq"] = 20
+    answer = svc.template_relevance(th, base, n)
+    check("a stale base is stale even while the tail is being verified",
+          answer.get("status") == "ok" and answer.get("relevant") is False
+          and answer.get("code") == rc.TEMPLATE_BASE, answer)
+    holder["rules"]["allowed_bases"] = {BASE}
+    holder["rules"]["head_id"] = BASE
+    holder["rules"]["block_seq"] = 2
     holder["rules"]["tail_verified"] = True
 
     fp = svc._issued[th].get("fingerprint")

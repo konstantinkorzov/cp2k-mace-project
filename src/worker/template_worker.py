@@ -194,6 +194,7 @@ def main() -> int:
     client.start_heartbeat(sessions, lock, logger)
 
     box: dict = {}
+    refresh_lock = threading.Lock()
 
     def get_cfg() -> dict:
         """Offer physics + this worker's local execution paths."""
@@ -231,9 +232,22 @@ def main() -> int:
             dim=int(template.get("dim") or 3),
             struct_id=f"t{str(template.get('template_hash'))[:12]}",
             master=source, started_at=time.time())
+        # A CP2K run can last many minutes. The main loop is blocked inside
+        # it, so without this thread the worker never learns about masters
+        # discovered by gossip in the meantime and asks /template-status only
+        # the old list (live 2026-12-22: after a reorg the new masters were
+        # learned only after the wasted run finished).
+        def _refresh_during_run() -> None:
+            refresh_masters_now()
+            ensure_sessions()
+
+        refresher = worker_masters.BackgroundRefresh(
+            _refresh_during_run, worker_masters.PEER_REFRESH_SEC, logger)
+        refresher.start()
         try:
             return raw_compute(template, species, points)
         finally:
+            refresher.close()
             wstatus.idle()
 
     templates_dir = os.path.join(results_root, "templates")
@@ -266,16 +280,17 @@ def main() -> int:
 
     def refresh_masters_now() -> None:
         """Ping masters, learn new ones (get_masters/peers), adopt the list."""
-        before = list(masters)
-        worker_masters.refresh_masters(masters, logger, client._http())
-        if masters != before:
-            template_runner.reconfigure(
-                masters=masters,
-                posts=[http_post(m, params=functools.partial(auth_params, m))
-                       for m in masters],
-                upload_state=[uploader_for(m) for m in masters])
-            logger.info(f"Masters after discovery: {len(masters)}: "
-                        + ", ".join(masters))
+        with refresh_lock:
+            before = list(masters)
+            worker_masters.refresh_masters(masters, logger, client._http())
+            if masters != before:
+                template_runner.reconfigure(
+                    masters=masters,
+                    posts=[http_post(m, params=functools.partial(auth_params, m))
+                           for m in masters],
+                    upload_state=[uploader_for(m) for m in masters])
+                logger.info(f"Masters after discovery: {len(masters)}: "
+                            + ", ".join(masters))
 
     template_runner.refresh = refresh_masters_now
     box["runner"] = template_runner

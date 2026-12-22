@@ -142,6 +142,13 @@ class TemplateService:
         master issued the template (when it knows the offer).
         Returns {"status": "ok", "relevant": bool, "code", "reason", "head",
         "height"} or {"status": "busy"} while the node is syncing/verifying.
+
+        The base window is checked BEFORE the tail-verification gate: after a
+        reorg a template built on the abandoned branch is already unusable
+        even while the new tail is still being checked with CP2K. Answering
+        busy there hid the stale verdict from the worker for the whole tail
+        check and let it burn a full CP2K run (live 2026-12-22). Only an
+        actively syncing node stays busy: its head is still moving.
         """
         n = int(n_atoms)
         template_hash = str(template_hash or "")
@@ -150,9 +157,6 @@ class TemplateService:
         if snapshot.get("syncing"):
             return {"status": "busy",
                     "reason": "master is syncing with peers"}
-        if not snapshot.get("tail_verified", True):
-            return {"status": "busy",
-                    "reason": "master is verifying the tail of the chain"}
         head_id = str(snapshot.get("head_id") or "")
         if not head_id:
             return {"status": "busy", "reason": "the chain has no head"}
@@ -170,6 +174,9 @@ class TemplateService:
                 f"template: base {base_id[:12]}... is not an ancestor within "
                 f"{consensus.TEMPLATE_WINDOW_BLOCKS} blocks of head "
                 f"{head_id[:12]}...")
+        if not snapshot.get("tail_verified", True):
+            return {"status": "busy",
+                    "reason": "master is verifying the tail of the chain"}
         floor_n = int(snapshot.get("floor_n") or 2)
         formula = max(1, int(snapshot.get("formula_size") or 1))
         max_open = floor_n + 2 * formula
