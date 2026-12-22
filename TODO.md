@@ -1,5 +1,73 @@
 # TODO
 
+## MACE roadmap: from small clusters to JCTC 2025 (2026-12-22, owner request)
+
+Goal: approach Yang et al., J. Chem. Theory Comput. 2025, 21, 8601-8613
+(CP2K PBE-D3BJ / DZVP-MOLOPT / GTH, gamma point; global optimization of
+Cu/Ag nanoparticles; icosahedral -> truncated-octahedral transition around
+6000 Cu / 10 000 Ag atoms). Our CP2K profile is already in the same method
+class (PBE-D3(BJ), DZVP-MOLOPT-SR-GTH, 600 Ry, gamma; the paper uses 500 Ry
+and EPS_SCF 1e-6). The gap is data/search/model scale, not the Hamiltonian.
+
+Current state (HEAD 63e86ec): 104 Cu DFT frames n=2..7 (n=7 only 3, n=4 45),
+MACE fine-tune + BFGS 20 starts, foundation MACE-MP-0 for extrapolated sizes,
+compact v8 random starts, optional final CP2K single point (n <= 8),
+reference archive compared (n=3..55; 1285 Cu structures, no forces).
+
+Order from simple to complex:
+
+1. [ ] **Motif seeds (`mace_pipeline/seeds.py`).** Cheap, no DFT:
+   Mackay icosahedra 13/55/147/309/561, decahedron, FCC cuboctahedron /
+   truncated octahedron, bulk FCC cell, (111)/(100) slabs. These are the
+   starts needed for 55+ atoms and for the future global optimization;
+   test first with MACE-MP-0 at n=55.
+2. [ ] **Validation (`mace_pipeline/validate.py`).** Do this before adding
+   more compute: RMSE E/F by size and config type; bulk lattice/cohesive
+   (paper PBE-D3BJ Cu 3.597 A / -3.962 eV; PBE 3.651 A / -3.44 eV);
+   relative energies of ico/deca/FCC/truncated-octa isomers; comparison with
+   the 2017 archive (relative energies, gap, magnetic moment, geometry; the
+   archive has no forces); geometry sanity (fragmented / too close).
+3. [ ] **Report motif and phase analysis.** Coordination / bond count,
+   icosahedral core, FCC/HCP local surroundings, surface fraction,
+   common-neighbor analysis, centrosymmetry; plots E/atom vs N for
+   ico/deca/FCC/truncated-octa/cubocta, relative motif energies, estimate of
+   the transition size (first qualitatively on MACE-MP-0 for n=13/55/147 and
+   the existing n=2..10). Extend `xyz_to_html.py` or a separate report.
+4. [ ] **Search instead of a single BFGS (`mace_pipeline/search.py`).**
+   Currently 20 random starts + BFGS with fmax=0.05. Add:
+   - tight fmax 0.01-0.02 eV/A for geometry work (0.05 can leave bond-length
+     error ~0.01-0.03 A);
+   - basin hopping / minima hopping / MD annealing (ASE + MACE): heat
+     500-1500 K, NVT/NVE 100-200 steps, cool/optimize, exchange
+     configurations;
+   - parallel many starts; motif seeds from item 1 as additional starts;
+   - test on n=2..13 and on 55 atoms with MACE-MP-0 (CPU minutes-tens of
+     minutes per start, GPU much faster).
+5. [ ] **Model committee and active learning for small sizes
+   (`mace_pipeline/committee.py`).**
+   - train 3-5 MACE models with different seeds (now one model, 50 epochs
+     ~30 min on CPU; can run overnight);
+   - energy/force spread as uncertainty; choose max-uncertainty
+     configurations for DFT labeling (active learning);
+   - apply to n <= 10-13 where DFT labeling is affordable on our hardware
+     (several minutes per frame), and add n=7 frames (only 3 now; the model
+     overbinds Cu7);
+   - improves the small clusters immediately and builds the infrastructure
+     for larger datasets.
+6. [ ] **Dataset manager (`mace_pipeline/datasets.py`).** External extxyz
+   with `REF_energy`/`REF_forces` (not only chain blocks), dedupe by
+   geometry/seed, train/valid split by seed/size/motif, metadata (method,
+   geometry version, atom count); accumulate chain + HPC batches.
+7. [ ] **Later (HPC/GPU, separate from the 2-vCPU chain nodes): large DFT
+   dataset and model at the paper's scale.** DFT for Cu/Ag 55/147/309/561
+   atoms + bulk + (100)/(111) slabs from minima hopping / MD (MD 150-200
+   steps at 1000-2000 K + geometry optimization, diverse motifs;
+   spin-unpolarized for large particles), 10^4-10^5 structures with forces;
+   train MACE or n2p2 committee to ~1-3 meV/atom and <=100 meV/A; validate
+   held-out sizes/motifs and relative ico/FCC energies; GPU global
+   optimization of 100-10 000 atoms to locate ico -> truncated-octahedral ->
+   cuboctahedral (Cu ~6000, Ag ~10 000) and compare with the paper.
+
 ## Audit 2026-12-20 (HEAD d595323): Go with caveats - findings fixed
 
 Auditor verdict: `Go with caveats` (no Blocker/High; 2 Medium, 1 Low, 2 Info).
