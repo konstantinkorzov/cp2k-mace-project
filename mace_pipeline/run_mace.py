@@ -2,7 +2,8 @@
 """
 MACE pipeline, separate from the master.
 
-1. Reads the element's blockchain: results/<element>/blocks/*.zip (dft.json).
+1. Reads the system's blockchain: results/<system>/blocks/*.zip (dft.json);
+   the system may be any element or compound (composition from the blocks).
 2. Builds train.xyz (extxyz: energy eV, forces eV/Å).
 3. Fine-tunes MACE (mace_run_train, foundation_model from the config).
 4. Searches BFGS minima from random starting clusters (find_minimum.py).
@@ -23,8 +24,10 @@ import hashlib
 import json
 import os
 import random
+import re
 import subprocess
 import sys
+from collections import Counter
 
 import numpy as np
 
@@ -139,6 +142,10 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
             # composition matters: a mono-element fallback silently turns a
             # compound block into the wrong structure
             "species": dft.get("species"),
+            "composition": header.get("composition"),
+            "charge": header.get("charge", dft.get("charge")),
+            "dim": header.get("dim"),
+            "system": header.get("system"),
             "multiplicity": dft.get("multiplicity"),
             "seed": dft.get("geometry_seed"),
             # binding per atom is peer-verified; the E_iso map lives in block 1
@@ -158,15 +165,14 @@ def read_blocks(element: str, results_dir: str) -> list[dict]:
     return frames
 
 
-def formation_energies(frames: list[dict], element: str, log=print):
+def formation_energies(frames: list[dict], element: str, log=print,
+                       system: dict | None = None):
     """Per-frame formation energy (total, eV) and the chain's E_iso map.
 
     E_form = E - sum(n_i * E_i^atom). The binding energy per atom is already in
     every block and is checked by peers ((iso*n - E)/n), so it is the primary
     source; the block-1 map covers blocks that predate it.
     """
-    from collections import Counter
-
     iso_map = {}
     for fr in frames:
         for sym, value in (fr.get("e_iso_map") or {}).items():
@@ -177,7 +183,7 @@ def formation_energies(frames: list[dict], element: str, log=print):
     missing = 0
     for fr in frames:
         n = len(fr["geometry"])
-        species = fr.get("species") or [element] * n
+        species = selection.species_for_frame(fr, element, n, system)
         comp = Counter(str(x) for x in species)
         e_form = None
         bind = fr.get("binding_per_atom")
@@ -248,7 +254,8 @@ def split_by_group(frames: list[dict], fraction: float, log=print):
     return train, valid
 
 
-def write_dataset(frames: list[dict], element: str, path: str):
+def write_dataset(frames: list[dict], element: str, path: str,
+                  system: dict | None = None):
     """
     extxyz in MACE format: energy and forces under REF_energy/REF_forces.
 
@@ -256,22 +263,13 @@ def write_dataset(frames: list[dict], element: str, path: str):
     `mace_run_train` fails with "None of REF_energy, REF_forces found".
     Energy is in eV, forces in eV/Å (as in dft.json), so no conversion is needed.
     """
-    import numpy as np
     from ase import Atoms
     from ase.io import write
     atoms_list = []
     for fr in frames:
         n = len(fr["geometry"])
-        species = fr.get("species")
-        if species:
-            species = [str(x) for x in species]
-            if len(species) != n:
-                print(f"  ! frame seq {fr.get('seq')}: species {len(species)} "
-                      f"!= atoms {n} - skipped")
-                continue
-            symbols = species
-        else:
-            symbols = [element] * n
+        species = selection.species_for_frame(fr, element, n, system)
+        symbols = species
         atoms = Atoms(symbols=symbols,
                       positions=np.asarray(fr["geometry"], dtype=float))
         ref = float(fr.get("ref_energy", fr["energy"]))
@@ -293,7 +291,7 @@ def write_dataset(frames: list[dict], element: str, path: str):
 def train_model(cfg: dict, dataset: str, output_dir: str,
                 valid_dataset: str | None = None) -> str | None:
     os.makedirs(output_dir, exist_ok=True)
-    name = f"mace_{cfg['element']}"
+    name = f"mace_{re.sub(r'[^A-Za-z0-9_]', '_', str(cfg['element']))}"
     cmd = [
         "mace_run_train",
         "--name", name,
@@ -347,9 +345,16 @@ def train_model(cfg: dict, dataset: str, output_dir: str,
     return models[-1] if models else None
 
 
-def generate_cluster(element: str, n_atoms: int, dim: int, count: int,
+def generate_cluster(species, n_atoms: int, dim: int, count: int,
                      min_d: float, max_d: float, seed: int) -> list:
+    """Last-resort random scatter for any species list (no chemistry)."""
     from ase import Atoms
+    if isinstance(species, str):
+        species = [species] * n_atoms
+    species = [str(s) for s in species]
+    if len(species) != n_atoms:
+        raise ValueError(f"species list has {len(species)} symbols, "
+                         f"expected {n_atoms}")
     rnd = random.Random(seed)
     box = max_d * (n_atoms ** 0.5) * 2.0
     out = []
@@ -363,47 +368,48 @@ def generate_cluster(element: str, n_atoms: int, dim: int, count: int,
             ok = True
             for i in range(n_atoms):
                 for j in range(i + 1, n_atoms):
-                    d = sum((pts[i][k] - pts[j][k]) ** 2 for k in range(3)) ** 0.5
+                    d = sum((pts[i][k] - pts[j][k]) ** 2
+                            for k in range(3)) ** 0.5
                     if d < min_d:
                         ok = False
                         break
                 if not ok:
                     break
             if ok:
-                out.append(Atoms(symbols=[element] * n_atoms, positions=pts))
+                out.append(Atoms(symbols=list(species), positions=pts))
                 break
     return out
 
 
 def build_starts(element: str, sizes: list[int], frames: list[dict],
-                 search: dict, log=print) -> list:
+                 search: dict, log=print, system: dict | None = None) -> list:
     """Initial geometries for BFGS: the chain's clusters first, then random.
 
     Training uses DFT frames only; a START is not training data - it is just
     the geometry BFGS begins from, and the model is asked to relax it. The
     chain already holds physical clusters of every size (the very structures
     the model was trained on), so they are the cheapest good starts. Random
-    points cover the sizes the chain does not have (the extrapolation band)
-    and add diversity inside the trained sizes. A start needs only species and
-    coordinates; no DFT energy is used here.
+    starts use the network's own unbiased sampler (`protocol/geometry_v8`,
+    v301 grown/scatter fallbacks) with the REAL composition of the system:
+    an element, an oxide, a salt - no Cu-specific or metal-only generator.
+    A start needs only species and coordinates; no DFT energy is used here.
     """
     from ase import Atoms
+    if system is None:
+        system = selection.system_metadata(frames, element, log=log)
     count = max(1, int(search.get("count", 20)))
     dim = int(search.get("dim", 3))
     min_d = float(search.get("min_dist", 2.0))
     max_d = float(search.get("max_dist", 4.0))
     seed = int(search.get("seed", 42))
-    diameter = 2.5
-    for fr in frames:
-        if fr.get("diameter"):
-            diameter = float(fr["diameter"])
-            break
+    diameter = float(system.get("diameter") or 2.5)
     by_n: dict[int, list[dict]] = {}
     if search.get("chain_starts", True):
         for fr in frames:
             by_n.setdefault(len(fr["geometry"]), []).append(fr)
     out = []
     for n in sizes:
+        species_n = selection.species_for_size(system, int(n))
         starts = []
         seen = set()
         for fr in by_n.get(n, []):
@@ -411,9 +417,7 @@ def build_starts(element: str, sizes: list[int], frames: list[dict],
             if key in seen:
                 continue
             seen.add(key)
-            species = fr.get("species") or [element] * n
-            if len(species) != n:
-                species = [element] * n
+            species = selection.species_for_frame(fr, element, n, system)
             starts.append(Atoms(symbols=[str(x) for x in species],
                                 positions=fr["geometry"]))
             if len(starts) >= count:
@@ -421,48 +425,79 @@ def build_starts(element: str, sizes: list[int], frames: list[dict],
         from_chain = len(starts)
         need = count - from_chain
         if need > 0:
-            starts += _random_starts(element, n, dim, need, seed, diameter,
-                                     min_d, max_d)
-        log(f"  n={n}: {len(starts)} starts "
+            starts += _random_starts(species_n, n, dim, need, seed, diameter,
+                                     min_d, max_d,
+                                     composition=system["composition"])
+        log(f"  n={n} ({''.join(sorted(set(species_n)))}): {len(starts)} starts "
             f"({from_chain} from the chain, {max(0, need)} random)")
         out.extend(starts)
     return out
 
 
-def _random_starts(element: str, n: int, dim: int, need: int, seed: int,
-                   diameter: float, min_d: float, max_d: float) -> list:
-    """Compact bonded clusters (v8 sampler), then grown, scatter last.
+def _random_starts(species, n: int, dim: int, need: int, seed: int,
+                   diameter: float, min_d: float, max_d: float,
+                   composition: dict | None = None) -> list:
+    """Compact bonded clusters of the system composition (v8 sampler first).
 
     Uniform points in a box fall apart: atoms further apart than the MACE
     cutoff (~6 A) feel no force, BFGS stops at step 0 and the report gets a
-    "minimum" of separated atoms. The v301 scatter sampler (the chain's old
-    generator) did the same for n > 7 (d_max 17-29 A for n=8..13); it is kept
-    only as a last fallback. The v8 compact bounded sampler places every atom
-    in a real cluster (Cu n=8: d_min 2.25, d_max 5.7 A; n=20: 2.26..9.0), and
-    the old grown generator is the second choice.
+    "minimum" of separated atoms. The v301 scatter sampler did the same for
+    large n; it is kept only as a last fallback. The v8 compact bounded
+    sampler is chemistry-aware (metals, oxides, salts; any composition) and
+    places every atom in a real cluster; the grown generator is the second
+    choice. `species` is the per-atom symbol list of this size. If a flat
+    draw is impossible for the composition, 3D is tried next.
     """
     from ase import Atoms
-    cfg = {"composition": {element: 1}, "atom_diameter": diameter}
+    if isinstance(species, str):
+        species = [species] * n
+    species = [str(s) for s in species]
+    if len(species) != n:
+        raise ValueError(f"species list has {len(species)} symbols, "
+                         f"expected {n}")
+    comp = dict(composition or Counter(species))
+    cfg = {"composition": comp, "atom_diameter": diameter}
+    dims = [int(dim)] + ([3] if int(dim) != 3 else [])
+
+    def _draw(s: int, d: int, sp_s: list[str]):
+        try:
+            return compact_geometry.generate_for_seed(s, n, d, cfg)
+        except Exception:  # noqa: BLE001 - next generator
+            pass
+        try:
+            return chain_geometry.generate_grown_cluster(n, d, cfg, s, sp_s)
+        except Exception:  # noqa: BLE001 - next generator
+            pass
+        try:
+            return chain_geometry.generate_for_seed(s, n, d, cfg)
+        except Exception:  # noqa: BLE001 - no draw for this size/dim
+            return None
+
     coords_list = []
+    symbols_list = []
     for i in range(need):
         s = seed + 17 * n + i
+        # The sampler assigns species in its own shuffled order for this seed;
+        # the coordinate order and the symbol order must match, otherwise a
+        # compound start silently gets the wrong element on every site.
+        try:
+            sp_s = chain_geometry.assign_species(n, cfg, seed=s)
+        except Exception:  # noqa: BLE001 - fall back to the requested list
+            sp_s = list(species)
+        if sorted(sp_s) != sorted(species):
+            sp_s = list(species)
         coords = None
-        for make in (
-            lambda: compact_geometry.generate_for_seed(s, n, dim, cfg),
-            lambda: chain_geometry.generate_grown_cluster(n, dim, cfg, s,
-                                                          [element] * n),
-            lambda: chain_geometry.generate_for_seed(s, n, dim, cfg),
-        ):
-            try:
-                coords = make()
+        for d in dims:
+            coords = _draw(s, d, sp_s)
+            if coords is not None:
                 break
-            except Exception:  # noqa: BLE001 - try the next generator
-                continue
         if coords is None:
-            return generate_cluster(element, n, dim, need, min_d, max_d,
+            return generate_cluster(species, n, dim, need, min_d, max_d,
                                     seed + 17 * n)
         coords_list.append(coords)
-    return [Atoms(symbols=[element] * n, positions=c) for c in coords_list]
+        symbols_list.append(sp_s)
+    return [Atoms(symbols=list(sp), positions=c)
+            for sp, c in zip(symbols_list, coords_list)]
 
 
 def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
@@ -482,14 +517,17 @@ def merge_minima(best_xyz: str, sizes: list[int]) -> str | None:
 
 
 def build_summary(results: dict, chain_frames: list[dict],
-                  data_max: int, target_mode: str = "formation") -> list[dict]:
+                  data_max: int, target_mode: str = "formation",
+                  step: int = 1) -> list[dict]:
     """Per-size rows for the page: MACE minimum, DFT best, stability.
 
     E/n is the size-normalised energy (its limit is the cohesive energy) and
-    d2E = E(n+1) - 2E(n) + E(n-1) is the standard second difference: its peaks
-    are the "magic numbers" - sizes that are extra stable relative to their
-    neighbours. Both are computed from the MACE minima; the DFT column is the
-    best frame of that size in this chain, so the model's error is visible.
+    d2E = E(n+step) - 2E(n) + E(n-step) is the standard second difference:
+    its peaks are the "magic numbers" - sizes that are extra stable relative
+    to their neighbours. `step` is the formula size of the system (1 for an
+    element, 5 for Al2O3), so only valid sizes are compared. Both are
+    computed from the MACE minima; the DFT column is the best frame of that
+    size in this chain, so the model's error is visible.
 
     The DFT column must be on the SAME energy scale as the MACE minimum: for
     the formation target it is the formation energy (E - sum n_i E_i), not
@@ -497,6 +535,7 @@ def build_summary(results: dict, chain_frames: list[dict],
     meaningless million meV. The same best frame supplies the electronic
     structure (HOMO-LUMO gap, magnetic moment), which MACE does not predict.
     """
+    step = max(1, int(step))
     def frame_metric(fr: dict) -> float | None:
         if target_mode == "formation":
             if fr.get("e_form_total_ev") is None:
@@ -564,14 +603,15 @@ def build_summary(results: dict, chain_frames: list[dict],
         n = row["n"]
         # A second difference across a MODEL switch (dataset model -> foundation
         # model) would compare two different energy scales: leave it empty.
-        same_model = (n - 1 in by_n and n + 1 in by_n
-                      and by_n[n - 1].get("model") == row.get("model")
-                      and by_n[n + 1].get("model") == row.get("model")
+        lo_n, hi_n = n - step, n + step
+        same_model = (lo_n in by_n and hi_n in by_n
+                      and by_n[lo_n].get("model") == row.get("model")
+                      and by_n[hi_n].get("model") == row.get("model")
                       and all(by_n[k].get("sane", True)
-                              for k in (n - 1, n, n + 1)))
+                              for k in (lo_n, n, hi_n)))
         if same_model:
-            row["delta2_ev"] = (by_n[n + 1]["energy"] - 2 * row["energy"]
-                                + by_n[n - 1]["energy"])
+            row["delta2_ev"] = (by_n[hi_n]["energy"] - 2 * row["energy"]
+                                + by_n[lo_n]["energy"])
         else:
             row["delta2_ev"] = None
     return rows
@@ -580,7 +620,8 @@ def build_summary(results: dict, chain_frames: list[dict],
 def main():
     ap = argparse.ArgumentParser(description="MACE pipeline over the blockchain (separate from the master)")
     ap.add_argument("--config", default=os.path.join(HERE, "config.json"))
-    ap.add_argument("--element", default=None, help="override the element from the config")
+    ap.add_argument("--element", default=None,
+                    help="override the system name (results/<system>) from the config")
     ap.add_argument("--results-dir", default=None)
     ap.add_argument("--cache", default=None,
                     help="cache of the light client (mace_pipeline/light/cache): "
@@ -627,7 +668,7 @@ def main():
 
     element = cfg["element"]
     print("=" * 70)
-    print(f"MACE pipeline: element {element}")
+    print(f"MACE pipeline: system {element}")
     print(f"  blockchain: {os.path.join(cfg['results_dir'], element, 'blocks')}")
     print(f"  output   : {cfg['output_dir']}")
     print("=" * 70)
@@ -640,7 +681,10 @@ def main():
     if not frames:
         print("[x] No frames with geometry/energy - nothing to train on")
         return 1
-    iso_map = formation_energies(frames, element)
+    system_info = selection.system_metadata(frames, element)
+    print(f"  system: {element} composition={system_info['composition']} "
+          f"formula_size={system_info['formula_size']} charge={system_info['charge']}")
+    iso_map = formation_energies(frames, element, system=system_info)
     print(f"Frames from the blockchain: {len(frames)} (blocks {frames[0]['seq']}..{frames[-1]['seq']})")
 
     os.makedirs(cfg["output_dir"], exist_ok=True)
@@ -666,11 +710,11 @@ def main():
         train_frames, valid_frames = frames, []
 
     dataset = os.path.join(cfg["output_dir"], f"{element}_train.xyz")
-    write_dataset(train_frames, element, dataset)
+    write_dataset(train_frames, element, dataset, system=system_info)
     valid_dataset = None
     if valid_frames:
         valid_dataset = os.path.join(cfg["output_dir"], f"{element}_valid.xyz")
-        write_dataset(valid_frames, element, valid_dataset)
+        write_dataset(valid_frames, element, valid_dataset, system=system_info)
     print(f"Dataset: {dataset}" +
           (f" (+ {valid_dataset})" if valid_dataset else ""))
 
@@ -693,7 +737,8 @@ def main():
     from ase.io import write
 
     search = cfg["search"]
-    sizes = selection.search_sizes(chain_frames, search)
+    sizes = selection.search_sizes(chain_frames, search,
+                                   step=system_info["formula_size"])
     if not sizes:
         print("[x] Could not determine sizes for the search")
         return 1
@@ -712,7 +757,8 @@ def main():
     results = {}
 
     def run_group(group_sizes, calc_obj, label, start_name, model_label):
-        starts = build_starts(element, group_sizes, chain_frames, search)
+        starts = build_starts(element, group_sizes, chain_frames, search,
+                              system=system_info)
         if not starts:
             print(f"  ! no starting structures for {group_sizes} ({label})")
             return {}
@@ -750,10 +796,12 @@ def main():
                 base_calc = MACECalculator(model_paths=ext_path,
                                            device=cfg["device"],
                                            default_dtype="float32")
-                species = sorted({
+                species = sorted(set(system_info["species"]) | {
                     str(s) for fr in chain_frames
-                    for s in (fr.get("species") or [element] * len(fr["geometry"]))})
-                e_iso = foundation_isolated_energies(base_calc, species or [element])
+                    for s in selection.species_for_frame(fr, element,
+                                               len(fr["geometry"]), system_info)})
+                e_iso = foundation_isolated_energies(
+                    base_calc, species or system_info["species"])
                 ext_calc = ShiftedEnergyCalculator(base_calc, e_iso)
                 ext_label = "foundation"
                 print(f"  extrapolation sizes {extra_sizes}: foundation model "
@@ -789,7 +837,8 @@ def main():
     if fd_enabled and results:
         try:
             import final_dft as final_dft_mod
-            fd_dir = os.path.join(cfg["output_dir"], "dft_final")
+            fd_dir = os.path.join(cfg["output_dir"], "dft_final",
+                                  str(element).replace(os.sep, "_"))
             for n in sorted(results):
                 r = results[n]
                 if int(n) > int(fd_max):
@@ -797,14 +846,16 @@ def main():
                 geom = r.get("geometry")
                 if not geom:
                     continue
-                species = r.get("species") or [element] * len(geom)
+                species = r.get("species") or selection.species_for_size(system_info,
+                                                                 len(geom))
                 frames_n = [fr for fr in chain_frames
                             if len(fr["geometry"]) == len(geom)]
-                mult = final_dft_mod.size_multiplicity(species, frames_n)
+                mult = final_dft_mod.size_multiplicity(
+                    species, frames_n, charge=system_info["charge"])
                 data = final_dft_mod.compute_final_dft(
                     geom, species, mult, element, fd_dir,
                     max_atoms=fd_max, timeout_sec=fd_timeout,
-                    iso_map=iso_map)
+                    iso_map=iso_map, charge=system_info["charge"])
                 if data is not None:
                     r["final"] = data
                     if data.get("ok") and data.get("formation_per_atom_ev") is not None:
@@ -816,7 +867,8 @@ def main():
     # every relaxed start: ten dimers with slightly different energies were the
     # old output and said nothing. The summary table adds E/n, the gap to the
     # next isomer and the comparison with the chain's own DFT frames.
-    summary = build_summary(results, chain_frames, data_max, target_mode)
+    summary = build_summary(results, chain_frames, data_max, target_mode,
+                            step=system_info["formula_size"])
     minima_xyz = merge_minima(best_xyz, sorted(results))
     html = os.path.join(cfg["output_dir"], cfg.get("html_name", "structures.html"))
     if minima_xyz:

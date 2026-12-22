@@ -107,6 +107,60 @@ def test_health():
           short["too_close"] and not short["sane"], short)
 
 
+def test_composition():
+    """The pipeline works for any composition, not only a pure element."""
+    print("--- 2c. arbitrary composition")
+    frames = [{"geometry": [[0.0, 0.0, 0.0]] * 5,
+               "species": ["Al", "Al", "O", "O", "O"],
+               "composition": {"Al": 2, "O": 3},
+               "charge": 0, "diameter": 1.8, "dim": 3,
+               "multiplicity": 1},
+              {"geometry": [[0.0, 0.0, 0.0]] * 10,
+               "species": ["Al"] * 4 + ["O"] * 6,
+               "composition": {"Al": 2, "O": 3},
+               "charge": 0, "diameter": 1.8, "dim": 3,
+               "multiplicity": 1}]
+    sysinfo = selection.system_metadata(frames, "Al2O3", log=quiet)
+    check("formula size and species come from the block composition",
+          sysinfo["composition"] == {"Al": 2, "O": 3}
+          and sysinfo["formula_size"] == 5
+          and sysinfo["species"] == ["Al", "O"], sysinfo)
+    sp10 = selection.species_for_size(sysinfo, 10)
+    check("n=10 of Al2O3 is 4 Al + 6 O",
+          sp10.count("Al") == 4 and sp10.count("O") == 6, sp10)
+    try:
+        selection.species_for_size(sysinfo, 7)
+        bad = False
+    except ValueError:
+        bad = True
+    check("a non-multiple size is refused, not silently made up", bad)
+    sizes = selection.search_sizes(frames, {"n_atoms": "auto",
+                                            "extra_sizes": 1, "max_n": 20},
+                                   log=quiet, step=sysinfo["formula_size"])
+    check("compound search sizes stay multiples of the formula (5,10,15)",
+          sizes == [5, 10, 15], sizes)
+    capped = selection.search_sizes(frames, {"n_atoms": "auto",
+                                             "extra_sizes": 1, "max_n": 12},
+                                    log=quiet, step=5)
+    check("max_n caps compound sizes without inventing n=12",
+          capped == [5, 10], capped)
+    explicit = selection.search_sizes(frames, {"n_atoms": [5, 7, 10]},
+                                     log=quiet, step=5)
+    check("an explicit non-formula size is dropped", explicit == [5, 10],
+          explicit)
+    # an old cache without composition derives the formula from species
+    bare = [{"geometry": [[0.0, 0.0, 0.0]] * 2,
+             "species": ["Cu", "O"], "charge": 0}]
+    s2 = selection.system_metadata(bare, "CuO", log=quiet)
+    check("composition falls back to species when the header is missing",
+          s2["composition"] == {"Cu": 1, "O": 1}
+          and s2["formula_size"] == 2, s2)
+    fr = {"geometry": [[0.0, 0.0, 0.0]] * 2}
+    check("a frame without species uses the system composition",
+          selection.species_for_frame(fr, "CuO", 2, s2) == ["Cu", "O"],
+          selection.species_for_frame(fr, "CuO", 2, s2))
+
+
 def test_fingerprint():
     """The shape fingerprint ignores the frame and catches another isomer."""
     print("--- 3. the minimum is a shape, not a frame")
@@ -200,6 +254,7 @@ def main():
     test_select()
     test_sizes()
     test_health()
+    test_composition()
     test_fingerprint()
     test_distinct()
     test_page()

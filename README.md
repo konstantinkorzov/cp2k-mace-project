@@ -864,23 +864,28 @@ the page shows) and `structures.html`. The MACE tab in the panel shows an
 project (behind the panel session); the panel ships its own three.js (r160,
 MIT) so the 3D scene works without the internet.
 
-**Dataset, search and the report.** Training keeps each size's own ground
-state (`multiplicity: "per_size"`). The search covers the chain's sizes plus
-`search.extra_sizes` above them (default 3): the extrapolation band is the
-point of a machine-learning potential (DFT cannot reach large nanoparticles),
-so `search.n_atoms` also accepts a list such as `[13, 55, 147]` (raise
-`max_n`). The dataset fine-tuned model is valid only inside the trained sizes
-(on the tiny Cu set it collapsed at n=8..10 to 0.01-1.49 A); the extrapolation
-band is relaxed with the pretrained foundation model (`extrapolation_model:
-"foundation"`, its energy shifted to the formation-energy scale with its own
-isolated atom) and its rows are marked **extrapolation** / **MACE-MP-0**. A
-relaxed geometry is checked with a chemical-bond window (0.7..1.5 of the
-covalent-radii sum): fragmented or collapsed minima are flagged and a sane
-one is preferred. Starts are the chain's own clusters plus bonded random ones
-(the chain's generator). `search.count` is starts per size. The page shows
-one best structure per size and a table: E, E/n, d_min, fmax, starts, distinct
-minima, gap to the next isomer, Δ²E (peaks = magic numbers), the best chain
-DFT frame, MACE−DFT per atom, CP2K(min) E/n, and the HOMO-LUMO gap and
+**Dataset, search and the report.** Works for any system of the network, not
+only one element: the composition, charge and formula size come from the block
+headers, n_atoms stays a multiple of the formula unit, and random starts use
+the chemistry-aware geometry sampler (`protocol/geometry*`) with the real
+species (element, oxide, salt, molecule). Training keeps each size's own
+ground state (`multiplicity: "per_size"`). The search covers the chain's
+sizes plus `search.extra_sizes` above them (default 3): the extrapolation band
+is the point of a machine-learning potential (DFT cannot reach large
+nanoparticles), so `search.n_atoms` also accepts a list such as
+`[13, 55, 147]` (raise `max_n`). The dataset fine-tuned model is valid only
+inside the trained sizes (on the tiny Cu set it collapsed at n=8..10 to
+0.01-1.49 A); the extrapolation band is relaxed with the pretrained foundation
+model (`extrapolation_model: "foundation"`, its energy shifted to the
+formation-energy scale with its own isolated atom) and its rows are marked
+**extrapolation** / **MACE-MP-0**. A relaxed geometry is checked with a
+chemical-bond window (0.8..1.5 of the covalent-radii sum): fragmented or
+collapsed minima are flagged and a sane one is preferred. Starts are the
+chain's own clusters plus unbiased random ones from the same sampler (no
+hard-coded symmetry templates). `search.count` is starts per size. The page
+shows one best structure per size and a table: E, E/n, d_min, fmax, starts,
+distinct minima, gap to the next isomer, Δ²E (peaks = magic numbers), the best
+chain DFT frame, MACE−DFT per atom, CP2K(min) E/n, and the HOMO-LUMO gap and
 magnetic moment. A "minimum" is the best of the starts, not a proof of the
 global one; a row where BFGS hit the step limit is marked.
 

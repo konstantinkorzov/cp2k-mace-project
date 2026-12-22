@@ -284,7 +284,10 @@ def generate_html(structures, output_path, summary=None, note=""):
             info_lines.append(f"<b>Dim (generation):</b> {s['dim']}D")
 
         if "single" in dists:
-            info_lines.append(f"<b>Cu-Cu distance:</b> {dists['single']:.4f} Å")
+            pair_els = [el for el, _, _, _ in s["atoms"]]
+            pair = (f"{pair_els[0]}-{pair_els[1]}"
+                    if len(pair_els) == 2 else "Atom-atom")
+            info_lines.append(f"<b>{pair} distance:</b> {dists['single']:.4f} Å")
         elif "min" in dists:
             info_lines.append(f"<b>Min distance:</b> {dists['min']:.4f} Å")
             info_lines.append(f"<b>Max distance:</b> {dists['max']:.4f} Å")

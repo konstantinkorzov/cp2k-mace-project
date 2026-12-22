@@ -31,13 +31,13 @@ def geometry_hash(coords) -> str:
         json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
-def size_multiplicity(species, frames=None) -> int:
+def size_multiplicity(species, frames=None, charge: int = 0) -> int:
     """Spin multiplicity of one size: the chain's majority, else the consensus rule.
 
     `frames` are the chain frames (with 'multiplicity'); when the size has DFT
     data, use the most common value (the same choice training made). For an
     extrapolated size without frames fall back to the consensus electron-count
-    rule of protocol/spin.py.
+    rule of protocol/spin.py (with the system charge, any composition).
     """
     counts = Counter()
     for fr in (frames or []):
@@ -57,14 +57,15 @@ def size_multiplicity(species, frames=None) -> int:
                     for s, c in comp.items())
         return int(consensus.multiplicity_for(
             len(species), n_valence=n_val,
-            formula_size=sum(comp.values()), charge=0, multiplicity=0,
+            formula_size=sum(comp.values()), charge=int(charge), multiplicity=0,
             composition=comp, chemistry=chemistry))
     except Exception:  # noqa: BLE001 - parity is better than no spin state
         return 2 if len(species) % 2 else 1
 
 
 def worker_cfg(element: str, species, multiplicity: int, out_dir: str,
-               timeout_sec: int = DEFAULT_TIMEOUT_SEC) -> dict:
+               timeout_sec: int = DEFAULT_TIMEOUT_SEC,
+               charge: int = 0) -> dict:
     """CP2K configuration of the consensus profile for a standalone run."""
     from dftnet.core.elements import get_potential
     from dftnet.protocol import consensus
@@ -75,7 +76,7 @@ def worker_cfg(element: str, species, multiplicity: int, out_dir: str,
         "element": str(element),
         "potential": get_potential(str(element)),
         "species": [str(s) for s in species],
-        "charge": 0,
+        "charge": int(charge),
         "multiplicity": int(multiplicity),
         "output_dir": out_dir,
         "cp2k_cmd": os.environ.get("CP2K_CMD") or "cp2k",
@@ -128,12 +129,14 @@ def _gap_pass(coords, worker_cfg_: dict, wfn_path: str, out_dir: str,
 def compute_final_dft(coords, species, multiplicity: int, element: str,
                       out_dir: str, *, max_atoms: int = DEFAULT_MAX_ATOMS,
                       timeout_sec: int = DEFAULT_TIMEOUT_SEC,
-                      iso_map: dict | None = None, log=print) -> dict | None:
+                      iso_map: dict | None = None, charge: int = 0,
+                      log=print) -> dict | None:
     """CP2K single point + gap pass on one relaxed geometry (cached).
 
     Returns None when n > max_atoms. Otherwise a dict with ok, energy_ev,
     formation_per_atom_ev (when iso_map has every species), gap, gap_alpha_ev,
-    gap_beta_ev, mag, mulliken_total_spin, s2 and the run metadata.
+    gap_beta_ev, mag, mulliken_total_spin, s2 and the run metadata. Works for
+    any composition/charge (species list from the system, not a Cu-only path).
     """
     n = len(coords)
     if n > int(max_atoms):
@@ -146,7 +149,8 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
             cached = json.load(f)
         if (cached.get("hash") == ghash and cached.get("ok")
                 and cached.get("species") == [str(s) for s in species]
-                and int(cached.get("multiplicity") or 0) == int(multiplicity)):
+                and int(cached.get("multiplicity") or 0) == int(multiplicity)
+                and int(cached.get("charge") or 0) == int(charge)):
             log(f"  final CP2K n={n}: taken from cache ({ghash})")
             return cached
     except (OSError, ValueError):
@@ -155,9 +159,11 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
     from dftnet.worker import cp2k as cp2k_worker
 
     element = str(species[0]) if species else str(element)
-    cfg = worker_cfg(element, species, multiplicity, out_dir, timeout_sec)
+    cfg = worker_cfg(element, species, multiplicity, out_dir, timeout_sec,
+                     charge=charge)
     log(f"  final CP2K n={n}: single point on the MACE minimum "
-        f"(mult={multiplicity}, profile {cfg['cutoff']} Ry)...")
+        f"(mult={multiplicity}, charge={int(charge)}, "
+        f"profile {cfg['cutoff']} Ry)...")
     t0 = time.time()
     res = cp2k_worker.run_dft_for_single_structure(
         coords, n, 3, f"mace_n{n}", cfg, force_recompute=False, save_wfn=True)
@@ -194,6 +200,7 @@ def compute_final_dft(coords, species, multiplicity: int, element: str,
         "geometry": [[float(x) for x in row] for row in coords],
         "species": [str(s) for s in species],
         "multiplicity": int(multiplicity),
+        "charge": int(charge),
         "energy_ev": energy,
         "formation_per_atom_ev": formation_per_atom,
         "fmax": fmax,

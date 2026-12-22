@@ -40,8 +40,18 @@ element instead of the composition/species of the block/header.
 
 Order from simple to complex:
 
-1. [ ] **Remove element-specific assumptions; make the MACE pipeline
-   composition-generic (first, simple, no new DFT).**
+1. [x] **Remove element-specific assumptions; make the MACE pipeline
+   composition-generic (first, simple, no new DFT).** DONE 2026-12-22:
+   `selection.system_metadata` reads composition/charge/diameter from the
+   block headers (fallback: species), `selection.species_for_size` keeps
+   n_atoms a multiple of the formula unit (`search_sizes(..., step=formula_size)`),
+   `build_starts`/`_random_starts` use the chemistry-aware v8 sampler with
+   the real composition and the sampler's shuffled species order, per-species
+   formation energies/isolated atoms, per-system `dft_final/` cache and
+   charge in `final_dft`, generic pair labels in the HTML; tests cover
+   Al2O3 n=10 (4 Al + 6 O), sizes 5/10/15 and cap, CuO fallback, starts for
+   Al2O3/NaCl/CuO/H2O/Fe; Cu regression: 109 frames, 86/23 split, dataset
+   written. `test_mace_selection` 38/38.
    - take composition/species/charge/multiplicity from the chain header/blocks
      (or `config.system`) instead of `config.element` as a symbol;
    - random starts: call the geometry dispatcher (`protocol/geometry.py`,

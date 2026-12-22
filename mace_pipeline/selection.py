@@ -4,11 +4,16 @@ Kept apart from run_mace.py so the rules can be tested without torch:
 
   * which frames go to training - one spin state for the whole model, or one
     per cluster size when the ground state follows the electron parity;
+  * the system composition: formula unit, charge, formula-sized atom counts
+    and per-frame species for ANY element or compound;
   * which sizes the minimum search covers - the dataset itself plus a marked
-    extrapolation band above it;
+    extrapolation band above it (only formula-sized sizes);
   * how many DIFFERENT minima a set of relaxed structures contains (energy
     within a tolerance and the same distance fingerprint = one minimum).
 """
+
+from collections import Counter
+from math import gcd
 
 DEFAULT_EXTRA_SIZES = 0
 DEFAULT_MAX_N = 12
@@ -107,43 +112,154 @@ def _per_size(frames: list[dict], log=print) -> list[dict]:
     return out
 
 
+def composition_from_species(species) -> dict:
+    """Reduced formula unit of a species list (Al,Al,O,O,O -> Al2O3)."""
+    counts = Counter(str(s) for s in species)
+    g = 0
+    for c in counts.values():
+        g = gcd(g, int(c))
+    g = max(1, g)
+    return {sym: int(counts[sym]) // g for sym in sorted(counts)}
+
+
+def system_metadata(frames: list[dict], element: str, log=print) -> dict:
+    """Composition, formula size, charge, diameter and spin-free species.
+
+    The MACE pipeline works for any system of the network, not only a pure
+    element: the block header carries `composition`, `charge` and
+    `atom_diameter`; the seed/data path is `results/<system>`, not a chemical
+    symbol. Composition/species fall back to the frame species when an old
+    cache/file lacks the header fields.
+    """
+    from dftnet.core.elements import PSEUDOPOTENTIALS
+    comp = None
+    charge = 0
+    diameter = None
+    dims = set()
+    for fr in frames:
+        c = fr.get("composition")
+        if c and comp is None:
+            comp = {str(k): int(v) for k, v in sorted(c.items())
+                    if int(v) > 0}
+        if fr.get("charge") is not None:
+            try:
+                charge = int(fr["charge"])
+            except (TypeError, ValueError):
+                pass
+        if fr.get("diameter") is not None and diameter is None:
+            try:
+                diameter = float(fr["diameter"])
+            except (TypeError, ValueError):
+                pass
+        if fr.get("dim") is not None:
+            try:
+                dims.add(int(fr["dim"]))
+            except (TypeError, ValueError):
+                pass
+    if not comp:
+        sp = next((fr.get("species") for fr in frames
+                   if fr.get("species")), None)
+        if sp:
+            comp = composition_from_species(sp)
+            log(f"  ! header has no composition; derived {comp} from species")
+        elif str(element) in PSEUDOPOTENTIALS:
+            comp = {str(element): 1}
+        else:
+            raise SystemExit(
+                f"cannot determine the composition of {element!r}: the blocks "
+                "have no composition/species and the folder name is not an "
+                "element symbol")
+    bad = [sym for sym in comp if sym not in PSEUDOPOTENTIALS]
+    if bad:
+        raise SystemExit(f"composition elements {bad} are not in the "
+                         "POTENTIAL catalogue")
+    unit = sum(comp.values())
+    return {
+        "composition": comp,
+        "formula_size": int(unit),
+        "charge": int(charge),
+        "diameter": float(diameter) if diameter is not None else 2.5,
+        "dims": sorted(dims) or [3],
+        "species": sorted(comp),
+    }
+
+
+def species_for_size(system: dict, n: int) -> list[str]:
+    """Species list of n atoms with the system formula (Al2O3 n=10 -> 4 Al, 6 O)."""
+    comp = system["composition"]
+    unit = sum(comp.values())
+    if n % unit != 0:
+        raise ValueError(f"n_atoms={n} is not a multiple of formula {comp} "
+                         f"({unit} atoms)")
+    mult = n // unit
+    out = []
+    for sym, count in comp.items():
+        out.extend([str(sym)] * (int(count) * mult))
+    return out
+
+
+def species_for_frame(fr: dict, element: str, n: int,
+                      system: dict | None = None) -> list[str]:
+    """Per-atom symbols of a chain frame, with a composition fallback."""
+    sp = fr.get("species")
+    if sp and len(sp) == n:
+        return [str(x) for x in sp]
+    if system:
+        return species_for_size(system, n)
+    from dftnet.core.elements import PSEUDOPOTENTIALS
+    if str(element) in PSEUDOPOTENTIALS:
+        return [str(element)] * n
+    raise ValueError(f"frame has no species and {element!r} is not a symbol")
+
+
 def search_sizes(frames: list[dict], search: dict | None = None,
-                 log=print) -> list[int]:
+                 log=print, step: int = 1) -> list[int]:
     """Cluster sizes the minimum search covers.
 
-    The dataset sizes come first, plus `extra_sizes` above the largest one
-    (default 0: no extrapolation). MACE extrapolates badly outside the
-    training sizes - a naive bond-graph start relaxes into a lower-energy
-    collection of separate atoms - so sizes above the data are off unless the
-    operator explicitly asks for them. A number or a list in `search.n_atoms`
-    overrides the plan; `max_n` caps it so a typo in the config cannot ask for
-    a 200-atom BFGS on a laptop.
+    The dataset sizes come first, plus `extra_sizes` valid sizes above the
+    largest one (default 0: no extrapolation). A size is a multiple of `step`
+    (the formula size of the system: 1 for an element, 5 for Al2O3), so a
+    compound never asks for an impossible n_atoms. A number or a list in
+    `search.n_atoms` overrides the plan; `max_n` caps it so a typo in the
+    config cannot ask for a 200-atom BFGS on a laptop.
     """
     search = search or {}
+    step = max(1, int(step))
     data = sorted({len(fr["geometry"]) for fr in frames
                    if fr.get("geometry")})
     explicit = search.get("n_atoms", "auto")
     if isinstance(explicit, int):
-        sizes = [int(explicit)]
+        raw = [int(explicit)] if int(explicit) > 0 else []
     elif isinstance(explicit, (list, tuple)):
-        sizes = sorted({int(x) for x in explicit if int(x) > 0})
+        raw = sorted({int(x) for x in explicit if int(x) > 0})
+    else:
+        raw = None
+    if raw is not None:
+        sizes = [n for n in raw if n % step == 0]
+        bad = [n for n in raw if n % step != 0]
+        if bad:
+            log(f"  ! sizes {bad} are not multiples of formula size {step} "
+                f"- ignored")
     else:
         if not data:
             return []
         extra = max(0, int(search.get("extra_sizes", DEFAULT_EXTRA_SIZES)))
         cap = max(1, int(search.get("max_n", DEFAULT_MAX_N) or DEFAULT_MAX_N))
-        lo = min(data)
-        hi = min(data[-1] + extra, max(data[-1], cap))
-        sizes = [n for n in range(lo, hi + 1) if n >= 2]
+        top = data[-1]
+        hi = min(top + extra * step, max(top, cap))
+        lo_aligned = ((data[0] + step - 1) // step) * step
+        hi_aligned = (hi // step) * step
+        sizes = [n for n in range(lo_aligned, hi_aligned + 1, step)
+                 if n >= 2]
     if not sizes:
         return []
     top = data[-1] if data else 0
     extra_sizes = [n for n in sizes if n > top]
     if extra_sizes:
         log(f"  sizes: {sizes[0]}..{sizes[-1]} (dataset {data[0]}..{top}; "
-            f"extrapolation: {extra_sizes})")
+            f"extrapolation: {extra_sizes}; step {step})")
     else:
-        log(f"  sizes: {sizes}")
+        log(f"  sizes: {sizes}" + (f" (step {step})" if step > 1 else ""))
     return sizes
 
 
