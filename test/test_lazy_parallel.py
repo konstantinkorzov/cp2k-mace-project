@@ -192,11 +192,60 @@ def test_system_failure_is_transient():
         check("the block is marked unverified, not proven bad",
               status.is_verified(2, "id2") is False, status.get(2))
         check("it is scheduled for a retry with backoff",
-              verifier._transient_tries.get(2) == 1
-              and verifier._next_try.get(2, 0) > time.time(),
+              verifier._next_try.get(2, 0) > time.time(),
               (verifier._transient_tries, verifier._next_try))
+        check("a system failure is not counted toward the drop limit",
+              2 not in verifier._transient_tries,
+              verifier._transient_tries)
+        recovered = []
+        verifier._recover = lambda *a, **k: recovered.append(a) or True
+        for _ in range(verifier.MAX_TRANSIENT_TRIES + 3):
+            with verifier._state_lock:
+                verifier._next_try[2] = 0
+            verifier._verify(2, blocks)
+        check("repeated OOM/timeouts never add up to a reset",
+              recovered == [] and 2 not in verifier._transient_tries,
+              (recovered, verifier._transient_tries))
         check("the block files are still on disk",
               all(os.path.exists(b["path"]) for b in blocks))
+
+
+def test_full_verification_stops_the_counter():
+    """A fully verified chain is reset only by a heavier fork, not by a counter."""
+    print("--- 3d. a fully verified chain refuses a lazy reset ---")
+    with tempfile.TemporaryDirectory() as tmp:
+        blocks = make_chain(tmp, 4)
+        fake = FakeWiring(system=True, delay=0.0)
+        verifier, status = make_verifier(tmp, blocks, fake, parallel=lambda: 1)
+        for b in blocks[1:]:
+            status.mark(int(b["seq"]), b["block_id"], True, source=None)
+        with verifier._state_lock:
+            verifier._transient_tries[2] = 11
+            verifier._next_try[2] = 0
+        check("a fully verified chain leaves nothing to claim",
+              verifier._claim(blocks) is None)
+        check("the stale error counter stops after full verification",
+              not verifier._transient_tries, verifier._transient_tries)
+        saved_load = lazy_verify.branch_backup.load
+        saved_restore = lazy_verify.branch_backup.restore
+        calls = []
+        lazy_verify.branch_backup.load = lambda out: {
+            "ancestor": 1, "old_height": 4, "blocks": []}
+        lazy_verify.branch_backup.restore = (
+            lambda *a, **k: calls.append(1) or {"ok": True, "height": 4})
+        try:
+            ok = verifier._recover(2, "system: CP2K killed")
+        finally:
+            lazy_verify.branch_backup.load = saved_load
+            lazy_verify.branch_backup.restore = saved_restore
+        check("a fully verified chain never restores the old backup",
+              ok is False and not calls, (ok, calls))
+        status.mark(2, "id2", True, source=None)
+        verifier._verify(2, blocks)
+        check("a late failure does not demote an already verified block",
+              status.is_verified(2, "id2") is True
+              and 2 not in verifier._transient_tries,
+              (status.get(2), verifier._transient_tries))
 
 
 def test_older_block_retried_after_backoff():
@@ -241,6 +290,7 @@ def main():
     test_sequential()
     test_busy_is_not_a_verdict()
     test_system_failure_is_transient()
+    test_full_verification_stops_the_counter()
     test_older_block_retried_after_backoff()
     test_limits()
     print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "

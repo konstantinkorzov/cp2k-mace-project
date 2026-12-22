@@ -40,7 +40,10 @@ class LazyVerifier:
     # A block that cannot even be TRIED (the peer never serves its state) is not
     # a proven lie, but it must not pause the node forever either: after this
     # many attempts (~1 h at the 300 s backoff) the unverified tail is dropped
-    # as well, and a real chain can be fetched.
+    # as well, and a real chain can be fetched. Only a block that is really
+    # unverified can be counted: once the whole chain is CP2K-verified here
+    # the counters are dropped, and only a heavier fork from a common ancestor
+    # may reset the chain.
     MAX_TRANSIENT_TRIES = 12
     # Every CP2K slot busy (an acceptance run, a reorg, another verifier) is
     # not a verdict: retry soon and do not count it toward the drop limit.
@@ -170,6 +173,21 @@ class LazyVerifier:
             with self._state_lock:
                 self._inflight.discard(seq)
 
+    def _clear_counters_locked(self) -> None:
+        """Forget every failure/retry counter (called with `_state_lock`).
+
+        Used when the chain is fully verified: nothing is left to fail, and a
+        stale counter of a block that has since been verified must never turn
+        into a reset (live 2026-12-21: a fully verified chain was rolled back
+        to an old height-4 backup by such a counter).
+        """
+        self._transient_tries.clear()
+        self._next_try.clear()
+        self._random_tried.clear()
+        tries_map = getattr(self, "_blob_branch_tries", None)
+        if tries_map:
+            tries_map.clear()
+
     def _claim(self, blocks: list[dict]) -> int | None:
         """Pick one unverified block for THIS thread; None when there is none.
 
@@ -185,7 +203,14 @@ class LazyVerifier:
                        if not status.is_verified(int(b["seq"]),
                                                  b.get("block_id"))]
             if not pending:
+                # Fully verified here: the error counter stops working, only
+                # a heavier fork from a common ancestor can reset the chain.
+                self._clear_counters_locked()
                 return None
+            pending_seqs = {int(b["seq"]) for b in pending}
+            for key in [k for k in self._transient_tries
+                        if k not in pending_seqs]:
+                self._transient_tries.pop(key, None)
 
             def ready(seq: int) -> bool:
                 """Is this block free right now (not in flight, backoff over)?"""
@@ -218,6 +243,22 @@ class LazyVerifier:
             if seq is not None:
                 self._inflight.add(seq)
             return seq
+
+    def _current_block_id(self, seq: int) -> str | None:
+        """Block id at `seq` in the active chain right now (None - unknown)."""
+        out_dir = self.cfg.get("output_dir")
+        try:
+            blocks = (self.chain.list_blocks(out_dir) if self.chain is not None
+                      else chain_mod.list_blocks(out_dir))
+        except Exception as e:  # noqa: BLE001 - unknown is not a verdict
+            log.event(f"[Verify] cannot re-read block {seq} of the chain: {e}",
+                      event="verify.chain_reread_failed", level="debug",
+                      seq=seq)
+            return None
+        for b in blocks:
+            if int(b["seq"]) == int(seq):
+                return str(b.get("block_id") or "")
+        return None
 
     def _verify(self, seq: int, blocks: list[dict]) -> None:
         block = next((b for b in blocks if int(b["seq"]) == seq), None)
@@ -267,15 +308,39 @@ class LazyVerifier:
                         blob_peers.append(peer)
                     continue
                 break
+        current_id = self._current_block_id(seq)
+        if current_id is not None and current_id != str(
+                block.get("block_id") or ""):
+            # The chain moved while CP2K ran (reorg/rollback in another
+            # thread): this result belongs to a block that is not here any
+            # more - never mark the status of the current block with it.
+            with self._state_lock:
+                self._random_tried.discard(int(seq))
+            log.event(f"[Verify] block {seq}: the chain moved, the result "
+                      f"is dropped", event="verify.gone", level="debug",
+                      seq=seq)
+            return
         if ok:
             with self._state_lock:
                 self._transient_tries.pop(seq, None)
                 self._next_try.pop(seq, None)
             status.mark(seq, block.get("block_id"), True, source=source)
+            if all(status.is_verified(int(b["seq"]), b.get("block_id"))
+                   for b in blocks if int(b["seq"]) > 1):
+                with self._state_lock:
+                    self._clear_counters_locked()
             log.event(f"[Verify] block {seq}: DFT verified",
                       event="verify.block_ok", seq=seq)
             return
         text = "; ".join(str(w) for w in why)[:300]
+        if status.is_verified(seq, block.get("block_id")):
+            # Another path verified this exact block while CP2K ran (a local
+            # block write, a branch apply). A late or failed re-check must not
+            # demote it and must not be counted toward a reset.
+            with self._state_lock:
+                self._transient_tries.pop(seq, None)
+                self._next_try.pop(seq, None)
+            return
         if self._is_busy(why):
             with self._state_lock:
                 self._next_try[seq] = time.time() + self.BUSY_RETRY_SEC
@@ -290,6 +355,22 @@ class LazyVerifier:
             tip = blocks[-1] if blocks else block
             branch_key = str(tip.get("block_id") or tip.get("seq") or "")
             self._branch_blob_fault(seq, block, why, blob_peers, branch_key)
+            return
+        if self._is_system(why):
+            # The local CP2K run died (OOM/SIGKILL, timeout, no energy): this
+            # is the machine's failure, not a verdict on the block. It is
+            # retried with backoff and is NOT counted toward the drop limit:
+            # repeated OOM on a small node must never turn into a chain reset.
+            with self._state_lock:
+                self._next_try[seq] = time.time() + self.backoff_sec
+                self._random_tried.discard(int(seq))
+            if not status.is_verified(seq, block.get("block_id")):
+                status.mark(seq, block.get("block_id"), False, source=source,
+                            reason=text)
+            log.event(f"[Verify] block {seq}: local system failure ({text}) "
+                      f"- not a verdict, retry in {self.backoff_sec} s",
+                      event="verify.system_failure", level="warn", seq=seq,
+                      reason=text)
             return
         with self._state_lock:
             self._next_try[seq] = time.time() + self.backoff_sec
@@ -328,6 +409,15 @@ class LazyVerifier:
         text = " | ".join(str(w) for w in why or [])
         return "peer did not give blob" in text
 
+    @staticmethod
+    def _is_system(why) -> bool:
+        """Did the local CP2K run fail (OOM/SIGKILL, timeout, no energy)?"""
+        text = " | ".join(str(w) for w in why or []).lower()
+        return any(word in text for word in (
+            "system:", "exited with code", "killed by signal",
+            "out of memory", "produced no energy", "timeout",
+            "timed out"))
+
     def _branch_blob_fault(self, seq: int, block: dict, why,
                            blob_peers: list[str],
                            branch_key: str | None = None) -> None:
@@ -364,7 +454,8 @@ class LazyVerifier:
             tries = int(tries_map.get(key, 0)) + 1
             tries_map[key] = tries
             self._random_tried.discard(int(seq))
-        if self.status is not None:
+        if self.status is not None and not self.status.is_verified(
+                seq, block.get("block_id")):
             self.status.mark(seq, block.get("block_id"), False, source=None,
                              reason=text)
         log.event(f"[Verify] block {seq}: state blob not served ({text}) - "
@@ -384,6 +475,18 @@ class LazyVerifier:
                      "out of memory")
         return not any(word in text for word in transient)
 
+    def _unverified_seqs(self, blocks: list[dict]) -> list[int]:
+        """Heights of the current chain whose CP2K result is not verified here."""
+        status = self.status
+        if status is None:
+            return []
+        out: list[int] = []
+        for b in blocks:
+            seq = int(b["seq"])
+            if seq > 1 and not status.is_verified(seq, b.get("block_id")):
+                out.append(seq)
+        return out
+
     def _recover(self, failed_seq: int, text: str) -> bool:
         """Roll the chain back to the last CP2K-verified block (bounded).
 
@@ -393,6 +496,10 @@ class LazyVerifier:
         blocks go to orphan/ (rebuilding the index is derived), so an honest
         chain can be re-fetched.
 
+        A fully CP2K-verified chain is NEVER reset here whatever the caller
+        says: a late lazy failure or a stale error counter is not a fork, and
+        only a heavier branch from a common ancestor may replace the chain.
+
         Serialised: the pool may discover two bad blocks at once, and two
         truncations of the same chain would fight over the files.
         """
@@ -401,6 +508,32 @@ class LazyVerifier:
             if status is None:
                 return False
             out_dir = self.cfg.get("output_dir")
+            chain_impl = self.chain if self.chain is not None else chain_mod
+            try:
+                blocks_now = chain_impl.list_blocks(out_dir)
+            except Exception as e:  # noqa: BLE001
+                log.event(f"[Verify] recovery: cannot list the chain ({e})",
+                          event="verify.rollback_failed", level="error")
+                return False
+            unverified = self._unverified_seqs(blocks_now)
+            if not unverified:
+                with self._state_lock:
+                    self._clear_counters_locked()
+                log.event(f"[Verify] block {failed_seq}: the chain is fully "
+                          f"verified - recovery refused ({text})",
+                          event="verify.recover_refused", level="warn",
+                          seq=failed_seq)
+                return False
+            if int(failed_seq) not in set(unverified):
+                with self._state_lock:
+                    self._transient_tries.pop(int(failed_seq), None)
+                log.event(f"[Verify] block {failed_seq}: verified here, not "
+                          f"part of the unverified tail "
+                          f"{min(unverified)}..{max(unverified)} - recovery "
+                          f"refused ({text})",
+                          event="verify.recover_refused", level="warn",
+                          seq=failed_seq)
+                return False
             backup = branch_backup.load(str(out_dir)) if out_dir else None
             if backup is not None and int(failed_seq) > int(
                     backup.get("ancestor") or 0):
