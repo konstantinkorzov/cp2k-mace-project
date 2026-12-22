@@ -37,7 +37,7 @@ class TemplateRunner:
     def __init__(self, *, worker_address: str, worker_id: str, posts,
                  compute, upload_state=None, outbox: Outbox | None = None,
                  masters=None, ensure=None, on_auth=None, refresh=None,
-                 profile_check=None) -> None:
+                 profile_check=None, pending=None, relevance=None) -> None:
         """posts: one callable or a list; uploads: one per master or derived.
 
         upload_state is required: one callable or a list aligned with posts
@@ -69,7 +69,12 @@ class TemplateRunner:
         self.client = TemplateClient(
             worker_address=worker_address, fetch=fetches, compute=compute,
             upload_state=list(uploads), submit=submits, outbox=outbox,
-            masters=masters, profile_check=profile_check)
+            masters=masters, profile_check=profile_check, pending=pending,
+            check_relevance=relevance, set_cfg=self._set_cfg)
+
+    def _set_cfg(self, cfg: dict) -> None:
+        """Adopt the physics saved with a resumed job (the offer's cfg)."""
+        self.cfg = dict(cfg)
 
     @property
     def task_master(self) -> str:

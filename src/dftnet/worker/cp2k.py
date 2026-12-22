@@ -210,6 +210,31 @@ def _drop_fail_cache(path: str) -> None:
         pass
 
 
+def project_name(coords, n_atoms: int, struct_id: str, cfg: dict) -> str:
+    """The CP2K project name: element, size, struct id and geometry hash."""
+    safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(struct_id))
+    ghash = _geometry_hash(coords, cfg)
+    return f"{cfg['element']}{n_atoms}_{safe_id}_{ghash}"
+
+
+def cached_result(result_json: str, save_wfn: bool = True):
+    """(record, problem): the complete cached result, or None and why not."""
+    try:
+        with open(result_json, encoding="utf-8") as f:
+            cached = json.load(f)
+    except OSError as e:
+        return None, f"cache read error: {e}"
+    except ValueError as e:
+        return None, f"cache is not JSON: {e}"
+    if not isinstance(cached, dict):
+        return None, "cache is not an object"
+    if save_wfn and not cached.get("wfn_path"):
+        return None, "cache lacks the state path"
+    if cached.get("props_version") != PROPS_VERSION:
+        return None, "cache has an old properties version"
+    return cached, ""
+
+
 def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
                                  force_recompute=False, save_wfn=True,
                                  restart_wfn: str | None = None,
@@ -227,9 +252,8 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
          scf_converged, scf_steps, wfn_path}
     or a dict with "error": True on failure.
     """
-    safe_id = re.sub(r"[^a-zA-Z0-9_]", "_", str(struct_id))
     ghash = _geometry_hash(coords, cfg)
-    project = f"{cfg['element']}{n_atoms}_{safe_id}_{ghash}"
+    project = project_name(coords, n_atoms, struct_id, cfg)
 
     inp_path = os.path.join(cfg["output_dir"], f"{project}.inp")
     out_path = os.path.join(cfg["output_dir"], f"{project}.out")
@@ -238,19 +262,13 @@ def run_dft_for_single_structure(coords, n_atoms, dim, struct_id, cfg,
 
     # --- 1) cache check ---
     if not force_recompute and not restart_wfn and os.path.exists(result_json):
-        try:
-            with open(result_json, "r", encoding="utf-8") as f:
-                cached = json.load(f)
-            need_wfn = save_wfn and not cached.get("wfn_path")
-            need_props = cached.get("props_version") != PROPS_VERSION
-            if need_wfn or need_props:
-                # cache from an old version/without the needed data - recomputing
-                print(f"  WARN {struct_id}: cache lacks data, recomputing...")
-            else:
-                print(f"  OK {struct_id}: taken from cache (hash={ghash})")
-                return cached
-        except Exception as e:
-            print(f"  WARN cache read error {result_json}: {e}. Recomputing...")
+        cached, why = cached_result(result_json, save_wfn=save_wfn)
+        if cached is None:
+            # cache from an old version/without the needed data - recomputing
+            print(f"  WARN {struct_id}: cache unusable ({why}), recomputing...")
+        else:
+            print(f"  OK {struct_id}: taken from cache (hash={ghash})")
+            return cached
 
     # --- 1b) failure cache ---
     # If this very geometry already killed CP2K (divergence/internal error),

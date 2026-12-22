@@ -24,6 +24,7 @@ from ..core import durable, log
 from ..core import reasons as rc
 from ..protocol import geometry
 from ..protocol import template as job
+from .job_store import PendingJob
 
 SETTLED = ("queued", "duplicate")
 # Answers that keep the result: another cycle (and another master) may take it.
@@ -145,10 +146,18 @@ class TemplateClient:
 
     def __init__(self, *, worker_address: str, fetch, compute, upload_state,
                  submit, outbox: Outbox | None = None, masters=None,
-                 profile_check=None) -> None:
+                 profile_check=None, pending: PendingJob | None = None,
+                 check_relevance=None, set_cfg=None) -> None:
         """Wire the client: who gets paid and how to reach the masters."""
         self.worker_address = str(worker_address)
         self.profile_check = profile_check
+        # The job being computed right now (None: no restart persistence).
+        self.pending = pending
+        # Asked before a saved job is resumed: the chain may have moved while
+        # the worker was down and nobody would accept the paid result.
+        self.check_relevance = check_relevance
+        # Restore the physics that came with a saved offer (the runner's cfg).
+        self.set_cfg = set_cfg
         self.fetch = _as_list(fetch)
         self.compute = compute
         self.uploads = _as_list(upload_state)
@@ -184,28 +193,28 @@ class TemplateClient:
         return last
 
     def run_once(self) -> dict:
-        """One cycle: deliver what is kept, otherwise take a new template."""
+        """One cycle: deliver kept work, resume a saved job, or fetch new."""
         if len(self.outbox):
+            # A stop between the outbox write and the job clear leaves both:
+            # the saved job of a template whose result is already kept is
+            # obsolete, otherwise the worker would compute it again later.
+            if self.pending is not None:
+                saved = self.pending.get()
+                saved_hash = str(((saved or {}).get("template") or {})
+                                 .get("template_hash") or "")
+                kept = {str((item.get("template") or {}).get("template_hash")
+                            or "") for item in self.outbox.items()}
+                if saved_hash and saved_hash in kept:
+                    self.pending.clear()
             return self.deliver()
-        answer = self._ask(self.fetch, self.worker_address)
-        self.last_master = str(answer.get("master") or "")
-        if answer.get("status") != "ok":
-            # A silent cycle is undiagnosable: say why no template came back.
-            # busy/unreachable are normal (the loop backs off), anything else
-            # is a refusal worth reading.
-            status = str(answer.get("status"))
-            log.event(f"[Worker] no template: {status}: "
-                      f"{answer.get('reason') or 'no reason'}",
-                      event="template.fetch_refused",
-                      level="info" if status in ("busy", "unreachable")
-                      else "warn",
-                      status=status, code=answer.get("code"),
-                      master=answer.get("master"))
-            return answer
-        template = answer.get("template")
-        if not isinstance(template, dict):
-            return {"status": "bad_template",
-                    "problems": ["the offer carries no template"]}
+        if self.pending is not None:
+            saved = self.pending.get()
+            if isinstance(saved, dict) and isinstance(saved.get("template"), dict):
+                return self._resume(saved)
+        return self._fetch_new()
+
+    def _offer_problems(self, template: dict) -> dict | None:
+        """Cheap checks of an offer before paying for CP2K (None - usable)."""
         # The worker checks the offer before paying for CP2K: a shape or hash
         # problem means the result could never be accepted.
         problems = job.template_shape_problems(template)
@@ -232,6 +241,10 @@ class TemplateClient:
                           f"rejected locally: {reason[:200]}",
                           event="template.rejected_local", level="warn")
                 return {"status": "rejected_local", "reason": reason}
+        return None
+
+    def _draw(self, template: dict):
+        """(species, points, None) of the offer or (None, None, answer)."""
         try:
             species, points = geometry.expected_template_geometry(template)
         except Exception as e:  # noqa: BLE001 - a foreign offer is a verdict
@@ -239,22 +252,129 @@ class TemplateClient:
                       f"{str(template.get('template_hash'))[:12]}... "
                       f"cannot be drawn: {type(e).__name__}: {e}",
                       event="template.draw_failed", level="warn")
+            return None, None, {"status": "bad_template",
+                                "problems": [
+                                    f"the structure cannot be drawn: {e}"]}
+        return species, points, None
+
+    def _fetch_new(self) -> dict:
+        """Ask the masters for a new template, save it as the job, compute."""
+        answer = self._ask(self.fetch, self.worker_address)
+        self.last_master = str(answer.get("master") or "")
+        if answer.get("status") != "ok":
+            # A silent cycle is undiagnosable: say why no template came back.
+            # busy/unreachable are normal (the loop backs off), anything else
+            # is a refusal worth reading.
+            status = str(answer.get("status"))
+            log.event(f"[Worker] no template: {status}: "
+                      f"{answer.get('reason') or 'no reason'}",
+                      event="template.fetch_refused",
+                      level="info" if status in ("busy", "unreachable")
+                      else "warn",
+                      status=status, code=answer.get("code"),
+                      master=answer.get("master"))
+            return answer
+        template = answer.get("template")
+        if not isinstance(template, dict):
             return {"status": "bad_template",
-                    "problems": [f"the structure cannot be drawn: {e}"]}
+                    "problems": ["the offer carries no template"]}
+        bad = self._offer_problems(template)
+        if bad is not None:
+            return bad
+        species, points, bad = self._draw(template)
+        if bad is not None:
+            return bad
+        if self.pending is not None:
+            # Before CP2K, not after: a stop during the run must leave the
+            # offer and its physics for the next process to resume.
+            self.pending.save(template=template, cfg=answer.get("cfg"),
+                              master=self.last_master,
+                              worker_address=self.worker_address)
+        return self._compute_and_submit(template, species, points)
+
+    def _resume(self, saved: dict) -> dict:
+        """Continue the unfinished job saved by a previous process.
+
+        The chain may have moved while the worker was down: the masters are
+        asked first (the same /template-status poll), and a job nobody calls
+        relevant is dropped without spending CP2K. No reachable answer keeps
+        the job and backs off: an offline worker must not compute on a guess.
+        """
+        template = saved["template"]
+        self.last_master = str(saved.get("master") or "")
+        bad = self._offer_problems(template)
+        if bad is not None:
+            self._clear_pending()
+            return bad
+        if self.check_relevance is not None:
+            try:
+                verdict = self.check_relevance(template) or {}
+            except Exception as e:  # noqa: BLE001 - a poll failure is no verdict
+                verdict = {}
+                log.event(f"[Worker] the saved job relevance check failed: "
+                          f"{type(e).__name__}: {e}",
+                          event="template.job_relevance_failed", level="warn")
+            status = str(verdict.get("status") or "unknown")
+            if status == "stale":
+                reason = str(verdict.get("reason") or "the template is stale")
+                self._clear_pending()
+                log.event(f"[Worker] template "
+                          f"{str(template.get('template_hash'))[:12]}...: "
+                          f"the saved job is stale - dropped: {reason[:200]}",
+                          event="template.job_stale", level="info",
+                          code=verdict.get("reason_code"))
+                return self._fetch_new()
+            if status != "relevant":
+                log.event(f"[Worker] template "
+                          f"{str(template.get('template_hash'))[:12]}...: "
+                          f"the saved job is not confirmed relevant by any "
+                          f"master - waiting", event="template.job_wait",
+                          level="info")
+                return {"status": "unreachable", "pending": True,
+                        "reason": "no master confirmed the saved template "
+                                  "is still relevant"}
+        saved_cfg = saved.get("cfg")
+        if not isinstance(saved_cfg, dict) or not saved_cfg:
+            self._clear_pending()
+            log.event("[Worker] the saved job carries no physics - dropped",
+                      event="template.job_no_cfg", level="warn")
+            return self._fetch_new()
+        if callable(self.set_cfg):
+            self.set_cfg(dict(saved_cfg))
+        species, points, bad = self._draw(template)
+        if bad is not None:
+            self._clear_pending()
+            return bad
+        log.event(f"[Worker] template "
+                  f"{str(template.get('template_hash'))[:12]}...: resuming "
+                  f"the saved job", event="template.job_resumed", level="info")
+        return self._compute_and_submit(template, species, points)
+
+    def _clear_pending(self) -> None:
+        """Forget the saved job (finished, stale or refused)."""
+        if self.pending is not None:
+            self.pending.clear()
+
+    def _compute_and_submit(self, template: dict, species, points) -> dict:
+        """Run CP2K, keep the result in the outbox, then submit it."""
         made = self.compute(template, species, points.tolist()) or {}
         state_path = made.get("state_path")
         if not state_path:
+            self._clear_pending()
             return {"status": "failed",
                     "reason": str(made.get("error")
                                   or "the run produced no state")}
         # The state hash is minted by the upload of the master that answers:
         # the record keeps the local file, so the next cycle re-uploads it
-        # instead of paying for CP2K again.
+        # instead of paying for CP2K again. It is persisted BEFORE the network
+        # calls: a stop between CP2K and submission must not lose a paid run.
         record = {"template": template, "geometry": points.tolist(),
                   "species": species, "state_path": str(state_path),
                   "energy_ev": made.get("energy_ev"),
                   "forces_ev_ang": made.get("forces_ev_ang"),
                   "e_isolated_atom": made.get("e_isolated_atom")}
+        self.outbox.add(record)
+        self._clear_pending()
         return self._submit(record)
 
     def _master(self, index: int) -> str:

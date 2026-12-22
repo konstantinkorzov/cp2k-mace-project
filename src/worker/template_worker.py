@@ -34,6 +34,7 @@ from dftnet.worker.relevance import (  # noqa: E402
     RELEVANCE_STATUS_TIMEOUT_SEC,
     ask_masters,
 )
+from dftnet.worker.job_store import PendingJob  # noqa: E402
 from dftnet.worker.template_client import Outbox  # noqa: E402
 from dftnet.worker.template_compute import compute_with_runner  # noqa: E402
 from dftnet.worker.template_http import (  # noqa: E402
@@ -249,6 +250,10 @@ def main() -> int:
         except OSError as exc:
             logger.warning(f"the legacy outbox is not moved: {exc}")
     outbox = Outbox(outbox_path)
+    # The job being computed right now: a stop of the worker must not lose
+    # the template and the CP2K run already paid for it (resumed on start).
+    pending = PendingJob(os.path.join(
+        templates_dir, f"job-{_safe_name(worker_name)}.json"))
     template_runner = TemplateRunner(
         worker_address=reward, worker_id=worker_id,
         posts=[http_post(m, params=functools.partial(auth_params, m))
@@ -256,7 +261,8 @@ def main() -> int:
         compute=compute, outbox=outbox,
         upload_state=[uploader_for(m) for m in masters],
         masters=masters, ensure=ensure_sessions, on_auth=forget_session,
-        profile_check=profile_policy.make_check(worker_cfg))
+        profile_check=profile_policy.make_check(worker_cfg),
+        pending=pending, relevance=check_relevance)
 
     def refresh_masters_now() -> None:
         """Ping masters, learn new ones (get_masters/peers), adopt the list."""

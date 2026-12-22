@@ -109,6 +109,10 @@ WORKER_CONFIG_NAME = "worker.json"
 # a slowly converging system (TODO section 8).
 LOCAL_CP2K_TIMEOUT = 86400
 MAX_LOCAL_SCF = 10_000
+# How often CP2K dumps -RESTART.wfn during SCF: a stopped worker resumes from
+# the last dump instead of losing the whole template run. 0 keeps CP2K's own
+# default (QS_SCF 20); this is local I/O, not consensus.
+LOCAL_RESTART_EACH_SCF = 10
 # The master accepts a state only if the SCF from it converges in 3 steps. Do
 # the same check here before uploading; on failure continue the SCF from this
 # state with eps_scf/10 and max_scf*2 (one retry by default).
@@ -182,7 +186,9 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
                           ("cp2k_timeout_sec", "WORKER_CP2K_TIMEOUT"),
                           ("max_scf", "WORKER_MAX_SCF"),
                           # whole template run (SCF + local check) deadline
-                          ("template_deadline_sec", "WORKER_TEMPLATE_DEADLINE")):
+                          ("template_deadline_sec", "WORKER_TEMPLATE_DEADLINE"),
+                          # periodic -RESTART.wfn dump for a crash resume
+                          ("restart_each_scf", "WORKER_RESTART_EACH_SCF")):
         raw = os.environ.get(env_name)
         value = raw if raw not in (None, "") else cp2k.get(key)
         if value is None:
@@ -205,6 +211,7 @@ def _local_cfg(task_cfg: dict, project_root: str, results_root: str,
     # so a bigger local limit changes neither the block nor the acceptance - it
     # only lets a slowly converging system finish.
     cfg.setdefault("cp2k_timeout_sec", LOCAL_CP2K_TIMEOUT)
+    cfg.setdefault("restart_each_scf", LOCAL_RESTART_EACH_SCF)
     if int(cfg.get("max_scf") or 0) > MAX_LOCAL_SCF:
         cfg["max_scf"] = MAX_LOCAL_SCF
     cfg["output_dir"] = out_dir
@@ -335,6 +342,27 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
     base_eps = float(cfg.get("eps_scf") or 1e-6)
     base_max_scf = int(cfg.get("max_scf") or 200)
     base_cfg = dict(cfg)
+    # A killed run may have left its periodic wavefunction dump. The project
+    # name is derived from the template, so state files that exist here belong
+    # to THIS job; without a complete cached result the SCF continues from it
+    # instead of starting from atoms (a restart of the worker used to lose the
+    # whole template run).
+    resume_wfn: str | None = None
+    try:
+        project = cp2k_runner.project_name(coords, n_atoms, struct_id, base_cfg)
+        out_dir = str(base_cfg.get("output_dir") or "")
+        if out_dir:
+            result_json = os.path.join(out_dir, f"{project}.json")
+            state_file = os.path.join(out_dir, f"{project}-RESTART.wfn")
+            cached, _why = (cp2k_runner.cached_result(result_json)
+                            if os.path.exists(result_json) else (None, ""))
+            if (cached is None and os.path.isfile(state_file)
+                    and os.path.getsize(state_file) > 0):
+                resume_wfn = state_file
+                logger.info(f"Run {struct_id}: resuming from the saved state "
+                            f"{os.path.basename(state_file)}")
+    except (OSError, KeyError, ValueError) as e:
+        logger.warning(f"Run {struct_id}: cannot check for a saved state: {e}")
     verify_cfg = scf_ladder.consensus_solver_cfg(base_cfg)
     verify_cfg["eps_scf"] = base_eps
     verify_steps = cp2k_verify.restart_verify_steps(verify_cfg)
@@ -438,7 +466,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
 
     res: dict | None = None
     wfn_path: str | None = None
-    best_wfn: str | None = None
+    best_wfn: str | None = resume_wfn
     elapsed = 0.0
     converged = False
     final_strategy = ""
@@ -481,7 +509,7 @@ def run_task(task: dict, cfg: dict, logger, verbose: bool | None = None,
         attempt_max_scf = step_max_scf
         attempt_eps = step_eps
         preparation = bool(step.get("preparation"))
-        current_restart: str | None = best_wfn if index > 0 else None
+        current_restart: str | None = best_wfn if index > 0 else resume_wfn
         force = bool(index > 0 or overrides or profile_solver == "SMEAR")
         step_res: dict | None = None
         step_problem: dict | None = None

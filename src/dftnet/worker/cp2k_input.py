@@ -49,7 +49,7 @@ TEMPLATE = """&GLOBAL
       EPS_SCF {eps_scf}
       MAX_SCF {max_scf}
       {ignore_convergence}
-{scf_solver_block}    &END SCF
+{scf_solver_block}{restart_print_block}    &END SCF
     &XC
       &XC_FUNCTIONAL PBE
       &END XC_FUNCTIONAL
@@ -122,6 +122,10 @@ CP2K_PARAMS = {
     # calls `ot_eigensolver` with a random start, which is not reproducible
     # and may converge to a higher virtual state.
     "print_mo_cubes": False,
+    # Write the wavefunction restart file every N SCF steps (0 - keep CP2K's
+    # own default, QS_SCF 20). A killed run can then be resumed from its last
+    # dump instead of starting from atoms; local I/O, not consensus.
+    "restart_each_scf": 0,
     "cleanup_cubes": True,     # delete *.cube after parsing (saves disk)
     "omp_threads": 0,          # 0 - auto (local setting, not consensus)
 }
@@ -458,6 +462,23 @@ def _scf_solver_block(cfg: dict, n_atoms: int = 1) -> str:
     )
 
 
+def _restart_print_block(cfg: dict) -> str:
+    """Periodic wavefunction dump inside &SCF (local I/O, never physics)."""
+    value = int(_num(cfg, "restart_each_scf") or 0)
+    if value <= 0:
+        return ""
+    return (
+        "      &PRINT\n"
+        "        &RESTART ON\n"
+        "          BACKUP_COPIES 1\n"
+        "          &EACH\n"
+        f"            QS_SCF {value}\n"
+        "          &END EACH\n"
+        "        &END RESTART\n"
+        "      &END PRINT\n"
+    )
+
+
 def render_cp2k_input(
     project: str,
     coords,
@@ -539,6 +560,7 @@ def render_cp2k_input(
         eps_default=_sci(_num(cfg, "eps_default")),
         eps_scf=_sci(_num(cfg, "eps_scf")),
         scf_solver_block=scf_solver_block,
+        restart_print_block=_restart_print_block(cfg),
         max_scf=max_scf,
         ignore_convergence=ignore_kw,
         scf_guess=scf_guess,

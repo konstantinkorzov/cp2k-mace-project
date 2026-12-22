@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Worker restart: the unfinished template job survives a stop (offline).
+
+A template run can take tens of minutes; before this the template lived only
+in memory and a restarted worker asked for a new draw, losing the CP2K work.
+Now the offer and its physics are written atomically before CP2K, the restarted
+worker asks the masters whether the saved template is still relevant, drops it
+when stale, waits when nobody can confirm, and continues the same CP2K project
+from its periodic -RESTART.wfn when relevant. The finished result is persisted
+in the outbox before the network submission.
+
+No CP2K, no network: compute/fetch/submit are fakes; run_task is exercised
+with fake CP2K and verification functions.
+
+Run: python3 test/test_worker_resume.py
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.join(ROOT, "src"), ROOT]
+
+from dftnet.protocol import crypto, pq  # noqa: E402
+from dftnet.protocol import geometry as draw  # noqa: E402
+from dftnet.protocol import template as tpl  # noqa: E402
+from dftnet.worker import cp2k_input as ci  # noqa: E402
+from dftnet.worker import runner as worker_runner  # noqa: E402
+from dftnet.worker.job_store import PendingJob  # noqa: E402
+from dftnet.worker.template_client import Outbox, TemplateClient  # noqa: E402
+
+TOTAL = 0
+FAILED = 0
+BASE = "ab" * 32
+
+
+def check(name, cond, detail=""):
+    global TOTAL, FAILED
+    TOTAL += 1
+    if cond:
+        print(f"  PASS {name}")
+    else:
+        FAILED += 1
+        print(f"  FAIL {name}" + (f" - {detail}" if detail else ""))
+
+
+def payable(seed_byte: int) -> str:
+    seed = bytes([seed_byte]) * 32
+    return crypto.address_v2_from_keys(
+        crypto.public_key_from_seed(seed),
+        pq.public_from_seed(pq.seed_from_ed25519(seed)))
+
+
+WORKER = payable(0x22)
+
+
+def make(nonce: int = 101) -> dict:
+    return tpl.make_template(system="Cu", composition={"Cu": 1}, dim=3,
+                             n_atoms=4, nonce=nonce, base_id=BASE,
+                             worker_address=WORKER)
+
+
+class Harness:
+    """Fakes and counters for one client run."""
+
+    def __init__(self, template: dict, state_path: str,
+                 answer=None):
+        self.template = template
+        self.answer = answer or {"status": "queued"}
+        self.state_path = state_path
+        self.fetched = 0
+        self.computed = []
+        self.uploaded = []
+        self.submitted = []
+        self.cfg_seen = []
+
+    def fetch(self, address):
+        self.fetched += 1
+        return {"status": "ok", "template": self.template,
+                "cfg": {"element": "Cu", "charge": 0, "multiplicity": 1}}
+
+    def compute(self, template, species, points):
+        self.computed.append((template, species, points))
+        return {"state_path": self.state_path, "energy_ev": -2.0,
+                "forces_ev_ang": [[0.0, 0.0, 0.0]] * len(species)}
+
+    def upload_state(self, path):
+        self.uploaded.append(path)
+        return "ab" * 32
+
+    def submit(self, record):
+        self.submitted.append(record)
+        answer = self.answer
+        if callable(answer):
+            answer = answer(record)
+        return answer
+
+    def client(self, *, outbox=None, pending=None, relevance=None):
+        return TemplateClient(
+            worker_address=WORKER, fetch=self.fetch, compute=self.compute,
+            upload_state=self.upload_state, submit=self.submit,
+            outbox=outbox, pending=pending, check_relevance=relevance,
+            set_cfg=self.cfg_seen.append)
+
+
+class Logger:
+    """Minimal logger for run_task."""
+
+    def __init__(self):
+        self.lines = []
+
+    def set_phase(self, fraction):
+        pass
+
+    def set_patient(self, patient, until=None):
+        pass
+
+    def info(self, message, *args, **kwargs):
+        self.lines.append(("info", str(message)))
+
+    def warning(self, message, *args, **kwargs):
+        self.lines.append(("warning", str(message)))
+
+    def error(self, message, *args, **kwargs):
+        self.lines.append(("error", str(message)))
+
+    def exception(self, message, *args, **kwargs):
+        self.lines.append(("exception", str(message)))
+
+    def reset(self):
+        pass
+
+
+def job_store_tests(tmp):
+    print("--- the unfinished job is persisted atomically ---")
+    path = os.path.join(tmp, "job.json")
+    template = make()
+    cfg = {"element": "Cu", "charge": 0}
+    store = PendingJob(path)
+    check("an empty store has no job", store.get() is None)
+    store.save(template=template, cfg=cfg, master="http://m1:8000",
+               worker_address=WORKER)
+    again = PendingJob(path)
+    saved = again.get()
+    check("a new process reads the saved offer and its physics",
+          saved and saved["template"] == template and saved["cfg"] == cfg
+          and saved["master"] == "http://m1:8000", saved)
+    check("no temporary file is left after the atomic write",
+          not os.path.exists(path + ".tmp"))
+    again.update(attempts=2)
+    check("update changes one field and keeps the offer",
+          PendingJob(path).get().get("attempts") == 2
+          and PendingJob(path).get()["template"] == template)
+    again.clear()
+    check("clear removes the file and the job",
+          not os.path.exists(path) and PendingJob(path).get() is None)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{not json")
+    check("a broken job file starts empty, not a crash",
+          PendingJob(path).get() is None)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"schema": 99, "template": template}, f)
+    check("a job of another schema is ignored",
+          PendingJob(path).get() is None)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"schema": 1, "template": {}}, f)
+    check("a job without a template hash is ignored",
+          PendingJob(path).get() is None)
+
+
+def client_resume_tests(tmp):
+    print("--- a stopped worker resumes the same template ---")
+    state = os.path.join(tmp, "state.wfn")
+    with open(state, "wb") as f:
+        f.write(b"state-bytes")
+    template = make(101)
+    job_path = os.path.join(tmp, "job-restart.json")
+    store = PendingJob(job_path)
+    h = Harness(template, state)
+
+    def crash(template, species, points):
+        h.computed.append((template, species, points))
+        raise RuntimeError("worker was stopped")
+
+    h.compute = crash
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state, submit=h.submit,
+                            pending=store, set_cfg=h.cfg_seen.append)
+    try:
+        client.run_once()
+        crashed = False
+    except RuntimeError:
+        crashed = True
+    saved = PendingJob(job_path).get()
+    check("a stop during CP2K keeps the offer and its physics",
+          crashed and saved and saved["template"]["template_hash"]
+          == template["template_hash"]
+          and saved["cfg"]["element"] == "Cu", saved)
+
+    # A new process: same job file, fresh client. The masters say relevant.
+    h2 = Harness(make(999), state)
+    relevance_calls = []
+
+    def relevant(tpl_one):
+        relevance_calls.append(tpl_one["template_hash"])
+        return {"status": "relevant", "relevant": 1, "stale": 0, "checked": 1}
+
+    box = Outbox(os.path.join(tmp, "outbox-resume.json"))
+    resumed = TemplateClient(
+        worker_address=WORKER, fetch=h2.fetch, compute=h2.compute,
+        upload_state=h2.upload_state, submit=h2.submit, outbox=box,
+        pending=PendingJob(job_path), check_relevance=relevant,
+        set_cfg=h2.cfg_seen.append)
+    out = resumed.run_once()
+    check("the restarted worker resumes without asking for a new template",
+          out.get("status") == "queued" and h2.fetched == 0, (out, h2.fetched))
+    check("the masters were asked whether the saved job is still relevant",
+          relevance_calls == [template["template_hash"]], relevance_calls)
+    check("the resumed run computes the saved template",
+          len(h2.computed) == 1
+          and h2.computed[0][0]["template_hash"] == template["template_hash"],
+          h2.computed)
+    check("the geometry is still the draw of the saved template",
+          h2.submitted
+          and h2.submitted[0]["geometry"]
+          == draw.expected_template_geometry(template)[1].tolist())
+    check("the physics of the saved offer is restored before CP2K",
+          h2.cfg_seen and h2.cfg_seen[-1].get("element") == "Cu",
+          h2.cfg_seen)
+    check("the finished job is cleared once the result is submitted",
+          PendingJob(job_path).get() is None and len(box) == 0)
+
+    print("--- a stale saved job is dropped, not computed ---")
+    store = PendingJob(job_path)
+    h = Harness(template, state)
+    h.compute = crash
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state, submit=h.submit,
+                            pending=store, set_cfg=h.cfg_seen.append)
+    try:
+        client.run_once()
+    except RuntimeError:
+        pass
+    fresh = make(555)
+    h3 = Harness(fresh, state)
+    stale = TemplateClient(
+        worker_address=WORKER, fetch=h3.fetch, compute=h3.compute,
+        upload_state=h3.upload_state, submit=h3.submit,
+        pending=PendingJob(job_path),
+        check_relevance=lambda t: {"status": "stale", "reason": "base left",
+                                   "reason_code": 4031})
+    out = stale.run_once()
+    check("a saved job nobody calls relevant is dropped and new work is taken",
+          out.get("status") == "queued" and h3.fetched == 1
+          and len(h3.computed) == 1
+          and h3.computed[0][0]["template_hash"] == fresh["template_hash"]
+          and PendingJob(job_path).get() is None, (out, h3.computed))
+
+    print("--- no reachable master: wait, do not compute on a guess ---")
+    store = PendingJob(job_path)
+    h = Harness(template, state)
+    h.compute = crash
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state, submit=h.submit,
+                            pending=store, set_cfg=h.cfg_seen.append)
+    try:
+        client.run_once()
+    except RuntimeError:
+        pass
+    verdict = {"status": "unknown"}
+
+    def check_relevance(t):
+        return verdict
+
+    h4 = Harness(template, state)
+    waiting = TemplateClient(
+        worker_address=WORKER, fetch=h4.fetch, compute=h4.compute,
+        upload_state=h4.upload_state, submit=h4.submit,
+        pending=PendingJob(job_path), check_relevance=check_relevance)
+    out = waiting.run_once()
+    check("an unconfirmed saved job is kept and CP2K does not start",
+          out.get("status") == "unreachable" and out.get("pending")
+          and not h4.computed and PendingJob(job_path).get() is not None, out)
+    verdict["status"] = "relevant"
+    out = waiting.run_once()
+    check("once a master confirms relevance the saved job resumes",
+          out.get("status") == "queued" and len(h4.computed) == 1
+          and h4.fetched == 0 and PendingJob(job_path).get() is None, out)
+
+    print("--- the finished result is in the outbox before the network ---")
+    template = make(777)
+    h = Harness(template, state, answer={"status": "unreachable"})
+    box = Outbox(os.path.join(tmp, "outbox-before.json"))
+    job = PendingJob(job_path)
+    client = TemplateClient(worker_address=WORKER, fetch=h.fetch,
+                            compute=h.compute,
+                            upload_state=h.upload_state, submit=h.submit,
+                            outbox=box, pending=job)
+    out = client.run_once()
+    check("a failed submission still leaves the paid result in the outbox",
+          len(box) == 1 and job.get() is None
+          and out.get("status") == "unreachable" and out.get("kept"), out)
+    h2 = Harness(make(778), state, answer={"status": "queued"})
+    restarted = TemplateClient(worker_address=WORKER, fetch=h2.fetch,
+                               compute=h2.compute,
+                               upload_state=h2.upload_state, submit=h2.submit,
+                               outbox=Outbox(box.path))
+    out = restarted.run_once()
+    check("the restarted worker delivers the kept result without CP2K",
+          out.get("status") == "queued" and not h2.computed
+          and h2.fetched == 0 and len(Outbox(box.path)) == 0,
+          (out, h2.computed))
+
+    print("--- the outbox is delivered before a saved job resumes ---")
+    h = Harness(make(888), state, answer={"status": "queued"})
+    box = Outbox(os.path.join(tmp, "outbox-first.json"))
+    record = {"template": template, "geometry": [[0.0, 0.0, 0.0]],
+              "species": ["Cu"], "state_path": state}
+    box.add(record)
+    job = PendingJob(job_path)
+    job.save(template=template, cfg={"element": "Cu"},
+             master="http://m1:8000", worker_address=WORKER)
+    called = {"resume": 0}
+
+    def would_resume(t):
+        called["resume"] += 1
+        return {"status": "relevant"}
+
+    client = TemplateClient(
+        worker_address=WORKER, fetch=h.fetch, compute=h.compute,
+        upload_state=h.upload_state, submit=h.submit, outbox=box,
+        pending=job, check_relevance=would_resume)
+    out = client.run_once()
+    check("a kept result is delivered before the saved job is touched",
+          out.get("status") == "queued" and called["resume"] == 0
+          and not h.computed, (out, called, h.computed))
+    check("the saved job of a template already in the outbox is cleared",
+          job.get() is None)
+
+
+def run_task_resume_tests(tmp):
+    print("--- run_task resumes from the killed run's -RESTART.wfn ---")
+    coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
+    out_dir = os.path.join(tmp, "resume", "Cu")
+    os.makedirs(out_dir, exist_ok=True)
+    cfg = {"element": "Cu", "composition": {"Cu": 1},
+           "potential": "GTH-PBE-q11", "charge": 0, "multiplicity": 1,
+           "output_dir": out_dir, "hartree_to_ev": 27.211,
+           "hartree_bohr_to_ev_ang": 51.422, "cp2k_timeout_sec": 60,
+           "verbose_cp2k": False,
+           "scf_stats_file": os.path.join(tmp, "resume", "stats.jsonl")}
+    struct_id = "tresume"
+    project = worker_runner.cp2k_runner.project_name(
+        coords, 2, struct_id, cfg)
+    state = os.path.join(out_dir, f"{project}-RESTART.wfn")
+    with open(state, "wb") as f:
+        f.write(b"partial-wavefunction")
+    calls = []
+    orig_run = worker_runner.cp2k_runner.run_dft_for_single_structure
+    orig_verify = worker_runner.cp2k_verify.verify_state_from_wfn
+
+    def fake_run(coords, n_atoms, dim, struct_id, cfg, **kw):
+        calls.append(dict(kw))
+        return {"energy_ev": -2.5, "energy_hartree": -0.09,
+                "forces_ev_ang": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                "gap": 0.8, "mag": 0.0, "elapsed": 0.01, "hash": "h",
+                "cell_size": 12.0, "cached": False,
+                "scf_converged": True, "scf_steps": 7,
+                "wfn_path": state}
+
+    worker_runner.cp2k_runner.run_dft_for_single_structure = fake_run
+    worker_runner.cp2k_verify.verify_state_from_wfn = (
+        lambda coords, path, cfg, **kw: {"ok": True})
+    try:
+        task = {"struct_id": struct_id, "n_atoms": 2, "dim": 3,
+                "geometry": coords, "species": ["Cu", "Cu"], "seed": None}
+        logger = Logger()
+        cancel = threading.Event()
+        cancel.deadline_at = time.monotonic() + 100.0
+        cancel.deadline_expired = False
+        ok, data = worker_runner.run_task(task, cfg, logger, cancel=cancel)
+        check("a partial state is found and used as the restart state",
+              ok and calls and calls[0].get("restart_wfn") == state
+              and calls[0].get("force_recompute") is True,
+              (ok, calls[:1], data))
+        check("the resume is announced in the log",
+              any("resuming from the saved state" in msg
+                  for kind, msg in logger.lines), logger.lines[:5])
+
+        print("--- a complete cached result wins over the partial state ---")
+        result_json = os.path.join(out_dir, f"{project}.json")
+        with open(result_json, "w", encoding="utf-8") as f:
+            json.dump({"props_version": worker_runner.cp2k_runner.PROPS_VERSION,
+                       "wfn_path": state}, f)
+        calls.clear()
+        ok, data = worker_runner.run_task(task, cfg, Logger(), cancel=cancel)
+        check("with a complete cache the run is not told to restart",
+              ok and calls and calls[0].get("restart_wfn") is None,
+              (ok, calls[:1]))
+    finally:
+        worker_runner.cp2k_runner.run_dft_for_single_structure = orig_run
+        worker_runner.cp2k_verify.verify_state_from_wfn = orig_verify
+
+
+def restart_print_tests(tmp):
+    print("--- periodic wavefunction dumps ---")
+    coords = [[0.0, 0.0, 0.0], [2.5, 0.0, 0.0]]
+    base = {"element": "Cu", "species": ["Cu", "Cu"],
+            "output_dir": tmp, "hartree_to_ev": 27.211}
+    plain = ci.render_cp2k_input("p", coords, base, max_scf=10)
+    check("without the option the input is unchanged (no &RESTART block)",
+          "&RESTART" not in plain)
+    tuned = ci.render_cp2k_input("p", coords,
+                                 dict(base, restart_each_scf=7), max_scf=10)
+    check("restart_each_scf adds a periodic &SCF/&PRINT/&RESTART dump",
+          "&RESTART ON" in tuned and "QS_SCF 7" in tuned
+          and tuned.index("&RESTART ON") < tuned.index("&END SCF")
+          < tuned.index("&XC"), tuned)
+
+    task_cfg = {"element": "Cu", "potential": "GTH-PBE-q11",
+                "species": ["Cu", "Cu"], "composition": {"Cu": 1},
+                "charge": 0, "multiplicity": 1}
+    local = worker_runner._local_cfg(task_cfg, tmp, tmp)
+    check("the worker dumps the state more often than CP2K's default",
+          local.get("restart_each_scf")
+          == worker_runner.LOCAL_RESTART_EACH_SCF
+          and worker_runner.LOCAL_RESTART_EACH_SCF > 0, local)
+    edited = worker_runner._local_cfg(
+        task_cfg, tmp, tmp, worker_cfg={"cp2k": {"restart_each_scf": 4}})
+    check("worker.json can change the dump interval",
+          edited.get("restart_each_scf") == 4, edited)
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="worker_resume_")
+    try:
+        job_store_tests(tmp)
+        client_resume_tests(tmp)
+        run_task_resume_tests(tmp)
+        restart_print_tests(tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"\nRESULT: {'PASS' if not FAILED else 'FAIL'} "
+          f"({TOTAL - FAILED}/{TOTAL})")
+    return 0 if not FAILED else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
