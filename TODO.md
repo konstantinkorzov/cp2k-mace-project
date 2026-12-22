@@ -1,72 +1,127 @@
 # TODO
 
-## MACE roadmap: from small clusters to JCTC 2025 (2026-12-22, owner request)
+## MACE roadmap: unbiased structure discovery for any composition (2026-12-22, corrected)
 
-Goal: approach Yang et al., J. Chem. Theory Comput. 2025, 21, 8601-8613
-(CP2K PBE-D3BJ / DZVP-MOLOPT / GTH, gamma point; global optimization of
-Cu/Ag nanoparticles; icosahedral -> truncated-octahedral transition around
-6000 Cu / 10 000 Ag atoms). Our CP2K profile is already in the same method
-class (PBE-D3(BJ), DZVP-MOLOPT-SR-GTH, 600 Ry, gamma; the paper uses 500 Ry
-and EPS_SCF 1e-6). The gap is data/search/model scale, not the Hamiltonian.
+Goal: cover as many DIFFERENT structures as possible for ANY system of the
+network (pure elements, oxides, salts, arbitrary `system.composition` — the
+README starts with "molecules and clusters of arbitrary composition (Cu,
+Al2O3, NaCl, ...)"), including structures nobody has studied yet; and grow
+towards the scale of Yang et al., J. Chem. Theory Comput. 2025, 21, 8601
+(Cu/Ag benchmark: CP2K PBE-D3BJ/DZVP-MOLOPT/GTH, gamma; global search of
+100-10 000 atoms; icosahedral -> truncated-octahedral around 6000 Cu /
+10 000 Ag). Our CP2K profile is in the same method class; the gap is
+data/search/model scale, not the Hamiltonian.
+
+Project constraints to respect (README, AGENTS.md, doc/en/CONSENSUS.md,
+protocol/geometry_v8.py):
+- the network computes clusters/molecules of arbitrary composition; chemistry
+  (oxidation states, allowed bonds, coordination), charge and multiplicity
+  come from `protocol/chemistry.py`, `protocol/spin.py` and consensus, not
+  from a Cu-only table;
+- the chain geometry is a deterministic UNBIASED draw of `(seed, n, dim,
+  composition)` (`protocol/geometry*`, geom versions 7/8/9): NO templates, NO
+  external structures, NO hard-coded symmetry seeds. Novelty is the consensus
+  fingerprint (composition/species/charge/multiplicity + sorted pairwise
+  distances per element pair, NOVELTY_DELTA_ANG = 0.1 A) and quotas are
+  global over n; the dataset is valuable for structures nobody has covered,
+  not for reproducing known motifs;
+- known motifs (icosahedron, decahedron, FCC/HCP, truncated octahedron,
+  cuboctahedron, bulk/slab) are allowed only as DIAGNOSTIC labels in the
+  analysis, never as mandatory starts or hard-coded generators.
 
 Current state (HEAD 63e86ec): 104 Cu DFT frames n=2..7 (n=7 only 3, n=4 45),
 MACE fine-tune + BFGS 20 starts, foundation MACE-MP-0 for extrapolated sizes,
 compact v8 random starts, optional final CP2K single point (n <= 8),
-reference archive compared (n=3..55; 1285 Cu structures, no forces).
+reference archive compared (n=3..55; 1285 Cu structures, no forces). Known
+Cu-only assumptions to remove: `_random_starts` builds `{element: 1}` and
+`Atoms([element] * n)` (element is a path/system slug, not a symbol);
+`xyz_to_html` says "Cu-Cu distance"; `final_dft`/`build_starts` take a single
+element instead of the composition/species of the block/header.
 
 Order from simple to complex:
 
-1. [ ] **Motif seeds (`mace_pipeline/seeds.py`).** Cheap, no DFT:
-   Mackay icosahedra 13/55/147/309/561, decahedron, FCC cuboctahedron /
-   truncated octahedron, bulk FCC cell, (111)/(100) slabs. These are the
-   starts needed for 55+ atoms and for the future global optimization;
-   test first with MACE-MP-0 at n=55.
-2. [ ] **Validation (`mace_pipeline/validate.py`).** Do this before adding
-   more compute: RMSE E/F by size and config type; bulk lattice/cohesive
-   (paper PBE-D3BJ Cu 3.597 A / -3.962 eV; PBE 3.651 A / -3.44 eV);
-   relative energies of ico/deca/FCC/truncated-octa isomers; comparison with
-   the 2017 archive (relative energies, gap, magnetic moment, geometry; the
-   archive has no forces); geometry sanity (fragmented / too close).
-3. [ ] **Report motif and phase analysis.** Coordination / bond count,
-   icosahedral core, FCC/HCP local surroundings, surface fraction,
-   common-neighbor analysis, centrosymmetry; plots E/atom vs N for
-   ico/deca/FCC/truncated-octa/cubocta, relative motif energies, estimate of
-   the transition size (first qualitatively on MACE-MP-0 for n=13/55/147 and
-   the existing n=2..10). Extend `xyz_to_html.py` or a separate report.
-4. [ ] **Search instead of a single BFGS (`mace_pipeline/search.py`).**
-   Currently 20 random starts + BFGS with fmax=0.05. Add:
+1. [ ] **Remove element-specific assumptions; make the MACE pipeline
+   composition-generic (first, simple, no new DFT).**
+   - take composition/species/charge/multiplicity from the chain header/blocks
+     (or `config.system`) instead of `config.element` as a symbol;
+   - random starts: call the geometry dispatcher (`protocol/geometry.py`,
+     v8/v301/v9 by the system's chemistry) with the real composition, not
+     `[element] * n`; chemistry/spin rules from consensus;
+   - isolated-atom references per species in the formation energy; report
+     labels for arbitrary pairs (no "Cu-Cu"); final_dft species/potential
+     per element;
+   - test Cu, Fe, Al2O3, NaCl, CuO, H2O/CO2: same code path, no hard-coded
+     element lists. These are O(1) fixes that unblock everything else.
+
+2. [ ] **Validation (`mace_pipeline/validate.py`), generic.** Do this before
+   adding more compute: RMSE E/F by system, size and config type; formation
+   energy per species; geometry sanity (fragmented / too close / connectivity
+   / 2D-3D); optional bulk lattice/cohesive checks where periodic bulk is the
+   target (Cu benchmark from the paper: PBE-D3BJ 3.597 A / -3.962 eV, PBE
+   3.651 A / -3.44 eV); comparison with the 2017 archive for any element
+   (relative energies, gap, magnetic moment, geometry; no forces in archive);
+   diversity stats: distinct fingerprints, number of isomers kept per
+   size/composition.
+
+3. [ ] **Unbiased, diversity-driven search instead of a single BFGS
+   (`mace_pipeline/search.py`).** Currently 20 random starts + BFGS with
+   fmax=0.05. Add:
    - tight fmax 0.01-0.02 eV/A for geometry work (0.05 can leave bond-length
      error ~0.01-0.03 A);
+   - many starts, all unbiased: the chain's own frames, fresh seed draws of
+     the same sampler, rattled/scaled/perturbed structures, snapshots from
+     MD/annealing; NO symmetry/template starts;
    - basin hopping / minima hopping / MD annealing (ASE + MACE): heat
      500-1500 K, NVT/NVE 100-200 steps, cool/optimize, exchange
-     configurations;
-   - parallel many starts; motif seeds from item 1 as additional starts;
-   - test on n=2..13 and on 55 atoms with MACE-MP-0 (CPU minutes-tens of
-     minutes per start, GPU much faster).
+     configurations, keep ALL distinct isomers, not only the lowest E;
+   - for compounds: moves that preserve composition/charge and respect
+     chemistry (species swaps/permutations, chemistry-aware random moves),
+     never a Cu-like metal template;
+   - dedupe/novelty using the consensus fingerprint (NOVELTY_DELTA_ANG);
+     parallel many starts; test on n=2..13 and larger with MACE-MP-0 (CPU
+     minutes-tens of minutes per start, GPU much faster).
+
+4. [ ] **Structure and diversity analysis in the report (diagnostic, not a
+   constraint).** Bond count / coordination numbers, local environments
+   (including ico/FCC/HCP labels only if the structure actually has them),
+   surface fraction, common-neighbor analysis, centrosymmetry; **novelty /
+   diversity metrics** (new fingerprints vs the chain and the reference
+   archive, nearest-fingerprint distances, E/n distributions, 2D/3D and
+   connectivity, chemical motifs for compounds), plots E/atom vs N and
+   relative isomer energies, estimate of transition sizes where relevant.
+   Extend `xyz_to_html.py` or a separate report; works for any composition
+   and any size (existing n=2..10 plus larger generated structures).
+
 5. [ ] **Model committee and active learning for small sizes
-   (`mace_pipeline/committee.py`).**
+   (`mace_pipeline/committee.py`), generic.**
    - train 3-5 MACE models with different seeds (now one model, 50 epochs
-     ~30 min on CPU; can run overnight);
-   - energy/force spread as uncertainty; choose max-uncertainty
-     configurations for DFT labeling (active learning);
+     ~30 min on CPU; can run overnight); same for any system;
+   - energy/force spread as uncertainty; select candidates by uncertainty AND
+     novelty/diversity (avoid duplicates, favour undersampled sizes,
+     compositions, connectivity, 2D/3D), not only max uncertainty;
    - apply to n <= 10-13 where DFT labeling is affordable on our hardware
-     (several minutes per frame), and add n=7 frames (only 3 now; the model
-     overbinds Cu7);
-   - improves the small clusters immediately and builds the infrastructure
-     for larger datasets.
-6. [ ] **Dataset manager (`mace_pipeline/datasets.py`).** External extxyz
-   with `REF_energy`/`REF_forces` (not only chain blocks), dedupe by
-   geometry/seed, train/valid split by seed/size/motif, metadata (method,
-   geometry version, atom count); accumulate chain + HPC batches.
-7. [ ] **Later (HPC/GPU, separate from the 2-vCPU chain nodes): large DFT
-   dataset and model at the paper's scale.** DFT for Cu/Ag 55/147/309/561
-   atoms + bulk + (100)/(111) slabs from minima hopping / MD (MD 150-200
-   steps at 1000-2000 K + geometry optimization, diverse motifs;
-   spin-unpolarized for large particles), 10^4-10^5 structures with forces;
-   train MACE or n2p2 committee to ~1-3 meV/atom and <=100 meV/A; validate
-   held-out sizes/motifs and relative ico/FCC energies; GPU global
-   optimization of 100-10 000 atoms to locate ico -> truncated-octahedral ->
-   cuboctahedral (Cu ~6000, Ag ~10 000) and compare with the paper.
+     (several minutes per frame), and add missing frames such as Cu n=7
+     (only 3 now; the model overbinds Cu7) — for whatever system is active;
+   - improves small clusters immediately and builds the infrastructure for
+     larger datasets.
+
+6. [ ] **Dataset manager (`mace_pipeline/datasets.py`), generic.** External
+   extxyz with `REF_energy`/`REF_forces` (not only chain blocks), metadata
+   (system, composition, size, charge, multiplicity, geometry version,
+   source/method), dedupe with the consensus fingerprint, train/valid split
+   by seed/size/connectivity, accumulation of chain + external/HPC batches.
+
+7. [ ] **Later (HPC/GPU, separate from the 2-vCPU chain nodes): scale-up at
+   the paper's level, reusable for any composition.** For the Cu/Ag JCTC
+   2025 benchmark: DFT data for 55/147/309/561 atoms + bulk + (100)/(111)
+   slabs from minima hopping / MD (MD 150-200 steps at 1000-2000 K +
+   geometry optimization, spin-unpolarized for large particles; such bulk/
+   slab models are a validation set, not templates for the general cluster
+   search), 10^4-10^5 structures with forces; train MACE or n2p2 committee
+   to ~1-3 meV/atom and <=100 meV/A; validate held-out sizes/compositions
+   and relative isomer energies; GPU global exploration of 100-10 000 atoms
+   to compare transitions with the paper (Cu ~6000, Ag ~10 000) using the
+   same unbiased search machinery for arbitrary systems.
 
 ## Audit 2026-12-20 (HEAD d595323): Go with caveats - findings fixed
 
