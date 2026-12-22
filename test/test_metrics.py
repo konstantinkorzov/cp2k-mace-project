@@ -179,6 +179,13 @@ def main():
                                 "code": rc.NOT_CONVERGED, "n_atoms": 2,
                                 "solver": "OT", "elapsed_sec": 9.0,
                                 "cp2k_sec": 7.0}) + "\n")
+            f.write(json.dumps({"event": "verify.result", "ok": False,
+                                "code": 4023, "n_atoms": 2,
+                                "solver": "OT", "elapsed_sec": 6.0,
+                                "cp2k_sec": 5.0,
+                                "reason": "CP2K exited with code -9 before SCF "
+                                          "convergence - the state was not verified "
+                                          "(see log verify_x.out)"}) + "\n")
             f.write(json.dumps({"event": "verify.peer", "ok": True, "seq": 7,
                                 "n_atoms": 4, "solver": "SMEAR",
                                 "elapsed_sec": 20.0, "cp2k_sec": 18.0,
@@ -197,10 +204,14 @@ def main():
               and data["worker"]["by_n"]["2"]["runs"] == 2,
               str(data["worker"]["elapsed_sec"]))
         check("verify.result section summarized",
-              data["verify_accept"]["runs"] == 2
+              data["verify_accept"]["runs"] == 3
               and data["verify_accept"]["ok"] == 1
-              and data["verify_accept"]["success_rate"] == 50.0
-              and data["verify_accept"]["codes"] == {str(rc.NOT_CONVERGED): 1},
+              and data["verify_accept"]["success_rate"] == 33.3
+              and data["verify_accept"]["system_failures"] == 1
+              and data["verify_accept"]["judged"] == 2
+              and data["verify_accept"]["success_rate_judged"] == 50.0
+              and data["verify_accept"]["codes"] == {
+                  str(rc.NOT_CONVERGED): 1, "4023": 1},
               str(data["verify_accept"]))
         check("verify.peer section summarized",
               data["verify_peer"]["runs"] == 1
@@ -212,13 +223,14 @@ def main():
               str(data["submit"]))
         check("overhead ratio for n=2",
               data["overhead"]["2"]["worker_median_sec"] == 110.0
-              and data["overhead"]["2"]["verify_median_sec"] == 6.5
-              and data["overhead"]["2"]["ratio"] == 0.0591,
+              and data["overhead"]["2"]["verify_median_sec"] == 6.0
+              and data["overhead"]["2"]["ratio"] == 0.0545,
               str(data["overhead"].get("2")))
         md = paper_metrics.render_markdown(data)
         check("markdown report has sections",
               "## Worker full runs" in md and "## Verification overhead" in md
-              and "| 2 | 110.0 | 6.5 | 0.0591 |" in md)
+              and "| 2 | 110.0 | 6.0 | 0.0545 |" in md
+              and "system failures: **1**" in md)
 
         # 5. malformed / huge / non-finite metrics never crash the aggregator
         bad = os.path.join(tmp, "badres")

@@ -214,6 +214,7 @@ def summarize(results_dir):
     blocks = chain_blocks(results_dir)
     worker_runs = [r for r in scf if r.get("event") == "scf.result"]
     worker_att = [r for r in scf if r.get("event") == "scf.attempt"]
+    worker_conv = [r for r in worker_runs if r.get("outcome") == "converged"]
 
     verify_accept = [r for r in master_metrics if r.get("event") == "verify.result"]
     verify_peer = [r for r in master_metrics if r.get("event") == "verify.peer"]
@@ -221,12 +222,12 @@ def summarize(results_dir):
     block_events = [r for r in master_metrics if r.get("event") == "block"]
 
     by_n_worker = {}
-    for row in worker_runs:
+    for row in worker_conv:
         by_n_worker.setdefault(str(row.get("n_atoms")), []).append(row)
 
     by_n_verify = {}
     for row in verify_accept + verify_peer:
-        if row.get("cp2k_sec") is not None:
+        if row.get("ok") and row.get("cp2k_sec") is not None:
             by_n_verify.setdefault(str(row.get("n_atoms")), []).append(row)
 
     sizes = {}
@@ -260,19 +261,32 @@ def summarize(results_dir):
         },
         "worker": {
             "runs": len(worker_runs),
-            "converged": sum(1 for r in worker_runs
-                             if r.get("outcome") == "converged"),
+            "converged": len(worker_conv),
+            "success_rate": (round(100.0 * len(worker_conv) / len(worker_runs), 1)
+                             if worker_runs else None),
+            "outcomes": _counts(worker_runs, "outcome"),
+            "failure_reasons": _reason_counts(
+                [r for r in worker_runs if r.get("outcome") != "converged"]),
             "elapsed_sec": stats([r.get("elapsed_sec") for r in worker_runs]),
+            "converged_elapsed_sec": stats(
+                [r.get("elapsed_sec") for r in worker_conv]),
             "attempts": stats([r.get("attempts") for r in worker_runs]),
             "by_n": {
                 n: {
                     "runs": len(rows),
-                    "converged": sum(1 for r in rows
-                                     if r.get("outcome") == "converged"),
+                    "converged": len([r for r in rows
+                                     if r.get("outcome") == "converged"]),
+                    # median/mean over converged runs only: a failed run that
+                    # died after 50 s would otherwise flatter the full-run time
+                    "converged_elapsed_sec": stats(
+                        [r.get("elapsed_sec") for r in rows
+                         if r.get("outcome") == "converged"]),
                     "elapsed_sec": stats([r.get("elapsed_sec") for r in rows]),
-                    "attempts": stats([r.get("attempts") for r in rows]),
-                } for n, rows in sorted(by_n_worker.items(),
-                                        key=lambda kv: _n_key(kv[0]))
+                } for n, rows in sorted(
+                    {n: [r for r in worker_runs
+                         if str(r.get("n_atoms")) == n]
+                     for n in {str(r.get("n_atoms")) for r in worker_runs}}.items(),
+                    key=lambda kv: _n_key(kv[0]))
             },
             "attempt_outcomes": _counts(worker_att, "outcome"),
             "attempt_strategies": _counts(worker_att, "strategy"),
@@ -300,15 +314,40 @@ def _counts(rows, key):
     return out
 
 
+def _reason_counts(rows):
+    """Count failure reasons with the CP2K log suffix trimmed."""
+    out = {}
+    for row in rows:
+        text = str(row.get("reason") or "?").split(" (see log")[0][:120]
+        out[text] = out.get(text, 0) + 1
+    return out
+
+
+def _is_system_failure(row):
+    """A local machine failure (SIGKILL/OOM, timeout), not a physics verdict."""
+    text = str(row.get("reason") or "").lower()
+    return ("code -9" in text or "timeout" in text or "killed" in text
+            or "out of memory" in text or text.startswith("system:"))
+
+
 def _verify_block(rows):
     ok = sum(1 for r in rows if r.get("ok"))
+    failed = [r for r in rows if not r.get("ok")]
+    system = [r for r in failed if _is_system_failure(r)]
+    judged = len(rows) - len(system)
     return {
         "runs": len(rows),
         "ok": ok,
         "success_rate": (round(100.0 * ok / len(rows), 1) if rows else None),
+        "system_failures": len(system),
+        "judged": judged,
+        "success_rate_judged": (round(100.0 * ok / judged, 1)
+                                if judged else None),
         "elapsed_sec": stats([r.get("elapsed_sec") for r in rows]),
         "cp2k_sec": stats([r.get("cp2k_sec") for r in rows
                            if r.get("cp2k_sec") is not None]),
+        "ok_cp2k_sec": stats([r.get("cp2k_sec") for r in rows
+                              if r.get("ok") and r.get("cp2k_sec") is not None]),
         "scf_steps": stats([r.get("scf_steps") for r in rows
                             if isinstance(r.get("scf_steps"), (int, float))]),
         "by_solver": {
@@ -322,11 +361,12 @@ def _verify_block(rows):
             for sv in sorted({str(r.get("solver") or "OT") for r in rows})
         },
         "codes": _counts([r for r in rows if not r.get("ok")], "code"),
+        "failure_reasons": _reason_counts(failed),
     }
 
 
 def _overhead(by_n_worker, by_n_verify):
-    """Median worker full run vs median CP2K verification restart, per size."""
+    """Median converged worker run vs median OK CP2K verification restart, per size."""
     out = {}
     for n, rows in sorted(by_n_worker.items(),
                           key=lambda kv: _n_key(kv[0])):
@@ -379,18 +419,23 @@ def render_markdown(data):
         "## Worker full runs (scf.result)",
         "",
         f"Runs: **{data['worker']['runs']}**, converged: "
-        f"**{data['worker']['converged']}**.",
+        f"**{data['worker']['converged']}** "
+        f"({_fmt(data['worker']['success_rate'])}%); outcomes: "
+        f"`{data['worker']['outcomes']}`  ",
+        f"Failure reasons: `{data['worker']['failure_reasons']}`",
         "",
         "| Quantity | count | min | mean | median | max |",
         "|---|---|---|---|---|---|",
-        _row("Full run wall time (s)", data["worker"]["elapsed_sec"]),
+        _row("Converged run wall time (s)",
+             data["worker"]["converged_elapsed_sec"]),
+        _row("All runs wall time (s)", data["worker"]["elapsed_sec"]),
         _row("Attempts per run", data["worker"]["attempts"], 2),
         "",
-        "| n_atoms | runs | converged | mean s | median s | max s |",
+        "| n_atoms | runs | converged | conv. mean s | conv. median s | conv. max s |",
         "|---|---|---|---|---|---|",
     ]
     for n, st in data["worker"]["by_n"].items():
-        el = st["elapsed_sec"]
+        el = st["converged_elapsed_sec"]
         lines.append(f"| {n} | {st['runs']} | {st['converged']} | "
                      f"{_fmt(el['mean'])} | {_fmt(el['median'])} | "
                      f"{_fmt(el['max'])} |")
@@ -403,7 +448,9 @@ def render_markdown(data):
         "",
         f"Runs: **{data['verify_accept']['runs']}**, ok: "
         f"**{data['verify_accept']['ok']}** "
-        f"({_fmt(data['verify_accept']['success_rate'])}%).",
+        f"({_fmt(data['verify_accept']['success_rate'])}%); system failures: "
+        f"**{data['verify_accept']['system_failures']}**, judged success: "
+        f"{_fmt(data['verify_accept']['success_rate_judged'])}%.",
         "",
         "| Quantity | count | min | mean | median | max |",
         "|---|---|---|---|---|---|",
@@ -412,13 +459,16 @@ def render_markdown(data):
         _row("SCF steps to converge", data["verify_accept"]["scf_steps"], 2),
         "",
         f"By solver: `{data['verify_accept']['by_solver']}`  ",
-        f"Failure codes: `{data['verify_accept']['codes']}`",
+        f"Failure codes: `{data['verify_accept']['codes']}`  ",
+        f"Failure reasons: `{data['verify_accept']['failure_reasons']}`",
         "",
         "## Master verification: block recomputation (verify.peer)",
         "",
         f"Runs: **{data['verify_peer']['runs']}**, ok: "
         f"**{data['verify_peer']['ok']}** "
-        f"({_fmt(data['verify_peer']['success_rate'])}%).",
+        f"({_fmt(data['verify_peer']['success_rate'])}%); system failures: "
+        f"**{data['verify_peer']['system_failures']}**, judged success: "
+        f"{_fmt(data['verify_peer']['success_rate_judged'])}%.",
         "",
         "| Quantity | count | min | mean | median | max |",
         "|---|---|---|---|---|---|",
@@ -427,12 +477,14 @@ def render_markdown(data):
         _row("SCF steps to converge", data["verify_peer"]["scf_steps"], 2),
         "",
         f"By solver: `{data['verify_peer']['by_solver']}`  ",
-        f"Failure codes: `{data['verify_peer']['codes']}`",
+        f"Failure codes: `{data['verify_peer']['codes']}`  ",
+        f"Failure reasons: `{data['verify_peer']['failure_reasons']}`",
         "",
         "## Verification overhead per size",
         "",
-        "Median CP2K restart time divided by median worker full-run time for the",
-        "same n_atoms (different machines possible - state the hardware in the paper).",
+        "Median CP2K restart time (OK verifications only) divided by median",
+        "converged worker full-run time for the same n_atoms (different machines",
+        "possible - state the hardware in the paper).",
         "",
         "| n_atoms | worker median s | verify median s | ratio |",
         "|---|---|---|---|",
